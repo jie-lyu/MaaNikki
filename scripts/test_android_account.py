@@ -489,8 +489,45 @@ class ScrubTests(unittest.TestCase):
             with self.subTest(text=kept):
                 self.assertEqual(account.scrub(kept), kept)
 
+    def test_a_label_in_any_case_is_masked_at_every_android_boundary(self):
+        # Account narrow review, finding 3: a lowercase label kept the digits (a folder /logs/uid<digits>/ in an
+        # exception); the desktop keeps them, and a label inside a word is not one.
+        for text in (f"uid{UID_A}", f"Uid: {UID_A}", f"/logs/uid{UID_A}/scene.json", f"uId-{UID_A[:5]}",
+                     f"lid {UID_A}", f"x_uid{UID_A}"):
+            with self.subTest(text=len(text)):
+                self.assertNotIn(UID_A[:5], account.scrub(text))
+                self.assertIn(account.UID_MASK, account.scrub(text))
+        for kept in ("valid 2024", "fluid 300", "Invalid: 404 bytes", "squid-1234"):
+            with self.subTest(text=kept):
+                self.assertEqual(account.scrub(kept), kept)
+        for uid_text in (f"uid{UID_A}", f"Uid: {UID_A}", f"/logs/uid{UID_A}/scene.json"):
+            with self.subTest(text=len(uid_text)):
+                written, shown = self.boundaries("android", uid_text)
+                self.assertTrue(written and shown)
+                for text in (*written, *shown):
+                    self.assertNotIn(UID_A[:5], text)
+                written, shown = self.boundaries("win32", uid_text)
+                self.assertTrue(all(UID_A in text for text in written) and all(UID_A in text for text in shown))
+
 
 class ExceptionOutputTests(unittest.TestCase):
+    def test_a_lowercase_label_in_the_exception_line_is_masked_on_android_only(self):
+        # Account narrow review, finding 3: the message_override helper kept a path's /uid<digits>/ folder.
+        import registration
+        try:
+            raise PermissionError(13, "Permission denied", f"/logs/uid{UID_A}/scene.json")
+        except PermissionError as error:
+            line = f"probe 未完成：{error}。"
+        for backend in ("android", "win32"):
+            with self.subTest(backend=backend), patch.object(registration, "game_backend", return_value=backend), \
+                    patch("host.game_backend", return_value=backend):
+                shown = registration._android_redacted(line)
+                if backend == "android":
+                    self.assertNotIn(UID_A[:5], shown)
+                    self.assertIn(account.UID_MASK, shown)
+                else:  # the desktop line, byte for byte as before
+                    self.assertIs(shown, line)
+
     def test_registration_tracebacks_are_masked_on_android_only(self):
         import contextlib
         import io

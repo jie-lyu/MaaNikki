@@ -14,12 +14,13 @@ count as their ASCII forms):
      HUD form only. A denylist file that git tracks is itself reported.
 
 Without arguments: every tracked text file (git ls-files), and every tracked file's name (NFKC-normalised, line 0).
-UTF-8 (with or without BOM) and UTF-16/32 with a BOM are decoded; a file that looks like UTF-16 without a BOM is
-decoded as such and scanned too (with a warning); any other file with a NUL byte in its first 8 KB and no BOM is
-binary and skipped. With --commits A..B: the messages of those commits instead (before a push:
---commits origin/android-emulator..HEAD). Findings name the file (digit runs in its name masked, full-width ones
-included) and line, or the commit, and the rule, never the digits. Exit status 1 when anything is found or the
-denylist has a problem. scripts/test_uid_literals.py runs both checks in the offline suite.
+UTF-8 (with or without BOM) and UTF-16/32 with a BOM are decoded; a file that looks like UTF-16 without a BOM (mostly
+ASCII, or decoding cleanly to text holding the label UID or LID) is decoded as such and scanned too (with a warning);
+any other file with a NUL byte in its first 8 KB and no BOM is binary and skipped. In the name check the separators
+/ \\ _ . read as spaces (UID_<digits>.png is caught without a denylist). With --commits A..B: the messages of those
+commits instead (before a push: --commits origin/android-emulator..HEAD). Findings name the file (digit runs in its
+name masked, full-width ones included) and line, or the commit, and the rule, never the digits. Exit status 1 when
+anything is found or the denylist has a problem. scripts/test_uid_literals.py runs both checks in the offline suite.
 """
 from __future__ import annotations
 
@@ -65,7 +66,8 @@ def scan_text(text: str, denylist=frozenset()):
 def decode(data: bytes):
     """``(text, warning)``: text None for a binary file. Text that looks like UTF-16 without a BOM (mostly ASCII,
     every other byte zero) is decoded as UTF-16 of that byte order and scanned like any text, with a warning: it is
-    never skipped (account review round 2, finding 8)."""
+    never skipped (account review round 2, finding 8). So is a file that decodes cleanly as UTF-16 of either byte
+    order to text holding the label UID or LID (mostly Chinese text: account narrow review, finding 1)."""
     for bom, encoding in BOMS:
         if data.startswith(bom):
             return data.decode(encoding, "replace"), None
@@ -76,6 +78,13 @@ def decode(data: bytes):
             text = sum(1 for byte in chars if byte in (9, 10, 13) or 32 <= byte < 127)
             if zeros.count(0) > 0.9 * max(len(zeros), 1) and text > 0.9 * max(len(chars), 1):
                 return data.decode(encoding, "replace"), UTF16_WARNING
+        for encoding in ("utf-16-le", "utf-16-be"):  # mostly non-ASCII (Chinese) UTF-16 with a UID label in it
+            try:
+                text = data[:len(data) - len(data) % 2].decode(encoding)
+            except UnicodeDecodeError:
+                continue
+            if re.search("UID|LID", normal(text)):
+                return text, UTF16_WARNING
         return None, None
     return data.decode("utf-8", "replace"), None
 
@@ -97,9 +106,10 @@ def scan_file(path: Path, denylist=frozenset()):
 
 
 def scan_name(name: str, denylist=frozenset()):
-    """[(line, rule)] for a file name (scan_text over it, NFKC-normalised; its path separators read as spaces, so a
-    UID label in a folder name and the digits in the file's are seen together)."""
-    return scan_text(normal(name).replace("/", " "), denylist)
+    """[(line, rule)] for a file name (scan_text over it, NFKC-normalised; its path and file-name separators / \\ _ .
+    read as spaces, so a UID label in a folder name and the digits in the file's are seen together, and UID_<digits>
+    or shot_UID-<digits> is caught without a denylist: account narrow review, finding 2)."""
+    return scan_text(re.sub(r"[/\\_.]", " ", normal(name)), denylist)
 
 
 def _git(*args) -> bytes:

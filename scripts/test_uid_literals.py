@@ -132,6 +132,35 @@ class FileTests(unittest.TestCase):
         self.assertTrue(not any(ch.isdigit() for where, _line, _rule in findings for ch in where),
                         "a reported file name holds digits")
 
+    def test_labelled_file_names_are_caught_without_a_denylist(self):
+        # Account narrow review, finding 2: UID_<digits>.png and shot_UID-<digits>.png passed with CI's empty
+        # denylist (an underscore was part of the word); item IDs and GUID fields in file contents still pass.
+        from unittest.mock import patch
+        folder = Path(tempfile.mkdtemp())
+        names = [f"UID_{OTHER}.png", f"shot_UID-{OTHER}.png", f"a/UID.{OTHER}.txt", f"UID_{FAKE}.png",
+                 f"item_{OTHER}.png", f"GUID_{OTHER}.txt", "plain_name.txt"]
+        for name in names:
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(f"item_{OTHER} = 1\nGUID_{OTHER}\n_UID {OTHER}\nguid_{OTHER}\n",
+                                       encoding="utf-8")
+        with patch.object(guard, "ROOT", folder), patch.object(guard, "tracked_files", return_value=names):
+            findings, _warnings = guard.scan_tree()
+        self.assertTrue(findings == [("UID_***.png", 0, "UID form in the file name"),
+                                     ("shot_UID-***.png", 0, "UID form in the file name"),
+                                     ("a/UID.***.txt", 0, "UID form in the file name")],
+                        "a labelled file name was missed, or an ID or GUID was reported")
+
+    def test_chinese_utf16_without_a_bom_is_scanned(self):
+        # Account narrow review, finding 1: mostly-Chinese BOM-less UTF-16 was taken for binary and skipped.
+        text = f"账号记录，游戏 UID：{OTHER}\n备注：中文说明文字\n"
+        for encoding in ("utf-16-le", "utf-16-be"):
+            with self.subTest(encoding=encoding):
+                found, warning = self.scan(text.encode(encoding))
+                self.assertTrue(found == [(1, "UID form")] and warning is not None,
+                                "Chinese UTF-16 without a BOM was skipped")
+        found, warning = self.scan("中文说明，没有标签\n".encode("utf-16-le"))
+        self.assertTrue(found == [] and warning is None, "label-less UTF-16 was reported or warned about")
+
     def test_paths_and_output_never_show_digits(self):
         import contextlib
         import io

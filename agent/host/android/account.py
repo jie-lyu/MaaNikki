@@ -246,8 +246,9 @@ def confirm(rt, binding):
 # slash next to the digits does not protect them (「账号：」 + the UID, account review round 2, finding 5): free-form
 # OCR and exception text is masked whatever punctuation surrounds it. The time stamps and file names Android writes
 # keep their own structured fields, which are not passed through scrub (message_log's "timestamp", the failure
-# scene's "time" and image name).
-UID_LIKE = re.compile(r"(?:UID|LID)[\s:\-]*[0-9]{3,}|" + UID_PREFIX + r"[0-9]{3,}"
+# scene's "time" and image name). The label in any case ("uid123…", "Uid: …", a folder "/logs/uid…/") when no letter
+# precedes it (account narrow review, finding 3; "valid 2024" and "fluid 300" are kept); upper case anywhere, as before.
+UID_LIKE = re.compile(r"(?:UID|LID|(?<![A-Za-z])(?i:uid|lid))[\s:\-]*[0-9]{3,}|" + UID_PREFIX + r"[0-9]{3,}"
                       r"|(?<![0-9A-Za-z\-_])[0-9]{8,10}(?![0-9A-Za-z\-_])")
 UID_MASK = "UID ***"
 # A candidate text (a 兑换码) that is a UID or holds one: a UID label with three or more digits, or 8-10 digits not
