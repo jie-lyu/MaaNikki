@@ -1,12 +1,11 @@
 {
-  "comment": "Pipeline entries the macOS preview runs, read by the agent (host.macos) and by the client before submitting tasks. entries: verified on a real Mac (add only after a device run). experimental: available on macOS but not yet verified there, marked as such where tasks are picked and when they start. excluded: entries that cannot work or are known to misbehave on macOS, with the reason shown to the user. Any entry in none of the lists is refused. notes: shown to Mac users next to the task (the client only; the agent ignores them): a hint for verified entries, a visible line for experimental ones. docs/macos-support-plan.md has the per-task table.",
-  "entries": [
+  "comment": "Pipeline entries the macOS preview runs, read by the agent (host.macos) and by the client before submitting tasks. entries: verified on a real Mac (add only after a device run; an entry whose path upstream changes after its device run moves back to experimental until it is re-run, as all four did with the game 3.0 sync on 2026-12-01). experimental: available on macOS but not yet verified there, marked as such where tasks are picked and when they start. excluded: entries that cannot work or are known to misbehave on macOS, with the reason shown to the user. Any entry in none of the lists is refused. notes: shown to Mac users next to the task (the client only; the agent ignores them): a hint for verified entries, a visible line for experimental ones. docs/macos-support-plan.md has the per-task table.",
+  "entries": [],
+  "experimental": [
     "MaaNikki_Mailbox",
     "MaaNikki_WeeklyFreeGifts",
     "MaaNikki_MonthlyPass",
-    "MaaNikki_CollectStarlightCrystals"
-  ],
-  "experimental": [
+    "MaaNikki_CollectStarlightCrystals",
     "MaaNikki_Home",
     "MaaNikki_Xinghai",
     "MaaNikki_Zhaoxi",
@@ -48,19 +47,20 @@
     "MaaNikki_SubtaskTest_xinghai_animal_one": "开发者测试功能，只在开发构建里由开发开关放行。"
   },
   "notes": {
-    "MaaNikki_WeeklyFreeGifts": "Mac 实测（2026-11-24）：靠滚动找到并领取了三个免费礼包；每滚动一行的距离未测。",
-    "MaaNikki_MonthlyPass": "Mac 实测（2026-11-24）：领取了旅行任务和旅行秘宝；测试账号的乐园构想未解锁、按设计跳过，乐园构想领取在 Mac 上未验证。",
-    "MaaNikki_CollectStarlightCrystals": "Mac 实测一次（2026-11-24，由维护者决定加入）：跑图收集走完 8 条路线中的 xinghai_crystal_3，收集数经维护者确认；日志看不出走路时是否用到原地转向与中键回正；「星忆晶树」子项在 Mac 上没跑过，维护者接受。",
+    "MaaNikki_Mailbox": "游戏 2.11 时在 Mac 上实测通过（2026-11-24），3.0 更新后未在 Mac 上重跑。邮箱本身的流程没变；另有各任务共用的界面处理改动：奖励弹窗按键几次没关掉时改为点击画面下方空白处，回主界面时会关闭 3.0 新增的弹窗（祝福闪光数量溢出点「取消」，缺失资源点右上角关闭、不下载），遇到「是否跳过该引导」提示会点确认跳过该引导",
+    "MaaNikki_WeeklyFreeGifts": "游戏 2.11 时在 Mac 上实测（2026-11-24）：靠滚动找到并领取了三个免费礼包，每滚动一行的距离未测；3.0 更新后未在 Mac 上重跑。3.0 起商城按新布局识别：礼包按名字查找，点击位置和滚动区域都改了，卡片上「剩余限购 0/1」也算本周已领；本周记录要读左下角 UID，读不出时会先打开菜单和日历再读；另有各任务共用的界面处理改动：奖励弹窗按键几次没关掉时改为点击画面下方空白处，回主界面时会关闭 3.0 新增的弹窗（祝福闪光数量溢出点「取消」，缺失资源点右上角关闭、不下载），遇到「是否跳过该引导」提示会点确认跳过该引导",
+    "MaaNikki_MonthlyPass": "游戏 2.11 时在 Mac 上实测（2026-11-24）：领取了旅行任务和旅行秘宝；测试账号的乐园构想未解锁、按设计跳过，乐园构想领取在 Mac 上未验证；3.0 更新后未在 Mac 上重跑。3.0 起旅行任务、旅行秘宝和乐园构想的奖励弹窗按键几次没关掉时改为点击画面下方空白处，乐园构想把显示「已满」（本周上限）的行也当作没有可领的奖励；另有各任务共用的界面处理改动：回主界面时会关闭 3.0 新增的弹窗（祝福闪光数量溢出点「取消」，缺失资源点右上角关闭、不下载），遇到「是否跳过该引导」提示会点确认跳过该引导",
+    "MaaNikki_CollectStarlightCrystals": "游戏 2.11 时在 Mac 上实测一次（2026-11-24，由维护者决定加入）：跑图收集走完 8 条路线中的 xinghai_crystal_3，收集数经维护者确认，日志看不出走路时是否用到原地转向与中键回正；3.0 更新后未在 Mac 上重跑，8 条跑图路线（含 xinghai_crystal_3）的点位和导航、传送代码都改了。「星忆晶树」子项（默认不勾，在 Mac 上从没跑过）3.0 起分两种：默认摇铃一次、绕树捡完当前落地的结晶就结束，树上暂无可收时直接跳过，存储里的结晶留到以后；开启「清空星忆晶树存储」后会在树下等存储凝结再摇铃，每轮最多等 420 秒、最多 6 轮，光等待就可能约 40 分钟",
     "MaaNikki_MinigameBling": "每次进场或付费重试消耗 100 噗灵，默认 267 轮",
     "MaaNikki_Crown": "可选的商店兑换会按最大数量兑换",
     "MaaNikki_Home": "可能把能力保存进能力方案的槽位（永久改动）",
-    "MaaNikki_Zhaoxi": "可能把能力保存进能力方案的槽位（永久改动）",
-    "MaaNikki_OpenWorldCollect": "可能把能力保存进能力方案的槽位（永久改动）",
+    "MaaNikki_Zhaoxi": "可能把能力保存进能力方案的槽位（永久改动）；3.0 起采集植物、捕虫时若小姜饼人在随行，改为走近点位等它自动采集或捕虫，不切换捕虫能力；补分刷祝福闪光时，按收集计划里设的地区范围、地区优先顺序和彩色保留数选关",
+    "MaaNikki_OpenWorldCollect": "可能把能力保存进能力方案的槽位（永久改动）；3.0 起遇到未解锁的区域或流转之柱会跳过对应路线，默认按账号记住 7 天，7 天内的后续运行直接跳过（选项「未解锁传送点处理」可改为本次全部重新检测；读不出账号 UID 时只在本次运行内跳过）；小姜饼人随行时，路线里的采集、捕虫点位改为走近后等它自动完成",
     "MaaNikki_PersistentAbilities": "可能把能力保存进能力方案的槽位（永久改动）",
-    "MaaNikki_RouteRun": "会执行所选路线文件里的动作",
+    "MaaNikki_RouteRun": "会执行所选路线文件里的动作；3.0 起运行路线清单时，遇到未解锁的区域或流转之柱会跳过对应路线，并按账号记住 7 天，7 天内直接跳过（这个任务没有重新检测的选项，7 天后自动复检）；单条路线遇到未解锁时也会写入这份记忆；小姜饼人随行时，路线里的采集、捕虫点位改为走近后等它自动完成",
     "MaaNikki_Xinghai": "会放置摆饰、给星绘图册照片点赞；Mac 上不做聚会聊天",
     "MaaNikki_RedeemCodes": "Mac 上只用剪贴板粘贴（游戏的粘贴按钮在 Mac 上未实测），粘贴失败的码会停下，不手动输入",
-    "MaaNikki_RealmChallenge": "默认会用掉活跃能量：先用双倍次数，再按刷取顺序挑战无畏心芒试炼（每天最多 3 次、每次 20 活跃能量，未解锁时跳过）和每周幻境（默认目标含创造的空洞），剩下的活跃能量全部用于默认副本（默认祝福闪光关卡）；素材激化需要输入数量时在 Mac 上会停止，不改用默认副本",
+    "MaaNikki_RealmChallenge": "默认会用掉活跃能量：开启的限时双倍先用双倍次数（深度突破双倍也可能挑战创造的空洞，灵感迸发双倍默认按收集计划补祝福闪光），再按刷取顺序挑战无畏心芒试炼（按游戏显示的今日剩余次数，通常每天 3 次、每次 20 活跃能量；未解锁或未首次通关时跳过）和每周幻境（默认目标含创造的空洞），剩下的活跃能量全部用于默认副本（默认祝福闪光关卡）；补祝福闪光时（双倍和刷取顺序里的五星闪光）按收集计划里设的地区范围、地区优先顺序和彩色保留数选关，可能更早转去后面的目标或默认副本；素材激化需要输入数量时在 Mac 上会停止，不改用默认副本",
     "MaaNikki_Dig": "默认开启「再次派遣」：收取本轮奖励后沿用当前挖掘目标再次派遣，可在任务设置里关闭"
   }
 }

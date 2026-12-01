@@ -546,11 +546,14 @@ class TaskAllowlistTests(unittest.TestCase):
             self.assertTrue(all(host.task_entry_supported(entry) for entry in entries + ["MaaNikki_GameKeysRead", None]))
         with patch.dict(os.environ), backend("macos"):
             os.environ.pop("MAANIKKI_MACOS_EXTRA_TASKS", None)
-            verified = {"MaaNikki_Mailbox", "MaaNikki_WeeklyFreeGifts", "MaaNikki_MonthlyPass",
-                        "MaaNikki_CollectStarlightCrystals"}
-            experimental = {"MaaNikki_Home", "MaaNikki_Xinghai", "MaaNikki_Zhaoxi", "MaaNikki_Crown",
-                            "MaaNikki_RealmChallenge", "MaaNikki_Dig", "MaaNikki_RedeemCodes", "MaaNikki_OpenWorldCollect",
-                            "MaaNikki_RouteRun", "MaaNikki_MinigameBling", "MaaNikki_PersistentAbilities"}
+            # The four device-verified entries moved back to experimental with the game 3.0 sync (2026-12-01):
+            # upstream changed their paths after the device runs, so none is verified until re-run.
+            verified = set()
+            experimental = {"MaaNikki_Mailbox", "MaaNikki_WeeklyFreeGifts", "MaaNikki_MonthlyPass",
+                            "MaaNikki_CollectStarlightCrystals", "MaaNikki_Home", "MaaNikki_Xinghai", "MaaNikki_Zhaoxi",
+                            "MaaNikki_Crown", "MaaNikki_RealmChallenge", "MaaNikki_Dig", "MaaNikki_RedeemCodes",
+                            "MaaNikki_OpenWorldCollect", "MaaNikki_RouteRun", "MaaNikki_MinigameBling",
+                            "MaaNikki_PersistentAbilities"}
             self.assertEqual({entry for entry in entries if host.task_entry_supported(entry)}, verified | experimental)
             from host.macos import task_tier, task_tiers
             self.assertEqual({e for e in verified | experimental if task_tier(e) == "verified"}, verified)
@@ -695,8 +698,14 @@ class TaskAllowlistTests(unittest.TestCase):
                 self.assertTrue(run(context(), 9002, "MaaNikki_Dig"))  # the next submission warns again
                 self.assertEqual([kind for kind, _ in events], ["notice", "run"])
                 events.clear()
-                self.assertTrue(run(context(), 9003, "MaaNikki_Mailbox"))  # verified: no notice
-                self.assertEqual(events, [("run", 9003)])
+                self.assertTrue(run(context(), 9003, "MaaNikki_Mailbox"))  # demoted with the 3.0 sync: notice
+                self.assertEqual(events, [
+                    ("notice", f"本任务尚未在 Mac 上验证（试用）：{notes['MaaNikki_Mailbox']}。"), ("run", 9003)])
+                events.clear()
+                verified_list = {"entries": ["MaaNikki_Mailbox"], "experimental": ["MaaNikki_Dig"], "notes": {}}
+                with patch("host.macos._task_list", return_value=verified_list):
+                    self.assertTrue(run(context(), 9006, "MaaNikki_Mailbox"))  # verified: no notice
+                self.assertEqual(events, [("run", 9006)])
                 events.clear()
                 failing = Mock()
                 failing.run_task.side_effect = RuntimeError("tasker gone")
