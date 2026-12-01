@@ -85,6 +85,7 @@
     "RuntimeKeyTests.test_no_named_tap_next_to_a_forbidden_word_on_either_frame",
     "RuntimeKeyTests.test_other_named_actions_and_holds_are_refused",
     "RuntimeKeyTests.test_the_quit_guard_cancels_then_decides_again",
+    "RuntimeKeyTests.test_the_named_duck_tap_guards_the_whole_duck_box",
     "RuntimeKeyTests.test_the_tap_carries_the_confirming_frame",
     "ScreenTests.test_anything_uncertain_is_unknown",
     "ScreenTests.test_brightness_is_checked_on_the_matched_icon",

@@ -784,6 +784,22 @@ class RuntimeKeyTests(FreshAndroidState):
                         self.assertIn("共鸣", str(caught.exception))
                 self.assertEqual(len(self.sent(rt)), int(allowed))
 
+    def test_the_named_duck_tap_guards_the_whole_duck_box(self):
+        # The duck is tapped on a point of its artwork, but the danger-word guard still covers its whole box (as
+        # pages.tap_duck): a word within the margin of the box and beyond it from the tap point refuses, on the
+        # deciding frame or only on the confirming frame.
+        from navigation.models import NavigationError
+        paid = [("购买", [0, 100, 25, 20])]  # 5 px left of and 28 px below the box [30,18,54,54]; 45 px from x 70
+        for screens in ([Scripted(duck=True, forbidden=paid)],
+                        [Scripted(duck=True), Scripted(duck=True, forbidden=paid)]):
+            with self.subTest(frames=len(screens)):
+                rt = self.runtime(screens)
+                with android_run(), patch("daily.runtime.active_session", return_value=None):
+                    with self.assertRaises(NavigationError) as caught:
+                        rt.key("menu")
+                self.assertIn("购买", str(caught.exception))
+                self.assertEqual(self.sent(rt), [])
+
     def test_the_tap_carries_the_confirming_frame(self):
         rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
         sources = []
