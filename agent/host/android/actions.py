@@ -138,7 +138,11 @@ LABEL_EDGE = 6  # a clipped glyph of a neighbouring label: within this many pixe
 # frame's recognition (read_screen, confirm_tap, the forbidden-word check) took at most 0.33 s on the 3.0 frames and
 # 0.48 s on the 2.11 ones; the gzip capture takes 0.23-0.28 s on the device and the dispatch's intent write and focus
 # query a few tenths more: about 1 s, with half again as margin. An expiry only means deciding again.
-CONFIRM_DEADLINE_S = 1.5
+# Device session 3 (2026-12-01): through the runner the 奇迹之旅 shortcut expired on all three attempts (no focus
+# change): a capture took about 0.33 s and the shortcut's confirming side (read_screen, confirm_tap with the exposed-
+# control OCR, the guard) about 1.3 s more over the agent's IPC, about 1.6-1.7 s in all; the duck path fitted. 3.0 s,
+# as the survey probe uses, keeps a decision bounded to one confirming frame with margin.
+CONFIRM_DEADLINE_S = 3.0
 NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
          HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
          *(icon.node for icon in SHORTCUT_ICONS.values()), *(icon.tap for icon in SHORTCUT_ICONS.values()))
