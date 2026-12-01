@@ -31,8 +31,18 @@ def hit(box, text=""):
 
 
 MISS = SimpleNamespace(hit=False, box=None, best_result=None)
+
+
+def line_read(text, box):
+    """An OCR result with one text block (its own box), as the full-frame and window OCR return it."""
+    row = SimpleNamespace(text=text, box=box)
+    return SimpleNamespace(hit=True, box=box, best_result=row, filtered_results=[row])
 BANNER_TEXT = "检测到您在该引导停留过长时间，是否跳过该引导？"  # game 3.0's skip-tutorial banner (upstream tutorial.py)
 FORBIDDEN = "MaaNikki_Android_Forbidden"
+# What only actions.read_screen asks for on a HUD frame (the quit dialog, the modal close mark, the duck and the back
+# arrow, the duck's brightness): a shortcut's confirming frame never runs it.
+READ_SCREEN_ONLY = {actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE, actions.HUD_DUCK, actions.BACK_ARROW,
+                    actions.HUD_DUCK_LIT}
 
 # The label row of the observed HUD: label -> (centre x, width), text top at y=64.
 LABELS = {"商城": (657, 36), "共鸣": (727, 36), "奇迹之旅": (798, 70), "活动大厅": (868, 70), "奇想日历": (939, 70),
@@ -664,6 +674,85 @@ class ExposedTests(unittest.TestCase):
             self.assertEqual(len(rt.clicks), 1)
 
 
+class ShortcutConfirmTests(unittest.TestCase):
+    """actions.confirm_shortcut: a shortcut's confirming frame runs only what the tap needs (the top-banner OCR and
+    shortcut_exposed in the deciding window), not read_screen, so the confirming side fits CONFIRM_DEADLINE_S."""
+
+    def plan(self, action="monthly"):
+        decided = Scripted(duck=True)
+        return actions.plan_tap(action, actions.read_screen(decided), decided)
+
+    def test_the_confirming_frame_runs_only_what_the_tap_needs(self):
+        # 奇迹之旅 through pages.tap_shortcut: on the confirming frame the banner OCR, the seven exposed-control calls
+        # and the guard's full-frame OCR (9; before: read_screen twice, 16, then the same 8: 24). The deciding frame
+        # still classifies the screen.
+        deciding, confirming = Scripted(duck=True), Scripted(duck=True)
+        rt = FrameRt([deciding, confirming])
+        self.assertTrue(pages.tap_shortcut(rt, "monthly"))
+        self.assertEqual(len(rt.clicks), 1)
+        nodes = [node for node, _override in confirming.calls]
+        self.assertEqual(len(nodes), 9)
+        self.assertEqual(confirming.calls[0], (actions.HUD_LABEL, {"roi": list(actions.TOP_BANNER_ROI),
+                                                                   "expected": actions.TOP_BANNER_TEXT}))
+        self.assertFalse(READ_SCREEN_ONLY & set(nodes))
+        self.assertNotIn((actions.HUD_LABEL, {"expected": actions.HUD_ROW_TEXT}), confirming.calls)
+        self.assertEqual(nodes.count(FORBIDDEN), 1)
+        self.assertTrue(READ_SCREEN_ONLY <= {node for node, _override in deciding.calls})
+
+    def test_each_shortcut_confirms_where_it_was_decided(self):
+        for action in SHORTCUT_NAMES:
+            with self.subTest(action=action):
+                plan = self.plan(action)
+                recognize = Scripted(duck=True)
+                self.assertEqual(actions.confirm_shortcut(plan, recognize), (plan.target, None))
+                self.assertEqual(actions.confirm_tap(plan, actions.Screen("hud"), Scripted(duck=True)), plan.target)
+                self.assertEqual(len(recognize.calls), 8)
+
+    def test_it_refuses_a_banner_an_unread_banner_an_unexposed_control_or_a_moved_one(self):
+        plan = self.plan()
+
+        class Unread(Scripted):  # the banner OCR alone cannot run
+            def __call__(inner, node, override=None):
+                if node == actions.HUD_LABEL and (override or {}).get("roi") == list(actions.TOP_BANNER_ROI):
+                    inner.calls.append((node, override))
+                    return None
+                return Scripted.__call__(inner, node, override)
+        moved = {**LABELS, "奇迹之旅": (810, 70)}  # 12 px right: still read in the deciding window, still exposed
+        cases = (("banner", Scripted(duck=True, banner=(BANNER_TEXT, [350, 4, 520, 52])), "横幅"),
+                 ("banner check failed", Unread(duck=True), "横幅的检查没能完成"),
+                 ("icon covered", Scripted(duck=True, covered={actions.SHORTCUT_ICONS["monthly"].node}), "不在标签上方"),
+                 ("dimmed by a dialog", Scripted(duck=True, dim_icons=True), "压暗"),
+                 ("text in the label box", Scripted(duck=True, texts=[("领取", [788, 66, 20, 18])]), "标签框里"),
+                 ("quit dialog", Scripted(quit=True, cancel=True, duck=True, dim_icons=True), "压暗"),
+                 ("a page", Scripted(arrow=True), "标签不在原位"),
+                 ("moved", Scripted(duck=True, labels=moved), "不在同一个地方"))
+        for case, recognize, words in cases:
+            with self.subTest(case=case):
+                target, reason = actions.confirm_shortcut(plan, recognize)
+                self.assertIsNone(target)
+                self.assertIn(words, reason)
+                self.assertNotIn(BANNER_TEXT, reason)
+                self.assertNotIn("领取", reason)  # never the OCR'd text
+                if case.startswith("banner"):
+                    self.assertEqual(len(recognize.calls), 1)  # refused before the exposed-control check
+                self.assertIsNone(actions.confirm_tap(plan, actions.Screen("hud"), recognize))
+        self.assertEqual(actions.shortcut_exposed(Scripted(duck=True, labels=moved), "monthly", plan.window_x)[1],
+                         None)
+
+    def test_the_duck_and_the_other_taps_still_read_the_screen(self):
+        decided = Scripted(duck=True)
+        screen = actions.read_screen(decided)
+        plan = actions.plan_tap("menu", screen, decided)
+        recognize = Scripted(duck=True)
+        self.assertEqual(actions.confirm_tap(plan, screen, recognize), plan.target)
+        self.assertTrue(READ_SCREEN_ONLY <= {node for node, _override in recognize.calls})
+        quit = Scripted(quit=True, cancel=True, duck=True, lit=True)  # the quit dialog read first refuses the duck
+        self.assertIsNone(actions.confirm_tap(plan, screen, quit))
+        self.assertEqual([node for node, _override in quit.calls], [actions.QUIT_TITLE, actions.QUIT_CANCEL])
+        with self.assertRaises(pages.LayerMismatch):  # the strict duck tap: unchanged, a quit frame stops it
+            pages.tap_duck(FrameRt([Scripted(duck=True), Scripted(duck=True), quit]))
+
+
 class FrameRt:
     """A runtime whose frames are Scripted recognisers (the last one repeats); taps are recorded."""
     TOUCH_KEY_ATTEMPTS = 3
@@ -875,7 +964,8 @@ class RuntimeKeyTests(FreshAndroidState):
 
     def test_the_strict_shortcut_tap_stops_under_a_top_banner_on_either_frame(self):
         # pages.tap_shortcut (MonthlyPass, WeeklyFreeGifts): the banner on the deciding or only on the confirming
-        # frame stops with that frame, nothing sent; the plain HUD still gets its one tap above 奇迹之旅.
+        # frame stops with that frame, nothing sent; the plain HUD still gets its one tap above 奇迹之旅. The deciding
+        # frame's screen says why; the confirming frame is not classified (actions.confirm_shortcut), its message does.
         banner = Scripted(duck=True, banner=(BANNER_TEXT, [350, 4, 520, 52]))
         for screens, refusing in (([banner], 0), ([Scripted(duck=True), banner], 1)):
             with self.subTest(refusing=refusing):
@@ -885,13 +975,76 @@ class RuntimeKeyTests(FreshAndroidState):
                     pages.tap_shortcut(rt, "monthly")
                 rt.context.run_action_direct.assert_not_called()
                 self.assertIs(caught.exception.frame, self.frames[refusing][0])
-                self.assertIn("横幅", caught.exception.screen.reason)
+                if refusing:
+                    self.assertIsNone(caught.exception.screen)
+                    self.assertIn("横幅", str(caught.exception))
+                    self.assertNotIn(BANNER_TEXT, str(caught.exception))
+                else:
+                    self.assertIn("横幅", caught.exception.screen.reason)
         rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
         with android_run(), patch("daily.runtime.active_session", return_value=None):
             self.assertTrue(pages.tap_shortcut(rt, "monthly"))
         (name, target), = self.sent(rt)
         self.assertEqual(name, "Click")
         self.assertLessEqual(abs(target[0] - 798), 3)
+
+    def test_a_named_shortcut_is_confirmed_without_reading_the_screen_again(self):
+        # Device session 3: the confirming side expired on all three 奇迹之旅 attempts. Runtime.key confirms a shortcut
+        # by actions.confirm_shortcut alone (the banner OCR, the exposed-control check: 8 calls) plus the guard's
+        # full-frame OCR; before, that frame also ran read_screen (8 more). The duck still reads the screen.
+        for name, screens in (("monthly", [Scripted(duck=True), Scripted(duck=True)]),
+                              ("menu", [Scripted(duck=True), Scripted(duck=True)])):
+            with self.subTest(name=name):
+                rt = self.runtime(screens)
+                with android_run(), patch("daily.runtime.active_session", return_value=None):
+                    self.assertTrue(rt.key(name))
+                self.assertEqual(len(self.sent(rt)), 1)
+                deciding, confirming = (screen.calls for screen in screens)
+                self.assertIn(actions.QUIT_TITLE, [node for node, _o in deciding])
+                if name == "monthly":
+                    self.assertEqual(len(confirming), 9)
+                    self.assertFalse(READ_SCREEN_ONLY & {node for node, _o in confirming})
+                else:
+                    self.assertTrue(READ_SCREEN_ONLY <= {node for node, _o in confirming})
+
+    def test_a_named_tap_shares_hints_for_shortcuts(self):
+        # One dict for a shortcut's deciding and confirming guard (pages.locate_word's search order); None for the
+        # duck, whose guard is unchanged.
+        for name, shared in (("monthly", True), ("menu", False)):
+            with self.subTest(name=name):
+                rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
+                with android_run(), patch("daily.runtime.active_session", return_value=None), \
+                        patch.object(pages, "forbidden_word_near", wraps=pages.forbidden_word_near) as guard:
+                    self.assertTrue(rt.key(name))
+                first, second = (call.args[2] for call in guard.call_args_list)
+                if shared:
+                    self.assertIsInstance(first, dict)
+                    self.assertIs(first, second)
+                else:
+                    self.assertEqual((first, second), (None, None))
+
+    def test_the_confirming_side_is_measured_for_the_lead(self):
+        # The runner's performance JSON: "confirm.shortcut" from the confirming capture's request to the dispatch call
+        # (shortcuts only, in Runtime.key and pages.tap_shortcut), "confirm.elapsed" from that request to the
+        # dispatch's last check for every tap confirmed against CONFIRM_DEADLINE_S (the duck's too).
+        import performance
+        for helper, name in (("key", "monthly"), ("key", "menu"), ("strict", "monthly")):
+            with self.subTest(helper=helper, name=name):
+                rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
+                profile = performance.Performance("test", tempfile.gettempdir())
+                token = performance._ACTIVE.set(profile)
+                try:
+                    with android_run(), patch("daily.runtime.active_session", return_value=None):
+                        self.assertTrue(rt.key(name) if helper == "key" else pages.tap_shortcut(rt, name))
+                finally:
+                    performance._ACTIVE.reset(token)
+                stages = profile.snapshot()["stages"]
+                self.assertEqual(stages["confirm.elapsed"]["count"], 1)
+                self.assertLess(stages["confirm.elapsed"]["max_ms"], actions.CONFIRM_DEADLINE_S * 1000)
+                if name == "menu":
+                    self.assertNotIn("confirm.shortcut", stages)
+                else:
+                    self.assertEqual(stages["confirm.shortcut"]["count"], 1)
 
     def test_an_unknown_screen_sends_nothing_and_says_so(self):
         from navigation.models import NavigationError
@@ -1019,6 +1172,79 @@ class ForbiddenWordTests(unittest.TestCase):
         self.assertTrue(pages.hud_label_row("共鸣 奇迹之旅活动大厅奇想日历 无限之心 任务"))
         for text in ("解锁悠远颂歌", "购买等级", "¥6", "共鸣商店", "共鸣解锁悠远颂歌", ""):
             self.assertFalse(pages.hud_label_row(text), text)
+
+    @staticmethod
+    def reader(word_window, clipped=()):
+        """A recogniser for locate_word's windows: the window ``(left, width)`` in ``word_window`` reads the word
+        whole, 10 px inside its right side; a window in ``clipped`` reads it touching its right side (maybe cut);
+        any other window reads nothing. Its calls are the windows tried, in order."""
+        calls = []
+
+        def recognize(node, override=None):
+            left, _y, width, _h = override["roi"]
+            calls.append((left, width))
+            if (left, width) in word_window:
+                return line_read("共鸣", [left + 8, 64, width - 18, 19])
+            if (left, width) in clipped:
+                return line_read("共鸣", [left + 8, 64, width - 10, 19])
+            return MISS
+        recognize.calls = calls
+        return recognize
+
+    def test_a_hint_tries_the_deciding_window_first_and_accepts_alike(self):
+        # The guard on 奇迹之旅's confirming frame (共鸣 merged into the label row, read on its own in up to 20 windows):
+        # the window that read the word on the deciding frame is tried first; nothing else changes.
+        line, box = "共鸣 奇迹之旅活动大厅奇想日历无限之心", [705, 64, 340, 19]
+        lefts, widths = (701, 705), range(48, 86 + 1, 4)
+        order = [(left, width) for left in lefts for width in widths]
+        last = order[-1]
+        plain = self.reader({last})
+        found = pages.locate_word(plain, line, box, 0, "共鸣")
+        self.assertEqual(plain.calls, order)  # without hints: the usual order, every window up to the last
+        hints = {}
+        deciding = self.reader({last})
+        self.assertEqual(pages.locate_word(deciding, line, box, 0, "共鸣", hints), found)
+        self.assertEqual(deciding.calls, order)
+        self.assertEqual(hints, {"共鸣": last})
+        confirming = self.reader({last})
+        self.assertEqual(pages.locate_word(confirming, line, box, 0, "共鸣", hints), found)
+        self.assertEqual(confirming.calls, [last])
+        # The hinted window reads the word touching its side on the confirming frame: not accepted there; the rest
+        # in the usual order gives what no hint gives.
+        for frame in ({order[3]}, set()):
+            with self.subTest(word_window=frame):
+                expected = pages.locate_word(self.reader(frame, clipped={last}), line, box, 0, "共鸣")
+                again = self.reader(frame, clipped={last})
+                self.assertEqual(pages.locate_word(again, line, box, 0, "共鸣", dict(hints)), expected)
+                self.assertEqual(again.calls[0], last)
+                self.assertEqual(again.calls[1:], [window for window in order if window != last][:len(again.calls) - 1])
+        self.assertIsNone(expected)  # no window reads it whole: refused, as without the hint
+        # A word inside the line keeps its left-side condition: a hinted window whose word starts within WORD_EDGE of
+        # its left side does not count.
+        inside, inside_box = "活动大厅共鸣", [600, 64, 120, 19]
+        start = inside.index("共鸣")
+
+        def edge(node, override=None):
+            left, _y, width, _h = override["roi"]
+            edge.calls.append((left, width))
+            return line_read("共鸣", [left + 2, 64, 36, 19])  # 2 px inside the left side
+        edge.calls = []
+        self.assertIsNone(pages.locate_word(edge, inside, inside_box, start, "共鸣", {"共鸣": (660, 52)}))
+        usual = [(left, width) for left in (680 - 19, 680 - pages.WORD_EDGE - 4) for width in widths]
+        self.assertEqual(edge.calls[0], (661, 52))  # the line's own window nearest the hint
+        self.assertEqual(sorted(edge.calls), sorted(usual))  # the same windows, each once
+
+    def test_the_hint_is_shared_by_one_shortcut_taps_guard_calls_only(self):
+        # pages.tap_shortcut passes one fresh dict to the deciding and the confirming guard of a tap; the strict duck
+        # tap passes none (the usual order). Runtime.key: RuntimeKeyTests.test_a_named_tap_shares_hints_for_shortcuts.
+        with patch.object(pages, "forbidden_word_near", wraps=pages.forbidden_word_near) as guard:
+            self.assertTrue(pages.tap_shortcut(FrameRt([Scripted(duck=True)]), "monthly"))
+        first, second = (call.args[2] for call in guard.call_args_list)
+        self.assertIsInstance(first, dict)
+        self.assertIs(first, second)
+        with patch.object(pages, "forbidden_word_near", wraps=pages.forbidden_word_near) as guard:
+            self.assertTrue(pages.tap_duck(FrameRt([Scripted(duck=True)])))
+        self.assertEqual([len(call.args) for call in guard.call_args_list], [2, 2])
 
     def test_the_word_list_is_the_nodes(self):
         from host.android import pages

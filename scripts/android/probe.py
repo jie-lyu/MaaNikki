@@ -1544,7 +1544,8 @@ class HudTap:
         m = _android()
         fresh = m.actions.read_screen(recognize)
         result = {"kind": fresh.kind}
-        # The confirming frame's first reading decides, as in tap_shortcut: another screen stops before confirm_tap.
+        # The confirming frame is classified first (stricter than tap_shortcut and Runtime.key, which confirm a
+        # shortcut by actions.confirm_shortcut alone): another screen stops before confirm_tap.
         if fresh.kind != "hud":
             return {**result, "refused": "the confirming frame is not the HUD", "detail": fresh.reason}
         target = m.actions.confirm_tap(decided["_plan"], decided["_screen"], recognize)

@@ -621,7 +621,15 @@ class Runtime:
                 if state.stop_requested():
                     return False
                 # The deciding frame's expiry (gestures only): the last check, so no I/O above can outlast it.
-                if not_after is not None and wall_time.monotonic() > not_after:
+                checked = wall_time.monotonic()
+                if not_after is not None and send is None and not movement:
+                    # A tap or swipe confirmed on a fresh frame (pages.py, Runtime._touch_key; its not_after is the
+                    # confirming capture's request + CONFIRM_DEADLINE_S): the time from that request to this check,
+                    # sent or expired, so the performance JSON's max_ms is the worst case against the deadline.
+                    from host.android.actions import CONFIRM_DEADLINE_S
+                    from performance import record
+                    record("confirm.elapsed", CONFIRM_DEADLINE_S - (not_after - checked))
+                if not_after is not None and checked > not_after:
                     from host.android.gesture import DecisionExpired
                     raise DecisionExpired(f"安卓模拟器上的「{action}」依据的截图已经超过了有效时间，没有发送；要在新截图上重新判断。")
                 sent = True
@@ -812,8 +820,8 @@ class Runtime:
         def sent_so_far():
             return f"已点过 {guard_taps} 次退出确认框的「取消」" if guard_taps else "没有发送任何输入"
 
-        def refuse_near_forbidden(recognize, target):
-            word = pages.forbidden_word_near(recognize, target)
+        def refuse_near_forbidden(recognize, target, hints):
+            word = pages.forbidden_word_near(recognize, target, hints)
             if word:
                 raise NavigationError(f"「{actions.ACTION_NAMES[name]}」要点的地方旁边有「{word}」，没有点，"
                                       f"{sent_so_far()}，任务停止。")
@@ -843,24 +851,29 @@ class Runtime:
                 x, y, w, h = screen.targets["duck"]
                 tol = actions.CONFIRM_TOLERANCE
                 guard_area = [x, y, w, h]
-            refuse_near_forbidden(recognize, guard_area)
+            # A shortcut's guard: its word windows on the deciding frame are tried first on the confirming one.
+            hints = {} if plan.key == "label" else None
+            refuse_near_forbidden(recognize, guard_area, hints)
             if plan.key == "duck":
                 guard_area = [max(0, x - tol), max(0, y - tol), w + 2 * tol, h + 2 * tol]
             # Right before sending: the same screen with the same thing in the same place on a fresh frame, which
-            # the tap then carries, so a page that changed during the (long) search is not tapped. The confirmation
+            # the tap then carries, so a page that changed during the (long) search is not tapped (a shortcut: only
+            # what its tap needs, actions.confirm_shortcut, without reading the screen again). The confirmation
             # stands for CONFIRM_DEADLINE_S from that capture's request: past it at the dispatch's last check
-            # (under the input lock), nothing is sent and this decides again on new frames.
-            not_after = wall_time.monotonic() + actions.CONFIRM_DEADLINE_S
-            confirming = self._fresh_device_frame()
-            if confirming is None:
-                return False
-            recognize_confirming = self._recognizer_on(confirming)
-            target = actions.confirm_tap(plan, screen, recognize_confirming)
-            # Both frames must still carry the current focus generation and epoch: a loss observed at any point
-            # since the decision began voids it (the dispatch then rechecks the confirming frame under its lock).
-            if target is None or not (self._frame_still_valid(decided) and self._frame_still_valid(confirming)):
-                continue
-            refuse_near_forbidden(recognize_confirming, guard_area if plan.key == "duck" else target)
+            # (under the input lock), nothing is sent and this decides again on new frames. A shortcut's
+            # confirming side, up to the dispatch call, is recorded as "confirm.shortcut".
+            with measure("confirm.shortcut") if plan.key == "label" else nullcontext():
+                not_after = wall_time.monotonic() + actions.CONFIRM_DEADLINE_S
+                confirming = self._fresh_device_frame()
+                if confirming is None:
+                    return False
+                recognize_confirming = self._recognizer_on(confirming)
+                target = actions.confirm_tap(plan, screen, recognize_confirming)
+                # Both frames must still carry the current focus generation and epoch: a loss observed at any point
+                # since the decision began voids it (the dispatch then rechecks the confirming frame under its lock).
+                if target is None or not (self._frame_still_valid(decided) and self._frame_still_valid(confirming)):
+                    continue
+                refuse_near_forbidden(recognize_confirming, guard_area if plan.key == "duck" else target, hints)
             try:
                 if not self.action("Click", target=target, source_frame=confirming, _not_after=not_after):
                     return False

@@ -198,10 +198,12 @@ def plan_shortcut(action, screen, recognize):
     return actions.Plan(list(found.box[:2]), "label", True, "商城", SHORTCUT[0])
 
 
-def confirm_shortcut(plan, screen, recognize):
-    """actions.confirm_tap for the scripted HUD: only a frame that shows the shortcut in the same place."""
+def confirm_shortcut(plan, recognize):
+    """actions.confirm_shortcut for the scripted HUD: only a frame that shows the shortcut in the same place."""
     found = recognize(SHORTCUT_MARK)
-    return list(found.box[:2]) if actions._hit(found) and list(found.box[:2]) == plan.target else None
+    if actions._hit(found) and list(found.box[:2]) == plan.target:
+        return list(found.box[:2]), None
+    return None, "「商城」的标签不在原位，没有点"
 
 
 def play(game):
@@ -209,9 +211,19 @@ def play(game):
                          _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
                          diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.action)
     rt.log = rt.logs.append
+    # pages.tap_shortcut captures its confirming frame without reading the screen: the next scripted frame, recognised
+    # by its own recogniser (its screen is not looked at).
+    captured = []
+
+    def capture():
+        _screen, frame, recognize = game.screen_now(rt)
+        captured.append((frame, recognize))
+        return frame
+    rt._fresh_device_frame = capture
+    rt._recognizer_on = lambda frame: next(recognize for shown, recognize in reversed(captured) if shown is frame)
     with patch.object(pages, "screen_now", side_effect=game.screen_now), \
             patch.object(actions, "plan_tap", side_effect=plan_shortcut), \
-            patch.object(actions, "confirm_tap", side_effect=confirm_shortcut), \
+            patch.object(actions, "confirm_shortcut", side_effect=confirm_shortcut), \
             patch.object(shop, "keep_frame") as kept, \
             patch("time.monotonic", side_effect=itertools.count(0, .25).__next__):
         outcome = shop.run(rt)

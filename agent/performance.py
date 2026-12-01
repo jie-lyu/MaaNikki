@@ -76,6 +76,13 @@ def count(name, amount=1):
         profile.counters[name] = profile.counters.get(name, 0)+amount
 
 
+def record(name, seconds):
+    """One duration measured elsewhere (e.g. from a deadline), as a stage like measure's."""
+    profile = _ACTIVE.get()
+    if profile is not None:
+        profile.record(name, seconds)
+
+
 @contextmanager
 def measure(name):
     profile = _ACTIVE.get()

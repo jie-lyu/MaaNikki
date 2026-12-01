@@ -106,7 +106,16 @@
     "ExposedTests.test_the_tap_point_lies_on_verified_artwork",
     "ExposedTests.test_the_strict_duck_tap_sends_the_point_verified_on_the_confirming_frame",
     "ExposedTests.test_a_confirmed_tap_carries_its_deadline_and_an_expired_one_is_decided_again",
-    "RuntimeKeyTests.test_a_named_hud_tap_whose_confirmation_expired_sends_nothing"
+    "RuntimeKeyTests.test_a_named_hud_tap_whose_confirmation_expired_sends_nothing",
+    "ShortcutConfirmTests.test_the_confirming_frame_runs_only_what_the_tap_needs",
+    "ShortcutConfirmTests.test_each_shortcut_confirms_where_it_was_decided",
+    "ShortcutConfirmTests.test_it_refuses_a_banner_an_unread_banner_an_unexposed_control_or_a_moved_one",
+    "ShortcutConfirmTests.test_the_duck_and_the_other_taps_still_read_the_screen",
+    "RuntimeKeyTests.test_a_named_shortcut_is_confirmed_without_reading_the_screen_again",
+    "RuntimeKeyTests.test_a_named_tap_shares_hints_for_shortcuts",
+    "RuntimeKeyTests.test_the_confirming_side_is_measured_for_the_lead",
+    "ForbiddenWordTests.test_a_hint_tries_the_deciding_window_first_and_accepts_alike",
+    "ForbiddenWordTests.test_the_hint_is_shared_by_one_shortcut_taps_guard_calls_only"
    ],
    "known_failures": [],
    "skips": []
@@ -362,7 +371,7 @@
    "tests": [
     "FadingTests.test_a_dimmed_arrow_or_duck_alone",
     "FrameworkTests.test_the_mail_page_is_one_page_whatever_spacing_ocr_reads_in_its_title",
-    "HudEntryTests.test_a_quit_dialog_read_first_on_the_confirming_frame_is_final",
+    "HudEntryTests.test_a_quit_dialog_on_the_confirming_frame_stops_with_that_frame",
     "HudEntryTests.test_the_duck_is_guarded_around_the_whole_icon_on_both_frames",
     "MailboxTests.test_a_disabled_button_means_nothing_to_claim",
     "MailboxTests.test_a_fatal_device_error_sends_nothing_more",

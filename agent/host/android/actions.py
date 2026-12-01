@@ -141,7 +141,11 @@ LABEL_EDGE = 6  # a clipped glyph of a neighbouring label: within this many pixe
 # Device session 3 (2026-12-01): through the runner the 奇迹之旅 shortcut expired on all three attempts (no focus
 # change): a capture took about 0.33 s and the shortcut's confirming side (read_screen, confirm_tap with the exposed-
 # control OCR, the guard) about 1.3 s more over the agent's IPC, about 1.6-1.7 s in all; the duck path fitted. 3.0 s,
-# as the survey probe uses, keeps a decision bounded to one confirming frame with margin.
+# as the survey probe uses, keeps a decision bounded to one confirming frame with margin. Since then a shortcut's
+# confirming frame runs confirm_shortcut instead of read_screen and confirm_tap, and the guard's word windows try the
+# deciding frame's window first (pages.locate_word's hints); the runner's performance JSON records that side as
+# "confirm.shortcut" and the time from the confirming capture's request to the dispatch's last check as
+# "confirm.elapsed" (Runtime._dispatch_touch).
 CONFIRM_DEADLINE_S = 3.0
 NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
          HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
@@ -215,11 +219,9 @@ def read_screen(recognize) -> Screen:
             return Screen("unknown", reason="大世界的鸭子图标被压暗了，前面可能有认不出的弹窗")
         if not _hit(recognize(HUD_LABEL, {"expected": HUD_ROW_TEXT})):
             return Screen("unknown", reason="看到了大世界的鸭子图标，但读不出快捷栏的文字（文字识别可能不可用）")
-        banner = recognize(HUD_LABEL, {"roi": list(TOP_BANNER_ROI), "expected": TOP_BANNER_TEXT})
-        if banner is None:
-            return Screen("unknown", reason="大世界顶部横幅的检查没能完成")
-        if _hit(banner):
-            return Screen("unknown", reason="大世界顶部有像「是否跳过该引导」的横幅，快捷入口的点可能落在横幅上，什么都没点")
+        banner = top_banner(recognize)
+        if banner:
+            return Screen("unknown", reason=banner)
         return Screen("hud", {"duck": _box(duck)})
     if _hit(arrow) and not _hit(duck):
         if not _hit(recognize(BACK_ARROW_LIT, {"roi": _box(arrow)})):
@@ -229,6 +231,17 @@ def read_screen(recognize) -> Screen:
             return Screen("unknown", reason="看到了返回箭头，但读不出页面标题（文字识别可能不可用）")
         return Screen("page", {"back": _box(arrow)}, title=_text(page_title))
     return Screen("unknown", reason="认不出当前画面（既不是大世界也不是带返回箭头的页面）")
+
+
+def top_banner(recognize) -> str:
+    """"" when OCR over the top strip (TOP_BANNER_ROI) reads none of the skip-tutorial banner's wording, else why
+    nothing may be tapped: the banner seen, or the check not run (one OCR call)."""
+    banner = recognize(HUD_LABEL, {"roi": list(TOP_BANNER_ROI), "expected": TOP_BANNER_TEXT})
+    if banner is None:
+        return "大世界顶部横幅的检查没能完成"
+    if _hit(banner):
+        return "大世界顶部有像「是否跳过该引导」的横幅，快捷入口的点可能落在横幅上，什么都没点"
+    return ""
 
 
 def _label_roi(label, x):
@@ -513,22 +526,44 @@ def same_title(first: str, second: str) -> bool:
     return re.sub(r"\s", "", first or "") == re.sub(r"\s", "", second or "")
 
 
+def confirm_shortcut(plan: Plan, recognize):
+    """``(target, None)``: the target of the shortcut ``plan`` (key "label", decided on a HUD frame by read_screen and
+    plan_tap) seen again on a fresh frame, else ``(None, reason)``, a short reason naming the control, never the OCR'd
+    text. ``recognize`` runs on the fresh frame. The confirming side has to reach the dispatch within
+    CONFIRM_DEADLINE_S over the agent's IPC, so this frame is not classified again (read_screen); it runs only what
+    the tap itself needs: the top-banner OCR (top_banner: 3.0's skip-tutorial banner puts its confirm button where 奇迹
+    之旅 is) and shortcut_exposed in the deciding window (the label in that window, its own icon in place above it at
+    full brightness, so a dialog's dim layer refuses, no other text in the icon or the label box, the tap region on
+    the icon's artwork with its tint), its point within CONFIRM_TOLERANCE of the decided one. Not read again here:
+    the quit dialog and the modal close mark (a dialog dims the icon), the duck and the back arrow, and the HUD label
+    row as a whole."""
+    action = next((name for name, label in HUD_SHORTCUTS.items() if label == plan.label), None)
+    if plan.key != "label" or action is None:
+        return None, "要点的快捷入口认不出，没有点"
+    banner = top_banner(recognize)
+    if banner:
+        return None, banner
+    # Read again in the same window as when deciding, so an unchanged strip reads the same; both coordinates are then
+    # compared, and the shortcut must be exposed on this frame too.
+    found, reason = shortcut_exposed(recognize, action, plan.window_x)
+    if reason:
+        return None, reason
+    if not _near(found, plan.target):
+        return None, f"「{plan.label}」快捷入口和刚才看到的不在同一个地方，没有点"
+    return found, None
+
+
 def confirm_tap(plan: Plan, screen: Screen, recognize):
     """The target of ``plan`` (decided on ``screen``) as seen again on a fresh frame, or None when that frame does
-    not show the same screen with the same thing in the same place. ``recognize`` runs on the fresh frame."""
+    not show the same screen with the same thing in the same place. ``recognize`` runs on the fresh frame. A shortcut
+    (key "label") is confirmed by confirm_shortcut alone, without reading the screen again."""
+    if plan.key == "label":
+        return confirm_shortcut(plan, recognize)[0]
     fresh = read_screen(recognize)
     if fresh.kind != screen.kind or not same_title(fresh.title, screen.title):  # e.g. 设置 and 地图: one arrow place
         return None
     if plan.key == "minimap":
         return plan.target
-    if plan.key == "label":
-        # Read again in the same window as when deciding, so an unchanged strip reads the same; both coordinates
-        # are then compared, and the shortcut must be exposed on this frame too.
-        action = next((name for name, label in HUD_SHORTCUTS.items() if label == plan.label), None)
-        if action is None:
-            return None
-        found, _reason = shortcut_exposed(recognize, action, plan.window_x)
-        return found if _near(found, plan.target) else None
     if plan.key == "duck":  # the point again on the fresh frame's duck, exposed there too
         if "duck" not in fresh.targets:
             return None

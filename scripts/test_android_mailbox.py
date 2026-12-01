@@ -474,17 +474,21 @@ class HudEntryTests(unittest.TestCase):
             self.assertTrue(pages.tap_duck(rt))
         self.assertEqual(rt.clicks, [("Click", [70, 58])])
 
-    def test_a_quit_dialog_read_first_on_the_confirming_frame_is_final(self):
-        # confirm_tap would read the same image again; a second reading of the HUD must not overrule the first.
+    def test_a_quit_dialog_on_the_confirming_frame_stops_with_that_frame(self):
+        # The confirming frame is not classified again (its screen is not read): the shortcut's own confirmation
+        # (actions.confirm_shortcut: the banner check, then the label and its icon in place) refuses the quit dialog's
+        # frame, and the run stops with it, nothing sent, never deciding again.
         plan = actions.Plan([785, 30, 30, 30], "label", True, "奇迹之旅", 800)
         rt = Rt([(HUD, {}), (QUIT, {})])
-        with scripted(rt), patch.object(pages.actions, "plan_tap", return_value=plan), \
-                patch.object(pages.actions, "confirm_tap", return_value=plan.target) as confirm:
+        with scripted(rt) as read, patch.object(pages.actions, "plan_tap", return_value=plan), \
+                patch.object(pages.actions, "confirm_shortcut", wraps=actions.confirm_shortcut) as confirm:
             with self.assertRaises(pages.FrameMismatch) as caught:
                 pages.tap_shortcut(rt, "monthly")
-        confirm.assert_not_called()
+        self.assertEqual(read.call_count, 1)  # the deciding frame only
+        confirm.assert_called_once()
         self.assertEqual(rt.clicks, [])
         self.assertIs(caught.exception.frame, rt.served[1][0])
+        self.assertIsNone(caught.exception.screen)
 
 
 class StartFromMailTests(unittest.TestCase):
