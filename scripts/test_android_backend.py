@@ -297,6 +297,7 @@ class TargetTests(FreshAndroidState):
         self.assertTrue(target.foreground())
         self.assertFalse(target.minimized())
         self.assertFalse(target.hung())
+        self.assertEqual(target.hung_details(), {"backend": "android", "serial": target.serial, "hung": False})
         self.assertFalse(target.bring_to_foreground(controller))
         self.assertEqual(target.focus_details()["focused_package"], "com.papegames.infinitynikki")
         self.assertTrue(target.capture_requires_foreground)  # another Android app in front is not the game
@@ -647,8 +648,9 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
                     self.request_stop()  # the stop is published while held inputs are released
             held = Held()
             session.inputs.add(held)
-            adapter = SimpleNamespace(stopped=lambda: False, target=SimpleNamespace(exists=lambda: True),
-                                      hung=lambda: False)
+            # The pause reads minimized() too (upstream v0.9.38); AndroidTarget.minimized() is always False.
+            adapter = SimpleNamespace(stopped=lambda: False, hung=lambda: False,
+                                      target=SimpleNamespace(exists=lambda: True, minimized=lambda: False))
             with patch("task_control.wall_time.sleep", side_effect=AssertionError), self.assertRaises(TaskStopped):
                 session._wait_until(adapter, lambda: False, "游戏已离开前台，任务暂停", "继续", check_hung=False,
                                     bring_back=False)
@@ -666,8 +668,9 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
             session = ForegroundSession(SimpleNamespace(tasker=SimpleNamespace(stopping=False),
                                                         get_node_data=Mock(return_value={})))
             session.notify = Mock()
-            adapter = SimpleNamespace(stopped=lambda: False, target=SimpleNamespace(exists=lambda: True),
-                                      hung=lambda: False)
+            # The pause reads minimized() too (upstream v0.9.38); AndroidTarget.minimized() is always False.
+            adapter = SimpleNamespace(stopped=lambda: False, hung=lambda: False,
+                                      target=SimpleNamespace(exists=lambda: True, minimized=lambda: False))
             with patch("task_control.wall_time.monotonic", side_effect=lambda: clock.now), \
                     patch("task_control.wall_time.sleep", side_effect=lambda s: setattr(clock, "now", clock.now + .1)), \
                     self.assertRaises(TaskStopped):
@@ -685,8 +688,9 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
             self.state.stop_request().unlink()
             session = ForegroundSession(SimpleNamespace(tasker=SimpleNamespace(stopping=False)))
             session.notify = Mock()
-            adapter = SimpleNamespace(stopped=lambda: False, target=SimpleNamespace(exists=lambda: True),
-                                      hung=lambda: False)
+            # The pause reads minimized() too (upstream v0.9.38); AndroidTarget.minimized() is always False.
+            adapter = SimpleNamespace(stopped=lambda: False, hung=lambda: False,
+                                      target=SimpleNamespace(exists=lambda: True, minimized=lambda: False))
             sleeps = []
 
             def sleep(seconds):

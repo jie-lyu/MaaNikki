@@ -362,6 +362,11 @@ class AndroidTarget:
     def hung(self) -> bool:
         return False
 
+    def hung_details(self) -> dict:
+        """The Target protocol's hung-stop evidence (upstream v0.9.38); never reached while hung() is always False.
+        No device read: the serial only."""
+        return {"backend": "android", "serial": self.serial, "hung": False}
+
     def bring_to_foreground(self, controller) -> bool:
         return False  # never start, resume or switch apps on the device
 
