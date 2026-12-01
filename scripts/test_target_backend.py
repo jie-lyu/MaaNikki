@@ -369,7 +369,9 @@ class CallSiteGuardTests(unittest.TestCase):
         functions = re.findall(r"^def (\w+)\(.*?(?=^def |\Z)", source, flags=re.S | re.M)
         bodies = dict(zip(functions, re.split(r"^def \w+\(", source, flags=re.M)[1:]))
         users = sorted(name for name, body in bodies.items() if re.search(r"\bplatform_backend\(\)", body))
-        self.assertEqual(users, ["clipboard", "controller_backend", "credential_store", "game_backend"])
+        # glyph_renderer_class: the desktop's font renderer for OCR name matching (no game input or window).
+        self.assertEqual(users, ["clipboard", "controller_backend", "credential_store", "game_backend",
+                                 "glyph_renderer_class"])
 
 
 if __name__ == "__main__":

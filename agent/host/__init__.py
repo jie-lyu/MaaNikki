@@ -690,8 +690,9 @@ def launch_window_probes():
 
 
 def window_process_identity(handle) -> tuple[int, int] | None:
-    """(process id, creation time) of the process owning a game window, or None where this desktop cannot tell."""
-    if platform_backend() != "win32":
+    """(process id, creation time) of the process owning a game window, or None where the game target cannot tell
+    (decided by the game target, as every game-window query: an Android target has no window)."""
+    if game_backend() != "win32":
         return None
     from host.win32.process import window_process_identity as identity
     return identity(handle)
