@@ -139,7 +139,8 @@ class TaskListTests(unittest.TestCase):
                 self.assertFalse(host.task_entry_supported(entry))
             self.assertEqual(host.task_refusal_reason("MaaNikki_Crown"), "安卓模拟器暂不开放这个任务，已跳过。")
             self.assertEqual(host.task_start_notice("MaaNikki_AndroidCheck"),
-                             "本任务尚未在安卓模拟器上验证（试用）：只截图和识别，不向游戏发送任何输入。")
+                             "本任务尚未在安卓模拟器上验证（试用）：游戏 2.11 的手机客户端上最后一次在设备上跑是 2026-11-26，"
+                             "游戏 3.0 更新后没有再跑过。只截图和识别，不向游戏发送任何输入。")
             self.assertIsNone(host.task_start_notice("MaaNikki_Crown"))
 
     def test_an_unreadable_list_runs_nothing(self):
