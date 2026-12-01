@@ -25,25 +25,32 @@ content shows is told by 星光小铺 and the colour of the panel's large star i
 
 The circles: not yet reached, a navy face with a white gift; reached and not claimed (seen once, 100 on 朝夕心愿), a
 larger peach face with a gold rim and a white gift, joined to the score star by a gold line; claimed (device run 2, the
-same circle after its claim), a bronze face with a cream check mark over the faded gift (circle_look has the numbers).
-Device run 2: the tap on the lit circle brought up the 「恭喜获得」 layer, closed by the one tap at DISMISS_POINT; the
-circle then read claimed, with its reward preview (three items, ~[925,398,245,95], left of the circle) left open
-beside it (a back arrow then leaves the page as usual, run 3). Never seen: two or more lit circles at once (whether a
-tap on the next circle claims it while a preview is open), and 星海拾光 with anything lit.
-The score agrees with the circles: the circles up to score/100 are reached, the rest are not; a view that disagrees
-or shows a circle of any other look is not acted on (it stops, with the frame, once the page has had time to settle).
+same circle after its claim; game 3.0, device session 3c, the same look), a bronze face with a cream check mark over
+the faded gift (circle_look has the numbers). Device run 2 and session 3c (3.0): the tap on the lit circle brought up
+the 「恭喜获得」 layer, closed by the one tap at DISMISS_POINT; the circle then read claimed, with its reward preview
+(three item tiles in a dark frame, ~[925,399,245,88], left of the circle) left open beside it (2.11: a back arrow then
+left the page as usual, run 3; not yet seen on 3.0). On 3.0 that preview covers the score's digits and pointer (the
+pointer is not found: preview_open, read_view). Never seen: two or more lit circles at once (whether a tap on the next
+circle claims it while a preview is open: the task stops after the first claim when a preview is open), 星海拾光 with
+anything lit, and 每日灵感 reopened after a claim on 3.0 (the claimed circle with the pointer beside it).
+The score agrees with the circles: the circles up to score/100 are reached (lit or claimed), the rest are not; a view
+that disagrees, has its score covered by a preview, or shows a circle of any other look is not acted on (it stops,
+with the frame, once the page has had time to settle). After a claim only, a score covered by the preview of the
+claimed circle is explained when the score before the claim put the pointer beside that very circle (claim).
 
 Every tap is decided and confirmed on two fresh focus-confirmed frames showing the whole expected state (pages
 helpers with retry=False), never next to a forbidden word (pages.FORBIDDEN) or a DAILY_WORDS word; a claim tap is
 never repeated. After a claim, the frames must show the same view with that circle still lit (not yet), that circle
-claimed (success once settled), the 「恭喜获得」 layer with 每日灵感 on that tab beneath it (one tap at DISMISS_POINT;
-layer_over_tab on every frame that shows the layer, before and after that tap, and on both tap frames) or, briefly,
+claimed (success once settled; the score read as before or covered by that circle's preview), the 「恭喜获得」
+layer with 每日灵感 on that tab beneath it (one tap at DISMISS_POINT; layer_over_tab on every frame that shows the layer, before and after that tap, and on both tap frames) or, briefly,
 nothing recognised; the first frame that is anything else (a reward layer over anything else among them) stops the
 task with that frame saved and nothing more sent. On the way back, the 每日灵感 back arrow needs that tab on the frame
 that decides and on both tap frames; while it takes effect, another tab or a reward layer stops; and the frame that
 shows the page gone must itself be 奇想日历 or the HUD. A start on 每日灵感 goes back by the arrow bound to the tab the
-start frame showed, with the same wait (to_hud). Wherever a tab is required (settling, after a claim), a frame of
-每日灵感 showing another tab stops even when its score cannot be read (shown_tab does not need the score).
+start frame showed, with the same wait (to_hud): also with a reward preview open (shown_tab does not read the score;
+session 3c left the game there), and a page that does not leave after that one arrow is refused with its frame.
+Wherever a tab is required (settling, after a claim), a frame of 每日灵感 showing another tab stops even when its
+score cannot be read (shown_tab does not need the score).
 """
 from __future__ import annotations
 
@@ -87,6 +94,16 @@ CIRCLE_HALF = 26  # CIRCLE_LIT's region around a circle's centre
 # hang right beside a circle (3.0 frames: 「100」 at y ~362, next to the 200 circle), hence the pointer first.
 SCORE_DIGITS_LEFT = 1086
 POINTER_ROW_SLACK = 10
+# The reward preview a tap on a circle opens left of it (game 3.0, device session 3c: three item tiles in a dark frame
+# ~[925,399,245,88] beside the claimed 100 circle at y 429, left open after the claim and the layer). Its frame is
+# told by three thin light lines, each pixel PREVIEW_LINE brighter than both pixels 3 px away across the line: the top
+# (y = circle + PREVIEW_TOP) and the bottom (circle + PREVIEW_BOTTOM) along x PREVIEW_SPAN, the right (x PREVIEW_RIGHT)
+# along y top + 5 to bottom - 4; each searched PREVIEW_SLACK px either way. Session 3c's two frames: top 0.80-0.82,
+# bottom 1.00, right 0.90-1.00 of the line (the left side, 0.47-0.50, shows the background through and is not used);
+# the 15 每日灵感 frames of session 2 without a preview: no row of y 385-500 reaches 0.3, no column of x 910-1185 0.45.
+# Only the 100 circle's preview has been seen; the others are assumed at the same offsets.
+PREVIEW_TOP, PREVIEW_BOTTOM, PREVIEW_RIGHT, PREVIEW_SPAN = -30, 57, 1169, (932, 1160)
+PREVIEW_LINE, PREVIEW_SHARE, PREVIEW_SLACK = 25, .6, 2
 LOCKED, LIT, CLAIMED, UNKNOWN = "locked", "lit", "claimed", "unknown"
 LOOK_NAMES = {LOCKED: "未达成", LIT: "可领取", CLAIMED: "已领取", UNKNOWN: "认不出"}
 SETTLE_SECONDS = 1.0
@@ -185,27 +202,66 @@ def circle_look(frame, index) -> str:
     return UNKNOWN
 
 
+def _line_share(value, horizontal, at, span) -> float:
+    """The best share, within PREVIEW_SLACK of ``at``, of a line's pixels brighter by PREVIEW_LINE than both pixels 3 px
+    away across it (a row at y ``at`` over x ``span``, or a column at x ``at`` over y ``span``)."""
+    best = 0.
+    for pos in range(at - PREVIEW_SLACK, at + PREVIEW_SLACK + 1):
+        if horizontal:
+            line, before, after = (value[y, span[0]:span[1]] for y in (pos, pos - 3, pos + 3))
+        else:
+            line, before, after = (value[span[0]:span[1], x] for x in (pos, pos - 3, pos + 3))
+        best = max(best, float((line - np.maximum(before, after) >= PREVIEW_LINE).mean()))
+    return best
+
+
+def preview_measures(frame, index):
+    """``(top, bottom, right)``: the shares of the reward preview's frame lines beside circle ``index``."""
+    y = CIRCLE_YS[index]
+    top, bottom = y + PREVIEW_TOP, y + PREVIEW_BOTTOM
+    y0, x0 = top - PREVIEW_SLACK - 3, PREVIEW_SPAN[0]  # a band around the frame lines, in its own coordinates
+    band = frame[y0:bottom + PREVIEW_SLACK + 4, x0:PREVIEW_RIGHT + PREVIEW_SLACK + 4]
+    value = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)[..., 2].astype(int)
+    span = (0, PREVIEW_SPAN[1] - x0)
+    return (_line_share(value, True, top - y0, span), _line_share(value, True, bottom - y0, span),
+            _line_share(value, False, PREVIEW_RIGHT - x0, (top + 5 - y0, bottom - 4 - y0)))
+
+
+def preview_open(frame, index) -> bool:
+    """The reward preview of circle ``index`` open beside it, positively (all three frame lines)."""
+    return all(share >= PREVIEW_SHARE for share in preview_measures(frame, index))
+
+
 def circle_roi(index):
     return [CIRCLE_X - CIRCLE_HALF, CIRCLE_YS[index] - CIRCLE_HALF, 2 * CIRCLE_HALF, 2 * CIRCLE_HALF]
 
 
 @dataclass(frozen=True)
 class View:
-    """One frame of 每日灵感 settled on one tab: the tab, the score and the five circles' looks (index 0: 100 points)."""
+    """One frame of 每日灵感 settled on one tab: the tab, the score, the five circles' looks (index 0: 100 points) and
+    the circle whose reward preview is open (None: none). The score is None when no pointer was found while a preview
+    is open: it may be under the preview (session 3c), so it is not read as 0."""
     tab: str
-    score: int
+    score: int | None
     circles: tuple
+    preview: int | None = None
 
     def consistent(self) -> bool:
-        """The circles agree with the score: the first score/100 reached, the rest not reached. Reached means lit:
-        game 3.0 has not shown a claimed circle, so the 2.11 claimed look (CLAIMED) is not accepted as reached either;
-        a view with it never settles, authorizes no claim and no tab switch (Codex refit review round 2, finding 2)."""
+        """The circles agree with the score: the first score/100 reached (lit, or claimed: the 2.11 look, which game
+        3.0 showed the same in device session 3c), the rest not reached. A covered score never agrees: such a view
+        never settles, authorizes no claim and no tab switch."""
+        if self.score is None:
+            return False
         reached = self.score // 100
-        return all(look == LIT for look in self.circles[:reached]) \
+        return all(look in (LIT, CLAIMED) for look in self.circles[:reached]) \
             and all(look == LOCKED for look in self.circles[reached:])
 
+    def score_text(self) -> str:
+        return "被奖励预览挡住" if self.score is None else str(self.score)
+
     def describe(self) -> str:
-        return "、".join(f"{(index + 1) * 100} 分{LOOK_NAMES[look]}" for index, look in enumerate(self.circles))
+        text = "、".join(f"{(index + 1) * 100} 分{LOOK_NAMES[look]}" for index, look in enumerate(self.circles))
+        return text if self.preview is None else f"{text}（{(self.preview + 1) * 100} 分的奖励预览开着）"
 
 
 def read_score(recognize):
@@ -246,14 +302,17 @@ def shown_tab(frame, recognize) -> str | None:
 
 def read_view(frame, recognize) -> View | None:
     """The page's state on a frame already recognised as 每日灵感, or None when it is not settled on exactly one tab
-    with that tab's content, the reward column's label and a score showing."""
+    with that tab's content, the reward column's label and a score showing (or, with a preview open, no pointer found:
+    score None, View has the rule)."""
     mode = shown_tab(frame, recognize)
     if mode is None or not actions._hit(recognize(REFRESH)):
         return None
     score = read_score(recognize)
     if score is None:
         return None
-    return View(mode, score, tuple(circle_look(frame, index) for index in range(len(CIRCLE_YS))))
+    preview = next((index for index in range(len(CIRCLE_YS)) if preview_open(frame, index)), None)
+    return View(mode, None if score == 0 and preview is not None else score,
+                tuple(circle_look(frame, index) for index in range(len(CIRCLE_YS))), preview)
 
 
 def daily_word_near(recognize, box) -> str | None:
@@ -421,7 +480,8 @@ def settle(rt, mode) -> View | None:
         if time.monotonic() - start >= OPEN_WAIT:
             if stable is None:
                 raise Stop(f"{NAMES[mode]}页面一直没有停稳", [frame])
-            raise Stop(f"{NAMES[mode]}的积分和奖励圆圈对不上或认不出（积分 {stable.score}；{stable.describe()}）", [frame])
+            raise Stop(f"{NAMES[mode]}的积分和奖励圆圈对不上或认不出（积分 {stable.score_text()}；{stable.describe()}）",
+                       [frame])
         rt.pause(.4)
     return None
 
@@ -429,7 +489,8 @@ def settle(rt, mode) -> View | None:
 def dismiss_layer(rt, mode, expected):
     """One guarded tap on blank space of the reward layer (pages.tap_on_layer: the layer recognised with nothing
     read around the point and 每日灵感 on ``mode``'s tab beneath it, on both tap frames): "tapped". A tap frame that
-    is not that layer decides: the page back on ``mode`` with a view in ``expected`` continues, "gone" (nothing was
+    is not that layer decides: the page back on ``mode`` with a view for which ``expected(view)`` holds continues,
+    "gone" (nothing was
     sent); anything else, a reward layer over anything else among them, saves it and stops. False when the run
     stopped."""
     try:
@@ -441,48 +502,60 @@ def dismiss_layer(rt, mode, expected):
         if rt.stopped:
             return False
         kind, view = classify(rt, mismatch.screen, mismatch.frame, mismatch.recognize)
-        if kind == "view" and view in expected:
+        if kind == "view" and expected(view):
             return "gone"
         if kind == "layer" and not layer_over_tab(mismatch.frame, mode):
             raise Stop(f"「恭喜获得」奖励层下面认不出每日灵感的「{NAMES[mode]}」页签，没有点", [mismatch.frame]) from None
         raise Stop("「恭喜获得」奖励层在点之前变了，但画面没有回到每日灵感", [mismatch.frame]) from None
 
 
-def claim(rt, mode, index, before) -> View | None:
+def claim(rt, mode, index, before):
     """Claim the lit circle ``index`` of ``before`` (the settled view): one tap, decided and confirmed on frames that
-    show exactly ``before``. None when the run stopped; otherwise always Stop, with the frame it stopped on: game 3.0
-    has not shown a claimed circle, so even the 2.11 claimed look (bronze, CLAIMED) is not taken as success there and
-    nothing more (no other claim, no back arrow) follows a claim (Codex refit review round 1, finding 2)."""
+    show exactly ``before``. Returns ``(view, frame)`` once the frames show that circle claimed and every other circle
+    as before, on ``mode``'s tab, on two frames at least SETTLE_SECONDS apart; the score read as before, or covered:
+    no pointer found while the preview of this very circle is open and the score before put the pointer beside it
+    (session 3c: score 100, the 100 circle claimed and its preview over the pointer). None when the run stopped; Stop
+    on anything else (the first frame with the tapped circle in an unknown look stops at once: Codex refit review
+    round 2, finding 1)."""
     points = (index + 1) * 100
     what = f"{NAMES[mode]} {points} 分的奖励"
+    lit = before.circles[index]
 
     def same(frame, recognize):
         return read_view(frame, recognize) == before
+
+    def landed(view, look_):
+        """``view`` is ``before`` with circle ``index`` in ``look_`` and the score explained."""
+        if view is None or view.tab != mode \
+                or view.circles != before.circles[:index] + (look_,) + before.circles[index + 1:]:
+            return False
+        return view.score == before.score or (view.score is None and view.preview == index
+                                              and before.score // 100 - 1 == index)
     roi = {"roi": circle_roi(index)}
     if not pages.tap_on_page(rt, TITLE, CIRCLE_LIT, override=roi, accept=guarded_accept(CIRCLE_LIT, same, roi),
                              retry=False, exact=True):
         return None
-    pending = before
-    done = View(mode, before.score, before.circles[:index] + (CLAIMED,) + before.circles[index + 1:])
     marked = time.monotonic()
-    deadline, dismissed, frame, kind = marked + CLAIM_WAIT, False, None, None
+    deadline, settled_at, settled_frames, dismissed, frame, kind = marked + CLAIM_WAIT, None, 0, False, None, None
     tapped = False  # whether the one dismissal was a tap ("tapped") or the layer went before it ("gone")
     while not rt.stopped and time.monotonic() < deadline:
         kind, view, frame, screen, recognize = look(rt)
         if kind is None:
             return None
-        if kind == "view" and view == done:
-            raise Stop(f"领取{what}之后圆圈变成了 2.11 的「已领取」样子；这个样子还没有在游戏 3.0 上核对过，任务停止"
-                       "（奖励可能已经领到）", [frame])
-        elif kind == "view" and view == pending:
-            pass  # not landed yet
-        elif kind == "view" and view.tab == mode and view.score == before.score and view.circles[index] == UNKNOWN \
-                and view.circles[:index] == before.circles[:index] \
-                and view.circles[index + 1:] == before.circles[index + 1:]:
-            # The tapped circle in a look game 3.0 has not shown: stop on this first frame, nothing more sent (no
-            # dismissal of a layer that may follow; Codex refit review round 2, finding 1).
-            raise Stop(f"领取{what}之后，这个奖励圆圈的样子认不出（领取后的样子还没在游戏 3.0 上见过），任务停止", [frame])
+        if kind == "view" and landed(view, CLAIMED):
+            settled_at = time.monotonic() if settled_at is None else settled_at
+            settled_frames += 1
+            if settled_frames >= 2 and time.monotonic() - settled_at >= SETTLE_SECONDS:
+                rt.log(f"{what}已领取。")
+                return view, frame
+        elif kind == "view" and landed(view, lit):
+            settled_at, settled_frames = None, 0  # not landed yet
+        elif kind == "view" and landed(view, UNKNOWN):
+            # The tapped circle in a look neither lit nor claimed: stop on this first frame, nothing more sent (no
+            # dismissal of a layer that may follow).
+            raise Stop(f"领取{what}之后，这个奖励圆圈的样子认不出（既不是可领取也不是已领取），任务停止", [frame])
         elif kind == "layer":
+            settled_at, settled_frames = None, 0
             if not layer_over_tab(frame, mode):  # every layer frame, before and after the one tap
                 raise Stop(f"领取{what}之后出现的「恭喜获得」奖励层下面认不出每日灵感的「{NAMES[mode]}」页签"
                            + ("" if tapped else "，没有点"), [frame])
@@ -490,7 +563,7 @@ def claim(rt, mode, index, before) -> View | None:
                 pass  # still the layer after the one tap: waited for until the deadline
             else:
                 dismissed = True
-                outcome = dismiss_layer(rt, mode, (pending, done))
+                outcome = dismiss_layer(rt, mode, lambda view_: landed(view_, lit) or landed(view_, CLAIMED))
                 if not outcome:
                     return None
                 tapped = outcome == "tapped"
@@ -503,7 +576,7 @@ def claim(rt, mode, index, before) -> View | None:
                 screen, recognize))) and time.monotonic() - marked <= TRANSITION_ALLOWANCE):
             pass
         else:
-            shown = (f"积分 {view.score}；{view.describe()}" if kind == "view" else
+            shown = (f"积分 {view.score_text()}；{view.describe()}" if kind == "view" else
                      "不是每日灵感，也不是奖励层" if kind != "unsettled" else "每日灵感没有停稳")
             raise Stop(f"领取{what}之后出现了不该出现的画面（{shown}）", [frame])
         rt.pause(.4)
@@ -642,15 +715,20 @@ def collect(rt, mode) -> bool:
         return False
     if not (open_page(rt, mode) and open_tab(rt, mode)):
         return False
-    view = settle(rt, mode)
+    view, frame = settle(rt, mode), None
     if view is None:
         return False
     lit = [index for index, look_ in enumerate(view.circles) if look_ == LIT]
     rt.log(f"{name}当前积分 {view.score}（{view.describe()}）。")
-    for index in lit:
-        view = claim(rt, mode, index, view)
-        if view is None:
+    for position, index in enumerate(lit):
+        if position and view.preview is not None:
+            # A tap on the next lit circle while the last claim's preview is open has not been seen (game 3.0).
+            raise Stop(f"{name}领取了 {position} 个奖励；还有可领取的圆圈，但上一个奖励的预览还开着（游戏 3.0 上没见过），"
+                       "没有继续领取", [frame])
+        claimed_ = claim(rt, mode, index, view)
+        if claimed_ is None:
             return False
+        view, frame = claimed_
     claimed = sum(look_ == CLAIMED for look_ in view.circles)
     rt.log(f"{name}：领取了 {len(lit)} 个奖励。" if lit else
            f"{name}：没有可领取的奖励（已领取 {claimed} 个，积分 {view.score}）。")
