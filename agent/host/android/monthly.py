@@ -102,9 +102,15 @@ AFTER_DISMISS_WAIT = 5
 #   the tabs whose claim was sent and whose button has not yet been seen off. Written right before the claim tap,
 #   cleared when that tab's button is seen off. A tab found gold while pending stops without a claim.
 # A record that cannot be read or written refuses the tap it guards (RecordError: the task stops, nothing more sent).
+# A record written for a tap that then did not complete is taken back only when DeviceInputState.inputs did not
+# move across the tap call (take_back_if_unsent); otherwise, or when the count cannot be read, it stays.
 LAYER_TAP_FILE = ("config", "android", "monthly_layer_tap.json")
 PENDING_NAME = "monthly_pending.json"
-RECORD_BROKEN = "奇迹之旅的安卓记录读不出或写不进去"
+# Fixed texts (no OCR, no account key): which record, and that deleting it resets it.
+MARKER_BROKEN = ("奇迹之旅的安卓记录（数据目录里的 config/android/monthly_layer_tap.json）读不出或写不进去；"
+                 "确认游戏里没有停在「恭喜获得」奖励层上之后，删掉这个文件就会重置")
+PENDING_BROKEN = ("奇迹之旅的安卓领取记录（数据目录里的 config/android/accounts/<账号>/monthly_pending.json）读不出或写不进去；"
+                  "确认游戏里两个页签的奖励都处理过之后，删掉这个文件就会重置")
 
 
 def data_root():
@@ -132,9 +138,9 @@ class LayerTapMarker:
                 return False
             data = json.loads(self.path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as error:
-            raise RecordError(RECORD_BROKEN) from error
+            raise RecordError(MARKER_BROKEN) from error
         if not isinstance(data, dict) or not isinstance(data.get("tapped_at"), str):
-            raise RecordError(RECORD_BROKEN)
+            raise RecordError(MARKER_BROKEN)
         return True
 
     def set(self):
@@ -143,14 +149,14 @@ class LayerTapMarker:
             write_json(self.path, {"schema_version": 1, "scope": "android_device_screen", "layer": "monthly_reward",
                                    "tapped_at": _now()})
         except (OSError, ValueError) as error:
-            raise RecordError(RECORD_BROKEN) from error
+            raise RecordError(MARKER_BROKEN) from error
 
     def clear(self):
         try:
             if self.path.exists():
                 self.path.unlink()
         except OSError as error:
-            raise RecordError(RECORD_BROKEN) from error
+            raise RecordError(MARKER_BROKEN) from error
 
 
 class PendingClaims:
@@ -164,7 +170,7 @@ class PendingClaims:
         try:
             self.path = record_path(root, binding.key, PENDING_NAME)
         except ValueError as error:
-            raise RecordError(RECORD_BROKEN) from error
+            raise RecordError(PENDING_BROKEN) from error
 
     def load(self) -> dict:
         empty = {"schema_version": 1, "scope": "android_game_account", "account": self.binding.key, "pending": {}}
@@ -173,11 +179,11 @@ class PendingClaims:
                 return empty
             data = json.loads(self.path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as error:
-            raise RecordError(RECORD_BROKEN) from error
+            raise RecordError(PENDING_BROKEN) from error
         pending = data.get("pending") if isinstance(data, dict) else None
         if not isinstance(pending, dict) or data.get("account") != self.binding.key \
                 or any(tab not in TAB_NAMES or not isinstance(entry, dict) for tab, entry in pending.items()):
-            raise RecordError(RECORD_BROKEN)
+            raise RecordError(PENDING_BROKEN)
         return data
 
     def tabs(self) -> set:
@@ -191,7 +197,7 @@ class PendingClaims:
                 if change(data["pending"]):
                     write_json(self.path, data)
         except (OSError, ValueError) as error:
-            raise RecordError(RECORD_BROKEN) from error
+            raise RecordError(PENDING_BROKEN) from error
 
     def mark(self, tab):
         self._change(lambda pending: pending.__setitem__(tab, {"sent_at": _now()}) or True)
@@ -348,9 +354,24 @@ def open_tab(rt, tab) -> bool:
     return view is not None and not rt.stopped
 
 
-def _unsent(clear):
-    """Take back a record written for a tap that was then not sent; if that fails the record stays (the safe side:
-    it only refuses)."""
+def sent_inputs():
+    """The Android inputs this process has sent (host.DeviceInputState.inputs: counted right before a touch's first
+    contact goes down), or None when it cannot be read."""
+    try:
+        from host import device_input
+        return device_input().inputs
+    except Exception:  # noqa: BLE001 - unreadable: every tap counts as possibly sent
+        return None
+
+
+def take_back_if_unsent(before, clear):
+    """After a recorded tap that did not end in a send (a stop, a refusal, an exception): take the record back only
+    when the input count proves nothing went down since ``before`` (sent_inputs before the tap call). An unreadable
+    count, or a count that moved, keeps the record (the tap may have gone out); a record that cannot be removed stays
+    too (the safe side: it only refuses)."""
+    now = sent_inputs()
+    if before is None or now is None or now != before:
+        return
     try:
         clear()
     except RecordError:
@@ -362,16 +383,14 @@ def dismiss_layer(rt, tab=None) -> bool:
     both tap frames). When a tap frame is not that layer, that frame decides: a positively recognised return to the
     expected tab (any tab when ``tab`` is None: the layer found at the start) continues (nothing was sent); anything
     else saves it and stops. No second attempt. LAYER_TAP_FILE is written before the tap (RecordError when it cannot
-    be: no tap) and taken back when nothing was sent."""
+    be: no tap) and taken back only when the input count proves nothing was sent (take_back_if_unsent)."""
     marker = LayerTapMarker(data_root())
     marker.set()  # before the tap: a record that cannot be written sends nothing (RecordError)
+    before = sent_inputs()
     try:
-        return pages.tap_on_layer(rt, "奇迹之旅页面上的「恭喜获得」奖励层", is_reward_layer, DISMISS_POINT)
-    except pages.GuardRefusal:
-        _unsent(marker.clear)
-        raise
+        sent = pages.tap_on_layer(rt, "奇迹之旅页面上的「恭喜获得」奖励层", is_reward_layer, DISMISS_POINT)
     except pages.LayerMismatch as mismatch:
-        _unsent(marker.clear)  # nothing was sent
+        take_back_if_unsent(before, marker.clear)
         if rt.stopped:
             return False
         kind, view = classify(rt, mismatch.screen, mismatch.frame, mismatch.recognize)
@@ -379,6 +398,19 @@ def dismiss_layer(rt, tab=None) -> bool:
             return True
         where = "奇迹之旅页面" if tab is None else f"「{TAB_NAMES[tab]}」页签"
         raise Stop(f"「恭喜获得」奖励层在点之前变了，但画面没有回到{where}", [mismatch.frame])
+    except BaseException:  # a guard refusal, a stop, a device error: kept unless provably nothing went down
+        take_back_if_unsent(before, marker.clear)
+        raise
+    if not sent:  # the run stopped: before or after the send
+        take_back_if_unsent(before, marker.clear)
+    return sent
+
+
+def bound(rt, pending, name, frame=None):
+    """Stop (any pending claim kept) unless the account told at the start still holds: no focus change since."""
+    if not pending.binding.valid(rt):
+        raise Stop(f"开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，「{name}」没有领取，记录也没有改",
+                   [frame] if frame is not None else [])
 
 
 def claim(rt, tab, pending) -> bool:
@@ -392,24 +424,29 @@ def claim(rt, tab, pending) -> bool:
     if kind != "view" or view.tab != tab:
         raise Stop(f"「{name}」页签没有停稳，认不出页面", [frame])
     if view.button == "none":
-        pending.clear(tab)  # seen off
+        bound(rt, pending, name, frame)  # seen off for the account told at the start, else kept
+        pending.clear(tab)
         rt.log(f"{name}没有可领取的奖励。")
         return True
     if view.button != "enabled":
         raise Stop(f"「{name}」页签的「一键领取」按钮状态认不出（金色占比 {view.gold}）", [frame])
     if tab in pending.tabs():
-        raise Stop(f"之前领取过「{name}」，但没有看到「一键领取」熄灭，现在它仍是金色；为免重复领取，没有再点"
-                   f"（请手动看一下这个页签）", [frame])
-    if not pending.binding.valid(rt):
-        raise Stop(f"开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有领取「{name}」", [frame])
+        raise Stop(f"之前领取过「{name}」，但没有看到「一键领取」熄灭，现在它仍是金色；为免重复领取，没有再点。"
+                   f"如果其实没有领到，请手动领取一次，之后会自动恢复", [frame])
+    bound(rt, pending, name, frame)
     pending.mark(tab)  # before the tap: a record that cannot be written sends nothing (RecordError)
-    # Both tap frames must show the whole expected state: this tab, settled, the button labelled and gold.
+    # Both tap frames must show the whole expected state (this tab, settled, the button labelled and gold) and the
+    # account told at the start must still hold (no focus change since).
+    gold = expected(tab, "enabled")
+    before = sent_inputs()
     try:
-        sent = pages.tap_on_page(rt, TITLE, CLAIM_ALL, accept=expected(tab, "enabled"), retry=False)
-    except (pages.FrameMismatch, pages.GuardRefusal):
-        _unsent(lambda: pending.clear(tab))  # nothing was sent
+        sent = pages.tap_on_page(rt, TITLE, CLAIM_ALL, retry=False,
+                                 accept=lambda frame_, recognize_: pending.binding.valid(rt) and gold(frame_, recognize_))
+    except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
+        take_back_if_unsent(before, lambda: pending.clear(tab))
         raise
-    if not sent:
+    if not sent:  # the run stopped: before or after the send
+        take_back_if_unsent(before, lambda: pending.clear(tab))
         return False
     # Every frame after the tap must be this tab's view with the button still gold (the claim has not shown yet) or
     # off (success once that holds on fresh frames at least SETTLE_SECONDS apart with nothing else between), or the
@@ -424,6 +461,7 @@ def claim(rt, tab, pending) -> bool:
             settled_at = time.monotonic() if settled_at is None else settled_at
             settled_frames += 1
             if settled_frames >= 2 and time.monotonic() - settled_at >= SETTLE_SECONDS:
+                bound(rt, pending, name, frame)
                 pending.clear(tab)
                 if dismissed:
                     LayerTapMarker(data_root()).clear()  # the page without the layer
@@ -484,7 +522,10 @@ def open_page(rt):
     start = []
     # The start frame itself is to_hud's first look: a quit dialog, a banner or another screen seen only on it still
     # refuses the start, with that frame.
-    if not pages.to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), single=True, first=first):
+    # After the start dismissal (first None) only the 奇迹之旅 page's own back arrow may be tapped on the way.
+    only_monthly = None if first is not None else (lambda title, frame_, recognize_: pages.same_title(title, TITLE))
+    if not pages.to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), single=True, first=first,
+                        accept=only_monthly):
         for frame, reason in start:  # the screen the task would not start from (e.g. a layer over another page)
             rt.diagnostic("android_monthly_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
         fail(rt, "没能回到大世界")

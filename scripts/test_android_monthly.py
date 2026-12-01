@@ -130,9 +130,11 @@ class Game:
         return True
 
     on_tap = None  # on_tap(name): called as each tap is sent (e.g. to look at the records at that moment)
+    sent = 0  # taps sent by every Game: monthly.sent_inputs in the record tests (DeviceInputState.inputs)
 
     def click(self, name, target, source_frame, _not_after=None):  # _not_after: the confirmation's deadline
         assert name == "Click"
+        Game.sent += 1
         if self.on_tap is not None:
             self.on_tap(next((tap for tap, box in self.boxes().items() if box == target), None))
         if target == list(monthly.DISMISS_POINT):
@@ -201,7 +203,8 @@ class RecordsMixin:
         self.root = Path(folder.name)
         self.identify = Mock(side_effect=lambda rt: account.Binding(KEY, np.zeros((1, 1, 3), np.uint8)))
         for patcher in (patch.object(monthly, "data_root", return_value=self.root),
-                        patch.object(account, "identify", self.identify)):
+                        patch.object(account, "identify", self.identify),
+                        patch.object(monthly, "sent_inputs", side_effect=lambda: Game.sent)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -238,9 +241,10 @@ class RecordsMixin:
 class FlowTests(RecordsMixin, unittest.TestCase):
     """monthly.run with the real page taps (decided and confirmed by read_view on both frames) over a Game."""
 
-    def run_game(self, game):
+    def run_game(self, game, still_valid=None):
         rt = SimpleNamespace(stopped=False, logs=[], key=game.key, leave_page=Mock(return_value=True),
-                             _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
+                             _frame_still_valid=Mock(side_effect=still_valid or (lambda frame: True)),
+                             pause=Mock(return_value=True),
                              diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.click)
         rt.log = rt.logs.append
         # The 奇迹之旅 shortcut: the strict HUD tap, scripted here (its own frames are tested in test_android_weekly.py
@@ -557,17 +561,17 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         self.marker.write_text("{", encoding="utf-8")
         result, rt = self.run_game(Game(start="layer"))
         self.assertFalse(result)
-        self.assertTrue(any(monthly.RECORD_BROKEN in text for text in rt.logs), rt.logs)
+        self.assertTrue(any("monthly_layer_tap.json" in text and "删掉这个文件" in text for text in rt.logs), rt.logs)
 
     def test_no_dismissal_tap_when_the_marker_cannot_be_written(self):
         for start, buttons, after in (("layer", {}, {}), ("hud", {monthly.TASK: "enabled"}, {monthly.TASK: ["layer"]})):
             with self.subTest(start=start), \
-                    patch.object(monthly.LayerTapMarker, "set", side_effect=monthly.RecordError(monthly.RECORD_BROKEN)):
+                    patch.object(monthly.LayerTapMarker, "set", side_effect=monthly.RecordError(monthly.MARKER_BROKEN)):
                 game = Game(start=start, buttons=buttons, after_claim=after)
                 result, rt = self.run_game(game)
                 self.assertFalse(result)
                 self.assertNotIn("dismiss", game.taps)
-                self.assertTrue(any(monthly.RECORD_BROKEN in text for text in rt.logs), rt.logs)
+                self.assertTrue(any(monthly.MARKER_BROKEN in text for text in rt.logs), rt.logs)
 
     def test_the_hud_or_the_page_without_the_layer_clears_the_marker(self):
         for start in ("hud", "page"):
@@ -591,7 +595,8 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         result, rt = self.run_game(game)
         self.assertFalse(result)
         self.assertEqual(game.taps, [monthly.TASK])
-        self.assertTrue(any("为免重复领取" in text for text in rt.logs), rt.logs)
+        self.assertTrue(any("为免重复领取" in text and "请手动领取一次，之后会自动恢复" in text for text in rt.logs),
+                        rt.logs)
         self.assertIsInstance(rt.diagnostic.call_args.kwargs["image"], np.ndarray)
         # Seen off on a later run: cleared, and the run goes on.
         result, _rt = self.run_game(Game())
@@ -600,7 +605,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
 
     def test_no_claim_when_the_record_cannot_be_read_or_written_or_the_account_not_told(self):
         from host.android import account
-        with patch.object(monthly.PendingClaims, "mark", side_effect=monthly.RecordError(monthly.RECORD_BROKEN)):
+        with patch.object(monthly.PendingClaims, "mark", side_effect=monthly.RecordError(monthly.PENDING_BROKEN)):
             game = Game(buttons={monthly.TASK: "enabled"})
             result, rt = self.run_game(game)
         self.assertFalse(result)
@@ -611,6 +616,8 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         result, rt = self.run_game(game)
         self.assertFalse(result)
         self.assertEqual(game.taps, [])  # read before the shortcut
+        self.assertTrue(any("monthly_pending.json" in text and "删掉这个文件" in text and KEY not in text
+                            for text in rt.logs), rt.logs)
         self.pending_file.unlink()
         self.identify.side_effect = account.Unidentified("左下角没有读到 UID", [np.zeros((720, 1280, 3), np.uint8)])
         game = Game(buttons={monthly.TASK: "enabled"})
@@ -618,6 +625,77 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(game.taps, [])
         self.assertTrue(any("认不出现在登录的是哪个游戏账号" in text for text in rt.logs), rt.logs)
+
+    def test_a_stop_before_the_send_takes_the_record_back_and_one_after_it_keeps_it(self):
+        # Review p6-monthly-r2, 1: decided by the input count (DeviceInputState.inputs), not by the return value.
+        def stopped(send):
+            def tap(*args, **kwargs):
+                if send:
+                    Game.sent += 1  # the touch went down, then the run stopped
+                return False
+            return tap
+        for send in (False, True):
+            with self.subTest(sent=send):
+                self.reset_records()
+                with patch.object(pages, "tap_on_page", side_effect=stopped(send)):
+                    result, _rt = self.run_game(Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"}))
+                self.assertFalse(result)
+                self.assertEqual(self.pending(), {monthly.TASK} if send else set())
+                with patch.object(pages, "tap_on_layer", side_effect=stopped(send)):
+                    result, _rt = self.run_game(Game(start="layer"))
+                self.assertFalse(result)
+                self.assertEqual(self.marker.exists(), send)
+                # The next start: claims (and dismisses) normally when nothing went out, refuses when it did.
+                game = Game(start="layer", buttons={monthly.TASK: "enabled"})
+                result, _rt = self.run_game(game)
+                self.assertEqual(result, not send)
+                self.assertEqual(game.taps, [] if send else ["dismiss", "back", monthly.TASK, "claim",
+                                                            monthly.TREASURE, "back"])
+        # An exception during the send: kept when the count moved, taken back when it did not.
+        for send in (False, True):
+            with self.subTest(raised_after_send=send):
+                self.reset_records()
+
+                def broken(*args, send=send, **kwargs):
+                    if send:
+                        Game.sent += 1
+                    raise RuntimeError("the device stopped answering")
+                with patch.object(pages, "tap_on_page", side_effect=broken), self.assertRaises(RuntimeError):
+                    self.run_game(Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"}))
+                self.assertEqual(self.pending(), {monthly.TASK} if send else set())
+
+    def test_the_account_must_still_hold_on_both_claim_frames_and_before_any_clear(self):
+        # Review p6-monthly-r2, 2: a focus change after the account was told voids it (another account may be in).
+        told = self.identify.side_effect(None)
+        self.identify.side_effect = lambda rt: told
+        valid = {"account": True}
+        original_mark = monthly.PendingClaims.mark
+
+        def mark_then_focus_change(record, tab):  # the focus changes right after the record is written
+            original_mark(record, tab)
+            valid["account"] = False
+        game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"})
+        with patch.object(monthly.PendingClaims, "mark", mark_then_focus_change):
+            result, rt = self.run_game(game, still_valid=lambda f: f is not told.frame or valid["account"])
+        self.assertFalse(result)
+        self.assertNotIn("claim", game.taps)  # refused on its tap frames
+        self.assertEqual(self.pending(), set())  # nothing went out: taken back
+        # A pending claim seen off while the account no longer holds: kept, and the run stops.
+        self.set_pending(monthly.TASK)
+        game = Game(tab=monthly.TASK)
+        result, rt = self.run_game(game, still_valid=lambda f: f is not told.frame)
+        self.assertFalse(result)
+        self.assertEqual(self.pending(), {monthly.TASK})
+        self.assertTrue(any("焦点变过" in text for text in rt.logs), rt.logs)
+
+    def test_the_way_back_after_the_start_dismissal_taps_only_the_monthly_arrow(self):
+        # Review p6-monthly-r2, 3: another page right after the recovered 奇迹之旅 page is not left by its arrow.
+        settings = other(Screen("page", {"back": BACK_BOX}, title="设置"), {actions.BACK_ARROW: hit(BACK_BOX)})
+        game = Game(start="layer", after_dismiss=[view(monthly.TREASURE, "none"), settings, settings, settings])
+        result, rt = self.run_game(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["dismiss"])
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], settings[1])
 
     def test_a_claim_tap_that_was_not_sent_takes_its_record_back(self):
         nocontent = view(monthly.TASK, "enabled", content=False)

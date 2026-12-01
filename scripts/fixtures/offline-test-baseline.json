@@ -457,7 +457,10 @@
     "FlowTests.test_a_start_on_a_layer_already_tapped_once_refuses",
     "FlowTests.test_no_claim_when_the_record_cannot_be_read_or_written_or_the_account_not_told",
     "FlowTests.test_no_dismissal_tap_when_the_marker_cannot_be_written",
-    "FlowTests.test_the_hud_or_the_page_without_the_layer_clears_the_marker"
+    "FlowTests.test_the_hud_or_the_page_without_the_layer_clears_the_marker",
+    "FlowTests.test_a_stop_before_the_send_takes_the_record_back_and_one_after_it_keeps_it",
+    "FlowTests.test_the_account_must_still_hold_on_both_claim_frames_and_before_any_clear",
+    "FlowTests.test_the_way_back_after_the_start_dismissal_taps_only_the_monthly_arrow"
    ],
    "known_failures": [],
    "skips": []
