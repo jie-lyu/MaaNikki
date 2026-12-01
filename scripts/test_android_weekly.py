@@ -612,11 +612,12 @@ class EntryRecoveryTests(unittest.TestCase):
                 self.assertEqual(saved.args[1], reason)
                 if where != "all":
                     self.assertIs(saved.kwargs["image"], last[1])
-        # Any other page's back arrow is not checked against prices (bare digits are read on the whole screen).
+        # Every page's back arrow is checked against prices, whatever its title reads (a misread 商城 included);
+        # an unreadable price check stops on any page.
         failed = lambda node, override=None: None  # noqa: E731
-        self.assertTrue(shop.recovery_arrow_clear("邮件 7/300", None, failed))
-        with self.assertRaises(shop.Stop):
-            shop.recovery_arrow_clear("商 城", None, failed)
+        for title in ("邮件 7/300", "商 城", "商域", "·商城", ""):
+            with self.assertRaises(shop.Stop):
+                shop.recovery_arrow_clear(title, None, failed)
 
     def test_without_single_to_hud_keeps_its_old_behaviour(self):
         # The default (the mailbox): back arrows with the retrying tap, no wait for the page to go; the page is left

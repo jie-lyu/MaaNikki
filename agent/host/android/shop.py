@@ -246,10 +246,10 @@ def arrow_clear(frame, recognize) -> bool:
 
 
 def recovery_arrow_clear(title, frame, recognize) -> bool:
-    """pages.to_hud's ``accept`` before the task: on a 商城 page (its title starting with 商城, whitespace aside),
-    arrow_clear on both tap frames of its back arrow; any other page as before."""
-    if not re.sub(r"\s", "", title or "").startswith(TITLE):
-        return True
+    """pages.to_hud's ``accept`` before the task: arrow_clear on both tap frames of every page's back arrow, whatever
+    its title reads (an OCR misread of 商城 such as 商域 must not skip the price check). On another page bare digits
+    (e.g. 邮件 7/300) can put the arrow in a price zone; that stops the task with nothing tapped (safe-stop until the
+    3.0 re-survey)."""
     return arrow_clear(frame, recognize)
 
 
