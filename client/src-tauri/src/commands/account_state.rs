@@ -354,6 +354,24 @@ fn read_account_state_cached(
             }
         }
     }
+    // Keep account-state polling lightweight by stripping inline card thumbnails from pending_review;
+    // the full payload (with images & candidates) is fetched on demand when opening the review modal.
+    if let Some(pending) = wardrobe
+        .get_mut("renewal_scan")
+        .and_then(|v| v.get_mut("pending_review"))
+        .and_then(Value::as_array_mut)
+    {
+        for entry in pending.iter_mut() {
+            if let Some(object) = entry.as_object_mut() {
+                object.remove("image");
+                object.remove("candidates");
+            }
+        }
+    }
+    let infinite_heart = source
+        .and_then(|v| v.get("infinite_heart"))
+        .cloned()
+        .unwrap_or(Value::Null);
     let updated_at = source
         .and_then(|v| v.get("updated_at"))
         .cloned()
@@ -363,6 +381,7 @@ fn read_account_state_cached(
         "updated_at": updated_at,
         "plan_revision": plan_rev,
         "tasks": tasks, "observations": observations, "blessing": summary, "wardrobe": wardrobe,
+        "infinite_heart": infinite_heart,
         "catalog": read_json(&catalog_path)?,
         "rotation": read_json(&rotation_path)?,
     });

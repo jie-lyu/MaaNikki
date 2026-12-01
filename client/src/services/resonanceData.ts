@@ -17,7 +17,7 @@ export function historyRows(data: ResonanceHistory): HistoryRow[] {
 }
 
 /** Pulls spent on this copy; the counters reset at the previous copy of that rarity. */
-const pityOf = (row: NotebookPull) => (row.rarity === 5 ? row.times_from_last_five_stars : row.times_from_last_four_stars) + 1;
+const pityOf = (row: NotebookPull) => (row.rarity >= 5 ? row.times_from_last_five_stars : row.times_from_last_four_stars) + 1;
 const average = (values: number[]) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
 
 function today() {
@@ -69,7 +69,7 @@ export function collectionOutfits(data: ResonanceHistory, bannerFilter: string) 
     const copies = Math.min(...parts.map((part) => part.count));
     const spent = parts.flatMap((part) => part.pity);
     const banner = data.banners.find((entry) => entry.outfits.includes(id));
-    return [{ id, ...outfit, parts, obtained, copies, banner: banner?.name ?? '', spent: spent.reduce((sum, value) => sum + value, 0), average: average(spent) }];
+    return [{ id, ...outfit, parts, obtained, copies, bannerId: banner?.id ?? '', banner: banner?.name ?? '', spent: spent.reduce((sum, value) => sum + value, 0), average: average(spent) }];
   }).sort((a, b) => {
     // Unfinished outfits lead, closest to completion first; finished ones follow.
     const done = (outfit: { obtained: number; items: string[] }) => Number(outfit.obtained === outfit.items.length);
@@ -98,7 +98,7 @@ export function resonanceSummary(data: ResonanceHistory) {
     const standard = kind === 1;
     for (const row of rows) {
       const pity = pityOf(row);
-      if (row.rarity === 5) {
+      if (row.rarity >= 5) {
         (standard ? groups.standardFive : groups.limitedFive).push(pity);
         if (distribution[pity - 1]) distribution[pity - 1].count++;
       } else {
@@ -135,7 +135,7 @@ export function activeBanners(data: ResonanceHistory) {
     const rows = Object.values(data.history.notebook.pulls[banner.id] ?? {}).sort((a, b) => a.pool_cnt - b.pool_cnt);
     const last = rows[rows.length - 1];
     const hasFiveStar = banner.kind !== 3;
-    const lastFive = hasFiveStar ? [...rows].reverse().find((row) => row.rarity === 5) : undefined;
+    const lastFive = hasFiveStar ? [...rows].reverse().find((row) => row.rarity >= 5) : undefined;
     const since = hasFiveStar && last ? last.pool_cnt - (lastFive?.pool_cnt ?? -1) : 0;
     const bannerPulls = data.history.banners[banner.id]?.pulls.length ?? 0;
     const notebookPulls = last ? last.pool_cnt + 1 : 0;
@@ -143,12 +143,12 @@ export function activeBanners(data: ResonanceHistory) {
     const bannerOutfits = banner.outfits.flatMap((id) => {
       const outfit = data.outfits[id];
       return outfit?.items.length ? [{ id, ...outfit }] : [];
-    });
+    }).sort((a, b) => b.rarity - a.rarity);
     const total = bannerOutfits.reduce((sum, outfit) => sum + outfit.items.length, 0);
     const missingRarities = bannerOutfits.flatMap((outfit) =>
       outfit.items.filter((item) => !(pulls.get(item)?.length)).map(() => outfit.rarity));
     const obtained = total - missingRarities.length;
-    const fiveMissing = missingRarities.filter((rarity) => rarity === 5).length;
+    const fiveMissing = missingRarities.filter((rarity) => rarity >= 5).length;
     const fourMissing = missingRarities.length - fiveMissing;
     const fiveAvg = summary.fiveAverage || 18;
     const fourAvg = banner.kind === 3
@@ -163,6 +163,7 @@ export function activeBanners(data: ResonanceHistory) {
     return [{
       id: banner.id,
       name: banner.name,
+      kind: banner.kind,
       left,
       since,
       pulls: notebookPulls,
@@ -174,6 +175,7 @@ export function activeBanners(data: ResonanceHistory) {
       need: Math.round(need),
       hasOwnAverage,
       outfits: bannerOutfits.map((outfit) => outfit.name),
+      outfitIds: bannerOutfits.map((outfit) => outfit.id),
     }];
   });
 }

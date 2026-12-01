@@ -56,6 +56,8 @@ def target(user32: FakeUser32, *, capture_requires_foreground=False) -> Win32Tar
     item.handle = item.hwnd = user32.hwnd
     item.user32 = user32
     item.capture_requires_foreground = capture_requires_foreground
+    item._hung_probe_ok_until = 0.0
+    item._last_hung_probe = None
     return item
 
 
@@ -148,8 +150,31 @@ class Win32TargetTests(unittest.TestCase):
         self.assertFalse(target(FakeUser32(foreground=0x20)).foreground())
         self.assertFalse(target(FakeUser32(iconic=True)).foreground())
         self.assertFalse(target(FakeUser32(exists=False)).foreground())
-        self.assertTrue(target(FakeUser32(hung=True)).hung())
+        self.assertFalse(target(FakeUser32()).hung())
         self.assertFalse(target(FakeUser32(exists=False, hung=True)).hung())
+        # The passive hung flag alone is not a hang: an active WM_NULL probe must time out.
+        from host.win32 import target as target_module
+        probe = {"unresponsive": True, "probed": True, "wm_null_error": 1460}
+        with patch.object(target_module, "probe_window_responsiveness", return_value=probe) as active:
+            hung = target(FakeUser32(hung=True, foreground=0x20))
+            self.assertTrue(hung.hung())
+            self.assertEqual(active.call_args.kwargs, {"timeout_ms": 1000, "force_probe": True})
+            self.assertEqual(hung.hung_details(), {**probe, "game_hwnd": 0x10, "exists": True, "iconic": False,
+                                                   "foreground": False})
+        with patch.object(target_module, "probe_window_responsiveness",
+                          return_value={"unresponsive": False}) as active:
+            live = target(FakeUser32(hung=True))
+            self.assertFalse(live.hung())
+            self.assertFalse(live.hung())  # a responsive probe is trusted for a second
+            self.assertEqual(active.call_count, 1)
+        user32 = Mock(**{"IsWindow.return_value": 1, "IsHungAppWindow.return_value": 1,
+                         "SendMessageTimeoutW.return_value": 0})
+        with patch.object(target_module.ctypes, "set_last_error", create=True), \
+                patch.object(target_module.ctypes, "get_last_error", create=True, return_value=1460):
+            self.assertTrue(target_module.probe_window_responsiveness(user32, 0x10)["unresponsive"])
+            user32.SendMessageTimeoutW.return_value = 1
+            self.assertFalse(target_module.is_window_unresponsive(user32, 0x10))
+        self.assertEqual(user32.SendMessageTimeoutW.call_args.args[1:5], (0x0000, 0, 0, 0x0000))
         self.assertTrue(target(FakeUser32(iconic=True)).minimized())
         self.assertFalse(target(FakeUser32(exists=False)).exists())
 

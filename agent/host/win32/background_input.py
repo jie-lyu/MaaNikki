@@ -50,7 +50,9 @@ _MK_MBUTTON = 0x0010
 _GA_ROOTOWNER = 3
 
 
-_SMTO_ABORTIFHUNG = 0x0002
+# Avoid SMTO_ABORTIFHUNG: Win32's passive IsHungAppWindow heuristic can false-positive
+# on live idle/background UE5 windows and abort synchronous messages in 0 ms.
+_SMTO_NORMAL = 0x0000
 
 
 _ERROR_TIMEOUT = 1460
@@ -104,16 +106,6 @@ class BackgroundInput(ForegroundInput):
         self.user32.MonitorFromWindow.restype = wintypes.HMONITOR
         self.user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
         self.user32.GetMonitorInfoW.restype = wintypes.BOOL
-        self.user32.SendMessageTimeoutW.argtypes = [
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.WPARAM,
-            wintypes.LPARAM,
-            wintypes.UINT,
-            wintypes.UINT,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        self.user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
         try:
             self.user32.SetThreadDpiAwarenessContext.argtypes = [wintypes.HANDLE]
             self.user32.SetThreadDpiAwarenessContext.restype = wintypes.HANDLE
@@ -402,7 +394,7 @@ class BackgroundInput(ForegroundInput):
             msg,
             wparam,
             lparam,
-            _SMTO_ABORTIFHUNG,
+            _SMTO_NORMAL,
             _WINDOW_SEND_TIMEOUT_MS,
             ctypes.byref(result),
         )

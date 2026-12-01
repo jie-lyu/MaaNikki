@@ -22,6 +22,15 @@ from .backpack import (
     wardrobe_snapshot_key,
 )
 from .dominance import strictly_dominated_standalone_ids
+from .regions import (
+    active_region_order,
+    curve_region,
+    is_all_regions_enabled,
+    material_region,
+    normalize_region_config,
+    region_rank,
+    sketch_region,
+)
 
 
 def load_catalogs():
@@ -67,22 +76,111 @@ def normalize_renewal_scope(scope) -> str:
 
 def matches_renewal_scope(quality: int, in_suit: bool, scope: str) -> bool:
     if scope == "five_star":
-        return quality == 5
+        return quality >= 5
     if scope == "five_plus_four_suits":
-        return quality == 5 or (quality == 4 and in_suit)
+        return quality >= 5 or (quality == 4 and in_suit)
     if scope == "four_plus":
         return quality >= 4
     return True
 
 
-def compute_crafting_requirements(role: dict, crafting: dict, scoring: dict) -> dict[str, int]:
+def _build_cumulative_region_tiers(
+    totals: dict[str, int],
+    by_region: dict[str, dict[str, int]],
+    order: list[str] | None,
+) -> list[dict[str, int]]:
+    """Convert per-region requirements into cumulative priority tiers clamped to ``totals``."""
+    if not order:
+        return [dict(totals)]
+    tiers: list[dict[str, int]] = []
+    running: dict[str, int] = {}
+    for reg in order:
+        reg_req = by_region.get(reg) or {}
+        for mid, cnt in reg_req.items():
+            running[mid] = running.get(mid, 0) + cnt
+        clamped = {
+            mid: min(cnt, totals.get(mid, 0))
+            for mid, cnt in running.items()
+            if min(cnt, totals.get(mid, 0)) > 0
+        }
+        tiers.append(clamped)
+    tiers.append(dict(totals))
+    return tiers
+
+
+def owned_game_ids(role: dict) -> set[int]:
+    """Return confirmed owned game_item IDs from the wardrobe snapshot."""
+    snapshot = wardrobe_snapshot(role)
+    parts = snapshot.get("parts") or {}
+    owned: set[int] = set()
+    for state in parts.values():
+        if not isinstance(state, dict):
+            continue
+        for row in state.get("items") or []:
+            if not isinstance(row, dict) or row.get("source") == "selected_card_unconfirmed":
+                continue
+            for gid in row.get("item_ids") or []:
+                if isinstance(gid, int) or str(gid).isdigit():
+                    owned.add(int(gid))
+    return owned
+
+
+def evolvable_suit_state(role: dict, crafting: dict, scoring: dict) -> tuple[set[str], set[str]]:
+    """Return ``(evolvable_suit_ids, evo_done_suit_ids)`` for 4★/5★ craftable suits needing Copy 2."""
+    owned_gids = owned_game_ids(role)
+    suit_by_id = {str(s.get("id")): s for s in (scoring.get("suits") or []) if s.get("id")}
+    suit_by_name = {str(s.get("name")): s for s in (scoring.get("suits") or []) if s.get("name")}
+    sketch_scan = (role.get("materials") or {}).get("sketch_scan") or {}
+    scan_evo_done = {str(s) for s in (sketch_scan.get("evo_crafted_suit_ids") or [])}
+
+    evolvable: set[str] = set()
+    evo_done: set[str] = set()
+    seen_suits: set[str] = set()
+    for sketch in crafting.get("sketches") or []:
+        if sketch.get("category") != "suit":
+            continue
+        suit_id = str(sketch.get("suit_id") or "")
+        suit_name = str(sketch.get("suit_name") or "")
+        key = suit_id or suit_name
+        if not key or key in seen_suits:
+            continue
+        seen_suits.add(key)
+        smeta = suit_by_id.get(suit_id) or suit_by_name.get(suit_name)
+        if not smeta:
+            continue
+        evos = [v for v in (smeta.get("variants") or []) if v.get("kind") == "evo"]
+        if not evos:
+            continue
+        evolvable.add(key)
+        if key in scan_evo_done:
+            evo_done.add(key)
+            continue
+        last_evo = max(evos, key=lambda v: int(v.get("stage") or 0))
+        evo_gids = [int(g) for g in (last_evo.get("game_items") or []) if isinstance(g, int) or str(g).isdigit()]
+        if evo_gids and all(g in owned_gids for g in evo_gids):
+            evo_done.add(key)
+    return evolvable, evo_done
+
+
+def compute_crafting_requirements_tiered(
+    role: dict,
+    crafting: dict,
+    scoring: dict,
+) -> tuple[dict[str, int], list[dict[str, int]]]:
+    """Return ``(totals, cumulative_tiers)`` for crafting with region filter, priority & Copy-2 evo."""
     owned = owned_score_ids(role, scoring)
+    evolvable_suits, evo_done_suits = evolvable_suit_state(role, crafting, scoring)
     materials_state = role.get("materials") or {}
     plan = materials_state.get("crafting_plan")
     mode = plan_mode(plan)
     selected = mode == "selected"
     picked = {str(sid) for sid in (plan.get("sketch_ids") or [])} if selected else set()
     scope = materials_state.get("crafting_scope", "all")
+    include_evo = bool(materials_state.get("crafting_include_evo", True))
+    region_cfg = normalize_region_config(materials_state.get("crafting_regions"))
+    enabled_regions = set(region_cfg["enabled"])
+    all_regions = is_all_regions_enabled(region_cfg)
+    mat_defs = crafting.get("materials") or {}
     sketches = crafting.get("sketches") or []
     dominated: set[str] = set()
     if mode == "power" and scope != "suits":
@@ -90,20 +188,45 @@ def compute_crafting_requirements(role: dict, crafting: dict, scoring: dict) -> 
         uncrafted = [str(sk["id"]) for sk in sketches if str(sk["id"]) not in owned]
         dominated = strictly_dominated_standalone_ids(scoring, uncrafted, available)
     totals: dict[str, int] = {}
+    by_region: dict[str, dict[str, int]] = {}
+
+    def _accumulate(sketch: dict, reg: str | None) -> None:
+        bucket = by_region.setdefault(reg or "_other", {})
+        for mid, cnt in (sketch.get("costs") or {}).items():
+            key = str(mid)
+            amount = int(cnt)
+            totals[key] = totals.get(key, 0) + amount
+            bucket[key] = bucket.get(key, 0) + amount
+
     for sketch in sketches:
         sid = str(sketch["id"])
-        if sid in owned:
-            continue
-        if selected:
-            if sid not in picked:
-                continue
-        else:
-            if scope == "suits" and sketch.get("category") != "suit":
-                continue
-            if mode == "power" and sid in dominated:
-                continue
-        for mid, cnt in (sketch.get("costs") or {}).items():
-            totals[str(mid)] = totals.get(str(mid), 0) + int(cnt)
+        reg = sketch_region(sketch, mat_defs)
+        # Copy 1
+        if sid not in owned:
+            include_c1 = False
+            if selected:
+                include_c1 = sid in picked
+            else:
+                include_c1 = (
+                    (scope != "suits" or sketch.get("category") == "suit")
+                    and not (mode == "power" and sid in dominated)
+                    and (all_regions or reg in enabled_regions)
+                )
+            if include_c1:
+                _accumulate(sketch, reg)
+
+        # Copy 2 (evolution copy for 4★/5★ craftable suits; skipped in power mode since evo adds no score)
+        if sketch.get("category") == "suit":
+            suit_key = str(sketch.get("suit_id") or sketch.get("suit_name") or "")
+            if suit_key in evolvable_suits and suit_key not in evo_done_suits:
+                evo_sid = f"evo:{sid}"
+                include_c2 = False
+                if selected:
+                    include_c2 = evo_sid in picked
+                elif mode == "all" and include_evo:
+                    include_c2 = all_regions or reg in enabled_regions
+                if include_c2:
+                    _accumulate(sketch, reg)
     # Crafting between two wardrobe reads is only known as an account-wide total,
     # so it can only be deducted from non-selected plans.
     wb_key = wardrobe_snapshot_key(role)
@@ -112,7 +235,12 @@ def compute_crafting_requirements(role: dict, crafting: dict, scoring: dict) -> 
         for mid, used in consumed.items():
             if str(mid) in totals and int(used) > 0:
                 totals[str(mid)] = max(0, totals[str(mid)] - int(used))
-    return totals
+    tiers = _build_cumulative_region_tiers(totals, by_region, active_region_order(region_cfg))
+    return totals, tiers
+
+
+def compute_crafting_requirements(role: dict, crafting: dict, scoring: dict) -> dict[str, int]:
+    return compute_crafting_requirements_tiered(role, crafting, scoring)[0]
 
 
 MAX_LEVEL = 10
@@ -165,6 +293,7 @@ def renewal_groups(role: dict, scoring: dict) -> list[dict]:
             group["score_id"] = group["score_id"] or str(entry["score_id"])
             group["reward"] = group["reward"] or bool(entry.get("glow_reward"))
     suit_item_ids = {str(iid) for suit in (scoring.get("suits") or []) for iid in (suit.get("items") or [])}
+    material_names = scoring.get("material_names") or {}
     result = []
     for group in groups.values():
         item = items.get(group["score_id"] or "")
@@ -182,16 +311,23 @@ def renewal_groups(role: dict, scoring: dict) -> list[dict]:
             "curve": curve,
             "level": level,
             "renewable": renewable,
+            "region": curve_region(curve, material_names),
         })
     return result
 
 
-def compute_renewal_requirements_tiered(role: dict, scoring: dict) -> tuple[dict[str, int], dict[str, int]]:
-    """Return (all_planned_totals, priority_targets_totals) after subtracting consumption."""
+def compute_renewal_requirement_tiers(
+    role: dict,
+    scoring: dict,
+) -> tuple[dict[str, int], dict[str, int], list[dict[str, int]]]:
+    """Return ``(totals, priority_totals, ordered_tiers)`` after subtracting consumption."""
     mats = role.get("materials") or {}
     plan = mats.get("renewal_plan") or {}
     mode = plan_mode(plan)
     scope = normalize_renewal_scope(mats.get("renewal_scope"))
+    region_cfg = normalize_region_config(mats.get("renewal_regions"))
+    enabled_regions = set(region_cfg["enabled"])
+    all_regions = is_all_regions_enabled(region_cfg)
     selected = mode == "selected"
     targets = plan.get("targets") or {}
     priority_targets = plan.get("priority_targets") or {}
@@ -202,6 +338,7 @@ def compute_renewal_requirements_tiered(role: dict, scoring: dict) -> tuple[dict
         dominated = strictly_dominated_standalone_ids(scoring, owned_score, owned_score)
     totals: dict[str, int] = {}
     priority: dict[str, int] = {}
+    by_region: dict[str, dict[str, int]] = {}
     for group in groups:
         top = RENEWED_LEVEL if group["renewable"] else MAX_LEVEL
         base_target: int | None = None
@@ -210,8 +347,10 @@ def compute_renewal_requirements_tiered(role: dict, scoring: dict) -> tuple[dict
             if wanted in (MAX_LEVEL, RENEWED_LEVEL):
                 base_target = min(int(wanted), top)
         else:
-            if not (mode == "power" and group["score_id"] in dominated) and matches_renewal_scope(
-                group["quality"], group["in_suit"], scope
+            if (
+                not (mode == "power" and group["score_id"] in dominated)
+                and matches_renewal_scope(group["quality"], group["in_suit"], scope)
+                and (all_regions or group.get("region") in enabled_regions)
             ):
                 base_target = top
         prio_wanted = priority_targets.get(group["id"])
@@ -221,8 +360,10 @@ def compute_renewal_requirements_tiered(role: dict, scoring: dict) -> tuple[dict
         effective_target = max(base_target or 0, p_target or 0)
         if effective_target <= 0:
             continue
+        bucket = by_region.setdefault(group.get("region") or "_other", {})
         for mid, cnt in level_cost(group["curve"], group["level"], effective_target).items():
             totals[mid] = totals.get(mid, 0) + cnt
+            bucket[mid] = bucket.get(mid, 0) + cnt
         if p_target is not None and p_target > 0:
             for mid, cnt in level_cost(group["curve"], group["level"], p_target).items():
                 priority[mid] = priority.get(mid, 0) + cnt
@@ -237,6 +378,13 @@ def compute_renewal_requirements_tiered(role: dict, scoring: dict) -> tuple[dict
             priority[mid] = capped
         else:
             del priority[mid]
+    region_tiers = _build_cumulative_region_tiers(totals, by_region, active_region_order(region_cfg))
+    return totals, priority, [priority, *region_tiers]
+
+
+def compute_renewal_requirements_tiered(role: dict, scoring: dict) -> tuple[dict[str, int], dict[str, int]]:
+    """Return (all_planned_totals, priority_targets_totals) after subtracting consumption."""
+    totals, priority, _ = compute_renewal_requirement_tiers(role, scoring)
     return totals, priority
 
 
@@ -499,6 +647,98 @@ def goal_has_monster_potential(
     return has_realm_material_potential(goal, role, crafting, scoring, realm="monster")
 
 
+def _filter_req_map(req: dict[str, int], allowed_mids: set[str]) -> dict[str, int]:
+    return {str(mid): int(cnt) for mid, cnt in req.items() if str(mid) in allowed_mids and int(cnt) > 0}
+
+
+def _goal_requirement_tiers(
+    goal: str,
+    role: dict,
+    crafting: dict,
+    scoring: dict,
+    *,
+    realm_filter: str | None = None,
+) -> tuple[dict[str, int], list[dict[str, int]]]:
+    """Return ``(totals, ordered_tiers)`` for ``goal`` optionally scoped to ``realm_filter``."""
+    mat_defs = crafting.get("materials") or {}
+    mats = role.get("materials") or {}
+    if goal == "crafting":
+        if not wardrobe_snapshot(role):
+            return {}, []
+        raw_totals, raw_tiers = compute_crafting_requirements_tiered(role, crafting, scoring)
+        if realm_filter == "jihua":
+            allowed = {
+                str(mid)
+                for mid, cnt in raw_totals.items()
+                if int(cnt) > 0
+                and (mat_defs.get(str(mid)) or {}).get("realm") == "jihua"
+                and (mat_defs.get(str(mid)) or {}).get("level")
+            }
+        else:
+            allowed = {
+                str(mid)
+                for mid, cnt in raw_totals.items()
+                if int(cnt) > 0
+                and (mat_defs.get(str(mid)) or {}).get("kind") == "monster_craft"
+            }
+        return _filter_req_map(raw_totals, allowed), [_filter_req_map(t, allowed) for t in raw_tiers]
+
+    if goal == "renewal":
+        if renewal_source(mats) == "targets":
+            glow_plan = mats.get("glow_plan") or {}
+            if glow_plan.get("completed") or glow_plan.get("enabled") is False:
+                return {}, []
+            raw_totals = {
+                str(mid): int(value)
+                for mid, value in (glow_plan.get("targets") or {}).items()
+                if int(value) > 0
+            }
+            if realm_filter == "jihua":
+                allowed = {
+                    mid
+                    for mid in raw_totals
+                    if (mat_defs.get(mid) or {}).get("realm") == "jihua"
+                    and (mat_defs.get(mid) or {}).get("level")
+                }
+                raw_totals = _filter_req_map(raw_totals, allowed)
+            region_cfg = normalize_region_config(mats.get("renewal_regions"))
+            order = active_region_order(region_cfg)
+            if order:
+                by_region: dict[str, dict[str, int]] = {}
+                for mid, cnt in raw_totals.items():
+                    reg = material_region(mat_defs.get(mid)) or "_other"
+                    by_region.setdefault(reg, {})[mid] = cnt
+                tiers = _build_cumulative_region_tiers(raw_totals, by_region, order)
+            else:
+                tiers = [dict(raw_totals)]
+            return raw_totals, tiers
+
+        if not wardrobe_snapshot(role):
+            return {}, []
+        raw_totals, _, raw_tiers = compute_renewal_requirement_tiers(role, scoring)
+        if realm_filter == "jihua":
+            allowed = {
+                str(mid)
+                for mid, cnt in raw_totals.items()
+                if int(cnt) > 0
+                and (mat_defs.get(str(mid)) or {}).get("realm") == "jihua"
+                and (mat_defs.get(str(mid)) or {}).get("level")
+            }
+            return _filter_req_map(raw_totals, allowed), [_filter_req_map(t, allowed) for t in raw_tiers]
+        return raw_totals, raw_tiers
+
+    return {}, []
+
+
+def _first_unmet_tier(mid: str, owned: int, total_need: int, tiers: list[dict[str, int]]) -> tuple[int, int]:
+    """Return ``(tier_index, effective_deficit)`` for the earliest tier with unmet need."""
+    for idx, tier_req in enumerate(tiers):
+        deficit = int(tier_req.get(mid, 0)) - owned
+        if deficit > 0:
+            return idx, deficit
+    return len(tiers), max(0, int(total_need) - owned)
+
+
 def jihua_goal_deficits(
     goal: str,
     role: dict,
@@ -508,10 +748,10 @@ def jihua_goal_deficits(
     *,
     multiplier: int = 2,
 ) -> list[tuple]:
-    """Jihua shortfalls: priority tier first, bubbles & thread by larger deficit before bling."""
+    """Jihua shortfalls: priority & region tiers first, bubbles & thread before bling."""
     mat_defs = crafting.get("materials") or {}
     scale = max(1, int(multiplier))
-    total_reqs, prio_reqs = _jihua_requirements(goal, role, crafting, scoring)
+    total_reqs, tiers = _goal_requirement_tiers(goal, role, crafting, scoring, realm_filter="jihua")
     items = []
     for mid, need in total_reqs.items():
         meta = mat_defs.get(mid) or {}
@@ -522,9 +762,7 @@ def jihua_goal_deficits(
         owned = int(inventory.get(mid, 0))
         deficit = int(need) - owned
         if deficit > 0:
-            prio_deficit = max(0, int(prio_reqs.get(mid, 0)) - owned)
-            eff_deficit = prio_deficit if prio_deficit > 0 else deficit
-            tier = 0 if prio_deficit > 0 else 1
+            tier, eff_deficit = _first_unmet_tier(mid, owned, int(need), tiers)
             is_bling = 1 if mid == BLING_ID else 0
             runs_needed = math.ceil(eff_deficit / (base_drop * scale))
             tiebreak = _JIHUA_TIEBREAK.get(mid, 9)
@@ -540,20 +778,18 @@ def goal_deficits(
     crafting: dict,
     scoring: dict,
 ) -> list[tuple]:
-    """Farmable shortfalls: priority tier first, bubbles/crystals/thread by energy gap before bling."""
+    """Farmable shortfalls: priority & region tiers first, bubbles/crystals/thread before bling."""
     mat_defs = crafting.get("materials") or {}
-    prio_reqs = goal_priority_requirements(goal, role, crafting, scoring)
+    total_reqs, tiers = _goal_requirement_tiers(goal, role, crafting, scoring)
     items = []
-    for mid, need in goal_requirements(goal, role, crafting, scoring).items():
+    for mid, need in total_reqs.items():
         meta = mat_defs.get(str(mid))
         if not meta or not meta.get("realm") or not meta.get("level"):
             continue
         owned = int(inventory.get(str(mid), 0))
         deficit = int(need) - owned
         if deficit > 0:
-            prio_deficit = max(0, int(prio_reqs.get(str(mid), 0)) - owned)
-            eff_deficit = prio_deficit if prio_deficit > 0 else deficit
-            tier = 0 if prio_deficit > 0 else 1
+            tier, eff_deficit = _first_unmet_tier(str(mid), owned, int(need), tiers)
             is_bling = 1 if str(mid) == BLING_ID else 0
             base_drop = max(1, int(meta.get("drop") or 1))
             per_energy = max(1, int(meta.get("energy") or 40))
@@ -776,14 +1012,17 @@ def ensure_wardrobe_synced_for_materials(
             return bool(ok)
 
         if recorded_cn is None:
-            rt.log(f"正在按获得时间快速核对服装焕新与美鸭梨记录（{cn} 件）。")
+            rt.log(f"正在按获得时间快速核对服装焕新与美鸭梨记录（{cn} 件）。", live=True)
         else:
-            rt.log(f"检测到美鸭梨服装数变化（{recorded_cn} → {cn}），正按获得时间进行服装焕新快速增量同步。")
+            rt.log(f"检测到美鸭梨服装数变化（{recorded_cn} → {cn}），正按获得时间进行服装焕新快速增量同步。", live=True)
         scanner = RenewalScanner(rt, account, mode="incremental")
         ok = scanner.run()
         added = scanner.summary.get("added_items", 0)
         upd = scanner.summary.get("updated_levels", 0)
-        rt.log(f"服装焕新快速增量同步{'完成' if ok else '结束'}：新增 {added} 件服装，更新 {upd} 组等级。")
+        rt.log(
+            f"服装焕新快速增量同步{'完成' if ok else '结束'}：新增 {added} 件服装，更新 {upd} 组等级。",
+            detail=bool(ok and added == 0 and upd == 0),
+        )
         return bool(ok)
     except TaskStopped:
         raise

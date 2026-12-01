@@ -22,16 +22,27 @@ from .settings import foreground_inputs as inputs_allowed
 from .startup import focus_game
 from adventure_report import try_record_adventure_entry
 from navigation.controller import BackgroundInput, ForegroundInput
+from navigation.heading import difference as heading_difference
 from navigation.models import GameWindowClosed, NavigationError, maps
 from navigation.vision import Locator
 
 NPC_X = 10152.40
-NPC_Y = 10054.90
+NPC_Y = 10054.80
+# Qimiya stands inside the gazebo just north of the SW corridor interaction spot.
+NPC_BOOTH_X = 10152.50
+NPC_BOOTH_Y = 10053.50
 NEAR_NPC_RADIUS_PX = 1.6
 POST_ROUTE_NPC_RADIUS_PX = 1.6
 # Historical telemetry (12/12 successes at x <= 10153.425; 3/3 east-side failures at x >= 10153.775)
 # shows the east side of Qimiya's booth blocks interaction even inside a loose arrival radius.
 NPC_INTERACT_MAX_X = 10153.55
+# Short omnidirectional WASD nudges close the final 1-3 px when navigation stops slightly short
+# or exiting Shuttle Adventure returns Nikki to the SW dirt corridor just outside F range.
+NPC_REENTER_APPROACH_FRONT_SWITCH_PX = 0.7
+NPC_REENTER_APPROACH_MIN_BOOTH_PX = 0.9
+NPC_REENTER_APPROACH_MAX_RADIUS_PX = 6.0
+NPC_REENTER_APPROACH_MAX_STEPS = 5
+NPC_REENTER_APPROACH_STEP_SECONDS = 0.30
 DEFAULT_ROUTE = "minigame_shuttle_adventure"
 DIALOGUE_MODE_ROI = [65, 12, 140, 60]
 DIALOGUE_SKIP_ROI = [1045, 635, 235, 85]
@@ -53,33 +64,50 @@ CONFIRM_OK_BOX = [703, 439, 48, 25]
 COURSE_TIMER_ROI = [540, 18, 200, 60]
 COURSE_TIMER_INITIAL_SECONDS = 25.0
 COURSE_TIMER_MIN_VALID_SECONDS = 15.0
-# Strictly below 25.0 so a static 00:25.000 shown before/during 3-2-1 cannot trigger early.
-COURSE_TIMER_MAX_TICKING_SECONDS = 24.95
-COURSE_TIMER_POLL_INTERVAL_SECONDS = 0.10
-COURSE_TIMER_POLL_START_NORMAL_SECONDS = 3.0
+# Strictly below 25.000 so frozen 00:25.000/00:25.009 stays static while real first-tick
+# frames (e.g. 00:24.979 / 00:24.959) are accepted immediately instead of adding a 3rd OCR cycle.
+COURSE_TIMER_MAX_TICKING_SECONDS = 24.995
+COURSE_TIMER_POLL_INTERVAL_SECONDS = 0.05
+COURSE_TIMER_POLL_START_NORMAL_SECONDS = 2.0
 COURSE_TIMER_POLL_START_RETRY_SECONDS = 1.0
-# Calibrated in-game clock offsets after 00:25.000 starts ticking, preserving the
-# 3dc2c02 laser-phase alignment (8.07 - 5.55 = 2.52s, 7.03 - 5.55 = 1.48s).
-COURSE_GO_OFFSET_CAMERA_ASSIST_ON = 2.52
-COURSE_GO_OFFSET_CAMERA_ASSIST_OFF = 1.48
+# Accept an already-ticking course countdown unlocked up to 8s before trigger_at (e.g. when
+# replay dialogue advances early) rather than rejecting live frames and freezing until fallback.
+COURSE_TIMER_EARLY_UNLOCK_SLACK_SECONDS = 8.0
+# Extend polling when the pre-unlock 00:25.000 banner is positively visible so slower
+# GPUs/CPUs still collect confirmed countdown samples instead of falling back early.
+COURSE_TIMER_MAX_POLL_EXTEND_SECONDS = 12.0
+COURSE_TIMER_CONFIRM_EXTEND_SECONDS = 1.5
+# Pre-hold forward after two frozen 00:25.000 frames so movement begins immediately on
+# countdown unlock (zero OCR departure latency) while polling continues during the long
+# initial straight segment to lock exact t_go for turn timing.
+COURSE_STATIC_PREHOLD_MIN_HITS = 2
+COURSE_STATIC_POST_LOST_MAX_WAIT = 2.50
+COURSE_STATIC_SINGLE_HIT_EXTEND_SECONDS = 1.50
+COURSE_GO_OFFSET_CAMERA_ASSIST_ON = 0.0
+COURSE_GO_OFFSET_CAMERA_ASSIST_OFF = 0.0
 ENTRY_FEE_BLING = 100
 CLEAR_REWARD_BLING = 700
-# Both tracks wait past the ~5.4-5.7s countdown unlock jitter so key holds
-# execute undistorted against G1-G6 moving lasers while still finishing
-# under the 15s hard-clear threshold (~11.5-13.4s).
-COURSE_START_WAIT_CAMERA_ASSIST_ON = 8.07
-COURSE_START_WAIT_CAMERA_ASSIST_OFF = 7.03
-COURSE_STRAIGHT_CAMERA_ASSIST_ON = 3.50
+# Fallback start waits when timer OCR never triggers (normal NPC dialogue vs failure retry),
+# wide enough that slower fade/3-2-1 countdowns (4.0-5.5s on retry, 4.5-6.5s on normal)
+# still align via live ticking OCR instead of launching early while movement is locked.
+COURSE_FALLBACK_START_WAIT_NORMAL = 7.00
+COURSE_FALLBACK_START_WAIT_RETRY = 6.00
+# Immediate-start laser-gate routes calibrated against exact UE5 gate geometry, live G1 phase,
+# measured uphill run speed (~5.8-6.0 m/s), and Camera Horizontal Assist yaw rate: both modes
+# open immediately with a right turn (W+D) to clear Gate 1 on the right without waiting, cut
+# the inside racing line cleanly through Gates 4-6 (~9.5-9.8s ring entry), and hold trailing
+# forward buffer to 11.50s so slower framerates still cross cleanly under 15s.
+COURSE_STRAIGHT_CAMERA_ASSIST_ON = 0.0
 COURSE_STRAIGHT_CAMERA_ASSIST_OFF = 0.0
 COURSE_TURNS_CAMERA_ASSIST_ON: tuple[tuple[str, float, float], ...] = (
-    ("right", 1.46, 1.56),
-    ("right", 1.57, 0.92),
-    ("left", 0.79, 1.80),
+    ("right", 0.45, 4.35),
+    ("right", 1.60, 1.45),
+    ("right", 0.75, 2.90),
 )
 COURSE_TURNS_CAMERA_ASSIST_OFF: tuple[tuple[str, float, float], ...] = (
-    ("left", 0.38, 2.58),
-    ("right", 2.18, 1.37),
-    ("right", 1.86, 2.80),
+    ("right", 0.50, 3.30),
+    ("right", 0.80, 1.20),
+    ("right", 2.45, 3.25),
 )
 MAX_CONSECUTIVE_FAILURES = 6
 REENTER_NPC_ON_CONSECUTIVE_FAILURE = 3
@@ -99,7 +127,10 @@ _DIALOGUE_EXIT_RE = re.compile(r"不用了|再见|离开|下次再说|取消|稍
 _DIALOGUE_OPTION_RE = re.compile(r"开始|挑战|规则|介绍|说明|准备|继续|重新")
 _DIALOGUE_MODE_RE = re.compile(r"手动|自动")
 _DIALOGUE_SKIP_RE = re.compile(r"跳过")
-_NPC_INTERACT_TEXT_RE = re.compile(r"奇米亚|穿梭大冒险|对话|交谈")
+# Do NOT include the NPC's floating overhead 3D nameplate ('奇米亚') here: AreaPickup spans
+# almost the entire screen and matching '奇米亚' false-positives when Nikki is meters away
+# with no F-interact prompt. When the real F-interact pill is visible, IconTalkFeature hits.
+_NPC_INTERACT_TEXT_RE = re.compile(r"穿梭大冒险|对话|交谈")
 _COURSE_TIMER_TRANSLATION = str.maketrans({
     "O": "0", "o": "0", "D": "0", "Q": "0",
     "I": "1", "l": "1", "|": "1",
@@ -125,6 +156,21 @@ def _parse_course_timer_text(text: str) -> float | None:
     if mins == 0 and COURSE_TIMER_MIN_VALID_SECONDS <= remaining <= COURSE_TIMER_MAX_TICKING_SECONDS:
         return remaining
     return None
+
+
+def _is_static_course_timer_text(text: str) -> bool:
+    """Return True when OCR reads the pre-unlock frozen 00:25.000 course countdown."""
+    if not text:
+        return False
+    norm = text.strip().translate(_COURSE_TIMER_TRANSLATION)
+    match = _COURSE_TIMER_RE.search(norm)
+    if not match:
+        return False
+    mins = int(match.group(1))
+    secs = int(match.group(2))
+    frac_raw = match.group(3) or match.group(4)
+    remaining = secs + int(frac_raw) / (10 ** len(frac_raw))
+    return mins == 0 and COURSE_TIMER_MAX_TICKING_SECONDS < remaining <= COURSE_TIMER_INITIAL_SECONDS + 0.05
 
 
 def _mark_entry_paid(stats: dict) -> None:
@@ -420,16 +466,17 @@ class MinigameBlingRun(Runtime):
             inputs.wait(min(4.0, remaining), restore=False)
         return False
 
-    def _detect_course_timer(self, frame) -> float | None:
-        """Read the ticking top-center 00:25.000 countdown directly via OCR."""
+    def _detect_course_timer_state(self, frame) -> tuple[float | None, bool]:
+        """Read the top-center countdown, distinguishing ticking time from frozen 00:25.000."""
         result = self.recognize("MaaNikki_Daily_OCR", {"roi": COURSE_TIMER_ROI}, image=frame)
         if not result or not result.hit:
-            return None
+            return None, False
         rows = (
             getattr(result, "filtered_results", None)
             or getattr(result, "all_results", None)
             or ([result.best_result] if getattr(result, "best_result", None) is not None else [])
         )
+        saw_static = False
         for row in rows:
             if row is None:
                 continue
@@ -439,22 +486,31 @@ class MinigameBlingRun(Runtime):
             txt = str(getattr(row, "text", "") or "").strip()
             parsed = _parse_course_timer_text(txt)
             if parsed is not None:
-                return parsed
-        return None
+                return parsed, False
+            if _is_static_course_timer_text(txt):
+                saw_static = True
+        return None, saw_static
+
+    def _detect_course_timer(self, frame) -> float | None:
+        """Read the ticking top-center 00:25.000 countdown directly via OCR."""
+        remaining, _ = self._detect_course_timer_state(frame)
+        return remaining
 
     def _wait_for_course_start(
         self,
         inputs: ForegroundInput,
         trigger_at: float,
         *,
+        fwd,
+        straight_seconds: float,
         camera_assist: bool,
         is_retry: bool,
-    ) -> tuple[str, float, float | None]:
-        """Align movement start to the live ticking 25s countdown, falling back on misses."""
+    ) -> tuple[str, float, float | None, float | None, bool]:
+        """Launch immediately on countdown unlock via static-timer pre-hold and live t_go sync."""
         fallback_wait = (
-            COURSE_START_WAIT_CAMERA_ASSIST_ON
-            if camera_assist
-            else COURSE_START_WAIT_CAMERA_ASSIST_OFF
+            COURSE_FALLBACK_START_WAIT_RETRY
+            if is_retry
+            else COURSE_FALLBACK_START_WAIT_NORMAL
         )
         go_offset = (
             COURSE_GO_OFFSET_CAMERA_ASSIST_ON
@@ -467,19 +523,36 @@ class MinigameBlingRun(Runtime):
             else COURSE_TIMER_POLL_START_NORMAL_SECONDS
         )
         poll_deadline = trigger_at + fallback_wait
+        max_poll_deadline = trigger_at + max(fallback_wait, COURSE_TIMER_MAX_POLL_EXTEND_SECONDS)
+        allow_prehold = go_offset <= 0.0 and straight_seconds >= 1.0
+        post_static_window = (
+            min(max(0.5, straight_seconds - 0.35), COURSE_STATIC_POST_LOST_MAX_WAIT)
+            if allow_prehold
+            else COURSE_STATIC_SINGLE_HIT_EXTEND_SECONDS
+        )
 
         if not self._wait_sliced(inputs, trigger_at + poll_start_offset):
-            return "stopped", 0.0, None
+            return "stopped", 0.0, None, None, False
 
         first_sample: tuple[float, float, float] | None = None
+        static_hits = 0
+        last_static_at: float | None = None
+        fwd_down_at: float | None = None
         aligned_t_go: float | None = None
         last_frame = None
-        while not self.stopped and time.monotonic() < poll_deadline:
+
+        def _effective_deadline() -> float:
+            deadline = poll_deadline
+            if fwd_down_at is not None and last_static_at is not None:
+                deadline = min(deadline, last_static_at + post_static_window)
+            return deadline
+
+        while not self.stopped and time.monotonic() < _effective_deadline():
             t_before = time.monotonic()
             frame = self.capture()
             t_after = time.monotonic()
             if self.stopped:
-                return "stopped", 0.0, None
+                return "stopped", 0.0, None, None, False
             if frame is None:
                 break
             last_frame = frame
@@ -488,61 +561,193 @@ class MinigameBlingRun(Runtime):
                 if (t_after - t_before) <= 0.15
                 else (t_after - 0.015)
             )
-            remaining = self._detect_course_timer(frame)
-            if remaining is not None:
+            remaining, is_static = self._detect_course_timer_state(frame)
+            if is_static:
+                # Seeing frozen 00:25.000 confirms we are inside the 3-2-1 countdown:
+                # discard any earlier single-frame OCR misread, bound future t_go from
+                # below, slide the poll window forward for slower GPUs/CPUs, and pre-hold
+                # forward after two confirmed frozen frames for zero-latency launch.
+                static_hits += 1
+                last_static_at = captured_at
+                first_sample = None
+                extend_by = (
+                    post_static_window
+                    if (allow_prehold and static_hits >= COURSE_STATIC_PREHOLD_MIN_HITS)
+                    else COURSE_STATIC_SINGLE_HIT_EXTEND_SECONDS
+                )
+                poll_deadline = min(
+                    max_poll_deadline,
+                    max(poll_deadline, captured_at + extend_by),
+                )
+                if (
+                    allow_prehold
+                    and fwd_down_at is None
+                    and static_hits >= COURSE_STATIC_PREHOLD_MIN_HITS
+                ):
+                    inputs._down(fwd)
+                    fwd_down_at = time.monotonic()
+            elif remaining is not None:
                 t_go = captured_at - (COURSE_TIMER_INITIAL_SECONDS - remaining)
-                if t_go >= trigger_at - 0.5:
-                    if first_sample is None:
-                        if (t_go + go_offset) - time.monotonic() >= 0.25:
-                            first_sample = (captured_at, remaining, t_go)
-                            sleep_s = min(
-                                COURSE_TIMER_POLL_INTERVAL_SECONDS,
-                                max(0.02, (t_go + go_offset) - time.monotonic() - 0.15),
-                            )
-                            if not self.pause(sleep_s):
-                                return "stopped", 0.0, None
-                            continue
+                min_valid_t_go = (
+                    last_static_at - 0.15
+                    if last_static_at is not None
+                    else trigger_at - COURSE_TIMER_EARLY_UNLOCK_SLACK_SECONDS
+                )
+                if t_go >= min_valid_t_go:
+                    if first_sample is not None:
+                        prev_at, prev_rem, prev_t_go = first_sample
+                        if (
+                            captured_at > prev_at
+                            and remaining < prev_rem
+                            and abs(t_go - prev_t_go) <= 0.30
+                        ):
+                            aligned_t_go = 0.5 * (prev_t_go + t_go)
+                            break
+                    # When a prior frozen 00:25.000 already confirmed the 3-2-1 countdown,
+                    # a freshly ticking frame already completes a 2-frame 25.000 -> 24.xxx
+                    # transition; launch immediately without paying a third OCR cycle.
+                    if (
+                        not allow_prehold
+                        and last_static_at is not None
+                        and remaining >= COURSE_TIMER_INITIAL_SECONDS - 2.0
+                    ):
                         aligned_t_go = t_go
                         break
-                    _, prev_rem, prev_t_go = first_sample
-                    if remaining < prev_rem and abs(t_go - prev_t_go) <= 0.30:
-                        aligned_t_go = 0.5 * (prev_t_go + t_go)
-                        break
                     first_sample = (captured_at, remaining, t_go)
-                    sleep_s = min(
-                        COURSE_TIMER_POLL_INTERVAL_SECONDS,
-                        max(0.0, poll_deadline - time.monotonic()),
+                    now = time.monotonic()
+                    poll_deadline = min(
+                        max_poll_deadline,
+                        max(poll_deadline, now + COURSE_TIMER_CONFIRM_EXTEND_SECONDS),
                     )
-                    if sleep_s > 0 and not self.pause(sleep_s):
-                        return "stopped", 0.0, None
+                    # When forward is not yet pressed, confirm the second ticking frame
+                    # quickly (~15ms sleep + capture/OCR) so post-tick departure lag stays low.
+                    interval = (
+                        COURSE_TIMER_POLL_INTERVAL_SECONDS
+                        if fwd_down_at is not None
+                        else min(COURSE_TIMER_POLL_INTERVAL_SECONDS, 0.015)
+                    )
+                    sleep_s = min(interval, max(0.0, _effective_deadline() - now))
+                    if sleep_s <= 0:
+                        break
+                    if fwd_down_at is not None:
+                        inputs._down(fwd)
+                        inputs.wait(sleep_s)
+                        if self.stopped:
+                            return "stopped", 0.0, None, None, False
+                    elif not self.pause(sleep_s):
+                        return "stopped", 0.0, None, None, False
                     continue
             sleep_s = min(
                 COURSE_TIMER_POLL_INTERVAL_SECONDS,
-                max(0.0, poll_deadline - time.monotonic()),
+                max(0.0, _effective_deadline() - time.monotonic()),
             )
             if sleep_s <= 0:
                 break
-            if not self.pause(sleep_s):
-                return "stopped", 0.0, None
+            if fwd_down_at is not None:
+                inputs._down(fwd)
+                inputs.wait(sleep_s)
+                if self.stopped:
+                    return "stopped", 0.0, None, None, False
+            elif not self.pause(sleep_s):
+                return "stopped", 0.0, None, None, False
 
         if self.stopped:
-            return "stopped", 0.0, None
-        if aligned_t_go is None and first_sample is not None:
-            aligned_t_go = first_sample[2]
+            return "stopped", 0.0, None, None, False
         if aligned_t_go is not None:
-            if not self._wait_sliced(inputs, aligned_t_go + go_offset):
-                return "stopped", 0.0, None
-            return "timer_aligned", time.monotonic() - trigger_at, aligned_t_go
+            if fwd_down_at is None:
+                if go_offset > 0.0 and not self._wait_sliced(inputs, aligned_t_go + go_offset):
+                    return "stopped", 0.0, None, None, False
+                inputs._down(fwd)
+                fwd_down_at = time.monotonic()
+                course_start = fwd_down_at
+                fwd_preheld = False
+            else:
+                inputs._down(fwd)
+                fwd_preheld = fwd_down_at <= aligned_t_go
+                course_start = max(aligned_t_go + go_offset, fwd_down_at)
+            return "timer_aligned", course_start - trigger_at, aligned_t_go, course_start, fwd_preheld
+
+        if fwd_down_at is not None:
+            # Forward was pre-held after confirming frozen 00:25.000, but ticking OCR went
+            # silent before a second sample arrived. Anchor Turn 1 to the best causal
+            # unlock estimate so the course still transitions cleanly into turns.
+            inputs._down(fwd)
+            if first_sample is not None:
+                est_t_go = first_sample[2]
+                align_mode = "timer_aligned"
+            else:
+                est_t_go = (last_static_at + 0.10) if last_static_at is not None else fwd_down_at
+                align_mode = "static_fallback"
+            fwd_preheld = fwd_down_at <= est_t_go
+            course_start = max(est_t_go + go_offset, fwd_down_at)
+            return align_mode, course_start - trigger_at, est_t_go, course_start, fwd_preheld
 
         if not self._wait_sliced(inputs, trigger_at + fallback_wait):
-            return "stopped", 0.0, None
-        # Never execute the blind 11.6s movement sequence when the timer never appeared
+            return "stopped", 0.0, None, None, False
+        # Never execute the blind movement sequence when the timer never appeared
         # and two consecutive frames confirm the game is still on the overworld main screen.
         if self._confirm_overworld_main(last_frame):
-            return "not_in_course", time.monotonic() - trigger_at, None
+            return "not_in_course", time.monotonic() - trigger_at, None, None, False
         if self.stopped:
-            return "stopped", 0.0, None
-        return "fallback", time.monotonic() - trigger_at, None
+            return "stopped", 0.0, None, None, False
+        inputs._down(fwd)
+        fwd_down_at = time.monotonic()
+        # Even after starting on fallback_wait, continue polling briefly during the initial
+        # straight segment (if frames are available) so late unlocks with missed frozen banners
+        # still lock exact t_go for Turn 1 without delaying departure.
+        if last_frame is not None and allow_prehold:
+            in_flight_deadline = fwd_down_at + min(2.0, max(0.5, straight_seconds - 0.50))
+            while not self.stopped and time.monotonic() < in_flight_deadline:
+                t_before = time.monotonic()
+                frame = self.capture()
+                t_after = time.monotonic()
+                if self.stopped:
+                    return "stopped", 0.0, None, None, False
+                if frame is None:
+                    break
+                captured_at = (
+                    0.5 * (t_before + t_after)
+                    if (t_after - t_before) <= 0.15
+                    else (t_after - 0.015)
+                )
+                remaining, is_static = self._detect_course_timer_state(frame)
+                if is_static:
+                    last_static_at = captured_at
+                    first_sample = None
+                elif remaining is not None:
+                    t_go = captured_at - (COURSE_TIMER_INITIAL_SECONDS - remaining)
+                    min_valid_t_go = (
+                        last_static_at - 0.15
+                        if last_static_at is not None
+                        else trigger_at - COURSE_TIMER_EARLY_UNLOCK_SLACK_SECONDS
+                    )
+                    if t_go >= min_valid_t_go:
+                        if first_sample is not None:
+                            prev_at, prev_rem, prev_t_go = first_sample
+                            if (
+                                captured_at > prev_at
+                                and remaining < prev_rem
+                                and abs(t_go - prev_t_go) <= 0.30
+                            ):
+                                aligned_t_go = 0.5 * (prev_t_go + t_go)
+                                break
+                        first_sample = (captured_at, remaining, t_go)
+                sleep_s = min(
+                    COURSE_TIMER_POLL_INTERVAL_SECONDS,
+                    max(0.0, in_flight_deadline - time.monotonic()),
+                )
+                if sleep_s <= 0:
+                    break
+                inputs._down(fwd)
+                inputs.wait(sleep_s)
+                if self.stopped:
+                    return "stopped", 0.0, None, None, False
+            if aligned_t_go is not None:
+                inputs._down(fwd)
+                fwd_preheld = fwd_down_at <= aligned_t_go
+                course_start = max(aligned_t_go + go_offset, fwd_down_at)
+                return "timer_aligned", course_start - trigger_at, aligned_t_go, course_start, fwd_preheld
+        return "fallback", fwd_down_at - trigger_at, None, fwd_down_at, False
 
     def _confirm_overworld_main(self, initial_frame=None) -> bool:
         """Confirm on two frames that the game is idle on the overworld main screen."""
@@ -571,36 +776,6 @@ class MinigameBlingRun(Runtime):
             trigger_at = time.monotonic()
         else:
             trigger_at = retry_started_at
-        align_mode, total_wait_s, aligned_t_go = self._wait_for_course_start(
-            inputs,
-            trigger_at,
-            camera_assist=camera_assist,
-            is_retry=retry_started_at is not None,
-        )
-        if align_mode == "stopped" or self.stopped:
-            return "stopped"
-        if align_mode == "not_in_course":
-            self.log(
-                f"起跑对齐：未检测到 25 秒倒计时且当前仍停留在主界面（已等待 {total_wait_s:.2f} 秒），"
-                "已跳过本轮跑道按键以避免大世界误跑。",
-                detail=True,
-            )
-            return "not_in_course"
-        if stats is not None:
-            if align_mode == "timer_aligned":
-                stats["timer_aligned_rounds"] = int(stats.get("timer_aligned_rounds", 0)) + 1
-            else:
-                stats["fallback_start_rounds"] = int(stats.get("fallback_start_rounds", 0)) + 1
-        if aligned_t_go is not None:
-            unlock_s = aligned_t_go - trigger_at
-            remaining_at_go = max(0.0, COURSE_TIMER_INITIAL_SECONDS - (time.monotonic() - aligned_t_go))
-            self.log(
-                f"起跑对齐：{align_mode}，倒计时解锁 {unlock_s:.2f} 秒，总等待 {total_wait_s:.2f} 秒"
-                f"（起步剩余计时 {remaining_at_go:.2f} 秒）。",
-                detail=True,
-            )
-        else:
-            self.log(f"起跑对齐：{align_mode}，总等待 {total_wait_s:.2f} 秒。", detail=True)
         straight_seconds = (
             COURSE_STRAIGHT_CAMERA_ASSIST_ON
             if camera_assist
@@ -613,24 +788,76 @@ class MinigameBlingRun(Runtime):
             "right": self.game_keys.get("right"),
         }
         try:
+            align_mode, total_wait_s, aligned_t_go, course_start, fwd_preheld = (
+                self._wait_for_course_start(
+                    inputs,
+                    trigger_at,
+                    fwd=fwd,
+                    straight_seconds=straight_seconds,
+                    camera_assist=camera_assist,
+                    is_retry=retry_started_at is not None,
+                )
+            )
+            if align_mode == "stopped" or self.stopped:
+                return "stopped"
+            if align_mode == "not_in_course":
+                self.log(
+                    f"起跑对齐：未检测到 25 秒倒计时且当前仍停留在主界面（已等待 {total_wait_s:.2f} 秒），"
+                    "已跳过本轮跑道按键以避免大世界误跑。",
+                    detail=True,
+                )
+                return "not_in_course"
+            if course_start is None:
+                return "stopped"
+            if stats is not None:
+                if align_mode == "timer_aligned":
+                    stats["timer_aligned_rounds"] = int(stats.get("timer_aligned_rounds", 0)) + 1
+                else:
+                    stats["fallback_start_rounds"] = int(stats.get("fallback_start_rounds", 0)) + 1
+            if aligned_t_go is not None:
+                unlock_s = aligned_t_go - trigger_at
+                launch_tag = "预按前进" if fwd_preheld else "读秒起步"
+                launch_delta = course_start - aligned_t_go
+                self.log(
+                    f"起跑对齐：{align_mode}（{launch_tag}），倒计时解锁 {unlock_s:.2f} 秒，"
+                    f"起步对齐 {total_wait_s:.2f} 秒（相对解锁 {launch_delta:+.2f} 秒）。",
+                    detail=True,
+                )
+            else:
+                self.log(f"起跑对齐：{align_mode}，总等待 {total_wait_s:.2f} 秒。", detail=True)
+
+            # Schedule every turn transition on a cumulative course timeline anchored to
+            # course_start so per-segment sleep quantization never accumulates.
             inputs._down(fwd)
+            elapsed_target = 0.0
             if straight_seconds > 0:
-                inputs.wait(straight_seconds)
+                elapsed_target += straight_seconds
+                remaining = (course_start + elapsed_target) - time.monotonic()
+                if remaining > 1e-6:
+                    inputs.wait(remaining)
             for steer_name, hold_steer, wait_after in turns:
                 if self.stopped:
                     return "stopped"
                 steer_key = steer_keys[steer_name]
                 inputs._down(steer_key)
                 try:
-                    inputs.wait(hold_steer)
+                    elapsed_target += hold_steer
+                    remaining = (course_start + elapsed_target) - time.monotonic()
+                    if remaining > 1e-6:
+                        inputs.wait(remaining)
                 finally:
-                    inputs._up(steer_key)
+                    if not self.stopped:
+                        inputs._up(steer_key)
                 if wait_after > 0:
-                    inputs.wait(wait_after)
+                    elapsed_target += wait_after
+                    remaining = (course_start + elapsed_target) - time.monotonic()
+                    if remaining > 1e-6:
+                        inputs.wait(remaining)
         finally:
-            for steer_key in steer_keys.values():
-                inputs._up(steer_key)
-            inputs._up(fwd)
+            if not self.stopped:
+                for steer_key in steer_keys.values():
+                    inputs._up(steer_key)
+                inputs._up(fwd)
             inputs.release()
         return "stopped" if self.stopped else "played"
 
@@ -1066,9 +1293,115 @@ class MinigameBlingRun(Runtime):
                 return False
         return self.main()
 
+    @staticmethod
+    def _npc_approach_step(pose) -> tuple[float, tuple[str, ...]] | None:
+        """Return (dist_to_target, wasd_key_names) to nudge closer to Qimiya's open front zone."""
+        if pose is None or pose.heading is None or getattr(pose, "heading_confidence", 0.0) < 0.5:
+            return None
+        dist_front = math.hypot(NPC_X - pose.x, NPC_Y - pose.y)
+        dist_booth = math.hypot(NPC_BOOTH_X - pose.x, NPC_BOOTH_Y - pose.y)
+        if dist_booth <= NPC_REENTER_APPROACH_MIN_BOOTH_PX:
+            return None
+        if dist_front > NPC_REENTER_APPROACH_FRONT_SWITCH_PX:
+            tx, ty, dist = NPC_X, NPC_Y, dist_front
+        else:
+            tx, ty, dist = NPC_BOOTH_X, NPC_BOOTH_Y, dist_booth
+        bearing = math.degrees(math.atan2(tx - pose.x, -(ty - pose.y))) % 360.0
+        rel = heading_difference(bearing, pose.heading)
+        if -22.5 <= rel < 22.5:
+            keys: tuple[str, ...] = ("forward",)
+        elif 22.5 <= rel < 67.5:
+            keys = ("forward", "right")
+        elif 67.5 <= rel < 112.5:
+            keys = ("right",)
+        elif 112.5 <= rel < 157.5:
+            keys = ("backward", "right")
+        elif -67.5 <= rel < -22.5:
+            keys = ("forward", "left")
+        elif -112.5 <= rel < -67.5:
+            keys = ("left",)
+        elif -157.5 <= rel < -112.5:
+            keys = ("backward", "left")
+        else:
+            keys = ("backward",)
+        return dist, keys
+
+    def _hold_movement_keys(self, inputs: ForegroundInput, key_names: tuple[str, ...], seconds: float) -> None:
+        bindings = [self.game_keys.get(name) for name in key_names]
+        try:
+            for binding in bindings:
+                inputs._down(binding)
+            inputs.wait(seconds, restore=False)
+        finally:
+            if not self.stopped:
+                for binding in reversed(bindings):
+                    inputs._up(binding)
+            else:
+                inputs.release()
+
+    def _approach_npc_for_interact(self, inputs: ForegroundInput) -> bool:
+        """Nudge toward Qimiya's open front apron when standing just outside F-interact range."""
+        if self.stopped:
+            return False
+        frame = self.capture()
+        if frame is None or not self.hit("MaaNikki_MainDetected", image=frame):
+            return False
+        if self._can_interact_with_npc(frame=frame):
+            return True
+        pose = self._locate_near_npc(
+            max_radius_px=NPC_REENTER_APPROACH_MAX_RADIUS_PX,
+            min_score=0.52,
+            frame=frame,
+            enforce_front_zone=True,
+        )
+        step = self._npc_approach_step(pose)
+        if pose is None or step is None:
+            return False
+        self.log("当前位于「奇米亚」正面但尚未进入交互范围，微调靠近交互点…", detail=True)
+        prev_x, prev_y = pose.x, pose.y
+        prev_booth_dist = math.hypot(NPC_BOOTH_X - pose.x, NPC_BOOTH_Y - pose.y)
+        for _ in range(NPC_REENTER_APPROACH_MAX_STEPS):
+            if self.stopped:
+                return False
+            _, key_names = step
+            self._hold_movement_keys(inputs, key_names, NPC_REENTER_APPROACH_STEP_SECONDS)
+            if self.stopped:
+                return False
+            inputs.wait(0.25, restore=False)
+            if self.stopped:
+                return False
+            frame = self.capture()
+            if frame is None or not self.hit("MaaNikki_MainDetected", image=frame):
+                return False
+            if self._can_interact_with_npc(frame=frame):
+                return True
+            pose = self._locate_near_npc(
+                max_radius_px=NPC_REENTER_APPROACH_MAX_RADIUS_PX,
+                min_score=0.52,
+                frame=frame,
+                enforce_front_zone=True,
+            )
+            if pose is None or pose.x > NPC_INTERACT_MAX_X:
+                break
+            new_booth_dist = math.hypot(NPC_BOOTH_X - pose.x, NPC_BOOTH_Y - pose.y)
+            moved = math.hypot(pose.x - prev_x, pose.y - prev_y)
+            step = self._npc_approach_step(pose)
+            if (
+                step is None
+                or new_booth_dist > prev_booth_dist + 0.45
+                or moved < 0.12
+            ):
+                break
+            prev_x, prev_y = pose.x, pose.y
+            prev_booth_dist = min(prev_booth_dist, new_booth_dist)
+        return self._can_interact_with_npc()
+
     def _open_npc_dialogue(self, inputs: ForegroundInput, *, max_attempts: int = 2) -> str:
         """Press interact and confirm overworld HUD disappears before sending dialogue keys."""
         for attempt in range(max_attempts):
+            if self.stopped:
+                return "stopped"
+            self._approach_npc_for_interact(inputs)
             if self.stopped:
                 return "stopped"
             inputs.hold("interact", 0.2, restore=False)
@@ -1196,7 +1529,8 @@ class MinigameBlingRun(Runtime):
         else:
             self.log(
                 f"第 {target_round}/{max_rounds} 局{reason_label}，正在消耗 100 噗灵重试"
-                f"（连续失败 {consecutive_failures}/{MAX_CONSECUTIVE_FAILURES}，当前已结算净收益约 {cur_net:,} 噗灵）…"
+                f"（连续失败 {consecutive_failures}/{MAX_CONSECUTIVE_FAILURES}，当前已结算净收益约 {cur_net:,} 噗灵）…",
+                live=True,
             )
         status, click_at = self._retry_from_failure(info)
         if status == "retrying":
@@ -1372,6 +1706,10 @@ class MinigameBlingRun(Runtime):
                 return True
             if self.stopped:
                 return False
+            if self._approach_npc_for_interact(inputs):
+                return True
+            if self.stopped:
+                return False
             if self._already_near_npc(
                 max_radius_px=POST_ROUTE_NPC_RADIUS_PX,
                 enforce_front_zone=True,
@@ -1385,8 +1723,11 @@ class MinigameBlingRun(Runtime):
             and self.main()
             and (
                 (
-                    self._already_near_npc(max_radius_px=3.5, enforce_front_zone=True)
-                    and self._can_interact_with_npc()
+                    self._already_near_npc(max_radius_px=4.5, enforce_front_zone=True)
+                    and (
+                        self._can_interact_with_npc()
+                        or self._approach_npc_for_interact(inputs)
+                    )
                 )
                 or self._already_near_npc(max_radius_px=1.2, enforce_front_zone=True)
             )
@@ -1411,7 +1752,7 @@ class MinigameBlingRun(Runtime):
         assist_label = "已开启视角水平辅助" if camera_assist else "已关闭视角水平辅助"
         self.log(
             f"开始「穿梭大冒险」自动刷噗灵（目标 {max_rounds} 局，走法：{assist_label}，"
-            f"预计耗时约 {int(max_rounds * 31.2 // 60)} 分钟）…"
+            f"预计耗时约 {int(max_rounds * 29.5 // 60)} 分钟）…"
         )
         if retry_started_at is None:
             entry_state = self._enter_via_npc_dialogue(inputs, stats)
@@ -1442,7 +1783,8 @@ class MinigameBlingRun(Runtime):
                     settled_net = _calc_net_bling(stats, include_pending=False)
                     self.log(
                         f"正在进行「穿梭大冒险」第 {target_round}/{max_rounds} 局"
-                        f"（已累计净收益约 {settled_net:,} 噗灵）…"
+                        f"（已累计净收益约 {settled_net:,} 噗灵）…",
+                        live=True,
                     )
 
                 current_retry_start = retry_started_at
@@ -1744,17 +2086,17 @@ class MinigameBlingRun(Runtime):
             interact_binding = self.game_keys.get("interact")
             mouse_interact = interact_binding.kind == "mouse"
             if bg_inputs.capture_requires_foreground:
-                self.log("已开启后台挑战，但当前截图方式需要前台画面；切出游戏或最小化后将暂停，不会强行切回前台。")
+                self.log("已开启后台挑战，但当前截图方式需要前台画面；切出游戏或最小化后将暂停，不会强行切回前台。", detail=True)
             elif mouse_interact and global_background:
-                self.log("已开启完整后台模式；当前交互键为鼠标按键，进入挑战交互期间将自动切回并保持游戏前台，结束后恢复后台模式。")
+                self.log("已开启完整后台模式；当前交互键为鼠标按键，进入挑战交互期间将自动切回并保持游戏前台，结束后恢复后台模式。", detail=True)
             elif mouse_interact:
-                self.log("挑战阶段支持后台运行；当前交互键为鼠标按键，需要交互的步骤会等待游戏回到前台（最小化后自动暂停）。")
+                self.log("挑战阶段支持后台运行；当前交互键为鼠标按键，需要交互的步骤会等待游戏回到前台（最小化后自动暂停）。", detail=True)
             elif navigate and global_background:
-                self.log("已开启完整后台模式：前往「穿梭大冒险」NPC 与后续挑战结算均支持在后台运行（最小化窗口后自动暂停）。")
+                self.log("已开启完整后台模式：前往「穿梭大冒险」NPC 与后续挑战结算均支持在后台运行（最小化窗口后自动暂停）。", detail=True)
             elif navigate:
-                self.log("已开启后台刷噗灵：若需跑图前往 NPC 将在前台完成，进入挑战与结算后支持切出游戏运行（最小化窗口后自动暂停）。")
+                self.log("已开启后台刷噗灵：若需跑图前往 NPC 将在前台完成，进入挑战与结算后支持切出游戏运行（最小化窗口后自动暂停）。", detail=True)
             else:
-                self.log("已开启后台刷噗灵：对话、挑战与结算支持切出游戏运行（最小化窗口后自动暂停，不会强行切回前台）。")
+                self.log("已开启后台刷噗灵：对话、挑战与结算支持切出游戏运行（最小化窗口后自动暂停，不会强行切回前台）。", detail=True)
 
             need_route = False
             with self._phase_inputs(bg_inputs, background=True):
@@ -1783,7 +2125,7 @@ class MinigameBlingRun(Runtime):
                     stats["stop_reason"] = "stopped" if self.stopped else "navigation_failed"
                     return False
                 if nav_ok and not bg_inputs.capture_requires_foreground:
-                    self.log("已到达「穿梭大冒险」NPC 附近，后续挑战与结算可在后台运行，现在可随时切出游戏。")
+                    self.log("已到达「穿梭大冒险」NPC 附近，后续挑战与结算可在后台运行，现在可随时切出游戏。", live=True)
                 with (self.foreground_task("小游戏交互键为鼠标按键") if global_background and mouse_interact else nullcontext()):
                     return self._run_challenge_loop(
                         bg_inputs,

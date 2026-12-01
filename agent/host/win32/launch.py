@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import time
 
+from host.win32.target import is_window_unresponsive
+
 
 def ensure_unminimized(hwnd) -> bool:
     """Ensure a window is not minimized without stealing foreground focus."""
@@ -264,18 +266,6 @@ class LauncherWindows:
             return ok
 
 
-_WM_NULL = 0x0000
-
-
-_SMTO_BLOCK = 0x0001
-
-
-_SMTO_ABORTIFHUNG = 0x0002
-
-
-_ERROR_TIMEOUT = 1460
-
-
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
@@ -355,22 +345,7 @@ def _is_window_process_alive(u32, hwnd) -> bool:
 def _is_window_unresponsive(u32, hwnd) -> bool:
     if u32 is None or not hwnd:
         return False
-    if u32.IsHungAppWindow(hwnd):
-        return True
-    ctypes.set_last_error(0)
-    msg_res = ctypes.c_size_t(0)
-    ok = u32.SendMessageTimeoutW(
-        hwnd,
-        _WM_NULL,
-        0,
-        0,
-        _SMTO_BLOCK | _SMTO_ABORTIFHUNG,
-        80,
-        ctypes.byref(msg_res),
-    )
-    if ok != 0:
-        return False
-    return ctypes.get_last_error() == _ERROR_TIMEOUT and bool(u32.IsWindow(hwnd))
+    return is_window_unresponsive(u32, hwnd)
 
 
 def initialize_winrt():

@@ -55,11 +55,15 @@ class Motion:
     JUMP_HOLD = .3
     JUMP_GAP = .1
     FLOAT_PRESS = .08
-    JUMP_PENDING = {"first", "second_wait", "second_hold"}
+    AIR_JUMP_GAP = .36
+    LIGHTSPOT_WAIT_TIMEOUT = 2.2
+    LIGHTSPOT_POLL_INTERVAL = .10
+    JUMP_PENDING = {"first", "second_wait", "second_hold", "third_wait", "third_hold"}
 
-    def __init__(self, inputs, event=lambda value: None):
+    def __init__(self, inputs, event=lambda value: None, *, lightspot_cancel_probe=None):
         self.inputs = inputs
         self.event = event
+        self.lightspot_cancel_probe = lightspot_cancel_probe
         self.until = 0
         self.steer_keys = set()
         self.base_keys = ()
@@ -67,6 +71,8 @@ class Motion:
         self.lead_until = 0.0
         self.last_turn_at = 0.0
         self.jump_state = "idle"
+        self.jump_mode = "float"
+        self.needs_third_float_press = False
         self.jump_at = 0
         self.float_entered_at = 0.0
         self.float_canceled_at = 0.0
@@ -74,6 +80,14 @@ class Motion:
         self.forward_seconds = 0
         self.last_stop = None
         self.generation = _pause_generation(inputs)
+
+    def jump_cycle_seconds(self, *, single: bool = False) -> float:
+        if single:
+            return self.JUMP_HOLD
+        base = self.JUMP_HOLD + self.JUMP_GAP + self.FLOAT_PRESS
+        if self.needs_third_float_press:
+            return base + self.AIR_JUMP_GAP + self.FLOAT_PRESS
+        return base
 
     def _apply_keys(self, wanted_keys, now=None):
         now = time.monotonic() if now is None else now
@@ -175,26 +189,75 @@ class Motion:
         elif state in {"first", "second_hold"}:
             self.float_canceled_at = 0.0
 
-    def jump(self, wanted, walking, *, reason="route", walking_reliable=True, allow_air_jump=True):
+    def jump(self, wanted, walking, *, reason="route", walking_reliable=True, allow_air_jump=True, single=False):
         if not wanted:
             if self.jump_state == "idle":
                 return False
             prev_state = self.jump_state
-            # Cancel a queued second jump before tick can submit it.
+            prev_mode = self.jump_mode
+            # Cancel any queued jump/float press before tick can submit it.
             self.inputs.key_up("jump")
             now = time.monotonic()
             airborne = (not walking) if walking_reliable else (
                 self.float_entered_at > 0 and now - self.float_entered_at < 2.15
             )
-            cancel_float = prev_state == "air" and airborne
+            # Only cancel Float when Float was actually entered (never after a single
+            # ground hop, and never during third_wait before a v3.0 3rd-press Float).
+            cancel_float = prev_state == "air" and prev_mode != "single" and airborne
             float_age = now - self.float_entered_at if self.float_entered_at > 0 else 99.0
             self.jump_transition("idle", reason, walking=walking,
-                                 walking_reliable=walking_reliable, cancel_float=cancel_float)
+                                 walking_reliable=walking_reliable, cancel_float=cancel_float,
+                                 jump_mode=prev_mode)
             if cancel_float:
-                # Avoid tapping jump inside the initial ~0.30s float-entry montage window
-                # where Witch Float's broom-mount notify could treat jump as air-dash.
-                if 0.0 <= float_age < 0.30:
-                    self.wait(min(0.18, 0.30 - float_age))
+                generation = self.generation
+                # Avoid tapping jump inside Witch Float's ~0.30s broom-mount notify window
+                # or before v3.0 AutoFloat (晨金浮羽) reaches its ~0.77s AirJump apex (0.38s
+                # after Press 2 release at 0.48s -> 0.86s).
+                min_age = 0.30 if self.needs_third_float_press else 0.38
+                max_wait = 0.18 if self.needs_third_float_press else 0.28
+                if 0.0 <= float_age < min_age:
+                    self.wait(min(max_wait, min_age - float_age))
+                    if self.generation != generation:
+                        return False
+                # v3.0 浮光垂梦 (LightJump): while Nikki overlaps an airborne LightSpot
+                # platform (LightSpotLifeTime=1.5s), pressing Spacebar launches a LightSpot
+                # bounce instead of canceling Float. Because movement keys are already
+                # released, pause Spacebar until the bottom-right LightSpot silhouette
+                # clears (or Nikki lands while descending).
+                if self.lightspot_cancel_probe is not None:
+                    lightspot_active, landed = self.lightspot_cancel_probe()
+                    if landed:
+                        self.float_canceled_at = 0.0
+                        return False
+                    if lightspot_active:
+                        wait_start = time.monotonic()
+                        polls = 1
+                        timed_out = False
+                        while time.monotonic() - wait_start < self.LIGHTSPOT_WAIT_TIMEOUT:
+                            self.wait(self.LIGHTSPOT_POLL_INTERVAL)
+                            if self.generation != generation:
+                                return False
+                            lightspot_active, landed = self.lightspot_cancel_probe()
+                            polls += 1
+                            if landed or not lightspot_active:
+                                break
+                        else:
+                            timed_out = bool(lightspot_active)
+                        self.event({
+                            "type": "lightspot_cancel_wait",
+                            "reason": reason,
+                            "waited_seconds": round(time.monotonic() - wait_start, 3),
+                            "polls": polls,
+                            "landed_during_wait": landed,
+                            "timed_out": timed_out,
+                        })
+                        if landed:
+                            self.float_canceled_at = 0.0
+                            return False
+                        if not timed_out:
+                            self.wait(0.05)
+                            if self.generation != generation:
+                                return False
                 self.inputs.key_down("jump")
                 pressed_at = time.monotonic()
                 try:
@@ -204,28 +267,41 @@ class Motion:
                     self.event({"type": "jump_cancel_input", "reason": reason,
                                 "held_seconds": time.monotonic()-pressed_at})
                 self.float_canceled_at = time.monotonic()
-            elif prev_state in {"second_hold", "air"} or (
-                prev_state in {"first", "second_wait"} and walking_reliable and not walking
+            elif prev_state in {"second_hold", "third_hold", "air"} or (
+                prev_state in {"first", "second_wait", "third_wait", "single_air"}
+                and walking_reliable and not walking
             ):
                 self.float_canceled_at = now
             return False
         self.tick()
         now = time.monotonic()
+        desired_mode = "single" if single else "float"
         ground_ready = walking or not walking_reliable or not allow_air_jump
-        rejump_ready = (
-            (walking and now - self.jump_at > .2)
-            if walking_reliable
-            else (self.float_entered_at > 0 and now - self.float_entered_at >= 2.7)
-        )
-        if (self.jump_state == "idle" and ground_ready) or (self.jump_state == "air" and rejump_ready):
+        if walking_reliable:
+            rejump_ready = walking and now - self.jump_at > .2
+        elif self.jump_mode == "single":
+            rejump_ready = now - self.jump_at >= 1.15
+        else:
+            rejump_ready = self.float_entered_at > 0 and now - self.float_entered_at >= 2.7
+        if (self.jump_state == "idle" and ground_ready) or (
+            self.jump_state in {"air", "single_air"} and rejump_ready
+        ):
+            self.jump_mode = desired_mode
             self.inputs.key_down("jump")
             self.jump_transition("first", "ground_jump_down", walking=walking,
-                                 walking_reliable=walking_reliable)
+                                 walking_reliable=walking_reliable, jump_mode=desired_mode)
             return True
-        if self.jump_state == "idle" and walking_reliable and not walking:
+        if (
+            self.jump_state in {"idle", "single_air"}
+            and walking_reliable
+            and not walking
+            and desired_mode == "float"
+            and (self.jump_state == "idle" or allow_air_jump)
+        ):
+            self.jump_mode = "float"
             self.inputs.key_down("jump")
             self.jump_transition("second_hold", "air_jump_down", walking=walking,
-                                 walking_reliable=walking_reliable)
+                                 walking_reliable=walking_reliable, jump_mode="float")
             return True
         return False
 
@@ -247,13 +323,25 @@ class Motion:
             self._finish_lead()
         if self.jump_state == "first" and now-self.jump_at >= self.JUMP_HOLD:
             self.inputs.key_up("jump")
-            self.jump_transition("second_wait", "first_jump_up")
+            if self.jump_mode == "single":
+                self.jump_transition("single_air", "single_jump_up")
+            else:
+                self.jump_transition("second_wait", "first_jump_up")
         elif self.jump_state == "second_wait" and now-self.jump_at >= self.JUMP_GAP:
             self.inputs.key_down("jump")
             self.jump_transition("second_hold", "second_jump_down")
         elif self.jump_state == "second_hold" and now-self.jump_at >= self.FLOAT_PRESS:
             self.inputs.key_up("jump")
-            self.jump_transition("air", "second_jump_up")
+            if self.needs_third_float_press:
+                self.jump_transition("third_wait", "air_jump_up")
+            else:
+                self.jump_transition("air", "second_jump_up")
+        elif self.jump_state == "third_wait" and now-self.jump_at >= self.AIR_JUMP_GAP:
+            self.inputs.key_down("jump")
+            self.jump_transition("third_hold", "third_jump_down")
+        elif self.jump_state == "third_hold" and now-self.jump_at >= self.FLOAT_PRESS:
+            self.inputs.key_up("jump")
+            self.jump_transition("air", "third_jump_up")
 
     def guard(self, blocking_seconds):
         """Keep cruising unless the next blocking read could miss release.
@@ -322,7 +410,8 @@ class Navigator:
     )
 
     def __init__(self, locator: Locator, inputs, capture, stopped, pause, event=lambda value: None,
-                 point_action=None, waypoint=None, walking=None, page_detector=None, point_prepare=None,
+                 point_action=None, waypoint=None, walking=None, lightspot_ready=None,
+                 page_detector=None, point_prepare=None,
                  route_branch=None, relocalize=None, scene_recovery=None, overlay=None,
                  wasd_mode: bool | None = None):
         self.locator, self.inputs, self.capture, self.stopped, self._pause, self.event = locator, inputs, capture, stopped, pause, event
@@ -330,6 +419,7 @@ class Navigator:
         self.point_prepare = point_prepare
         self.route_branch = route_branch
         self.walking_detector = walking
+        self.lightspot_detector = lightspot_ready
         self.page_detector = page_detector
         self.overlay = overlay
         self.wasd_mode = bool(getattr(inputs, "window_only", False)) if wasd_mode is None else bool(wasd_mode)
@@ -337,6 +427,7 @@ class Navigator:
         self.camera_probe_pixels = self.CAMERA_PROBE_PIXELS
         self.motion = None
         self.walking_reliable = False
+        self._needs_third_float_press: bool | None = None
         self._segment_from_air = False
         self.next_skip_check = 0
         self.next_toast_check = 0
@@ -1145,6 +1236,38 @@ class Navigator:
             self.walking_reliable = True
         return val
 
+    def _lightspot_detector_fn(self):
+        if self.lightspot_detector is not None:
+            return self.lightspot_detector
+        if self.point_action is not None:
+            return getattr(self.point_action.rt.ui, "lightspot_jump_ready", None)
+        return None
+
+    def _lightspot_cancel_probe(self):
+        """Read LightSpot-bounce and walking HUD icons from one fresh frame."""
+        ls_fn = self._lightspot_detector_fn()
+        if ls_fn is None:
+            return False, False
+        walk_fn = self.walking_detector or (
+            self.point_action.rt.ui.walking if self.point_action is not None else None
+        )
+        frame = self.capture() if self.capture is not None else None
+
+        def _call(fn):
+            if fn is None:
+                return False
+            if frame is not None:
+                try:
+                    return bool(fn(image=frame))
+                except TypeError:
+                    pass
+            return bool(fn())
+
+        landed = _call(walk_fn)
+        if landed:
+            return False, True
+        return _call(ls_fn), False
+
     def reacquire_position(self, anchor, deadline, *, force_map=False):
         self.motion.close()
         self.relocalized = False
@@ -1261,11 +1384,111 @@ class Navigator:
         if b.action == "teleport":
             a = b
         x, y = project_segment(pose, a, b)
-        point = Point(x, y, min(b.radius, 2), b.jump)
+        point = Point(x, y, min(b.radius, 2), b.jump, jump_mode=b.jump_mode)
         self.event({"type": "route_rejoin", "index": index,
                     "from": [pose.x, pose.y], "target": [point.x, point.y],
                     "distance": distance(pose, point)})
         return point
+
+    def _cached_float_press_mode(self, generation: int) -> bool | None:
+        from task_control import active_session
+        session = active_session()
+        if session is not None:
+            cached = getattr(session, "_nav_float_press_cache", None)
+            if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == generation:
+                return bool(cached[1])
+            return None
+        return self._needs_third_float_press
+
+    def _store_float_press_mode(self, generation: int, needs_third: bool) -> None:
+        self._needs_third_float_press = bool(needs_third)
+        from task_control import active_session
+        session = active_session()
+        if session is not None:
+            setattr(session, "_nav_float_press_cache", (generation, bool(needs_third)))
+
+    def _ensure_float_press_mode(self, motion: Motion, route: Route, generation: int, deadline: float) -> bool:
+        """Auto-detect whether Float requires a 3rd jump press (v3.0 non-autofloat cushions).
+
+        Performs a single stationary 2-tap probe on safe ground (~1.4-1.9s) when the route
+        contains float-jumps and ground-state HUD detection (`walking()`) is available:
+        - No cushion / v3.0 AutoFloat (晨金浮羽): 2 presses enter Float (airborne 2.1-3.8s).
+        - v3.0 Plain / SlowFall / LightJump cushions: 2 presses only AirJump (lands ~1.18s).
+        Result is cached per task session so multi-route runs probe at most once.
+        """
+        if not any(p.jump and not p.single_jump for p in route.points):
+            return False
+        cached = self._cached_float_press_mode(generation)
+        if cached is not None:
+            motion.needs_third_float_press = cached
+            return True
+        if self.walking_detector is None or not self.walking():
+            motion.needs_third_float_press = False
+            return False
+        motion.stop()
+        started = time.monotonic()
+        landed_at: float | None = None
+        needs_third = False
+        try:
+            # Full-height stationary 2-press sequence matching normal takeoff timing:
+            # hold1=0.30s, gap=0.10s, hold2=0.08s.
+            # Live measurements with real landing/HUD refresh latency:
+            # - v3.0 Plain/SlowFall/LightJump (no autofloat): walking() returns True at ~1.9-2.4s.
+            # - No cushion (2.x, even Crane LV4): airborne >= 3.3s (Phoenix Hover >= 8s).
+            # - v3.0 AutoFloat (晨金浮羽): airborne >= 4.8s.
+            self.inputs.key_down("jump")
+            if self.pause(motion.JUMP_HOLD) is False:
+                raise NavigationError("已停止导航。")
+            self.inputs.key_up("jump")
+            if self.pause(motion.JUMP_GAP) is False:
+                raise NavigationError("已停止导航。")
+            self.inputs.key_down("jump")
+            if self.pause(motion.FLOAT_PRESS) is False:
+                raise NavigationError("已停止导航。")
+            self.inputs.key_up("jump")
+            # Wait until 1.55s from Press 1, then poll walking() up to 2.95s.
+            wait_rem = started + 1.55 - time.monotonic()
+            if wait_rem > 0 and self.pause(wait_rem) is False:
+                raise NavigationError("已停止导航。")
+            while time.monotonic() <= started + 2.95:
+                if self.stopped() or time.monotonic() >= deadline:
+                    raise NavigationError("导航已停止或超时。")
+                if _pause_generation(self.inputs) != generation:
+                    return False
+                if self.walking():
+                    landed_at = time.monotonic() - started
+                    needs_third = True
+                    break
+                if self.pause(.08) is False:
+                    raise NavigationError("已停止导航。")
+            if not needs_third:
+                # Still floating (including Phoenix hover) -> cancel Float and wait for landing.
+                self.inputs.key_down("jump")
+                try:
+                    self.pause(motion.FLOAT_PRESS)
+                finally:
+                    self.inputs.key_up("jump")
+                land_deadline = time.monotonic() + 1.25
+                while time.monotonic() < land_deadline:
+                    if self.stopped() or time.monotonic() >= deadline:
+                        raise NavigationError("导航已停止或超时。")
+                    if _pause_generation(self.inputs) != generation:
+                        return False
+                    if self.walking():
+                        break
+                    if self.pause(.08) is False:
+                        raise NavigationError("已停止导航。")
+        finally:
+            self.inputs.key_up("jump")
+        motion.needs_third_float_press = needs_third
+        self._store_float_press_mode(generation, needs_third)
+        self.event({
+            "type": "jump_cushion_probe",
+            "needs_third_float_press": needs_third,
+            "elapsed_s": round(time.monotonic() - started, 3),
+            "landed_at_s": round(landed_at, 3) if landed_at is not None else None,
+        })
+        return True
 
     def _initial_speeds(self):
         return {"travel": [self.MIN_PLANNING_SPEED], "jump": [self.DEFAULT_JUMP_SPEED]}
@@ -1361,10 +1584,11 @@ class Navigator:
         before_at, before_input = self.pose_at, self.pose_input
         walking = self.walking()
         jumping = target.jump or recovery
+        single_jump = target.single_jump and not recovery
         # The movement-button icon is not a reliable airborne detector (it
         # stayed false throughout both grounded routes in the latest logs).
         # Keep its existing jump-control role; estimate by planned motion.
-        mode = "jump" if jumping else "travel"
+        mode = "jump" if (jumping and not single_jump) else "travel"
         samples = speeds[mode]
         velocity = self._planning_speed(mode, samples)
         self.inputs.check()
@@ -1405,6 +1629,7 @@ class Navigator:
             jumping, walking, reason="unstuck" if recovery else "segment",
             walking_reliable=self.walking_reliable,
             allow_air_jump=(not recovery and self._segment_from_air),
+            single=single_jump,
         )
         if self.overlay:
             self.overlay.notify_motion(
@@ -1504,7 +1729,8 @@ class Navigator:
         before_at, before_input = self.pose_at, self.pose_input
         walking = self.walking()
         jumping = target.jump or recovery
-        mode = "jump" if jumping else "travel"
+        single_jump = target.single_jump and not recovery
+        mode = "jump" if (jumping and not single_jump) else "travel"
         samples = speeds[mode]
         velocity = self._planning_speed(mode, samples)
         self.inputs.check()
@@ -1515,7 +1741,7 @@ class Navigator:
         base_bearing = math.degrees(math.atan2(target.x - pose.x, pose.y - target.y)) % 360
         bearing = (base_bearing + detour_deg) % 360
         brake_lead = (
-            self._air_brake_lead(jumping, velocity, need_stop=need_stop)
+            self._air_brake_lead(jumping and not single_jump, velocity, need_stop=need_stop)
             if brake_lead_override is None else float(brake_lead_override)
         )
         align_lead = self._pre_jump_align_seconds(bearing, walking, remaining, radius) if jumping else 0.0
@@ -1525,7 +1751,7 @@ class Navigator:
             and (walking or not self.walking_reliable or recovery or not self._segment_from_air)
         )
         jump_cycle = (
-            align_lead + motion.JUMP_HOLD + motion.JUMP_GAP + motion.FLOAT_PRESS
+            align_lead + motion.jump_cycle_seconds(single=single_jump)
             if starting_ground_jump else 0.0
         )
         phi, base_keys, lead_keys, lead_seconds, duration = self._wasd_steer_plan(
@@ -1560,6 +1786,7 @@ class Navigator:
                 True, walking, reason="unstuck" if recovery else "segment",
                 walking_reliable=self.walking_reliable,
                 allow_air_jump=(not recovery and self._segment_from_air),
+                single=single_jump,
             )
         elif motion.jump_state != "idle":
             motion.jump(False, walking, reason="segment",
@@ -1632,7 +1859,13 @@ class Navigator:
         self._wasd_reset_state()
         self._cursor_released = False
         pose = self.observe((origin.x, origin.y))
-        motion = Motion(self.inputs, self.event)
+        motion = Motion(
+            self.inputs,
+            self.event,
+            lightspot_cancel_probe=(
+                self._lightspot_cancel_probe if self._lightspot_detector_fn() is not None else None
+            ),
+        )
         self.motion = motion
         if self.point_action:
             self.point_action.motion = motion
@@ -1656,6 +1889,7 @@ class Navigator:
         rejoin = None
         map_checked = False
         turnback_since = None
+        probed_cushion = False
         generation = _pause_generation(self.inputs)
         try:
             self.inputs.check()
@@ -1665,6 +1899,22 @@ class Navigator:
                 self.current_index = index
                 if self.stopped() or time.monotonic() >= deadline:
                     raise NavigationError("导航已停止或超时。")
+                if (self.point_action is not None
+                        and getattr(self.point_action, "gingerbread_proximity", False)
+                        and hasattr(self.point_action, "quota_reached")
+                        and self.point_action.quota_reached()):
+                    motion.stop()
+                    motion.jump(False, self.walking(), reason="quota_reached",
+                                walking_reliable=self.walking_reliable)
+                    if self.overlay:
+                        self.overlay.notify_motion(0.0, 0.0, False, cancel_jump=True)
+                    self.event({
+                        "type": "quota_reached_in_transit",
+                        "index": index,
+                        "count": self.point_action.count,
+                        "quota": self.point_action.quota,
+                    })
+                    break
                 motion.tick()
                 current_generation = _pause_generation(self.inputs)
                 if current_generation != generation:
@@ -1681,6 +1931,8 @@ class Navigator:
                     speeds = self._initial_speeds()
                     self.heading_recheck_count = 0
                     self._segment_from_air = False
+                    self._needs_third_float_press = None
+                    probed_cushion = False
                     scene_interrupted = False
                     heading_rechecks = 0
                     continue
@@ -1747,8 +1999,24 @@ class Navigator:
                         continue
                 if rejoin is None and index == 0 and distance(pose, origin) > route.start_radius:
                     raise NavigationError("当前位置不在路线起点附近，未开始移动，请先传送或手动到达起点。")
-                # Pickup locations require closer arrival than transit points.
-                radius = min(target.radius, 1) if target.action == "bottle" else target.radius
+                if not probed_cushion:
+                    probed_cushion = True
+                    if self._ensure_float_press_mode(motion, route, generation, deadline):
+                        stuck_since = time.monotonic()
+                        if _pause_generation(self.inputs) != generation:
+                            continue
+                # Pickup locations require closer arrival than transit points, except
+                # when Gingerbread companion is active and auto-harvests within ~14 m.
+                proximity_action = bool(
+                    rejoin is None
+                    and self.point_action is not None
+                    and hasattr(self.point_action, "is_gingerbread_proximity_point")
+                    and self.point_action.is_gingerbread_proximity_point(target)
+                )
+                if proximity_action:
+                    radius = max(target.radius, 4.5)
+                else:
+                    radius = min(target.radius, 1) if target.action == "bottle" else target.radius
                 pass_radius = radius
                 precise = bool(target.action) or rejoin is not None or index == len(route.points)-1
                 # Tighten ordinary transit points. Preserve action/recovery
@@ -1767,10 +2035,11 @@ class Navigator:
                             and target.action == "wait"
                             and not (target.params or {}).get("compare_map_positions")
                         )
-                        broad_wait = is_wait and radius >= 2.8
+                        broad_wait = (is_wait and radius >= 2.8) or proximity_action
                         accept_radius = (
-                            radius + 1.1 if broad_wait
-                            else (radius + 0.25 if is_wait else radius)
+                            radius + 1.5 if proximity_action
+                            else (radius + 1.1 if broad_wait
+                                  else (radius + 0.25 if is_wait else radius))
                         )
                         motion.stop()
                         motion.jump(False, self.walking(), reason="waypoint_arrival",
@@ -1882,8 +2151,8 @@ class Navigator:
                         next_point = route.points[index+1]
                         next_bearing = math.degrees(math.atan2(next_point.x-pose.x, pose.y-next_point.y)) % 360
                         had_motion = bool(motion.until or motion.steer_keys)
-                        if target.jump != next_point.jump:
-                            if not next_point.jump:
+                        if target.jump != next_point.jump or (target.jump and target.single_jump != next_point.single_jump):
+                            if not next_point.jump or (not target.single_jump and next_point.single_jump):
                                 motion.stop()
                                 motion.jump(False, self.walking(), reason="segment_end",
                                             walking_reliable=self.walking_reliable)
@@ -1904,7 +2173,9 @@ class Navigator:
                                             and abs(angle_delta(next_bearing, self._last_move_bearing)) <= 25.0
                                         )
                                     elif pose.heading is not None:
-                                        aligned_runup = abs(angle_delta(next_bearing, pose.heading)) <= 22.0
+                                        # Preserve running takeoff momentum when already closely aligned
+                                        # with the jump bearing (~+1.8m horizontal reach across wide gaps).
+                                        aligned_runup = abs(angle_delta(next_bearing, pose.heading)) <= 16.0
                                 self._segment_from_air = False
                                 if not aligned_runup:
                                     motion.stop()
@@ -1994,10 +2265,11 @@ class Navigator:
                 runup_to_jump = False
                 if not need_stop and rejoin is None and index + 1 < len(route.points):
                     nxt = route.points[index + 1]
-                    if target.jump != nxt.jump:
-                        if not target.jump and nxt.jump and distance(target, nxt) >= 4.0:
+                    if target.jump != nxt.jump or (target.jump and target.single_jump != nxt.single_jump):
+                        if (not target.jump or target.single_jump) and nxt.jump and distance(target, nxt) >= 4.0:
                             nxt_bearing = math.degrees(math.atan2(nxt.x - target.x, target.y - nxt.y)) % 360
-                            if abs(angle_delta(nxt_bearing, base_bearing)) <= 25.0:
+                            runup_tol = 25.0 if self.use_wasd_steering else 16.0
+                            if abs(angle_delta(nxt_bearing, base_bearing)) <= runup_tol:
                                 runup_to_jump = True
                                 need_stop = False
                             else:

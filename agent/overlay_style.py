@@ -360,8 +360,8 @@ def hud_scale(client_w: int, client_h: int) -> tuple[float, float, float]:
 
 def hud_top_center_anchor(client_w: int, client_h: int, box_w: int, anchor_y: int | None = None) -> tuple[int, int]:
     sx, sy, s = hud_scale(client_w, client_h)
-    y = max(6, round(14 * sy)) if anchor_y is None else anchor_y
-    margin = max(6, round(10 * s))
+    y = max(3, round(5 * sy)) if anchor_y is None else anchor_y
+    margin = max(6, round(8 * s))
     x = max(margin, min(max(margin, client_w - box_w - margin), (client_w - box_w) // 2))
     return x, y
 
@@ -369,8 +369,8 @@ def hud_top_center_anchor(client_w: int, client_h: int, box_w: int, anchor_y: in
 def hud_max_width(client_w: int, client_h: int) -> int:
     sx, _, s = hud_scale(client_w, client_h)
     if client_w >= 900:
-        return max(round(280 * s), min(client_w - round(450 * sx), round(620 * s)))
-    return max(180, client_w - round(24 * s))
+        return max(round(220 * s), min(client_w - round(520 * sx), round(440 * s)))
+    return max(160, client_w - round(24 * s))
 
 
 def role_colors(theme: OverlayTheme, role: str, *, emphasized: bool = False) -> dict:

@@ -11,7 +11,11 @@ from daily.runtime import Executors
 from daily.gameplay import Gameplay
 from app_paths import DATA_ROOT
 
-TARGETS = (("MaaNikki_Weekly_Level_Qiggeda", "奇格格达"), ("MaaNikki_Weekly_Level_Juan", "卷卷"))
+TARGETS = (
+    ("MaaNikki_Weekly_Level_Qiggeda", "奇格格达"),
+    ("MaaNikki_Weekly_Level_Juan", "卷卷"),
+    ("MaaNikki_Weekly_Level_Void", "创造的空洞"),
+)
 
 
 def _record_weekly_state(rt, finished: int, total: int, completed_targets: list[str] | None = None):
@@ -93,7 +97,7 @@ class WeeklyChallengeAction(CustomAction):
             rt.log(f"本周幻境已完成 {finished}/{total} 次。")
             if finished >= total:
                 _record_weekly_state(rt, finished, total)
-                rt.log("本周所选目标已无需挑战。")
+                rt.log("本周所选目标已无需挑战。", detail=True)
                 return True
             game = Gameplay(rt)
             energy = game.read_energy()
@@ -138,7 +142,10 @@ class WeeklyChallengeAction(CustomAction):
                         if energy is not None:
                             energy = max(0, energy - game.MIN_ENERGY["weekly"])
                     continue
-                rt.log(f"{label}未确认完成。")
+                if game.blessing_overflow:
+                    rt.log(f"{label}因祝福闪光数量超过容量上限未能领取，已停止本周幻境。")
+                else:
+                    rt.log(f"{label}未确认完成。")
                 # A failed confirmation/reward may leave a dialog open.
                 # Do not search/click another level on that unknown page.
                 break
