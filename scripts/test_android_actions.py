@@ -39,6 +39,27 @@ LABELS = {"商城": (657, 36), "共鸣": (727, 36), "奇迹之旅": (798, 70), "
           "无限之心": (1010, 70), "任务": (1081, 36), "设计图": (1152, 54), "换装": (1222, 36)}
 
 
+def tap_region(action, labels=None):
+    """Where Scripted shows ``action``'s tap region (the duck's in its 54x54 box at (30,18), a shortcut's in its 50x50
+    icon whose top is 51 px above the label text at y=64), or None without that label."""
+    labels = LABELS if labels is None else labels
+    if action == "menu":
+        x, y = 30, 18
+        dx, dy = actions.DUCK.tap_at
+    else:
+        label = actions.HUD_SHORTCUTS[action]
+        if label not in labels:
+            return None
+        x, y = round(labels[label][0]) - 25, 64 - 51
+        dx, dy = actions.SHORTCUT_ICONS[action].tap_at
+    return [x + dx, y + dy, *actions.TAP_SIZE]
+
+
+def tap_point(action, labels=None):
+    x, y, w, h = tap_region(action, labels)
+    return [x + w // 2, y + h // 2]
+
+
 class Scripted:
     """A recogniser over a described screen: fixed nodes hit or miss; the label OCR reads every label that lies
     wholly inside its region (as one merged box, like the real OCR). ``ocr=False`` models an OCR engine that cannot
@@ -46,16 +67,18 @@ class Scripted:
     ``(text, box)`` of a banner over the top of the screen (game 3.0's skip-tutorial prompt), read by the label OCR
     in any region that overlaps its box. The HUD's controls are exposed (their icons in place above their labels, the
     duck in its corner, lit, no other text) unless ``covered`` names icon nodes that do not match there,
-    ``dim_icons`` dims the shortcut icons, or ``texts`` adds ``(text, box)`` blocks that the exposure OCR reads in
-    any region that overlaps them."""
+    ``dim_icons`` dims the shortcut icons, ``texts`` adds ``(text, box)`` blocks that the exposure OCR reads in any
+    region that overlaps them, or ``veiled`` takes the tint of every tap region (a translucent layer over them). A tap
+    region (TAPS, covered like an icon) sits at its place in its icon."""
 
     OCR_NODES = {actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.REDEEM_TITLE, actions.HUD_LABEL, actions.PAGE_TITLE,
                  FORBIDDEN, actions.EXPOSED_TEXT}
     ICONS = {icon.node: actions.HUD_SHORTCUTS[action] for action, icon in actions.SHORTCUT_ICONS.items()}
+    TAPS = {icon.tap: action for action, icon in actions.SHORTCUT_ICONS.items()} | {actions.DUCK.tap: "menu"}
 
     def __init__(self, *, quit=False, cancel=False, modal=False, redeem=True, duck=False, arrow=False, lit=None,
                  title="设置", labels=LABELS, ocr=True, errors=(), forbidden=None, glyphs=None, banner=None,
-                 covered=(), dim_icons=False, texts=()):
+                 covered=(), dim_icons=False, texts=(), veiled=False):
         # A dialog dims what is behind it; without one the HUD and page icons are at full brightness.
         lit = not (quit or modal) if lit is None else lit
         self.fixed = {actions.QUIT_TITLE: quit and hit([560, 180, 160, 40], "退出游戏"),
@@ -78,7 +101,7 @@ class Scripted:
         self.glyphs = forbidden if glyphs is None else glyphs
         self.labels, self.ocr, self.errors, self.calls = labels, ocr, set(errors), []
         self.banner = banner
-        self.covered, self.dim_icons, self.texts = set(covered), dim_icons, list(texts)
+        self.covered, self.dim_icons, self.texts, self.veiled = set(covered), dim_icons, list(texts), veiled
 
     def exposure(self, node, override):
         """The exposed-control nodes (actions.shortcut_exposed, actions.duck_exposed) on the described HUD."""
@@ -89,6 +112,13 @@ class Scripted:
         x, y, w, h = override["roi"]
         if node == actions.ICON_LIT:
             return MISS if self.dim_icons else hit([x, y, w, h])
+        if node == actions.TAP_TINT:
+            return MISS if self.veiled else hit([x, y, w, h])
+        if node in self.TAPS:  # the tap region at its place in the icon matched there
+            region = tap_region(self.TAPS[node], self.labels)
+            inside = region and x <= region[0] and region[0] + region[2] <= x + w and y <= region[1] \
+                and region[1] + region[3] <= y + h
+            return hit(region) if inside else MISS
         if node == actions.EXPOSED_TEXT:  # every label wholly inside, each its own block, and the added blocks
             rows = [SimpleNamespace(text=label, box=[round(cx - width / 2), 64, width, 22])
                     for label, (cx, width) in sorted(self.labels.items(), key=lambda item: item[1][0])
@@ -123,9 +153,12 @@ class Scripted:
             return MISS
         if node == FORBIDDEN and override and "roi" in override:
             return self.window(override["roi"])
-        if node == actions.HUD_DUCK_LIT and override:  # the duck's brightness, read on the matched box
+        if node == actions.HUD_DUCK_LIT and override:  # the duck's brightness on its box, or its tap region's tint
+            if "count" in override and self.veiled:
+                return MISS
             return hit(override["roi"]) if self.fixed[node] and node not in self.covered else MISS
-        if node in self.ICONS or node in (actions.DUCK_EXPOSED, actions.ICON_LIT, actions.EXPOSED_TEXT):
+        if node in self.ICONS or node in self.TAPS or node in (actions.DUCK_EXPOSED, actions.ICON_LIT,
+                                                               actions.EXPOSED_TEXT, actions.TAP_TINT):
             return self.exposure(node, override)
         if node != actions.HUD_LABEL:
             return self.fixed[node] or MISS
@@ -258,7 +291,7 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(plan.completes, action == "leave")
 
     def test_menu_only_opens_and_leave_only_leaves(self):
-        self.assertEqual(self.plan("menu", Scripted(duck=True)).target, [30, 18, 54, 54])
+        self.assertEqual(self.plan("menu", Scripted(duck=True)).target, tap_point("menu"))  # on its verified artwork
         for screen in (Scripted(arrow=True), Scripted(modal=True, arrow=True)):
             with self.assertRaises(actions.ScreenUnrecognised):
                 self.plan("menu", screen)  # never "the menu key" on a page: that intent is leave
@@ -268,13 +301,15 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((plan.target, plan.completes), (None, True))  # already in the open world: no tap
 
     def test_hud_shortcuts_tap_the_icon_above_their_label(self):
+        # The point is the centre of the tap region of the icon matched above the label (review p1-exposed r1, 1).
         expected = {"shop": 657, "monthly": 798, "calendar": 939, "dress": 1222}
         for action, x in expected.items():
             with self.subTest(action=action):
                 plan = self.plan(action, Scripted(duck=True))
                 self.assertTrue(plan.completes)
-                self.assertLessEqual(abs(plan.target[0] - x), 3)
-                self.assertEqual(plan.target[1], 64 - actions.ICON_ABOVE_LABEL)
+                self.assertEqual(plan.target, tap_point(action))
+                self.assertLessEqual(abs(plan.target[0] - x), 25)  # inside the icon above the label
+                self.assertTrue(64 - 51 <= plan.target[1] < 64 - 51 + 31)  # in the icon's upper part
         self.assertEqual(self.plan("map", Scripted(duck=True)).target, actions.MINIMAP)
 
     def test_hud_actions_are_refused_off_the_hud(self):
@@ -359,7 +394,7 @@ class PlanTests(unittest.TestCase):
         decided = C05(duck=True, labels=labels)
         screen = actions.read_screen(decided)
         plan = actions.plan_tap("calendar", screen, decided)
-        self.assertEqual(plan.target[0], 933)
+        self.assertEqual(plan.target, tap_point("calendar", labels))
         self.assertEqual(actions.confirm_tap(plan, screen, C05(duck=True, labels=labels)), plan.target)
         self.assertEqual(plan.window_x, 943)
         self.assertEqual(reading(933), 942)  # what re-centring on the target would have read: refused at 8 px
@@ -395,6 +430,13 @@ class ExposedTests(unittest.TestCase):
     def refusals(self, action):
         """(case, Scripted keyword arguments, words the reason must hold) for each way ``action``'s control can fail
         to be exposed on a HUD that is otherwise recognised."""
+        tap = actions.DUCK.tap if action == "menu" else actions.SHORTCUT_ICONS[action].tap
+        taps = [("tap point covered", {"covered": {tap}}, "要点的位置和图标对不上"),  # review p1-exposed r1, 1-3
+                ("tap point veiled", {"veiled": True}, "要点的位置颜色变淡"),
+                ("tap check failed", {"errors": {tap}}, "没能完成")]
+        return taps + self._refusals(action)
+
+    def _refusals(self, action):
         if action == "menu":
             node = actions.DUCK_EXPOSED
             return [("icon covered", {"covered": {node}}, "不完整或不在原位"),
@@ -493,6 +535,66 @@ class ExposedTests(unittest.TestCase):
         self.assertEqual({o["count"] for o in lit}, {actions.SHORTCUT_ICONS["calendar"].lit})
         self.assertEqual({tuple(o["roi"]) for o in lit}, {tuple(icon_box("calendar"))})
 
+    def test_the_tap_point_lies_on_verified_artwork(self):
+        # Review p1-exposed r1, 1 and 3: the dispatched point is the centre of the tap region, inside the icon, clear
+        # of every badge corner, on a pixel the icon's own template keeps, in a region that is mostly such pixels.
+        import cv2
+        import numpy as np
+        nodes = json.loads((ROOT / "resource_android" / "pipeline" / "android.json").read_text(encoding="utf-8"))
+        width, height = actions.TAP_SIZE
+        for name, icon in [("duck", actions.DUCK), *actions.SHORTCUT_ICONS.items()]:
+            with self.subTest(control=name):
+                x, y = icon.tap_at
+                size = 54 if name == "duck" else actions.ICON_SIZE
+                self.assertTrue(0 <= x and x + width <= size and 0 <= y and y + height <= size)
+                for cx, cy, cw, ch in icon.corners:
+                    self.assertFalse(x < cx + cw and cx < x + width and y < cy + ch and cy < y + height)
+                full = cv2.imread(str(ROOT / "resource_android/image" / nodes[icon.node]["template"]))
+                region = cv2.imread(str(ROOT / "resource_android/image" / nodes[icon.tap]["template"]))
+                self.assertEqual(region.shape[:2], (height, width))
+                self.assertTrue(np.array_equal(region, full[y:y + height, x:x + width]))  # cut from the icon itself
+                kept = ~np.all(region == (0, 255, 0), axis=2)
+                self.assertTrue(kept[height // 2, width // 2])
+                self.assertGreaterEqual(kept.mean(), 0.55)
+                tap = nodes[icon.tap]
+                self.assertEqual((tap["method"], tap.get("green_mask")), (10001, True))  # absolute, not normalised
+                self.assertGreaterEqual(tap["threshold"], 0.995)
+        # The duck's second template keeps its forehead: only the eyes themselves are masked (an opaque tab over the
+        # forehead must not score 1.0 there).
+        duck = cv2.imread(str(ROOT / "resource_android/image" / nodes[actions.DUCK_EXPOSED]["template"]))
+        kept = ~np.all(duck == (0, 255, 0), axis=2)
+        self.assertGreater(kept[14:18, 14:30].mean(), 0.5)
+
+    def test_a_confirmed_tap_carries_its_deadline_and_an_expired_one_is_decided_again(self):
+        # Review p1-exposed r1, 5: the strict paths send with _not_after (the confirming capture's request +
+        # CONFIRM_DEADLINE_S); an expiry at the dispatch (DecisionExpired) sends nothing and decides again.
+        import time as real_time
+        from host.android.gesture import DecisionExpired
+        for helper in ("duck", "shortcut"):
+            with self.subTest(helper=helper):
+                rt = FrameRt([Scripted(duck=True)])
+                answers = [DecisionExpired("late"), True]
+
+                def action(name, target, source_frame, _not_after=None, **_fields):
+                    rt.deadlines.append(_not_after)
+                    answer = answers.pop(0)
+                    if isinstance(answer, Exception):
+                        raise answer
+                    rt.clicks.append((name, target))
+                    return answer
+                rt.deadlines, rt.action = [], action
+                before = real_time.monotonic()
+                self.assertTrue(pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "monthly"))
+                self.assertEqual(len(rt.clicks), 1)
+                self.assertEqual(len(rt.deadlines), 2)  # decided again after the expiry
+                for deadline in rt.deadlines:
+                    self.assertTrue(before < deadline <= real_time.monotonic() + actions.CONFIRM_DEADLINE_S)
+                rt = FrameRt([Scripted(duck=True)])
+                rt.action = Mock(side_effect=DecisionExpired("late"))
+                with self.assertRaises(pages.PageMismatch):  # always late: stops, nothing sent
+                    pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "monthly")
+                self.assertEqual(rt.action.call_count, rt.TOUCH_KEY_ATTEMPTS)
+
     def test_the_map_is_not_covered(self):
         # The minimap tap is still under risk 158: a covered duck or shortcut does not change it.
         recognize = Scripted(duck=True, covered=set(Scripted.ICONS) | {actions.DUCK_EXPOSED})
@@ -543,7 +645,7 @@ class FrameRt:
     def _frame_still_valid(self, frame):
         return True
 
-    def action(self, name, target, source_frame):
+    def action(self, name, target, source_frame, **_fields):
         self.clicks.append((name, target))
         return True
 
@@ -594,7 +696,7 @@ class RuntimeKeyTests(FreshAndroidState):
         rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
         with android_run(), patch("daily.runtime.active_session", return_value=None):
             self.assertTrue(rt.key("menu"))
-        self.assertEqual(self.sent(rt), [("Click", [56, 44])])
+        self.assertEqual(self.sent(rt), [("Click", tap_point("menu"))])
         self.assertLessEqual(rt.check_focus.call_count, 2)  # at dispatch only, not once per recognition
 
     def test_named_hud_taps_need_the_control_exposed_on_both_frames(self):
@@ -615,6 +717,22 @@ class RuntimeKeyTests(FreshAndroidState):
                         with self.assertRaises(NavigationError):
                             rt.key(action)
                     rt.context.run_action_direct.assert_not_called()
+
+    def test_a_named_hud_tap_whose_confirmation_expired_sends_nothing(self):
+        # Review p1-exposed r1, 5: past CONFIRM_DEADLINE_S from the confirming capture's request, the dispatch's last
+        # check (under the input lock) refuses the tap; the named action decides again and, always late, stops.
+        from navigation.models import NavigationError
+        rt = self.runtime([Scripted(duck=True)] * 6)
+        with android_run(), patch("daily.runtime.active_session", return_value=None), \
+                patch.object(actions, "CONFIRM_DEADLINE_S", -1.0):
+            with self.assertRaises(NavigationError):
+                rt.key("calendar")
+        rt.context.run_action_direct.assert_not_called()
+        self.assertEqual(rt.capture.call_count, 2 * rt.TOUCH_KEY_ATTEMPTS)
+        rt = self.runtime([Scripted(duck=True)] * 2)
+        with android_run(), patch("daily.runtime.active_session", return_value=None):
+            self.assertTrue(rt.key("calendar"))  # in time: sent with the confirming frame
+        self.assertEqual(self.sent(rt), [("Click", tap_point("calendar"))])
 
     def test_a_screen_that_changed_after_the_decision_is_not_tapped(self):
         rt = self.runtime([Scripted(duck=True), Scripted(arrow=True),   # HUD decided, a page by confirmation time
@@ -670,9 +788,8 @@ class RuntimeKeyTests(FreshAndroidState):
         rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
         sources = []
         original = rt._dispatch_touch
-        rt._dispatch_touch = lambda action, fields, generation, source: (sources.append(source),
-                                                                           original(action, fields, generation,
-                                                                                    source))[1]
+        rt._dispatch_touch = lambda action, fields, generation, source, **rest: (
+            sources.append(source), original(action, fields, generation, source, **rest))[1]
         with android_run(), patch("daily.runtime.active_session", return_value=None):
             self.assertTrue(rt.key("calendar"))
         self.assertIs(sources[0], self.frames[1][0])
@@ -683,7 +800,7 @@ class RuntimeKeyTests(FreshAndroidState):
             self.assertTrue(rt.key("calendar"))
         sent = self.sent(rt)
         self.assertEqual(sent[0], ("Click", [494, 480]))  # 取消, never 确认
-        self.assertLessEqual(abs(sent[1][1][0] - 939), 3)
+        self.assertEqual(sent[1], ("Click", tap_point("calendar")))
         self.assertEqual(rt.capture.call_count, 4)
 
     def test_no_shortcut_is_tapped_under_a_top_banner_on_either_frame(self):
@@ -1018,20 +1135,21 @@ class FrameworkTests(unittest.TestCase):
                           "hud 3.0 dimmed row": "hud", "hud 3.0 icon over calendar": "hud"})
         self.assertIn("压暗", outcome["dimmed hud"]["reason"])  # refused for the dim layer, not for unreadable text
         hud, page, quit = outcome["hud"]["plans"], outcome["page"]["plans"], outcome["quit over hud"]["plans"]
-        self.assertEqual(hud["menu"], [30, 18, 54, 54])
+        self.assertEqual(hud["menu"], [70, 58])  # the duck's tap point, on its verified artwork
         self.assertIsNone(hud["leave"])
         shortcuts = {"shop": 657, "monthly": 798, "calendar": 939, "dress": 1222}
         # The labels alone (a label row without the icons above it) no longer place a shortcut tap: no icon exposed.
         self.assertEqual({hud[action] for action in shortcuts}, {"refused"})
         hud30 = outcome["hud 3.0"]["plans"]
-        self.assertEqual(hud30["menu"], [30, 18, 54, 54])
-        for action, x in shortcuts.items():
-            self.assertLessEqual(abs(hud30[action][0] - x), 12, (action, hud30[action]))
+        self.assertEqual(hud30["menu"], [70, 58])
+        for action, x in shortcuts.items():  # the tap region's centre, in the upper icon above the label
+            self.assertLessEqual(max(abs(a - b) for a, b in zip(hud30[action], tap_point(action))), 3, action)
+            self.assertLessEqual(abs(hud30[action][0] - x), 25, (action, hud30[action]))
         for name, refused in (("hud 3.0 banner", set(shortcuts)), ("hud 3.0 dimmed row", set(shortcuts)),
                               ("hud 3.0 icon over calendar", {"calendar"})):
             plans = outcome[name]["plans"]
             self.assertEqual({action for action in shortcuts if plans[action] == "refused"}, refused, name)
-            self.assertEqual(plans["menu"], [30, 18, 54, 54], name)  # the duck is not covered
+            self.assertEqual(plans["menu"], [70, 58], name)  # the duck is not covered
             self.assertEqual(plans["map"], list(actions.MINIMAP), name)  # the minimap is not looked at (risk 158)
         self.assertEqual(page["leave"], [37, 22, 40, 40])
         self.assertEqual({page[a] for a in ("menu", "map", "shop")}, {"refused"})

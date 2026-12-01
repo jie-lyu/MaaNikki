@@ -119,7 +119,7 @@ class Game:
         self.queue = list(self.after_entry) + self.queue
         return True
 
-    def click(self, name, target, source_frame):
+    def click(self, name, target, source_frame, _not_after=None):  # _not_after: the confirmation's deadline
         assert name == "Click"
         if target == list(monthly.DISMISS_POINT):
             self.taps.append("dismiss")
@@ -484,7 +484,7 @@ class LayerTapTests(unittest.TestCase):
         rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=3, clicks=[], _frame_still_valid=Mock(return_value=True),
                              pause=Mock(return_value=True))
         frames = list(frames)
-        rt.action = lambda name, target, source_frame: rt.clicks.append((name, target, source_frame)) or True
+        rt.action = lambda name, target, source_frame, **_: rt.clicks.append((name, target, source_frame)) or True
         return rt, (lambda rt_: frames.pop(0) if len(frames) > 1 else frames[0])
 
     def test_the_point_is_tapped_on_the_confirming_frame(self):
@@ -716,7 +716,13 @@ class FrameworkTests(unittest.TestCase):
         self.assertLessEqual(abs(shifted["plans"]["monthly"][0] - 800), 6)  # the entry is still found ...
         self.assertEqual(shifted["refused"]["monthly"], "共鸣")              # ... and refused
         self.assertEqual(hud["refused"], {"menu": None, "monthly": None, "shop": None})  # 共鸣 is not in the way
-        self.assertEqual(hud["exposed"], hud["plans"])  # every control exposed: planned where it was found
+        # Every control exposed: planned on its verified artwork (the tap region's centre in the icon above the
+        # label found; the duck's below its eyes).
+        self.assertEqual(hud["exposed"]["menu"], [70, 58])
+        for name in ("monthly", "shop"):
+            point, found = hud["exposed"][name], hud["plans"][name]
+            self.assertLessEqual(abs(point[0] - found[0]), 25, name)
+            self.assertTrue(12 <= point[1] < found[1], name)
         self.assertEqual(covered["refused"]["monthly"], "解锁悠远颂歌")
         self.assertEqual(covered["exposed"]["monthly"], "refused")  # the label over its icon: not exposed either
         self.assertIsNone(covered["refused"]["menu"])

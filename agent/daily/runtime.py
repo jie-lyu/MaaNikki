@@ -426,11 +426,11 @@ class Runtime:
         if touch_only:
             # host.android.gesture.camera_drag: a movement swipe, with the gesture freshness rule (_dispatch_touch)
             movement = bool(fields.pop("_movement", False))
-            # Android only, with _movement: the deciding frame's expiry (time.monotonic), checked by _dispatch_touch
-            # right before the input is submitted, as a gesture's not_after (host.android.teleport's map input).
+            # Android only: the deciding frame's expiry (time.monotonic), checked by _dispatch_touch right before the
+            # input is submitted, as a gesture's not_after: a movement input (host.android.teleport's map input) or a
+            # tap or swipe confirmed on a fresh frame (actions.CONFIRM_DEADLINE_S: the named HUD actions, pages.py).
             not_after = fields.pop("_not_after", None)
-            if not_after is not None and (not movement or type(not_after) not in (int, float)
-                                          or not math.isfinite(not_after)):
+            if not_after is not None and (type(not_after) not in (int, float) or not math.isfinite(not_after)):
                 from host import UnsupportedInput
                 raise UnsupportedInput("安卓模拟器上的点击的截止时间无效，没有发送。")
             from host.android import check_touch_fields
@@ -524,7 +524,7 @@ class Runtime:
             if movement:
                 return self._dispatch_touch(action, fields, focus_generation, source_frame, movement=True,
                                             not_after=not_after)
-            return self._dispatch_touch(action, fields, focus_generation, source_frame)
+            return self._dispatch_touch(action, fields, focus_generation, source_frame, not_after=not_after)
         fields = native_key_fields(action, fields)
         with measure("input.action"):
             result = self.context.run_action("MaaNikki_Daily_Action", pipeline_override={
@@ -545,9 +545,9 @@ class Runtime:
         (DeviceInputState.inputs); a gesture or movement swipe also needs the latest completed capture
         (DeviceInputState.captures), and its device confirmation ends by a wall-clock deadline.
         Every touch is confirmed by an UP newer than its frame's baseline and the last UP that confirmed a touch.
-        ``not_after`` (a gesture's, or a movement tap's or swipe's from Runtime.action's _not_after;
-        wall_time.monotonic): past it at the very last check before sending, host.android.gesture.DecisionExpired,
-        nothing sent, nothing halted."""
+        ``not_after`` (a gesture's, or a tap's or swipe's from Runtime.action's _not_after: a movement input's frame
+        age, or a confirmed tap's actions.CONFIRM_DEADLINE_S; wall_time.monotonic): past it at the very last check
+        before sending, host.android.gesture.DecisionExpired, nothing sent, nothing halted."""
         from task_control import ForegroundChanged
         if send is not None:
             from host.android.gesture import ABORTED, DONE, EXPIRED, OVERRUN
@@ -801,6 +801,7 @@ class Runtime:
         on its own, host.android.pages.forbidden_word_near) on either frame."""
         from host import UnsupportedInput
         from host.android import actions, pages
+        from host.android.gesture import DecisionExpired
         from navigation.models import NavigationError
         from task_control import ForegroundChanged
         if name not in actions.ACTIONS:
@@ -836,7 +837,10 @@ class Runtime:
                 return True  # nothing to do (e.g. leaving while already in the open world)
             refuse_near_forbidden(recognize, plan.target)
             # Right before sending: the same screen with the same thing in the same place on a fresh frame, which
-            # the tap then carries, so a page that changed during the (long) search is not tapped.
+            # the tap then carries, so a page that changed during the (long) search is not tapped. The confirmation
+            # stands for CONFIRM_DEADLINE_S from that capture's request: past it at the dispatch's last check
+            # (under the input lock), nothing is sent and this decides again on new frames.
+            not_after = wall_time.monotonic() + actions.CONFIRM_DEADLINE_S
             confirming = self._fresh_device_frame()
             if confirming is None:
                 return False
@@ -848,11 +852,13 @@ class Runtime:
                 continue
             refuse_near_forbidden(recognize_confirming, target)
             try:
-                if not self.action("Click", target=target, source_frame=confirming):
+                if not self.action("Click", target=target, source_frame=confirming, _not_after=not_after):
                     return False
             except ForegroundChanged as error:
                 focus_change = error  # cancelled before sending: decide again within the same limit
                 continue
+            except DecisionExpired:
+                continue  # the confirmation outlived its deadline before sending: decide again on new frames
             if plan.completes:
                 return self.pause(delay)
             guard_taps += 1

@@ -1169,11 +1169,29 @@ class MovementNotAfterTests(GestureTestCase):
                       _not_after=real_time.monotonic() + 0.05)
         self.assert_nothing_sent(outcomes=[("Click", "sending"), ("Click", "cancelled")])
 
-    def test_an_expiry_needs_the_movement_rule_and_a_finite_time(self):
+    def test_an_expired_confirmed_tap_or_swipe_sends_nothing_without_the_movement_rule(self):
+        # review p1-exposed r1, finding 5: a tap or swipe confirmed on a fresh frame (the named HUD actions, the strict
+        # paths in pages.py) carries actions.CONFIRM_DEADLINE_S as its _not_after, checked at the last check.
+        import time as real_time
+        for action, fields in (("Click", {"target": [640, 360]}),
+                               ("Swipe", {"begin": [400, 300], "end": [800, 300], "duration": 500})):
+            with self.subTest(action=action):
+                self.setUp()
+                rt = self.runtime()
+                with android_run(), self.assertRaises(g.DecisionExpired):
+                    rt.action(action, **fields, source_frame=self.frame, _not_after=real_time.monotonic() - 1)
+                self.assert_nothing_sent(outcomes=[(action, "sending"), (action, "cancelled")])
+                self.assertEqual(self.state.inputs, 0)
+                with android_run():
+                    self.assertTrue(rt.action(action, **fields, source_frame=self.frame,
+                                              _not_after=real_time.monotonic() + 60))
+                self.assertEqual(self.state.inputs, 1)
+
+    def test_an_expiry_needs_a_finite_time(self):
         import time as real_time
         rt = self.runtime()
-        for fields in ({"_not_after": real_time.monotonic() + 60}, {"_movement": True, "_not_after": float("nan")},
-                       {"_movement": True, "_not_after": "soon"}):
+        for fields in ({"_not_after": float("inf")}, {"_movement": True, "_not_after": float("nan")},
+                       {"_movement": True, "_not_after": "soon"}, {"_not_after": real_time.monotonic() > 0}):
             with self.subTest(fields=fields), android_run(), self.assertRaises(host.UnsupportedInput):
                 rt.action("Click", target=[640, 360], source_frame=self.frame, **fields)
         self.assert_nothing_sent()

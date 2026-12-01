@@ -94,28 +94,50 @@ TOP_BANNER_TEXT = "引导|引導|跳过|跳過|路过|停留|是否"
 #      which TemplateMatch's green_mask ignores;
 #   2. its label read in place (shortcuts; _label_read);
 #   3. no other text in the icon box or the label box (_icon_text, _label_text);
-#   4. the icon at full brightness (a dialog's dim layer; ICON_LIT, per shortcut count; HUD_DUCK_LIT for the duck).
+#   4. the icon at full brightness (a dialog's dim layer; ICON_LIT, per shortcut count; HUD_DUCK_LIT for the duck);
+#   5. the tap point on verified artwork (review r1): the point tapped is the centre of a 20x16 tap region of the
+#      matched icon (in the upper icon, clear of the badge corners), and that region must match the icon's own
+#      unmasked pixels absolutely (method 10001, 1 - normalised squared difference, 0.995: a 10% darkening scores
+#      0.989-0.992, an opaque patch over the point far less) and keep its tan (yellow for the duck) pixels (TAP_TINT,
+#      HUD_DUCK_LIT: a white veil takes their saturation), so a badge, tab or translucent layer over the point refuses
+#      even where normalised correlation over the whole icon does not see it.
 ICON_SIZE = 50  # the shortcut templates: 50x50, the icon's top 51 px above its label's OCR box
 ICON_TOP_ABOVE_LABEL = 51
 ICON_SLACK_X, ICON_SLACK_Y = 12, 8  # how far the icon may sit from that place (the label centre jitters by OCR)
+TAP_SIZE = (20, 16)  # the tap region's width and height; the tap point is its centre
+TAP_SLACK = 2  # how far the tap region may sit from its place in the matched icon
+TAP_TINT = "MaaNikki_Android_TapTint"
 
 
 @dataclass(frozen=True)
 class Icon:
     node: str  # the TemplateMatch node of the icon
     lit: int  # ICON_LIT pixels the matched box needs (half the fewest seen on the 3.0 and 2.11 frames)
+    tap: str  # the TemplateMatch node (method 10001) of the tap region, cut from the icon template
+    tap_at: tuple  # the tap region's top-left corner relative to the matched icon
+    tint: int  # TAP_TINT pixels (or HUD_DUCK_LIT's, for the duck) the tap region needs (about 60% of the fewest seen)
     corners: tuple = ((36, 0, 14, 22),)  # boxes relative to the matched icon whose text is ignored: badges
 
 
-SHORTCUT_ICONS = {"shop": Icon("MaaNikki_Android_ShopIcon", 380, ((36, 0, 14, 22), (20, 28, 30, 22))),
-                  "monthly": Icon("MaaNikki_Android_MonthlyIcon", 340),
-                  "calendar": Icon("MaaNikki_Android_CalendarIcon", 500),
-                  "dress": Icon("MaaNikki_Android_DressIcon", 290)}
-DUCK_CORNERS = ((36, 0, 18, 24),)  # the duck's gift bubble, relative to its 54x54 box
+SHORTCUT_ICONS = {"shop": Icon("MaaNikki_Android_ShopIcon", 380, "MaaNikki_Android_ShopTap", (14, 12), 40,
+                               ((36, 0, 14, 22), (20, 28, 30, 22))),
+                  "monthly": Icon("MaaNikki_Android_MonthlyIcon", 340, "MaaNikki_Android_MonthlyTap", (16, 7), 90),
+                  "calendar": Icon("MaaNikki_Android_CalendarIcon", 500, "MaaNikki_Android_CalendarTap", (3, 13), 110),
+                  "dress": Icon("MaaNikki_Android_DressIcon", 290, "MaaNikki_Android_DressTap", (15, 13), 46)}
+DUCK = Icon(DUCK_EXPOSED, 0, "MaaNikki_Android_DuckTap", (30, 32), 35, ((36, 0, 18, 24),))  # lit: HUD_DUCK_LIT's own
+DUCK_CORNERS = DUCK.corners  # the duck's gift bubble, relative to its 54x54 box
 CORNER_SHARE = 0.6  # a text block counts as a badge's when this share of its box lies in a badge corner
 LABEL_EDGE = 6  # a clipped glyph of a neighbouring label: within this many pixels of the label window's side
+# How long a confirmed HUD or page tap stays valid: from the request of the confirming capture to the dispatch's last
+# check under the input lock (Runtime._dispatch_touch). Past it nothing is sent and the caller decides again on fresh
+# frames. Measured offline on saved frames (docs/android-support-plan.md, the exposed-control entry): the confirming
+# frame's recognition (read_screen, confirm_tap, the forbidden-word check) took at most 0.33 s on the 3.0 frames and
+# 0.48 s on the 2.11 ones; the gzip capture takes 0.23-0.28 s on the device and the dispatch's intent write and focus
+# query a few tenths more: about 1 s, with half again as margin. An expiry only means deciding again.
+CONFIRM_DEADLINE_S = 1.5
 NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
-         HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, *(icon.node for icon in SHORTCUT_ICONS.values()))
+         HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
+         *(icon.node for icon in SHORTCUT_ICONS.values()), *(icon.tap for icon in SHORTCUT_ICONS.values()))
 
 
 class ScreenUnrecognised(Exception):
@@ -315,6 +337,31 @@ def _lit(recognize, node, box, count=None):
     return None if result is None else _hit(result)
 
 
+def _tap_region(recognize, icon: Icon, box, tint_node):
+    """``(point, None)``: the centre of ``icon``'s tap region in the icon matched at ``box``, when that region matches
+    the icon's own artwork absolutely and keeps its tint; else ``(None, "check" | "covered" | "tint")``."""
+    width, height = TAP_SIZE
+    x, y = box[0] + icon.tap_at[0], box[1] + icon.tap_at[1]
+    matched = recognize(icon.tap, {"roi": [max(0, x - TAP_SLACK), max(0, y - TAP_SLACK), width + 2 * TAP_SLACK,
+                                           height + 2 * TAP_SLACK]})
+    if matched is None:
+        return None, "check"
+    if not _hit(matched):
+        return None, "covered"
+    region = _box(matched)
+    tinted = _lit(recognize, tint_node, region, icon.tint)
+    if tinted is None:
+        return None, "check"
+    if not tinted:
+        return None, "tint"
+    return [region[0] + region[2] // 2, region[1] + region[3] // 2], None
+
+
+TAP_REASONS = {"check": "要点的位置的检查没能完成，没有点",
+               "covered": "要点的位置和图标对不上（可能有角标、标签页或半透明层盖在上面，或被压暗了），没有点",
+               "tint": "要点的位置颜色变淡了（可能有半透明层盖在上面），没有点"}
+
+
 def shortcut_exposed(recognize, action: str, window_x: int):
     """``(target, None)`` when the HUD shortcut ``action`` is exposed on this frame (its label read in its window
     centred on ``window_x``, its own icon in place above it at full brightness, no other text in either box), else
@@ -346,28 +393,34 @@ def shortcut_exposed(recognize, action: str, window_x: int):
     if seen:
         return None, (f"「{label}」标签文字的检查没能完成，没有点" if seen == "check"
                       else f"「{label}」的标签框里有不属于它的文字（可能被横幅或弹窗盖住了），没有点")
-    return target, None
+    point, seen = _tap_region(recognize, icon, box, TAP_TINT)
+    if seen:
+        return None, f"「{label}」{TAP_REASONS[seen]}"
+    return point, None
 
 
-def duck_exposed(recognize, duck) -> str | None:
-    """None when the duck recognised at ``duck`` (its box) is exposed on this frame: its own template matches in its
-    corner within CONFIRM_TOLERANCE of that box, at full brightness, with no other text in its box; else a short
-    reason."""
+def duck_exposed(recognize, duck):
+    """``(point, None)`` when the duck recognised at ``duck`` (its box) is exposed on this frame: its own template
+    matches in its corner within CONFIRM_TOLERANCE of that box, at full brightness, with no other text in its box, and
+    its tap region (whose centre is ``point``) matches its artwork; else ``(None, reason)``."""
     matched = recognize(DUCK_EXPOSED)
     if matched is None:
-        return "鸭子图标的检查没能完成，没有点"
+        return None, "鸭子图标的检查没能完成，没有点"
     if not _hit(matched) or not _near(_box(matched), duck):
-        return "鸭子图标不完整或不在原位（可能被别的东西盖住了），没有点"
+        return None, "鸭子图标不完整或不在原位（可能被别的东西盖住了），没有点"
     lit = _lit(recognize, HUD_DUCK_LIT, duck)
     if lit is None:
-        return "鸭子图标亮度的检查没能完成，没有点"
+        return None, "鸭子图标亮度的检查没能完成，没有点"
     if not lit:
-        return "鸭子图标被压暗了，前面可能有认不出的弹窗，没有点"
+        return None, "鸭子图标被压暗了，前面可能有认不出的弹窗，没有点"
     seen = _icon_text(recognize, duck, DUCK_CORNERS)
     if seen:
-        return "鸭子图标上文字的检查没能完成，没有点" if seen == "check" \
-            else "鸭子图标的框里有不属于它的文字（可能被横幅或弹窗盖住了），没有点"
-    return None
+        return None, ("鸭子图标上文字的检查没能完成，没有点" if seen == "check"
+                      else "鸭子图标的框里有不属于它的文字（可能被横幅或弹窗盖住了），没有点")
+    point, seen = _tap_region(recognize, DUCK, _box(matched), HUD_DUCK_LIT)
+    if seen:
+        return None, f"鸭子{TAP_REASONS[seen]}"
+    return point, None
 
 
 def locate_shortcut(recognize, label: str):
@@ -428,11 +481,11 @@ def plan_tap(action: str, screen: Screen, recognize) -> Plan:
         return Plan(screen.targets[key], key, True)
     if screen.kind != "hud":
         raise ScreenUnrecognised(f"「{ACTION_NAMES[action]}」只在大世界里能用，当前画面不是大世界")
-    if action == "menu":
-        reason = duck_exposed(recognize, screen.targets["duck"])
+    if action == "menu":  # the point on the duck's verified artwork, not the centre of its box
+        point, reason = duck_exposed(recognize, screen.targets["duck"])
         if reason:
             raise ScreenUnrecognised(reason)
-        return Plan(screen.targets["duck"], "duck", True)
+        return Plan(point, "duck", True)
     if action == "map":  # not covered by the exposed-control check (plan risk 158)
         return Plan(list(MINIMAP), "minimap", True)
     label = HUD_SHORTCUTS[action]
@@ -468,9 +521,10 @@ def confirm_tap(plan: Plan, screen: Screen, recognize):
             return None
         found, _reason = shortcut_exposed(recognize, action, plan.window_x)
         return found if _near(found, plan.target) else None
+    if plan.key == "duck":  # the point again on the fresh frame's duck, exposed there too
+        if "duck" not in fresh.targets:
+            return None
+        point, _reason = duck_exposed(recognize, fresh.targets["duck"])
+        return point if _near(point, plan.target) else None
     box = fresh.targets.get(plan.key)
-    if not _near(box, plan.target):
-        return None
-    if plan.key == "duck" and duck_exposed(recognize, box):
-        return None
-    return box
+    return box if _near(box, plan.target) else None

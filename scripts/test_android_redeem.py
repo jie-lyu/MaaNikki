@@ -34,7 +34,7 @@ except ImportError:
 # Where the saved frames show things (1280x720).
 BACK = [37, 22, 40, 40]
 DUCK = [30, 18, 54, 54]
-DUCK_POINT = [56, 44]  # the duck's touch point (device run 1 tapped (56,44))
+DUCK_POINT = [70, 58]  # the centre of the duck's tap region (actions.DUCK); device run 1 tapped the box centre (56,44)
 GEAR = [610, 644, 47, 47]
 OTHER = [79, 598, 55, 34]
 IMAGE_HEADER = [282, 91, 98, 28]
@@ -142,6 +142,8 @@ class Game:
             return result([row("", CLOSE)]) if modal or where == "popup" else MISS
         if node in (actions.HUD_DUCK, actions.DUCK_EXPOSED, actions.HUD_DUCK_LIT):  # the duck, exposed (risk 158)
             return result([row("", DUCK)]) if where == "hud" else MISS
+        if node == actions.DUCK.tap:  # its tap region, on its artwork
+            return result([row("", [60, 50, 20, 16])]) if where == "hud" else MISS
         if node == actions.BACK_ARROW:
             return result([row("", BACK)]) if where in ("menu", "settings", "control", "other", "scrolled") else MISS
         if node == redeem.MENU_SETTINGS:

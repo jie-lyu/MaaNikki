@@ -193,7 +193,7 @@ class Game:
         self.where = "calendar"
         return True
 
-    def click(self, name, target, source_frame):
+    def click(self, name, target, source_frame, _not_after=None):  # _not_after: the confirmation's deadline
         assert name == "Click"
         if target == list(daily.DISMISS_POINT):
             self.taps.append("dismiss")

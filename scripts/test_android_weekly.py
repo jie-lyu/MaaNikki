@@ -139,6 +139,7 @@ class Game:
 
     def action(self, name, source_frame=None, **fields):
         assert source_frame is not None
+        assert type(fields.pop("_not_after")) is float  # every strict tap and swipe carries its deadline
         if name == "Swipe":
             assert set(fields) == {"begin", "end", "duration"} and type(fields["duration"]) is int
             self.touches.append(("swipe", tuple(fields["begin"]), tuple(fields["end"]), fields["duration"]))

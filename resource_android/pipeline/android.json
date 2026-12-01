@@ -28,7 +28,7 @@
     "recognition": "TemplateMatch",
     "template": ["android/menu_duck.png", "android/hud_duck_exposed.png"],
     "roi": [0, 0, 160, 120],
-    "threshold": [0.8, 0.85],
+    "threshold": [0.8, 0.9],
     "action": "DoNothing",
     "green_mask": true
   },
@@ -74,7 +74,7 @@
     "recognition": "TemplateMatch",
     "template": "android/hud_duck_exposed.png",
     "roi": [24, 12, 66, 66],
-    "threshold": 0.88,
+    "threshold": 0.9,
     "action": "DoNothing",
     "green_mask": true
   },
@@ -123,6 +123,60 @@
     "recognition": "OCR",
     "roi": [600, 0, 680, 100],
     "expected": ".+",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_DuckTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_duck.png",
+    "roi": [24, 12, 66, 66],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_ShopTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_shop.png",
+    "roi": [0, 0, 1280, 100],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_MonthlyTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_monthly.png",
+    "roi": [0, 0, 1280, 100],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_CalendarTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_calendar.png",
+    "roi": [0, 0, 1280, 100],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_DressTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_dress.png",
+    "roi": [0, 0, 1280, 100],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_TapTint": {
+    "recognition": "ColorMatch",
+    "roi": [600, 0, 680, 70],
+    "method": 40,
+    "lower": [5, 70, 150],
+    "upper": [30, 255, 255],
+    "count": 40,
     "action": "DoNothing"
   }
 }

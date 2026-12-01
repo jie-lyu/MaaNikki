@@ -28,7 +28,8 @@ def hit(box, text=""):
 MISS = SimpleNamespace(hit=False, box=None, best_result=None)
 # On a HUD frame the duck is exposed unless a frame says otherwise (actions.duck_exposed: its own template in place,
 # lit, no other text in its box).
-EXPOSED = {actions.DUCK_EXPOSED: hit([30, 18, 54, 54]), actions.HUD_DUCK_LIT: hit([30, 18, 54, 54])}
+EXPOSED = {actions.DUCK_EXPOSED: hit([30, 18, 54, 54]), actions.HUD_DUCK_LIT: hit([30, 18, 54, 54]),
+           actions.DUCK.tap: hit([60, 50, 20, 16])}  # the tap region: the duck is tapped at its centre (70,58)
 
 
 def page(title):
@@ -60,7 +61,7 @@ class Rt:
     def _frame_still_valid(self, frame):
         return self.valid
 
-    def action(self, name, target, source_frame):
+    def action(self, name, target, source_frame, **_fields):
         self.clicks.append((name, target))
         return True
 
@@ -224,7 +225,7 @@ class MailboxTests(unittest.TestCase):
         self.assertTrue(result, rt.logs)
         rt.key.assert_not_called()  # the strict duck tap, not the named action
         # The envelope, then the way back (the arrow on the mail page, then on the menu); never claim or delete.
-        self.assertEqual(self.taps(rt), [(56, 44), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
         self.assertIn("邮箱没有可领取的附件。", rt.logs)
 
     def test_an_enabled_button_is_claimed_and_checked_on_one_mail_frame(self):
@@ -233,7 +234,7 @@ class MailboxTests(unittest.TestCase):
                                 (BLANK, {}), self.mail("disabled"), self.mail("disabled"), self.mail("disabled"),
                                 self.mail("disabled"), self.menu(), self.menu(), self.menu(), (HUD, {})])
         self.assertTrue(result, rt.logs)
-        self.assertEqual(self.taps(rt), [(56, 44), (530, 645, 55, 50), (311, 650, 132, 41), (37, 22, 40, 40),
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (311, 650, 132, 41), (37, 22, 40, 40),
                                          (37, 22, 40, 40)])
         self.assertIn("邮箱附件已全部领取。", rt.logs)
 
@@ -278,7 +279,7 @@ class MailboxTests(unittest.TestCase):
         nodes = {**self.MENU_NODES, **delete}
         result, rt = self.play(DUCK + [self.menu(), (page("美鸭梨"), nodes)])
         self.assertFalse(result)
-        self.assertEqual(self.taps(rt), [(56, 44)])  # the duck; the envelope is refused
+        self.assertEqual(self.taps(rt), [(70, 58)])  # the duck; the envelope is refused
         self.assertEqual(rt.logs, [f"邮箱领取：{pages.GUARD_TAP}，本项未完成。"])  # the row is not shown ...
         self.assertIn("删除已读 奇迹之旅即将", rt.diagnostic.call_args.args[1])  # ... it is in the saved scene
 
@@ -354,7 +355,7 @@ class HudEntryTests(unittest.TestCase):
         rt = Rt([(HUD, {pages.FORBIDDEN: hit([140, 17, 205, 45], "解锁悠远颂歌")})])  # beyond the margin
         with scripted(rt):
             self.assertTrue(pages.tap_duck(rt))
-        self.assertEqual(rt.clicks, [("Click", [56, 44])])
+        self.assertEqual(rt.clicks, [("Click", [70, 58])])
 
     def test_a_quit_dialog_read_first_on_the_confirming_frame_is_final(self):
         # confirm_tap would read the same image again; a second reading of the HUD must not overrule the first.

@@ -190,7 +190,7 @@ class CheckTaskTests(unittest.TestCase):
                 runtime._recognizer_on.assert_called_once_with(frame)
                 runtime.action.assert_not_called()
                 runtime.key.assert_not_called()
-        self.assertIn("· 打开美鸭梨菜单：会点 [30, 18, 54, 54]", check.describe(*self._plans(Scripted(duck=True))))
+        self.assertIn("· 打开美鸭梨菜单：会点 [70, 58]", check.describe(*self._plans(Scripted(duck=True))))
 
     @staticmethod
     def _plans(recognize):

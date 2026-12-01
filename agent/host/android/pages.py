@@ -8,6 +8,7 @@ source. A screen that is not the expected one sends nothing.
 from __future__ import annotations
 
 import re
+import time
 
 from host.android import actions
 
@@ -257,6 +258,7 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     (whitespace aside) on both frames, not only start with it (美鸭梨 and 美鸭梨挖掘; a page observed on screen and
     left by its own title). ``place``: how messages name the page (e.g. a page observed on screen, whose OCR'd title
     is not for the user)."""
+    from host.android.gesture import DecisionExpired
     from task_control import ForegroundChanged
     place = place or f"「{title}」{SCREEN_WORDS[kind]}"
     last = None
@@ -275,6 +277,7 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
             raise FrameMismatch(f"{place}上要点的东西状态不对", screen, decided, recognize)
         if not rt._frame_still_valid(decided):
             continue
+        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
@@ -302,9 +305,9 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         try:
-            if not rt.action("Click", target=confirmed, source_frame=confirming):
+            if not rt.action("Click", target=confirmed, source_frame=confirming, _not_after=not_after):
                 return False
-        except ForegroundChanged:
+        except (ForegroundChanged, DecisionExpired):
             continue
         return rt.pause(delay)
     reason = f"在{place}上连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要点的位置"
@@ -331,6 +334,7 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
     device-confirmed path as a tap (the device must show this gesture's own lift afterwards). False when the run
     stopped; SwipeMismatch (nothing sent, no second attempt) with the first tap frame that is not the expected state;
     GuardRefusal next to a forbidden word. Only a frame voided by a focus change is decided again."""
+    from host.android.gesture import DecisionExpired
     from task_control import ForegroundChanged
     points = (_point_box(begin), _point_box(end))
     for _attempt in range(rt.TOUCH_KEY_ATTEMPTS):
@@ -347,6 +351,7 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
                 raise GuardRefusal(GUARD_SWIPE, decided, word)
         if not accept(decided, recognize):
             raise SwipeMismatch(f"「{title}」页面的状态不对，没有滑动", screen, decided, recognize)
+        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
@@ -365,9 +370,9 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
             continue
         try:
             if not rt.action("Swipe", begin=points[0][:2], end=points[1][:2], duration=int(duration),
-                             source_frame=confirming):
+                             source_frame=confirming, _not_after=not_after):
                 return False
-        except ForegroundChanged:
+        except (ForegroundChanged, DecisionExpired):
             continue
         return rt.pause(delay)
     raise PageMismatch(f"在「{title}」页面上连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要滑动的位置（焦点在变）")
@@ -473,6 +478,7 @@ def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
     on a frame that disagrees: a tap frame that is not the HUD with the shortcut in place raises FrameMismatch with
     that frame (nothing sent). False when the run stopped; GuardRefusal next to a forbidden word. Only a frame
     voided by a focus change is decided again."""
+    from host.android.gesture import DecisionExpired
     from task_control import ForegroundChanged
     name = actions.ACTION_NAMES[action]
     if action not in actions.HUD_SHORTCUTS:
@@ -492,6 +498,7 @@ def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
         word = forbidden_word_near(recognize, plan.target)
         if word:
             raise GuardRefusal(f"「{name}」快捷入口旁边有危险按钮，没有点，任务停止", decided, word)
+        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S  # checked by Runtime._dispatch_touch
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
@@ -511,35 +518,38 @@ def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         try:
-            if not rt.action("Click", target=target, source_frame=confirming):
+            if not rt.action("Click", target=target, source_frame=confirming, _not_after=not_after):
                 return False
-        except ForegroundChanged:
+        except (ForegroundChanged, DecisionExpired):
             continue
         return rt.pause(delay)
-    raise PageMismatch(f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认「{name}」快捷入口（焦点在变）")
+    raise PageMismatch(f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认「{name}」快捷入口（焦点在变或确认超时）")
 
 
 def tap_duck(rt, *, words=None, check=None) -> bool:
-    """The 美鸭梨 menu from the HUD by one strict tap on the duck (tap_on_layer: the HUD with the duck in the same
-    place and exposed (actions.duck_exposed) on both tap frames, no forbidden label within FORBIDDEN_MARGIN of the whole duck on either, read as the
-    named action reads it, forbidden_word_near). Unlike the shared named action (Runtime.key("menu"), which
+    """The 美鸭梨 menu from the HUD by one strict tap on the duck (tap_on_layer: the HUD with the duck exposed
+    (actions.duck_exposed) on both tap frames and its tap point, on its verified artwork, in the same place; no
+    forbidden label within FORBIDDEN_MARGIN of the whole duck on either, read as the named action reads it,
+    forbidden_word_near). Unlike the shared named action (Runtime.key("menu"), which
     cancels a quit dialog and decides again, architecture decision 2), a quit dialog or any other screen on any
     frame stops with that frame (FrameMismatch); there is no second attempt. False when the run stopped.
     ``words(recognize, box)``, when given, is a task's own danger-word check, run around the whole duck on both
     frames after the shared one; the label it returns refuses the tap (GuardRefusal) as a forbidden one does.
     ``check(screen, recognize)``, when given, must also hold on both frames (else LayerMismatch with that frame)."""
-    from host.android import touch_point
     screen, frame, recognize = screen_now(rt)
     if frame is None:
         return False
     if screen is None or screen.kind != "hud":
         raise FrameMismatch("要打开美鸭梨菜单时画面不是大世界", screen, frame, recognize)
-    point = touch_point(screen.targets["duck"])
+    point, reason = actions.duck_exposed(recognize, screen.targets["duck"])
+    if point is None:
+        raise FrameMismatch(reason, screen, frame, recognize)
 
-    def accept(screen_, recognize_):  # the duck exposed on that frame too (actions.duck_exposed, plan risk 158)
-        return screen_.kind == "hud" and actions._near(screen_.targets.get("duck"), point) \
-            and actions.duck_exposed(recognize_, screen_.targets["duck"]) is None \
-            and (check is None or bool(check(screen_, recognize_)))
+    def accept(screen_, recognize_):  # the duck exposed on that frame too, its tap point in place (plan risk 158)
+        if screen_.kind != "hud" or "duck" not in screen_.targets:
+            return False
+        found, _reason = actions.duck_exposed(recognize_, screen_.targets["duck"])
+        return actions._near(found, point) and (check is None or bool(check(screen_, recognize_)))
 
     def guard(screen_, recognize_):  # around the whole duck as recognised on that frame, as the named action
         duck = screen_.targets["duck"]
@@ -572,6 +582,7 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
     hold on both frames too (e.g. no input strip across the point), else LayerMismatch with that frame.
     ``guard(screen, recognize)``, when given, replaces the forbidden-label check around the point on both frames
     (e.g. around the whole recognised icon); it returns the label that refuses, or None."""
+    from host.android.gesture import DecisionExpired
     from task_control import ForegroundChanged
     box = [int(point[0]), int(point[1]), 1, 1]
     if guard is None:
@@ -588,6 +599,7 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
             raise GuardRefusal(GUARD_TAP, decided, word)
         if not rt._frame_still_valid(decided):
             continue
+        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
@@ -599,12 +611,12 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         try:
-            if not rt.action("Click", target=box[:2], source_frame=confirming):
+            if not rt.action("Click", target=box[:2], source_frame=confirming, _not_after=not_after):
                 return False
-        except ForegroundChanged:
+        except (ForegroundChanged, DecisionExpired):
             continue
         return rt.pause(delay)
-    raise PageMismatch(f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认{what}（焦点在变）")
+    raise PageMismatch(f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认{what}（焦点在变或确认超时）")
 
 
 TEXT_ACTION = "InputText"  # how a text input is named in logs/android-input.jsonl
