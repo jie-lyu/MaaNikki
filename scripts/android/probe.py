@@ -84,6 +84,23 @@ class ProbeError(Exception):
     pass
 
 
+def native_log_off(tasker_class) -> None:
+    """MaaFramework's own log off disk and off stdout, for every Android tool (runner, probe, replay and the tools
+    over saved frames). Its file log records every OCR candidate's text, rejected candidates included, so a UID read
+    in the HUD corner (MaaNikki_Android_Forbidden, the shop's price guard, ...) would reach disk before any Python
+    redaction (docs/android-support-plan.md, risk 162). Called with maa.tasker.Tasker (process-wide options):
+      - no log directory is ever set: without one the native logger opens no file at all (MaaUtils' Logger::open
+        returns while the log path is empty, MaaFramework 5.16.1), and nothing is written to the working directory;
+      - stdout level Off: no native line on stdout either (an error line may carry a message body, and a tool's
+        stdout may be redirected into a report);
+      - save_draw, save_on_error and debug_mode off: no recognition draws and no on_error screenshot (both would go
+        under the unset log directory, i.e. the working directory, and an on_error frame shows the UID)."""
+    tasker_class.set_stdout_level(0)  # maa.define.LoggingLevelEnum.Off
+    tasker_class.set_save_draw(False)
+    tasker_class.set_save_on_error(False)
+    tasker_class.set_debug_mode(False)
+
+
 # ---------------------------------------------------------------- input log
 
 
@@ -328,9 +345,7 @@ def connect(args):
     from maa.controller import AdbController
     from maa.tasker import Tasker
 
-    log_dir = ROOT / ".build" / "android" / "maafw-log"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    Tasker.set_log_dir(str(log_dir))
+    native_log_off(Tasker)
     controller = AdbController(args.adb, args.serial, screencap_methods=SCREENCAP_METHODS[args.screencap],
                                input_methods=INPUT_METHODS[args.input], config={})
     if getattr(args, "raw", False):
@@ -340,7 +355,7 @@ def connect(args):
     started = time.perf_counter()
     if not controller.post_connection().wait().succeeded:
         raise ProbeError(f"AdbController could not connect to {args.serial} with input={args.input} "
-                         f"screencap={args.screencap}; see {log_dir / 'maafw.log'}")
+                         f"screencap={args.screencap} (no framework log on Android: risk 162)")
     connect_ms = (time.perf_counter() - started) * 1000
     # The core learns the frame size, which it needs to scale touch coordinates, from the first capture;
     # before that a click logs "Invalid image target size". Capture once so every input is scaled the same way.
@@ -385,6 +400,7 @@ class Recognizer:
         from maa.resource import Resource
         from maa.tasker import Tasker
 
+        native_log_off(Tasker)  # every recognizer: probe on the device, replay and the tools over saved frames
         self.resource = Resource()
         # Both layers are loaded before the first recognition, as the client does for nikki_android.
         for bundle in (RESOURCE, ANDROID_RESOURCE) if android_layer else (RESOURCE,):

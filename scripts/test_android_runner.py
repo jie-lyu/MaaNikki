@@ -127,7 +127,23 @@ class RunnerTests(unittest.TestCase):
         class Tasker:
             @staticmethod
             def set_log_dir(path):
-                pass
+                calls.setdefault("native", {})["log_dir"] = path
+
+            @staticmethod
+            def set_stdout_level(level):
+                calls.setdefault("native", {})["stdout_level"] = level
+
+            @staticmethod
+            def set_save_draw(value):
+                calls.setdefault("native", {})["save_draw"] = value
+
+            @staticmethod
+            def set_save_on_error(value):
+                calls.setdefault("native", {})["save_on_error"] = value
+
+            @staticmethod
+            def set_debug_mode(value):
+                calls.setdefault("native", {})["debug_mode"] = value
 
             def bind(self, resource, controller):
                 return True
@@ -450,6 +466,22 @@ class RunnerTests(unittest.TestCase):
                 results, records = self.run_fakes(tmp, modules, Child)
         self.assertEqual(results, [0])
         self.assertEqual(seen, [False])
+
+    def test_the_native_log_is_off_and_no_framework_log_file_is_written(self):
+        # Risk 162: MaaFramework's file log records every OCR candidate's text (a UID in the HUD corner included);
+        # the runner never sets a log directory, and turns stdout, draws, on_error images and debug mode off.
+        import tempfile
+        modules, calls, children, Child = self.fake_framework()
+        with tempfile.TemporaryDirectory() as tmp:
+            results, records = self.run_fakes(tmp, modules, Child)
+            written = sorted(path.name for path in (Path(tmp) / "logs").rglob("*") if path.is_file())
+        self.assertEqual(results, [0])
+        self.assertEqual(calls["native"], {"stdout_level": 0, "save_draw": False, "save_on_error": False,
+                                           "debug_mode": False})
+        self.assertEqual(written, ["agent.log"])
+        controller = runner.controller_definition(self.interface)["adb"]
+        self.assertEqual((records[0]["methods"]["input"], records[0]["methods"]["screencap"]),
+                         (controller["input"], controller["screencap"]))
 
     def test_a_ctrl_c_during_teardown_is_deferred_until_the_agent_is_reaped(self):
         import _thread

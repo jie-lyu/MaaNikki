@@ -17,7 +17,9 @@ What it does, the way the client will (docs/android-support-plan.md, B6):
 - starts the agent (agent/main.py) as the client does, with PI_CONTROLLER set to that controller and its own data
   root (default .build/android/runner-data, so the client's data is not touched), and binds its actions;
 - runs one task entry with its options resolved from the Android interface (defaults unless --option is given);
-- reports the task's result and the input and capture methods the framework log says were used.
+- reports the task's result and the input and capture methods the controller definition configures. MaaFramework's
+  own log stays off (probe.native_log_off: no maafw.log, nothing on stdout; it records every OCR candidate's text,
+  the UID in the HUD corner included: docs/android-support-plan.md, risk 162).
 
 Every blocking ADB or framework step has a timeout; when one runs out the runner stops with a message to restart the
 ADB server (adb kill-server; adb start-server): three ADB installations on this machine fight over port 5037 and the
@@ -41,6 +43,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "android"))  # probe (native_log_off), also under python -I
 
 DEFAULT_ADB = "/opt/homebrew/bin/adb"
 DEFAULT_SERIAL = "127.0.0.1:5555"
@@ -219,7 +222,8 @@ def adb_alive(adb: str, serial: str, seconds: float = 8) -> None:
 
 
 def methods_in_log(log_text: str) -> dict:
-    """What the framework log says about the ADB input and capture methods in use (lines quoted, not parsed)."""
+    """What a framework log says about the ADB input and capture methods in use (lines quoted, not parsed). The runner
+    writes no framework log (risk 162); this reads one a maintainer captured by other means."""
     words = ("method_vector", "method_set", "Testing ", "[method=")
     lines = [line.strip() for line in log_text.splitlines() if any(word in line for word in words)]
     text = "\n".join(lines)
@@ -339,14 +343,15 @@ def _run(args) -> int:
     record["marker_recovery"] = check_unconfirmed(data_root, args.clear_unconfirmed,
                                                   lambda: device_reading(args.adb, args.serial), args.serial)
     clear_stop_request(data_root)
-    Tasker.set_log_dir(str(log_dir))
+    from probe import native_log_off
+    native_log_off(Tasker)  # never set_log_dir: the native log would keep OCR text (a UID) on disk
     agent_binary = ROOT / ".venv" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / \
         "site-packages" / "MaaAgentBinary"
     controller = AdbController(args.adb, args.serial, screencap_methods=screencap_mask, input_methods=input_mask,
                                config={}, agent_path=str(agent_binary))
     controller.set_screenshot_target_short_side(controller_def.get("display_short_side", 720))
     if not within(30, "连接模拟器", lambda: controller.post_connection().wait().succeeded):
-        raise RunnerError(f"无法连接 {args.serial}；见 {log_dir / 'maafw.log'}")
+        raise RunnerError(f"无法连接 {args.serial}（安卓上不写 MaaFramework 日志：风险 162）")
     if not within(15, "第一次截图", lambda: controller.post_screencap().wait().succeeded):
         raise RunnerError("连接后的第一次截图失败")
     width, height = controller.resolution
@@ -414,9 +419,9 @@ def _run(args) -> int:
             if record["agent_exit"] == "unreaped":
                 record["status"] = "error"
                 record["error"] = "agent 子进程没能结束（终止和强制结束都没有确认）"
-            log_file = log_dir / "maafw.log"
-            record["methods"] = methods_in_log(log_file.read_text(encoding="utf-8", errors="replace")) \
-                if log_file.exists() else None
+            adb = controller_def.get("adb") or {}
+            record["methods"] = {"input": adb.get("input"), "screencap": adb.get("screencap"),
+                                 "from": "controller definition (no framework log on Android: risk 162)"}
             record["agent_messages"] = agent_messages(data_root, started)
             record["touches"] = touches(data_root, started)
             if deferred:

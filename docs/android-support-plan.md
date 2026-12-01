@@ -186,7 +186,7 @@
 ### 怎么上手
 
 1. Python 环境：仓库根目录的 `.venv`（Python 3.12，装 `requirements.txt`）；MaaFramework 是 pip 包里的 5.16.1，`maafw/` 链到它。
-2. 运行器：`.venv/bin/python scripts/android/runner.py run <任务入口> [--option 名=选项] --purpose "为什么跑"`，`tasks` 子命令列出安卓接口里的任务。它用叠加文件里的控制器（Maatouch + RawWithGzip）连接，加载两层资源，带 `PI_CONTROLLER` 启动 agent（数据目录 `.build/android/runner-data`，不碰客户端的数据），跑完把结果写进 `.build/android/runner-runs.jsonl`，框架日志在 `.build/android/runner-logs/<时间>/`，agent 给用户的消息在 `runner-data/debug/messages/`。
+2. 运行器：`.venv/bin/python scripts/android/runner.py run <任务入口> [--option 名=选项] --purpose "为什么跑"`，`tasks` 子命令列出安卓接口里的任务。它用叠加文件里的控制器（Maatouch + RawWithGzip）连接，加载两层资源，带 `PI_CONTROLLER` 启动 agent（数据目录 `.build/android/runner-data`，不碰客户端的数据），跑完把结果写进 `.build/android/runner-runs.jsonl`，agent 的输出在 `.build/android/runner-logs/<时间>/agent.log`（运行器不写 MaaFramework 自己的日志，输入和截图方式取自控制器定义：风险 162），agent 给用户的消息在 `runner-data/debug/messages/`。
 3. 探针：`scripts/android/probe.py`（`--screencap gzip`，现在模拟器连不回电脑，netcat 用不了）：`capture`、`screen --frame/--live`（只读，按动作表分类）、`reco`、`bgcheck`（会点开奇想日历再关上）、`tap`/`swipe`/`key`（都要写 `--purpose`，记进 `.build/android/input-log.jsonl`）。
 4. 开发客户端（客户端接线那一步才用）：`python3 -I scripts/android_dev_home.py`，再 `MAANIKKI_DEV_HOME=.build/android-dev-home pnpm --dir client tauri dev`。
 5. 测试：`.venv/bin/python scripts/run_offline_tests.py --python .venv/bin/python`（基线 `scripts/fixtures/offline-test-baseline.json`；Mac 上已知的三项：原生暂停测试失败、两项只在 Windows 跑的跳过）；`cargo test --lib`（`client/src-tauri`）；`scripts/test_windows_contract.py`；`interface.json` 必须与 `main` 字节一致。
@@ -876,6 +876,7 @@ Windows 打包现在复制整个 `agent/`，只排除 `agent/host/macos`（`scri
 159. **macOS 主机上通过 HTTP 接口能在安卓运行期间开始另一个实例的桌面运行（同步第四层审查第一轮 3，记录）**：桌面开始的两处检查只看 `InstanceRuntime.tasker`，安卓运行的 tasker 由安卓运行槽私有持有；反方向（桌面运行中开始安卓）`2d6effc5` 之后按上游的规则拒绝。前提：两个实例、一个是 Adb，另一个桌面开始绕过客户端自己的运行检查（直接调 HTTP 接口）；一个用户在一个实例上开始、等待、停止、再开始走不到；Windows 不受影响。审查确认重叠本身不会让安卓那边发出不安全的触摸或留下按住的触点。修它要把安卓的占用接进共用的桌面开始路径，按安卓的审查规则不做。
 160. **3.0 的商城和每日灵感文字可能让安卓任务安全地停下（同步第四层审查第一轮 4，记录）**：上游认「剩余限购 0/1」和「本周限购 0/1」，安卓只认后者，只显示新写法、没有售罄标记的免费卡片会成为「未知」，扫描停下、不点这张卡；每日灵感的积分和圆圈位置是 2.11 手机上的，对不上时不领取（停下之前可能已经点开了奇想日历）。都是停下、不多点。重新普查时核对。
 161. **每周礼包列表的滑动起点仍可能落在付费卡片的插图上（同步第四层审查第二轮 2 的附带项，即风险 42 的情形，记录）**：平的亮色插图块在两张图上都能通过「空白」判断，价格带的保护只盖住卡片的一部分高度。前提同风险 42；加上本节开头的规则，3.0 普查之前不跑这个任务。
+162. 已修：安卓的开发工具不再写 MaaFramework 自己的日志（`scripts/android/probe.py` 的 `native_log_off`）：运行器、`probe.py` 连接设备时和每个识别器（`replay.py` 以及 `fresh_check.py` 等对存下的帧做的离线工具都经过它）都不设日志目录（按 MaaFramework 5.16.1 的源码，没有日志目录时原生日志不打开任何文件），标准输出级别设为关，`save_draw`、`save_on_error`、调试模式都关；运行记录里的输入和截图方式改为取自控制器定义（回归测试 `test_the_native_log_is_off_and_no_framework_log_file_is_written`、`NativeLogTests` 两条，真实框架的回放测试确认识别跑完后工作目录里没有多出任何文件）。**修复之前写下的框架日志可能含 UID 数字（UID 遮盖与全新检查审查 1，记录）**：MaaFramework 的文件日志记下每个文字识别候选的原文（被过滤掉的也记），`MaaNikki_Android_Forbidden`、`MaaNikki_Android_ShopPriceGuard` 这类读到 UID 角落的节点，数字在任何 Python 打码之前就写进了 `maafw.log`；审查时只读检查过本机归档的运行器日志，确有完整的 UID 形状数字。这些旧文件仍在本机，内容没有打开，也没有改动或删除：各工作目录下的 `.build/android/runner-logs/<时间>/maafw.log`、`.build/android/maafw-log/maafw.log` 与 `maafw.bak.*.log`（`probe.py` 连接设备时写的），以及 agent 子进程自己的 `.build/android/runner-data/debug/maafw.log`。是否删除由维护者决定。仍未覆盖：agent 子进程照旧设日志目录（按源码，识别在运行器进程里做，agent 进程里 IPC 正文的日志行是注释掉的，没有从文件内容上核对）；开发客户端连安卓时的 `debug/maafw.log` 同样会记下识别原文，本次没改（安卓目前没有用户，见风险 158）。
 
 ## 已做的决定与仍待决定的事
 

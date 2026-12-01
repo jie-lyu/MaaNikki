@@ -669,6 +669,8 @@
     "MeasurePassTests.test_an_over_budget_process_stops_after_the_reader_setup_before_any_fix",
     "MeasurePassTests.test_the_log_is_streamed_under_the_guard",
     "MeasurePassTests.test_the_measurement_pass_runs_under_the_replay_limits",
+    "NativeLogTests.test_every_recognizer_turns_the_native_log_off_before_the_resource_loads",
+    "NativeLogTests.test_the_device_connection_turns_the_native_log_off_and_sets_no_log_directory",
     "OneRecognizerTests.test_accept_skips_frames_without_a_callback",
     "OneRecognizerTests.test_an_open_replay_cannot_be_entered_again",
     "OneRecognizerTests.test_replaying_many_frames_builds_one_recognizer_and_shows_each_frame_to_it",
@@ -710,6 +712,7 @@
     "RunnerTests.test_the_command_line",
     "RunnerTests.test_the_device_lock_is_in_the_fixed_tmp_directory_whatever_tmpdir_says",
     "RunnerTests.test_the_log_summary_quotes_the_method_lines",
+    "RunnerTests.test_the_native_log_is_off_and_no_framework_log_file_is_written",
     "RunnerTests.test_the_overlay_masks_are_maatouch_and_raw_with_gzip",
     "RunnerTests.test_the_stop_request_comes_first_and_a_reserved_touch_finishes_before_the_tasker_stops"
    ],

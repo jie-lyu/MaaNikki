@@ -127,10 +127,32 @@ def fake_framework(log, *, bundle_ok=True, bind_ok=True, connect_ok=True):
             self._custom_action_holder[name] = action
             return True
 
+    options = {}  # the process-wide options set through Tasker's static setters (probe.native_log_off)
+
     class Tasker(Native):
         def bind(self, resource, controller):
             self._resource_holder, self._controller_holder = resource, controller
             return bind_ok
+
+        @staticmethod
+        def set_log_dir(path):
+            options["log_dir"] = path
+
+        @staticmethod
+        def set_stdout_level(level):
+            options["stdout_level"] = level
+
+        @staticmethod
+        def set_save_draw(value):
+            options["save_draw"] = value
+
+        @staticmethod
+        def set_save_on_error(value):
+            options["save_on_error"] = value
+
+        @staticmethod
+        def set_debug_mode(value):
+            options["debug_mode"] = value
 
     class Controller(Native):
         pass
@@ -160,7 +182,7 @@ def fake_framework(log, *, bundle_ok=True, bind_ok=True, connect_ok=True):
         modules[f"maa.{name}"] = module
     with patch.dict(sys.modules, modules), patch.object(probe, "agent_recognitions", lambda: {}), \
             patch.dict(probe.NATIVE_DESTROYED, clear=True):
-        yield SimpleNamespace(Tasker=Tasker, Resource=Resource, Controller=Controller)
+        yield SimpleNamespace(Tasker=Tasker, Resource=Resource, Controller=Controller, options=options)
 
 
 def frames(n):
@@ -771,6 +793,48 @@ class ReleaseTests(unittest.TestCase):
                 list(session.run(frames(1), lambda *a: None))
 
 
+NATIVE_LOG_OFF = {"stdout_level": 0, "save_draw": False, "save_on_error": False, "debug_mode": False}
+
+
+class NativeLogTests(unittest.TestCase):
+    """Risk 162: MaaFramework's own log records every OCR candidate's text (a UID read in the HUD corner included), so
+    no Android tool lets it reach disk or stdout: no log directory is ever set, stdout gets no native line, and no draw
+    or on_error image is saved (probe.native_log_off)."""
+
+    def test_every_recognizer_turns_the_native_log_off_before_the_resource_loads(self):
+        log, seen = [], []
+        with fake_framework(log) as kinds:
+            original = kinds.Resource.__init__
+
+            def loading(resource):
+                seen.append(dict(kinds.options))
+                original(resource)
+            with patch.object(kinds.Resource, "__init__", loading), replay.Replay(rss=no_rss):
+                pass
+            options = dict(kinds.options)
+        self.assertEqual(seen, [NATIVE_LOG_OFF])
+        self.assertEqual(options, NATIVE_LOG_OFF)  # no "log_dir": never set
+
+    def test_the_device_connection_turns_the_native_log_off_and_sets_no_log_directory(self):
+        class AdbController:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def set_screenshot_target_short_side(self, side):
+                pass
+
+            def post_connection(self):
+                return FakeJob(False)
+        args = SimpleNamespace(adb="adb", serial="emulator-0", screencap="gzip", input="maatouch", raw=False)
+        with fake_framework([]) as kinds, patch.object(sys.modules["maa.controller"], "AdbController",
+                                                       AdbController, create=True):
+            with self.assertRaises(probe.ProbeError) as caught:
+                probe.connect(args)
+            options = dict(kinds.options)
+        self.assertEqual(options, NATIVE_LOG_OFF)
+        self.assertNotIn("maafw.log", str(caught.exception))
+
+
 FRAMEWORK_CHECK = r"""
 import json, sys
 from pathlib import Path
@@ -829,7 +893,8 @@ peak = session.peak_rss
 print(json.dumps({"results": results, "built": len(built), "peak_rss": peak, "destroyed": probe.NATIVE_DESTROYED,
                   "partial": partial, "partial_error": partial_error,
                   "freed": [tasker._handle is None, resource._handle is None, controller._handle is None,
-                            recognizer.tasker is None, session.recognizer is None]}))
+                            recognizer.tasker is None, session.recognizer is None],
+                  "files": sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*"))}))
 """
 
 
@@ -837,7 +902,8 @@ print(json.dumps({"results": results, "built": len(built), "peak_rss": peak, "de
 class FrameworkTests(unittest.TestCase):
     """The real framework in a fresh interpreter: a recognizer whose bind fails frees its tasker and resource; then
     three composed frames (hud, page, hud) on one recognizer, each capture the frame just shown, and one native
-    destroy each for the tasker, the resource and the controller when the block ends."""
+    destroy each for the tasker, the resource and the controller when the block ends; and no file or stdout line
+    from MaaFramework's own log (risk 162)."""
 
     def test_one_recognizer_sees_each_frame_and_is_freed(self):
         if not (ROOT / "resource_android").is_dir():
@@ -849,7 +915,11 @@ class FrameworkTests(unittest.TestCase):
                                      folder], capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                     cwd=folder)
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertEqual(len(result.stdout.strip().splitlines()), 1, "a native log line reached stdout")
         outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        # Risk 162: OCR ran (cwd is the frame folder) and MaaFramework wrote nothing: no maafw.log, no on_error, no
+        # vision draws, in the working directory or anywhere under it.
+        self.assertEqual(outcome["files"], ["hud.png", "page.png"])
         self.assertEqual(outcome["results"], [["hud.png", "hud", True], ["page.png", "page", True],
                                               ["hud.png", "hud", True]])
         self.assertEqual(outcome["built"], 1)
