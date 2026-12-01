@@ -1284,8 +1284,9 @@ SURVEY_NODES = {
     "MaaNikki_Android_MenuDig": "美鸭梨",  # dig.MENU_DIG (page 1 only): dig's words clear, no reward layer (dig.guarded)
 }
 SURVEY_MODALS = frozenset({"MaaNikki_Android_ModalClose"})
-# The label a task's own danger words get in the records (never the OCR'd line): dig.DIG_WORDS.
-DIG_GUARD = "dig.DIG_WORDS"
+# The labels the tasks' own guards get in the records (never the OCR'd line): dig.DIG_WORDS near the target, and the
+# shop's price zones over a 商城-like page's back arrow (pages.shop_arrow_clear).
+DIG_GUARD, SHOP_GUARD = "dig.DIG_WORDS", "shop.arrow_clear"
 # After the tap, as the agent's Runtime._device_touch_released for a tap: this many short device reads.
 RELEASE_READS, RELEASE_PAUSE_S = 6, .15
 GUARD_UNCHECKED = "检查不了要点的地方附近有没有危险按钮"  # what pages' guards return when their OCR could not run
@@ -1342,27 +1343,66 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
         -> tuple[str | None, str | None]:
     """``(refusal, guard)`` of the task's own rule for a pagetap target on one frame (``node``, or ``back`` for the back
     arrow), as the task code checks it on both tap frames: a fixed refusal reason, or a guard label (DIG_GUARD,
-    "unchecked") for the task's danger words within pages.FORBIDDEN_MARGIN of ``target``; (None, None) when clear.
+    SHOP_GUARD, "unchecked") for the task's own guard; (None, None) when clear.
 
     redeem.OTHER_TAB only on 设置 (titled exactly that) showing 图像 (redeem.image_view, as open_other taps it);
     redeem.ROW_USE only on 其他 with the 兑换码 row whole, its 使用 lined up with its label (redeem.other_view,
-    redeem.row_use: a row cut by the list's fade is refused, never swiped here); the 兑换奖励 modal's ✕ only with no
-    result banner (redeem.quiet, as to_hud closes it); dig.MENU_DIG and the dig page's back arrow (dig.to_hud) with no
-    reward layer read (dig.layer_evidence) and no dig.DIG_WORDS label near (dig.dig_word_near, as dig.guarded)."""
+    redeem.row_use: a row cut by the list's fade is refused, never swiped here); the 兑换奖励 modal's ✕ only where that
+    modal's ✕ matches (redeem.MODAL_CLOSE_BOX, as redeem.foreign tells another popup's close mark) and with no result
+    banner (redeem.quiet, as to_hud closes it); dig.MENU_DIG as dig.guarded taps it (dig_guard). A back arrow:
+    back_check."""
     m = _android()
     redeem, dig = m.redeem, m.dig
+    if back:
+        return back_check(screen, image, recognize, target)
     if node == redeem.OTHER_TAB and not redeem.image_view(screen, recognize):
         return "the settings page is not titled exactly so or does not show its image tab", None
     if node == redeem.ROW_USE and not (redeem.other_view(screen, recognize) and redeem.row_use(recognize) is not None):
         return "the redeem-code row is not whole on the other tab (its button not lined up with its label)", None
-    if node == m.actions.MODAL_CLOSE and (image is None or not redeem.quiet(image)):
-        return "a result banner shows over the modal (or the frame is missing)", None
-    if node == dig.MENU_DIG or (back and m.pages.is_exactly(screen, dig.DIG)):
-        if dig.layer_evidence(recognize):
-            return "a reward layer is read on the frame (or its check could not run)", None
-        found = dig.dig_word_near(recognize, target)
-        if found:
-            return None, "unchecked" if found == GUARD_UNCHECKED else DIG_GUARD
+    if node == m.actions.MODAL_CLOSE:
+        if not m.actions._near(target, list(redeem.MODAL_CLOSE_BOX)):
+            return "the close mark is not where the redeem modal's is (another popup's?)", None
+        if image is None or not redeem.quiet(image):
+            return "a result banner shows over the modal (or the frame is missing)", None
+    if node == dig.MENU_DIG:
+        return dig_guard(recognize, target)
+    return None, None
+
+
+def dig_guard(recognize, target) -> tuple[str | None, str | None]:
+    """dig.guarded on one frame: no reward layer read (dig.layer_evidence; a check that could not run counts) and no
+    dig.DIG_WORDS label within pages.FORBIDDEN_MARGIN of ``target`` (dig.dig_word_near)."""
+    dig = _android().dig
+    if dig.layer_evidence(recognize):
+        return "a reward layer is read on the frame (or its check could not run)", None
+    found = dig.dig_word_near(recognize, target)
+    return (None, "unchecked" if found == GUARD_UNCHECKED else DIG_GUARD) if found else (None, None)
+
+
+def back_check(screen, image, recognize, target) -> tuple[str | None, str | None]:
+    """The task code's rule for the back arrow of the page observed on this frame (its own title, whatever --title
+    prefix was given): a 商城-like title (pages.shop_like) needs the shop's price check (pages.shop_arrow_clear, as
+    every task's back arrow on such a page); a title starting with 设置 is left only titled exactly 「设置」 on its 其他
+    tab (redeem.other_view, as redeem.to_hud); a title starting with 美鸭梨挖掘 only exactly that, with the queue header
+    and counter read (dig.dig_ready) and dig_guard, and 美鸭梨 with dig_guard (dig.to_hud on both pages)."""
+    m = _android()
+    pages, redeem, dig = m.pages, m.redeem, m.dig
+    if pages.shop_like(screen.title):
+        try:
+            if not pages.shop_arrow_clear(image, recognize):
+                return "the shop's back arrow is not recognised for its price check", None
+        except pages.GuardRefusal:  # a price zone over the arrow, or the price check could not run
+            return None, SHOP_GUARD
+    if pages.is_page(screen, redeem.SETTINGS) and not redeem.other_view(screen, recognize):
+        return "settings is left only titled exactly so on its other tab (the redeem-code row read)", None
+    if pages.is_page(screen, dig.DIG):
+        if not pages.is_exactly(screen, dig.DIG):
+            return "the page's title starts like the dig page's but is not exactly it", None
+        if not dig.dig_ready(image, recognize):
+            return "the dig page's queue header and counter are not read", None
+        return dig_guard(recognize, target)
+    if pages.is_exactly(screen, dig.MENU):
+        return dig_guard(recognize, target)
     return None, None
 
 
@@ -1602,7 +1642,7 @@ class PageTap:
     SURVEY_MODALS nodes the recognised modal named TITLE) on both frames with the same title on both
     (actions.same_title), the target on both within actions.CONFIRM_TOLERANCE (actions._near), pages._forbidden_near
     around its box on both, and the task's own rule on both (survey_check: its page state and danger words; for
-    --back, the dig page's). --text takes only SURVEY_LABELS, each only on its pages; --node only SURVEY_NODES on
+    --back, back_check on the title observed on each frame). --text takes only SURVEY_LABELS, each only on its pages; --node only SURVEY_NODES on
     its screen. The OCR'd title and every OCR'd text stay in memory: only kinds, booleans and fixed labels are
     recorded."""
 

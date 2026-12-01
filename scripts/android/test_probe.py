@@ -649,7 +649,8 @@ class FakeFrame:
 def task_nodes():
     """The nodes the survey targets' task checks read besides the targets (probe.survey_check)."""
     m = probe._android()
-    return (m.redeem.ROW_LABEL, m.redeem.IMAGE_CONTENT, m.dig.DIG_WORDS, m.dig.LAYER_TITLE, m.dig.LAYER_HINT)
+    return (m.redeem.ROW_LABEL, m.redeem.IMAGE_CONTENT, m.dig.DIG_WORDS, m.dig.LAYER_TITLE, m.dig.LAYER_HINT,
+            m.dig.QUEUE_HEADER, m.dig.QUEUE_COUNT, m.actions.BACK_ARROW)
 
 
 class FakeRecognizer:
@@ -1095,7 +1096,13 @@ class GuardedTapTests(unittest.TestCase):
                     self.assert_refused(self.node_tap(frames, node, title, f"{node}-{stage}"), stage, "删除")
                     self.assert_no_ocr_text()
 
-    def test_dig_words_guard_the_dig_entry_and_the_dig_page_back_arrow(self):
+    def dig_page(self, title="美鸭梨挖掘", **kw):
+        """The dig page as dig.dig_ready reads it: the 「挖掘队列」 header and its counter (saved-frame boxes)."""
+        dig = probe._android().dig
+        rows = {dig.QUEUE_HEADER: [("挖掘队列", [1153, 88, 80, 19])], dig.QUEUE_COUNT: [("(0/4)", [1162, 107, 62, 23])]}
+        return self.page(title=title, rows={**rows, **kw.pop("rows", {})}, **kw)
+
+    def test_dig_guard_on_the_dig_entry_and_both_back_arrows_of_the_dig_path(self):
         dig = probe._android().dig
         near_entry = [DIG_ENTRY[0], DIG_ENTRY[1] + DIG_ENTRY[3] + 30, 90, 30]  # 30 px below: inside the margin
         near_back = [90, 25, 80, 30]
@@ -1104,41 +1111,113 @@ class GuardedTapTests(unittest.TestCase):
         def entry(**kw):
             return self.page(title="美鸭梨", nodes={dig.MENU_DIG: DIG_ENTRY, **kw.pop("nodes", {})}, **kw)
 
-        def dig_page(title="美鸭梨挖掘", **kw):
-            return self.page(title=title, **kw)
+        def menu(**kw):
+            return self.page(title="美鸭梨", **kw)
         cases = (("entry", ["--node", dig.MENU_DIG], "美鸭梨", entry, near_entry),
-                 ("back", ["--back"], "美鸭梨挖掘", dig_page, near_back),
-                 ("back by prefix", ["--back"], "美鸭梨", dig_page, near_back))
+                 ("dig back", ["--back"], "美鸭梨挖掘", self.dig_page, near_back),
+                 ("dig back by prefix", ["--back"], "美鸭梨", self.dig_page, near_back),
+                 ("menu back", ["--back"], "美鸭梨", menu, near_back))
         for name, extra, title, make, near in cases:
-            for stage in ("decide", "confirm"):
-                words = {dig.DIG_WORDS: [("再次挖掘", near)]}
-                frames = [make(rows=words) if stage == "decide" else make(),
-                          make(rows=words) if stage == "confirm" else make()]
-                with self.subTest(name=name, stage=stage):
-                    self.out = self.root / f"{name}-{stage}"
-                    self.assert_refused(self.pagetap(frames, extra, title=title), stage, probe.DIG_GUARD)
-                    self.assert_no_ocr_text("再次挖掘")
+            for word in ("再次挖掘", "领取"):
+                for stage in ("decide", "confirm"):
+                    words = {dig.DIG_WORDS: [(word, near)]}
+                    frames = [make(rows=words) if stage == "decide" else make(),
+                              make(rows=words) if stage == "confirm" else make()]
+                    with self.subTest(name=name, word=word, stage=stage):
+                        self.out = self.root / f"{name}-{word}-{stage}"
+                        self.assert_refused(self.pagetap(frames, extra, title=title), stage, probe.DIG_GUARD)
+                        self.assert_no_ocr_text(word)
             with self.subTest(name=name, case="unchecked"):
                 self.out = self.root / f"{name}-unchecked"
                 status = self.pagetap([make(failed={dig.DIG_WORDS}), make()], extra, title=title)
                 self.assert_refused(status, "decide", "unchecked")
             for layer in (dig.LAYER_TITLE, dig.LAYER_HINT):
-                with self.subTest(name=name, layer=layer):
-                    self.out = self.root / f"{name}-{layer}"
-                    status = self.pagetap([make(), make(nodes={layer: [560, 180, 160, 40]})], extra, title=title)
-                    self.assert_refused(status, "confirm")
-                    self.assertIn("reward layer", self.record["outcome"])
+                for stage in ("decide", "confirm"):
+                    layered = make(nodes={layer: [560, 180, 160, 40]})
+                    frames = [layered, make()] if stage == "decide" else [make(), layered]
+                    with self.subTest(name=name, layer=layer, stage=stage):
+                        self.out = self.root / f"{name}-{layer}-{stage}"
+                        self.assert_refused(self.pagetap(frames, extra, title=title), stage)
+                        self.assertIn("reward layer", self.record["outcome"])
             with self.subTest(name=name, case="far"):
                 self.out = self.root / f"{name}-far"
                 words = {dig.DIG_WORDS: [("挖掘", far)]}
                 self.assertEqual(self.pagetap([make(rows=words), make(rows=words)], extra, title=title), 0, self.stderr)
-        # Other pages' back arrows keep the shared guard only, as the redeem and mail tasks tap them.
-        for title in ("美鸭梨", "设置", "奇迹之旅"):
-            with self.subTest(other=title):
-                self.out = self.root / f"other-{title}"
-                words = {dig.DIG_WORDS: [("领取", near_back)]}
-                frames = [self.page(title=title, rows=words), self.page(title=title, rows=words)]
-                self.assertEqual(self.pagetap(frames, ["--back"], title=title), 0, self.stderr)
+        # The dig page's back arrow only with its landmarks (dig.dig_ready) on both frames, only titled exactly so.
+        for name, bad in (("no header", self.dig_page(rows={dig.QUEUE_HEADER: []})),
+                          ("no counter", self.dig_page(rows={dig.QUEUE_COUNT: []})),
+                          ("counter unreadable", self.dig_page(rows={dig.QUEUE_COUNT: [("(0/", [1162, 107, 62, 23])]}))):
+            for stage, frames in (("decide", [bad, self.dig_page()]), ("confirm", [self.dig_page(), bad])):
+                with self.subTest(case=name, stage=stage):
+                    self.out = self.root / f"{name}-{stage}"
+                    self.assert_refused(self.pagetap(frames, ["--back"], title="美鸭梨挖掘"), stage)
+                    self.assertIn("queue header", self.record["outcome"])
+        for title in ("美鸭梨", "美鸭梨挖掘"):
+            with self.subTest(suffixed=title):
+                self.out = self.root / f"suffixed-{title}"
+                suffixed = [self.dig_page(title="美鸭梨挖掘 2"), self.dig_page(title="美鸭梨挖掘 2")]
+                self.assert_refused(self.pagetap(suffixed, ["--back"], title=title), "decide")
+                self.assertIn("not exactly", self.record["outcome"])
+        # Pages outside both tasks keep the shared guard only.
+        self.out = self.root / "other"
+        words = {dig.DIG_WORDS: [("领取", near_back)]}
+        frames = [self.page(rows=words), self.page(rows=words)]
+        self.assertEqual(self.pagetap(frames, ["--back"]), 0, self.stderr)
+
+    def test_settings_back_arrow_only_from_the_other_tab(self):
+        redeem = probe._android().redeem
+
+        def other(title="设置", **kw):
+            return self.page(title=title, nodes={redeem.ROW_LABEL: ROW_LABEL, **kw.pop("nodes", {})}, **kw)
+        self.assertEqual(self.pagetap([other(), other()], ["--back"], title="设置"), 0, self.stderr)
+        for name, bad in (("图像 tab", self.page(title="设置", nodes={redeem.IMAGE_CONTENT: [270, 80, 100, 30]})),
+                          ("title with more", other(title="设置 控制")),
+                          ("title not exactly", other(title="设 置"))):
+            for stage, frames in (("decide", [bad, other()]), ("confirm", [other(), bad])):
+                with self.subTest(case=name, stage=stage):
+                    self.out = self.root / f"{name}-{stage}"
+                    self.assert_refused(self.pagetap(frames, ["--back"], title="设置"), stage)
+
+    def test_a_shop_like_back_arrow_needs_the_shop_price_check_on_the_observed_title(self):
+        m = probe._android()
+        shop = __import__("host.android.shop", fromlist=["shop"])
+        arrow = {m.actions.BACK_ARROW: [37, 22, 40, 40]}
+
+        def shop_page(title="美鸭梨商城", prices=(), **kw):
+            return self.page(title=title, nodes=arrow, rows={shop.PRICE_GUARD: list(prices)}, **kw)
+        price = [("100", [170, 86, 40, 20])]  # Codex sync review round 2: this price bands the arrow at (56,41)
+        for given, title in (("美鸭梨", "美鸭梨商城"), ("美鸭梨商城", "美鸭梨商城"), ("商域", "商域")):
+            for stage in ("decide", "confirm"):
+                frames = [shop_page(title, price if stage == "decide" else ()),
+                          shop_page(title, price if stage == "confirm" else ())]
+                with self.subTest(given=given, title=title, stage=stage):
+                    self.out = self.root / f"{given}-{title}-{stage}"
+                    self.assert_refused(self.pagetap(frames, ["--back"], title=given), stage, probe.SHOP_GUARD)
+                    self.assert_no_ocr_text("100")
+        self.out = self.root / "unread"
+        status = self.pagetap([shop_page(failed={shop.PRICE_GUARD}), shop_page()], ["--back"], title="美鸭梨")
+        self.assert_refused(status, "decide", probe.SHOP_GUARD)
+        self.out = self.root / "clear"
+        self.assertEqual(self.pagetap([shop_page(), shop_page()], ["--back"], title="美鸭梨"), 0, self.stderr)
+
+    def test_a_forbidden_word_is_judged_on_its_real_box_on_each_frame(self):
+        """The shared guard unpatched: pages._forbidden_near over the 「全部恢复默认」 line read on each frame."""
+        m = probe._android()
+        redeem, real = m.redeem, self.real_guards[1]
+        targets = {node: (title, make) for node, title, make, _box in self.survey_targets()}
+        title, row = targets[redeem.ROW_USE]
+        below = ROW_USE[1] + ROW_USE[3]
+        clear = {m.pages.FORBIDDEN: [("全部恢复默认", [905, below + 45, 160, 30])]}  # 45 px below: outside the margin
+        near = {m.pages.FORBIDDEN: [("全部恢复默认", [905, below + 30, 160, 30])]}  # 30 px below: inside it
+        with mock.patch.object(m.pages, "_forbidden_near", side_effect=real):
+            self.assertEqual(self.node_tap([row(rows=clear), row(rows=clear)], redeem.ROW_USE, title, "clear"), 0,
+                             self.stderr)
+            for stage, frames in (("decide", [row(rows=near), row(rows=clear)]),
+                                  ("confirm", [row(rows=clear), row(rows=near)])):
+                with self.subTest(stage=stage):
+                    self.assert_refused(self.node_tap(frames, redeem.ROW_USE, title, f"near-{stage}"), stage,
+                                        "恢复默认")
+                    self.assert_no_ocr_text("全部恢复默认")
 
     def test_redeem_targets_take_the_tasks_page_state_on_both_frames(self):
         m = probe._android()
@@ -1170,6 +1249,17 @@ class GuardedTapTests(unittest.TestCase):
         pink = cv2.cvtColor(np.uint8([[[165, 100, 220]]]), cv2.COLOR_HSV2BGR)[0, 0]
         banner[y:y + h, x:x + w] = pink
         self.assertFalse(redeem.quiet(banner))
+        def close_at(box):
+            return FakeFrame(self.actions.Screen("modal", {"close": box}, title="兑换奖励"),
+                             nodes={m.actions.MODAL_CLOSE: box})
+        elsewhere = close_at([1100, 115, 36, 36])  # another popup's close mark, the modal's title still read behind it
+        # The confirming box within the tolerance of the deciding one, which is itself just within the modal's ✕.
+        edge, beyond = (close_at([MODAL_X[0] + d, *MODAL_X[1:]]) for d in (8, 16))
+        for stage, frames in (("decide", [elsewhere, elsewhere]), ("confirm", [edge, beyond])):
+            with self.subTest(target="close elsewhere", stage=stage):
+                status = self.node_tap(frames, m.actions.MODAL_CLOSE, title, f"close-elsewhere-{stage}")
+                self.assertEqual((status, self.clicks()), (probe.STATUS_REFUSED, []))
+                self.assertEqual(self.record["refused_at"], stage)
         for stage, frames in (("decide", [modal(image=banner), modal()]), ("confirm", [modal(), modal(image=banner)])):
             with self.subTest(target="close", stage=stage):
                 status = self.node_tap(frames, m.actions.MODAL_CLOSE, title, f"close-{stage}")
