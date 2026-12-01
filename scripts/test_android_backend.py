@@ -716,7 +716,9 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
     def run_from_a_screen_it_will_not_leave(self, rt, flow):
         import numpy as np
         frame = np.zeros((720, 1280, 3), np.uint8)
+        # monthly first looks at its start frame for its own reward layer: here it is something else.
         with android_run(), patch("daily.runtime.active_session", return_value=None), \
+                patch("host.android.monthly.look", return_value=("other", None, frame, None, None)), \
                 patch("host.android.pages.to_hud",
                       side_effect=lambda rt, rejected, **kw: (rejected(frame, "奖励层"), False)[1]):
             self.assertFalse(flow.run(rt))

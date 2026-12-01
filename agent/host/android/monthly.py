@@ -22,6 +22,15 @@ one tap, a button face that is neither gold nor off) stops the task, sends nothi
 claim taps are decided and confirmed only on frames that show the whole expected state of the page (read_view).
 Opening the page or a tab waits through frames of the state being left, through an unrecognised frame or the page
 between tabs only briefly, and stops on anything else (e.g. 商城) with that frame saved.
+
+Device session 3b (game 3.0, 2026-12-01): the 旅行秘宝 claim brought up the same layer (title ~[568,160,140,49], hint
+~[568,639,142,19], two item tiles, no buttons) and the run stopped on it: the 解锁悠远颂歌 corner template scored 0.898 on
+the saved copy of the layer's first frame, 0.954 on a later one (the button now reads 查看悠远颂歌, and its face changed
+between the two frames). The second landmark is now the page's 「奇迹之旅」 header text beside the level badge. A run
+that starts on this layer (recognised positively, over the 奇迹之旅 page: what a stopped run leaves) closes it with the
+same single guarded tap, requires the settled page afterwards and goes on from there; any other start that is not the
+HUD is refused as before. The 旅行任务 claim before it was seen to land (the button read off on the live frames; no
+frame of that state is saved).
 """
 from __future__ import annotations
 
@@ -41,10 +50,14 @@ TAB_NAMES = {TREASURE: "旅行秘宝", TASK: "旅行任务"}
 CLAIM_ALL = "MaaNikki_Android_MonthlyClaimAll"
 LAYER_TITLE = "MaaNikki_Android_RewardLayerTitle"
 LAYER_HINT = "MaaNikki_Android_RewardLayerHint"
-# The 奇迹之旅 page as it shows blurred and dimmed under the reward layer (templates cut from device run 1's layer
-# frames): the title corner and the 解锁悠远颂歌 corner, both the same on either tab. On the 9 layer frames they score
-# >= 0.997 and >= 0.952; on every saved frame of another screen at most 0.763 and 0.534.
-LAYER_OVER_MONTHLY = ("MaaNikki_Android_RewardLayerOverMonthlyTitle", "MaaNikki_Android_RewardLayerOverMonthlyUnlock")
+# The 奇迹之旅 page as it shows blurred and dimmed under the reward layer, the same on either tab: the title corner (cut
+# from device run 1's layer frames) and the 「奇迹之」 header text right of the level badge (cut from session 3b's game
+# 3.0 layer frame, [315,78,108,38]; the progress bar below it and the layer's ring right of it left out). On the 11
+# saved layer frames (2 of game 3.0, 9 of 2.11) they score >= 0.993 and >= 0.970; on the 81 other frames replayed
+# (game 3.0 HUD, 奇迹之旅 page on both tabs, menu, calendar, mail, shop; 2.11 page and HUD) at most 0.802 and 0.658, and
+# the header at most 0.658 by OpenCV over all 953 other saved frames. The 解锁悠远颂歌 corner used before scored 0.898 on
+# 3.0's first layer frame (查看悠远颂歌 now; the button's face changed between the two layer frames).
+LAYER_OVER_MONTHLY = ("MaaNikki_Android_RewardLayerOverMonthlyTitle", "MaaNikki_Android_RewardLayerOverMonthlyHeader")
 
 # Tab labels in the 1280x720 frame: the selected tab's cell is gold behind the label (saved frames: 0.58-0.67 of the
 # label box in range when selected, 0.000 when not; same HSV bounds and threshold as the PC monthly_tab_selected).
@@ -66,6 +79,11 @@ TRANSITION_ALLOWANCE = 1.5
 # ~17 px left of and ~18 px below the 一键领取 graphic (~[657,630,235,52]). This point is in the same blank band of the
 # layer and, on every saved 奇迹之旅 frame (both tabs, button lit or not) and layer frame, at least 40 px from every
 # label and button (57 px from the 一键领取 graphic, 46 px below the layer's hint) with no edge within 40 px.
+# Game 3.0 (session 2 page frames: 旅行秘宝 without a button x8, 旅行任务 lit x3; session 3b layer frames x2; a lit
+# 旅行任务 button that went off is not saved): no forbidden word near it; the nearest text is the layer's hint 45 px
+# above, else 「键领取」 140 px and the 「35天11小时」 timer 196 px away; the nearest edge is the 一键领取 graphic's
+# outline 54 px away (none within 40 px on the layer frames and the lit 旅行任务 frames; on 2 of the 8 旅行秘宝 frames
+# only drifting 2-4 px dust motes). 14 px above the screen's bottom, as before.
 DISMISS_POINT = (600, 705)
 AFTER_DISMISS_WAIT = 5
 
@@ -207,10 +225,11 @@ def open_tab(rt, tab) -> bool:
     return view is not None and not rt.stopped
 
 
-def dismiss_layer(rt, tab) -> bool:
+def dismiss_layer(rt, tab=None) -> bool:
     """One guarded tap on blank space of the reward layer (pages.tap_on_layer: the layer over the 奇迹之旅 page on
     both tap frames). When a tap frame is not that layer, that frame decides: a positively recognised return to the
-    expected tab continues (nothing was sent); anything else saves it and stops. No second attempt."""
+    expected tab (any tab when ``tab`` is None: the layer found at the start) continues (nothing was sent); anything
+    else saves it and stops. No second attempt."""
     try:
         return pages.tap_on_layer(rt, "奇迹之旅页面上的「恭喜获得」奖励层", is_reward_layer, DISMISS_POINT)
     except pages.GuardRefusal:
@@ -219,9 +238,10 @@ def dismiss_layer(rt, tab) -> bool:
         if rt.stopped:
             return False
         kind, view = classify(rt, mismatch.screen, mismatch.frame, mismatch.recognize)
-        if kind == "view" and view.tab == tab and view.button != "unknown":
+        if kind == "view" and (tab is None or view.tab == tab) and view.button != "unknown":
             return True
-        raise Stop(f"「恭喜获得」奖励层在点之前变了，但画面没有回到「{TAB_NAMES[tab]}」页签", [mismatch.frame])
+        where = "奇迹之旅页面" if tab is None else f"「{TAB_NAMES[tab]}」页签"
+        raise Stop(f"「恭喜获得」奖励层在点之前变了，但画面没有回到{where}", [mismatch.frame])
 
 
 def claim(rt, tab) -> bool:
@@ -278,22 +298,40 @@ def claim(rt, tab) -> bool:
     raise Stop(f"领取「{name}」之后没有回到「一键领取」已熄灭的页签", [frame])
 
 
+def open_page(rt) -> bool:
+    """To the settled 奇迹之旅 page. A start frame that is the reward layer over this page (what a run stopped on it
+    leaves) gets dismiss_layer's one guarded tap, then the page must show settled (layer frames waited through up to
+    OPEN_WAIT: the layer still up then stops, with no second tap). Any other start: back to the HUD as before (a
+    screen it would not leave is saved and refused), the strict shortcut tap, then the page. False when the run
+    stopped or the start was refused; Stop on anything unexpected."""
+    kind, _view, _frame, _screen, _recognize = look(rt)
+    if kind is None:
+        return False
+    if kind == "layer":
+        rt.log("开始时停在奇迹之旅的「恭喜获得」奖励层上，先点一次空白处关闭它。")
+        if not dismiss_layer(rt):
+            return False
+        return wait_state(rt, "关闭奖励层后回到奇迹之旅页面", lambda kind, v: kind == "view",
+                          lambda screen, kind, v: kind == "layer") is not None and not rt.stopped
+    start = []
+    if not pages.to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), single=True):
+        for frame, reason in start:  # the screen the task would not start from (e.g. a layer over another page)
+            rt.diagnostic("android_monthly_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
+        return fail(rt, "没能回到大世界")
+    # The strict shortcut tap (as the weekly gifts), not the named action: that one cancels a quit dialog and goes on
+    # (decision 2); here any screen but the HUD on either tap frame stops with that frame.
+    if not pages.tap_shortcut(rt, "monthly"):
+        return False
+    # From the HUD to the settled page: HUD frames are waited through, anything else stops.
+    return wait_state(rt, "打开奇迹之旅页面", lambda kind, v: kind == "view",
+                      lambda screen, kind, v: screen.kind == "hud") is not None
+
+
 def run(rt) -> bool:
     from navigation.models import NavigationError
     claimed = None
     try:
-        start = []
-        if not pages.to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), single=True):
-            for frame, reason in start:  # the screen the task would not start from (e.g. a reward layer)
-                rt.diagnostic("android_monthly_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
-            return fail(rt, "没能回到大世界")
-        # The strict shortcut tap (as the weekly gifts), not the named action: that one cancels a quit dialog and
-        # goes on (decision 2); here any screen but the HUD on either tap frame stops with that frame.
-        if not pages.tap_shortcut(rt, "monthly"):
-            return False
-        # From the HUD to the settled page: HUD frames are waited through, anything else stops.
-        if wait_state(rt, "打开奇迹之旅页面", lambda kind, v: kind == "view",
-                      lambda screen, kind, v: screen.kind == "hud") is None:
+        if not open_page(rt):
             return False
         claimed = (open_tab(rt, TASK) and claim(rt, TASK)
                    and open_tab(rt, TREASURE) and claim(rt, TREASURE))

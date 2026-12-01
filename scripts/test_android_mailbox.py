@@ -362,10 +362,13 @@ class StartFromShopTests(unittest.TestCase):
     way back at the start taps a 商城-like page's back arrow only with the shop's price check (shop.arrow_clear) on
     both tap frames; a price band over the arrow stops it with that frame saved and nothing sent."""
 
-    def shop_frames(self, price, title="商城"):
+    # Frames a task looks at before its way back: monthly first checks its start frame for its own reward layer.
+    OPENING_LOOKS = {"monthly": 1}
+
+    def shop_frames(self, price, title="商城", looks=0):
         from host.android import shop
         nodes = {**ARROW, shop.PRICE_GUARD: priced()} if price else dict(ARROW)
-        return [(page(title), nodes)] * 3 + [(HUD, {})]
+        return [(page(title), nodes)] * (3 + looks) + [(HUD, {})]
 
     def run_task(self, name, rt):
         from host.android import daily, dig, monthly, redeem
@@ -387,16 +390,17 @@ class StartFromShopTests(unittest.TestCase):
         for name in ("mailbox", "monthly", "daily", "redeem", "dig"):
             for title in ("商城", "商域"):  # an OCR misread of the title is checked too
                 with self.subTest(task=name, title=title):
-                    rt = Rt(self.shop_frames(True, title))
+                    looks = self.OPENING_LOOKS.get(name, 0)
+                    rt = Rt(self.shop_frames(True, title, looks))
                     self.assertFalse(self.run_task(name, rt))
                     self.assertEqual(rt.clicks, [])
-                    self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.served[1][0])  # the deciding frame
+                    self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.served[1 + looks][0])  # deciding
                     self.assertTrue(rt.logs)
 
     def test_a_clear_shop_arrow_is_still_tapped(self):
         for name in ("mailbox", "monthly", "daily", "redeem", "dig"):
             with self.subTest(task=name):
-                rt = Rt(self.shop_frames(False))
+                rt = Rt(self.shop_frames(False, looks=self.OPENING_LOOKS.get(name, 0)))
                 self.run_task(name, rt)
                 self.assertEqual(rt.clicks, [("Click", [37, 22, 40, 40])])
                 self.assertEqual(rt.served[-1][1].kind, "hud")

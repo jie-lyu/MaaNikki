@@ -48,10 +48,10 @@
     "threshold": 0.9,
     "action": "DoNothing"
   },
-  "MaaNikki_Android_RewardLayerOverMonthlyUnlock": {
+  "MaaNikki_Android_RewardLayerOverMonthlyHeader": {
     "recognition": "TemplateMatch",
-    "template": "android/monthly_layer_unlock.png",
-    "roi": [930, 600, 350, 120],
+    "template": "android/monthly_layer_header.png",
+    "roi": [295, 58, 148, 78],
     "threshold": 0.9,
     "action": "DoNothing"
   }

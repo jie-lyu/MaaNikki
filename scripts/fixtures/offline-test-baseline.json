@@ -446,7 +446,11 @@
     "ResourceTests.test_nodes_tier_and_forbidden_words",
     "ViewTests.test_an_unsettled_page_has_no_view",
     "ViewTests.test_tabs_and_button_states",
-    "FlowTests.test_a_top_banner_over_the_hud_stops_before_the_shortcut_with_nothing_sent"
+    "FlowTests.test_a_top_banner_over_the_hud_stops_before_the_shortcut_with_nothing_sent",
+    "FlowTests.test_a_start_layer_gone_before_its_tap_needs_the_page_and_sends_nothing_for_it",
+    "FlowTests.test_a_start_layer_that_stays_after_its_tap_stops_without_a_second_tap",
+    "FlowTests.test_a_start_on_the_reward_layer_closes_it_with_one_tap_then_claims_on_the_page",
+    "FlowTests.test_another_screen_after_the_start_layer_tap_stops_with_its_frame"
    ],
    "known_failures": [],
    "skips": []

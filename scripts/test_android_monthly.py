@@ -73,7 +73,7 @@ SHOP = other(Screen("page", {"back": BACK_BOX}, title="商城"), {actions.BACK_A
 _layer_nodes = {monthly.LAYER_TITLE: hit([570, 165, 136, 42], "恭喜获得"),
                 monthly.LAYER_HINT: hit([569, 640, 140, 19], "点击空白区域继续"),
                 monthly.LAYER_OVER_MONTHLY[0]: hit([20, 10, 200, 60]),
-                monthly.LAYER_OVER_MONTHLY[1]: hit([950, 620, 310, 85])}
+                monthly.LAYER_OVER_MONTHLY[1]: hit([315, 78, 108, 38])}
 REWARD_LAYER = other(Screen("unknown", reason="认不出当前画面"), _layer_nodes)
 # The layer's texts over another page (no 奇迹之旅 landmark beneath): not the layer this task may tap.
 LAYER_ELSEWHERE = other(Screen("unknown", reason="认不出当前画面"),
@@ -86,13 +86,14 @@ class Game:
     ``buttons``: the 一键领取 state per tab. ``after_claim``: per tab, the frames shown (one per capture) after a
     claim tap before the page shows again; "layer" there means the reward layer stays until a tap on blank space.
     ``tabs_switch``: whether a tab tap changes the tab. ``dismiss_closes``: whether that blank tap closes the layer.
-    ``script``: frames shown before the state, one per capture (e.g. a page still settling); ``after_entry`` and
-    ``after_tab``: frames shown after the 奇迹之旅 shortcut or a tab tap."""
+    ``script``: frames shown before the state, one per capture (e.g. a page still settling); ``after_entry``,
+    ``after_tab`` and ``after_dismiss``: frames shown after the 奇迹之旅 shortcut, a tab tap or the blank tap."""
 
     def __init__(self, tab=monthly.TREASURE, buttons=None, after_claim=None, *, tabs_switch=True,
-                 dismiss_closes=True, start="hud", extra=None, script=(), after_entry=(), after_tab=()):
+                 dismiss_closes=True, start="hud", extra=None, script=(), after_entry=(), after_tab=(),
+                 after_dismiss=()):
         self.tab, self.where = tab, start
-        self.after_entry, self.after_tab = list(after_entry), list(after_tab)
+        self.after_entry, self.after_tab, self.after_dismiss = list(after_entry), list(after_tab), list(after_dismiss)
         self.buttons = {monthly.TASK: "none", monthly.TREASURE: "none", **(buttons or {})}
         self.after_claim, self.tabs_switch, self.dismiss_closes = after_claim or {}, tabs_switch, dismiss_closes
         self.extra, self.queue, self.taps = extra or {}, list(script), []
@@ -125,6 +126,7 @@ class Game:
             self.taps.append("dismiss")
             if self.dismiss_closes:
                 self.where = "page"
+            self.queue = list(self.after_dismiss) + self.queue
             return True
         if target == BACK_BOX:
             self.taps.append("back")
@@ -189,10 +191,11 @@ class FlowTests(unittest.TestCase):
         return result, rt
 
     def test_a_quit_dialog_after_the_start_stops_with_its_frame_and_sends_nothing(self):
-        # Review d2-mailstart-r2, 1: HUD (the start) -> quit dialog -> HUD -> HUD. The named action would cancel the
-        # dialog and tap the shortcut; the strict shortcut tap stops on the dialog's frame.
+        # Review d2-mailstart-r2, 1: HUD (the start, looked at for the reward layer, then by to_hud) -> quit dialog ->
+        # HUD -> HUD. The named action would cancel the dialog and tap the shortcut; the strict shortcut tap stops on
+        # the dialog's frame.
         quit_frame = other(Screen("quit_dialog", {"cancel": [430, 460, 130, 50]}))
-        frames = iter([other(HUD), quit_frame, other(HUD), other(HUD), other(HUD)])
+        frames = iter([other(HUD), other(HUD), quit_frame, other(HUD), other(HUD), other(HUD)])
         clicks = []
         rt = SimpleNamespace(stopped=False, logs=[], key=Mock(return_value=True), _frame_still_valid=Mock(return_value=True),
                              pause=Mock(return_value=True), diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3,
@@ -215,8 +218,10 @@ class FlowTests(unittest.TestCase):
         from test_android_actions import BANNER_TEXT, Scripted
         plain = lambda: Scripted(duck=True)  # noqa: E731
         banner = lambda: Scripted(duck=True, banner=(BANNER_TEXT, [350, 4, 520, 52]))  # noqa: E731
-        for name, recognizers, refusing in (("start", [banner()], 0), ("deciding", [plain(), banner()], 1),
-                                            ("confirming", [plain(), plain(), banner()], 2)):
+        # The first frame is the start look (is it the reward layer? the HUD is not), then to_hud's, the shortcut's.
+        for name, recognizers, refusing in (("start", [plain(), banner()], 1),
+                                            ("deciding", [plain(), plain(), banner()], 2),
+                                            ("confirming", [plain(), plain(), plain(), banner()], 3)):
             with self.subTest(frame=name):
                 served, recognizer_of = [], {}
 
@@ -417,13 +422,61 @@ class FlowTests(unittest.TestCase):
                     self.assertIs(rt.diagnostic.call_args.kwargs["image"], wrong[1])
 
     def test_a_start_that_is_not_the_hud_saves_that_frame(self):
-        # Review round 3: restarted on the reward layer left by a stopped run: no tap, the layer frame is saved.
-        game = Game(start="layer")
+        # Review round 3: a start screen it would not leave (the 「恭喜获得」 texts over another page, an unknown
+        # screen, a modal): no tap, that frame is saved.
+        modal = other(Screen("modal", {"close": [929, 177, 36, 36]}, title="兑换奖励"))
+        for start in (LAYER_ELSEWHERE, UNKNOWN, modal):
+            with self.subTest(start=start[0].kind):
+                game = Game(script=[start] * 10)
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, [])
+                rt.diagnostic.assert_called_once()
+                self.assertIs(rt.diagnostic.call_args.kwargs["image"], start[1])
+
+    def test_a_start_on_the_reward_layer_closes_it_with_one_tap_then_claims_on_the_page(self):
+        # Session 3b (game 3.0): the run stopped on the layer and left the game there. A re-run closes it with one
+        # blank tap (decided and confirmed on the layer), needs the settled page, then goes on from the page.
+        game = Game(start="layer", buttons={monthly.TASK: "enabled"})
+        result, rt = self.run_game(game)
+        self.assertTrue(result)
+        self.assertEqual(game.taps, ["dismiss", monthly.TASK, "claim", monthly.TREASURE, "back"])
+        self.assertIn("旅行任务奖励已领取。", rt.logs)
+        self.assertIn("旅行秘宝没有可领取的奖励。", rt.logs)
+        rt.diagnostic.assert_not_called()
+        # The page coming back through a brief transition frame is waited through.
+        game = Game(start="layer", after_dismiss=[UNKNOWN])
+        result, rt = self.run_game(game)
+        self.assertTrue(result)
+        self.assertEqual(game.taps, ["dismiss", monthly.TASK, monthly.TREASURE, "back"])
+
+    def test_a_start_layer_that_stays_after_its_tap_stops_without_a_second_tap(self):
+        game = Game(start="layer", dismiss_closes=False)
+        result, rt = self.run_game(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["dismiss"])
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], REWARD_LAYER[1])
+        self.assertTrue(any("关闭奖励层后回到奇迹之旅页面" in text for text in rt.logs), rt.logs)
+
+    def test_another_screen_after_the_start_layer_tap_stops_with_its_frame(self):
+        game = Game(start="layer", after_dismiss=[SHOP])
+        result, rt = self.run_game(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["dismiss"])
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], SHOP[1])
+
+    def test_a_start_layer_gone_before_its_tap_needs_the_page_and_sends_nothing_for_it(self):
+        # The layer on the start frame only: the page on the dismissal's deciding frame continues without that tap;
+        # 商城 there stops with its frame.
+        game = Game(script=[REWARD_LAYER], start="page")
+        result, rt = self.run_game(game)
+        self.assertTrue(result)
+        self.assertEqual(game.taps, [monthly.TASK, monthly.TREASURE, "back"])
+        game = Game(script=[REWARD_LAYER, SHOP], start="page")
         result, rt = self.run_game(game)
         self.assertFalse(result)
         self.assertEqual(game.taps, [])
-        rt.diagnostic.assert_called_once()
-        self.assertIs(rt.diagnostic.call_args.kwargs["image"], REWARD_LAYER[1])
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], SHOP[1])
 
     def test_no_tab_is_tapped_without_a_recognised_view_of_the_page(self):
         game = Game(script=["", ""] + [view(monthly.TREASURE, "none", content=False)] * 40)
@@ -593,7 +646,7 @@ bottom = {"gold": crop("monthly_bottom_task.png"), "none": crop("monthly_bottom_
 layer_title, layer_hint = crop("reward_layer_title.png"), crop("reward_layer_hint.png")  # 「恭喜获得」, device run 1
 templates = repo / "resource_android/image/android"
 under_title = cv2.imread(str(templates / "monthly_layer_title.png"))    # the page blurred under the layer, run 1
-under_unlock = cv2.imread(str(templates / "monthly_layer_unlock.png"))
+under_header = cv2.imread(str(templates / "monthly_layer_header.png"))  # its header text, session 3b (3.0)
 settings = crop("page_title.png")                                       # back arrow and 设置 title
 strip = crop("hud_top_strip_30.png")  # the HUD: the top 95 rows of a game 3.0 frame (duck, shortcut icons, labels)
 paid = bottom["gold"][17:59, 338:540]                                    # 「解锁悠远颂歌」 off the 奇迹之旅 page
@@ -611,16 +664,16 @@ for name, tab, button in (("task claimable", "task", "gold"), ("treasure nothing
         frame = (frame * 0.45).astype(np.uint8)
     if name == "reward layer":  # the layer over the page, where run 1 saw it
         frame[140:220, 540:740], frame[620:680, 520:760] = layer_title, layer_hint
-        frame[10:70, 20:220], frame[620:705, 950:1260] = under_title, under_unlock
+        frame[10:70, 20:220], frame[78:116, 315:423] = under_title, under_header
     frames[name] = frame
-# Review round 1: the layer's texts over the dimmed 设置 page (with and without the 解锁 corner) must be refused.
-for name, unlock in (("layer over settings", False), ("layer over settings with unlock corner", True)):
+# Review round 1: the layer's texts over the dimmed 设置 page (with and without the header text) must be refused.
+for name, header in (("layer over settings", False), ("layer over settings with header", True)):
     frame = np.full((720, 1280, 3), 90, np.uint8)
     frame[10:10 + settings.shape[0], 0:settings.shape[1]] = settings
     frame = (frame * 0.45).astype(np.uint8)
     frame[140:220, 540:740], frame[620:680, 520:760] = layer_title, layer_hint
-    if unlock:
-        frame[620:705, 950:1260] = under_unlock
+    if header:
+        frame[78:116, 315:423] = under_header
     frames[name] = frame
 # Review round 2: the HUD, and the HUD with the paid-pass label over the 奇迹之旅 shortcut icon (its label visible).
 # Review round 3: the 共鸣 glyphs (x 713-742 in the label row) moved 23 px right, their visible edge then 37 px from
@@ -739,7 +792,7 @@ class FrameworkTests(unittest.TestCase):
                          {"task claimable": ["task", "enabled"], "treasure nothing": ["treasure", "none"],
                           "task button gone": ["task", "none"], "treasure with gold": ["treasure", "enabled"],
                           "dimmed task": None, "reward layer": None, "layer over settings": None,
-                          "layer over settings with unlock corner": None, "task claimable 3.0": ["task", "enabled"]})
+                          "layer over settings with header": None, "task claimable 3.0": ["task", "enabled"]})
         self.assertEqual({name: value["layer"] for name, value in outcome.items()},
                          {name: name == "reward layer" for name in outcome})
         self.assertEqual({value["dismiss_refused"] for value in outcome.values()}, {None})
