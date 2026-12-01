@@ -631,9 +631,10 @@ class FakeFrame:
             rows = [SimpleNamespace(text=text, box=list(box)) for text, box in self.rows[node]]
             return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
                                    best_result=rows[0] if rows else None)
-        # also the quit and modal vetoes confirm_shortcut runs on a shortcut's confirming frame (a miss by default)
+        # also the quit and modal vetoes and the 重复登录 header confirm_shortcut runs on a shortcut's confirming frame
+        # (a miss by default)
         if node in self.nodes or node in probe.SURVEY_NODES or node in task_nodes() \
-                or node in (a.QUIT_TITLE, a.QUIT_CANCEL, a.MODAL_CLOSE):
+                or node in (a.QUIT_TITLE, a.QUIT_CANCEL, a.MODAL_CLOSE, a.DUPLICATE_LOGIN):
             box = self.nodes.get(node)
             return SimpleNamespace(hit=box is not None, box=box, best_result=None)
         if node != probe._android().actions.EXPOSED_TEXT:
