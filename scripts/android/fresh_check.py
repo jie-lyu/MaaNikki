@@ -5,7 +5,10 @@ offline suite. No device, no input: it reads saved frames only.
         [--max-rss-mb MB]
 
 DIR: a folder of 1280x720 PNG/JPG frames (e.g. ones probe.py's read-only ``capture`` saved), searched recursively;
-frames whose UID corner is masked (diagnostic images) are skipped. A thin wrapper: every rule below is the existing
+frames whose UID corner is masked (diagnostic images) are skipped. No path is ever printed (a file or folder name may
+hold a UID): a frame is named by its ordinal, "frame": N for the Nth PNG/JPG file under DIR in sorted path order
+(1-based, skipped files counted), and errors name no path. A --label that is or holds a UID (account.uid_shaped, or
+text account.scrub would mask) is refused before anything is read. A thin wrapper: every rule below is the existing
 function the tasks call, nothing is re-implemented. Per frame (one JSON line):
   - screen: host.android.actions.read_screen; on the HUD, host.android.move.classify (the walker's class and reason);
   - labels: the shortcut labels the full-frame OCR pass read in place (move.read_rows; MIN_LABELS needed), the ones
@@ -24,7 +27,8 @@ function the tasks call, nothing is re-implemented. Per frame (one JSON line):
   - shortcuts: actions.locate_shortcut for 商城, 奇迹之旅, 奇想日历, 换装 (and each --label) with the tap target and
     the forbidden-word guard (pages.forbidden_word_near); the bell button (teleport.HUD_BELL) against
     crystal_route.BELL_POINT; the duck.
-Then a summary: screen and walker classes, refusal reasons with counts, how often each known label was read in place,
+Then a summary, built from counters updated as each frame's result arrives (nothing per frame is kept but the
+previous frame's account key, for the pair check) and inside the guarded replay: screen and walker classes, refusal reasons with counts, how often each known label was read in place,
 the distinct label-band texts, how many frames the account reader identified and how many distinct accounts they name
 ("account 1", ...: counts only), and how many consecutive HUD frame pairs agree (identify reads two).
 
@@ -34,6 +38,7 @@ here 60 frames, 300 s). Run it in the foreground and never two at once.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import sys
@@ -45,6 +50,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts" / "android"))
 
 LABEL_BAND_Y = (40, 110)  # OCR rows centred in this band (any x) are printed: the label row, derived from frames
+RULE_CONTEXTS = ("open_map", "starsea", "other_map")
 
 
 def _centre_y(box) -> float:
@@ -54,6 +60,12 @@ def _centre_y(box) -> float:
 def _overlaps(box, area) -> bool:
     x, y, w, h = box
     return x < area[2] and area[0] < x + w and y < area[3] and area[1] < y + h
+
+
+def band_rows(raw):
+    """The OCR rows centred in the label band (LABEL_BAND_Y, any x): [scrubbed text, box]."""
+    from host.android import account
+    return [[account.scrub(text), box] for text, box in raw if LABEL_BAND_Y[0] <= _centre_y(box) <= LABEL_BAND_Y[1]]
 
 
 def uid_slot(raw):
@@ -102,8 +114,7 @@ def judge(recognize, image, extra_labels=()):
         "read_in_place": [move.LABEL_CENTRES[i][0] for i in sorted(rows.read_labels)],
         "not_read": [label for i, (label, _x) in enumerate(move.LABEL_CENTRES) if i not in rows.read_labels],
         "counted": rows.labels, "min": move.MIN_LABELS,
-        "band_rows": [[account.scrub(text), box] for text, box in rows.raw
-                      if LABEL_BAND_Y[0] <= _centre_y(box) <= LABEL_BAND_Y[1]],
+        "band_rows": band_rows(rows.raw),
     }
     report["outside"] = [[account.scrub(text), box] for text, box in rows.outside if not _overlaps(box, uid_area)]
     report["outside_in_uid_corner"] = sum(_overlaps(box, uid_area) for _text, box in rows.outside)
@@ -120,8 +131,7 @@ def judge(recognize, image, extra_labels=()):
                          "name_only": verdict.name_only}
     report["minimap_chevron_at_pivot"] = MinimapReader.present(image)
     rules = {}
-    for context, map_id, unknown_ok in (("open_map", None, True), ("starsea", "starsea", False),
-                                        ("other_map", "miraland", False)):
+    for context, map_id, unknown_ok in zip(RULE_CONTEXTS, (None, "starsea", "miraland"), (True, False, False)):
         outcome, reason, _shape = move.first_frame_rule(obs, MinimapReader, map_id, map_unknown_ok=unknown_ok)
         rules[context] = [outcome, reason]
     report["first_frame_rule"] = rules
@@ -152,68 +162,128 @@ def judge(recognize, image, extra_labels=()):
     return report, (digits, reason)
 
 
-def tally(values) -> dict:
+def ordered(counter) -> dict:
     """{value: count}, most frequent first."""
-    return dict(sorted(((v, values.count(v)) for v in set(values)), key=lambda kv: -kv[1]))
+    return dict(counter.most_common())
 
 
-def summarise(reports, readings) -> dict:
-    """Counts over the run; the account part through account_frames.summarise (counts only, no UID, no key)."""
-    from account_frames import summarise as accounts
-    from host.android import move
-    hud = [r for r in reports if "walker" in r]
-    band = [text for r in hud for text, _box in r["labels"]["band_rows"]]
-    keyed = [None if reading is None or reading[0] is None else reading[0] for reading in readings]
-    pairs = sum(1 for a, b in zip(keyed, keyed[1:]) if a is not None and a == b)
-    return {
-        "frames": len(reports),
-        "screens": tally([r["screen"] for r in reports]),
-        "walker": tally([r["walker"]["kind"] for r in hud]),
-        "walker_reasons": tally([r["walker"]["reason"] for r in hud if r["walker"]["reason"]]),
-        "first_frame_rule": {context: tally([" ".join(filter(None, r["first_frame_rule"][context])) for r in hud])
-                             for context in ("open_map", "starsea", "other_map")},
-        "label_read_in_place": {label: sum(label in r["labels"]["read_in_place"] for r in hud)
-                                for label, _x in move.LABEL_CENTRES},
-        "label_band_texts": tally(band),
-        "shortcut_found": {label: sum(r["shortcuts"].get(label) is not None for r in hud)
-                           for label in (hud[0]["shortcuts"] if hud else {})},
-        "account": accounts(readings),
-        "consecutive_pairs_agreeing": pairs,
-    }
+class Tally:
+    """The run's counts, updated as each frame's (report, reading) arrives: no report and no reading is kept, only
+    the previous frame's account key (for the consecutive-pair check); the account part counts per account key
+    (account.account_key), never the digits, and is printed as "account 1", ... (counts only, as
+    account_frames.summarise)."""
+
+    def __init__(self):
+        from host.android import move
+        self.frames = 0
+        self.screens, self.walker, self.walker_reasons, self.band = Counter(), Counter(), Counter(), Counter()
+        self.first_frame_rule = {context: Counter() for context in RULE_CONTEXTS}
+        self.label_read_in_place = {label: 0 for label, _x in move.LABEL_CENTRES}
+        self.shortcut_found = {}
+        self.hud, self.refused, self.accounts = 0, Counter(), Counter()
+        self.previous_key, self.pairs = None, 0
+
+    def add(self, report, reading) -> None:
+        from host.android.account import account_key
+        self.frames += 1
+        self.screens[report["screen"]] += 1
+        if "walker" in report:
+            self.walker[report["walker"]["kind"]] += 1
+            if report["walker"]["reason"]:
+                self.walker_reasons[report["walker"]["reason"]] += 1
+            for context in RULE_CONTEXTS:
+                self.first_frame_rule[context][" ".join(filter(None, report["first_frame_rule"][context]))] += 1
+            for label in set(report["labels"]["read_in_place"]):
+                if label in self.label_read_in_place:
+                    self.label_read_in_place[label] += 1
+            self.band.update(text for text, _box in report["labels"]["band_rows"])
+            for label, found in report["shortcuts"].items():
+                self.shortcut_found[label] = self.shortcut_found.get(label, 0) + (found is not None)
+        key = None
+        if reading is not None:
+            self.hud += 1
+            digits, reason = reading
+            if digits is None:
+                self.refused[reason] += 1
+            else:
+                key = account_key(digits)
+                self.accounts[key] += 1
+        if key is not None and key == self.previous_key:
+            self.pairs += 1
+        self.previous_key = key
+
+    def summary(self) -> dict:
+        named = {f"account {index + 1}": count
+                 for index, count in enumerate(sorted(self.accounts.values(), reverse=True))}
+        return {
+            "frames": self.frames,
+            "screens": ordered(self.screens),
+            "walker": ordered(self.walker),
+            "walker_reasons": ordered(self.walker_reasons),
+            "first_frame_rule": {context: ordered(self.first_frame_rule[context]) for context in RULE_CONTEXTS},
+            "label_read_in_place": dict(self.label_read_in_place),
+            "label_band_texts": ordered(self.band),
+            "shortcut_found": dict(self.shortcut_found),
+            "account": {"hud": self.hud, "read": sum(self.accounts.values()), "refused": dict(self.refused),
+                        "accounts": named},
+            "consecutive_pairs_agreeing": self.pairs,
+        }
 
 
-def main() -> int:
+def refused_label(labels) -> bool:
+    """Whether any of ``labels`` is or holds a UID (account.uid_shaped, or text account.scrub masks)."""
+    from host.android import account
+    return any(account.uid_shaped(label) or account.scrub(label) != label for label in labels)
+
+
+def frame_paths(folder: Path):
+    """The PNG/JPG files under ``folder`` (recursive), lazily: the guard's collect lists them under its frame limit
+    and sorts them, and a frame's ordinal is its place in that sorted list."""
+    return (p for p in folder.rglob("*") if p.suffix.lower() in (".png", ".jpg") and p.is_file())
+
+
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("dir")
     parser.add_argument("--label", action="append", default=[], help="another shortcut label to locate")
     import replay
     replay.add_arguments(parser)
     parser.set_defaults(max_frames=60, max_seconds=300.0)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if refused_label(args.label):
+        print("refused: a --label is or holds a UID (not shown); nothing was read", file=sys.stderr)
+        return 2
     folder = Path(args.dir)
     if not folder.is_dir():
-        print(f"no such folder: {folder}", file=sys.stderr)
+        print("refused: the frame folder does not exist or is not a folder (path not shown)", file=sys.stderr)
         return 2
     from account_frames import unmasked
-    reports, readings = [], []
+    tally = Tally()
+    ordinal = {}
+    current = [None]
 
     def judge_frame(recognizer, path, image):
+        current[0] = ordinal[path]
         return recognizer.on_one_frame(lambda recognize: judge(recognize, image, args.label))
 
     try:
         with replay.Replay(limits=replay.limits_from(args)) as session:
-            frames = session.guard.collect(p for p in folder.rglob("*")
-                                           if p.suffix.lower() in (".png", ".jpg") and p.is_file())
+            frames = session.guard.collect(frame_paths(folder))
+            ordinal = {path: index + 1 for index, path in enumerate(frames)}
             for path, (report, reading) in session.run(frames, judge_frame, accept=unmasked):
-                reports.append(report)
-                readings.append(reading)
-                print(json.dumps({"frame": str(path.relative_to(folder)), **report}, ensure_ascii=False), flush=True)
+                tally.add(report, reading)
+                print(json.dumps({"frame": ordinal[path], **report}, ensure_ascii=False), flush=True)
+            summary = tally.summary()  # inside the block: its wall-time and memory checks cover this too
             print(f"replay: {session.frames} of {len(frames)} frames judged (others masked or not 1280x720), "
                   f"peak RSS {session.peak_rss / 2 ** 20:.0f} MB", file=sys.stderr)
     except replay.ReplayLimit as error:
         print(error, file=sys.stderr)
         return 2
-    print(json.dumps({"summary": summarise(reports, readings)}, ensure_ascii=False, indent=1))
+    except Exception as error:  # noqa: BLE001 - the message may hold a path or OCR text: its type and the ordinal only
+        where = f" at frame {current[0]}" if current[0] is not None else ""
+        print(f"fresh check stopped{where}: {type(error).__name__} (message not shown)", file=sys.stderr)
+        return 2
+    print(json.dumps({"summary": summary}, ensure_ascii=False, indent=1))
     return 0
 
 

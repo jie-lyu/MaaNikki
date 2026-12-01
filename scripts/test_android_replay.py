@@ -793,6 +793,130 @@ class ReleaseTests(unittest.TestCase):
                 list(session.run(frames(1), lambda *a: None))
 
 
+FAKE_UID = "123456789"  # the documented fake UID (scripts/check_uid_literals.py)
+
+
+def fresh_report(band=(), screen="hud"):
+    """A synthetic fresh_check report: a page, or the HUD with ``band`` as its label-band rows."""
+    if screen != "hud":
+        return {"screen": screen, "screen_reason": "test"}
+    return {"screen": "hud", "screen_reason": "test", "walker": {"kind": "hud", "reason": None},
+            "first_frame_rule": {context: ["walk", None] for context in ("open_map", "starsea", "other_map")},
+            "labels": {"read_in_place": ["商城"], "band_rows": [list(row) for row in band]},
+            "shortcuts": {"商城": {"target": [1, 2]}, "换装": None}}
+
+
+class FreshCheckTests(unittest.TestCase):
+    """scripts/android/fresh_check.py (riding review, findings 2, 3 and 5): frames by ordinal, never a path; a
+    UID-shaped --label refused before lookup; the label band scrubbed (the UID_<digits> and d<digits> forms included);
+    counters updated per frame and the summary built inside the guarded replay."""
+
+    def run_main(self, argv, judged=None):
+        """fresh_check.main(argv) on the fake recognizer, judge replaced by ``judged`` (image -> (report, reading)):
+        (exit status, stdout, stderr)."""
+        import fresh_check
+        out, err = io.StringIO(), io.StringIO()
+        judge = (lambda recognize, image, labels: judged(image)) if judged else fresh_check.judge
+        with Fakes() as self.fakes, patch.object(fresh_check, "judge", judge), \
+                patch.object(replay, "current_rss", no_rss), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = fresh_check.main(argv)
+        return status, out.getvalue(), err.getvalue()
+
+    def frames_in(self, folder, count):
+        """``count`` unmasked 1280x720 frames in a folder and file names that hold the fake UID."""
+        sub = Path(folder, f"UID_{FAKE_UID}")
+        sub.mkdir()
+        import cv2
+        import numpy as np
+        paths = [sub / f"shot_{FAKE_UID}_{i}.png" for i in range(count)]
+        for path in paths:  # grey: the UID corner shows (account_frames.unmasked)
+            cv2.imwrite(str(path), np.full((720, 1280, 3), 90, np.uint8))
+        return paths
+
+    def test_frames_are_named_by_ordinal_and_no_path_is_printed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.frames_in(folder, 2)
+            status, out, err = self.run_main([folder], lambda image: (fresh_report(), None))
+        self.assertEqual(status, 0, err)
+        lines = [json.loads(line) for line in out.splitlines() if line.startswith("{\"frame\"")]
+        self.assertEqual([line["frame"] for line in lines], [1, 2])
+        self.assertNotIn(FAKE_UID, out + err)
+
+    def test_a_missing_folder_is_refused_without_echoing_its_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            status, out, err = self.run_main([str(Path(folder, f"shot_{FAKE_UID}"))])
+        self.assertEqual(status, 2)
+        self.assertNotIn(FAKE_UID, out + err)
+        self.assertIn("path not shown", err)
+
+    def test_a_uid_shaped_label_is_refused_before_anything_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.frames_in(folder, 1)
+            for label in (FAKE_UID, f"UID {FAKE_UID}", f"UID_{FAKE_UID}", f"d{FAKE_UID}", f"商城{FAKE_UID}"):
+                with self.subTest(label=len(label)):
+                    status, out, err = self.run_main([folder, "--label", "换装", "--label", label],
+                                                     lambda image: self.fail("judged"))
+                    self.assertEqual(status, 2)
+                    self.assertNotIn(FAKE_UID, out + err)
+                    self.assertEqual(self.fakes.recognizers, [])  # no recognizer, no frame read
+
+    def test_the_label_band_masks_underscored_and_d_labels(self):
+        import fresh_check
+        raw = [(f"UID_{FAKE_UID}", [600, 60, 90, 20]), (f"d{FAKE_UID}", [700, 60, 90, 20]),
+               (f"uid_{FAKE_UID}", [800, 60, 90, 20]), ("商城", [900, 60, 40, 20]), (f"UID {FAKE_UID}", [0, 700, 90, 18])]
+        band = fresh_check.band_rows(raw)
+        self.assertEqual(len(band), 4)  # the UID-corner row is outside the band
+        self.assertNotIn(FAKE_UID, json.dumps(band, ensure_ascii=False))
+        self.assertEqual(band[3], ["商城", [900, 60, 40, 20]])
+        with tempfile.TemporaryDirectory() as folder:
+            self.frames_in(folder, 1)
+            status, out, err = self.run_main([folder], lambda image: (fresh_report(band), None))
+        self.assertEqual(status, 0, err)
+        self.assertNotIn(FAKE_UID, out + err)
+        summary = json.loads(out[out.index("{\n"):])["summary"]
+        self.assertEqual(summary["label_band_texts"]["商城"], 1)
+
+    def test_an_error_names_the_frame_ordinal_and_neither_its_path_nor_its_message(self):
+        def judged(image):
+            raise ValueError(f"/frames/shot_{FAKE_UID}/x.png")
+        with tempfile.TemporaryDirectory() as folder:
+            self.frames_in(folder, 1)
+            status, out, err = self.run_main([folder], judged)
+        self.assertEqual(status, 2)
+        self.assertNotIn(FAKE_UID, out + err)
+        self.assertIn("frame 1", err)
+
+    def test_counters_update_per_frame_and_the_summary_is_built_inside_the_guarded_replay(self):
+        import fresh_check
+        readings = iter([(fresh_report(), (FAKE_UID, "ok")), (fresh_report(), (FAKE_UID, "ok")),
+                         (fresh_report(screen="page"), None), (fresh_report(), (None, "no UID row")),
+                         (fresh_report(), (FAKE_UID, "ok"))])
+        order, kept = [], []
+        summary = fresh_check.Tally.summary
+        add = fresh_check.Tally.add
+
+        def adding(tally, report, reading):
+            add(tally, report, reading)
+            kept.append(json.dumps(vars(tally), default=str, ensure_ascii=False))
+        with tempfile.TemporaryDirectory() as folder:
+            self.frames_in(folder, 5)
+            with patch.object(replay.Guard, "finish", lambda guard: order.append("finish")), \
+                    patch.object(fresh_check.Tally, "summary",
+                                 lambda tally: order.append("summary") or summary(tally)), \
+                    patch.object(fresh_check.Tally, "add", adding):
+                status, out, err = self.run_main([folder], lambda image: next(readings))
+        self.assertEqual(status, 0, err)
+        self.assertEqual(order[-2:], ["summary", "finish"])  # the block's closing check comes after the summary
+        result = json.loads(out[out.index("{\n"):])["summary"]
+        self.assertEqual(result["account"], {"hud": 4, "read": 3, "refused": {"no UID row": 1},
+                                             "accounts": {"account 1": 3}})
+        self.assertEqual(result["consecutive_pairs_agreeing"], 1)  # frames 1-2; frame 5 follows a refusal
+        self.assertEqual((result["frames"], result["screens"]), (5, {"hud": 4, "page": 1}))
+        self.assertEqual(result["shortcut_found"], {"商城": 4, "换装": 0})
+        self.assertTrue(all(FAKE_UID not in state for state in kept))  # counts and an account key, never digits
+
+
 NATIVE_LOG_OFF = {"stdout_level": 0, "save_draw": False, "save_on_error": False, "debug_mode": False}
 
 
