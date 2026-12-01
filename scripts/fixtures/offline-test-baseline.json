@@ -57,6 +57,17 @@
   },
   "test_android_actions.py": {
    "tests": [
+    "DuplicateLoginTests.test_a_check_that_cannot_run_leaves_the_frame_unknown",
+    "DuplicateLoginTests.test_a_page_tap_stops_on_its_deciding_or_confirming_frame",
+    "DuplicateLoginTests.test_a_shortcut_s_confirming_frame_refuses_it_by_its_close_mark_and_stops_on_it",
+    "DuplicateLoginTests.test_a_wait_stops_at_once_whatever_it_forgives",
+    "DuplicateLoginTests.test_frames_without_it_are_classified_as_before",
+    "DuplicateLoginTests.test_it_is_its_own_screen_over_anything_and_refuses_every_action",
+    "DuplicateLoginTests.test_layer_duck_swipe_and_text_input_stop_on_it",
+    "DuplicateLoginTests.test_screen_now_stops_with_the_frame",
+    "DuplicateLoginTests.test_the_check_the_account_confirmation_and_the_walk_stop_on_it",
+    "DuplicateLoginTests.test_the_message_quotes_no_ocr_and_no_digits",
+    "DuplicateLoginTests.test_to_hud_stops_at_its_start_without_a_tap",
     "ExposedTests.test_a_confirmed_tap_carries_its_deadline_and_an_expired_one_is_decided_again",
     "ExposedTests.test_a_dimmed_duck_is_refused_by_its_own_check_too",
     "ExposedTests.test_a_task_s_own_words_guard_the_shortcut_on_either_frame",
@@ -102,6 +113,7 @@
     "RuntimeKeyTests.test_other_named_actions_and_holds_are_refused",
     "RuntimeKeyTests.test_telemetry_cannot_push_a_send_past_its_deadline",
     "RuntimeKeyTests.test_the_confirming_side_is_measured_for_the_lead",
+    "RuntimeKeyTests.test_the_named_actions_never_tap_the_duplicate_login_dialog",
     "RuntimeKeyTests.test_the_named_duck_tap_guards_the_whole_duck_box",
     "RuntimeKeyTests.test_the_quit_guard_cancels_then_decides_again",
     "RuntimeKeyTests.test_the_strict_shortcut_tap_stops_on_a_dialog_on_its_confirming_frame",
@@ -384,6 +396,7 @@
   },
   "test_android_mailbox.py": {
    "tests": [
+    "DuplicateLoginTaskTests.test_every_task_stops_on_it_at_once_and_reports_it",
     "FadingTests.test_a_dimmed_arrow_or_duck_alone",
     "FrameworkTests.test_the_mail_page_is_one_page_whatever_spacing_ocr_reads_in_its_title",
     "HudEntryTests.test_a_quit_dialog_on_the_confirming_frame_stops_with_that_frame",

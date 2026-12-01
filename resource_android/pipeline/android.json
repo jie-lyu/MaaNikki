@@ -24,6 +24,12 @@
     "expected": "^兑换奖励$",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_DuplicateLogin": {
+    "recognition": "OCR",
+    "roi": [400, 165, 480, 60],
+    "expected": "重复登录",
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_HudDuck": {
     "recognition": "TemplateMatch",
     "template": ["android/menu_duck.png", "android/hud_duck_exposed.png"],

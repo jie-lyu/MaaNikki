@@ -218,9 +218,11 @@ def identify(rt):
 def confirm_frame(rt, binding, frame) -> Binding:
     """A Binding renewed on ``frame`` (a capture of the HUD, focus mark checked after the OCR) when it reads the UID
     of ``binding`` once; Unidentified otherwise ("another account" included)."""
-    from host.android import actions
+    from host.android import actions, pages
     recognize = rt._recognizer_on(frame)
-    digits, reason = read_uid(actions.read_screen(recognize), recognize)
+    screen = actions.read_screen(recognize)
+    pages.refuse_duplicate_login(screen, frame)  # the 「重复登录提醒」 stops the task, not only the account check
+    digits, reason = read_uid(screen, recognize)
     if not rt._frame_still_valid(frame):
         raise Unidentified("确认游戏账号时焦点变了", [frame])
     if digits is None:

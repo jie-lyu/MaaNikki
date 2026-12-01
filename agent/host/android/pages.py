@@ -53,6 +53,30 @@ class GuardRefusal(PageMismatch):
         return f"{self}（读到「{self.row}」）" if self.row else str(self)
 
 
+class DuplicateLogin(GuardRefusal):
+    """The game's 「重复登录提醒」 is on ``frame`` (actions.duplicate_login: the account was logged in elsewhere and the
+    emulator's session is disconnected). Raised wherever a task classifies a frame (screen_now, to_hud's first look,
+    a shortcut's confirming frame that refused), it stops the task at once: nothing sent, nothing retried, no way back
+    afterwards (a GuardRefusal, so every task's stop handler saves ``frame`` and reports the fixed message). Its ✕
+    and its 确认 are never tapped."""
+
+    def __init__(self, frame=None):
+        super().__init__(actions.DUPLICATE_LOGIN_STOP, frame)
+
+
+def refuse_duplicate_login(screen, frame) -> None:
+    """DuplicateLogin with ``frame`` when ``screen`` (read_screen on it) is the 「重复登录提醒」."""
+    if screen is not None and screen.kind == actions.DUPLICATE_LOGIN_KIND:
+        raise DuplicateLogin(frame)
+
+
+def stop_on_duplicate_login(recognize, frame) -> None:
+    """DuplicateLogin with ``frame`` when it shows the 「重复登录提醒」, for a frame not classified by read_screen (a
+    shortcut's confirming frame, asked only once it refused, so the confirmation's deadline does not pay for it)."""
+    if actions.duplicate_login(recognize):
+        raise DuplicateLogin(frame)
+
+
 GUARD_TAP = "要点的地方旁边有危险按钮，没有点，任务停止"
 GUARD_SWIPE = "要滑动的地方旁边有危险按钮，没有滑动，任务停止"
 
@@ -63,12 +87,16 @@ def diagnostic_reason(error) -> str:
 
 
 def screen_now(rt):
-    """``(screen, frame, recognize)`` on a fresh focus-confirmed frame; frame is None when the run stopped."""
+    """``(screen, frame, recognize)`` on a fresh focus-confirmed frame; frame is None when the run stopped. A frame
+    showing the 「重复登录提醒」 raises DuplicateLogin with it instead: every wait, tap frame and start look of a task
+    comes through here, so that screen stops the task before any caller's tolerance or decision sees it."""
     frame = rt._fresh_device_frame()
     if frame is None:
         return None, None, None
     recognize = rt._recognizer_on(frame)
-    return actions.read_screen(recognize), frame, recognize
+    screen = actions.read_screen(recognize)
+    refuse_duplicate_login(screen, frame)
+    return screen, frame, recognize
 
 
 same_title = actions.same_title
@@ -506,6 +534,7 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
         first = None
         if frame is None:
             return False
+        refuse_duplicate_login(screen, frame)  # the caller's own first look too
         if not rt._frame_still_valid(frame):
             reason = "焦点变了，这张截图作废"
         elif screen.kind == "hud":
@@ -542,7 +571,8 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
     return False
 
 
-SCREEN_KINDS = {"hud": "大世界", "page": "另一个页面", "modal": "弹窗", "quit_dialog": "退出确认框", "unknown": "认不出的画面"}
+SCREEN_KINDS = {"hud": "大世界", "page": "另一个页面", "modal": "弹窗", "quit_dialog": "退出确认框", "unknown": "认不出的画面",
+                actions.DUPLICATE_LOGIN_KIND: "重复登录提醒"}
 
 
 def left_page(rt, title: str, seconds: float | None = None, step: float = .3):
@@ -613,7 +643,8 @@ def tap_shortcut(rt, action: str, *, delay: float = .35, words: str | None = Non
             continue
         recognize_b = rt._recognizer_on(confirming)
         target, reason = actions.confirm_shortcut(plan, recognize_b)
-        if target is None:
+        if target is None:  # refused (on the 「重复登录提醒」, by its close mark): which stop it is, only now
+            stop_on_duplicate_login(recognize_b, confirming)
             raise FrameMismatch(f"确认时{reason}", None, confirming, recognize_b)
         word = forbidden_word_near(recognize_b, target, words)
         if word:

@@ -77,18 +77,21 @@ class Scripted:
     region (TAPS, covered like an icon) sits at its place in its icon."""
 
     OCR_NODES = {actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.REDEEM_TITLE, actions.HUD_LABEL, actions.PAGE_TITLE,
-                 FORBIDDEN, actions.EXPOSED_TEXT}
+                 FORBIDDEN, actions.EXPOSED_TEXT, actions.DUPLICATE_LOGIN}
     ICONS = {icon.node: actions.HUD_SHORTCUTS[action] for action, icon in actions.SHORTCUT_ICONS.items()}
     TAPS = {icon.tap: action for action, icon in actions.SHORTCUT_ICONS.items()} | {actions.DUCK.tap: "menu"}
 
     def __init__(self, *, quit=False, cancel=False, modal=False, redeem=True, duck=False, arrow=False, lit=None,
                  title="设置", labels=LABELS, ocr=True, errors=(), forbidden=None, glyphs=None, banner=None,
-                 covered=(), dim_icons=False, texts=(), veiled=False):
+                 covered=(), dim_icons=False, texts=(), veiled=False, duplicate=False):
         # A dialog dims what is behind it; without one the HUD and page icons are at full brightness.
         lit = not (quit or modal) if lit is None else lit
-        self.fixed = {actions.QUIT_TITLE: quit and hit([560, 180, 160, 40], "退出游戏"),
+        # ``duplicate``: the 「重复登录提醒」 over the screen (its title box as read on the device frame of session 3f),
+        # with its ✕ where the modal close mark matched there (the 兑换奖励 modal's place).
+        self.fixed = {actions.DUPLICATE_LOGIN: duplicate and hit([555, 179, 168, 32], "重复登录提醒"),
+                      actions.QUIT_TITLE: quit and hit([560, 180, 160, 40], "退出游戏"),
                       actions.QUIT_CANCEL: cancel and hit([459, 461, 72, 40], "取消"),
-                      actions.MODAL_CLOSE: (modal or quit) and hit([929, 177, 36, 36]),
+                      actions.MODAL_CLOSE: (modal or quit or duplicate) and hit([929, 177, 36, 36]),
                       actions.REDEEM_TITLE: modal and redeem and hit([580, 176, 118, 38], "兑换奖励"),
                       actions.HUD_DUCK: duck and hit([30, 18, 54, 54]),
                       actions.HUD_DUCK_LIT: duck and lit and hit([30, 18, 54, 54]),
@@ -287,7 +290,9 @@ class ScreenTests(unittest.TestCase):
     def test_the_quit_guard_is_checked_before_anything_else(self):
         recognize = Scripted(quit=True, cancel=True, duck=True)
         actions.read_screen(recognize)
-        self.assertEqual([node for node, _ in recognize.calls], [actions.QUIT_TITLE, actions.QUIT_CANCEL])
+        # Only the 「重复登录提醒」 check comes before it (it wins over everything, the quit dialog included).
+        self.assertEqual([node for node, _ in recognize.calls],
+                         [actions.DUPLICATE_LOGIN, actions.QUIT_TITLE, actions.QUIT_CANCEL])
 
 
 class PlanTests(unittest.TestCase):
@@ -810,7 +815,8 @@ class ShortcutConfirmTests(unittest.TestCase):
         self.assertTrue(READ_SCREEN_HUD <= {node for node, _override in recognize.calls})
         quit = Scripted(quit=True, cancel=True, duck=True, lit=True)  # the quit dialog read first refuses the duck
         self.assertIsNone(actions.confirm_tap(plan, screen, quit))
-        self.assertEqual([node for node, _override in quit.calls], [actions.QUIT_TITLE, actions.QUIT_CANCEL])
+        self.assertEqual([node for node, _override in quit.calls],
+                         [actions.DUPLICATE_LOGIN, actions.QUIT_TITLE, actions.QUIT_CANCEL])
         with self.assertRaises(pages.LayerMismatch):  # the strict duck tap: unchanged, a quit frame stops it
             pages.tap_duck(FrameRt([Scripted(duck=True), Scripted(duck=True), quit]))
 
@@ -839,6 +845,174 @@ class FrameRt:
 
     def pause(self, seconds):
         return True
+
+
+class StopRt(FrameRt):
+    """FrameRt with what the waits and the stop reports read (a run that is not stopping; saved scenes and logs)."""
+    stopped = False
+
+    def __init__(self, frames):
+        super().__init__(frames)
+        self.diagnostic, self.logs = Mock(), []
+
+    def log(self, text, **_kwargs):
+        self.logs.append(text)
+
+
+def duplicate(**options):
+    """The game's 「重复登录提醒」 over a screen (device session 3f: over the dimmed 商城 page), with its ✕ where the modal
+    close mark matched on that frame."""
+    return Scripted(duplicate=True, **options)
+
+
+class DuplicateLoginTests(unittest.TestCase):
+    """The 「重复登录提醒」 (the account logged in on another client; the emulator's session disconnected) is a screen of
+    its own, recognised before anything else: every path that classifies a frame stops on it at once with that frame
+    (pages.DuplicateLogin, a guard refusal), sends nothing and never taps its ✕ or its 确认."""
+
+    def test_it_is_its_own_screen_over_anything_and_refuses_every_action(self):
+        for case, options in (("over a page", {"arrow": True}), ("over the hud", {"duck": True}),
+                              ("over the quit dialog", {"quit": True, "cancel": True, "duck": True}),
+                              ("over the redeem modal", {"modal": True, "arrow": True})):
+            with self.subTest(case=case):
+                recognize = duplicate(**options)
+                screen = actions.read_screen(recognize)
+                self.assertEqual((screen.kind, screen.reason, screen.targets),
+                                 (actions.DUPLICATE_LOGIN_KIND, actions.DUPLICATE_LOGIN_STOP, {}))
+                self.assertEqual([node for node, _o in recognize.calls], [actions.DUPLICATE_LOGIN])  # first, alone
+                for action in sorted(actions.ACTIONS):
+                    with self.assertRaises(actions.ScreenUnrecognised) as caught:
+                        actions.plan_tap(action, screen, recognize)
+                    self.assertEqual(str(caught.exception), actions.DUPLICATE_LOGIN_STOP)
+
+    def test_the_message_quotes_no_ocr_and_no_digits(self):
+        message = actions.DUPLICATE_LOGIN_STOP
+        self.assertNotRegex(message, r"\d")
+        for read in ("重复登录提醒", "连接已断开。", "检查到您的账号"):  # what OCR reads on the dialog
+            self.assertNotIn(read, message)
+        self.assertIn("本次没有再操作", message)
+
+    def test_a_check_that_cannot_run_leaves_the_frame_unknown(self):
+        recognize = Scripted(arrow=True, errors={actions.DUPLICATE_LOGIN})
+        screen = actions.read_screen(recognize)
+        self.assertEqual(screen.kind, "unknown")
+        with self.assertRaises(actions.ScreenUnrecognised):
+            actions.plan_tap("leave", screen, recognize)
+
+    def test_frames_without_it_are_classified_as_before(self):
+        for options, kind in (({"arrow": True}, "page"), ({"duck": True}, "hud"), ({}, "unknown"),
+                              ({"quit": True, "cancel": True, "duck": True}, "quit_dialog"),
+                              ({"modal": True, "arrow": True}, "modal"),
+                              ({"modal": True, "redeem": False, "arrow": True}, "unknown")):
+            with self.subTest(options=options):
+                recognize = Scripted(**options)
+                screen = actions.read_screen(recognize)
+                self.assertEqual(screen.kind, kind)
+                self.assertEqual(recognize.calls[0][0], actions.DUPLICATE_LOGIN)
+                self.assertNotIn(actions.DUPLICATE_LOGIN, [node for node, _o in recognize.calls[1:]])
+
+    def stops(self, call, rt, frame):
+        """``call()`` raises DuplicateLogin with ``frame`` and the fixed message; nothing was tapped."""
+        with self.assertRaises(pages.DuplicateLogin) as caught:
+            call()
+        self.assertIs(caught.exception.frame, frame)
+        self.assertEqual(str(caught.exception), actions.DUPLICATE_LOGIN_STOP)
+        self.assertEqual(pages.diagnostic_reason(caught.exception), actions.DUPLICATE_LOGIN_STOP)
+        self.assertIsInstance(caught.exception, pages.GuardRefusal)  # every task's stop handler: saved, no way back
+        self.assertNotIsInstance(caught.exception, pages.FrameMismatch)  # no caller decides on it
+        self.assertEqual(rt.clicks, [])
+        return caught.exception
+
+    def test_screen_now_stops_with_the_frame(self):
+        dialog = duplicate(arrow=True)
+        rt = StopRt([dialog])
+        self.stops(lambda: pages.screen_now(rt), rt, dialog)
+
+    def test_to_hud_stops_at_its_start_without_a_tap(self):
+        for case in ("its own look", "the caller's first look"):
+            with self.subTest(case=case):
+                dialog = duplicate(arrow=True)
+                rt, rejected = StopRt([dialog, Scripted(duck=True)]), Mock()
+                first = (actions.read_screen(dialog), dialog, dialog) if case != "its own look" else None
+                self.stops(lambda: pages.to_hud(rt, rejected=rejected, single=True, first=first), rt, dialog)
+                rejected.assert_not_called()  # a stop of its own, not a quiet refusal of the start
+                self.assertEqual(len(rt.served), 0 if first else 1)
+
+    def test_a_wait_stops_at_once_whatever_it_forgives(self):
+        # Even a wait that takes every other frame as the screen being left (and forgives fading for a minute) stops
+        # on the first frame of the dialog: no tolerance window sees it.
+        dialog = duplicate(arrow=True)
+        rt = StopRt([Scripted(arrow=True), dialog, Scripted(duck=True)])
+        self.stops(lambda: pages.wait_screen(rt, "等页面", lambda s, f, r: s.kind == "hud", lambda s, f, r: True, 60,
+                                             fade=60), rt, dialog)
+        self.assertEqual(len(rt.served), 2)
+        rt = StopRt([Scripted(arrow=True), dialog, Scripted(duck=True)])  # after a back arrow (left_page)
+        self.stops(lambda: pages.left_page(rt, "设置", seconds=60), rt, dialog)
+
+    def test_a_page_tap_stops_on_its_deciding_or_confirming_frame(self):
+        page = Scripted(arrow=True)
+        for case, frames in (("deciding", [duplicate(arrow=True)]), ("confirming", [page, duplicate(arrow=True)])):
+            for retry in (True, False):
+                with self.subTest(case=case, retry=retry):
+                    rt = StopRt(frames)
+                    self.stops(lambda: pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=retry), rt, frames[-1])
+        # The 兑换奖励 modal's own ✕ sits where the dialog's ✕ matches: the modal's tap stops on it, also with the
+        # modal's title read under it.
+        modal = Scripted(modal=True, arrow=True)
+        for over in (duplicate(arrow=True), duplicate(modal=True, arrow=True)):
+            rt = StopRt([modal, over])
+            self.stops(lambda: pages.tap_on_page(rt, "兑换奖励", actions.MODAL_CLOSE, kind="modal"), rt, over)
+
+    def test_layer_duck_swipe_and_text_input_stop_on_it(self):
+        # tap_on_layer even with an accept that takes any screen: the dialog never reaches it.
+        for frames in ([duplicate(arrow=True)], [Scripted(arrow=True), duplicate(arrow=True)]):
+            rt = StopRt(frames)
+            self.stops(lambda: pages.tap_on_layer(rt, "任何画面", lambda s, r: True, [640, 483]), rt, frames[-1])
+        for frames in ([duplicate(duck=True)], [Scripted(duck=True), duplicate(duck=True)]):
+            rt = StopRt(frames)
+            self.stops(lambda: pages.tap_duck(rt), rt, frames[-1])
+        for frames in ([duplicate(arrow=True)], [Scripted(arrow=True), duplicate(arrow=True)]):
+            rt = StopRt(frames)
+            self.stops(lambda: pages.swipe_on_page(rt, "设置", (640, 400), (640, 300), duration=300,
+                                                   accept=lambda f, r: True), rt, frames[-1])
+        for frames in ([duplicate(arrow=True)], [Scripted(arrow=True), duplicate(arrow=True)]):
+            rt = StopRt(frames)
+            with patch.object(pages, "send_text") as send:
+                self.stops(lambda: pages.input_text_on_screen(rt, "CODE", "输入框", lambda s, f, r: True), rt,
+                           frames[-1])
+            send.assert_not_called()
+
+    def test_a_shortcut_s_confirming_frame_refuses_it_by_its_close_mark_and_stops_on_it(self):
+        # The confirming frame of a shortcut is not classified again (CONFIRM_DEADLINE_S): the modal close-mark veto,
+        # which matched the dialog's ✕ on the device frame, refuses it, even with the shortcut bright behind; only
+        # then is the dialog itself asked for, so the stop names it.
+        plan = ShortcutConfirmTests().plan()
+        recognize = duplicate(duck=True)
+        target, reason = actions.confirm_shortcut(plan, recognize)
+        self.assertIsNone(target)
+        self.assertIn("弹窗", reason)
+        self.assertNotIn(actions.DUPLICATE_LOGIN, {node for node, _o in recognize.calls})  # not paid on the way
+        dialog = duplicate(duck=True)
+        rt = StopRt([Scripted(duck=True), dialog])
+        self.stops(lambda: pages.tap_shortcut(rt, "monthly"), rt, dialog)
+        rt = StopRt([duplicate(duck=True)])  # on its deciding frame
+        self.stops(lambda: pages.tap_shortcut(rt, "monthly"), rt, rt.frames[0])
+
+    def test_the_check_the_account_confirmation_and_the_walk_stop_on_it(self):
+        from host.android import account, check, move
+        frame = object()
+        dialog = duplicate(duck=True)
+        runtime = SimpleNamespace(capture=Mock(return_value=frame), _recognizer_on=Mock(return_value=dialog),
+                                  diagnostic=Mock(), log=Mock(), _device_focus_now=Mock(return_value=True),
+                                  _frame_still_valid=Mock(return_value=True))
+        self.assertFalse(check.check(runtime))  # a failed check, its frame saved
+        self.assertIs(runtime.diagnostic.call_args.kwargs["image"], frame)
+        self.assertIn(actions.DUPLICATE_LOGIN_STOP, runtime.log.call_args.args[0])
+        with self.assertRaises(pages.DuplicateLogin) as caught:
+            account.confirm_frame(runtime, account.Binding("key", frame), frame)
+        self.assertIs(caught.exception.frame, frame)
+        verdict = move.classify(actions.read_screen(duplicate(duck=True)), duplicate(duck=True))
+        self.assertEqual((verdict.kind, verdict.reason), ("other", actions.DUPLICATE_LOGIN_STOP))
 
 
 class RuntimeKeyTests(FreshAndroidState):
@@ -893,6 +1067,31 @@ class RuntimeKeyTests(FreshAndroidState):
             self.assertTrue(rt.key("menu"))
         self.assertEqual(self.sent(rt), [("Click", tap_point("menu"))])
         self.assertLessEqual(rt.check_focus.call_count, 2)  # at dispatch only, not once per recognition
+
+    def test_the_named_actions_never_tap_the_duplicate_login_dialog(self):
+        # rt.key / leave_page (no Android task uses them): the 「重复登录提醒」 on the deciding frame refuses every
+        # action (not even the quit guard's 取消 or the modal close), on the confirming frame it is decided again and
+        # stops there; nothing is sent, the fixed message is the stop's.
+        from navigation.models import NavigationError
+        for action, decided in (("leave", duplicate(arrow=True)),
+                                ("leave", duplicate(quit=True, cancel=True, duck=True)),
+                                ("menu", duplicate(duck=True)), ("shop", duplicate(duck=True))):
+            with self.subTest(action=action, deciding=True):
+                rt = self.runtime([decided])
+                with android_run(), patch("daily.runtime.active_session", return_value=None), \
+                        self.assertRaises(NavigationError) as caught:
+                    rt.key(action)
+                rt.context.run_action_direct.assert_not_called()
+                self.assertIn(actions.DUPLICATE_LOGIN_STOP, str(caught.exception))
+        for action, base in (("leave", {"arrow": True}), ("menu", {"duck": True}), ("shop", {"duck": True})):
+            with self.subTest(action=action, deciding=False):
+                rt = self.runtime([Scripted(**base)] + [duplicate(**base)] * 2)
+                with android_run(), patch("daily.runtime.active_session", return_value=None), \
+                        self.assertRaises(NavigationError) as caught:
+                    rt.key(action)
+                rt.context.run_action_direct.assert_not_called()
+                self.assertIn(actions.DUPLICATE_LOGIN_STOP, str(caught.exception))
+                self.assertEqual(rt.capture.call_count, 3)  # the confirming frame, then one deciding frame
 
     def test_named_hud_taps_need_the_control_exposed_on_both_frames(self):
         # The named action (Runtime.key) decides with plan_tap and confirms with confirm_tap: the duck or a shortcut
@@ -1344,6 +1543,12 @@ class ResourceTests(unittest.TestCase):
                     self.assertEqual(len(listed(node["threshold"])), len(listed(node["template"])))
                     self.assertGreaterEqual(min(listed(node["threshold"])), 0.8)
         self.assertEqual(nodes[actions.HUD_LABEL]["roi"], list(actions.LABEL_ROW))
+        # The 「重复登录提醒」 title is read in the dialog's header bar only, clear of both places a UID shows (the HUD's
+        # bottom-left corner, the 美鸭梨 menu's profile panel).
+        self.assertEqual(nodes[actions.DUPLICATE_LOGIN]["recognition"], "OCR")
+        x, y, w, h = nodes[actions.DUPLICATE_LOGIN]["roi"]
+        for ux, uy, uw, uh in ((0, 660, 260, 60), (900, 290, 280, 45)):
+            self.assertFalse(x < ux + uw and ux < x + w and y < uy + uh and uy < y + h, (ux, uy))
         # The corner icons are matched on their own pixels only: the background around them changes with the scene
         # (an unmasked duck scored 0.64 against dark trees on the device). Masked pixels are pure green. The same for
         # the exposed-control templates, whose badge corner is green too (the red dot of every 3.0 shortcut, the
@@ -1390,6 +1595,7 @@ row = cv2.imread(str(fixtures / "hud_label_row.png"))        # the HUD label row
 strip = cv2.imread(str(fixtures / "hud_top_strip_30.png"))   # the top 95 rows of a game 3.0 HUD frame (no UID there)
 title = cv2.imread(str(fixtures / "page_title.png"))         # back arrow and 设置 title, from a device frame
 dialog = cv2.imread(str(fixtures / "quit_dialog.png"))       # the 退出游戏 confirmation, from a device frame
+login = cv2.imread(str(fixtures / "duplicate_login_header.png"))  # the 重复登录提醒 header bar and ✕ (session 3f)
 frames = {}
 for name, marks in (("blank", []), ("duck only", [(duck, 30, 18)]), ("hud", [(duck, 30, 18), (row, 600, 50)]),
                     ("page", [(title, 0, 10)]), ("arrow only", [(arrow, 37, 22)]),
@@ -1397,7 +1603,9 @@ for name, marks in (("blank", []), ("duck only", [(duck, 30, 18)]), ("hud", [(du
                     ("duck and arrow", [(duck, 30, 18), (arrow, 100, 60), (row, 600, 50)]),
                     ("dimmed hud", [(duck, 30, 18), (row, 600, 50)]), ("hud 3.0", [(strip, 0, 0)]),
                     ("hud 3.0 banner", [(strip, 0, 0)]), ("hud 3.0 dimmed row", [(strip, 0, 0)]),
-                    ("hud 3.0 icon over calendar", [(strip, 0, 0)])):
+                    ("hud 3.0 icon over calendar", [(strip, 0, 0)]),
+                    ("duplicate login over page", [(title, 0, 10), (login, 300, 170)]),
+                    ("duplicate login over hud 3.0", [(strip, 0, 0), (login, 300, 170)])):
     frame = np.full((720, 1280, 3), 90, np.uint8)
     for image, x, y in marks:
         frame[y:y + image.shape[0], x:x + image.shape[1]] = image
@@ -1436,8 +1644,10 @@ class Classify(CustomAction):
                 plans[name] = plan.target
             except actions.ScreenUnrecognised:
                 plans[name] = "refused"
+        hits = {node: bool(getattr(recognize(node), "hit", False)) for node in (actions.MODAL_CLOSE,
+                                                                                 actions.DUPLICATE_LOGIN)}
         results[current["name"]] = {"kind": screen.kind, "targets": screen.targets, "ran": nodes, "plans": plans,
-                                    "reason": screen.reason}
+                                    "reason": screen.reason, "hits": hits}
         return CustomAction.RunResult(success=True)
 
 resource = Resource()
@@ -1475,7 +1685,18 @@ class FrameworkTests(unittest.TestCase):
                          {"blank": "unknown", "duck only": "unknown", "hud": "hud", "page": "page",
                           "arrow only": "unknown", "quit over hud": "quit_dialog", "duck and arrow": "unknown",
                           "dimmed hud": "unknown", "hud 3.0": "hud", "hud 3.0 banner": "hud",
-                          "hud 3.0 dimmed row": "hud", "hud 3.0 icon over calendar": "hud"})
+                          "hud 3.0 dimmed row": "hud", "hud 3.0 icon over calendar": "hud",
+                          "duplicate login over page": "duplicate_login",
+                          "duplicate login over hud 3.0": "duplicate_login"})
+        # The 「重复登录提醒」 header from the device frame: recognised over a page and over the HUD that would otherwise
+        # be recognised, every action refused; its ✕ is what the modal close mark matches, so a shortcut's confirming
+        # frame (actions.confirm_shortcut's close-mark veto) refuses it too. No other frame reads it.
+        for name, value in outcome.items():
+            login = name.startswith("duplicate login")
+            self.assertEqual(value["hits"][actions.DUPLICATE_LOGIN], login, name)
+            if login:
+                self.assertTrue(value["hits"][actions.MODAL_CLOSE], name)
+                self.assertEqual(set(value["plans"].values()), {"refused"}, name)
         self.assertIn("压暗", outcome["dimmed hud"]["reason"])  # refused for the dim layer, not for unreadable text
         hud, page, quit = outcome["hud"]["plans"], outcome["page"]["plans"], outcome["quit over hud"]["plans"]
         self.assertEqual(hud["menu"], [70, 58])  # the duck's tap point, on its verified artwork

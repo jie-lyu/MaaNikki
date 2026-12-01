@@ -29,6 +29,13 @@ are tapped only when the control itself is positively exposed on both frames (du
 icon in place, its label in place, no other text in either box, not dimmed; plan risk 158). ``map`` (the minimap) is
 not covered by that check yet.
 
+The game's 「重复登录提醒」 (the account was logged in on another client and the emulator's session is disconnected; device
+session 3f, 2026-12-01: over the dimmed 商城 page, its title in the header bar, its ✕ where the 兑换奖励 modal's is) is
+checked first on every frame read_screen classifies (DUPLICATE_LOGIN: OCR of 重复登录 in the dialog's header bar, clear
+of both UID areas). Recognised, it is its own kind, "duplicate_login": plan_tap refuses every action on it, and the
+task layer (pages.screen_now) stops the task on it at once with that frame, sending nothing more. Its ✕ and its 确认
+are never tapped: whether the other login was the user's own is for the user to judge in the game.
+
 BACK (KEYCODE_BACK) is never sent: in the open world it opens the quit confirmation and on a dropdown it closes the
 whole settings page, and every screen it would close here has a tappable close of its own.
 """
@@ -41,6 +48,7 @@ QUIT_TITLE = "MaaNikki_Android_QuitDialog"
 QUIT_CANCEL = "MaaNikki_Android_QuitCancel"
 MODAL_CLOSE = "MaaNikki_Android_ModalClose"
 REDEEM_TITLE = "MaaNikki_Android_RedeemModal"
+DUPLICATE_LOGIN = "MaaNikki_Android_DuplicateLogin"
 HUD_DUCK = "MaaNikki_Android_HudDuck"
 HUD_DUCK_LIT = "MaaNikki_Android_HudDuckLit"
 BACK_ARROW = "MaaNikki_Android_BackArrow"
@@ -170,9 +178,15 @@ CONFIRM_DEADLINE_S = 1.8
 # s less than its real time; "confirm.swipe" records a swipe's confirming side directly (from the capture's request to
 # the dispatch call).
 SWIPE_CONFIRM_DEADLINE_S = 2.2
-NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
-         HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
+NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, DUPLICATE_LOGIN, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW,
+         BACK_ARROW_LIT, HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
          *(icon.node for icon in SHORTCUT_ICONS.values()), *(icon.tap for icon in SHORTCUT_ICONS.values()))
+
+
+# The 「重复登录提醒」 stop (pages.DuplicateLogin): what the user is told. A fixed text, no OCR, no digits.
+DUPLICATE_LOGIN_KIND = "duplicate_login"
+DUPLICATE_LOGIN_STOP = ("游戏账号在别处登录，模拟器上的连接已断开，本次没有再操作；"
+                        "请先确认是否本人操作，再在游戏里处理这个提示")
 
 
 class ScreenUnrecognised(Exception):
@@ -181,7 +195,7 @@ class ScreenUnrecognised(Exception):
 
 @dataclass(frozen=True)
 class Screen:
-    kind: str  # "quit_dialog", "modal", "hud", "page" or "unknown"
+    kind: str  # "duplicate_login", "quit_dialog", "modal", "hud", "page" or "unknown"
     targets: dict = field(default_factory=dict)
     reason: str = ""
     title: str = ""  # a page's title, the modal's name
@@ -219,7 +233,12 @@ def _cjk(text: str) -> int:
 def read_screen(recognize) -> Screen:
     """Classify one frame. ``recognize(node, override=None)`` runs a node on that same frame and returns a result
     with ``hit``, ``box`` and ``best_result`` (None when the recognition could not run: the screen is then
-    unknown)."""
+    unknown). The 「重复登录提醒」 comes first (duplicate_login): it wins over everything else on the frame."""
+    seen = duplicate_login(recognize)
+    if seen is None:
+        return Screen("unknown", reason="重复登录提醒的检查没能完成")
+    if seen:
+        return Screen(DUPLICATE_LOGIN_KIND, reason=DUPLICATE_LOGIN_STOP, title="重复登录提醒")
     title, cancel = recognize(QUIT_TITLE), recognize(QUIT_CANCEL)
     if title is None or cancel is None:
         return Screen("unknown", reason="退出确认框的检查没能完成")
@@ -254,6 +273,13 @@ def read_screen(recognize) -> Screen:
             return Screen("unknown", reason="看到了返回箭头，但读不出页面标题（文字识别可能不可用）")
         return Screen("page", {"back": _box(arrow)}, title=_text(page_title))
     return Screen("unknown", reason="认不出当前画面（既不是大世界也不是带返回箭头的页面）")
+
+
+def duplicate_login(recognize):
+    """Whether the frame shows the game's 「重复登录提醒」: OCR reads 重复登录 in the dialog's header bar (DUPLICATE_LOGIN;
+    one OCR call). None when the check could not run."""
+    result = recognize(DUPLICATE_LOGIN)
+    return None if result is None else _hit(result)
 
 
 def top_banner(recognize) -> str:
@@ -514,6 +540,8 @@ def plan_tap(action: str, screen: Screen, recognize) -> Plan:
     """The tap for ``action`` on ``screen``. Raises ScreenUnrecognised when nothing may be tapped."""
     if action not in ACTIONS:
         raise ValueError(action)
+    if screen.kind == DUPLICATE_LOGIN_KIND:  # never its ✕ or 确认, whatever was asked
+        raise ScreenUnrecognised(DUPLICATE_LOGIN_STOP)
     if screen.kind == "quit_dialog":
         return Plan(screen.targets["cancel"], "cancel", action == "leave")
     if screen.kind == "unknown":
@@ -560,7 +588,8 @@ def confirm_shortcut(plan: Plan, recognize):
     deciding window (the label in that window, its own icon in place above it at full brightness, no other text in
     the icon or the label box, the tap region on the icon's artwork with its tint), its point within
     CONFIRM_TOLERANCE of the decided one. Not read again here: the duck, the back arrow, the duck's brightness, the
-    modal's title and the HUD label row as a whole."""
+    modal's title and the HUD label row as a whole. The 「重复登录提醒」 is refused by the close-mark veto (its ✕ matches
+    it on the device frame of session 3f); pages.tap_shortcut asks for the dialog itself only after a refusal."""
     action = next((name for name, label in HUD_SHORTCUTS.items() if label == plan.label), None)
     if plan.key != "label" or action is None:
         return None, "要点的快捷入口认不出，没有点"

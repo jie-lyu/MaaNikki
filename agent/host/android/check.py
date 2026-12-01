@@ -30,7 +30,9 @@ ATTEMPTS = 3
 
 def check(runtime) -> bool:
     """No input. True when a frame was classified (whatever the screen is) with device focus held throughout:
-    a focus loss observed while deciding voids the decision and it is made again on a new frame (decision 7)."""
+    a focus loss observed while deciding voids the decision and it is made again on a new frame (decision 7). The
+    「重复登录提醒」 is the exception: the check fails on it, with the frame saved and the fixed stop message (the
+    emulator's session is disconnected, so nothing else would work either)."""
     from host.android import actions
     for _attempt in range(ATTEMPTS):
         frame = runtime.capture()
@@ -38,6 +40,10 @@ def check(runtime) -> bool:
             return False
         recognize = runtime._recognizer_on(frame)
         screen = actions.read_screen(recognize)
+        if screen.kind == actions.DUPLICATE_LOGIN_KIND:
+            runtime.diagnostic("android_check_duplicate_login", actions.DUPLICATE_LOGIN_STOP, image=frame)
+            runtime.log(f"安卓检查：{actions.DUPLICATE_LOGIN_STOP}。")
+            return False
         plans = {}
         for action in actions.ACTIONS:
             try:

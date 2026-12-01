@@ -1401,7 +1401,9 @@ def classify(screen, recognize, frame=None) -> Verdict:
     tracker's text is returned for the walk to compare with its first frame, and on a "hud" or "hud_prompt" verdict
     whether ``frame`` (the image OCR read) shows the tracker's name with its distance row positively empty
     (name_only_tracker; never without the frame)."""
-    from host.android import pages
+    from host.android import actions, pages
+    if screen.kind == actions.DUPLICATE_LOGIN_KIND:  # stops the walk like any "other" frame, with the fixed message
+        return Verdict("other", screen.reason)
     if screen.kind != "hud":
         what = pages.SCREEN_KINDS.get(screen.kind, "认不出的画面")
         return Verdict("other", f"{what}（{screen.reason}）" if screen.reason else what)

@@ -436,6 +436,39 @@ class StartFromShopTests(unittest.TestCase):
         self.assertEqual(rt.clicks, [("Click", [37, 22, 40, 40])])
 
 
+class DuplicateLoginTaskTests(unittest.TestCase):
+    """The 「重复登录提醒」 (actions.DUPLICATE_LOGIN_KIND) wherever a task looks at the start: at its first look, on the
+    back arrow's deciding or confirming frame, or after that tap. Every task fails at once (False, no second
+    attempt): nothing more is sent, the dialog's frame is saved and the fixed message is logged."""
+
+    DIALOG = (Screen(actions.DUPLICATE_LOGIN_KIND, reason=actions.DUPLICATE_LOGIN_STOP, title="重复登录提醒"),
+              {actions.DUPLICATE_LOGIN: hit([555, 179, 168, 32], "重复登录提醒"),
+               actions.MODAL_CLOSE: hit([929, 177, 36, 36]), **ARROW})
+    TASKS = ("mailbox", "monthly", "daily", "redeem", "dig", "weekly")
+
+    def run_task(self, name, rt):
+        if name != "weekly":
+            return StartFromShopTests.run_task(self, name, rt)
+        from host.android import shop
+        with scripted(rt), patch("host.android_user_stop", return_value=False), \
+                patch.object(pages, "LEAVE_PAGE_WAIT", 1), patch.object(pages, "tap_shortcut", return_value=False):
+            return shop.run(rt)
+
+    def test_every_task_stops_on_it_at_once_and_reports_it(self):
+        start = [(page("商城"), dict(ARROW))]
+        for name in self.TASKS:
+            for stage, before, clicks in (("start", [], []), ("deciding", start, []), ("confirming", start * 2, []),
+                                          ("after the tap", start * 3, [("Click", [37, 22, 40, 40])])):
+                with self.subTest(task=name, stage=stage):
+                    rt = Rt(before + [self.DIALOG, (HUD, {})])
+                    self.assertFalse(self.run_task(name, rt))
+                    self.assertEqual(rt.clicks, clicks)  # never the dialog's ✕ or 确认
+                    dialog = rt.frame_of(actions.DUPLICATE_LOGIN_KIND)
+                    self.assertEqual(rt.served[-1][1].kind, actions.DUPLICATE_LOGIN_KIND)  # no look after it
+                    self.assertIs(rt.diagnostic.call_args.kwargs["image"], dialog)
+                    self.assertEqual([log for log in rt.logs if actions.DUPLICATE_LOGIN_STOP in log], rt.logs[-1:])
+
+
 class FadingTests(unittest.TestCase):
     """pages.fading: only an unknown screen whose one landmark (back arrow or duck) is matched but dimmed."""
 
