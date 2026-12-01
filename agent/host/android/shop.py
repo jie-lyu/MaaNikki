@@ -1,8 +1,8 @@
 """每周免费礼包 (MaaNikki_WeeklyFreeGifts) on the Android client: read the three free weekly gifts in 商城 -> 甄选礼包
 and report each one. This version claims nothing.
 
-HUD -> 商城 shortcut -> (the left tab list swiped when 甄选礼包 is not showing) -> 甄选礼包 tab -> the gift list read
-frame by frame, swiped down in small guarded steps, until 虹迹赠礼, 芳馨赠礼 and 星实置业之礼 have each been read on a
+HUD -> 商城 shortcut -> 甄选礼包 tab (when it is not in view in the left tab list, the task stops: see the 3.0 note
+below) -> the gift list read frame by frame, swiped down in small guarded steps, until 虹迹赠礼, 芳馨赠礼 and 星实置业之礼 have each been read on a
 settled frame -> back arrow to the HUD. The PC task's account state (UID, weekly record) is not used: nothing is
 claimed, so nothing is recorded.
 
@@ -37,6 +37,12 @@ the way back is the on-screen back arrow, never the BACK key).
 A card that cannot be read (an impossible counter included), a gift not seen by the list's end, or a shop no longer
 on 甄选礼包 before leaving stops too. Every stop saves the frame it stopped on and sends nothing more; the way back
 is taken only after all three gifts were read, from 甄选礼包, and must reach the HUD.
+
+Game 3.0 (safe-stop until the 3.0 re-survey; Codex sync review round 1, finding 2): upstream's PC 商城 moved its
+grid's left edge from x 270 to 140 and its left tab rail to x 15-115 (agent/daily/shop.py). The phone's 3.0 layout
+is not surveyed, so (1) the left tab list is never swiped: 甄选礼包 not in view stops the task with that frame (the 2.x
+client swiped it from (130,600) to (130,250), a stroke that may now run over the grid), and (2) every recognised
+price gets its card's whole band as a no-touch zone wherever it is, not only right of the old grid edge.
 """
 from __future__ import annotations
 
@@ -60,9 +66,8 @@ PRICE_GUARD = "MaaNikki_Android_ShopPriceGuard"
 
 # The 甄选礼包 label's box is gold when the tab is selected (saved frames: 0.772 selected, 0.011 and 0.000 not).
 TAB_SELECTED = .45
-# The left tab list, swiped as in the survey (it brought 甄选礼包 into view from the opening event tab).
-LEFT_SWIPE = ((130, 600), (130, 250), 600)
-LEFT_SWIPES = 2
+# The 2.x survey swiped the left tab list ((130,600) -> (130,250)) to bring 甄选礼包 into view from the opening event
+# tab. Not on 3.0 until the phone's tab rail is positively identified on a survey: an absent tab stops instead.
 OPEN_WAIT = 10
 
 # The gift list (x, y, w, h): cards scroll under the top bar at y 60.
@@ -193,22 +198,21 @@ def tab_state(frame, recognize):
 
 
 def price_zones(recognize):
-    """Where no touch point may be: every price text (¥, bare digits, 免费, 购买) grown by the margin, in the gift
-    list its card's whole band grown by the margin, and the 回到顶部 button grown by the margin. None when the check
-    could not run. (Outside the list, e.g. red dots on the left tabs that OCR reads as 「8」, only the text counts.)"""
+    """Where no touch point may be: every price text (¥, bare digits, 免费, 购买) as its card's whole band grown by
+    the margin, and the 回到顶部 button grown by the margin. None when the check could not run. Every price gets the
+    whole band, wherever it is: upstream's 3.0 PC grid starts at x 140, left of the 2.x list edge (LIST, x 270), and
+    the phone's 3.0 grid edge is not surveyed (safe-stop until the 3.0 re-survey). Text that only looks like a price
+    (a red dot on a left tab read as 「8」) is then also banded: a wider no-touch zone, never a new touch."""
     result = recognize(PRICE_GUARD)
     if result is None:
         return None
     zones = []
     for _text, (x, y, w, h) in _rows(result):
         centre = x + w // 2
-        if centre >= LIST[0]:
-            # The card's whole band; a box wider than that (OCR merging the prices of several cards in a row) keeps
-            # its full extent.
-            left, right = min(x, centre - BAND_HALF_WIDTH), max(x + w, centre + BAND_HALF_WIDTH)
-            zones.append(_grow([left, y - 8, right - left, h + 16], MARGIN))
-        else:
-            zones.append(_grow([x, y, w, h], MARGIN))
+        # The card's whole band; a box wider than that (OCR merging the prices of several cards in a row) keeps its
+        # full extent.
+        left, right = min(x, centre - BAND_HALF_WIDTH), max(x + w, centre + BAND_HALF_WIDTH)
+        zones.append(_grow([left, y - 8, right - left, h + 16], MARGIN))
     zones.append(_grow(list(TOP_BUTTON), MARGIN))
     return zones
 
@@ -443,41 +447,29 @@ def swipe(rt, begin, end, ms, accept) -> bool:
 
 def open_gifts(rt) -> bool:
     """From the 商城 page to the 甄选礼包 tab: a guarded tap on its label (unselected on both tap frames; a tap frame
-    that is not raises pages.FrameMismatch with that frame, no second attempt), after at most LEFT_SWIPES guarded
-    swipes of the left tab list while the label is positively not in it."""
-    frame = None
-    for swipes in range(LEFT_SWIPES + 1):
-        frame, recognize = watch(rt, "打开商城" if swipes == 0 else "滑动商城左侧的页签列表",
-                                 ("gifts", "unselected", "absent"), ("hud",) if swipes == 0 else (),
-                                 OPEN_WAIT)
-        if frame is None:
-            return False
-        state = tab_state(frame, recognize)
-        if state == "selected":
-            return True
-        if state is None:
-            raise Stop("商城左侧「甄选礼包」的识别没能完成", [frame])
-        if state == "unselected":
-            def unselected(frame, recognize):
-                box, zones = gifts_tab(recognize), price_zones(recognize)
-                return (box is not None and tab_gold(frame, box) < TAB_SELECTED and zones is not None
-                        and not any(_overlaps(box, zone) for zone in zones))
-            if not pages.tap_on_page(rt, TITLE, GIFTS_TAB, accept=unselected, retry=False):
-                return False
-            frame, _recognize = settled(rt, "点了「甄选礼包」", source=("unselected",))
-            return frame is not None
-        if swipes == LEFT_SWIPES:
-            break
-        begin, end, ms = LEFT_SWIPE
+    that is not raises pages.FrameMismatch with that frame, no second attempt). When the label is positively not in
+    the left tab list, the task stops with that frame and nothing is sent: the list is not swiped (safe-stop until
+    the 3.0 re-survey identifies the phone's tab rail; see the module note)."""
+    frame, recognize = watch(rt, "打开商城", ("gifts", "unselected", "absent"), ("hud",), OPEN_WAIT)
+    if frame is None:
+        return False
+    state = tab_state(frame, recognize)
+    if state == "selected":
+        return True
+    if state is None:
+        raise Stop("商城左侧「甄选礼包」的识别没能完成", [frame])
+    if state == "absent":
+        raise Stop("商城左侧的页签列表里找不到「甄选礼包」；游戏 3.0 的手机商城页签栏还没有重新调查，"
+                   "没有滑动页签列表", [frame])
 
-        def tab_not_in_view(frame, recognize, begin=begin, end=end):
-            zones = price_zones(recognize)
-            return (tab_state(frame, recognize) == "absent" and zones is not None
-                    and not any(_overlaps([px, py, 1, 1], zone) for px, py in (begin, end) for zone in zones))
-        if not swipe(rt, begin, end, ms, tab_not_in_view):
-            return False
-        rt.pause(.8)  # the list glides on after the lift; the tab tap is confirmed on two frames anyway
-    raise Stop(f"商城左侧的页签列表滑了 {LEFT_SWIPES} 次仍然找不到「甄选礼包」", [frame])
+    def unselected(frame, recognize):
+        box, zones = gifts_tab(recognize), price_zones(recognize)
+        return (box is not None and tab_gold(frame, box) < TAB_SELECTED and zones is not None
+                and not any(_overlaps(box, zone) for zone in zones))
+    if not pages.tap_on_page(rt, TITLE, GIFTS_TAB, accept=unselected, retry=False):
+        return False
+    frame, _recognize = settled(rt, "点了「甄选礼包」", source=("unselected",))
+    return frame is not None
 
 
 def leave(rt) -> bool:

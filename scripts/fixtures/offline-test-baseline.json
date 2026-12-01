@@ -851,7 +851,9 @@
     "ToHudSingleTests.test_a_dialog_or_popup_after_a_back_arrow_stops_with_that_frame",
     "ToHudSingleTests.test_reaching_the_hud_after_the_last_allowed_back_arrow_is_success",
     "ToHudSingleTests.test_the_wait_is_for_the_page_that_was_tapped",
-    "ToHudSingleTests.test_titles_must_match_exactly"
+    "ToHudSingleTests.test_titles_must_match_exactly",
+    "FlowTests.test_an_absent_gifts_tab_stops_without_swiping_the_left_list",
+    "SwipePointTests.test_every_price_gets_its_whole_band_whatever_its_x"
    ],
    "known_failures": [],
    "skips": []

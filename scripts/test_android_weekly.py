@@ -74,20 +74,22 @@ def list_frame(offset, *, selected=True):
 
 
 class Game:
-    """A scripted 商城: the HUD, the opening event tab (甄选礼包 out of view), the left list after one swipe (the tab
-    in view, unselected), then the gift list, moved ``step`` px per list swipe up to ``end`` (``stuck``: swipes do
-    nothing). ``screens``: frames shown instead of the state, one per capture, once the given number of touches has
-    been sent. ``tab_error``: the 甄选礼包 recognition cannot run."""
+    """A scripted 商城: the HUD, the shop as the shortcut opens it (``opening``: "left", the tab in view, unselected;
+    "event", the opening event tab with 甄选礼包 out of view), then the gift list, moved ``step`` px per list swipe up
+    to ``end`` (``stuck``: swipes do nothing). The left tab list is never swiped (safe-stop until the 3.0 re-survey).
+    ``screens``: frames shown instead of the state, one per capture, once the given number of touches (the shortcut
+    tap included) has been sent. ``tab_error``: the 甄选礼包 recognition cannot run."""
 
     def __init__(self, gifts=None, *, step=300, end=None, stuck=False, start="hud", screens=None,
-                 forbidden=(), prices=(), tab_error=False):
+                 forbidden=(), prices=(), tab_error=False, opening="left"):
         self.gifts = gifts if gifts is not None else sold_out_week()
         last = max(g["y"] for g in self.gifts.values()) if self.gifts else 1400
         self.step, self.end = step, end if end is not None else last - 598
         self.stuck, self.where, self.offset = stuck, start, 0
         self.screens, self.forbidden, self.prices = dict(screens or {}), list(forbidden), list(prices)
         self.touches, self.swipes, self.tab_error = [], 0, tab_error
-        self.shortcuts = 0  # shortcut taps (kept out of ``touches``, which ``screens`` counts)
+        self.shortcuts = 0  # shortcut taps (kept out of ``touches``; ``screens`` counts both)
+        self.opening = opening
 
     def titles(self):
         return {name: [g["x"] - 45, g["y"] - self.offset, 90, 28] for name, g in self.gifts.items()
@@ -122,8 +124,8 @@ class Game:
         return MISS
 
     def screen_now(self, rt):
-        if self.screens.get(len(self.touches)):
-            return self.screens[len(self.touches)].pop(0)
+        if self.screens.get(len(self.touches) + self.shortcuts):
+            return self.screens[len(self.touches) + self.shortcuts].pop(0)
         if self.where == "hud":
             return HUD, np.zeros((720, 1280, 3), np.uint8), self.recognize
         if self.where in ("event", "left"):
@@ -132,7 +134,7 @@ class Game:
 
     def key(self, name):
         assert name == "shop" and self.where == "hud"
-        self.where = "event"
+        self.where = self.opening
         return True
 
     def action(self, name, source_frame=None, **fields):
@@ -141,13 +143,11 @@ class Game:
             assert set(fields) == {"begin", "end", "duration"} and type(fields["duration"]) is int
             self.touches.append(("swipe", tuple(fields["begin"]), tuple(fields["end"]), fields["duration"]))
             if fields["begin"][0] < shop.LIST[0]:
-                assert self.where == "event"
-                self.where = "left"
-            else:
-                assert self.where == "gifts"
-                self.swipes += 1
-                if not self.stuck:
-                    self.offset = min(self.end, self.offset + self.step)
+                raise AssertionError("the left tab list is never swiped (safe-stop until the 3.0 re-survey)")
+            assert self.where == "gifts"
+            self.swipes += 1
+            if not self.stuck:
+                self.offset = min(self.end, self.offset + self.step)
             return True
         target = fields["target"]
         if target == SHORTCUT:
@@ -224,10 +224,9 @@ class FlowTests(unittest.TestCase):
         outcome, rt = play(game)
         self.assertTrue(outcome)
         swipes = [t for t in game.touches if t != "tab" and t != "back"]
-        self.assertEqual(swipes[0], ("swipe", (130, 600), (130, 250), 600))  # the left tab list, as in the survey
-        self.assertEqual(game.touches[1], "tab")
+        self.assertEqual(game.touches[0], "tab")  # the left tab list is never swiped (3.0 safe-stop)
         self.assertEqual(game.touches[-1], "back")
-        for touch in swipes[1:]:
+        for touch in swipes:
             _kind, begin, end, ms = touch
             self.assertEqual((begin[1] - end[1], ms), (shop.SWIPE_DISTANCE, shop.SWIPE_MS))
             self.assertEqual(begin[0], end[0])
@@ -299,7 +298,7 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(any(f"滑了 {shop.MAX_SWIPES} 次" in line for line in rt.logs))
 
     def test_an_unrecognised_screen_during_the_scan_stops_with_nothing_more_sent(self):
-        game = Game(screens={4: [unknown_frame()] * 40})  # after list swipe 2 (left swipe, tab, swipe 1, swipe 2)
+        game = Game(screens={4: [unknown_frame()] * 40})  # after list swipe 2 (shortcut, tab, swipe 1, swipe 2)
         outcome, rt = play(game)
         self.assertFalse(outcome)
         self.assertEqual(game.swipes, 2)
@@ -382,15 +381,15 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(any("离开商城时" in line for line in rt.logs), rt.logs)
 
     def test_a_mismatch_on_a_tab_tap_frame_stops_with_that_frame(self):
-        # After the left list swipe: the tab is unselected on the frame waited for and on the deciding frame, but
-        # already selected on the confirming frame. No second attempt (retry=False), that frame saved.
+        # After the shortcut: the tab is unselected on the frame waited for and on the deciding frame, but already
+        # selected on the confirming frame. No second attempt (retry=False), that frame saved.
         game = Game()
         left = (SHOP, list_frame(0, selected=False), game.recognize)
         selected = (SHOP, list_frame(0), game.recognize)
         game.screens = {1: [left, left, selected]}
         outcome, rt = play(game)
         self.assertFalse(outcome)
-        self.assertEqual(len(game.touches), 1)  # the left list swipe only: no tab tap, nothing after it
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))  # the shortcut only: no tab tap, nothing after it
         saved, = stop_diagnostics(rt)
         self.assertIs(saved.kwargs["image"], selected[1])
 
@@ -409,7 +408,7 @@ class FlowTests(unittest.TestCase):
         game = Game()
         game.screens = {}
         outcome, rt = play(game)  # the plain run, to count its touches
-        count = len(game.touches)
+        count = len(game.touches) + game.shortcuts
         game = Game(screens={count: [POPUP]})
         outcome, rt = play(game)
         self.assertFalse(outcome)
@@ -417,6 +416,20 @@ class FlowTests(unittest.TestCase):
         names = [c.args[0] for c in rt.diagnostic.call_args_list]
         self.assertEqual(names, ["android_weekly_stop_0"])
         self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], POPUP[1])
+
+    def test_an_absent_gifts_tab_stops_without_swiping_the_left_list(self):
+        # Codex sync review round 1, finding 2 (safe-stop until the 3.0 re-survey): the shop opens on a tab with
+        # 甄选礼包 out of view. Before, the left list was swiped (130,600)->(130,250) up to twice; on the 3.0 layout
+        # that stroke may cross the grid. Now the task stops on that frame with only the shortcut sent.
+        game = Game(opening="event")
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))
+        saved, = stop_diagnostics(rt)
+        self.assertIn("找不到「甄选礼包」", saved.args[1])
+        self.assertIn("没有滑动", saved.args[1])
+        self.assertEqual(saved.kwargs["image"].shape, (720, 1280, 3))
+        self.assertTrue(any("找不到「甄选礼包」" in line for line in rt.logs), rt.logs)
 
     def test_a_tab_recognition_that_could_not_run_allows_no_sidebar_swipe(self):
         game = Game(tab_error=True)
@@ -675,9 +688,23 @@ class SwipePointTests(unittest.TestCase):
         self.assertFalse(shop.points_clear(frame, None, (1060, 640), (900, 500), prices))
         self.assertTrue(shop.points_clear(frame, None, (1060, 640), (1060, 390), prices))
         self.assertFalse(shop.points_clear(frame, None, (1100, 640), (1100, 390), prices))  # 回到顶部
-        # Outside the list (red dots on the left tabs read as digits) only the text itself counts.
+        # Left of the 2.x list edge too (a red dot on a left tab read as 「8」), the whole band is excluded now
+        # (safe-stop until the 3.0 re-survey): only a wider no-touch zone.
         left = shop.price_zones(lambda node, override=None: result([row("8", [16, 222, 12, 16])]))
-        self.assertFalse(any(shop._overlaps([130, 250, 1, 1], zone) for zone in left))
+        self.assertTrue(any(shop._overlaps([22 + shop.BAND_HALF_WIDTH, 230, 1, 1], zone) for zone in left))
+
+    def test_every_price_gets_its_whole_band_whatever_its_x(self):
+        # Codex sync review round 1, finding 2: upstream's 3.0 PC grid starts at x 140 (2.x: 270). A price centred at
+        # x 235 used to protect only its text; its whole card band (and the margin) is a no-touch zone now.
+        zones = shop.price_zones(lambda node, override=None: result([row("¥68", [215, 400, 40, 24])]))
+        for x in (235 - shop.BAND_HALF_WIDTH, 235 + shop.BAND_HALF_WIDTH, 235 + shop.BAND_HALF_WIDTH + 30):
+            self.assertTrue(any(shop._overlaps([x, 412, 1, 1], zone) for zone in zones), x)
+        frame = list_frame(0)
+        frame[60:720, 240:1240] = BACKGROUND
+        self.assertFalse(shop.points_clear(frame, None, (330, 412), (330, 300), zones))  # on the band, beyond the text
+        for centre in (70, 140, 235, 270, 600):  # the band is the same wherever the price is
+            band = shop.price_zones(lambda node, override=None, c=centre: result([row("免费", [c - 20, 300, 40, 24])]))
+            self.assertEqual(band[0][2], 2 * shop.BAND_HALF_WIDTH + 2 * shop.MARGIN, centre)
 
     def test_the_begin_point_must_be_empty_background(self):
         frame = list_frame(0)
