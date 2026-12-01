@@ -402,12 +402,35 @@ class StartFromShopTests(unittest.TestCase):
                 self.assertEqual(rt.served[-1][1].kind, "hud")
 
     def test_only_shop_like_pages_get_the_price_check(self):
-        check = Mock(return_value=True)
-        self.assertIs(pages.back_accept("邮件7/300 i", check), check)
-        self.assertIsNone(pages.back_accept("美鸭梨"))
-        self.assertIs(pages.back_accept("商城"), pages.shop_arrow_clear)
-        for title in ("商城", "商 城", "商域", "·商城"):
+        for title in ("商城", "商 城", "商域", "·商城", "美鸭梨商城"):
             self.assertTrue(pages.shop_like(title), title)
+        for title in ("美鸭梨", "邮件7/300 i", "奇迹之旅", "每日灵感"):
+            self.assertFalse(pages.shop_like(title), title)
+        # Another page's back arrow is not price-checked: the bare 「100」 by it does not stop the mail page's arrow.
+        from host.android import shop
+        rt = Rt([(page("邮件7/300 i"), {**ARROW, shop.PRICE_GUARD: priced()})] * 3 + [(HUD, {})])
+        with scripted(rt):
+            self.assertTrue(pages.back_through(rt, ("邮件",)))
+        self.assertEqual(rt.clicks, [("Click", [37, 22, 40, 40])])
+
+    def test_the_way_back_checks_prices_by_the_title_read_on_each_tap_frame(self):
+        # Codex refit review round 2, finding 4: back_through accepts a page by its title's prefix (美鸭梨); a frame
+        # whose own title reads 「美鸭梨商城」 is 商城-like, so the shop's price check decides its back arrow: the bare
+        # 「100」 at [170,86,40,20] refuses it (GuardRefusal with that frame), on the deciding frame or on the
+        # confirming frame alone; nothing is sent.
+        from host.android import shop
+        clear, priced_page = (page("美鸭梨商城"), dict(ARROW)), (page("美鸭梨商城"), {**ARROW, shop.PRICE_GUARD: priced()})
+        for label, frames in (("deciding", [priced_page] * 3), ("confirming", [clear, clear, priced_page])):
+            with self.subTest(label):
+                rt = Rt(frames + [(HUD, {})])
+                with scripted(rt), self.assertRaises(pages.GuardRefusal) as caught:
+                    pages.back_through(rt, ("美鸭梨",))
+                self.assertEqual(rt.clicks, [])
+                self.assertIs(caught.exception.frame, rt.served[-1][0])
+        rt = Rt([clear] * 3 + [(HUD, {})])  # no price by it: tapped as before
+        with scripted(rt):
+            self.assertTrue(pages.back_through(rt, ("美鸭梨",)))
+        self.assertEqual(rt.clicks, [("Click", [37, 22, 40, 40])])
 
 
 class FadingTests(unittest.TestCase):

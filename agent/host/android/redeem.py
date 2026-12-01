@@ -440,10 +440,7 @@ def to_hud(rt, what, *, any_page=False, attempts=6) -> bool:
         elif screen.kind == "page" and (pages.is_exactly(screen, MENU) or any_page):
             # Left by its whole observed title (whitespace aside), named in messages without it.
             title = screen.title
-            # A 商城-like page also needs the shop's price check on its arrow (pages.back_accept).
-            extra = {"accept": pages.back_accept(title)} if pages.shop_like(title) else {}
-            if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True, place=pages.LEAVING,
-                                     **extra):
+            if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True, place=pages.LEAVING):
                 return False
             found = wait_until(rt, f"{what}：离开当前页面", _left(title), lambda s, f, r: pages.is_exactly(s, title))
         else:

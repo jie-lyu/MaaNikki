@@ -232,13 +232,14 @@
     "EntryTests.test_the_nodes_and_the_task_list",
     "EntryTests.test_the_shared_entry_branches_to_the_android_flow_on_a_touch_target_only",
     "FlowTests.test_a_brief_animation_is_waited_through",
-    "FlowTests.test_a_circle_of_an_unknown_look_after_the_claim_waits_then_stops",
+    "FlowTests.test_a_circle_of_an_unknown_look_after_the_claim_stops_at_once",
     "FlowTests.test_a_circle_that_is_not_claimed_after_the_tap_stops_without_a_second_tap",
     "FlowTests.test_a_frame_shown_while_the_back_arrow_takes_effect_is_checked",
     "FlowTests.test_a_layer_back_after_it_went_without_a_tap_is_reported_as_such",
     "FlowTests.test_a_layer_over_text_at_the_dismissal_point_is_not_tapped",
     "FlowTests.test_a_layer_still_there_after_one_tap_stops",
     "FlowTests.test_a_lit_circle_is_claimed_the_layer_closed_then_the_unverified_claimed_look_stops",
+    "FlowTests.test_a_restart_on_the_2_11_claimed_look_stops_without_a_back_arrow",
     "FlowTests.test_a_reward_layer_over_another_page_after_the_dismissal_stops",
     "FlowTests.test_a_reward_layer_over_another_page_is_not_tapped",
     "FlowTests.test_a_reward_layer_over_another_page_on_a_tap_frame_is_not_tapped",
@@ -392,7 +393,8 @@
     "StartFromMailTests.test_redeem_leaves_the_mail_page_and_its_messages_quote_no_title",
     "StartFromShopTests.test_a_clear_shop_arrow_is_still_tapped",
     "StartFromShopTests.test_a_price_band_over_the_shop_arrow_refuses_it_in_every_task",
-    "StartFromShopTests.test_only_shop_like_pages_get_the_price_check"
+    "StartFromShopTests.test_only_shop_like_pages_get_the_price_check",
+    "StartFromShopTests.test_the_way_back_checks_prices_by_the_title_read_on_each_tap_frame"
    ],
    "known_failures": [],
    "skips": []

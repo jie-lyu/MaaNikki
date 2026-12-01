@@ -339,10 +339,8 @@ def to_hud(rt, what, *, any_page=False, watch=None) -> bool:
             watch(frame, recognize)
         title = screen.title  # as observed: the page is left by its whole title, which messages never quote
         place = f"「{known}」页面" if known else pages.LEAVING
-        # A 商城-like page (any_page) also needs the shop's price check on its arrow (pages.back_accept).
         if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True, place=place,
-                                 accept=guarded(actions.BACK_ARROW, pages.back_accept(
-                                     title, on_dig if known == DIG else None))):
+                                 accept=guarded(actions.BACK_ARROW, on_dig if known == DIG else None)):
             return False
 
         def staying(s, f, r, t=title, dig=known == DIG):

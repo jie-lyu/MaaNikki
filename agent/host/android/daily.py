@@ -197,9 +197,11 @@ class View:
     circles: tuple
 
     def consistent(self) -> bool:
-        """The circles agree with the score: the first score/100 reached (lit or claimed), the rest not reached."""
+        """The circles agree with the score: the first score/100 reached, the rest not reached. Reached means lit:
+        game 3.0 has not shown a claimed circle, so the 2.11 claimed look (CLAIMED) is not accepted as reached either;
+        a view with it never settles, authorizes no claim and no tab switch (Codex refit review round 2, finding 2)."""
         reached = self.score // 100
-        return all(look in (LIT, CLAIMED) for look in self.circles[:reached]) \
+        return all(look == LIT for look in self.circles[:reached]) \
             and all(look == LOCKED for look in self.circles[reached:])
 
     def describe(self) -> str:
@@ -463,7 +465,7 @@ def claim(rt, mode, index, before) -> View | None:
     pending = before
     done = View(mode, before.score, before.circles[:index] + (CLAIMED,) + before.circles[index + 1:])
     marked = time.monotonic()
-    deadline, dismissed, frame, last, kind = marked + CLAIM_WAIT, False, None, None, None
+    deadline, dismissed, frame, kind = marked + CLAIM_WAIT, False, None, None
     tapped = False  # whether the one dismissal was a tap ("tapped") or the layer went before it ("gone")
     while not rt.stopped and time.monotonic() < deadline:
         kind, view, frame, screen, recognize = look(rt)
@@ -472,12 +474,14 @@ def claim(rt, mode, index, before) -> View | None:
         if kind == "view" and view == done:
             raise Stop(f"领取{what}之后圆圈变成了 2.11 的「已领取」样子；这个样子还没有在游戏 3.0 上核对过，任务停止"
                        "（奖励可能已经领到）", [frame])
-        elif kind == "view" and (view == pending or (
-                view.tab == mode and view.score == before.score and view.circles[index] == UNKNOWN
-                and view.circles[:index] == before.circles[:index]
-                and view.circles[index + 1:] == before.circles[index + 1:])):
-            # Not landed yet, or that circle changing its look (waited for until the deadline, never acted on).
-            last = view
+        elif kind == "view" and view == pending:
+            pass  # not landed yet
+        elif kind == "view" and view.tab == mode and view.score == before.score and view.circles[index] == UNKNOWN \
+                and view.circles[:index] == before.circles[:index] \
+                and view.circles[index + 1:] == before.circles[index + 1:]:
+            # The tapped circle in a look game 3.0 has not shown: stop on this first frame, nothing more sent (no
+            # dismissal of a layer that may follow; Codex refit review round 2, finding 1).
+            raise Stop(f"领取{what}之后，这个奖励圆圈的样子认不出（领取后的样子还没在游戏 3.0 上见过），任务停止", [frame])
         elif kind == "layer":
             if not layer_over_tab(frame, mode):  # every layer frame, before and after the one tap
                 raise Stop(f"领取{what}之后出现的「恭喜获得」奖励层下面认不出每日灵感的「{NAMES[mode]}」页签"
@@ -509,8 +513,6 @@ def claim(rt, mode, index, before) -> View | None:
         raise Stop(f"领取{what}后的「恭喜获得」奖励层" + (
             "点了一次空白处仍然没有关闭" if tapped else "在点之前消失、又出现了，没有再点" if dismissed else "没有关闭"),
                    [frame])
-    if last is not None and last.circles[index] == UNKNOWN:
-        raise Stop(f"领取{what}之后，这个奖励圆圈的样子认不出（领取后的样子还没在设备上见过）", [frame])
     raise Stop(f"领取{what}之后没有看到它变成已领取", [frame])
 
 
@@ -607,8 +609,8 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
             def on_tab(frame_, recognize_, tab=tab):
                 return shown_tab(frame_, recognize_) == tab
             try:
-                if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=pages.back_accept(
-                        title, on_tab if tab else None), retry=False, exact=True):
+                if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=on_tab if tab else None, retry=False,
+                                         exact=True):
                     return False
             except pages.FrameMismatch as error:
                 frame, reason = error.frame, str(error)

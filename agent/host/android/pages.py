@@ -269,6 +269,15 @@ def _forbidden_near(recognize, box) -> str | None:
     return None
 
 
+def _shop_back_clear(node, screen, frame, recognize) -> bool:
+    """For a back-arrow tap: on a frame whose own title (as read on that frame, not the title the caller asked for,
+    e.g. 「美鸭梨商城」 still starts with 美鸭梨) is 商城-like, shop_arrow_clear (GuardRefusal on a price band over the
+    arrow); True for any other tap or page (Codex refit review rounds 1 and 2, finding 4)."""
+    if node != actions.BACK_ARROW or screen is None or not shop_like(screen.title):
+        return True
+    return shop_arrow_clear(frame, recognize)
+
+
 def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, verify=None, accept=None,
                 retry: bool = True, exact: bool = False, kind: str = "page", place: str | None = None) -> bool:
     """Tap ``node`` on the page titled ``title`` (decided and confirmed on fresh frames; ``kind="modal"``: on the
@@ -284,7 +293,8 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     frame voided by a focus change is always decided again. ``exact``: the page's whole title must be ``title``
     (whitespace aside) on both frames, not only start with it (美鸭梨 and 美鸭梨挖掘; a page observed on screen and
     left by its own title). ``place``: how messages name the page (e.g. a page observed on screen, whose OCR'd title
-    is not for the user)."""
+    is not for the user). A back arrow on a frame whose own title is 商城-like also needs the shop's price check
+    (_shop_back_clear), after ``verify``/``accept``."""
     from host.android.gesture import DecisionExpired
     from task_control import ForegroundChanged
     place = place or f"「{title}」{SCREEN_WORDS[kind]}"
@@ -300,7 +310,8 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         word = _forbidden_near(recognize, target)
         if word:
             raise GuardRefusal(GUARD_TAP, decided, word)
-        if (verify is not None and not verify(decided)) or (accept is not None and not accept(decided, recognize)):
+        if (verify is not None and not verify(decided)) or (accept is not None and not accept(decided, recognize)) \
+                or not _shop_back_clear(node, screen, decided, recognize):
             raise FrameMismatch(f"{place}上要点的东西状态不对", screen, decided, recognize)
         if not rt._frame_still_valid(decided):
             continue
@@ -325,7 +336,8 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         if word:
             raise GuardRefusal(GUARD_TAP, confirming, word)
         if (verify is not None and not verify(confirming)) or \
-                (accept is not None and not accept(confirming, recognize_b)):
+                (accept is not None and not accept(confirming, recognize_b)) or \
+                not _shop_back_clear(node, fresh, confirming, recognize_b):
             if retry:
                 continue
             raise FrameMismatch(f"确认时{place}上要点的东西状态不对", fresh, confirming, recognize_b)
@@ -430,14 +442,6 @@ def shop_arrow_clear(frame, recognize) -> bool:
         raise GuardRefusal(str(error), frame) from None
 
 
-def back_accept(title: str, accept=None):
-    """``accept(frame, recognize)`` for a recovery back arrow on the page observed as ``title``: ``accept`` (when
-    given) and, on a 商城-like page, shop_arrow_clear. None when there is nothing to check."""
-    if not shop_like(title):
-        return accept
-    if accept is None:
-        return shop_arrow_clear
-    return lambda frame, recognize: bool(accept(frame, recognize)) and shop_arrow_clear(frame, recognize)
 
 
 def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept=None) -> bool:
@@ -456,8 +460,8 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
 
     ``accept(title, frame, recognize)``, when given, must hold on both tap frames of each back arrow too (the page's
     observed title), as tap_on_page's ``accept``; it may also raise its own stop, which propagates with nothing sent
-    (e.g. the 商城 back arrow inside a price zone, shop.recovery_arrow_clear). Without it, a 商城-like page's arrow still
-    needs shop_arrow_clear on both tap frames (back_accept)."""
+    (e.g. the 商城 back arrow inside a price zone, shop.recovery_arrow_clear). Without it the tap is as before (a
+    商城-like page's arrow still needs tap_on_page's own price check)."""
     for _ in range(attempts):
         screen, frame, _ = screen_now(rt)
         if frame is None:
@@ -469,9 +473,8 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
         elif screen.kind == "page":
             title = screen.title
             try:
-                check = back_accept(title) if accept is None else (
-                    lambda frame, recognize, title=title: accept(title, frame, recognize))
-                extra = {} if check is None else {"accept": check}
+                extra = {} if accept is None else {
+                    "accept": lambda frame, recognize, title=title: accept(title, frame, recognize)}
                 if not tap_on_page(rt, title, actions.BACK_ARROW, retry=not single, exact=True, place=LEAVING,
                                    **extra):
                     return False
