@@ -105,7 +105,7 @@ ICON_SIZE = 50  # the shortcut templates: 50x50, the icon's top 51 px above its 
 ICON_TOP_ABOVE_LABEL = 51
 ICON_SLACK_X, ICON_SLACK_Y = 12, 8  # how far the icon may sit from that place (the label centre jitters by OCR)
 TAP_SIZE = (20, 16)  # the tap region's width and height; the tap point is its centre
-TAP_SLACK = 2  # how far the tap region may sit from its place in the matched icon
+TAP_SLACK = 0  # the tap region is anchored exactly to the matched icon (review p1-exposed r2: no search)
 TAP_TINT = "MaaNikki_Android_TapTint"
 
 

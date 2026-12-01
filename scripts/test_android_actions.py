@@ -540,6 +540,8 @@ class ExposedTests(unittest.TestCase):
         # of every badge corner, on a pixel the icon's own template keeps, in a region that is mostly such pixels.
         import cv2
         import numpy as np
+        if not android_layer_present(self):  # the published source archive has no resource_android/
+            return
         nodes = json.loads((ROOT / "resource_android" / "pipeline" / "android.json").read_text(encoding="utf-8"))
         width, height = actions.TAP_SIZE
         for name, icon in [("duck", actions.DUCK), *actions.SHORTCUT_ICONS.items()]:
@@ -594,6 +596,36 @@ class ExposedTests(unittest.TestCase):
                 with self.assertRaises(pages.PageMismatch):  # always late: stops, nothing sent
                     pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "monthly")
                 self.assertEqual(rt.action.call_count, rt.TOUCH_KEY_ATTEMPTS)
+
+    def test_the_strict_duck_tap_sends_the_point_verified_on_the_confirming_frame(self):
+        # Review p1-exposed r2: the duck 4 px up and left on the confirming frame (its verified point (66,54)): the tap
+        # goes there, not to the preliminary (70,58), which a tab may cover; points farther apart refuse.
+        class ShiftedDuck(Scripted):
+            def __init__(self, shift):
+                super().__init__(duck=True)
+                self.shift = shift
+                self.fixed[actions.HUD_DUCK] = hit([30 - shift, 18 - shift, 54, 54])
+                self.fixed[actions.HUD_DUCK_LIT] = hit([30 - shift, 18 - shift, 54, 54])
+
+            def __call__(self, node, override=None):
+                if node == actions.DUCK_EXPOSED:
+                    self.calls.append((node, override))
+                    return hit([30 - self.shift, 18 - self.shift, 54, 54])
+                if node == actions.DUCK.tap:
+                    self.calls.append((node, override))
+                    x, y, w, h = tap_region("menu")
+                    region = [x - self.shift, y - self.shift, w, h]
+                    return hit(region) if override["roi"] == region else MISS  # anchored exactly, no search
+                return super().__call__(node, override)
+        rt = FrameRt([Scripted(duck=True), Scripted(duck=True), ShiftedDuck(4)])
+        self.assertTrue(pages.tap_duck(rt))
+        self.assertEqual(rt.clicks, [("Click", [66, 54])])
+        self.assertNotEqual(tap_point("menu"), [66, 54])
+        rt = FrameRt([Scripted(duck=True), Scripted(duck=True), ShiftedDuck(9)])
+        with self.assertRaises(pages.LayerMismatch) as caught:
+            pages.tap_duck(rt)
+        self.assertEqual(rt.clicks, [])
+        self.assertIs(caught.exception.frame, rt.served[-1])
 
     def test_the_map_is_not_covered(self):
         # The minimap tap is still under risk 158: a covered duck or shortcut does not change it.

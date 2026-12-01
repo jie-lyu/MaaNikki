@@ -545,16 +545,18 @@ def tap_duck(rt, *, words=None, check=None) -> bool:
     if point is None:
         raise FrameMismatch(reason, screen, frame, recognize)
 
-    def accept(screen_, recognize_):  # the duck exposed on that frame too, its tap point in place (plan risk 158)
+    def locate(screen_, recognize_):  # the duck exposed on that frame too: its verified tap point (plan risk 158)
         if screen_.kind != "hud" or "duck" not in screen_.targets:
-            return False
-        found, _reason = actions.duck_exposed(recognize_, screen_.targets["duck"])
-        return actions._near(found, point) and (check is None or bool(check(screen_, recognize_)))
+            return None
+        return actions.duck_exposed(recognize_, screen_.targets["duck"])[0]
+
+    def accept(screen_, recognize_):
+        return screen_.kind == "hud" and (check is None or bool(check(screen_, recognize_)))
 
     def guard(screen_, recognize_):  # around the whole duck as recognised on that frame, as the named action
         duck = screen_.targets["duck"]
         return forbidden_word_near(recognize_, duck) or (words(recognize_, duck) if words is not None else None)
-    return tap_on_layer(rt, "鸭子图标露在外面、在原处的大世界", accept, point, guard=guard)
+    return tap_on_layer(rt, "鸭子图标露在外面、在原处的大世界", accept, point, guard=guard, locate=locate)
 
 
 def back_through(rt, titles, attempts: int = 3) -> bool:
@@ -572,7 +574,7 @@ def back_through(rt, titles, attempts: int = 3) -> bool:
     return False
 
 
-def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None, guard=None) -> bool:
+def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None, guard=None, locate=None) -> bool:
     """Tap the fixed ``point`` on a screen that is not a page (e.g. a reward layer that closes on a tap on blank
     space), with the rules of tap_on_page: ``accept(screen, recognize)`` must recognise the layer on the deciding
     frame and again on a fresh confirming frame, no forbidden label may come within FORBIDDEN_MARGIN of the point on
@@ -581,7 +583,10 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
     to a forbidden word. Only a frame voided by a focus change is decided again. ``verify(frame)``, when given, must
     hold on both frames too (e.g. no input strip across the point), else LayerMismatch with that frame.
     ``guard(screen, recognize)``, when given, replaces the forbidden-label check around the point on both frames
-    (e.g. around the whole recognised icon); it returns the label that refuses, or None."""
+    (e.g. around the whole recognised icon); it returns the label that refuses, or None. ``locate(screen,
+    recognize)``, when given, is the point verified on each tap frame (None: not there): the deciding frame's and the
+    confirming frame's must both lie within actions.CONFIRM_TOLERANCE of ``point`` and of each other, and the tap goes
+    to the confirming frame's, not to ``point`` (review p1-exposed r2: a duck that moved a few pixels)."""
     from host.android.gesture import DecisionExpired
     from task_control import ForegroundChanged
     box = [int(point[0]), int(point[1]), 1, 1]
@@ -592,7 +597,9 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
         screen, decided, recognize = screen_now(rt)
         if decided is None:
             return False
-        if not accept(screen, recognize) or (verify is not None and not verify(decided)):
+        found = locate(screen, recognize) if locate is not None else box[:2]
+        if not accept(screen, recognize) or (verify is not None and not verify(decided)) \
+                or not actions._near(found, box[:2]):
             raise LayerMismatch(f"当前画面不是{what}", screen, decided, recognize)
         word = guard(screen, recognize)
         if word:
@@ -603,7 +610,9 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
-        if not accept(fresh, recognize_b) or (verify is not None and not verify(confirming)):
+        confirmed = locate(fresh, recognize_b) if locate is not None else box[:2]
+        if not accept(fresh, recognize_b) or (verify is not None and not verify(confirming)) \
+                or not (actions._near(confirmed, box[:2]) and actions._near(confirmed, found)):
             raise LayerMismatch(f"确认时画面已经不是{what}", fresh, confirming, recognize_b)
         word = guard(fresh, recognize_b)
         if word:
@@ -611,7 +620,8 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         try:
-            if not rt.action("Click", target=box[:2], source_frame=confirming, _not_after=not_after):
+            if not rt.action("Click", target=[int(v) for v in confirmed], source_frame=confirming,
+                             _not_after=not_after):
                 return False
         except (ForegroundChanged, DecisionExpired):
             continue
