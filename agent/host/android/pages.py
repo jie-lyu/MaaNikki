@@ -444,7 +444,7 @@ def shop_arrow_clear(frame, recognize) -> bool:
 
 
 
-def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept=None) -> bool:
+def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept=None, first=None) -> bool:
     """Back to the open-world HUD before a task: the back arrow of the page that is showing, tapped through
     tap_on_page on that page left by its whole observed title (``exact``: whitespace aside, both tap frames, with the
     forbidden-label check). A modal, the quit dialog, an unrecognised screen or a tap frame that is not that page
@@ -461,9 +461,13 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
     ``accept(title, frame, recognize)``, when given, must hold on both tap frames of each back arrow too (the page's
     observed title), as tap_on_page's ``accept``; it may also raise its own stop, which propagates with nothing sent
     (e.g. the 商城 back arrow inside a price zone, shop.recovery_arrow_clear). Without it the tap is as before (a
-    商城-like page's arrow still needs tap_on_page's own price check)."""
+    商城-like page's arrow still needs tap_on_page's own price check).
+
+    ``first``: the caller's own fresh ``(screen, frame, recognize)`` of the start, judged here as the first look
+    instead of a new capture (a refusal seen only on that frame still refuses, with that frame)."""
     for _ in range(attempts):
-        screen, frame, _ = screen_now(rt)
+        screen, frame, _ = first if first is not None else screen_now(rt)
+        first = None
         if frame is None:
             return False
         if not rt._frame_still_valid(frame):

@@ -362,18 +362,18 @@ class StartFromShopTests(unittest.TestCase):
     way back at the start taps a 商城-like page's back arrow only with the shop's price check (shop.arrow_clear) on
     both tap frames; a price band over the arrow stops it with that frame saved and nothing sent."""
 
-    # Frames a task looks at before its way back: monthly first checks its start frame for its own reward layer.
-    OPENING_LOOKS = {"monthly": 1}
-
-    def shop_frames(self, price, title="商城", looks=0):
+    def shop_frames(self, price, title="商城"):
         from host.android import shop
         nodes = {**ARROW, shop.PRICE_GUARD: priced()} if price else dict(ARROW)
-        return [(page(title), nodes)] * (3 + looks) + [(HUD, {})]
+        return [(page(title), nodes)] * 3 + [(HUD, {})]
 
     def run_task(self, name, rt):
         from host.android import daily, dig, monthly, redeem
+        folder = tempfile.TemporaryDirectory()  # monthly's records: never the real data folder
+        self.addCleanup(folder.cleanup)
         with scripted(rt), patch("host.android_user_stop", return_value=False), \
                 patch.object(pages, "LEAVE_PAGE_WAIT", 1), \
+                patch.object(monthly, "data_root", return_value=Path(folder.name)), \
                 patch.object(pages, "tap_shortcut", return_value=False), \
                 patch.object(pages, "tap_duck", return_value=False):
             if name == "mailbox":
@@ -390,17 +390,16 @@ class StartFromShopTests(unittest.TestCase):
         for name in ("mailbox", "monthly", "daily", "redeem", "dig"):
             for title in ("商城", "商域"):  # an OCR misread of the title is checked too
                 with self.subTest(task=name, title=title):
-                    looks = self.OPENING_LOOKS.get(name, 0)
-                    rt = Rt(self.shop_frames(True, title, looks))
+                    rt = Rt(self.shop_frames(True, title))
                     self.assertFalse(self.run_task(name, rt))
                     self.assertEqual(rt.clicks, [])
-                    self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.served[1 + looks][0])  # deciding
+                    self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.served[1][0])  # the deciding frame
                     self.assertTrue(rt.logs)
 
     def test_a_clear_shop_arrow_is_still_tapped(self):
         for name in ("mailbox", "monthly", "daily", "redeem", "dig"):
             with self.subTest(task=name):
-                rt = Rt(self.shop_frames(False, looks=self.OPENING_LOOKS.get(name, 0)))
+                rt = Rt(self.shop_frames(False))
                 self.run_task(name, rt)
                 self.assertEqual(rt.clicks, [("Click", [37, 22, 40, 40])])
                 self.assertEqual(rt.served[-1][1].kind, "hud")
@@ -521,13 +520,19 @@ class StartFromMailTests(unittest.TestCase):
         return self.MAIL + [(page("邮件 7/300i"), ARROW), menu, menu, menu, menu, (HUD, {})]
 
     def test_monthly_and_weekly_leave_the_mail_page_one_arrow_at_a_time(self):
-        from host.android import monthly, shop
+        from host.android import account, monthly, shop
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        # monthly tells the account on the HUD before its shortcut (its claim record): a made-up key here.
+        told = account.Binding("0123456789abcdef", np.zeros((1, 1, 3), np.uint8))
         for name, module, shortcut in (("monthly", monthly, "monthly"), ("weekly", shop, "shop")):
             with self.subTest(task=name):
                 rt = Rt(self.frames())
                 # The strict shortcut tap ends the run right after the start (False: as after a stop).
                 with scripted(rt), patch("host.android_user_stop", return_value=False), \
                         patch.object(pages, "LEAVE_PAGE_WAIT", 1), \
+                        patch.object(monthly, "data_root", return_value=Path(folder.name)), \
+                        patch.object(account, "identify", return_value=told), \
                         patch.object(pages, "tap_shortcut", return_value=False) as tap:
                     module.run(rt)
                 self.assertEqual(rt.clicks, [("Click", [37, 22, 40, 40])] * 2)

@@ -450,7 +450,14 @@
     "FlowTests.test_a_start_layer_gone_before_its_tap_needs_the_page_and_sends_nothing_for_it",
     "FlowTests.test_a_start_layer_that_stays_after_its_tap_stops_without_a_second_tap",
     "FlowTests.test_a_start_on_the_reward_layer_closes_it_with_one_tap_then_claims_on_the_page",
-    "FlowTests.test_another_screen_after_the_start_layer_tap_stops_with_its_frame"
+    "FlowTests.test_another_screen_after_the_start_layer_tap_stops_with_its_frame",
+    "DismissPointTests.test_the_dismissal_point_clears_every_screen_border",
+    "FlowTests.test_a_claim_sent_but_not_seen_off_is_not_sent_again",
+    "FlowTests.test_a_claim_tap_that_was_not_sent_takes_its_record_back",
+    "FlowTests.test_a_start_on_a_layer_already_tapped_once_refuses",
+    "FlowTests.test_no_claim_when_the_record_cannot_be_read_or_written_or_the_account_not_told",
+    "FlowTests.test_no_dismissal_tap_when_the_marker_cannot_be_written",
+    "FlowTests.test_the_hud_or_the_page_without_the_layer_clears_the_marker"
    ],
    "known_failures": [],
    "skips": []
