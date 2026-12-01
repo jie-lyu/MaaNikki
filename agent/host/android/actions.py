@@ -145,7 +145,13 @@ LABEL_EDGE = 6  # a clipped glyph of a neighbouring label: within this many pixe
 # confirming frame runs confirm_shortcut instead of read_screen and confirm_tap; the runner's performance JSON records
 # that side, for attempts that reach the dispatch call, as "confirm.shortcut", and the time from the confirming
 # capture's request to the dispatch's last check as "confirm.elapsed" (Runtime._dispatch_touch).
-CONFIRM_DEADLINE_S = 3.0
+# Device session 3b (2026-12-01, 429aa2ff, 奇迹之旅 through the runner): the shortcut confirmed on its first attempt;
+# confirm.elapsed over the run's five taps (the shortcut, two tab taps, two claim taps; page taps still read the whole
+# screen on their confirming frame) was 1.37 s on average and 1.42 s at most, captures 0.28 s on average and 0.40 s at
+# most, the slowest single recognition 0.13 s. 1.8 s is that worst case with about a quarter again as margin (more than
+# the capture's spread plus one slow recognition); it bounds how long a HUD shortcut may stay on screen unseen
+# between the confirming frame and the tap (3.0's 「是否跳过该引导」 banner puts its confirm button where 奇迹之旅 is).
+CONFIRM_DEADLINE_S = 1.8
 NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
          HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
          *(icon.node for icon in SHORTCUT_ICONS.values()), *(icon.tap for icon in SHORTCUT_ICONS.values()))
