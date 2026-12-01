@@ -50,6 +50,9 @@ class ForegroundInput:
     def hung(self):
         return self.target.hung()
 
+    def hung_details(self):
+        return self.target.hung_details()
+
     def _wait_without_session(self, ready):
         if not ready():
             self.release()

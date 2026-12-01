@@ -43,13 +43,19 @@ test('a manifest error alone marks nothing and keeps the error', () => {
 });
 
 test('macOS marks verified, experimental and excluded entries from the shipped manifest', () => {
-  assert.equal(tiers.macTaskMark(mac, 'MaaNikki_Mailbox').tier, 'verified');
+  // No entry is verified since the game 3.0 sync (2026-12-01); the verified mark is checked on a small list below.
+  assert.deepEqual(manifest.entries, []);
+  assert.equal(tiers.macTaskMark(mac, 'MaaNikki_Mailbox').tier, 'experimental');
+  assert.equal(tiers.macTaskMark(mac, 'MaaNikki_CollectStarlightCrystals').tier, 'experimental');
   assert.equal(tiers.macTaskMark(mac, 'MaaNikki_CollectStarlightCrystals').note, manifest.notes.MaaNikki_CollectStarlightCrystals);
   const bling = tiers.macTaskMark(mac, 'MaaNikki_MinigameBling');
   assert.equal(bling.tier, 'experimental');
   assert.equal(bling.note, '每次进场或付费重试消耗 100 噗灵，默认 267 轮');
   assert.equal(tiers.macTaskMark(mac, 'MaaNikki_Dig').note, manifest.notes.MaaNikki_Dig);
-  assert.equal(tiers.macTaskMark(mac, 'MaaNikki_Mailbox').note, undefined);
+  assert.equal(tiers.macTaskMark(mac, 'MaaNikki_Mailbox').note, manifest.notes.MaaNikki_Mailbox);
+  const small = tiers.normalizeMacTaskTiers({ verified: ['MaaNikki_Mailbox'], experimental: ['MaaNikki_Dig'], excluded: {}, notes: {} });
+  assert.equal(tiers.macTaskMark(small, 'MaaNikki_Mailbox').tier, 'verified');
+  assert.equal(tiers.macTaskMark(small, 'MaaNikki_Mailbox').note, undefined);
   const start = tiers.macTaskMark(mac, 'MaaNikki_StartGame');
   assert.equal(start.tier, 'excluded');
   assert.equal(tiers.macExcludedText(start), `Mac 不可用：${manifest.excluded.MaaNikki_StartGame}`);

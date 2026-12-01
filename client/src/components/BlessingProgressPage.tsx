@@ -9,11 +9,23 @@ import { collectionSlots as slots, collectionKey as keyOf } from '@/utils/blessi
 import { REALM_GOAL_LABELS } from '@/utils/nikkiOptions';
 import { useWardrobePlanStore } from '@/services/scoring/wardrobePlanStore';
 import { normalizePlanMode } from '@/services/scoring/dominance';
+import {
+  ALL_REGIONS,
+  REGION_META,
+  activeRegionOrder,
+  blessingSourceRegion,
+  isAllRegionsEnabled,
+  normalizeRegionConfig,
+  regionRank,
+  type CollectionRegion,
+  type RegionFilterConfig,
+} from '@/services/collectionRegions';
 import type { PlanMode } from '@/services/scoring/types';
 import { useRealmForecast } from '@/services/useRealmForecast';
 import { getPearpalLoginState, openPearpalLogin, refreshPearpalStatus, usePearpalStore } from '@/services/pearpalService';
 import { isTauri } from '@/utils/paths';
 import { BlessingForecastPanel } from './RealmForecastPanel';
+import { CollectionRegionFilter } from './CollectionRegionFilter';
 import { PearPalIcon } from './PearpalAccount';
 import { ManualReadButton, ManualReadLogStrip } from './ManualReadControls';
 import { Card, Segmented, Tile, Notices, secondaryButton, type Notice } from './ui/FeaturePage';
@@ -60,13 +72,46 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
   const planMode: PlanMode = normalizePlanMode(materials.blessing_plan?.mode);
   const isPower = planMode === 'power';
   const chosen = useMemo(() => new Set(materials.blessing_plan?.sets ?? []), [materials.blessing_plan]);
+  const regionCfg = useMemo(() => normalizeRegionConfig(materials.blessing_regions), [materials.blessing_regions]);
+  const enabledRegions = useMemo(() => new Set(regionCfg.enabled), [regionCfg.enabled]);
+  const allRegionsOn = isAllRegionsEnabled(regionCfg);
+  const regionOrder = activeRegionOrder(regionCfg);
   const [limit, setLimit] = useState(30);
   const savePlan = (mode: PlanMode, names: Set<string> = chosen) => {
     if (!payload) {
       toast.error('请先在「我的衣柜」读取一次衣柜以确认当前账号，再保存收集计划。');
       return;
     }
-    updateMaterials((previous) => ({ ...previous, blessing_plan: { mode, sets: [...names] } }));
+    updateMaterials((previous) => ({
+      ...previous,
+      blessing_plan: {
+        mode,
+        sets: [...names],
+        ...(previous.blessing_plan?.rainbow_reserve ? { rainbow_reserve: previous.blessing_plan.rainbow_reserve } : {}),
+      },
+    }));
+  };
+  const saveRainbowReserve = (next: number) => {
+    if (!payload) {
+      toast.error('请先在「我的衣柜」读取一次衣柜以确认当前账号，再保存直彩预留数量。');
+      return;
+    }
+    const clamped = Math.max(0, Math.min(scopeRainbowTotal || 999, Math.floor(Number.isFinite(next) ? next : 0)));
+    updateMaterials((previous) => ({
+      ...previous,
+      blessing_plan: {
+        mode: normalizePlanMode(previous.blessing_plan?.mode),
+        sets: [...(previous.blessing_plan?.sets ?? chosen)],
+        rainbow_reserve: clamped,
+      },
+    }));
+  };
+  const saveRegions = (next: RegionFilterConfig) => {
+    if (!payload) {
+      toast.error('请先在「我的衣柜」读取一次衣柜以确认当前账号，再保存地区设置。');
+      return;
+    }
+    updateMaterials((previous) => ({ ...previous, blessing_regions: next }));
   };
   const toggleSets = (names: string[], on: boolean) => {
     const next = new Set(chosen);
@@ -79,6 +124,7 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('missing');
+  const [listRegion, setListRegion] = useState<'all' | CollectionRegion>('all');
   const [syncingPearpal, setSyncingPearpal] = useState(false);
   const pearpalStatus = usePearpalStore((s) => s.status);
   const pearpalBusy = usePearpalStore((s) => s.busy);
@@ -108,7 +154,12 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
     isFarmOnly,
     reserveBling: effectiveReserveBling,
     scopeOwned,
-    scopeTarget,
+    rainbowReserve,
+    scopeRainbowOwned,
+    scopeRainbowTotal,
+    scopeRainbowMissing,
+    effectiveScopeTarget,
+    effectiveRemaining,
     scopeSetsCount,
     completeSets,
     completeParts,
@@ -172,10 +223,39 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
   const hasKind = (name: string, colors: string[], slot: string) => colors.some((color) => has(name, slot, color));
   const count = (name: string, colors: string[], slot?: string) =>
     (slot ? [slot] : slots).reduce((n, part) => n + colors.filter((color) => has(name, part, color)).length, 0);
-  const inScope = (name: string) => planMode !== 'selected' || chosen.has(name);
+  const inScope = (set: (typeof sets)[number]) => {
+    if (planMode === 'selected') return chosen.has(set.name);
+    if (allRegionsOn) return true;
+    const reg = blessingSourceRegion(set.source);
+    return reg !== null && enabledRegions.has(reg);
+  };
   const effectiveFilter = isPower && filter === 'rainbow' ? 'missing' : filter;
 
+  const regionCounts = useMemo(() => {
+    const counts: Partial<Record<CollectionRegion, string>> = {};
+    for (const reg of ALL_REGIONS) {
+      const regSets = sets.filter((s) => blessingSourceRegion(s.source) === reg);
+      if (!progress.known) {
+        counts[reg] = `${regSets.length} 套`;
+        continue;
+      }
+      const rem = regSets.reduce((sum, s) => {
+        const owned = isPower
+          ? slots.filter((slot) => hasKind(s.name, s.colors, slot)).length
+          : count(s.name, s.colors);
+        const total = isPower ? slots.length : s.colors.length * 3;
+        return sum + Math.max(0, total - owned);
+      }, 0);
+      counts[reg] = rem > 0 ? `缺 ${rem} ${isPower ? '种' : '色'}` : '已齐';
+    }
+    return counts;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sets, progress, isPower]);
+
   const visible = sets.filter((s) => {
+    if (planMode !== 'selected' && !inScope(s)) return false;
+    const reg = blessingSourceRegion(s.source);
+    if (listRegion !== 'all' && reg !== listRegion) return false;
     const owned = isPower
       ? slots.filter((slot) => hasKind(s.name, s.colors, slot)).length
       : count(s.name, s.colors);
@@ -211,14 +291,18 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
     }
   };
 
-  const listed = [...visible].sort(
-    (a, b) => (missingBySource.get(b.source ?? '') ?? 0) - (missingBySource.get(a.source ?? '') ?? 0),
-  );
+  const listed = [...visible].sort((a, b) => {
+    const rankDiff =
+      regionRank(blessingSourceRegion(a.source), regionOrder) -
+      regionRank(blessingSourceRegion(b.source), regionOrder);
+    if (rankDiff !== 0) return rankDiff;
+    return (missingBySource.get(b.source ?? '') ?? 0) - (missingBySource.get(a.source ?? '') ?? 0);
+  });
   const scopeLabel =
     planMode === 'all'
-      ? `全收集 · ${number(sets.length)} 个套组`
+      ? `全收集 · ${number(scopeSetsCount)} 个套组`
       : isPower
-        ? `战力 · ${number(sets.length * slots.length)} 个种类部件`
+        ? `战力 · ${number(scopeSetsCount * slots.length)} 个种类部件`
         : `自选 · ${number(scopeSetsCount)} 个套组`;
 
   const time = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false });
@@ -281,10 +365,19 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
     });
   if (rewardPending)
     notices.push({ tone: 'warn', text: '上次刷取结果待核对，已收藏颜色保留，下次全收集会先处理仓库。' });
-  const remaining = scopeTarget - scopeOwned;
+  const remaining = effectiveRemaining;
+  const scopeRainbowTarget = Math.max(0, scopeRainbowTotal - rainbowReserve);
   const advice = !progress.known
     ? undefined
-    : needBling
+    : remaining <= 0
+      ? {
+          title: rainbowReserve > 0 && scopeRainbowMissing > 0 ? '已达预留目标' : '所选范围已收齐',
+          detail:
+            rainbowReserve > 0 && scopeRainbowMissing > 0
+              ? `普通色已全齐，剩余最后 ${number(scopeRainbowMissing)} 个彩色已按直彩预留（${number(rainbowReserve)} 个）停手，留待手动直彩；体力可交给下一项。`
+              : '可以把体力用在其他目标了。',
+        }
+      : needBling
       ? {
           warn: true,
           title: '刷噗灵',
@@ -386,6 +479,64 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
             <>只追勾选套组的缺色，收齐后交给顺序里的下一项，已选 {number(scopeSetsCount)} 个套组。</>
           )
         }
+        scopeRow={
+          !isPower
+            ? {
+                label: '直彩预留',
+                content: (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <div className="inline-flex items-center gap-1">
+                      <span className="text-xs text-text-secondary">最后</span>
+                      <button
+                        type="button"
+                        aria-label="减少直彩预留数量"
+                        disabled={rainbowReserve <= 0}
+                        onClick={() => saveRainbowReserve(rainbowReserve - 1)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md border border-border bg-bg-primary text-xs font-medium text-text-secondary hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        −
+                      </button>
+                      <input
+                        type="number"
+                        min={0}
+                        max={scopeRainbowTotal || 99}
+                        aria-label="预留彩色缺口数量"
+                        value={rainbowReserve}
+                        onChange={(e) => saveRainbowReserve(Number(e.target.value) || 0)}
+                        className="w-12 rounded-md border border-border bg-bg-primary px-1.5 py-0.5 text-center text-xs tabular-nums outline-none focus:border-accent"
+                      />
+                      <button
+                        type="button"
+                        aria-label="增加直彩预留数量"
+                        disabled={scopeRainbowTotal > 0 && rainbowReserve >= scopeRainbowTotal}
+                        onClick={() => saveRainbowReserve(rainbowReserve + 1)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md border border-border bg-bg-primary text-xs font-medium text-text-secondary hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                      <span className="text-xs text-text-secondary">个彩色即停手</span>
+                    </div>
+                    <span className="min-w-44 flex-1 text-xs leading-5 text-text-secondary">
+                      {rainbowReserve > 0
+                        ? `普通色全齐且彩色刷到 ${number(scopeRainbowTarget)} / ${number(scopeRainbowTotal)}（留最后 ${number(rainbowReserve)} 个给满级直变彩色道具）即视为收齐并自动停手。`
+                        : '适配 3.0 稀缺「满级闪光直变彩色」道具：留出最后几个高成本彩色手动补齐，设为 0 则追至全彩。'}
+                    </span>
+                  </div>
+                ),
+              }
+            : undefined
+        }
+        regionRow={{
+          label: '地区规划',
+          content: (
+            <CollectionRegionFilter
+              value={materials.blessing_regions}
+              mode={planMode}
+              counts={regionCounts}
+              onChange={saveRegions}
+            />
+          ),
+        }}
         queueStatus={
           <>
             {isFarmOnly ? '只刷胚子' : '全流程托管'} ·{' '}
@@ -425,6 +576,20 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
                     aria-label="搜索套组或副本"
                   />
                 </label>
+                <select
+                  aria-label="地区"
+                  className={planField}
+                  value={listRegion}
+                  onChange={(e) => {
+                    setListRegion(e.target.value as typeof listRegion);
+                    setLimit(30);
+                  }}
+                >
+                  <option value="all">全部地区</option>
+                  {ALL_REGIONS.map((reg) => (
+                    <option key={reg} value={reg}>{REGION_META[reg].label}（{REGION_META[reg].version}）</option>
+                  ))}
+                </select>
                 <Segmented
                   label="筛选收集状态"
                   value={effectiveFilter}
@@ -486,7 +651,7 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
                     </p>
                     <p className="truncate text-[11px] text-text-muted">
                       {set.source}
-                      {set.source === scopeNext?.[0] && !needBling && inScope(set.name) ? ' · 今日推荐' : ''}
+                      {set.source === scopeNext?.[0] && !needBling && inScope(set) ? ' · 今日推荐' : ''}
                     </p>
                   </div>
                   <div className="flex min-w-0 flex-1 flex-wrap justify-around gap-x-2 gap-y-1">
@@ -520,21 +685,37 @@ export function BlessingProgressPanel({ refreshToken }: { refreshToken: number }
               <div className="space-y-3 p-4">
                 <p className="flex items-baseline gap-2">
                   <strong className="text-3xl font-semibold tabular-nums">{progress.known ? scopeOwned : '—'}</strong>
-                  <span className="text-sm text-text-secondary tabular-nums">/ {scopeTarget || '—'} {isPower ? '种' : '色'}</span>
+                  <span className="text-sm text-text-secondary tabular-nums">
+                    / {effectiveScopeTarget || '—'} {isPower ? '种' : '色'}
+                  </span>
+                  {rainbowReserve > 0 && (
+                    <span className="rounded bg-accent/10 px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                      预留 {rainbowReserve} 彩
+                    </span>
+                  )}
                   <span className="ml-auto text-lg font-semibold tabular-nums text-accent">
-                    {progress.known && scopeTarget ? Math.round((scopeOwned / scopeTarget) * 100) : '—'}%
+                    {progress.known && effectiveScopeTarget
+                      ? Math.min(100, Math.round(((effectiveScopeTarget - remaining) / effectiveScopeTarget) * 100))
+                      : '—'}
+                    %
                   </span>
                 </p>
                 <div className="h-1.5 overflow-hidden rounded-full bg-border">
                   <div
-                    className={clsx('h-full rounded-full transition-[width]', scopeTarget && scopeOwned === scopeTarget ? 'bg-success' : 'bg-accent')}
-                    style={{ width: `${scopeTarget ? (scopeOwned / scopeTarget) * 100 : 0}%` }}
+                    className={clsx('h-full rounded-full transition-[width]', effectiveScopeTarget && remaining <= 0 ? 'bg-success' : 'bg-accent')}
+                    style={{
+                      width: `${effectiveScopeTarget ? Math.min(100, ((effectiveScopeTarget - remaining) / effectiveScopeTarget) * 100) : 0}%`,
+                    }}
                   />
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <Tile label="收齐套组" value={`${scopeComplete} / ${scopeSetsCount}`} />
                   <Tile label="收齐部位（全部）" value={`${completeParts} / ${sets.length * 3}`} />
-                  <Tile label="彩色（全部）" value={`${rainbowOwned} / ${rainbowTotal}`} />
+                  <Tile
+                    label={rainbowReserve > 0 ? '彩色（范围内）' : '彩色（全部）'}
+                    value={rainbowReserve > 0 ? `${scopeRainbowOwned} / ${scopeRainbowTarget}` : `${rainbowOwned} / ${rainbowTotal}`}
+                    detail={rainbowReserve > 0 ? `总计 ${scopeRainbowTotal}，预留 ${rainbowReserve}` : undefined}
+                  />
                 </div>
                 {planMode === 'selected' && !scopeSetsCount && (
                   <p className="text-xs text-text-secondary">在左侧勾选想追全的套组，这里会显示所选范围的进度与推荐副本。</p>

@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Flame,
   GripVertical,
   Hammer,
   Info,
@@ -27,6 +28,7 @@ import type { QueueGoalEstimate } from '@/services/realmForecast';
 import { collectionKey, collectionSlots, getBlessingProgress } from '@/utils/blessingProgress';
 import { RENEWAL_SCOPE_OPTIONS } from '@/services/scoring/dominance';
 import { useWardrobePlanStore } from '@/services/scoring/wardrobePlanStore';
+import { regionSummaryBadge } from '@/services/collectionRegions';
 import { getInterfaceLangKey } from '@/i18n';
 import {
   DEFAULT_REALM_OPTION_KEYS,
@@ -51,6 +53,7 @@ import { SwitchTrack } from './ui/SwitchTrack';
 
 export const REALM_QUEUE_CARD_ID = 'realm-queue-card';
 const GOAL_INFO: Record<RealmGoal, { icon: typeof Shirt; detail: string; tab?: CollectionTab }> = {
+  fearless: { icon: Flame, detail: '魔物试炼每日 3 次（20 体力/次），未解锁或未首通时自动跳过' },
   weekly: { icon: CalendarClock, detail: '本周有挑战次数时，按顺序各挑战所选关卡一次' },
   renewal: { icon: Shirt, detail: '按「焕新」计划优先补泡泡与纯真丝线，最后补噗灵', tab: 'renewal' },
   crafting: { icon: Hammer, detail: '按「制衣」计划刷魔物试炼晶石', tab: 'crafting' },
@@ -112,29 +115,39 @@ function RightEstimate({ estimate, computing }: { estimate: QueueGoalEstimate; c
 
   if (estimate.status === 'done' || (energy === 0 && days === 0)) {
     const mainLabel =
-      estimate.goal === 'weekly'
-        ? '本周已完成 · 0 体力'
-        : '已备齐 · 0 体力 · 0 天';
+      estimate.goal === 'fearless'
+        ? (estimate.dailyPerDay === 0 ? '自动跳过 · 0 体力' : '今日已完成 · 0 体力')
+        : estimate.goal === 'weekly'
+          ? '本周已完成 · 0 体力'
+          : '已备齐 · 0 体力 · 0 天';
     const subLabel =
-      estimate.goal === 'weekly'
-        ? `每周固定 ${estimate.weeklyPerWeek ?? 0} 体力`
-        : estimate.note || (estimate.enabled ? '已完成当前目标' : '当前未开启');
+      estimate.goal === 'fearless'
+        ? (estimate.dailyPerDay ? `每日固定 ${estimate.dailyPerDay} 体力` : (estimate.note || '未解锁或未首通'))
+        : estimate.goal === 'weekly'
+          ? `每周固定 ${estimate.weeklyPerWeek ?? 0} 体力`
+          : estimate.note || (estimate.enabled ? '已完成当前目标' : '当前未开启');
     return (
       <div className="flex w-[124px] shrink-0 flex-col justify-center text-right tabular-nums sm:w-[144px]" title={tooltip}>
         <span className={clsx('truncate text-[11px] font-medium', estimate.enabled ? 'text-success' : 'text-text-muted')}>
           {mainLabel}
         </span>
         <span className="truncate text-[10px] text-text-muted">
-          {!estimate.enabled && estimate.goal === 'weekly' ? `未开启 · ${subLabel}` : subLabel}
+          {!estimate.enabled && (estimate.goal === 'weekly' || estimate.goal === 'fearless') ? `未开启 · ${subLabel}` : subLabel}
         </span>
       </div>
     );
   }
 
   const daysText = days === null ? '10 年以上' : `约 ${days} 天`;
-  const mainText = `${compactNumber(energy)} 体力 · ${daysText}`;
+  const mainText =
+    estimate.goal === 'fearless'
+      ? `${compactNumber(energy)} 体力 · 今日`
+      : `${compactNumber(energy)} 体力 · ${daysText}`;
   const subParts: string[] = [];
-  if (estimate.goal === 'weekly' && estimate.weeklyPerWeek != null) {
+  if (estimate.goal === 'fearless' && estimate.dailyPerDay != null) {
+    if (!estimate.enabled) subParts.push('未开启');
+    subParts.push(`每日固定 ${estimate.dailyPerDay} 体力`);
+  } else if (estimate.goal === 'weekly' && estimate.weeklyPerWeek != null) {
     if (!estimate.enabled) subParts.push('未开启');
     subParts.push(`每周固定 ${estimate.weeklyPerWeek} 体力`);
   } else {
@@ -464,8 +477,27 @@ export function RealmQueueCard({
   const fallbackName = FALLBACK_LABELS[fallback] ?? fallback;
   const fallbackTitle = targetShort ? `默认副本 · ${fallbackName}（${targetShort}）` : `默认副本 · ${fallbackName}`;
 
-  const { renewal, crafting, queueSummary, glowComputing } = useRealmForecast({ optionValues: values });
+  const { fearless, renewal, crafting, blessing, queueSummary, glowComputing } = useRealmForecast({ optionValues: values });
+  const fearlessDetail =
+    fearless.status === 'not_unlocked'
+      ? '魔物试炼未检测到「无畏心芒试炼」（未解锁 3.0 时自动跳过）'
+      : fearless.status === 'quick_locked'
+        ? '尚未首次通关「无畏心芒试炼」，无法快速挑战（自动跳过）'
+        : fearless.todayKnown
+          ? `魔物试炼每日 ${fearless.totalDailyCap} 次（20 体力/次）· 今日剩余 ${fearless.remainingToday}/${fearless.totalDailyCap}`
+          : GOAL_INFO.fearless.detail;
+  const materials = useWardrobePlanStore((state) => state.materials);
   const modeLabelOf = (m: string) => (m === 'power' ? '战力' : m === 'selected' ? '自选' : '全收集');
+  const renewalRegionBadge = regionSummaryBadge(materials.renewal_regions, renewal.mode);
+  const craftingRegionBadge = regionSummaryBadge(materials.crafting_regions, crafting.mode);
+  const blessingRegionBadge = regionSummaryBadge(materials.blessing_regions, blessing.planMode);
+  const glowDetailWithRegion = [
+    blessingRegionBadge,
+    blessing.rainbowReserve > 0 ? `预留 ${blessing.rainbowReserve} 彩` : null,
+    glowDetail,
+  ]
+    .filter(Boolean)
+    .join('｜');
   const renewalScopeLabel =
     RENEWAL_SCOPE_OPTIONS.find((item) => item.id === (renewal.renewalScope ?? 'all'))?.label ?? '全部星级';
   const renewalDetail =
@@ -477,6 +509,7 @@ export function RealmQueueCard({
             : renewal.mode === 'selected'
               ? '自选'
               : `${modeLabelOf(renewal.mode)}·${renewalScopeLabel}`,
+          renewalRegionBadge,
           (renewal.priorityPendingCount ?? 0) > 0 ? `搭配优先 ${renewal.priorityPendingCount} 件` : null,
           renewal.nextTarget
             ? `下轮：${renewal.nextTarget.name}（${renewal.nextTarget.sourceLabel}）`
@@ -491,6 +524,7 @@ export function RealmQueueCard({
           crafting.mode === 'selected'
             ? '自选'
             : `${modeLabelOf(crafting.mode)}·${crafting.scope === 'suits' ? '仅成套' : '全部设计图'}`,
+          craftingRegionBadge,
           crafting.nextTarget
             ? `下轮：${crafting.nextTarget.name}（${crafting.nextTarget.sourceLabel}）`
             : crafting.energy === 0 && crafting.allTrackedEnergy > 0
@@ -562,15 +596,17 @@ export function RealmQueueCard({
                   estimate={queueSummary.goals[entry.goal]}
                   computing={glowComputing}
                   detailOverride={
-                    entry.goal === 'weekly'
-                      ? weeklyDetail
-                      : entry.goal === 'glow'
-                        ? glowDetail
-                        : entry.goal === 'renewal'
-                          ? renewalDetail
-                          : entry.goal === 'crafting'
-                            ? craftingDetail
-                            : undefined
+                    entry.goal === 'fearless'
+                      ? fearlessDetail
+                      : entry.goal === 'weekly'
+                        ? weeklyDetail
+                        : entry.goal === 'glow'
+                          ? glowDetailWithRegion
+                          : entry.goal === 'renewal'
+                            ? renewalDetail
+                            : entry.goal === 'crafting'
+                              ? craftingDetail
+                              : undefined
                   }
                   warn={entry.goal === 'glow' && glowIndex >= 0 && glowIndex < enabled.length - 1}
                   expanded={drawerGoal ? openDrawers[drawerGoal] : false}
@@ -741,7 +777,7 @@ export function RealmCollectionWorkflow({
           ? isPowerBlessing
             ? `五星闪光已收集 ${kindDone} / ${kindTotal} 个种类（战力模式）。`
             : `五星闪光已收集 ${progress.owned.size} / ${progress.target} 个颜色。`
-          : '尚无闪光记录。第一次运行前请清除祝福闪光仓库的筛选，会先读取或整理全部闪光。'}
+          : '尚无闪光记录。第一次运行会先读取或整理全部闪光。'}
       </p>
       {workflow === 'Managed' && reserveBling > 0 && (
         <p className="text-text-secondary">已设置保留噗灵：{reserveBling.toLocaleString()}（升级后噗灵不会低于该数值）。</p>

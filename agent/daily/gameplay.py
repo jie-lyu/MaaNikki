@@ -14,7 +14,7 @@ from adventure_report import lookup_monster_drop, normalize_item_name, try_recor
 
 class Gameplay:
     # Minimum energy for one challenge, not the selected batch's total cost.
-    MIN_ENERGY = {"jihua": 10, "bless": 40, "monster": 40, "weekly": 60}
+    MIN_ENERGY = {"jihua": 10, "bless": 40, "monster": 40, "weekly": 60, "fearless": 20}
     PARADISE_CLAIM_LIMIT = 5
     REALM_LEVEL_ROI = [145, 90, 410, 600]
     # Region accordion headers ("心愿原野" / "伊赞之土") have no left icon and sit at x=90..255.
@@ -28,6 +28,7 @@ class Gameplay:
         self.jihua_exhausted = False
         self.jihua_material_capped = False
         self.quick_unavailable = False
+        self.blessing_overflow = False
         self._last_jihua_quote = None
 
     def read_energy(self):
@@ -88,6 +89,176 @@ class Gameplay:
         record = re.sub(r"\s+", "", self.rt.text([740, 310, 360, 60], image=image) or "")
         return bool(re.search(r"最佳[时時][间間][记記][录錄][：:]?暂无", record))
 
+    def fearless_state(self, image=None):
+        """Read remaining/total daily quota and energy on the selected 无畏心芒试炼 page."""
+        image = self.rt.capture() if image is None else image
+        if image is None:
+            return None, None, None
+        ready = self.rt.recognize("MaaNikki_Monster_PageReady", image=image)
+        if not ready or not ready.hit:
+            return None, None, None
+        quota = self.rt.text([890, 580, 340, 65], image=image)
+        match = re.search(r"(\d+)\s*[/／]\s*(\d+)", quota)
+        remaining, total = None, None
+        if match:
+            cur, cap = map(int, match.groups())
+            if 0 <= cur <= cap <= 10 and cap > 0:
+                remaining, total = cur, cap
+        raw_energy = self.rt.text([1100, 15, 150, 50], image=image)
+        match = re.search(r"(\d+)\s*[/／]\s*(\d+)", raw_energy)
+        energy = None
+        if match:
+            cur, cap = map(int, match.groups())
+            if 0 <= cur <= 9999 and 0 < cap <= 9999:
+                energy = cur
+        self.rt.evidence.observe("fearless_state", remaining=remaining, total=total, energy=energy)
+        return remaining, total, energy
+
+    def fearless_quick_challenge_locked(self, image=None):
+        """Return True when 无畏心芒试炼 has never been first-cleared (quick challenge locked)."""
+        image = self.rt.capture() if image is None else image
+        if image is None:
+            return False
+        ready = self.rt.recognize("MaaNikki_Monster_PageReady", image=image)
+        if not ready or not ready.hit:
+            return False
+        record = re.sub(r"\s+", "", self.rt.text([740, 310, 360, 60], image=image) or "")
+        return bool(re.search(r"最佳[时時][间間][记記][录錄][：:]?暂无", record))
+
+    def _find_fearless_child_box(self, frame, header_box):
+        """Locate the clickable trial row directly below a 无畏心芒 accordion header."""
+        hx, hy, hw, hh = header_box
+        # First prefer an explicit child row mentioning 无畏心芒 or 今日剩余 below the header.
+        child_res = self.rt.recognize(
+            "MaaNikki_Daily_OCR",
+            {"roi": self.REALM_HEADER_ROI, "expected": r"无畏心芒|今日剩[余餘]"},
+            image=frame,
+        )
+        child_items = list(getattr(child_res, "filtered_results", None) or []) if child_res and child_res.hit else []
+        below_explicit = sorted(
+            (list(item.box) for item in child_items if item.box[1] >= hy + max(24, hh)),
+            key=lambda b: (b[1], b[0]),
+        )
+        if below_explicit:
+            return below_explicit[0]
+        # Otherwise pick the first non-header trial label directly below the header
+        # in the level column (above the next region header / boss group).
+        scan_top = min(670, hy + hh + 6)
+        scan_h = max(0, min(140, 685 - scan_top))
+        if scan_h < 20:
+            return None
+        below_res = self.rt.recognize(
+            "MaaNikki_Daily_OCR",
+            {"roi": [self.REALM_LEVEL_ROI[0], scan_top, self.REALM_LEVEL_ROI[2], scan_h], "expected": ".+"},
+            image=frame,
+        )
+        below_items = list(getattr(below_res, "filtered_results", None) or []) if below_res and below_res.hit else []
+        region_pat = re.compile(r"产出[：:]|心愿原野|[伊尹]赞之土|西西亚")
+        candidates = []
+        for item in below_items:
+            txt = re.sub(r"\s+", "", getattr(item, "text", "") or "")
+            if not txt or region_pat.search(txt):
+                continue
+            candidates.append(list(item.box))
+        candidates.sort(key=lambda b: (b[1], b[0]))
+        return candidates[0] if candidates else None
+
+    def select_fearless_level(self):
+        """Select 无畏心芒试炼 in 魔物试炼幻境.
+
+        Returns ``'selected'``, ``'not_unlocked'``, or ``'failed'``.
+        """
+        frame = self.rt.capture()
+        if frame is None:
+            return "failed"
+        if not self.rt.hit("MaaNikki_Monster_PageReady", image=frame):
+            return "failed"
+        title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
+        if "无畏心芒" in title_text:
+            return "selected"
+
+        # Scroll to the very top of 魔物试炼幻境 where 无畏心芒试炼 always sits when unlocked.
+        frame = self._scroll_realm_to_top()
+        if frame is None or not self.rt.hit("MaaNikki_Monster_PageReady", image=frame):
+            return "failed"
+        title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
+        if "无畏心芒" in title_text:
+            return "selected"
+
+        res = self.rt.recognize(
+            "MaaNikki_Daily_OCR",
+            {
+                "roi": self.REALM_HEADER_ROI,
+                "expected": r"无畏心芒|巨石岩仔|贪婪囚鸟|魔气怪群|地缚狼首|艺变怪潮|艺蚀魔影|心愿原野|[伊尹]赞之土|西西亚|产出[：:]",
+            },
+            image=frame,
+        )
+        items = list(getattr(res, "filtered_results", None) or []) if res and res.hit else []
+        fearless_boxes = sorted(
+            (
+                list(item.box)
+                for item in items
+                if "无畏心芒" in re.sub(r"\s+", "", getattr(item, "text", "") or "")
+            ),
+            key=lambda b: (b[1], b[0]),
+        )
+        if not fearless_boxes:
+            if items:
+                return "not_unlocked"
+            return "failed"
+
+        # If both a group header and an expanded child row contain "无畏心芒",
+        # always click the lower child row rather than toggling the top header.
+        if len(fearless_boxes) >= 2 and fearless_boxes[-1][1] - fearless_boxes[0][1] >= 24:
+            if not self.ui.click_box(fearless_boxes[-1]) or not self.rt.pause(0.35):
+                return "failed"
+            if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
+                return "selected"
+
+        header_box = fearless_boxes[0]
+        chevron = self._realm_chevron_state(frame, header_box[1] - 12, header_box[1] + header_box[3] + 24)
+        # If the accordion is already expanded, click its child row directly so
+        # we don't collapse it by clicking the header.
+        if chevron == "expanded":
+            child_box = self._find_fearless_child_box(frame, header_box)
+            if child_box is not None:
+                if not self.ui.click_box(child_box) or not self.rt.pause(0.35):
+                    return "failed"
+                if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
+                    return "selected"
+
+        # Click the matched entry once: either it selects a flat row directly,
+        # or it expands a collapsed accordion header.
+        if not self.ui.click_box(header_box) or not self.rt.pause(0.45):
+            return "failed"
+        frame = self.rt.capture()
+        if frame is None:
+            return "failed"
+        title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
+        if "无畏心芒" in title_text:
+            return "selected"
+
+        # If clicking toggled an expanded header closed (chevron now collapsed),
+        # click it once more to re-expand before locating the child row.
+        after_chevron = self._realm_chevron_state(frame, header_box[1] - 12, header_box[1] + header_box[3] + 24)
+        if after_chevron == "collapsed":
+            if not self.ui.click_box(header_box) or not self.rt.pause(0.45):
+                return "failed"
+            frame = self.rt.capture()
+            if frame is None:
+                return "failed"
+            title_text = re.sub(r"\s+", "", self.rt.text([600, 90, 600, 150], image=frame) or "")
+            if "无畏心芒" in title_text:
+                return "selected"
+
+        child_box = self._find_fearless_child_box(frame, header_box)
+        if child_box is not None:
+            if not self.ui.click_box(child_box) or not self.rt.pause(0.35):
+                return "failed"
+            if self.ui.wait_page(text="无畏心芒", roi=[600, 90, 600, 150], seconds=4):
+                return "selected"
+        return "failed"
+
     def exhausted(self, allow_exhausted, energy=None):
         if self.rt.stopped:
             return False
@@ -97,11 +268,32 @@ class Gameplay:
                                 "不足一次所选挑战，本项未执行，不计入心愿完成。"))
         return allow_exhausted
 
+    def handle_blessing_overflow(self, *, frame=None, box=None):
+        """Detect and dismiss the Eureka overflow warning modal without navigating away."""
+        if self.rt.stopped:
+            return False
+        target = box if box is not None else self.ui.blessing_overflow_cancel_box(frame=frame)
+        if target is None:
+            return False
+        self.blessing_overflow = True
+        self.rt.diagnostic(
+            "realm_blessing_overflow",
+            "祝福闪光数量已超过容量上限",
+            image=frame,
+        )
+        if self.ui.dismiss_blessing_overflow(box=target) is False:
+            self.rt.log("当前祝福闪光数量已超过容量上限，且未能关闭溢出提示弹窗，本项停止。")
+            return True
+        self.rt.log("当前祝福闪光数量已超过容量上限，无法领取该幻境奖励；已取消提示弹窗，请先清理或分解祝福闪光。")
+        return True
+
     def confirm_unavailable(self, kind, allow_exhausted, cancel=None):
         """A missing/disabled button alone never proves energy exhaustion."""
         if self.rt.stopped:
             return False
         frame = self.rt.capture()
+        if kind in ("weekly", "bless") and self.handle_blessing_overflow(frame=frame):
+            return False
         shortage = bool(frame is not None and self.rt.text(
             [380, 200, 520, 340], r"(?:活跃)?能量(?:不足|不够)|体力(?:不足|不够)", image=frame))
         remaining, energy = self.weekly_state(frame) if kind == "weekly" else (None, None)
@@ -330,6 +522,7 @@ class Gameplay:
         self.level_missing = False
         self.weekly_quota_used = False
         self.weekly_quick_locked = False
+        self.blessing_overflow = False
         prefix = {"jihua": "Jihua", "bless": "Bless", "monster": "Monster", "weekly": "Weekly"}[kind]
         cancel = "MaaNikki_Weekly_Cancel" if kind == "weekly" else f"MaaNikki_{prefix}_Cancel"
         energy_before = None
@@ -409,12 +602,30 @@ class Gameplay:
                 self.invalidate_blessing_inventory("即将提交祝福闪光挑战，奖励数量待复核")
             if not self.rt.click_template(confirm):
                 return self.confirm_unavailable(kind, allow_exhausted, cancel)
-            result = self.ui.skip_reward()
+            overflow_box = None
+            def _overflow_abort():
+                nonlocal overflow_box
+                overflow_box = self.ui.blessing_overflow_cancel_box()
+                return overflow_box is not None
+            result = self.ui.skip_reward(
+                abort=_overflow_abort if kind in ("weekly", "bless") else None,
+            )
+            if overflow_box is not None:
+                self.handle_blessing_overflow(box=overflow_box)
+                return False
+            if not result and not self.rt.stopped and kind in ("weekly", "bless"):
+                if self.handle_blessing_overflow():
+                    return False
             if (not result and not self.rt.stopped and self.rt.hit(confirm)
                     and not self.rt.text([380, 200, 520, 340], r"(?:活跃)?能量(?:不足|不够)|体力(?:不足|不够)")
                     and (kind != "weekly" or self.weekly_state()[0] != 0)):
                 if self.rt.click_template(confirm):
-                    result = self.ui.skip_reward()
+                    result = self.ui.skip_reward(
+                        abort=_overflow_abort if kind in ("weekly", "bless") else None,
+                    )
+                    if overflow_box is not None:
+                        self.handle_blessing_overflow(box=overflow_box)
+                        return False
             if not result and not self.rt.stopped and (self.rt.hit(cancel) or self.rt.hit(confirm)):
                 return self.confirm_unavailable(kind, allow_exhausted,
                                                 cancel if self.rt.hit(cancel) else None)
@@ -424,6 +635,12 @@ class Gameplay:
                 self._record_realm_report(
                     kind, node, maximize=maximize, fixed_count=fixed_count,
                     energy_before=energy_before, report_prefix=report_prefix, report_task=report_task,
+                )
+            if not result and not self.rt.stopped:
+                self.rt.diagnostic(
+                    "realm_reward",
+                    "挑战奖励领取结果待确认",
+                    details={"kind": kind, "confirm": confirm, "cancel": cancel},
                 )
             self.rt.log("挑战奖励已领取。" if result else "挑战奖励领取结果待确认，请检查游戏画面。",
                         detail=bool(result and before_submit is not None))
@@ -435,6 +652,8 @@ class Gameplay:
         finally:
             if not self.rt.stopped and kind != "jihua":
                 self.ui.dismiss_realm_confirm(cancel)
+            if not self.rt.stopped and kind in ("weekly", "bless"):
+                self.ui.dismiss_blessing_overflow()
             if not entered and not self.rt.stopped:
                 returned = self.ui.calendar() if return_page == "calendar" else self.rt.main()
                 if not returned:
@@ -522,7 +741,7 @@ class Gameplay:
     def _realm_header_groups(self, frame):
         result = self.rt.recognize(
             "MaaNikki_Daily_OCR",
-            {"roi": self.REALM_HEADER_ROI, "expected": r"产出[：:]|心愿原野|[伊尹]赞之土"},
+            {"roi": self.REALM_HEADER_ROI, "expected": r"产出[：:]|心愿原野|[伊尹]赞之土|西西亚"},
             image=frame,
         )
         items = list(getattr(result, "filtered_results", None) or []) if result and result.hit else []
@@ -746,6 +965,32 @@ class Gameplay:
         except Exception:
             pass
 
+    JIHUA_WORLD_EXIT = {
+        "name": "心愿花街",
+        "province": "心愿原野",
+        "region": "花愿镇",
+        "x": 10260.861,
+        "y": 10085.844,
+    }
+
+    def leave_home_for_jihua(self):
+        from navigation.models import NavigationError, maps
+        from navigation.teleport import Teleporter
+        from navigation.vision import Locator
+
+        try:
+            with self.rt.input_guard():
+                teleporter = Teleporter(
+                    self.rt,
+                    Locator(maps(self.ui.resource)["miraland"]),
+                    inputs=self.rt.navigation_inputs,
+                )
+                teleporter.transport(self.JIHUA_WORLD_EXIT, reuse_map=True)
+            return True
+        except (NavigationError, ValueError, KeyError, OSError, RuntimeError, TypeError, cv2.error) as error:
+            self.rt.log(f"未能先传送回大世界：{error}")
+            return False
+
     def jihua(self, maximize, allow_exhausted=False, fixed_count=None, *, record_bling_stats=True):
         submitted = False
         self._last_jihua_quote = None
@@ -757,11 +1002,37 @@ class Gameplay:
                                                wait_seconds=0, verify=False)
             return submitted
 
+        def entered_or_map():
+            with self.rt.observe():
+                return bool(
+                    self.rt.hit("MaaNikki_MainDetected")
+                    or self.rt.hit("MaaNikki_Navigation_MapFeature")
+                )
+
         def steps():
-            if not self.ui.enter_page(enter, "MaaNikki_MainDetected",
-                    source="MaaNikki_Jihua_PageReady", attempts=1, seconds=30):
-                return False
-            if not self.jihua_open_table() or not self.jihua_select_target():
+            nonlocal submitted
+            for attempt in range(2):
+                if not self.ui.enter_page(enter, entered_or_map,
+                        source="MaaNikki_Jihua_PageReady", attempts=1, seconds=30):
+                    return False
+                map_redirected = bool(self.rt.hit("MaaNikki_Navigation_MapFeature"))
+                table_state = "map_redirect" if map_redirected else self.jihua_open_table()
+                if table_state == "map_redirect":
+                    # Clicking 前往 from Home (or another non-Miraland zone) opens
+                    # the Miraland world map instead of entering the realm.
+                    submitted = False
+                    if attempt == 0 and not self.rt.stopped:
+                        self.rt.log("前往素材激化幻境时打开了大地图（当前可能位于家园），正在先传送到花愿镇后重新进入。")
+                        if self.leave_home_for_jihua() and self.ui.realm("jihua"):
+                            continue
+                    if not self.rt.stopped:
+                        self.rt.diagnostic("jihua_table", "前往素材激化幻境时跳转至大地图，未能进入幻境")
+                        self.rt.log("未能进入素材激化幻境，本项停止。")
+                    return False
+                if not table_state:
+                    return False
+                break
+            if not self.jihua_select_target():
                 return False
             staged = self.jihua_stage_materials(maximize, fixed_count)
             if staged is None:
@@ -829,7 +1100,7 @@ class Gameplay:
         result = self.ui.skip_reward()
         if not result and not self.rt.stopped:
             self.rt.diagnostic("jihua_reward", "素材激化奖励领取结果待确认")
-        self.rt.log("挑战奖励已领取。" if result else "挑战奖励领取结果待确认，请检查游戏画面。")
+        self.rt.log("挑战奖励已领取。" if result else "挑战奖励领取结果待确认，请检查游戏画面。", detail=bool(result))
         return result
 
     def jihua_open_table(self):
@@ -837,9 +1108,19 @@ class Gameplay:
         # World interaction labels move with the object/camera. Use the same
         # search area as other world prompts, rather than the old sample crop.
         prompt = self.ui.feature(text=r"素\s*材\s*激\s*化\s*台", roi=INTERACTION_ROI)
+
+        def world_or_map():
+            with self.rt.observe():
+                return bool(
+                    self.rt.hit("MaaNikki_MainDetected")
+                    or self.rt.hit("MaaNikki_Navigation_MapFeature")
+                )
+
         steps = 0
         reason = "未找到素材激化台交互提示"
         for _ in range(6):
+            if self.rt.hit("MaaNikki_Navigation_MapFeature"):
+                return "map_redirect"
             # Check before the first move and allow a delayed prompt to settle
             # while stopped. Cap total movement at 2.5 seconds.
             if self.ui.wait_page(prompt, seconds=1.2):
@@ -851,15 +1132,19 @@ class Gameplay:
                 break
             if self.rt.stopped:
                 return False
+            if self.rt.hit("MaaNikki_Navigation_MapFeature"):
+                return "map_redirect"
             if steps >= 5:
                 break
             # HUD can briefly reappear before the actual loading screen starts.
             # Wait without inputs when it disappears, rather than aborting.
             if not self.rt.hit("MaaNikki_MainDetected"):
                 self.rt.log("正在等待素材激化幻境加载完成。", detail=True)
-                if not self.ui.wait_page("MaaNikki_MainDetected", seconds=30):
+                if not self.ui.wait_page(world_or_map, seconds=30):
                     reason = "等待素材激化幻境主界面恢复超时"
                     break
+                if self.rt.hit("MaaNikki_Navigation_MapFeature"):
+                    return "map_redirect"
                 # Loading may have ended beside the table; recheck its prompt
                 # before moving so arrival does not cause an unnecessary step.
                 if self.ui.wait_page(prompt, seconds=1.2):
@@ -1027,9 +1312,13 @@ class Gameplay:
             if reward or continuation:
                 if dismissed >= 15:
                     break
+                use_blank_click = dismissed >= 2 and dismissed % 2 == 1
                 dismissed += 1
                 self.rt.log("乐园构想：已识别奖励继续提示，尝试关闭奖励页面。", detail=True)
-                if not self.rt.key("skip", .5):
+                if use_blank_click:
+                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.5)):
+                        return False
+                elif not self.rt.key("skip", .5):
                     return False
             elif returned and dismissed:
                 return self.ui.wait_page(page_returned)
@@ -1064,6 +1353,7 @@ class Gameplay:
         """Retry transient OCR misses; submit a tab click only once."""
         deadline = time.monotonic()+5
         submitted = False
+        reward_dismissed = 0
         while not self.rt.stopped and time.monotonic() < deadline:
             with self.rt.observe(fresh=True):
                 reward = self.rt.hit("MaaNikki_RewardLayer")
@@ -1078,8 +1368,14 @@ class Gameplay:
                             self.monthly_diagnostic("travel", "tab_click_failed", f"{page}页签点击未完成")
                             return False
                         submitted = True
-            if reward and not self.rt.key("skip", .25):
-                return False
+            if reward:
+                use_blank_click = reward_dismissed >= 2 and reward_dismissed % 2 == 1
+                reward_dismissed += 1
+                if use_blank_click:
+                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.25)):
+                        return False
+                elif not self.rt.key("skip", .25):
+                    return False
             if not self.rt.pause(.1):
                 return False
         self.monthly_diagnostic("travel", "tab_unconfirmed", f"{page}页签切换待确认")
@@ -1098,7 +1394,11 @@ class Gameplay:
                 settled = 0
                 if dismissed >= 15:
                     break
-                if not self.rt.key("skip", .25):
+                use_blank_click = dismissed >= 2 and dismissed % 2 == 1
+                if use_blank_click:
+                    if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.25)):
+                        return False
+                elif not self.rt.key("skip", .25):
                     return False
                 dismissed += 1
             elif returned:
@@ -1119,7 +1419,8 @@ class Gameplay:
                     and (self.rt.hit("MaaNikki_Monthly_ParadiseClaim")
                          or self.rt.hit("MaaNikki_Monthly_ParadiseClaimEmpty")
                          or self.rt.hit("MaaNikki_Monthly_ParadiseTaskOngoing")
-                         or self.rt.hit("MaaNikki_Monthly_ParadiseTaskCompleted")))
+                         or self.rt.hit("MaaNikki_Monthly_ParadiseTaskCompleted")
+                         or self.rt.hit("MaaNikki_Monthly_ParadiseTaskFull")))
 
     def paradise_claim_state(self, claim):
         """Read the claim button; progress and the button can update after a reward closes."""
@@ -1127,12 +1428,13 @@ class Gameplay:
             with self.rt.observe(fresh=True):
                 if self.rt.hit(claim):
                     return "available"
-                # With no claimable rewards, Paradise can show only ongoing-task
-                # or completed-task glyphs and omit the bottom claim button.
+                # With no claimable rewards, Paradise can show only ongoing-task,
+                # completed-task, or weekly-cap "(已满)" rows and omit the bottom claim button.
                 if attempt == 2 and (self.ui.page_matches("MaaNikki_Monthly_ParadiseReady")
                                      and (self.rt.hit("MaaNikki_Monthly_ParadiseClaimEmpty")
                                           or self.rt.hit("MaaNikki_Monthly_ParadiseTaskOngoing")
-                                          or self.rt.hit("MaaNikki_Monthly_ParadiseTaskCompleted"))
+                                          or self.rt.hit("MaaNikki_Monthly_ParadiseTaskCompleted")
+                                          or self.rt.hit("MaaNikki_Monthly_ParadiseTaskFull"))
                                      and not self.rt.hit("MaaNikki_RewardLayer")
                                      and not self.rt.hit("MaaNikki_Monthly_ParadiseReward")
                                      and not self.rt.hit("MaaNikki_Monthly_ParadiseContinue")):

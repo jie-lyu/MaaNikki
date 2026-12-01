@@ -27,6 +27,17 @@ class NavigationMapMismatchError(NavigationError):
         self.expected_title = expected_title
 
 
+class NavigationLockedError(NavigationError):
+    """Target map region or teleport spire is not yet unlocked on this account."""
+
+    def __init__(self, message, *, kind="", map_id="", region="", name=""):
+        super().__init__(message)
+        self.kind = str(kind or "")
+        self.map_id = str(map_id or "")
+        self.region = str(region or "")
+        self.name = str(name or "")
+
+
 MINIMAP_POSITION_SCORE = .55
 # Coordinates use pixel edges, shared by native sampling and reference crops.
 # Paired player-centered maps place the minimap arrow pivot at (181, 124) in 1080p.
@@ -84,6 +95,11 @@ class Point:
     jump: bool = False
     action: str = ""
     params: dict | None = None
+    jump_mode: str = ""
+
+    @property
+    def single_jump(self) -> bool:
+        return bool(self.jump and self.jump_mode == "single")
 
 
 @dataclass(frozen=True)
@@ -100,11 +116,16 @@ class Route:
 def parse_route(value: dict, name: str | None = None) -> Route:
     if value.get("schema_version") not in (2, 3):
         raise NavigationError("路线格式不支持。")
-    points = tuple(
-        Point(float(point["x"]), float(point["y"]), float(point.get("radius", 3)),
-              bool(point.get("jump", False)), point.get("action", ""), point.get("params", {}))
-        for point in value["points"]
-    )
+    parsed = []
+    for point in value["points"]:
+        jump = bool(point.get("jump", False))
+        raw_mode = str(point.get("jump_mode") or "").strip().lower()
+        jump_mode = raw_mode if (jump and raw_mode in {"single", "float"}) else ("float" if jump else "")
+        parsed.append(Point(
+            float(point["x"]), float(point["y"]), float(point.get("radius", 3)),
+            jump, point.get("action", ""), point.get("params", {}), jump_mode=jump_mode,
+        ))
+    points = tuple(parsed)
     if not points:
         raise NavigationError("路线没有途经点。")
     return Route(value["id"], value["map"], points,

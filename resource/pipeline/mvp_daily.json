@@ -37,10 +37,10 @@
   "MaaNikki_Zhaoxi_Score": {
     "recognition": "OCR",
     "roi": [
-      1165,
-      549,
-      66,
-      20
+      1085,
+      140,
+      62,
+      350
     ],
     "only_rec": true,
     "expected": "^(0|[1-5]00)$",
@@ -55,7 +55,7 @@
     "recognition": "DirectHit",
     "action": "Custom",
     "custom_action": "nikki.collect_starlight_crystals",
-    "custom_action_param": {"route": false, "tree": false}
+    "custom_action_param": {"route": false, "tree": false, "drain_storage": false}
   },
   "MaaNikki_Xinghai": {
     "recognition": "DirectHit",
@@ -87,10 +87,10 @@
   "MaaNikki_Xinghai_Score": {
     "recognition": "OCR",
     "roi": [
-      1178,
-      537,
-      40,
-      20
+      1085,
+      140,
+      62,
+      350
     ],
     "only_rec": true,
     "expected": "^(0|[1-5]00)$",
@@ -391,6 +391,18 @@
     ],
     "template": "game/monthly/paradise_task_completed.png",
     "threshold": 0.85,
+    "action": "DoNothing",
+    "next": []
+  },
+  "MaaNikki_Monthly_ParadiseTaskFull": {
+    "recognition": "OCR",
+    "roi": [
+      1020,
+      155,
+      140,
+      425
+    ],
+    "expected": "已满",
     "action": "DoNothing",
     "next": []
   },

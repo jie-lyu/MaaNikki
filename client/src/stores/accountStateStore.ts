@@ -65,6 +65,13 @@ export interface WeeklyRealmObservation {
   completed_targets?: string[];
   observed_at?: string;
 }
+export interface FearlessTrialObservation {
+  game_day?: string;
+  remaining?: number | null;
+  total?: number;
+  status?: 'available' | 'completed' | 'not_unlocked' | 'quick_locked';
+  observed_at?: string;
+}
 export interface MaterialHistoryPoint {
   renewal_energy?: number;
   crafting_energy?: number;
@@ -83,8 +90,28 @@ export interface AccountView {
       scanned_cards?: number;
       matched_groups?: number;
       unmatched_count?: number;
+      pending_review?: {
+        id: string;
+        part: string;
+        part_name?: string;
+        ocr_name?: string;
+        level?: number;
+        renewed?: boolean;
+        style?: number | null;
+      }[];
     };
   };
+  infinite_heart?: {
+    last_scan?: {
+      updated_at?: string;
+      complete?: boolean;
+      scanned_shards?: number[];
+      currencies?: Record<string, number>;
+      bling?: number | null;
+      nodes?: Record<string, { state: string; level?: number }>;
+    };
+    overrides?: Record<string, { state: string; level?: number }>;
+  } | null;
   account_key?: string | null;
   uid?: string | null;
   updated_at?: string | null;
@@ -95,6 +122,7 @@ export interface AccountView {
     collection_history?: Record<string, { owned: number }>;
     material_history?: Record<string, MaterialHistoryPoint>;
     weekly_realm?: WeeklyRealmObservation;
+    fearless_trial?: FearlessTrialObservation;
     pearpal_notebook?: PearpalNotebookObservation;
     giant_meteor?: {
       game_day: string;
@@ -123,6 +151,7 @@ export interface AccountView {
 
 const requiredItems: Record<string, string[]> = {
   weekly_free_gifts: ['虹迹赠礼', '芳馨赠礼', '星实置业之礼'],
+  weekly_home_shop: ['能量结晶', '闪亮泡泡'],
   monthly_crystal_exchange: ['启示水晶', '共鸣水晶'],
   crown: ['challenge'],
 };
@@ -131,7 +160,7 @@ export function gameDay(now = Date.now()): Date {
 }
 export function periodKey(task: string, now = Date.now()): string {
   const day = gameDay(now);
-  if (task === 'weekly_free_gifts') {
+  if (task === 'weekly_free_gifts' || task === 'weekly_home_shop') {
     day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7);
     return day.toISOString().slice(0, 10);
   }
@@ -158,16 +187,30 @@ export function crownAwardsClaimed(data: AccountView | null): boolean {
     awards.claimed_stars >= progress.stars && awards.claimed_stars <= progress.total &&
     Number.isFinite(Date.parse(awards.confirmed_at)));
 }
-export function periodCompleted(data: AccountView | null, task: string, targetStars = 12): boolean {
+export function periodCompleted(
+  data: AccountView | null,
+  task: string,
+  targetStars = 12,
+  optionValues?: Record<string, OptionValue>,
+): boolean {
   if (task === 'crown') {
     const progress = crownProgress(data);
     return progress !== null && progress.stars >= targetStars && crownAwardsClaimed(data);
   }
-  const required = requiredItems[task];
+  let required = requiredItems[task];
+  if (task === 'weekly_home_shop' && optionValues?.HomeShopItems?.type === 'checkbox') {
+    const cases = optionValues.HomeShopItems.caseNames;
+    required = [
+      ...(cases.includes('EnergyCrystal') ? ['能量结晶'] : []),
+      ...(cases.includes('ShinyBubbles') ? ['闪亮泡泡'] : []),
+    ];
+    if (required.length === 0) return false;
+  }
   const record = data?.tasks?.[task];
   const outcomes: Record<string, string[]> = {
-    weekly_free_gifts: ["claimed", "sold_out"],
-    monthly_crystal_exchange: ["exchanged", "already_exchanged", "sold_out"],
+    weekly_free_gifts: ['claimed', 'sold_out'],
+    weekly_home_shop: ['purchased', 'sold_out'],
+    monthly_crystal_exchange: ['exchanged', 'already_exchanged', 'sold_out'],
   };
   return Boolean(required && record?.period === periodKey(task) && required.every((key) =>
     record.items?.[key] && outcomes[task].includes(record.items[key].outcome) &&
@@ -175,7 +218,11 @@ export function periodCompleted(data: AccountView | null, task: string, targetSt
 }
 export function periodTaskLabel(task: string, completed: boolean, selected: boolean): string | null {
   if (!requiredItems[task]) return null;
-  const period = task === 'crown' ? '本期' : task === 'weekly_free_gifts' ? '本周' : '本月';
+  const period = task === 'crown'
+    ? '本期'
+    : (task === 'weekly_free_gifts' || task === 'weekly_home_shop')
+      ? '本周'
+      : '本月';
   return completed ? `${period}已完成` : selected ? `${period}将运行` : `${period}未勾选`;
 }
 

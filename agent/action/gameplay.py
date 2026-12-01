@@ -89,6 +89,9 @@ class GameplayAction(CustomAction):
                     return shop.run(runtime) and not runtime.stopped
                 from daily.shop import WeeklyShop
                 return WeeklyShop(runtime).run()
+            if kind == "weekly_home_shop":
+                from daily.home_shop import WeeklyHomeShop
+                return WeeklyHomeShop(runtime, options).run()
             if kind == "monthly_exchange":
                 from daily.monthly_exchange import MonthlyExchange
                 return MonthlyExchange(runtime).run()
@@ -130,4 +133,21 @@ class GameplayAction(CustomAction):
                 from host import capabilities, game_backend
                 if not capabilities(game_backend()).touch_actions_only:  # Android flows return to the HUD themselves
                     runtime.main()
+            return False
+
+
+@agent_action("nikki.weekly_home_shop")
+class WeeklyHomeShopAction(CustomAction):
+    def run(self, context, argv):
+        runtime = Executors(context)
+        try:
+            options = parse_custom_param(argv.custom_action_param)
+            from daily.home_shop import WeeklyHomeShop
+            return WeeklyHomeShop(runtime, options).run()
+        except TaskStopped:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, cv2.error) as error:
+            runtime.log(f"任务未完成：{error}。")
+            if not runtime.stopped:
+                runtime.main()
             return False
