@@ -412,6 +412,7 @@
     "MacOSBackendTests.test_runtime_native_actions_carry_controller_key_codes",
     "MacOSBackendTests.test_scene_buttons_go_through_the_unit_from_patch_level_3",
     "MacOSBackendTests.test_target_focus_and_existence",
+    "MacOSBackendTests.test_target_never_reports_a_hang_and_its_details_are_window_state",
     "MacOSBackendTests.test_target_verifies_bundle_id_and_trimmed_title",
     "MacOSPreviewPathTests.test_macos_releases_through_the_controller_after_focus_loss",
     "MacOSPreviewPathTests.test_mailbox_claim_on_macos_sends_one_centred_click_without_hover",
