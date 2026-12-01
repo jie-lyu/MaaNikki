@@ -619,7 +619,9 @@ class FakeFrame:
 
     def __call__(self, node, override=None):
         from types import SimpleNamespace
-        if node in self.nodes or node in probe.SURVEY_NODES:
+        a = probe._android().actions
+        # also the quit and modal vetoes confirm_shortcut runs on a shortcut's confirming frame (a miss by default)
+        if node in self.nodes or node in probe.SURVEY_NODES or node in (a.QUIT_TITLE, a.QUIT_CANCEL, a.MODAL_CLOSE):
             box = self.nodes.get(node)
             return SimpleNamespace(hit=box is not None, box=box, best_result=None)
         if node != probe._android().actions.EXPOSED_TEXT:

@@ -202,56 +202,40 @@ def hud_label_row(text: str) -> bool:
 WORD_EDGE = 6  # a word read in a window counts only when its box stays this far inside the window (not clipped)
 
 
-def locate_word(recognize, line_text: str, line_box, start: int, word: str, hints: dict | None = None):
+def locate_word(recognize, line_text: str, line_box, start: int, word: str):
     """The box of ``word`` (at character ``start`` of an OCR line of HUD labels) read on its own by OCR in windows
     of the line, or None when no window reads it whole. A window counts only when it reads exactly the word and the
     word's box stays WORD_EDGE inside the window's right side (and its left side, for a word inside the line), so a
     glyph cut by the window cannot make the word look shorter than it is. A word at the start of the line keeps the
-    line's left edge.
-
-    ``hints`` (optional, shared by the deciding and the confirming call of one tap): the window ``(left, width)``
-    that read ``word`` is stored under the word, and a later call tries first the window of its own search that is
-    nearest that one (the same window on an unchanged line), then the rest in the usual order. Only the order
-    changes: the windows tried are this line's own and each counts by the same conditions."""
+    line's left edge."""
     x, y, w, h = [int(v) for v in line_box]
     glyph = max(1, h)
     estimate = round(x + w * start / max(1, len(line_text)))
     lefts = (x - 4, x) if start == 0 else (estimate - glyph, estimate - WORD_EDGE - 4)
-    windows = [(left, width) for left in (max(0, value) for value in lefts)
-               for width in range(round(glyph * (len(word) + .5)), round(glyph * (len(word) + 2.5)) + 1, 4)]
-    hint = hints.get(word) if hints is not None else None
-    if hint is not None:
-        nearest = min(windows, key=lambda window: abs(window[0] - hint[0]) + abs(window[1] - hint[1]))
-        windows.remove(nearest)
-        windows.insert(0, nearest)
-    for left, width in windows:
-        result = recognize(FORBIDDEN, {"roi": [left, max(0, y - 4), width, h + 8], "expected": ".+"})
-        if result is None or not getattr(result, "hit", False):
-            continue
-        for row in _rows(result):
-            found = [int(v) for v in getattr(row, "box", None) or []]
-            if str(getattr(row, "text", "") or "").strip() != word or len(found) != 4:
+    for left in (max(0, value) for value in lefts):
+        for width in range(round(glyph * (len(word) + .5)), round(glyph * (len(word) + 2.5)) + 1, 4):
+            result = recognize(FORBIDDEN, {"roi": [left, max(0, y - 4), width, h + 8], "expected": ".+"})
+            if result is None or not getattr(result, "hit", False):
                 continue
-            if found[0] + found[2] > left + width - WORD_EDGE:
-                continue  # touches the window's right side: maybe cut
-            if start == 0:
-                if hints is not None:
-                    hints[word] = (left, width)
-                right = found[0] + found[2]
-                return [min(found[0], x), found[1], right - min(found[0], x), found[3]]
-            if found[0] >= left + WORD_EDGE:
-                if hints is not None:
-                    hints[word] = (left, width)
-                return found
+            for row in _rows(result):
+                found = [int(v) for v in getattr(row, "box", None) or []]
+                if str(getattr(row, "text", "") or "").strip() != word or len(found) != 4:
+                    continue
+                if found[0] + found[2] > left + width - WORD_EDGE:
+                    continue  # touches the window's right side: maybe cut
+                if start == 0:
+                    right = found[0] + found[2]
+                    return [min(found[0], x), found[1], right - min(found[0], x), found[3]]
+                if found[0] >= left + WORD_EDGE:
+                    return found
     return None
 
 
-def forbidden_word_near(recognize, target, hints: dict | None = None) -> str | None:
+def forbidden_word_near(recognize, target) -> str | None:
     """A forbidden word within FORBIDDEN_MARGIN of ``target`` (a point or a box), for the named HUD actions, where
     the shortcut labels sit close together and 共鸣 (the gacha) is one of them. Every line read on the full frame
     counts with its full OCR box, except a line of HUD labels within the margin: each forbidden word in it must then
-    be read on its own (locate_word) and clear the margin, and a word that cannot be read on its own refuses.
-    ``hints``: locate_word's, one dict for a tap's deciding and confirming frame (only the search order changes)."""
+    be read on its own (locate_word) and clear the margin, and a word that cannot be read on its own refuses."""
     result = recognize(FORBIDDEN)
     if result is None:
         return "检查不了要点的地方附近有没有危险按钮"
@@ -265,7 +249,7 @@ def forbidden_word_near(recognize, target, hints: dict | None = None) -> str | N
         if not hud_label_row(text):
             return text or "危险按钮"
         for match in re.finditer(FORBIDDEN_WORDS, text):
-            word = locate_word(recognize, text, found, match.start(), match.group(0), hints)
+            word = locate_word(recognize, text, found, match.start(), match.group(0))
             if word is None or _within_margin(word, box):
                 return match.group(0)
     return None
@@ -550,16 +534,16 @@ def left_page(rt, title: str, seconds: float | None = None, step: float = .3):
 def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
     """One tap on the HUD shortcut ``action`` (actions.HUD_SHORTCUTS), only from the HUD: decided on a fresh frame
     that is the HUD with the shortcut found (actions.read_screen, actions.plan_tap), confirmed on a fresh frame by
-    what the tap needs (actions.confirm_shortcut: no top banner, the shortcut exposed in place; that frame is not
-    classified again, so the confirming side fits CONFIRM_DEADLINE_S), no forbidden word near the point on either
-    (forbidden_word_near, as the named actions, the confirming frame's word windows tried in the deciding frame's
-    order first), and sent with the confirming frame. Unlike the named action (Runtime.key), it never cancels a quit
-    dialog and never decides again on a frame that disagrees: a deciding frame that is not the HUD with the shortcut
-    in place, or a confirming frame that does not confirm it, raises FrameMismatch with that frame (nothing sent; for
-    the confirming frame without a screen read). False when the run stopped; GuardRefusal next to a forbidden word.
-    Only a frame voided by a focus change is decided again."""
+    what the tap needs (actions.confirm_shortcut: no quit dialog or modal close mark, no top banner, the shortcut
+    exposed in place; that frame is not classified again, so the confirming side fits CONFIRM_DEADLINE_S), no
+    forbidden word near the point on either (forbidden_word_near, as the named actions), and sent with the
+    confirming frame. Unlike the named action (Runtime.key), it never cancels a quit dialog and never decides again
+    on a frame that disagrees: a deciding frame that is not the HUD with the shortcut in place, or a confirming frame
+    that does not confirm it, raises FrameMismatch with that frame (nothing sent; for the confirming frame without a
+    screen read). False when the run stopped; GuardRefusal next to a forbidden word. Only a frame voided by a focus
+    change is decided again."""
     from host.android.gesture import DecisionExpired
-    from performance import measure
+    from performance import record
     from task_control import ForegroundChanged
     name = actions.ACTION_NAMES[action]
     if action not in actions.HUD_SHORTCUTS:
@@ -576,32 +560,35 @@ def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
             plan = actions.plan_tap(action, screen, recognize)
         except actions.ScreenUnrecognised as error:
             raise FrameMismatch(str(error), screen, decided, recognize) from error
-        hints = {}  # the guard's word windows, tried first on the confirming frame
-        word = forbidden_word_near(recognize, plan.target, hints)
+        word = forbidden_word_near(recognize, plan.target)
         if word:
             raise GuardRefusal(f"「{name}」快捷入口旁边有危险按钮，没有点，任务停止", decided, word)
-        # The confirming side, from the capture's request to the dispatch call, in the runner's performance JSON.
-        with measure("confirm.shortcut"):
-            not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S  # checked by Runtime._dispatch_touch
-            confirming = rt._fresh_device_frame()
-            if confirming is None:
-                return False
-            if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
-                continue
-            recognize_b = rt._recognizer_on(confirming)
-            target, reason = actions.confirm_shortcut(plan, recognize_b)
-            if target is None:
-                raise FrameMismatch(f"确认时{reason}", None, confirming, recognize_b)
-            word = forbidden_word_near(recognize_b, target, hints)
-            if word:
-                raise GuardRefusal(f"「{name}」快捷入口旁边有危险按钮，没有点，任务停止", confirming, word)
-            if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
-                continue
+        started = time.perf_counter()  # the confirming side: recorded below only for an attempt that is sent
+        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S  # checked by Runtime._dispatch_touch
+        confirming = rt._fresh_device_frame()
+        if confirming is None:
+            return False
+        if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
+            continue
+        recognize_b = rt._recognizer_on(confirming)
+        target, reason = actions.confirm_shortcut(plan, recognize_b)
+        if target is None:
+            raise FrameMismatch(f"确认时{reason}", None, confirming, recognize_b)
+        word = forbidden_word_near(recognize_b, target)
+        if word:
+            raise GuardRefusal(f"「{name}」快捷入口旁边有危险按钮，没有点，任务停止", confirming, word)
+        if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
+            continue
+        # The runner's performance JSON: from the confirming capture's request to the dispatch call, recorded after
+        # that call so the recording cannot use up the confirmation's time.
+        confirmed = time.perf_counter() - started
         try:
             if not rt.action("Click", target=target, source_frame=confirming, _not_after=not_after):
                 return False
         except (ForegroundChanged, DecisionExpired):
             continue
+        finally:
+            record("confirm.shortcut", confirmed)
         return rt.pause(delay)
     raise PageMismatch(f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认「{name}」快捷入口（焦点在变或确认超时）")
 

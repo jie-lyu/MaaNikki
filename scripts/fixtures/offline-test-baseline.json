@@ -112,10 +112,12 @@
     "ShortcutConfirmTests.test_it_refuses_a_banner_an_unread_banner_an_unexposed_control_or_a_moved_one",
     "ShortcutConfirmTests.test_the_duck_and_the_other_taps_still_read_the_screen",
     "RuntimeKeyTests.test_a_named_shortcut_is_confirmed_without_reading_the_screen_again",
-    "RuntimeKeyTests.test_a_named_tap_shares_hints_for_shortcuts",
     "RuntimeKeyTests.test_the_confirming_side_is_measured_for_the_lead",
-    "ForbiddenWordTests.test_a_hint_tries_the_deciding_window_first_and_accepts_alike",
-    "ForbiddenWordTests.test_the_hint_is_shared_by_one_shortcut_taps_guard_calls_only"
+    "ShortcutConfirmTests.test_the_dialogs_used_here_leave_the_shortcut_exposed",
+    "ShortcutConfirmTests.test_a_quit_dialog_or_a_modal_refuses_even_with_the_shortcut_bright",
+    "RuntimeKeyTests.test_a_named_shortcut_is_never_tapped_through_a_dialog_on_its_confirming_frame",
+    "RuntimeKeyTests.test_the_strict_shortcut_tap_stops_on_a_dialog_on_its_confirming_frame",
+    "RuntimeKeyTests.test_telemetry_cannot_push_a_send_past_its_deadline"
    ],
    "known_failures": [],
    "skips": []

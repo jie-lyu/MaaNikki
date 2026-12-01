@@ -142,10 +142,9 @@ LABEL_EDGE = 6  # a clipped glyph of a neighbouring label: within this many pixe
 # change): a capture took about 0.33 s and the shortcut's confirming side (read_screen, confirm_tap with the exposed-
 # control OCR, the guard) about 1.3 s more over the agent's IPC, about 1.6-1.7 s in all; the duck path fitted. 3.0 s,
 # as the survey probe uses, keeps a decision bounded to one confirming frame with margin. Since then a shortcut's
-# confirming frame runs confirm_shortcut instead of read_screen and confirm_tap, and the guard's word windows try the
-# deciding frame's window first (pages.locate_word's hints); the runner's performance JSON records that side as
-# "confirm.shortcut" and the time from the confirming capture's request to the dispatch's last check as
-# "confirm.elapsed" (Runtime._dispatch_touch).
+# confirming frame runs confirm_shortcut instead of read_screen and confirm_tap; the runner's performance JSON records
+# that side, for attempts that reach the dispatch call, as "confirm.shortcut", and the time from the confirming
+# capture's request to the dispatch's last check as "confirm.elapsed" (Runtime._dispatch_touch).
 CONFIRM_DEADLINE_S = 3.0
 NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
          HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
@@ -531,15 +530,22 @@ def confirm_shortcut(plan: Plan, recognize):
     plan_tap) seen again on a fresh frame, else ``(None, reason)``, a short reason naming the control, never the OCR'd
     text. ``recognize`` runs on the fresh frame. The confirming side has to reach the dispatch within
     CONFIRM_DEADLINE_S over the agent's IPC, so this frame is not classified again (read_screen); it runs only what
-    the tap itself needs: the top-banner OCR (top_banner: 3.0's skip-tutorial banner puts its confirm button where 奇迹
-    之旅 is) and shortcut_exposed in the deciding window (the label in that window, its own icon in place above it at
-    full brightness, so a dialog's dim layer refuses, no other text in the icon or the label box, the tap region on
-    the icon's artwork with its tint), its point within CONFIRM_TOLERANCE of the decided one. Not read again here:
-    the quit dialog and the modal close mark (a dialog dims the icon), the duck and the back arrow, and the HUD label
-    row as a whole."""
+    the tap itself needs: read_screen's first vetoes (the 退出游戏 title, its 取消 and a modal's close mark: any of
+    them seen, or a check that could not run, refuses; a dialog does not always dim the HUD enough), the top-banner
+    OCR (top_banner: 3.0's skip-tutorial banner puts its confirm button where 奇迹之旅 is) and shortcut_exposed in the
+    deciding window (the label in that window, its own icon in place above it at full brightness, no other text in
+    the icon or the label box, the tap region on the icon's artwork with its tint), its point within
+    CONFIRM_TOLERANCE of the decided one. Not read again here: the duck, the back arrow, the duck's brightness, the
+    modal's title and the HUD label row as a whole."""
     action = next((name for name, label in HUD_SHORTCUTS.items() if label == plan.label), None)
     if plan.key != "label" or action is None:
         return None, "要点的快捷入口认不出，没有点"
+    for node, seen in ((QUIT_TITLE, "画面上有退出确认框"), (QUIT_CANCEL, "画面上像是有确认框"), (MODAL_CLOSE, "画面上有弹窗")):
+        result = recognize(node)
+        if result is None:
+            return None, "确认框和弹窗的检查没能完成，没有点"
+        if _hit(result):
+            return None, f"{seen}，没有点「{plan.label}」"
     banner = top_banner(recognize)
     if banner:
         return None, banner

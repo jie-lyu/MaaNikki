@@ -475,21 +475,34 @@ class HudEntryTests(unittest.TestCase):
         self.assertEqual(rt.clicks, [("Click", [70, 58])])
 
     def test_a_quit_dialog_on_the_confirming_frame_stops_with_that_frame(self):
-        # The confirming frame is not classified again (its screen is not read): the shortcut's own confirmation
-        # (actions.confirm_shortcut: the banner check, then the label and its icon in place) refuses the quit dialog's
-        # frame, and the run stops with it, nothing sent, never deciding again.
+        # The confirming frame is not classified again (its screen is not read), but read_screen's quit-dialog and
+        # modal vetoes still run there (actions.confirm_shortcut; Codex refit review round 1, finding 1): with the
+        # banner check and the shortcut itself passing on that frame, 退出游戏 and 取消 readable refuse it, and the run
+        # stops with that frame, nothing sent, never deciding again. The same frame without the dialog is tapped.
         plan = actions.Plan([785, 30, 30, 30], "label", True, "奇迹之旅", 800)
-        rt = Rt([(HUD, {}), (QUIT, {})])
-        with scripted(rt) as read, patch.object(pages.actions, "plan_tap", return_value=plan), \
-                patch.object(pages.actions, "confirm_shortcut", wraps=actions.confirm_shortcut) as confirm:
-            with self.assertRaises(pages.FrameMismatch) as caught:
-                pages.tap_shortcut(rt, "monthly")
-        self.assertEqual(read.call_count, 1)  # the deciding frame only
-        confirm.assert_called_once()
-        self.assertEqual(rt.clicks, [])
-        self.assertIs(caught.exception.frame, rt.served[1][0])
-        self.assertIsNone(caught.exception.screen)
-
+        quit_nodes = {actions.QUIT_TITLE: hit([560, 180, 160, 40], "退出游戏"),
+                      actions.QUIT_CANCEL: hit([459, 461, 72, 40], "取消")}
+        for nodes, refused in ((quit_nodes, True), ({actions.MODAL_CLOSE: hit([929, 177, 36, 36])}, True),
+                               ({}, False)):
+            with self.subTest(nodes=sorted(nodes)):
+                rt = Rt([(HUD, {}), (HUD, nodes)])
+                with scripted(rt) as read, patch.object(pages.actions, "plan_tap", return_value=plan), \
+                        patch.object(pages.actions, "top_banner", return_value=""), \
+                        patch.object(pages.actions, "shortcut_exposed", return_value=(plan.target, None)) as exposed:
+                    if refused:
+                        with self.assertRaises(pages.FrameMismatch) as caught:
+                            pages.tap_shortcut(rt, "monthly")
+                    else:
+                        self.assertTrue(pages.tap_shortcut(rt, "monthly"))
+                self.assertEqual(read.call_count, 1)  # the deciding frame only
+                if refused:
+                    exposed.assert_not_called()  # refused by the veto, before the shortcut is looked at
+                    self.assertEqual(rt.clicks, [])
+                    self.assertIs(caught.exception.frame, rt.served[1][0])
+                    self.assertIsNone(caught.exception.screen)
+                    self.assertNotIn("退出游戏", str(caught.exception))
+                else:
+                    self.assertEqual(rt.clicks, [("Click", plan.target)])
 
 class StartFromMailTests(unittest.TestCase):
     """The mail task stopped on the mail page, then another task started (review d2-mailstart-r1, 1): every task
