@@ -8,8 +8,11 @@ DIR: a folder of 1280x720 PNG/JPG frames (e.g. ones probe.py's read-only ``captu
 frames whose UID corner is masked (diagnostic images) are skipped. No path is ever printed (a file or folder name may
 hold a UID): a frame is named by its ordinal, "frame": N for the Nth PNG/JPG file under DIR in sorted path order
 (1-based, skipped files counted), and errors name no path. A --label that is or holds a UID (account.uid_shaped, or
-text account.scrub would mask) is refused before anything is read. A thin wrapper: every rule below is the existing
-function the tasks call, nothing is re-implemented. Per frame (one JSON line):
+text account.scrub would mask) or holds 8 or more digits in a row anywhere ("player" + digits too) is refused before
+anything is read, and the refusal does not repeat it. An exception from the judge stops the run with its type and the
+frame ordinal only (probe.JudgeFailed: caught inside the probe action, so the binding prints nothing). A thin
+wrapper: every rule below is the existing function the tasks call, nothing is re-implemented. Per frame (one JSON
+line):
   - screen: host.android.actions.read_screen; on the HUD, host.android.move.classify (the walker's class and reason);
   - labels: the shortcut labels the full-frame OCR pass read in place (move.read_rows; MIN_LABELS needed), the ones
     not read, and every OCR row in the label band at the top (y 40-110, any x, any score) with its text and box: the
@@ -28,8 +31,9 @@ function the tasks call, nothing is re-implemented. Per frame (one JSON line):
     the forbidden-word guard (pages.forbidden_word_near); the bell button (teleport.HUD_BELL) against
     crystal_route.BELL_POINT; the duck.
 Then a summary, built from counters updated as each frame's result arrives (nothing per frame is kept but the
-previous frame's account key, for the pair check) and inside the guarded replay: screen and walker classes, refusal reasons with counts, how often each known label was read in place,
-the distinct label-band texts, how many frames the account reader identified and how many distinct accounts they name
+previous frame's account key, for the pair check), serialised and printed inside the guarded replay (its last
+wall-time and memory checks cover them): screen and walker classes, refusal reasons with counts, how often each known
+label was read in place, the distinct label-band texts, how many frames the account reader identified and how many distinct accounts they name
 ("account 1", ...: counts only), and how many consecutive HUD frame pairs agree (identify reads two).
 
 One recognizer for the whole run through scripts/android/replay.py (its frame, wall-time and memory limits; defaults
@@ -41,6 +45,7 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import sys
 import types
 import unicodedata
@@ -230,10 +235,16 @@ class Tally:
         }
 
 
+LABEL_DIGIT_RUN = re.compile(r"\d{8}")  # 8 or more digits in a row anywhere in a --label, letters around them or not
+
+
 def refused_label(labels) -> bool:
-    """Whether any of ``labels`` is or holds a UID (account.uid_shaped, or text account.scrub masks)."""
+    """Whether any of ``labels`` is or holds a UID (account.uid_shaped, or text account.scrub masks) or holds a run of
+    8 or more digits anywhere (NFKC-normalised), also inside a word ("player" + a UID; riding review round 2, finding
+    1): a label is printed as a key of the frame report and the summary."""
     from host.android import account
-    return any(account.uid_shaped(label) or account.scrub(label) != label for label in labels)
+    return any(account.uid_shaped(label) or account.scrub(label) != label
+               or LABEL_DIGIT_RUN.search(unicodedata.normalize("NFKC", label)) for label in labels)
 
 
 def frame_paths(folder: Path):
@@ -273,17 +284,22 @@ def main(argv=None) -> int:
             for path, (report, reading) in session.run(frames, judge_frame, accept=unmasked):
                 tally.add(report, reading)
                 print(json.dumps({"frame": ordinal[path], **report}, ensure_ascii=False), flush=True)
-            summary = tally.summary()  # inside the block: its wall-time and memory checks cover this too
+            # The summary, its JSON and its output inside the block: the last wall-time and memory checks (on
+            # leaving it) cover them too (riding review round 2, finding 6).
+            text = json.dumps({"summary": tally.summary()}, ensure_ascii=False, indent=1)
             print(f"replay: {session.frames} of {len(frames)} frames judged (others masked or not 1280x720), "
                   f"peak RSS {session.peak_rss / 2 ** 20:.0f} MB", file=sys.stderr)
+            print(text)
+            text = None
     except replay.ReplayLimit as error:
         print(error, file=sys.stderr)
         return 2
     except Exception as error:  # noqa: BLE001 - the message may hold a path or OCR text: its type and the ordinal only
         where = f" at frame {current[0]}" if current[0] is not None else ""
-        print(f"fresh check stopped{where}: {type(error).__name__} (message not shown)", file=sys.stderr)
+        kind = getattr(error, "kind", None)  # probe.JudgeFailed: what the judge raised in the probe action
+        what = f"{type(error).__name__} ({kind})" if isinstance(kind, str) else type(error).__name__
+        print(f"fresh check stopped{where}: {what} (message not shown)", file=sys.stderr)
         return 2
-    print(json.dumps({"summary": summary}, ensure_ascii=False, indent=1))
     return 0
 
 

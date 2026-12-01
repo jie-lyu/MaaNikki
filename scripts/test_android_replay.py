@@ -165,7 +165,9 @@ def fake_framework(log, *, bundle_ok=True, bind_ok=True, connect_ok=True):
             return FakeJob(connect_ok)
 
     class CustomAction:
-        pass
+        class RunResult:
+            def __init__(self, success):
+                self.success = success
 
     def destroyer(name):
         return lambda handle: log.append(name)
@@ -915,6 +917,128 @@ class FreshCheckTests(unittest.TestCase):
         self.assertEqual((result["frames"], result["screens"]), (5, {"hud": 4, "page": 1}))
         self.assertEqual(result["shortcut_found"], {"商城": 4, "换装": 0})
         self.assertTrue(all(FAKE_UID not in state for state in kept))  # counts and an account key, never digits
+
+
+    def test_a_label_holding_a_digit_run_anywhere_is_refused_before_anything_is_read(self):
+        # Riding review round 2, finding 1: digits touching a letter passed the UID-shape check and the label was
+        # printed as a key of the frame report and the summary.
+        wide = "".join(chr(0xFF10 + int(d)) for d in FAKE_UID)
+        with tempfile.TemporaryDirectory() as folder:
+            self.frames_in(folder, 1)
+            for label in (f"player{FAKE_UID}", f"{FAKE_UID}abc", f"x{FAKE_UID[:8]}y", f"player{wide}",
+                          f"a{FAKE_UID}0b"):
+                with self.subTest(label=len(label)):
+                    status, out, err = self.run_main([folder, "--label", label], lambda image: self.fail("judged"))
+                    self.assertEqual(status, 2)
+                    self.assertNotIn(FAKE_UID[:5], out + err)
+                    self.assertNotIn(label, out + err)
+                    self.assertIn("refused", err)
+                    self.assertEqual(self.fakes.recognizers, [])  # no recognizer, no frame read
+        import fresh_check
+        self.assertFalse(fresh_check.refused_label(["换装", "商城1234567", "v5.16.1"]))  # 7 digits: kept
+
+    def test_the_label_band_masks_a_label_spaced_from_its_underscore(self):
+        import fresh_check
+        band = fresh_check.band_rows([(f"UID _{FAKE_UID}", [600, 60, 90, 20]),
+                                      (f"uid  _{FAKE_UID}", [700, 60, 90, 20])])
+        self.assertEqual(len(band), 2)
+        self.assertNotIn(FAKE_UID[:5], json.dumps(band, ensure_ascii=False))
+        with tempfile.TemporaryDirectory() as folder:
+            self.frames_in(folder, 1)
+            status, out, err = self.run_main([folder], lambda image: (fresh_report(band), None))
+        self.assertEqual(status, 0, err)
+        self.assertNotIn(FAKE_UID[:5], out + err)
+
+    def test_a_judge_failure_in_the_probe_action_is_reported_by_ordinal_and_type_only(self):
+        def judged(image):
+            raise probe.JudgeFailed("ValueError")  # what Recognizer.on_one_frame raises when the judge raised
+        with tempfile.TemporaryDirectory() as folder:
+            self.frames_in(folder, 2)
+            status, out, err = self.run_main([folder], judged)
+        self.assertEqual(status, 2)
+        self.assertNotIn(FAKE_UID, out + err)
+        self.assertIn("stopped at frame 1: JudgeFailed (ValueError) (message not shown)", err)
+
+    def test_the_summary_is_serialised_and_printed_inside_the_guarded_replay(self):
+        # Riding review round 2, finding 6: the clock crossing the limit while the summary is serialised fails the run.
+        import fresh_check
+        now, dumps = [0.0], json.dumps
+
+        def slow_dumps(*args, **kwargs):
+            if kwargs.get("indent"):  # the summary
+                now[0] = 5.0
+            return dumps(*args, **kwargs)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(replay, "time", SimpleNamespace(monotonic=lambda: now[0])), \
+                patch.object(fresh_check.json, "dumps", slow_dumps):
+            status, out, err = self.run_main([folder, "--max-seconds", "1"])
+        self.assertEqual(now[0], 5.0)
+        self.assertEqual(status, 2, err)
+        self.assertIn("wall-time limit", err)
+
+
+class ProbeActionTests(unittest.TestCase):
+    """probe.Recognizer's action callback (riding review round 2, finding 2): an exception from the judge is caught
+    inside the callback, which returns a failure, so the MaaFramework binding prints nothing; the caller raises
+    probe.JudgeFailed with the exception's type only. A judge that returns is unchanged."""
+
+    def recognizer(self):
+        """A real probe.Recognizer on the stand-in maa modules whose post_task runs the registered action the way the
+        binding does: (recognizer, the RunResults it returned, the run_recognition calls)."""
+        recognizer = probe.Recognizer(SimpleNamespace())
+        returned, calls = [], []
+        capture = SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=True, get=lambda: "pixels"))
+
+        def run_recognition(name, image, override=None):
+            calls.append(name)
+            if name == "Raises":
+                raise RuntimeError(f"OCR row UID {FAKE_UID}")
+            return None
+
+        context = SimpleNamespace(tasker=SimpleNamespace(controller=SimpleNamespace(post_screencap=lambda: capture)),
+                                  run_recognition=run_recognition)
+        action = recognizer.resource._custom_action_holder[probe.Recognizer.ACTION]
+
+        def post_task(entry, override):
+            returned.append(action.run(context, None))
+            return FakeJob(True)
+        recognizer.tasker.post_task = post_task
+        recognizer.resource.get_node_data = lambda name: {}
+        return recognizer, returned, calls
+
+    def test_a_judge_that_returns_is_unchanged(self):
+        with fake_framework([]), contextlib.redirect_stderr(io.StringIO()) as err:
+            recognizer, returned, calls = self.recognizer()
+            self.assertEqual(recognizer.on_one_frame(lambda recognize: {"kind": "hud", "seen": recognize("A")}),
+                             {"kind": "hud", "seen": None})
+            self.assertEqual(recognizer.run_many(["B"])[0]["detail"], {"error": "recognition did not start"})
+            recognizer.release()
+        self.assertEqual([result.success for result in returned], [True, True])
+        self.assertEqual(calls, ["A", "B"])
+        self.assertEqual(err.getvalue(), "")
+
+    def test_an_exception_from_the_judge_is_caught_inside_the_callback_and_raised_by_type_only(self):
+        def judge(recognize):
+            raise ValueError(f"/frames/shot_{FAKE_UID}.png")
+        with fake_framework([]), contextlib.redirect_stderr(io.StringIO()) as err, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            recognizer, returned, _calls = self.recognizer()
+            with self.assertRaises(probe.JudgeFailed) as one:
+                recognizer.on_one_frame(judge)
+            with self.assertRaises(probe.JudgeFailed) as many:
+                recognizer.run_many(["Raises"])
+            self.assertEqual(recognizer.on_one_frame(lambda recognize: 7), 7)  # the failure does not stick
+            with self.assertRaises(KeyboardInterrupt) as interrupt:
+                recognizer.on_one_frame(lambda recognize: (_ for _ in ()).throw(KeyboardInterrupt(FAKE_UID)))
+            recognizer.release()
+        self.assertEqual([result.success for result in returned], [False, False, True, False])
+        self.assertEqual((one.exception.kind, many.exception.kind), ("ValueError", "RuntimeError"))
+        self.assertIsInstance(one.exception, probe.ProbeError)
+        self.assertEqual(interrupt.exception.args, ())
+        for text in (str(one.exception), str(many.exception), repr(one.exception), err.getvalue(), out.getvalue()):
+            self.assertNotIn(FAKE_UID, text)
+        self.assertIsNone(one.exception.__cause__)
+        self.assertIsNone(one.exception.__context__)
 
 
 NATIVE_LOG_OFF = {"stdout_level": 0, "save_draw": False, "save_on_error": False, "debug_mode": False}

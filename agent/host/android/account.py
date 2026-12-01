@@ -251,9 +251,10 @@ def confirm(rt, binding):
 # An underscore between a label of its own (no letter before it, any case) and the digits too ("UID_…", "uid_…":
 # a file or folder name; "GUID_…" is not one), and OCR's lone label D in either case right before 8-10 digits, also
 # after an underscore ("d…", "shot_d….png"), when no letter or digit is on either side (riding review, finding 3); an
-# unlabelled underscored stem keeps its digits as before.
+# unlabelled underscored stem keeps its digits as before. Whitespace may come between such a label and the underscore
+# ("UID _…", an OCR row; riding review round 2, finding 3).
 UID_LIKE = re.compile(r"(?:UID|LID|(?<![A-Za-z])(?i:uid|lid))[\s:\-]*[0-9]{3,}"
-                      r"|(?<![A-Za-z])(?i:uid|lid)_[\s:\-_]*[0-9]{3,}|" + UID_PREFIX + r"[0-9]{3,}"
+                      r"|(?<![A-Za-z])(?i:uid|lid)\s*_[\s:\-_]*[0-9]{3,}|" + UID_PREFIX + r"[0-9]{3,}"
                       r"|(?<![0-9A-Za-z])[Dd][\s\-_]?[0-9]{8,10}(?![0-9A-Za-z])"
                       r"|(?<![0-9A-Za-z\-_])[0-9]{8,10}(?![0-9A-Za-z\-_])")
 UID_MASK = "UID ***"

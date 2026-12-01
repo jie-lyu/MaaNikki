@@ -562,6 +562,33 @@ class ScrubTests(unittest.TestCase):
                 shown, steps, written = self.live_log("win32", uid_text)  # the desktop: as given
                 self.assertTrue(all(UID_A in text for text in (*shown, *steps, *written)))
 
+    # Riding review round 2, finding 3: whitespace between a standalone label and the underscore (an OCR row).
+    SPACED = (f"UID _{UID_A}", f"uid  _{UID_A}", f"Lid\t_ {UID_A}", f"读到 UID _{UID_A}", f"/l/uId _{UID_A}/x.json")
+
+    def test_a_label_then_whitespace_then_an_underscore_is_masked_at_every_android_boundary(self):
+        for text in self.SPACED:
+            with self.subTest(text=len(text)):
+                self.assertNotIn(UID_A[:5], account.scrub(text))
+                self.assertIn(account.UID_MASK, account.scrub(text))
+        for kept in (f"GUID _{UID_A}", f"GUID_{UID_A}", f"fluid _{UID_A}", f"item _{UID_A}", f"item_{UID_A}",
+                     "valid _2024", "squid _1234"):
+            with self.subTest(text=kept):
+                self.assertEqual(account.scrub(kept), kept)
+        for uid_text in self.SPACED:
+            with self.subTest(text=len(uid_text)):
+                written, shown = self.boundaries("android", uid_text)
+                self.assertTrue(written and shown)
+                for text in (*written, *shown):
+                    self.assertNotIn(UID_A[:5], text)
+                written, shown = self.boundaries("win32", uid_text)
+                self.assertTrue(all(UID_A in text for text in written) and all(UID_A in text for text in shown))
+                shown, steps, written = self.live_log("android", uid_text)
+                self.assertTrue(shown and steps and written)
+                for text in (*shown, *steps, *written):
+                    self.assertNotIn(UID_A[:5], text)
+                shown, steps, written = self.live_log("win32", uid_text)
+                self.assertTrue(all(UID_A in text for text in (*shown, *steps, *written)))
+
 
 class ExceptionOutputTests(unittest.TestCase):
     def test_a_lowercase_label_in_the_exception_line_is_masked_on_android_only(self):

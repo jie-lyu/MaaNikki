@@ -49,7 +49,8 @@
     "ExceptionOutputTests.test_a_lowercase_label_in_the_exception_line_is_masked_on_android_only",
     "ScrubTests.test_underscored_and_d_labels_are_masked_at_every_android_boundary",
     "ScrubTests.test_underscored_and_d_labels_are_masked_in_the_live_payload_and_the_session_step",
-    "ExceptionOutputTests.test_underscored_and_d_labels_in_the_exception_line_are_masked_on_android_only"
+    "ExceptionOutputTests.test_underscored_and_d_labels_in_the_exception_line_are_masked_on_android_only",
+    "ScrubTests.test_a_label_then_whitespace_then_an_underscore_is_masked_at_every_android_boundary"
    ],
    "known_failures": [],
    "skips": []
@@ -656,6 +657,10 @@
     "FreshCheckTests.test_counters_update_per_frame_and_the_summary_is_built_inside_the_guarded_replay",
     "FreshCheckTests.test_frames_are_named_by_ordinal_and_no_path_is_printed",
     "FreshCheckTests.test_the_label_band_masks_underscored_and_d_labels",
+    "FreshCheckTests.test_a_judge_failure_in_the_probe_action_is_reported_by_ordinal_and_type_only",
+    "FreshCheckTests.test_a_label_holding_a_digit_run_anywhere_is_refused_before_anything_is_read",
+    "FreshCheckTests.test_the_label_band_masks_a_label_spaced_from_its_underscore",
+    "FreshCheckTests.test_the_summary_is_serialised_and_printed_inside_the_guarded_replay",
     "GuardCoverageTests.test_a_caller_that_breaks_early_is_checked_on_exit",
     "GuardCoverageTests.test_a_memory_breach_sticks_even_when_caught_and_memory_drops",
     "GuardCoverageTests.test_a_run_inside_a_callback_is_refused",
@@ -683,6 +688,8 @@
     "OneRecognizerTests.test_accept_skips_frames_without_a_callback",
     "OneRecognizerTests.test_an_open_replay_cannot_be_entered_again",
     "OneRecognizerTests.test_replaying_many_frames_builds_one_recognizer_and_shows_each_frame_to_it",
+    "ProbeActionTests.test_a_judge_that_returns_is_unchanged",
+    "ProbeActionTests.test_an_exception_from_the_judge_is_caught_inside_the_callback_and_raised_by_type_only",
     "ReleaseTests.test_a_bind_failure_frees_the_tasker_the_resource_and_the_controller",
     "ReleaseTests.test_a_controller_that_does_not_connect_is_freed_inside_the_factory",
     "ReleaseTests.test_a_resource_that_does_not_load_is_freed_inside_the_constructor",

@@ -84,6 +84,15 @@ class ProbeError(Exception):
     pass
 
 
+class JudgeFailed(ProbeError):
+    """The probe action's judge raised inside the MaaFramework callback; only its exception type is kept (``kind``,
+    a name), never its message: the message may hold OCR text, and the binding would print it to stderr."""
+
+    def __init__(self, kind: str):
+        super().__init__(f"the probe action's judge raised {kind} (message not shown)")
+        self.kind = kind
+
+
 def native_log_off(tasker_class) -> None:
     """MaaFramework's own log off disk and off stdout, for every Android tool (runner, probe, replay and the tools
     over saved frames). Its file log records every OCR candidate's text, rejected candidates included, so a UID read
@@ -413,7 +422,12 @@ class Recognizer:
 
         class Recognize(CustomAction):
             def run(self, context, argv):
-                recognizer._results = recognizer._judge(context)
+                # Caught here: an exception leaving the callback is printed whole (message included) by the binding.
+                try:
+                    recognizer._results = recognizer._judge(context)
+                except BaseException as error:  # noqa: BLE001 - the type only; the caller raises it (_raise_failure)
+                    recognizer._results, recognizer._failure = None, type(error)
+                    return CustomAction.RunResult(success=False)
                 return CustomAction.RunResult(success=True)
 
         self._action = Recognize()
@@ -425,6 +439,7 @@ class Recognizer:
         self.controller = controller
         self._request: tuple[list[str], bool, dict] = ([], False, {})
         self._results: list[dict] | None = None
+        self._failure: type | None = None  # the judge's exception type when it raised in the probe action
         self.last_frame = None
 
     def node(self, name: str) -> dict:
@@ -469,23 +484,40 @@ class Recognizer:
         for name in names:
             if name not in adhoc:
                 self.node(name)
-        self._request, self._results = (list(names), any_roi, adhoc), None
+        self._request, self._results, self._failure = (list(names), any_roi, adhoc), None, None
         override = {self.ENTRY: {"recognition": "DirectHit", "action": "Custom", "custom_action": self.ACTION,
                                  "next": [], "pre_delay": 0, "post_delay": 0}}
         self.tasker.post_task(self.ENTRY, override).wait()
+        self._raise_failure()
         if self._results is None:
             raise ProbeError("the probe action did not run")
         return self._results
 
     def on_one_frame(self, function):
         """``function(recognize)`` evaluated on one capture, inside the probe action."""
-        self._request, self._results = function, None
+        self._request, self._results, self._failure = function, None, None
         override = {self.ENTRY: {"recognition": "DirectHit", "action": "Custom", "custom_action": self.ACTION,
                                  "next": [], "pre_delay": 0, "post_delay": 0}}
         self.tasker.post_task(self.ENTRY, override).wait()
+        self._raise_failure()
         if self._results is None:
             raise ProbeError("the probe action did not run")
         return self._results[0]
+
+    def _raise_failure(self) -> None:
+        """Raise what the judge raised in the probe action, without its message: JudgeFailed (the type's name) for
+        an Exception, a bare instance of the type otherwise (KeyboardInterrupt, SystemExit)."""
+        kind, self._failure = self._failure, None
+        if kind is None:
+            return
+        if not issubclass(kind, Exception):
+            try:
+                bare = kind()
+            except Exception:  # noqa: BLE001 - a type that needs arguments: reported by name as below
+                bare = None
+            if bare is not None:
+                raise bare
+        raise JudgeFailed(kind.__name__)
 
     def run(self, name: str, *, any_roi: bool = False) -> dict:
         return self.run_many([name], any_roi=any_roi)[0]
@@ -495,7 +527,7 @@ class Recognizer:
         is the caller's. The object is unusable afterwards; a second call does nothing."""
         tasker, resource = getattr(self, "tasker", None), getattr(self, "resource", None)
         self.tasker = self.resource = self._action = None  # the action's closure holds self: break the cycle
-        self._request, self._results, self.last_frame = ([], False, {}), None, None
+        self._request, self._results, self._failure, self.last_frame = ([], False, {}), None, None, None
         try:
             if tasker is not None:
                 destroy_native(tasker)
