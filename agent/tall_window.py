@@ -10,6 +10,13 @@ from __future__ import annotations
 from app_paths import DATA_ROOT
 from client_config import mxu_config, node_action_params
 from host import capabilities, platform_backend
+from runtime_threads import configure_worker_threads
+
+# Upstream's tall_window imported the launcher script (from start_game import game_window), so the first import of
+# tall_window in a process re-ran that script's module-level configure_worker_threads(2): in the start-game pretask
+# after Library.open, in the agent during the task imports, and by then MaaFramework's OpenCV DLL may be loaded where
+# the process's first call could not find it. tall_window no longer imports the launcher; keep the call here.
+configure_worker_threads(2)
 
 
 BASE_CAPTURE_WIDTH = 1280

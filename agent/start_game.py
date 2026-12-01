@@ -21,20 +21,6 @@ REPORT = DATA_ROOT / "logs/startup" / (datetime.now().strftime("%Y%m%d-%H%M%S-%f
 from runtime_threads import configure_utf8_streams, configure_worker_threads
 
 configure_worker_threads(2)
-_TALL_WINDOW_IMPORTED = False
-
-
-def _tall_window_first_import() -> None:
-    """Upstream's tall_window imported this script as module start_game, so the first tall_window import in the
-    process re-ran the module-level configure_worker_threads(2) (by then Library.open may have loaded the OpenCV DLL
-    that the first call, without an inherited MAAFW_BINARY_PATH, could not find). tall_window no longer imports this
-    script; call this before every tall_window import here to make that one extra call at the same moment."""
-    global _TALL_WINDOW_IMPORTED
-    if not _TALL_WINDOW_IMPORTED:
-        _TALL_WINDOW_IMPORTED = True
-        configure_worker_threads(2)
-
-
 from file_io import write_json
 from client_config import mxu_config
 from host.win32.launch import (LauncherWindows, ensure_unminimized, focus_window, game_window, initialize_winrt,
@@ -676,7 +662,6 @@ def prepare_game(timeout, record, options=None):
         record["stage"] = "enter_game"
         save_record(record)
         try:
-            _tall_window_first_import()
             from tall_window import is_auto_adjust_resolution_enabled
             action_timeout = min(900, max(1, math.ceil(remaining)))
             result = tasker.post_task("MaaNikki_StartGame", {
@@ -797,7 +782,6 @@ def main():
                 background=(resolve_focus_lost_mode(options) == "background"),
             )
         prepare_game(timeout, record, options=options)
-        _tall_window_first_import()
         from tall_window import persist_session_16_9_handoff
         persist_session_16_9_handoff()
         code = 0
@@ -818,7 +802,6 @@ def main():
     finally:
         if code != 0:
             try:
-                _tall_window_first_import()
                 from tall_window import restore_session_16_9_windows
                 restore_session_16_9_windows()
             except Exception:
