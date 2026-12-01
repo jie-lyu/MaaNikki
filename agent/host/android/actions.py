@@ -152,6 +152,23 @@ LABEL_EDGE = 6  # a clipped glyph of a neighbouring label: within this many pixe
 # the capture's spread plus one slow recognition); it bounds how long a HUD shortcut may stay on screen unseen
 # between the confirming frame and the tap (3.0's 「是否跳过该引导」 banner puts its confirm button where 奇迹之旅 is).
 CONFIRM_DEADLINE_S = 1.8
+# How long a confirmed swipe (pages.swipe_on_page) stays valid, from the request of its confirming capture to the
+# dispatch's last check. Device session 3e (2026-12-01, 2d37e9cc, the weekly gifts through the runner): over the run's
+# 14 confirmations (the shortcut, the 甄选礼包 tap, one column swipe, 11 list-swipe attempts) confirm.elapsed averaged
+# 1.61 s, at most 1.88 s; two list swipes expired before sending. A swipe's confirming frame ran the whole screen read
+# (7 recognitions), the forbidden-word OCR once per point and the caller's checks (for the list: the tab, a full-frame
+# price OCR): 11 recognitions, three of them full-frame OCR (~125 ms each in an offline replay of the 3e frames,
+# against ~60 ms for the whole screen read; 0.42-0.59 s for the list swipe's 11, 0.41 s for the column swipe's 12).
+# Each recognition now runs once per frame (pages.once_per_frame): 10 for the list (0.33-0.39 s in the replay), 11 for
+# the column (0.31 s). From 3e (capture 0.29 s mean, 0.38 s max; ~0.27 s from the dispatch call to its last check;
+# so recognitions on the device took ~2.2x the replay's time) that is ~1.3-1.4 s on average and ~1.55-1.65 s at worst:
+# too close to 1.8 s. A swipe gets this limit, about a third above that worst case: it starts on blank background (or a
+# dark column gap) checked on both frames, so a late swipe does not press a control the way a late tap would; an expiry
+# only decides again. The deadline is passed as Runtime.action's _not_after, so the runner's "confirm.elapsed" for a
+# swipe is CONFIRM_DEADLINE_S minus its margin left against this limit (above 1.8 s still means expired), i.e. 0.4 s
+# less than its real time; "confirm.swipe" records a swipe's confirming side directly (from the capture's request to
+# the dispatch call).
+SWIPE_CONFIRM_DEADLINE_S = 2.2
 NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
          HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
          *(icon.node for icon in SHORTCUT_ICONS.values()), *(icon.tap for icon in SHORTCUT_ICONS.values()))

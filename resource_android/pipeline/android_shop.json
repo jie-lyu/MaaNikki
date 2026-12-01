@@ -7,7 +7,7 @@
   },
   "MaaNikki_Android_ShopGiftTitle": {
     "recognition": "OCR",
-    "roi": [260, 60, 990, 650],
+    "roi": [150, 60, 1100, 600],
     "expected": "^(虹迹赠礼|芳馨赠礼|星实置业之礼)$",
     "action": "DoNothing"
   },

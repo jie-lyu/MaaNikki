@@ -7,6 +7,7 @@ source. A screen that is not the expected one sends nothing.
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -367,6 +368,21 @@ class SwipeMismatch(FrameMismatch):
     was sent and the swipe is not decided again."""
 
 
+def once_per_frame(recognize):
+    """``recognize`` on one frame with each (node, override) run once: a repeated call gets the first call's result
+    (None included), so the checks of one swipe frame share their recognitions (the forbidden-word OCR for both
+    points, a node a caller's ``accept`` reads twice) instead of running them again. The frame and the nodes are the
+    same, so every check still sees what it saw before."""
+    seen = {}
+
+    def recognize_once(node, override=None):
+        key = (node, json.dumps(override, sort_keys=True, ensure_ascii=False, default=repr) if override else None)
+        if key not in seen:
+            seen[key] = recognize(node, override) if override else recognize(node)
+        return seen[key]
+    return recognize_once
+
+
 def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: float = .5, exact: bool = False) -> bool:
     """One swipe from the point ``begin`` to the point ``end`` on the page titled ``title``, with the rules of
     tap_on_page: decided on a fresh focus-confirmed frame that is that page and that ``accept(frame, recognize)``
@@ -376,8 +392,15 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
     device-confirmed path as a tap (the device must show this gesture's own lift afterwards). False when the run
     stopped; SwipeMismatch (nothing sent, no second attempt) with the first tap frame that is not the expected state;
     GuardRefusal next to a forbidden word. Only a frame voided by a focus change is decided again. ``exact``: the
-    page's whole title must be ``title`` (whitespace aside) on both frames, as in tap_on_page."""
+    page's whole title must be ``title`` (whitespace aside) on both frames, as in tap_on_page.
+
+    On each frame every check runs as before (the whole screen read, the guard at both points, ``accept``), but each
+    recognition at most once (once_per_frame: the guard's OCR serves both points, ``accept`` reuses what was already
+    read on that frame). The confirming frame's decision stays valid for actions.SWIPE_CONFIRM_DEADLINE_S, not a
+    tap's CONFIRM_DEADLINE_S; the runner's performance JSON records its confirming side (from that capture's request to
+    the dispatch call, for attempts that reach it) as "confirm.swipe"."""
     from host.android.gesture import DecisionExpired
+    from performance import record
     from task_control import ForegroundChanged
     points = (_point_box(begin), _point_box(end))
     for _attempt in range(rt.TOUCH_KEY_ATTEMPTS):
@@ -386,6 +409,7 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
             return False
         if not rt._frame_still_valid(decided):
             continue
+        recognize = once_per_frame(recognize)
         if not _on_screen(screen, title, exact):
             raise SwipeMismatch(f"要滑动时画面不是「{title}」页面", screen, decided, recognize)
         for box in points:
@@ -394,12 +418,14 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
                 raise GuardRefusal(GUARD_SWIPE, decided, word)
         if not accept(decided, recognize):
             raise SwipeMismatch(f"「{title}」页面的状态不对，没有滑动", screen, decided, recognize)
-        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S
+        started = time.perf_counter()  # the confirming side: recorded below only for an attempt that is sent
+        not_after = time.monotonic() + actions.SWIPE_CONFIRM_DEADLINE_S
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
+        recognize_b = once_per_frame(recognize_b)
         if not _on_screen(fresh, title, exact) or not same_title(fresh.title, screen.title):
             raise SwipeMismatch(f"确认滑动时画面已经不是「{title}」页面", fresh, confirming, recognize_b)
         for box in points:
@@ -411,12 +437,15 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
                                 recognize_b)
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
+        confirmed = time.perf_counter() - started  # recorded after the dispatch call, as confirm.shortcut
         try:
             if not rt.action("Swipe", begin=points[0][:2], end=points[1][:2], duration=int(duration),
                              source_frame=confirming, _not_after=not_after):
                 return False
         except (ForegroundChanged, DecisionExpired):
             continue
+        finally:
+            record("confirm.swipe", confirmed)
         return rt.pause(delay)
     raise PageMismatch(f"在「{title}」页面上连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要滑动的位置（焦点在变）")
 

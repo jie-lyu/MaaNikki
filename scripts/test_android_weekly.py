@@ -1177,6 +1177,117 @@ class CardTests(unittest.TestCase):
             shop.read_gifts(twice)
 
 
+# Game 3.0's 甄选礼包 list at its end, as OCR read it on device session 3e's after-capture (2026-12-01; recorded with
+# scripts/android/replay.py, the bottom-left corner left out): the 花露礼包 row (100 and 150 diamonds, 芳馨赠礼 sold out)
+# and 支援礼包's one card (星实置业之礼 sold out, a faint large 「x 10000」 behind its pill, read as 「XT0000」), the
+# currency counters at the top right, and the back arrow.
+S3E_TEXTS = [("芳馨赠礼", [649, 289, 84, 26]), ("已售罄", [658, 239, 65, 27]), ("免费", [668, 324, 48, 30]),
+             ("本周限购0/1", [676, 144, 104, 26]), ("5日", [734, 171, 47, 24]),
+             ("星实置业之礼", [203, 581, 124, 25]), ("已售罄", [231, 530, 67, 26]), ("XT0000", [231, 546, 114, 35]),
+             ("免费", [240, 618, 49, 28]), ("本周限购0/1", [251, 437, 105, 23]), ("5日", [308, 463, 48, 23]),
+             ("100", [232, 329, 69, 28]), ("150", [444, 329, 72, 28]), ("6040", [978, 19, 51, 26]),
+             ("82900", [1138, 19, 62, 24])]
+S3E_BACK = [37, 22, 40, 40]
+S3E_TITLE = [96, 28, 56, 30]  # where read_screen read 「商城」 (approximate box; only its text decides)
+S3E_TOP_BUTTON = [1163, 613, 61, 49]  # 回到顶部's dark pixels on the same frame
+
+
+def shop_nodes():
+    return json.loads((ROOT / "resource_android/pipeline/android_shop.json").read_text(encoding="utf-8"))
+
+
+def s3e_recognize(texts=S3E_TEXTS):
+    """The recorded session 3e reads as OCR nodes: a node (its roi, or the override's) returns the recorded texts whose
+    box lies wholly inside the roi and that match its expected pattern, as an OCR crop would."""
+    nodes = shop_nodes()
+
+    def recognize(node, override=None):
+        if node == actions.BACK_ARROW or node == actions.BACK_ARROW_LIT:
+            return result([row("", S3E_BACK)])
+        if node == actions.PAGE_TITLE:
+            return result([row("商城", S3E_TITLE)])
+        if node not in nodes:
+            return MISS  # the quit dialog, a popup's close mark, the duck, the forbidden words: none on this frame
+        roi = (override or {}).get("roi", nodes[node]["roi"])
+        expected = (override or {}).get("expected", nodes[node]["expected"])
+        return result(row(text, box) for text, box in texts
+                      if shop._overlaps(box, roi) and roi[0] <= box[0] and box[0] + box[2] <= roi[0] + roi[2]
+                      and roi[1] <= box[1] and box[1] + box[3] <= roi[1] + roi[3] and re.search(expected, text))
+    return recognize
+
+
+@unittest.skipUnless((ROOT / "resource_android").is_dir(), "needs resource_android/")
+class ThreeZeroListTests(unittest.TestCase):
+    """The 3.0 gift list on device session 3e's recorded reads (shop.py's 3.0 note)."""
+
+    def test_both_sold_out_cards_of_the_3_0_list_end_are_read(self):
+        # 3e stopped with 星实置业之礼 unread: GIFT_TITLE read from x 260, its title starts at x 203; and 2.11's counter
+        # window cut off both 3.0 counters (the pills alone said sold out).
+        cards = shop.read_gifts(s3e_recognize())
+        self.assertEqual(cards, {name: shop.Card(name, "sold_out", "免费", True, (0, 1))
+                                 for name in ("芳馨赠礼", "星实置业之礼")})
+        old_limit = (-20, -185, 150, 50)
+        for name, counter in (("芳馨赠礼", [676, 144, 104, 26]), ("星实置业之礼", [251, 437, 105, 23])):
+            title = dict(S3E_TEXTS)[name]
+            x, y, w, h = shop._region(title, old_limit)
+            self.assertGreater(counter[1] + counter[3], y + h, name)  # 2.11's window: the counter cut off
+            region = shop._region(title, shop.LIMIT)
+            self.assertTrue(region[1] <= counter[1] and counter[1] + counter[3] <= region[1] + region[3], name)
+
+    def test_the_title_roi_takes_the_3_0_first_column_but_not_the_rail_or_the_uid_corner(self):
+        x, y, w, h = shop_nodes()[shop.GIFT_TITLE]["roi"]
+        self.assertGreaterEqual(x, shop.RAIL_RIGHT + 17)  # right of the divider (x ~128-145)
+        self.assertLessEqual(y + h, 660)  # the bottom-left corner (x < 260, y > 660) may show the UID
+        for name in ("芳馨赠礼", "星实置业之礼"):
+            bx, by, bw, bh = dict(S3E_TEXTS)[name]
+            self.assertTrue(x <= bx and bx + bw <= x + w and y <= by and by + bh <= y + h, name)
+        # The faint 「x 10000」 matches none of the card's nodes (and is no price).
+        nodes = shop_nodes()
+        for node in (shop.GIFT_TITLE, shop.SOLD_OUT, shop.WEEKLY_LIMIT, shop.PRICE_GUARD):
+            self.assertIsNone(re.search(nodes[node]["expected"], "XT0000"), node)
+
+    def test_every_3_0_card_band_is_a_no_touch_zone_and_the_top_button_is_covered(self):
+        zones = shop.price_zones(s3e_recognize())
+        # The price bands of the four cards on the frame (x 170-358, 384-572, 597-785; the bands y ~322-362 and the
+        # 星实置业之礼 card's y ~612-652), the 3.0 first column outside LIST included.
+        for left, top in ((172, 322), (386, 322), (599, 322), (172, 612)):
+            for px in range(left, left + 187, 6):
+                for py in range(top, top + 41, 5):
+                    self.assertTrue(any(shop._overlaps([px, py, 1, 1], zone) for zone in zones), (px, py))
+        x, y, w, h = shop.TOP_BUTTON
+        bx, by, bw, bh = S3E_TOP_BUTTON
+        self.assertTrue(x <= bx and bx + bw <= x + w and y <= by and by + bh <= y + h)
+        self.assertTrue(x <= 1160 and 1225 <= x + w and y <= 610 and 675 <= y + h)  # its whole circle
+        self.assertTrue(all(x >= 300 for x in shop.SWIPE_XS))  # never a point in the 3.0 first column
+
+    def test_the_next_run_goes_back_from_the_3_0_shop_by_its_back_arrow(self):
+        # The game was left on 甄选礼包 with the list at its end: run's to_hud (single, recovery_arrow_clear) taps the
+        # back arrow once, confirmed on a fresh frame, the arrow clear of every price zone and forbidden word.
+        recognize = s3e_recognize()
+        frames = [np.full((720, 1280, 3), tag, np.uint8) for tag in (1, 2, 3)]
+        shown = iter(frames)
+        sent = []
+
+        def screen_now(rt):
+            frame = next(shown)
+            return actions.read_screen(recognize), frame, recognize
+
+        def action(name, target=None, source_frame=None, **fields):
+            sent.append((name, target, source_frame))
+            return True
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
+                             TOUCH_KEY_ATTEMPTS=3, action=action)
+        with patch.object(pages, "screen_now", side_effect=screen_now), \
+                patch.object(pages, "left_page", return_value=("left", frames[2], HUD)):
+            self.assertTrue(pages.to_hud(rt, rejected=Mock(side_effect=AssertionError("rejected")), single=True,
+                                         accept=shop.recovery_arrow_clear))
+        (name, target, source), = sent
+        self.assertEqual((name, target), ("Click", S3E_BACK))
+        self.assertIs(source, frames[2])  # to_hud's look, the deciding frame, then the confirming frame
+        self.assertTrue(shop.arrow_clear(frames[2], recognize))
+        self.assertIsNone(pages._forbidden_near(recognize, S3E_BACK))
+
+
 class TabTests(unittest.TestCase):
     def test_a_recognition_that_could_not_run_is_not_an_absent_tab(self):
         frame = list_frame(0)
@@ -1373,6 +1484,70 @@ class SwipeOnPageTests(unittest.TestCase):
             pages.swipe_on_page(rt, "商城", (1070, 640), (1070, 390), duration=1000, accept=lambda f, r: True)
         self.assertEqual(raised.exception.frame[0, 0, 0], 3)
         self.assertEqual(rt.sent, [])
+
+    def test_each_recognition_runs_once_per_swipe_frame(self):
+        # Device session 3e: two list swipes expired before sending. The guard's OCR serves both points, and what the
+        # caller's accept reads twice is read once; every check still runs on each frame.
+        calls = []
+
+        def counted(tag):
+            def recognize(node, override=None):
+                calls.append((tag, node, json.dumps(override, sort_keys=True) if override else None))
+                return MISS
+            return recognize
+        frames = [(SHOP, np.full((720, 1280, 3), tag, np.uint8), counted(tag)) for tag in (1, 2)]
+        rt, patched = self.rt(frames)
+
+        def accept(frame, recognize):
+            for _ in range(2):
+                recognize(shop.GIFTS_TAB)
+                recognize(shop.CARD_TEXT, {"roi": [1, 2, 3, 4]})
+            recognize(shop.CARD_TEXT, {"roi": [5, 6, 7, 8]})
+            return True
+        with patched:
+            self.assertTrue(pages.swipe_on_page(rt, "商城", (1070, 640), (1070, 390), duration=1000, accept=accept))
+        for tag in (1, 2):
+            made = [call[1:] for call in calls if call[0] == tag]
+            self.assertEqual(len(made), len(set(made)), made)
+            self.assertEqual(sorted(made, key=str), sorted([
+                (pages.FORBIDDEN, None), (shop.GIFTS_TAB, None), (shop.CARD_TEXT, '{"roi": [1, 2, 3, 4]}'),
+                (shop.CARD_TEXT, '{"roi": [5, 6, 7, 8]}')], key=str))
+        self.assertEqual(len(rt.sent), 1)
+
+    def test_a_guard_that_could_not_run_still_refuses_with_the_shared_read(self):
+        unread = (SHOP, np.full((720, 1280, 3), 2, np.uint8),
+                  lambda node, override=None: None if node == pages.FORBIDDEN else MISS)
+        for frames in ([unread], [self.frame(tag=1), unread]):
+            rt, patched = self.rt(frames)
+            with patched, self.assertRaises(pages.GuardRefusal) as raised:
+                pages.swipe_on_page(rt, "商城", (1070, 640), (1070, 390), duration=1000, accept=lambda f, r: True)
+            self.assertIs(raised.exception.frame, frames[-1][1])
+            self.assertEqual(rt.sent, [])
+
+    def test_a_swipe_has_its_own_deadline_and_records_its_confirming_side(self):
+        self.assertEqual(actions.CONFIRM_DEADLINE_S, 1.8)  # taps: unchanged
+        self.assertGreater(actions.SWIPE_CONFIRM_DEADLINE_S, actions.CONFIRM_DEADLINE_S)
+        self.assertLessEqual(actions.SWIPE_CONFIRM_DEADLINE_S, 2.5)
+        rt, patched = self.rt([self.frame(tag=1), self.frame(tag=2)])
+        with patched, patch("time.monotonic", return_value=100.0), patch("performance.record") as record:
+            self.assertTrue(pages.swipe_on_page(rt, "商城", (1070, 640), (1070, 390), duration=1000,
+                                                accept=lambda f, r: True))
+        (_name, fields), = rt.sent
+        self.assertAlmostEqual(fields["_not_after"], 100.0 + actions.SWIPE_CONFIRM_DEADLINE_S)
+        (name, seconds), = [c.args for c in record.call_args_list]
+        self.assertEqual(name, "confirm.swipe")
+        self.assertGreaterEqual(seconds, 0)
+        # A tap's confirmation keeps CONFIRM_DEADLINE_S.
+        taps = []
+        tap_rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=3, _frame_still_valid=Mock(return_value=True),
+                                 pause=Mock(return_value=True),
+                                 action=lambda name, **fields: taps.append(fields) or True)
+        page = (Screen("page", {"back": BACK_BOX}, title="邮件"), np.zeros((720, 1280, 3), np.uint8),
+                lambda node, override=None: result([row("", BACK_BOX)]) if node == actions.BACK_ARROW else MISS)
+        with patch.object(pages, "screen_now", side_effect=[page, page]), patch("time.monotonic", return_value=100.0):
+            self.assertTrue(pages.tap_on_page(tap_rt, "邮件", actions.BACK_ARROW, retry=False))
+        (fields,) = taps
+        self.assertAlmostEqual(fields["_not_after"], 100.0 + actions.CONFIRM_DEADLINE_S)
 
     def test_a_focus_change_at_dispatch_is_decided_again(self):
         from task_control import ForegroundChanged

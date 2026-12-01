@@ -40,7 +40,8 @@ A card that cannot be read (an impossible counter included), a gift not seen by 
 on 甄选礼包 before leaving stops too. Every stop saves the frame it stopped on and sends nothing more; the way back
 is taken only after all three gifts were read, from 甄选礼包, and must reach the HUD.
 
-Game 3.0 (device session 2 of 2026-12-01, frames fitted offline; the 3.0 甄选礼包 page itself is unseen):
+Game 3.0 (device session 2 of 2026-12-01, frames fitted offline; the 甄选礼包 page and its list from session 3e's
+frames, the same day):
 - Opening: ~0.6 s after the shortcut tap the HUD is dimmed (pages.fading), then a full-screen loading picture (a cat,
   a gift box and the duck in a shopping cart, on which nothing is recognised) shows for 3 s or more (a frame at +3 s
   still loading, one at +13 s already the shop). The opening (open_gifts) waits through the HUD and its fading only
@@ -58,15 +59,21 @@ Game 3.0 (device session 2 of 2026-12-01, frames fitted offline; the 3.0 甄选�
   of every price zone (on both tap frames). The shop is the page titled 商城 exactly (whitespace aside) in every wait
   and on every touch frame. 2.11's tab list geometry is no longer supported.
 - A selected 3.0 tab is a violet box (周年盛惠 on the session 2 frames: 0.84 of its label box violet, every other label
-  and the dark column 0.00; gold 0.005), not 2.11's gold: either look counts as selected (tab_look). That a selected
-  甄选礼包 looks like the selected 周年盛惠 is inferred; a selected look neither gold nor violet leaves the task waiting
-  for the tab after its tap, and it stops with that frame saved.
-- The gift list (cards, prices, swipe points) still has 2.11's geometry. Upstream's PC 商城 moved its grid's left edge
-  from x 270 to 140 (agent/daily/shop.py); every recognised price therefore gets its card's whole band as a no-touch
-  zone wherever it is, not only right of the old grid edge, and a box that OCR merged from several prices gets the
-  band of every card it could cover (round 2, price_zones). An unseen 3.0 list layout stops by design (a card that
-  does not read as 「免费」 with a counter or pill, no flat beige background for a list swipe, a list that does not
-  settle), always with the frame saved.
+  and the dark column 0.00; gold 0.005), not 2.11's gold: either look counts as selected (tab_look). Session 3e showed
+  the selected 甄选礼包 gold-orange instead (after-capture: 0.56 of its label box gold, violet 0.00; unselected labels
+  0.02-0.03 gold): it counts by the gold look. A selected look neither gold nor violet leaves the task waiting for
+  the tab after its tap, and it stops with that frame saved.
+- The gift list (device session 3e, game 3.0.1: the list read and swiped to its end, 7 strokes moved it 156-326 px):
+  the grid starts at x ~170 (cards ~188 px wide, ~213 apart), not 2.11's 270. 星实置业之礼, the first card of its row at
+  x 172-358, was never read in 3e: GIFT_TITLE read only from x 260 and its title starts at x ~203; GIFT_TITLE now
+  reads from x 150 (right of the rail) to y 660 (above the corner that may show the UID). The 3.0 counter sits closer
+  to the title than on 2.11 (LIMIT covers both). Swipe points stay right of x 300 (SWIPE_XS, inside LIST), so the 3.0
+  first column is never one; every recognised price gets its card's whole band as a no-touch zone wherever it is
+  (the 3.0 first column's 「免费」 at x ~240 included), and a box that OCR merged from several prices gets the band of
+  every card it could cover (round 2, price_zones). 回到顶部 moved to x ~1160-1225, y ~610-675 (TOP_BUTTON covers both
+  places). A faint large 「x 10000」 behind 星实置业之礼's pill is read as its own line and matches none of the card's
+  nodes. An unseen layout still stops by design (a card that does not read as 「免费」 with a counter or pill, no flat
+  beige background for a list swipe, a list that does not settle), always with the frame saved.
 """
 from __future__ import annotations
 
@@ -142,14 +149,22 @@ COLUMN_SWIPE_MS = 1000
 MAX_COLUMN_SWIPES = 4
 COLUMN_STRIP = 60  # rows of the column looked for in the later frame to measure a column swipe's movement
 
-# The gift list (x, y, w, h): cards scroll under the top bar at y 60.
+# The gift list (x, y, w, h): cards scroll under the top bar at y 60. Swipe points stay inside it (in_list) and the
+# list's movement is measured in it; the 3.0 grid starts further left (cards x 170-358, 384-572, 597-785, 810-998 on
+# the session 3e frames), and its first column, outside LIST, is never a swipe point. Where a gift's title is read is
+# GIFT_TITLE's roi (x 150-1250, y 60-660: the 3.0 first column included, the left rail and the bottom-left corner
+# that may show the UID not).
 LIST = (270, 60, 910, 640)
 LIST_TOP = 60
 # Regions of a card relative to its title box (x, y, w, h), as (dx from the title's centre, dy from its top, w, h):
-# the price band, the 已售罄 pill and the weekly counter. Measured on c3-shop-gifts-05/06 (all three gifts).
+# the price band, the 已售罄 pill and the weekly counter. Measured on c3-shop-gifts-05/06 (all three gifts, 2.11).
+# Game 3.0 (session 3e's stop frame and after-capture, 芳馨赠礼 and 星实置业之礼, both sold out): the band's 「免费」
+# 36-66 px below the title's top, the pill 22-51 px above it, the counter 「本周限购0/1」 118-144 px above it (2.11's
+# window, 135-185 px above, cut it off: the counter was not read and the pill alone said sold out). LIMIT covers both
+# games' counters (110-190 px above the title).
 BAND = (-100, 28, 200, 58)
 PILL = (-80, -85, 160, 65)
-LIMIT = (-20, -185, 150, 50)
+LIMIT = (-20, -190, 150, 80)
 LIMIT_TEXT = re.compile(r"本周限购\s*(\d+)\s*/\s*(\d+)")
 
 # Swipe candidates: begin points on a grid over the whole list, lowest first and right to left within a row, each
@@ -186,7 +201,9 @@ BLANK_HALF, BLANK_STD, BLANK_VALUE, BLANK_SATURATION = 30, 8, 190, 25
 # A price row excludes its card's whole band (cards are ~205 px wide, the text sits in the middle), plus the margin.
 BAND_HALF_WIDTH = 105
 MARGIN = pages.FORBIDDEN_MARGIN
-TOP_BUTTON = (1130, 585, 75, 75)  # 回到顶部, an icon without text, once the list is scrolled
+# 回到顶部, an icon without text, once the list is scrolled: 2.11's place (x 1130-1205, y 585-660) and game 3.0's (the
+# session 3e frames: x ~1160-1225, y ~610-675) in one box.
+TOP_BUTTON = (1130, 585, 100, 95)
 # The list counts as unchanged below this mean grey difference (saved frames: 0.24 and 0.69 for frames of the same
 # list position with its animations, >= 20 after any scroll).
 UNCHANGED_DIFF = 3.0

@@ -965,7 +965,14 @@
     "ReviewRound1Tests.test_a_label_outside_the_rail_is_never_tapped",
     "ReviewRound1Tests.test_a_title_that_only_starts_with_the_shop_s_is_another_page",
     "ReviewRound1Tests.test_dark_artwork_without_a_rail_is_never_swiped",
-    "ReviewRound1Tests.test_nothing_requested_after_the_deadline_is_accepted"
+    "ReviewRound1Tests.test_nothing_requested_after_the_deadline_is_accepted",
+    "SwipeOnPageTests.test_each_recognition_runs_once_per_swipe_frame",
+    "SwipeOnPageTests.test_a_guard_that_could_not_run_still_refuses_with_the_shared_read",
+    "SwipeOnPageTests.test_a_swipe_has_its_own_deadline_and_records_its_confirming_side",
+    "ThreeZeroListTests.test_both_sold_out_cards_of_the_3_0_list_end_are_read",
+    "ThreeZeroListTests.test_the_title_roi_takes_the_3_0_first_column_but_not_the_rail_or_the_uid_corner",
+    "ThreeZeroListTests.test_every_3_0_card_band_is_a_no_touch_zone_and_the_top_button_is_covered",
+    "ThreeZeroListTests.test_the_next_run_goes_back_from_the_3_0_shop_by_its_back_arrow"
    ],
    "known_failures": [],
    "skips": []
