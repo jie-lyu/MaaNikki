@@ -35,8 +35,6 @@ scale; a moved or scaled HUD reports "unknown" and stops instead of pressing key
 """
 from __future__ import annotations
 
-import ctypes
-from ctypes import wintypes
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,6 +45,7 @@ import numpy as np
 
 from app_paths import DATA_ROOT
 from file_io import write_json
+from host import window_process_identity
 from .ability import Ability
 from .models import NavigationError
 
@@ -250,42 +249,13 @@ def ensure_companion(runtime, inputs, event, plan, actions=None):
 
 _ACTIVE_SESSIONS: dict[str, dict] = {}
 _STATE_FILE = DATA_ROOT / "logs" / "navigation" / ".gingerbread_active.json"
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
 def _window_process_identity(hwnd: int) -> tuple[int, int] | None:
-    """Return (pid, creation_filetime) for a live Win32 window handle."""
+    """Return (pid, creation time) of the process owning the game window, from the host backend."""
     if not hwnd:
         return None
-    try:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(wintypes.HWND(int(hwnd)), ctypes.byref(pid))
-        if not pid.value:
-            return None
-        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-        if not handle:
-            return int(pid.value), 0
-        try:
-            creation = wintypes.FILETIME()
-            exit_t = wintypes.FILETIME()
-            kernel_t = wintypes.FILETIME()
-            user_t = wintypes.FILETIME()
-            if kernel32.GetProcessTimes(
-                handle,
-                ctypes.byref(creation),
-                ctypes.byref(exit_t),
-                ctypes.byref(kernel_t),
-                ctypes.byref(user_t),
-            ):
-                created = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
-                return int(pid.value), created
-            return int(pid.value), 0
-        finally:
-            kernel32.CloseHandle(handle)
-    except (AttributeError, OSError, ValueError, TypeError):
-        return None
+    return window_process_identity(hwnd)
 
 
 def _session_identity(runtime) -> tuple[str, int, int, str]:

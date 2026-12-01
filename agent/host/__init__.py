@@ -151,6 +151,14 @@ def background_input_class():
     return BackgroundInput
 
 
+def window_process_identity(handle) -> tuple[int, int] | None:
+    """(process id, creation time) of the process owning a game window, or None where this desktop cannot tell."""
+    if platform_backend() != "win32":
+        return None
+    from host.win32.process import window_process_identity as identity
+    return identity(handle)
+
+
 def game_close_api():
     """Binding that closes the game and launcher windows/processes on this desktop."""
     if not capabilities(platform_backend()).close_game:

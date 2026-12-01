@@ -1,5 +1,6 @@
 """Win32 process helpers for embedded Python workers (moved from runtime_threads.py):
-capping the OpenCV ConcRT pool of MaaFramework's DLL and exiting when the parent process dies."""
+capping the OpenCV ConcRT pool of MaaFramework's DLL and exiting when the parent process dies,
+plus the identity of the process that owns a window (moved from navigation/gingerbread_companion.py)."""
 from __future__ import annotations
 
 import ctypes
@@ -127,3 +128,41 @@ def start_parent_exit_watchdog(on_parent_exit=None) -> bool:
     thread = threading.Thread(target=_watch, name="parent-exit-watchdog", daemon=True)
     thread.start()
     return True
+
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def window_process_identity(hwnd: int) -> tuple[int, int] | None:
+    """Return (pid, creation_filetime) for a live Win32 window handle."""
+    if not hwnd:
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(wintypes.HWND(int(hwnd)), ctypes.byref(pid))
+        if not pid.value:
+            return None
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return int(pid.value), 0
+        try:
+            creation = wintypes.FILETIME()
+            exit_t = wintypes.FILETIME()
+            kernel_t = wintypes.FILETIME()
+            user_t = wintypes.FILETIME()
+            if kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_t),
+                ctypes.byref(kernel_t),
+                ctypes.byref(user_t),
+            ):
+                created = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
+                return int(pid.value), created
+            return int(pid.value), 0
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, OSError, ValueError, TypeError):
+        return None
