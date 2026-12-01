@@ -558,9 +558,15 @@ class TaskAllowlistTests(unittest.TestCase):
                              "MaaNikki_StartGame", "MaaNikki_SubtaskTest_xinghai_chat"):
                 self.assertFalse(host.task_entry_supported(excluded), excluded)
                 self.assertIn(excluded, task_tiers()[2])  # with a reason for the user
-            # every task file entry is classified somewhere
+            # every task file entry is classified somewhere, except upstream entries whose macOS classification is
+            # still pending; those must stay refused there (unknown entries are) until someone classifies them
             classified = verified | experimental | set(task_tiers()[2])
-            self.assertEqual([e for e in entries if e not in classified], [])
+            pending = {"MaaNikki_WeeklyHomeShop"}  # upstream v0.9.38 (weekly_home_shop task)
+            self.assertEqual([e for e in entries if e not in classified and e not in pending], [])
+            for entry in pending:
+                self.assertIn(entry, entries)  # drop it here once the task file no longer has it
+                self.assertNotIn(entry, classified)  # move it out of pending once it is classified
+                self.assertFalse(host.task_entry_supported(entry), entry)
             self.assertFalse(host.task_entry_supported("MaaNikki_GameKeysRead"))
             self.assertFalse(host.task_entry_supported(None))
 
