@@ -159,6 +159,14 @@ def window_process_identity(handle) -> tuple[int, int] | None:
     return identity(handle)
 
 
+def glyph_renderer_class():
+    """Class rendering CJK glyph bitmaps for OCR name matching on this desktop, or None where there is none."""
+    if platform_backend() != "win32":
+        return None
+    from host.win32.glyphs import _GdiGlyphRenderer
+    return _GdiGlyphRenderer
+
+
 def game_close_api():
     """Binding that closes the game and launcher windows/processes on this desktop."""
     if not capabilities(platform_backend()).close_game:
