@@ -74,6 +74,10 @@ LABEL_AGREEMENT = 25
 ICON_ABOVE_LABEL = 15
 # How far a target may move between the deciding frame and the confirming frame.
 CONFIRM_TOLERANCE = 8
+# The duck is a fixed HUD element: its verified tap point may move at most this much between the deciding and the
+# confirming frame (review: a duck "moving" 8 px let the sent point fall outside the artwork checked on the deciding
+# frame, and the danger-word box drift past the guarded one).
+DUCK_STILL = 2
 
 # Safe-stop until the 3.0 re-survey: game 3.0's skip-tutorial banner sits in the top strip over the HUD (on PC its text
 # is at [350,4,520,52] and its ✓ about 65 px right of the text). Its phone position is not surveyed, so the whole width
@@ -456,14 +460,14 @@ def locate_shortcut(recognize, label: str):
     return target, window_x
 
 
-def _near(found, target) -> bool:
+def _near(found, target, tolerance: int = CONFIRM_TOLERANCE) -> bool:
     """Whether two targets (points or boxes) would be tapped within CONFIRM_TOLERANCE of each other: boxes are
     compared at the point the dispatch taps, not at their corner."""
     if found is None or target is None:
         return False
     from host.android import touch_point
     a, b = touch_point(list(found)), touch_point(list(target))
-    return all(abs(x - y) <= CONFIRM_TOLERANCE for x, y in zip(a, b))
+    return all(abs(x - y) <= tolerance for x, y in zip(a, b))
 
 
 def plan_tap(action: str, screen: Screen, recognize) -> Plan:
@@ -525,6 +529,6 @@ def confirm_tap(plan: Plan, screen: Screen, recognize):
         if "duck" not in fresh.targets:
             return None
         point, _reason = duck_exposed(recognize, fresh.targets["duck"])
-        return point if _near(point, plan.target) else None
+        return point if _near(point, plan.target, DUCK_STILL) else None
     box = fresh.targets.get(plan.key)
     return box if _near(box, plan.target) else None

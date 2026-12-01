@@ -598,8 +598,9 @@ class ExposedTests(unittest.TestCase):
                 self.assertEqual(rt.action.call_count, rt.TOUCH_KEY_ATTEMPTS)
 
     def test_the_strict_duck_tap_sends_the_point_verified_on_the_confirming_frame(self):
-        # Review p1-exposed r2: the duck 4 px up and left on the confirming frame (its verified point (66,54)): the tap
-        # goes there, not to the preliminary (70,58), which a tab may cover; points farther apart refuse.
+        # Review p1-exposed r2: the duck 2 px up and left on the confirming frame (its verified point (68,56)): the tap
+        # goes there, not to the preliminary (70,58), which a tab may cover. Review r3: the duck is a fixed element, so
+        # points more than DUCK_STILL apart refuse (4 px here), in the strict helper and in the named action.
         class ShiftedDuck(Scripted):
             def __init__(self, shift):
                 super().__init__(duck=True)
@@ -617,11 +618,15 @@ class ExposedTests(unittest.TestCase):
                     region = [x - self.shift, y - self.shift, w, h]
                     return hit(region) if override["roi"] == region else MISS  # anchored exactly, no search
                 return super().__call__(node, override)
-        rt = FrameRt([Scripted(duck=True), Scripted(duck=True), ShiftedDuck(4)])
+        rt = FrameRt([Scripted(duck=True), Scripted(duck=True), ShiftedDuck(2)])
         self.assertTrue(pages.tap_duck(rt))
-        self.assertEqual(rt.clicks, [("Click", [66, 54])])
-        self.assertNotEqual(tap_point("menu"), [66, 54])
-        rt = FrameRt([Scripted(duck=True), Scripted(duck=True), ShiftedDuck(9)])
+        self.assertEqual(rt.clicks, [("Click", [68, 56])])
+        self.assertNotEqual(tap_point("menu"), [68, 56])
+        steady = Scripted(duck=True)
+        plan = actions.plan_tap("menu", actions.read_screen(steady), steady)
+        self.assertEqual(actions.confirm_tap(plan, actions.read_screen(steady), ShiftedDuck(2)), [68, 56])
+        self.assertIsNone(actions.confirm_tap(plan, actions.read_screen(steady), ShiftedDuck(4)))
+        rt = FrameRt([Scripted(duck=True), Scripted(duck=True), ShiftedDuck(4)])
         with self.assertRaises(pages.LayerMismatch) as caught:
             pages.tap_duck(rt)
         self.assertEqual(rt.clicks, [])

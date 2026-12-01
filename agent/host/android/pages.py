@@ -548,7 +548,8 @@ def tap_duck(rt, *, words=None, check=None) -> bool:
     def locate(screen_, recognize_):  # the duck exposed on that frame too: its verified tap point (plan risk 158)
         if screen_.kind != "hud" or "duck" not in screen_.targets:
             return None
-        return actions.duck_exposed(recognize_, screen_.targets["duck"])[0]
+        found = actions.duck_exposed(recognize_, screen_.targets["duck"])[0]
+        return found if actions._near(found, point, actions.DUCK_STILL) else None  # a fixed element: no drift
 
     def accept(screen_, recognize_):
         return screen_.kind == "hud" and (check is None or bool(check(screen_, recognize_)))
