@@ -60,6 +60,7 @@ lit while its claim is pending is not tapped again (review p7-daily-r1, 1).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import re
 import time
 
@@ -115,8 +116,8 @@ LOCKED, LIT, CLAIMED, UNKNOWN = "locked", "lit", "claimed", "unknown"
 # A claim sent and not yet seen to land survives a stop (review p7-daily-r1, 1; claim_records): per game account
 # (told on the HUD before the shortcut), the keys "<tab>:<circle index>" in PENDING_NAME, written right before the
 # claim tap, taken back only when the input count proves the tap did not go out, cleared when that circle is seen
-# claimed (or not reached: the day was reset) on the account told at the start. A circle found lit while its claim is
-# pending stops without a tap.
+# claimed (or not reached, when it was sent on an earlier game day) on the account told at the start. A circle found
+# lit while its claim is pending stops without a tap.
 PENDING_NAME = "daily_pending.json"
 PENDING_BROKEN = ("朝夕心愿/星海拾光的安卓领取记录（数据目录里的 config/android/accounts/<账号>/daily_pending.json）读不出或写不进去；"
                   "确认游戏里两个页签已达成的奖励都领过之后，删掉这个文件就会重置")
@@ -736,8 +737,8 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
     tab: rejected), and the wait for the arrow to take effect is left_page above (another tab or a reward layer
     meanwhile: rejected with that frame). Every arrow is also guarded by this task's danger words on both tap frames
     (guarded_accept: GuardRefusal, nothing sent). Once 每日灵感 was left, the way on is back_home's: the frame that
-    shows it gone must be 奇想日历 or the HUD, and after 奇想日历's arrow the HUD; anything else is rejected with that
-    first frame (review p7-daily-r1, 3)."""
+    shows it gone must be 奇想日历 or the HUD, and after 奇想日历's arrow (also on a start there) the HUD; anything else
+    is rejected with that first frame (reviews p7-daily-r1, 3 and r2, 1)."""
     expected = None  # once 每日灵感 was left: the page titles the way back may still show (the HUD always)
     for _ in range(attempts):
         screen, frame, recognize = pages.screen_now(rt)
@@ -770,8 +771,9 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
                 if state == "left":
                     if after.kind == "hud":
                         return True
-                    if title == TITLE or expected is not None:
-                        # From 每日灵感 only 奇想日历 may follow; from 奇想日历 on that way, only the HUD.
+                    if title in (TITLE, CALENDAR) or expected is not None:
+                        # From 每日灵感 only 奇想日历 may follow; from 奇想日历 (on that way, or where a stopped run
+                        # left it: review p7-daily-r2, 1), only the HUD.
                         if not (title == TITLE and after.kind == "page" and after.title == CALENDAR):
                             rejected(frame, f"点了「{title}」的返回箭头之后出现了不该出现的页面（{after.title}）")
                             return False
@@ -803,19 +805,34 @@ def open_record(rt):
     return pending
 
 
+def sent_on_earlier_day(entry, now=None) -> bool:
+    """Whether a record entry's ``sent_at`` lies in an earlier game day than ``now`` (account_state.game_day: the
+    04:00 boundary at UTC+8); an entry without a readable time is not."""
+    from account_state import game_day
+    try:
+        sent = datetime.fromisoformat(str(entry.get("sent_at")))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    if sent.tzinfo is None:
+        return False
+    return game_day(sent) < game_day(now)
+
+
 def reconcile(rt, mode, view, frame, pending):
-    """The settled ``view`` against the claims pending on ``mode``'s tab: a pending circle seen claimed, or not
-    reached (the day was reset), is cleared (the account told at the start still valid); one seen lit stops without
-    a tap (the claim may have gone out and not shown yet)."""
+    """The settled ``view`` against the claims pending on ``mode``'s tab: a pending circle seen claimed is cleared;
+    one seen not reached only when its claim was sent on an earlier game day (the day was reset; a same-day reading
+    of it as not reached keeps the record: review p7-daily-r2, 2), both with the account told at the start still
+    valid; one seen lit stops without a tap (the claim may have gone out and not shown yet)."""
     for index, look_ in enumerate(view.circles):
         key = pending_key(mode, index)
-        if key not in pending.keys():
+        entries = pending.load()["pending"]
+        if key not in entries:
             continue
         what = f"{NAMES[mode]} {(index + 1) * 100} 分的奖励"
         if look_ == LIT:
             raise Stop(f"之前领取过{what}，但没有看到它变成已领取，现在它仍可领取；为免重复领取，没有再点。"
                        "如果其实没有领到，请手动领取一次，之后会自动恢复", [frame])
-        if look_ in (CLAIMED, LOCKED):
+        if look_ == CLAIMED or (look_ == LOCKED and sent_on_earlier_day(entries[key])):
             bound(rt, pending, what, frame)
             pending.clear(key)
 

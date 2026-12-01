@@ -448,10 +448,10 @@ class RecordsMixin:
         return set(json.loads(self.pending_file.read_text(encoding="utf-8"))["pending"]) \
             if self.pending_file.exists() else set()
 
-    def set_pending(self, *keys):
+    def set_pending(self, *keys, sent_at="x"):
         self.pending_file.parent.mkdir(parents=True, exist_ok=True)
         self.pending_file.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account",
-                                                 "account": KEY, "pending": {k: {"sent_at": "x"} for k in keys}}),
+                                                 "account": KEY, "pending": {k: {"sent_at": sent_at} for k in keys}}),
                                      encoding="utf-8")
 
 
@@ -533,7 +533,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         frame = np.zeros((720, 1280, 3), np.uint8)
         after = daily.View(daily.ZHAOXI, 200, (C, L, N, N, N), 0)
         rt = SimpleNamespace(stopped=False, log=Mock())
-        records = Mock(keys=Mock(return_value=set()))
+        records = Mock(keys=Mock(return_value=set()), load=Mock(return_value={"pending": {}}))
         with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
                 patch.object(daily, "open_tab", return_value=True), \
                 patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
@@ -900,11 +900,24 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         self.assertTrue(result, rt.logs)
         self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "back", "back"])
         self.assertEqual(self.pending(), set())
-        # Not reached any more (the day was reset): cleared too; the other tab's record is left alone.
-        self.set_pending("zhaoxi:0", "xinghai:0")
-        result, rt = play(Game(page=daily_page("zhaoxi none", 0)), fresh=False)
-        self.assertTrue(result, rt.logs)
-        self.assertEqual(self.pending(), {"xinghai:0"})
+        # Not reached, sent on an earlier game day (the day was reset): cleared; the other tab's record is left
+        # alone. Sent the same game day, or at a time that cannot be read: kept (review p7-daily-r2, 2).
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        for sent_at, kept in (((now - timedelta(days=2)).isoformat(), set()), (now.isoformat(), {"zhaoxi:0"}),
+                              ("x", {"zhaoxi:0"})):
+            with self.subTest(sent_at=sent_at):
+                self.set_pending("zhaoxi:0", "xinghai:0", sent_at=sent_at)
+                result, rt = play(Game(page=daily_page("zhaoxi none", 0)), fresh=False)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(self.pending(), kept | {"xinghai:0"})
+        tz8 = timezone(timedelta(hours=8))
+        self.assertTrue(daily.sent_on_earlier_day({"sent_at": "2026-12-01T03:59:00+08:00"},
+                                                  datetime(2026, 12, 1, 4, 1, tzinfo=tz8)))
+        self.assertFalse(daily.sent_on_earlier_day({"sent_at": "2026-12-01T04:01:00+08:00"},
+                                                   datetime(2026, 12, 2, 3, 59, tzinfo=tz8)))
+        self.assertFalse(daily.sent_on_earlier_day({"sent_at": "2026-11-01T04:01:00"}))  # no time zone
+        self.set_pending()
         # A claim seen to land leaves no record.
         game = Game(after_claim=[BLANK, "layer"])
         result, rt = play(game)
@@ -1084,6 +1097,20 @@ class FlowTests(RecordsMixin, unittest.TestCase):
                 self.assertIs(rejected[0][0], stop)
                 self.assertIn("不该出现的页面", rejected[0][1])
                 self.assertEqual(rt.action.call_count, taps)
+        # Review p7-daily-r2, 1: a run that stopped right after 每日灵感's arrow left 奇想日历; the next start there
+        # still needs the HUD after 奇想日历's arrow (商城 there: rejected with that frame, its arrow not tapped).
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True),
+                             pause=Mock(return_value=True), TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
+        with patch.object(pages, "screen_now", side_effect=[zhaoxi] * 3 + [CALENDAR, (None, None, None)]):
+            self.assertFalse(daily.to_hud(rt, Mock()))
+        self.assertEqual(rt.action.call_count, 1)
+        for after, done in ((SHOP, False), (HUD_SCREEN, True)):
+            with self.subTest(restart_then=after[0].kind):
+                rejected = []
+                with patch.object(pages, "screen_now", side_effect=[CALENDAR] * 3 + [after] * 10):
+                    self.assertEqual(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))), done)
+                self.assertEqual([frame for frame, _ in rejected], [] if done else [SHOP[1]])
+        self.assertEqual(rt.action.call_count, 3)
         # Through daily.run: that frame saved, nothing more tapped.
         game = Game(start=zhaoxi)
         game.where, game.queue = "page", [zhaoxi] * 3 + [SHOP]
