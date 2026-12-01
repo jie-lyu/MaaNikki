@@ -161,6 +161,32 @@ class FileTests(unittest.TestCase):
         found, warning = self.scan("中文说明，没有标签\n".encode("utf-16-le"))
         self.assertTrue(found == [] and warning is None, "label-less UTF-16 was reported or warned about")
 
+    def test_utf16_labels_are_found_without_a_nul_in_the_probe(self):
+        # Riding review, finding 4: BOM-less UTF-16 was tried only when the first 8 KiB held a NUL; a short
+        # all-full-width label and digits (no NUL at all) and an ASCII label after 4,096 Chinese characters (its NULs
+        # past the probe) passed silently, in both byte orders.
+        lone = {"utf-16-le": b"\x00\xd8", "utf-16-be": b"\xd8\x00"}  # a lone surrogate: not clean UTF-16
+        for encoding in ("utf-16-le", "utf-16-be"):
+            full_width = f"\uff35\uff29\uff24\uff1a{wide(OTHER)}".encode(encoding)  # no line break: no NUL
+            after_chinese = ("账" * 4096 + f"\nUID {OTHER}\n").encode(encoding)
+            broken = "账号".encode(encoding) + lone[encoding] + f"\nUID {OTHER}\n".encode(encoding)
+            self.assertTrue(b"\0" not in full_width and b"\0" not in after_chinese[:guard.BINARY_PROBE],
+                            "the cases must have no NUL in the probe")
+            for case, data, line in (("full width", full_width, 1), ("after Chinese", after_chinese, 2),
+                                     ("not clean UTF-16", broken, 2)):
+                with self.subTest(encoding=encoding, case=case):
+                    found, warning = self.scan(data)
+                    self.assertTrue(found == [(line, "UID form")] and warning is not None,
+                                    "a BOM-less UTF-16 label was missed")
+            with self.subTest(encoding=encoding, case="fake"):
+                found, _warning = self.scan(f"\uff35\uff29\uff24 {wide(FAKE)}\n".encode(encoding))
+                self.assertTrue(found == [], "the fake UID was reported")
+        for data in ("中文说明，没有标签。".encode("utf-16-le"), "plain UTF-8 text, UID-free\n".encode("utf-8"),
+                     bytes(range(1, 256)) * 40):
+            with self.subTest(data=len(data)):
+                found, warning = self.scan(data)
+                self.assertTrue(found == [] and warning is None, "label-less text was reported or warned about")
+
     def test_paths_and_output_never_show_digits(self):
         import contextlib
         import io

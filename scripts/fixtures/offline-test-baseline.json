@@ -1710,7 +1710,8 @@
     "FileTests.test_file_names_are_scanned_and_masked",
     "DenylistProblemTests.test_a_denylist_problem_fails_the_tests",
     "FileTests.test_labelled_file_names_are_caught_without_a_denylist",
-    "FileTests.test_chinese_utf16_without_a_bom_is_scanned"
+    "FileTests.test_chinese_utf16_without_a_bom_is_scanned",
+    "FileTests.test_utf16_labels_are_found_without_a_nul_in_the_probe"
    ],
    "known_failures": [],
    "skips": []

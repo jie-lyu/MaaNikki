@@ -15,8 +15,9 @@ count as their ASCII forms):
 
 Without arguments: every tracked text file (git ls-files), and every tracked file's name (NFKC-normalised, line 0).
 UTF-8 (with or without BOM) and UTF-16/32 with a BOM are decoded; a file that looks like UTF-16 without a BOM (mostly
-ASCII, or decoding cleanly to text holding the label UID or LID) is decoded as such and scanned too (with a warning);
-any other file with a NUL byte in its first 8 KB and no BOM is binary and skipped. In the name check the separators
+ASCII with NULs in its first 8 KB, or, whether or not it has a NUL, not plain UTF-8 and either decoding cleanly as
+UTF-16 to text holding the label UID or LID or holding a label's own UTF-16 bytes) is decoded as such and scanned too
+(with a warning); any other file with a NUL byte in its first 8 KB and no BOM is binary and skipped. In the name check the separators
 / \\ _ . read as spaces (UID_<digits>.png is caught without a denylist). With --commits A..B: the messages of those
 commits instead (before a push: --commits origin/android-emulator..HEAD). Findings name the file (digit runs in its
 name masked, full-width ones included) and line, or the commit, and the rule, never the digits. Exit status 1 when
@@ -41,6 +42,9 @@ HUD_FORM = re.compile(r"(?<![0-9A-Za-z_])(?:UID|LID)[\s:\-]*([0-9]{8,10})(?![0-9
 DIGIT_RUN = re.compile(r"(?<![0-9])[0-9]{8,10}(?![0-9])")
 BINARY_PROBE = 8192
 UTF16_WARNING = "looks like UTF-16 without a BOM; scanned as such (add a BOM or save it as UTF-8)"
+# The labels' own bytes in BOM-less UTF-16 (ASCII and full-width forms; NFKC reads the full-width ones as ASCII).
+LABEL_BYTES = tuple((encoding, label.encode(encoding)) for encoding in ("utf-16-le", "utf-16-be")
+                    for label in ("UID", "LID", "\uff35\uff29\uff24", "\uff2c\uff29\uff24"))
 BOMS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"), (codecs.BOM_UTF8, "utf-8-sig"),
         (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
 
@@ -66,8 +70,10 @@ def scan_text(text: str, denylist=frozenset()):
 def decode(data: bytes):
     """``(text, warning)``: text None for a binary file. Text that looks like UTF-16 without a BOM (mostly ASCII,
     every other byte zero) is decoded as UTF-16 of that byte order and scanned like any text, with a warning: it is
-    never skipped (account review round 2, finding 8). So is a file that decodes cleanly as UTF-16 of either byte
-    order to text holding the label UID or LID (mostly Chinese text: account narrow review, finding 1)."""
+    never skipped (account review round 2, finding 8). So is BOM-less UTF-16 holding the label UID or LID that is
+    not plain UTF-8 (utf16_with_label), whether or not its first 8 KB hold a NUL: mostly Chinese text (account narrow
+    review, finding 1), a short all-full-width label and digits (no NUL at all), or an ASCII label after 4,096
+    Chinese characters (its NULs past the probe; riding review, finding 4)."""
     for bom, encoding in BOMS:
         if data.startswith(bom):
             return data.decode(encoding, "replace"), None
@@ -78,15 +84,39 @@ def decode(data: bytes):
             text = sum(1 for byte in chars if byte in (9, 10, 13) or 32 <= byte < 127)
             if zeros.count(0) > 0.9 * max(len(zeros), 1) and text > 0.9 * max(len(chars), 1):
                 return data.decode(encoding, "replace"), UTF16_WARNING
-        for encoding in ("utf-16-le", "utf-16-be"):  # mostly non-ASCII (Chinese) UTF-16 with a UID label in it
-            try:
-                text = data[:len(data) - len(data) % 2].decode(encoding)
-            except UnicodeDecodeError:
-                continue
-            if re.search("UID|LID", normal(text)):
-                return text, UTF16_WARNING
+    if b"\0" not in data:
+        try:
+            return data.decode("utf-8"), None  # plain UTF-8 (UTF-16 of a label always has a NUL or invalid UTF-8)
+        except UnicodeDecodeError:
+            pass
+    text = utf16_with_label(data)
+    if text is not None:
+        return text, UTF16_WARNING
+    if b"\0" in probe:
         return None, None
     return data.decode("utf-8", "replace"), None
+
+
+def utf16_with_label(data: bytes):
+    """BOM-less ``data`` as UTF-16 text when it holds the label UID or LID: strict UTF-16 LE, then BE, decoding of
+    the whole file whose text holds the label; else, for a file that is not clean UTF-16 throughout, the first
+    label's own UTF-16 bytes (LABEL_BYTES) found anywhere (at an even offset if any), the file decoded in that byte
+    order from that alignment (undecodable units replaced). None when neither finds a label."""
+    even = data[:len(data) - len(data) % 2]
+    for encoding in ("utf-16-le", "utf-16-be"):
+        try:
+            text = even.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if re.search("UID|LID", normal(text)):
+            return text
+    found = [(at, encoding) for encoding, label in LABEL_BYTES for at in (data.find(label),) if at >= 0]
+    if not found:
+        return None
+    # An aligned label first: a BE "\0U\0I\0D" also reads as an LE "U\0I\0D\0" one byte later, and the reverse.
+    at, encoding = min(found, key=lambda item: (item[0] % 2, item[0]))
+    chunk = data[at % 2:]
+    return chunk[:len(chunk) - len(chunk) % 2].decode(encoding, "replace")
 
 
 def masked(name: str) -> str:
