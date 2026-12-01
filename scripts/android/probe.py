@@ -1536,7 +1536,8 @@ class HudTap:
             plan = m.actions.plan_tap(self.action, screen, recognize)
         except m.actions.ScreenUnrecognised as error:  # a fixed reason naming the control, never OCR text
             return {**result, "refused": "the control is not exposed on the deciding frame", "detail": str(error)}
-        found = m.pages.forbidden_word_near(recognize, plan.target)  # plan.target: the duck's box, a shortcut's point
+        # For the duck, around the whole duck box as recognised on this frame (pages.tap_duck); else around the point.
+        found = m.pages.forbidden_word_near(recognize, screen.targets["duck"] if self.action == "menu" else plan.target)
         return {**result, "target": list(plan.target), "guard": guard_label(found), "_screen": screen, "_plan": plan}
 
     def confirm(self, recognize, decided: dict) -> dict:
@@ -1549,7 +1550,8 @@ class HudTap:
         target = m.actions.confirm_tap(decided["_plan"], decided["_screen"], recognize)
         if target is None:
             return {**result, "refused": "the control is not exposed in the same place on the confirming frame"}
-        return {**result, "target": list(target), "guard": guard_label(m.pages.forbidden_word_near(recognize, target))}
+        around = fresh.targets["duck"] if self.action == "menu" else target
+        return {**result, "target": list(target), "guard": guard_label(m.pages.forbidden_word_near(recognize, around))}
 
 
 class PageTap:

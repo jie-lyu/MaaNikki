@@ -663,7 +663,8 @@ class GuardedTapTests(unittest.TestCase):
             mock.patch.object(m.actions, "locate_shortcut", side_effect=lambda frame, label: (SHOP_POINT, 797)),
             mock.patch.object(m.actions, "shortcut_exposed",
                               side_effect=lambda frame, action, x: frame.exposed or (list(SHOP_POINT), None)),
-            mock.patch.object(m.actions, "duck_exposed", side_effect=lambda frame, duck: frame.duck),
+            mock.patch.object(m.actions, "duck_exposed", side_effect=lambda frame, duck: (None, frame.duck) if frame.duck
+                              else ([duck[0] + (duck[2] - 1) // 2, duck[1] + (duck[3] - 1) // 2], None)),
             mock.patch.object(m.pages, "forbidden_word_near", side_effect=lambda frame, target: frame.word),
             mock.patch.object(m.pages, "_forbidden_near", side_effect=lambda frame, box: frame.word),
             mock.patch.object(probe, "RELEASE_PAUSE_S", 0),
@@ -828,7 +829,7 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual((record["command"], record["args"], record["purpose"]),
                          ("hudtap", {"action": "menu"}, "survey test"))
         self.assertEqual((record["screens"], record["guard"], record["target"], record["point"]),
-                         (["hud", "hud"], [None, None], DUCK, point))
+                         (["hud", "hud"], [None, None], point, point))
         self.assertEqual(record["touch"], {"before_decide": "none", "before_confirm": "none", "before_tap": "none",
                                            "after": "none", "released_after": True, "same_boot": True,
                                            "explicit_up": False, "release_failed": []})
