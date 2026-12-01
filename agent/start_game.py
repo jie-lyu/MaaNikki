@@ -662,6 +662,11 @@ def prepare_game(timeout, record, options=None):
         record["stage"] = "enter_game"
         save_record(record)
         try:
+            # Upstream's first import of tall_window here re-imports this script as module start_game, which runs the
+            # module-level configure_worker_threads(2) a second time, now that Library.open has loaded the OpenCV DLL
+            # (the first call, before the load, finds no DLL when MAAFW_BINARY_PATH is not inherited). tall_window no
+            # longer imports this script, so make that second call explicitly at the same point.
+            configure_worker_threads(2)
             from tall_window import is_auto_adjust_resolution_enabled
             action_timeout = min(900, max(1, math.ceil(remaining)))
             result = tasker.post_task("MaaNikki_StartGame", {
