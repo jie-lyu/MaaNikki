@@ -36,6 +36,7 @@ import { computeHeartFromNodes } from '@/services/scoring/heartPresets';
 import { saveScoring } from '@/services/scoring/api';
 import { useWardrobePlanStore } from '@/services/scoring/wardrobePlanStore';
 import { isTauri } from '@/utils/paths';
+import { useGameTargetUnsupportedReason } from '@/utils/macFeatures';
 import { LogsPanel } from './LogsPanel';
 import { primaryButton, secondaryButton, Segmented, StatusBar, Tile } from './ui/FeaturePage';
 
@@ -227,6 +228,7 @@ export function InfiniteHeartPanel({ refreshToken }: { refreshToken: number }) {
 
   const busy = ['starting', 'reading', 'stopping'].includes(status);
   const readingHeart = busy && mode === 'infinite_heart';
+  const macUnsupported = useGameTargetUnsupportedReason();
 
   const scan = data?.last_scan ?? null;
   const catalog = data?.catalog ?? null;
@@ -500,7 +502,8 @@ export function InfiniteHeartPanel({ refreshToken }: { refreshToken: number }) {
   const readBtn = (
     <button
       type="button"
-      disabled={!isTauri() || (busy && !readingHeart) || status === 'stopping'}
+      disabled={!isTauri() || (busy && !readingHeart) || status === 'stopping' || (!readingHeart && !!macUnsupported)}
+      title={macUnsupported || undefined}
       onClick={() => (readingHeart ? stopWardrobeRead() : void startInfiniteHeartRead())}
       className={readingHeart ? secondaryButton : primaryButton}
     >
@@ -737,7 +740,8 @@ export function InfiniteHeartPanel({ refreshToken }: { refreshToken: number }) {
 
   return (
     <div className="space-y-4">
-      <StatusBar tone={tone} title={statusTitle} detail={statusDetail}>
+      <StatusBar tone={tone} title={statusTitle}
+        detail={!errorHere && macUnsupported ? <>{statusDetail} · <span className="text-warning">{macUnsupported}</span></> : statusDetail}>
         {scan && (
           <button
             type="button"
