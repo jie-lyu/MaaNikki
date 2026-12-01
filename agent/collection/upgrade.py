@@ -13,6 +13,7 @@ from .scanner import LEVEL, FocusRetryBudget, IncompleteObservation, RescanSlot,
 
 UPGRADE = "MaaNikki_Pursuit_UpgradeReady"
 RESULT = "MaaNikki_Pursuit_UpgradeResult"
+ZHENCAI = "MaaNikki_Pursuit_ZhencaiPage"
 FILTER = r"[5五]星及以下素材"
 
 
@@ -25,22 +26,41 @@ class UpgradeUI:
     def upgrade_ready(self):
         # The fixed right-hand panel is present at every upgrade level. The
         # result overlay dims it and shows the stat summary until dismissed.
+        # In v3.0, a maxed 5-star blessing's top-left title switches to
+        # "祝福闪光臻彩进阶" even on the upgrade panel itself; rely on the
+        # bright right-hand UPGRADE panel (color label + upgrade/max/zhencai
+        # button) and absence of RESULT rather than rejecting ZHENCAI here.
         with self.rt.observe():
             frame = self.rt.frame()
             return (frame is not None and int(frame[180:215, 948:1028].max()) >= 180
                     and self.rt.hit(UPGRADE) and not self.rt.hit(RESULT))
+
+    def in_zhencai_subpage(self):
+        """Return True only when genuinely on a separate Zhencai subpage (no RESULT overlay and no UPGRADE panel)."""
+        with self.rt.observe():
+            return (not self.rt.hit(RESULT)
+                    and not self.rt.hit(UPGRADE)
+                    and self.rt.hit(ZHENCAI))
 
     def frame(self, generation, page=UPGRADE):
         frame = self.rt.capture()
         self.owner.check_generation(generation)
         if frame is None or frame.shape[:2] != (720, 1280):
             raise IncompleteObservation("升级截图尺寸无效")
+        overlay = self.rt.recognize(RESULT, image=frame) if page == UPGRADE else None
+        self.owner.check_generation(generation)
+        if overlay and overlay.hit:
+            raise IncompleteObservation("升级结果弹层尚未关闭，未读取底下升级页")
         result = self.rt.recognize(page, image=frame)
         self.owner.check_generation(generation)
         if not result or not result.hit:
+            if page == UPGRADE:
+                zhencai = self.rt.recognize(ZHENCAI, image=frame)
+                self.owner.check_generation(generation)
+                if zhencai and zhencai.hit:
+                    raise IncompleteObservation("误入祝福闪光臻彩进阶界面，先返回升级页")
             raise IncompleteObservation("升级页面特征未确认")
-        overlay = self.rt.recognize(RESULT, image=frame) if page == UPGRADE else None
-        if (overlay and overlay.hit) or (page == UPGRADE and int(frame[180:215, 948:1028].max()) < 180):
+        if page == UPGRADE and int(frame[180:215, 948:1028].max()) < 180:
             raise IncompleteObservation("升级结果弹层尚未关闭，未读取底下升级页")
         return frame
 
@@ -135,21 +155,32 @@ class UpgradeUI:
             raise RuntimeError("满级页颜色不在当前图鉴中")
         return color, frame
 
-    def dismiss_result(self, *, attempts=4):
-        if self.rt.ui.enter_page(
-            lambda: self.rt.key("interact", 0),
+    def leave_zhencai(self, *, attempts=3):
+        """Back out of a separate v3.0 祝福闪光臻彩进阶 subpage via Esc without clicking."""
+        if not self.in_zhencai_subpage():
+            return self.upgrade_ready()
+        return self.rt.ui.enter_page(
+            lambda: self.rt.key(27, 0),
             self.upgrade_ready,
+            source=self.in_zhencai_subpage,
+            attempts=attempts,
+        )
+
+    def dismiss_result(self, *, attempts=4):
+        # Click the blank 3D-preview floor as prompted ("点击空白区域继续") rather
+        # than pressing interact (F): in v3.0, F on a maxed non-rainbow 5-star
+        # blessing opens 祝福闪光臻彩进阶 directly, and Esc does not close RESULT.
+        if self.rt.ui.enter_page(
+            lambda: self.rt.action("Click", target=[640, 660]),
+            lambda: self.upgrade_ready() or self.in_zhencai_subpage(),
             source=RESULT,
             attempts=attempts,
         ):
-            return True
-        if not self.rt.stopped and self.rt.hit(RESULT):
-            return self.rt.ui.enter_page(
-                lambda: self.rt.action("Click", target=[640, 660]),
-                self.upgrade_ready,
-                source=RESULT,
-                attempts=2,
-            )
+            if self.in_zhencai_subpage():
+                return self.leave_zhencai()
+            return self.upgrade_ready()
+        if not self.rt.stopped and self.in_zhencai_subpage():
+            return self.leave_zhencai()
         return self.upgrade_ready()
 
     def _recover_upgrade_page(self, current, *, step=0, evidence=None, maximum=10):
@@ -157,6 +188,8 @@ class UpgradeUI:
         if self.rt.hit(RESULT):
             if not self.dismiss_result(attempts=3):
                 raise IncompleteObservation("切回后未能关闭升级完成界面，已保存进度")
+        if self.in_zhencai_subpage():
+            self.leave_zhencai()
         if not self.rt.ui.wait_page(self.upgrade_ready, seconds=3):
             raise IncompleteObservation("切回后未确认祝福闪光升级页面，已保存进度")
         new_gen = self.owner.current_generation()
@@ -396,18 +429,24 @@ class UpgradeUI:
                     if self.rt.hit(RESULT):
                         if not self.dismiss_result(attempts=4):
                             raise RuntimeError("未能关闭升级完成界面")
+                    if self.in_zhencai_subpage():
+                        if not self.leave_zhencai():
+                            raise RuntimeError("未能从臻彩进阶返回升级界面")
                     if not self.upgrade_ready():
                         # Max-level (10) upgrades play a brief dimmed "(10)"
                         # transition after the result overlay closes; wait for
                         # the underlying upgrade panel to brighten before reading.
                         if not self.rt.ui.wait_page(
-                            lambda: self.upgrade_ready() or self.rt.hit(RESULT),
+                            lambda: self.upgrade_ready() or self.rt.hit(RESULT) or self.in_zhencai_subpage(),
                             seconds=5,
                         ):
                             raise IncompleteObservation("升级结果弹层尚未关闭，未读取底下升级页")
                         if self.rt.hit(RESULT):
                             if not self.dismiss_result(attempts=4):
                                 raise RuntimeError("未能关闭升级完成界面")
+                        if self.in_zhencai_subpage():
+                            if not self.leave_zhencai():
+                                raise RuntimeError("未能从臻彩进阶返回升级界面")
                     fields, frame = self.read(page_gen)
                     level, xp = self.integer(fields["level"]), self.experience(fields["xp"])
                     if (fields["name"] != current["name"] or level is None
@@ -426,13 +465,19 @@ class UpgradeUI:
                         page_gen = self.owner.current_generation()
                         if not self.dismiss_result(attempts=4):
                             raise RuntimeError("未能关闭升级完成界面")
+                    elif self.in_zhencai_subpage():
+                        page_gen = self.owner.current_generation()
+                        if not self.leave_zhencai():
+                            raise RuntimeError("未能从臻彩进阶返回升级界面")
                     elif not self.upgrade_ready() and self.rt.ui.wait_page(
-                        lambda: self.upgrade_ready() or self.rt.hit(RESULT),
+                        lambda: self.upgrade_ready() or self.rt.hit(RESULT) or self.in_zhencai_subpage(),
                         seconds=5,
                     ):
                         page_gen = self.owner.current_generation()
                         if self.rt.hit(RESULT) and not self.dismiss_result(attempts=4):
                             raise RuntimeError("未能关闭升级完成界面")
+                        if self.in_zhencai_subpage() and not self.leave_zhencai():
+                            raise RuntimeError("未能从臻彩进阶返回升级界面")
                     else:
                         raise
                 except (RescanSlot, ForegroundChanged):

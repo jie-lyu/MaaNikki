@@ -789,7 +789,9 @@ mod preview_task_tests {
             assert_eq!(preview_task_allowed(manifest, entry), Ok(false), "{}", entry);
         }
         let tiers = super::parse_task_tiers(manifest).unwrap();
-        assert_eq!(tiers.verified.len(), 4);
+        // None verified since the game 3.0 sync (2026-12-01): the four device-verified entries are experimental.
+        assert!(tiers.verified.is_empty());
+        assert_eq!(tiers.experimental.len(), 15);
         assert!(tiers.excluded.contains_key("MaaNikki_MonthlyCrystalExchange"));
     }
 

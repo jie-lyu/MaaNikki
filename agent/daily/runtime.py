@@ -116,7 +116,12 @@ class Runtime:
         inputs = self._active_inputs()
         was_background = outermost and inputs is not None and not inputs.foreground()
         if outermost:
-            self.log(f"{reason}，正在抢占并将游戏保持在前台，完成后自动恢复后台模式。", detail=not was_background)
+            self.log(
+                f"{reason}，正在抢占并将游戏保持在前台，完成后自动恢复后台模式。",
+                detail=not was_background,
+                ui_text=f"{reason}：临时切回游戏前台",
+                live=True,
+            )
         with session.foreground_required(message=f"{reason}，正在自动拉回游戏前台并保持至本阶段结束。"):
             active = self._active_inputs()
             if active is not None:
@@ -127,7 +132,7 @@ class Runtime:
                 yield
             finally:
                 if outermost and not self.stopped:
-                    self.log("前台鼠标操作阶段已结束，恢复后台运行模式。", detail=not was_background)
+                    self.log("前台鼠标操作阶段已结束，恢复后台运行模式。", detail=True)
 
     def _seamless_background(self):
         session = active_session()
@@ -231,15 +236,18 @@ class Runtime:
             count("capture.reused")
         return state["image"]
 
-    def log(self, text, *, detail=False, ui_text=None):
+    def log(self, text, *, detail=False, ui_text=None, live=False):
         stopped = self.stopped
         display = None if detail or stopped else (text if ui_text is None else ui_text)
         saved = write_message(text, display)
         # A failed detail file must not silently swallow diagnostic messages.
         if not stopped and (display or not saved):
+            payload = display if saved else text
+            if live and saved and display:
+                payload = f"[[LIVE]]{display}"
             self.context.run_task("MaaNikki_Daily_Message", {
                 "MaaNikki_Daily_Message": {"focus": {
-                    "Node.Action.Starting": display if saved else text}}})
+                    "Node.Action.Starting": payload}}})
         session = active_session()
         if session is not None and not detail and not stopped and display:
             clean = display.strip()
@@ -336,6 +344,7 @@ class Runtime:
                     hwnd=hwnd,
                     notify=self.log,
                     write_log=False,
+                    fit_work_area=True,
                 )
                 self.invalidate_frame()
                 hwnd, cap_size = self._pointer_guard_context(inputs)
@@ -866,6 +875,25 @@ class Runtime:
                 observed = self.read_account_uid(self.capture())
                 if observed is not None or attempt == 3 or not self.pause(.25):
                     break
+        if observed is None and not self.stopped:
+            # Bright sunlit overworld scenes (e.g. Star Sea beach sand) can wash
+            # out the translucent white footer UID. Opening a dimmed full-screen
+            # UI overlay restores contrast behind the same bottom-left watermark.
+            opened_overlay = False
+            try:
+                for opener in (self.ui.menu, self.ui.calendar):
+                    if self.stopped or not opener():
+                        continue
+                    opened_overlay = True
+                    for attempt in range(2):
+                        observed = self.read_account_uid(self.capture())
+                        if observed is not None or attempt == 1 or not self.pause(.25):
+                            break
+                    if observed is not None:
+                        break
+            finally:
+                if opened_overlay and not self.stopped:
+                    self.main()
         if observed is None:
             self._frame_incomplete = True
             raise ValueError("未能识别左下角 UID，请确认游戏画面完整")
@@ -1173,6 +1201,10 @@ class Runtime:
                     if not actions.fishing.configure():
                         raise NavigationError(f"{actions.fishing.label}能力配置未完成，本项尚未开始。")
                     stage = "teleport"
+                if actions and card.rule.executor in {"plant", "insect"}:
+                    from navigation.gingerbread_companion import is_gingerbread_active
+                    if is_gingerbread_active(self):
+                        actions.enable_gingerbread_proximity(reset_baseline=True)
                 if meteor_travel:
                     # Keep the map opened by Go Now; transport handles an arbitrary viewport.
                     teleporter.transport(route["teleport"])
@@ -1182,8 +1214,18 @@ class Runtime:
                     teleporter.transport(route["teleport"], reuse_map=True)
                 else:
                     teleporter.prepare(model)
+                if actions and card.rule.executor in {"plant", "insect"} and not actions.gingerbread_proximity:
+                    from navigation.gingerbread_companion import is_gingerbread_active
+                    if is_gingerbread_active(self):
+                        actions.enable_gingerbread_proximity(reset_baseline=False)
+                if actions and actions.gingerbread_proximity and card.rule.executor in {"plant", "insect"}:
+                    self.log(
+                        "已开启小姜饼人随行，采集与捕虫改为靠近附近自动完成，无需切换能力或精确操作。"
+                    )
                 stage = "ability_selection"
-                if card.rule.executor == "insect" and not actions.select_insect():
+                if (card.rule.executor == "insect"
+                        and not (actions and actions.gingerbread_proximity)
+                        and not actions.select_insect()):
                     raise NavigationError("捕虫能力配置未完成，本项尚未开始。")
             crystal_retries = (3 if actions and actions.executor == "crystal"
                                and model.map_id == "starsea" and route.get("teleport") else 0)
@@ -1850,6 +1892,8 @@ class Executors(Runtime):
                         child.log("朝夕心愿补分 · 祝福闪光：所选范围五星颜色已收齐，改刷默认「祝福闪光关卡」。")
                     elif res.get("reason") == "no_organization":
                         child.log("朝夕心愿补分 · 祝福闪光：尚未建立祝福闪光仓库记录，改刷默认「祝福闪光关卡」（不中断全仓扫描）。")
+                    elif res.get("reason") == "recovery_pending":
+                        child.log("朝夕心愿补分 · 祝福闪光：存在待核对仓库恢复状态，改刷默认「祝福闪光关卡」（不中断全仓扫描）。")
                     else:
                         child.log("朝夕心愿补分 · 祝福闪光：未找到可用的缺色关卡，改刷默认「祝福闪光关卡」。")
                 else:

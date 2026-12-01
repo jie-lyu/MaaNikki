@@ -36,6 +36,15 @@ SAFE_AREA_MODAL_ROI = [360, 200, 560, 320]
 _RE_SAFE_AREA_BODY = re.compile(r"是否返回安全[区區]域")
 DISCONNECT_NOTICE_ROI = [360, 220, 560, 300]
 _RE_DISCONNECT_NOTICE_BODY = re.compile(r"返回登[录錄]界面|尝试重新进入游[戏戲]")
+_RE_UPDATE_RESTART_BODY = re.compile(r"更新完成.*(?:请|請)重[启啟啓]|(?:请|請)重[启啟啓]游[戏戲]")
+BLESSING_OVERFLOW_MODAL_ROI = [360, 195, 560, 315]
+_RE_BLESSING_OVERFLOW_TITLE = re.compile(r"祝福[闪閃]光[数數]量溢出")
+_RE_BLESSING_OVERFLOW_BODY = re.compile(r"祝福[闪閃]光[数數]量已超[过過]容量上限")
+MISSING_RESOURCE_MODAL_ROI = [340, 150, 600, 420]
+MISSING_RESOURCE_CLOSE_TARGET = [906, 183]
+_RE_MISSING_RESOURCE_TITLE = re.compile(r"缺失[资資]源")
+_RE_MISSING_RESOURCE_BODY = re.compile(r"[检檢][测測]到缺少[「“\"]([^」”\"]+)[」”\"][资資]源|[检檢][测測]到缺少.*[资資]源")
+_RE_MISSING_RESOURCE_ACTION = re.compile(r"^前往[设設]置$|^下[载載]$")
 
 
 def find_expired_notice_confirm_box(rows):
@@ -140,15 +149,16 @@ def find_safe_area_confirm_box(rows):
     return None
 
 
-def find_disconnect_notice_confirm_box(rows):
-    """Locate the centered Confirm button on a disconnect or relogin prompt modal.
+def _find_disconnect_notice_detail(rows):
+    """Locate the centered Confirm button on a disconnect, relogin, or hotfix-restart modal.
 
     Requires all three geometric and semantic anchors together:
-    - Prompt body matching disconnect/relogin text (y in [240, 410], x in [380, 900])
+    - Prompt body matching disconnect/relogin or update-restart text
+      (y in [240, 410], x in [380, 900])
     - Centered single "确认" button (y in [415, 510], x in [525, 755])
     - No sibling "取消" button (y in [415, 510], x in [380, 900])
     """
-    has_body = False
+    kind = None
     has_cancel = False
     confirm_box = None
     for row in rows or ():
@@ -165,15 +175,111 @@ def find_disconnect_notice_confirm_box(rows):
             continue
         bx, by, bw, bh = int(box[0]), int(box[1]), int(box[2]), int(box[3])
         cx, cy = bx + bw * 0.5, by + bh * 0.5
-        if 240 <= cy <= 410 and 380 <= cx <= 900 and _RE_DISCONNECT_NOTICE_BODY.search(clean):
-            has_body = True
+        if 240 <= cy <= 410 and 380 <= cx <= 900:
+            if _RE_DISCONNECT_NOTICE_BODY.search(clean):
+                kind = "disconnect"
+            elif kind is None and _RE_UPDATE_RESTART_BODY.search(clean):
+                kind = "update_restart"
         if 415 <= cy <= 510:
             if 380 <= cx <= 900 and _RE_NOTICE_CANCEL.search(clean):
                 has_cancel = True
             if 525 <= cx <= 755 and confirm_box is None and _RE_NOTICE_CONFIRM.search(clean):
                 confirm_box = [bx, by, bw, bh]
-    if has_body and confirm_box is not None and not has_cancel:
-        return confirm_box
+    if kind is not None and confirm_box is not None and not has_cancel:
+        return confirm_box, kind
+    return None, None
+
+
+def find_disconnect_notice_confirm_box(rows):
+    """Locate the centered Confirm button on a disconnect, relogin, or hotfix-restart modal."""
+    box, _ = _find_disconnect_notice_detail(rows)
+    return box
+
+
+def find_blessing_overflow_cancel_box(rows):
+    """Locate the left-hand Cancel button on the Eureka overflow warning modal.
+
+    Requires all three geometric and semantic anchors together:
+    - Centered title "祝福闪光数量溢出" (y in [195, 275], x in [440, 840]) or
+      body "祝福闪光数量已超过容量上限" (y in [265, 395], x in [380, 900])
+    - Left "取消" button (y in [415, 505], x in [440, 640])
+    - Right "确认" button (y in [415, 505], x in [640, 840])
+
+    Always returns the Cancel button rather than Confirm ("是否前往消耗？") so
+    realm challenges never jump unexpectedly into the Eureka inventory screen.
+    """
+    has_overflow = False
+    has_confirm = False
+    cancel_box = None
+    for row in rows or ():
+        if row is None:
+            continue
+        clean = str(getattr(row, "text", "") or "").strip()
+        if not clean:
+            continue
+        score = getattr(row, "score", 1.0)
+        if isinstance(score, (int, float)) and score < 0.4:
+            continue
+        box = getattr(row, "box", None)
+        if not box or len(box) < 4:
+            continue
+        bx, by, bw, bh = int(box[0]), int(box[1]), int(box[2]), int(box[3])
+        cx, cy = bx + bw * 0.5, by + bh * 0.5
+        if 195 <= cy <= 275 and 440 <= cx <= 840 and _RE_BLESSING_OVERFLOW_TITLE.search(clean):
+            has_overflow = True
+        if 265 <= cy <= 395 and 380 <= cx <= 900 and _RE_BLESSING_OVERFLOW_BODY.search(clean):
+            has_overflow = True
+        if 415 <= cy <= 505:
+            if 440 <= cx <= 640 and cancel_box is None and _RE_NOTICE_CANCEL.search(clean):
+                cancel_box = [bx, by, bw, bh]
+            if 640 <= cx <= 840 and _RE_NOTICE_CONFIRM.search(clean):
+                has_confirm = True
+    if has_overflow and has_confirm and cancel_box is not None:
+        return cancel_box
+    return None
+
+
+def find_missing_resource_modal(rows):
+    """Detect the v3.0 missing region resource-pack modal ("缺失资源").
+
+    Requires all three geometric and semantic anchors together:
+    - Centered title "缺失资源" (y in [150, 230], x in [500, 780])
+    - Body matching "检测到缺少「...」资源" (y in [210, 330], x in [360, 920])
+    - Bottom action button "前往设置" or "下载" (y in [450, 545], x in [400, 880])
+
+    Returns ``{"region": <region or "">, "close_target": [906, 183]}`` so callers
+    can close via the top-right × without clicking Download or Settings.
+    """
+    has_title = False
+    has_body = False
+    has_action = False
+    region = ""
+    for row in rows or ():
+        if row is None:
+            continue
+        clean = str(getattr(row, "text", "") or "").strip()
+        if not clean:
+            continue
+        score = getattr(row, "score", 1.0)
+        if isinstance(score, (int, float)) and score < 0.4:
+            continue
+        box = getattr(row, "box", None)
+        if not box or len(box) < 4:
+            continue
+        bx, by, bw, bh = int(box[0]), int(box[1]), int(box[2]), int(box[3])
+        cx, cy = bx + bw * 0.5, by + bh * 0.5
+        if 150 <= cy <= 230 and 500 <= cx <= 780 and _RE_MISSING_RESOURCE_TITLE.search(clean):
+            has_title = True
+        if 210 <= cy <= 330 and 360 <= cx <= 920:
+            match = _RE_MISSING_RESOURCE_BODY.search(clean)
+            if match:
+                has_body = True
+                if match.lastindex and match.group(1):
+                    region = match.group(1).strip()
+        if 450 <= cy <= 545 and 400 <= cx <= 880 and _RE_MISSING_RESOURCE_ACTION.search(clean):
+            has_action = True
+    if has_title and has_body and has_action:
+        return {"region": region, "close_target": list(MISSING_RESOURCE_CLOSE_TARGET)}
     return None
 
 
@@ -249,6 +355,9 @@ class GameUI:
         self._dismissing_reward = False
         self._dismissing_notice = False
         self._dismissing_decompose_tutorial = False
+        self._dismissing_blessing_overflow = False
+        self._dismissing_missing_resource = False
+        self._last_disconnect_kind = "disconnect"
         self._asset_definitions = self._asset_paths = None
         self._tutorial = None
         self.monthly_paradise_unavailable = False
@@ -443,12 +552,22 @@ class GameUI:
         boxes = self.asset_boxes(name, **kwargs)
         return boxes[0] if boxes else None
 
-    def walking(self):
+    def walking(self, image=None):
         # The .9 threshold is for correlation of the white glyph mask. Maa
         # fills omitted pipeline methods with CCOEFF_NORMED, which otherwise
         # overrides asset_boxes' icon default and falsely reports airborne.
-        return bool(self.asset("IconMovementWalk", threshold=.9, method=cv2.TM_CCORR_NORMED,
+        return bool(self.asset("IconMovementWalk", image=image, threshold=.9, method=cv2.TM_CCORR_NORMED,
                                color=([0, 0, 210], [180, 50, 255])))
+
+    def lightspot_jump_ready(self, image=None):
+        # v3.0 浮光垂梦 (LightJump) replaces the bottom-right jump icon with the
+        # umbrella-leap silhouette while overlapping an airborne LightSpot
+        # platform (LightSpotLifeTime=1.5s). The circularly masked silhouette
+        # ignores the rotating/breathing golden border and separates real
+        # LightSpot frames (>=0.82 even faded, >=0.93 across backdrops) from
+        # non-LightSpot states (<=0.48 across 190 historical 720p frames).
+        return bool(self.asset("IconLightSpotJump", image=image, threshold=.68,
+                               method=cv2.TM_CCOEFF_NORMED))
 
     def click_asset(self, name, attempts=3, **kwargs):
         from task_control import ForegroundChanged
@@ -583,12 +702,12 @@ class GameUI:
             for attempt in range(20):
                 if self.rt.stopped or time.monotonic() >= deadline:
                     return False
-                use_blank_click = (
-                    allow_upgrade_result
-                    and attempt >= 2
-                    and attempt % 2 == 1
-                    and self.rt.hit("MaaNikki_Pursuit_UpgradeResult")
-                )
+                # Prefer the configured skip/interact key first so background
+                # keyboard dismissal stays cursor-free; if two key presses leave
+                # a modal reward overlay open (e.g. player rebound Interact in-game
+                # without updating MaaNikki's keybinding), alternate with a safe
+                # blank-area click matching the "[key] / 左键 空白区域继续" prompt.
+                use_blank_click = attempt >= 2 and attempt % 2 == 1
                 if use_blank_click:
                     if not (self.rt.action("Click", target=[640, 660]) and self.rt.pause(.25)):
                         return False
@@ -768,19 +887,113 @@ class GameUI:
         return find_safe_area_confirm_box(rows) if rows is not None else None
 
     def disconnect_notice_box(self, *, frame=None):
-        """Return the Confirm button box of a disconnect or relogin modal, if visible."""
+        """Return the Confirm button box of a disconnect, relogin, or hotfix-restart modal."""
         rows = self._modal_ocr_rows(DISCONNECT_NOTICE_ROI, frame=frame)
-        return find_disconnect_notice_confirm_box(rows) if rows is not None else None
+        if rows is None:
+            return None
+        box, kind = _find_disconnect_notice_detail(rows)
+        if box is not None and kind is not None:
+            self._last_disconnect_kind = kind
+        return box
+
+    def blessing_overflow_cancel_box(self, *, frame=None):
+        """Return the Cancel button box of the Eureka overflow warning modal, if visible."""
+        rows = self._modal_ocr_rows(BLESSING_OVERFLOW_MODAL_ROI, frame=frame)
+        return find_blessing_overflow_cancel_box(rows) if rows is not None else None
+
+    def missing_resource_modal(self, *, frame=None):
+        """Return details of the v3.0 missing region resource modal, if visible."""
+        rows = self._modal_ocr_rows(MISSING_RESOURCE_MODAL_ROI, frame=frame)
+        return find_missing_resource_modal(rows) if rows is not None else None
+
+    def dismiss_missing_resource_modal(self, *, info=None):
+        """Close the v3.0 missing region resource modal via its top-right × button."""
+        if self._dismissing_missing_resource:
+            return None
+        resolved = info if info is not None else self.missing_resource_modal()
+        if resolved is None:
+            return None
+        self._dismissing_missing_resource = True
+        close_target = resolved.get("close_target") or list(MISSING_RESOURCE_CLOSE_TARGET)
+        try:
+            for attempt in range(3):
+                if self.rt.stopped:
+                    return False
+                if attempt > 0:
+                    with self.rt.observe(fresh=True):
+                        if self.missing_resource_modal() is None:
+                            return True
+                if not self.rt.action("Click", target=close_target):
+                    return False
+                clear = 0
+                check_deadline = time.monotonic() + 2.5
+                while not self.rt.stopped and time.monotonic() < check_deadline:
+                    with self.rt.observe(fresh=True):
+                        if self.rt.hit("MaaNikki_MainDetected"):
+                            return True
+                        still_open = self.missing_resource_modal() is not None
+                    if still_open:
+                        clear = 0
+                    else:
+                        clear += 1
+                        if clear >= 2:
+                            return True
+                    if not self.rt.pause(.25):
+                        return False
+            return False
+        finally:
+            self._dismissing_missing_resource = False
+
+    def dismiss_blessing_overflow(self, *, box=None):
+        """Dismiss the Eureka overflow warning modal by clicking its left Cancel button."""
+        if self._dismissing_blessing_overflow:
+            return None
+        target = box if box is not None else self.blessing_overflow_cancel_box()
+        if target is None:
+            return None
+        self._dismissing_blessing_overflow = True
+        try:
+            for attempt in range(3):
+                if self.rt.stopped:
+                    return False
+                if attempt > 0:
+                    with self.rt.observe(fresh=True):
+                        target = self.blessing_overflow_cancel_box()
+                    if target is None:
+                        return True
+                if not self.click_box(target):
+                    return False
+                clear = 0
+                check_deadline = time.monotonic() + 2.5
+                while not self.rt.stopped and time.monotonic() < check_deadline:
+                    with self.rt.observe(fresh=True):
+                        if self.rt.hit("MaaNikki_MainDetected"):
+                            return True
+                        still_open = self.blessing_overflow_cancel_box() is not None
+                    if still_open:
+                        clear = 0
+                    else:
+                        clear += 1
+                        if clear >= 2:
+                            return True
+                    if not self.rt.pause(.25):
+                        return False
+            return False
+        finally:
+            self._dismissing_blessing_overflow = False
 
     def abort_on_disconnect(self):
-        """Stop the task queue cleanly when a disconnect or relogin modal appears."""
+        """Stop the task queue cleanly when a disconnect, relogin, or hotfix-restart modal appears."""
         from task_control import TaskStopped, active_session
         if self.rt.navigation_inputs:
             self.rt.navigation_inputs.release()
+        if self._last_disconnect_kind == "update_restart":
+            message = "检测到游戏热更新重启提示，后续任务已停止。请重启游戏后再运行。"
+        else:
+            message = "检测到游戏断线或需要重新登录提示，后续任务已停止。请重新进入游戏后再运行。"
         session = active_session()
         if session is not None:
-            session.game_disconnected()
-        message = "检测到游戏断线或需要重新登录提示，后续任务已停止。请重新进入游戏后再运行。"
+            session.game_disconnected(message=message)
         self.rt.diagnostic("game_disconnected", message)
         self.rt.log(message)
         try:
@@ -1073,7 +1286,7 @@ class GameUI:
             scroll_steps += 1
         return False
 
-    def skip_reward(self, *, node="MaaNikki_RewardLayer"):
+    def skip_reward(self, *, node="MaaNikki_RewardLayer", abort=None):
         deadline = time.monotonic()+10
         while not self.rt.stopped and time.monotonic() < deadline:
             if self.rt.hit(node):
@@ -1083,14 +1296,21 @@ class GameUI:
                     return self.dismiss_reward(include_title=True) is True
                 # A press during the reward item reveal can only fast-forward
                 # the animation; verify closure and retry if the popup remains.
-                for _ in range(6):
-                    if not self.rt.key("skip", 0):
+                # Fall back to blank-area click after two key misses so players
+                # who rebound Interact in-game can still dismiss the overlay.
+                for attempt in range(6):
+                    if attempt >= 2 and attempt % 2 == 1:
+                        if not self.rt.action("Click", target=[640, 660]):
+                            return False
+                    elif not self.rt.key("skip", 0):
                         return False
                     if self.wait_page(lambda: not self.rt.hit(node), seconds=2.5, allow_reward=True):
                         return True
                     with self.rt.observe(fresh=True):
                         if self.rt.stopped or not self.rt.hit(node):
                             return False
+                return False
+            if abort is not None and abort():
                 return False
             if not self.rt.pause(.3):
                 break
@@ -1257,7 +1477,7 @@ class GameUI:
                                "source_visible": bool(source and self.page_matches(source)),
                                **failure_frame(attempt, "not_arrived")})
                 if attempt < attempts:
-                    self.rt.log(f"未确认进入目标页面，将重新检查并重试（{attempt+1}/{attempts}）。")
+                    self.rt.log(f"未确认进入目标页面，将重新检查并重试（{attempt+1}/{attempts}）。", detail=True)
             self.rt.log("多次尝试后仍未进入目标页面，本项停止。")
             return False
         finally:
@@ -1481,6 +1701,23 @@ class GameUI:
                             or disconnect_notice_box is not None)
                         else self.blessing_decompose_tutorial_target()
                     )
+                    blessing_overflow_box = (
+                        None
+                        if (safe_area_box is not None
+                            or expired_notice_box is not None
+                            or disconnect_notice_box is not None
+                            or decompose_tutorial_target is not None)
+                        else self.blessing_overflow_cancel_box()
+                    )
+                    missing_resource_info = (
+                        None
+                        if (safe_area_box is not None
+                            or expired_notice_box is not None
+                            or disconnect_notice_box is not None
+                            or decompose_tutorial_target is not None
+                            or blessing_overflow_box is not None)
+                        else self.missing_resource_modal()
+                    )
                     if safe_area_box is not None:
                         page = "safe_area_return"
                     elif expired_notice_box is not None:
@@ -1489,6 +1726,10 @@ class GameUI:
                         page = "disconnect_notice"
                     elif decompose_tutorial_target is not None:
                         page = "decompose_tutorial"
+                    elif blessing_overflow_box is not None:
+                        page = "blessing_overflow"
+                    elif missing_resource_info is not None:
+                        page = "missing_resource"
                     else:
                         page = "unknown"
             if page == "star_collect":
@@ -1542,6 +1783,12 @@ class GameUI:
                     return False
             elif page == "decompose_tutorial":
                 if self.dismiss_blessing_decompose_tutorial(target=decompose_tutorial_target) is not True:
+                    return False
+            elif page == "blessing_overflow":
+                if self.dismiss_blessing_overflow(box=blessing_overflow_box) is not True:
+                    return False
+            elif page == "missing_resource":
+                if self.dismiss_missing_resource_modal(info=missing_resource_info) is not True:
                     return False
             else:
                 if self.page_matches("MaaNikki_MainDetected"):
@@ -1637,7 +1884,7 @@ class GameUI:
         if open_wardrobe() and self.enter_page(lambda: self.rt.key("ability_config", 0), ability,
                                                source=wardrobe, recover=open_wardrobe):
             return True
-        self.rt.log("未能进入能力配置，请检查换装页面；若仍是旧版界面，请先接取“变强吧大喵”任务。")
+        self.rt.log("未能进入能力配置，请检查换装页面及「游戏键位」中的换装按键是否与游戏内一致；若仍是旧版界面，请先接取“变强吧大喵”任务。")
         return False
 
     def open_map(self, event=lambda value: None, *, attempts=3, seconds=5):
@@ -1719,7 +1966,7 @@ class GameUI:
                             or self.page_matches("MaaNikki_MenuReady"))
             if self.wait_page(returned, seconds=1.5):
                 self.monthly_paradise_unavailable = True
-            self.rt.log("快捷入口未打开，正在从美鸭梨菜单查找奇迹之旅。")
+            self.rt.log("快捷入口未打开，正在从美鸭梨菜单查找奇迹之旅。", detail=True)
             if not self.find_menu_entry(node="MaaNikki_Monthly_MenuEntrance", scroll=True):
                 if not self.rt.stopped:
                     self.rt.diagnostic("monthly_menu_entry", "未能从美鸭梨菜单进入奇迹之旅")

@@ -85,7 +85,12 @@ class Target(Protocol):
     def exists(self) -> bool: ...
     def minimized(self) -> bool: ...
     def foreground(self) -> bool: ...
-    def hung(self) -> bool: ...
+    def hung(self) -> bool:
+        """Unresponsive, as confirmed by the backend's active probe."""
+        ...
+    def hung_details(self) -> dict:
+        """Evidence for a hung-window stop: the last probe plus window state."""
+        ...
     def bring_to_foreground(self, controller) -> bool:
         """Restore and activate the window; True when it is in the foreground afterwards."""
         ...
@@ -273,6 +278,22 @@ def launch_window_probes():
         return None
     from host.win32 import launch
     return launch
+
+
+def window_process_identity(handle) -> tuple[int, int] | None:
+    """(process id, creation time) of the process owning a game window, or None where this desktop cannot tell."""
+    if platform_backend() != "win32":
+        return None
+    from host.win32.process import window_process_identity as identity
+    return identity(handle)
+
+
+def glyph_renderer_class():
+    """Class rendering CJK glyph bitmaps for OCR name matching on this desktop, or None where there is none."""
+    if platform_backend() != "win32":
+        return None
+    from host.win32.glyphs import _GdiGlyphRenderer
+    return _GdiGlyphRenderer
 
 
 def game_close_api():

@@ -7,16 +7,20 @@ from task_control import TaskStopped
 from .scanner import RescanSlot
 from .supply import CollectionSupply
 from .decompose import DuplicateDecomposer, LowRarityDecomposer
+from .regions import REGION_LABELS, blessing_source_region, region_rank
 
 
 class FiveStarPursuit:
     def __init__(self, inventory, *, decompose_duplicates=False, auto_bling=True, chance_priority=True,
                  share_statistics=False, farm_only=False, skip_prefix_scan=False, reserve_bling=0,
-                 focus_sets=None, power_mode=False, max_farm_runs=None):
+                 focus_sets=None, power_mode=False, max_farm_runs=None, region_order=None,
+                 rainbow_reserve=0):
         self.inventory = inventory
-        # 自选: only these blessing sets weigh realm choice and decide completion.
+        # 自选 or region filter: only these blessing sets weigh realm choice and decide completion.
         self.focus_sets = set(focus_sets) if focus_sets is not None else None
+        self.region_order = list(region_order) if region_order else None
         self.power_mode = bool(power_mode)
+        self.rainbow_reserve = 0 if self.power_mode else max(0, int(rainbow_reserve or 0))
         self.rt = inventory.rt
         self.decompose_duplicates = decompose_duplicates
         self.auto_bling = auto_bling
@@ -28,6 +32,8 @@ class FiveStarPursuit:
         inventory.chance_priority = chance_priority
         inventory.share_statistics = share_statistics
         inventory.power_mode = self.power_mode
+        inventory.focus_sets = self.focus_sets
+        inventory.rainbow_reserve = self.rainbow_reserve
         inventory.read_only = self.farm_only
         inventory.reserve_bling = self.reserve_bling
         self.supply = CollectionSupply(self.rt, inventory)
@@ -109,44 +115,72 @@ class FiveStarPursuit:
 
     def target_complete(self):
         progress = self.inventory.progress()
+        parts = self.focus_parts(progress)
         if self.power_mode:
-            return all(self.inventory.part_complete(part["name"], part["slot"])
-                       for part in self.focus_parts(progress))
-        if self.focus_sets is None:
-            return progress["complete"]
-        return all(not part["missing_colors"] for part in self.focus_parts(progress))
+            owned = self.inventory.owned_colors()
+            return all(self.inventory.part_complete(part["name"], part["slot"], owned=owned) for part in parts)
+        if self.rainbow_reserve <= 0:
+            if self.focus_sets is None:
+                return progress["complete"]
+            return all(not part["missing_colors"] for part in parts)
+        missing_normal = sum(1 for part in parts for c in part["missing_colors"] if c != "彩")
+        missing_rainbow = sum(1 for part in parts for c in part["missing_colors"] if c == "彩")
+        return missing_normal == 0 and missing_rainbow <= self.rainbow_reserve
+
+    def _complete_message(self, *, no_energy: bool = False) -> str:
+        suffix = "，请选择其他幻境；本次不消耗活跃能量" if no_energy else "，可选择其他幻境"
+        if self.power_mode:
+            return f"本地图鉴内五星种类已收齐{suffix}"
+        if self.rainbow_reserve > 0:
+            parts = self.focus_parts(self.inventory.progress())
+            rem_rainbow = sum(1 for part in parts for c in part["missing_colors"] if c == "彩")
+            if rem_rainbow > 0:
+                return f"普通色已全齐，剩余最后 {rem_rainbow} 个彩色已按直彩预留（{self.rainbow_reserve} 个）视为完成{suffix}"
+        if self.focus_sets is not None:
+            return f"所选范围五星颜色已收齐{suffix}"
+        return f"本地图鉴内五星颜色已收齐{suffix}"
 
     def spend_energy(self):
         stock = self.inventory
+        owned = stock.owned_colors()
         value = Counter()
         for part in self.focus_parts(stock.progress()):
             if self.chance_priority:
                 weight = stock.marginal_new_colour_chance(
-                    part["name"], part["slot"], embryos=part.get("embryos", 0)
+                    part["name"], part["slot"], embryos=part.get("embryos", 0), owned=owned
                 )
             elif self.power_mode:
-                weight = 0 if (stock.part_complete(part["name"], part["slot"]) or part.get("embryos", 0) > 0) else 1
+                weight = 0 if (stock.part_complete(part["name"], part["slot"], owned=owned) or part.get("embryos", 0) > 0) else 1
             else:
                 weight = len(part["missing_colors"])
             value[part["source"]] += weight
         # Stable sorting keeps catalog order for equal values.
-        sources = sorted((source for source in value if value[source]), key=lambda source: -value[source])
+        positive = [source for source in value if value[source] > 0]
+        sources = sorted(
+            positive,
+            key=lambda source: (region_rank(blessing_source_region(source), self.region_order), -value[source]),
+        )
         if not sources:
             return
         stock.report["realm_candidates"] = [
             {"rank": index + 1, "source": source, "value": round(value[source], 4)}
             for index, source in enumerate(sources)]
         stock.save()
+        region_note = (
+            "，地区顺位：" + " → ".join(REGION_LABELS.get(r, r) for r in self.region_order)
+            if self.region_order
+            else ""
+        )
         if self.farm_only:
             self.rt.log(
-                "五星只刷胚子幻境顺位（按已收颜色与仓库胚子折算期望新色）："
+                f"五星只刷胚子幻境顺位（按已收颜色与仓库胚子折算期望新色{region_note}）："
                 + " → ".join(f"{source}（{value[source]:.2f}）" for source in sources)
                 + "。按顺位选择能快速挑战的副本，消耗剩余活跃能量刷取胚子。",
                 detail=True,
             )
         else:
             unit = "预期新色" if self.chance_priority else "缺色数"
-            self.rt.log(f"五星追全幻境顺位（{unit}）：" + " → ".join(
+            self.rt.log(f"五星追全幻境顺位（{unit}{region_note}）：" + " → ".join(
                 f"{source}（{value[source]:.2f}）" for source in sources)
                 + "。按顺位选择能快速挑战的副本，用剩余活跃能量挑战一批，然后升级。",
                 detail=True)
@@ -162,10 +196,8 @@ class FiveStarPursuit:
             stock.save()
             return False
         if self.target_complete():
-            done_msg = ("本地图鉴内五星种类已收齐，请选择其他幻境；本次不消耗活跃能量"
-                        if self.power_mode else "本地图鉴内五星颜色已收齐，请选择其他幻境；本次不消耗活跃能量")
             stock.report.update(complete=True, phase="complete",
-                                reason=done_msg,
+                                reason=self._complete_message(no_energy=True),
                                 inventory={"reused": True})
             self.rt.log(stock.report["reason"])
             stock.save()
@@ -199,8 +231,7 @@ class FiveStarPursuit:
             self.rt.log(message, ui_text=message)
             return stock.finish("祝福闪光仓库已满，今天不刷本")
         if self.target_complete():
-            return stock.finish("本地图鉴内五星种类已收齐，可选择其他幻境"
-                                if self.power_mode else "本地图鉴内五星颜色已收齐，可选择其他幻境")
+            return stock.finish(self._complete_message())
         embryos_acquired = bool(self.spend_energy())
         if embryos_acquired and not self.skip_prefix_scan and stock.open():
             stock.discover_prefixes()
@@ -222,10 +253,8 @@ class FiveStarPursuit:
         stock = self.inventory
         stock.prepare("full_collection")
         if self.target_complete():
-            done_msg = ("本地图鉴内五星种类已收齐，请选择其他幻境；本次不消耗活跃能量"
-                        if self.power_mode else "本地图鉴内五星颜色已收齐，请选择其他幻境；本次不消耗活跃能量")
             stock.report.update(complete=True, phase="complete",
-                                reason=done_msg,
+                                reason=self._complete_message(no_energy=True),
                                 inventory={"reused": True})
             self.rt.log(stock.report["reason"])
             stock.save()
@@ -275,8 +304,5 @@ class FiveStarPursuit:
             "no_embryos": "本轮可升级的缺色五星已处理，保存进度",
         }
         if self.target_complete():
-            done_reason = ("本地图鉴内五星种类已收齐，可选择其他幻境" if self.power_mode
-                           else "所选范围五星颜色已收齐，可选择其他幻境" if self.focus_sets is not None
-                           else "本地图鉴内五星颜色已收齐，可选择其他幻境")
-            return stock.finish(done_reason)
+            return stock.finish(self._complete_message())
         return stock.finish(reasons[outcome["status"]])

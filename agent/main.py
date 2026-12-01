@@ -24,6 +24,7 @@ from maa.agent.agent_server import AgentServer
 from maa.tasker import Tasker
 
 from action import claim_daily_rewards as _claim_daily_rewards
+from action import fearless_challenge as _fearless_challenge
 from action import weekly_challenge as _weekly_challenge
 from action import daily_tasks as _daily_tasks
 from action import game_key as _game_key
@@ -39,8 +40,11 @@ from action import subtask_test as _subtask_test
 from action import start_game as _start_game
 from action import persistent_abilities as _persistent_abilities
 from action import close_game as _close_game
+from action import gungunji as _gungunji
 from recognition import ui_template as _ui_template
 from recognition import crown as _crown
+from recognition import daily as _daily
+from recognition import shop as _shop
 from tall_window import adopt_session_16_9_handoff, restore_session_16_9_windows
 from game_hud import close_all_huds
 

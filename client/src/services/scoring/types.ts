@@ -1,3 +1,5 @@
+import type { RegionFilterConfig } from '../collectionRegions';
+
 export const ATTRIBUTES = ['典雅', '清新', '甜美', '性感', '帅气'];
 export const HEART_GROUPS = ['发型', '外套', '衣服', '袜子', '鞋子', '饰品'];
 
@@ -60,6 +62,14 @@ export interface Match {
   max_score?: number;
   thresholds?: Record<string, number>;
 }
+export interface SuitVariantCatalogEntry {
+  id: string;
+  suit_id: number;
+  kind: 'evo' | 'glow';
+  stage: number;
+  name: string;
+  game_items: number[];
+}
 export interface ScoringCatalog {
   schema_version: number;
   version: string;
@@ -75,6 +85,7 @@ export interface ScoringCatalog {
     release_order?: number;
     release_season?: string;
     release_date?: string;
+    variants?: SuitVariantCatalogEntry[];
   }[];
   curves: { ratios: number[]; costs: Record<string, number>[] }[];
   material_names: Record<string, string>;
@@ -118,6 +129,10 @@ export interface CraftingSketch {
   quality: number;
   part: string;
   costs: Record<string, number>;
+  /** Virtual Copy-2 entry generated client-side for evolvable 4★/5★ suits. */
+  isEvoCopy?: boolean;
+  /** Original Copy-1 sketch ID when `isEvoCopy` is true. */
+  baseSketchId?: string;
 }
 export interface CraftingCatalog {
   schema_version: number;
@@ -155,6 +170,8 @@ export interface BlessingPlanState {
   mode: PlanMode;
   /** Five-star blessing set names chased in 自选. */
   sets: string[];
+  /** Number of final missing rainbow colors reserved for rare direct-to-rainbow items (ignored in 战力 mode). */
+  rainbow_reserve?: number;
 }
 export interface BackpackScanSummary {
   updated_at?: string;
@@ -165,18 +182,50 @@ export interface BackpackScanSummary {
   bling?: number;
   total_tracked?: number;
 }
+export interface SketchScanState {
+  updated_at?: string;
+  complete?: boolean;
+  tall_mode?: boolean;
+  /** Sketch IDs observed as unlocked in the game's 设计图 UI. */
+  unlocked_ids?: string[];
+  /** Sketch IDs directly observed as craftable (standalone piece or Copy-1 full-suit). */
+  game_craftable_ids?: string[];
+  /** Uncrafted Copy-1 suit sketch IDs where the game showed the glowing full-suit craftable badge. */
+  game_full_suit_ids?: string[];
+  /** Uncrafted Copy-1 suit sketch IDs where the game showed the partial-suit craftable badge. */
+  game_partial_suit_ids?: string[];
+  /** Copy-2 (evolution) suit sketch IDs where the game showed the glowing full-suit craftable badge. */
+  game_evo_full_suit_ids?: string[];
+  /** Copy-2 (evolution) suit sketch IDs where the game showed the partial-suit craftable badge. */
+  game_evo_partial_suit_ids?: string[];
+  /** Suit IDs whose Copy 2 was observed as already crafted even before evolution. */
+  evo_crafted_suit_ids?: string[];
+  /** Per-suit scanned progress `[owned, total, 'base' | 'evo']` keyed by suit_id. */
+  suit_progress?: Record<string, [number, number, string]>;
+  /** Extra craftable non-wardrobe blueprints (makeup / 奇想香氛 / 大喵斗篷). */
+  extra_craftable?: { tab: string; name: string }[];
+  scanned_count?: number;
+  unmatched_count?: number;
+  reason?: string | null;
+}
 export interface MaterialsState {
   inventory?: Record<string, number>;
   inventory_updated_at?: string;
   backpack_scanned_day?: string;
   backpack_summary?: BackpackScanSummary | null;
+  sketch_scan?: SketchScanState | null;
   wardrobe_baseline_key?: string;
   crafted_consumed?: Record<string, number>;
   crafting_scope?: 'all' | 'suits';
+  /** Whether 全收集 crafting includes Copy-2 (evolution copy) for 4★/5★ suits (default true). */
+  crafting_include_evo?: boolean;
   crafting_plan?: CraftingPlanState | null;
+  crafting_regions?: RegionFilterConfig | null;
   renewal_scope?: RenewalScope;
   renewal_plan?: RenewalPlanState | null;
+  renewal_regions?: RegionFilterConfig | null;
   blessing_plan?: BlessingPlanState | null;
+  blessing_regions?: RegionFilterConfig | null;
   renewal_baseline_key?: string;
   renewal_consumed?: Record<string, number>;
   glow_plan?: GlowPlanState | null;
@@ -224,6 +273,7 @@ export interface GrowthGroup {
 export interface OwnedProfile {
   items: OwnedItem[];
   groups: GrowthGroup[];
+  ownedGameIds: Set<string>;
   aligned: number;
   skipped: { name: string; part: string; reason: string }[];
   cosmetics: number;

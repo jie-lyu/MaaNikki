@@ -72,7 +72,10 @@
     "GameKeysActions",
     "FishingCastCount",
     "FishingAbilityPlan",
-    "FishingRhythms"
+    "FishingRhythms",
+    "GungunjiPullMode",
+    "GungunjiMaxPulls",
+    "GungunjiReserveBling"
   ],
   "setting": [
     {
@@ -197,7 +200,8 @@
       ],
       "default_check": true,
       "option": [
-        "StarlightCrystalTasks"
+        "StarlightCrystalTasks",
+        "CrystalTreeDrain"
       ]
     },
     {
@@ -237,6 +241,17 @@
       "default_check": true,
       "option": [
         "HomeAbilityPlan"
+      ]
+    },
+    {
+      "name": "weekly_home_shop",
+      "entry": "MaaNikki_WeeklyHomeShop",
+      "group": [
+        "periodic"
+      ],
+      "default_check": true,
+      "option": [
+        "HomeShopItems"
       ]
     },
     {
@@ -311,6 +326,7 @@
         "OpenWorldRoutes",
         "OpenWorldGingerbreadSummon",
         "OpenWorldQuietWindow",
+        "OpenWorldLockedTeleport",
         "TaskRouteOverlay"
       ]
     },
@@ -794,6 +810,13 @@
           "input_type": "key"
         },
         {
+          "name": "infinite_heart",
+          "default": "I",
+          "verify": "^\\s*(?:[A-Za-z0-9]|[Ff](?:[1-9]|1[0-9]|2[0-4])|[Nn][Uu][Mm][Pp][Aa][Dd][0-9]|[Ee][Ss][Cc]|[Ee][Ss][Cc][Aa][Pp][Ee]|[Ss][Pp][Aa][Cc][Ee]|[Ee][Nn][Tt][Ee][Rr]|[Rr][Ee][Tt][Uu][Rr][Nn]|[Bb][Aa][Cc][Kk][Ss][Pp][Aa][Cc][Ee]|[Tt][Aa][Bb]|[Ss][Hh][Ii][Ff][Tt]|[Cc][Tt][Rr][Ll]|[Cc][Oo][Nn][Tt][Rr][Oo][Ll]|[Aa][Ll][Tt]|[Cc][Aa][Pp][Ss][Ll][Oo][Cc][Kk]|[Uu][Pp]|[Dd][Oo][Ww][Nn]|[Ll][Ee][Ff][Tt]|[Rr][Ii][Gg][Hh][Tt]|[Ii][Nn][Ss][Ee][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee]|[Hh][Oo][Mm][Ee]|[Ee][Nn][Dd]|[Pp][Aa][Gg][Ee][Uu][Pp]|[Pp][Aa][Gg][Ee][Dd][Oo][Ww][Nn]|[Ll][Ss][Hh][Ii][Ff][Tt]|[Rr][Ss][Hh][Ii][Ff][Tt]|[Ll][Cc][Tt][Rr][Ll]|[Rr][Cc][Tt][Rr][Ll]|[Ll][Aa][Ll][Tt]|[Rr][Aa][Ll][Tt]|[Ww][Ii][Nn]|[Mm][Ee][Tt][Aa]|[Ll][Ww][Ii][Nn]|[Rr][Ww][Ii][Nn]|[Aa][Pp][Pp][Ss]|[Pp][Aa][Uu][Ss][Ee]|[Pp][Rr][Ii][Nn][Tt][Ss][Cc][Rr][Ee][Ee][Nn]|[Nn][Uu][Mm][Ll][Oo][Cc][Kk]|[Ss][Cc][Rr][Oo][Ll][Ll][Ll][Oo][Cc][Kk]|[Bb][Aa][Cc][Kk][Qq][Uu][Oo][Tt][Ee]|[Mm][Ii][Nn][Uu][Ss]|[Ee][Qq][Uu][Aa][Ll]|[Bb][Rr][Aa][Cc][Kk][Ee][Tt][Ll][Ee][Ff][Tt]|[Bb][Rr][Aa][Cc][Kk][Ee][Tt][Rr][Ii][Gg][Hh][Tt]|[Bb][Aa][Cc][Kk][Ss][Ll][Aa][Ss][Hh]|[Ss][Ee][Mm][Ii][Cc][Oo][Ll][Oo][Nn]|[Qq][Uu][Oo][Tt][Ee]|[Cc][Oo][Mm][Mm][Aa]|[Pp][Ee][Rr][Ii][Oo][Dd]|[Ss][Ll][Aa][Ss][Hh]|[Nn][Uu][Mm][Pp][Aa][Dd][Aa][Dd][Dd]|[Nn][Uu][Mm][Pp][Aa][Dd][Ss][Uu][Bb][Tt][Rr][Aa][Cc][Tt]|[Nn][Uu][Mm][Pp][Aa][Dd][Mm][Uu][Ll][Tt][Ii][Pp][Ll][Yy]|[Nn][Uu][Mm][Pp][Aa][Dd][Dd][Ii][Vv][Ii][Dd][Ee]|[Nn][Uu][Mm][Pp][Aa][Dd][Dd][Ee][Cc][Ii][Mm][Aa][Ll]|[Mm][Oo][Uu][Ss][Ee][Ll][Ee][Ff][Tt]|[Mm][Oo][Uu][Ss][Ee][Rr][Ii][Gg][Hh][Tt]|[Mm][Oo][Uu][Ss][Ee][Mm][Ii][Dd][Dd][Ll][Ee]|[Mm][Oo][Uu][Ss][Ee][Xx]1|[Mm][Oo][Uu][Ss][Ee][Xx]2|[Tt][Hh][Uu][Mm][Bb]1|[Tt][Hh][Uu][Mm][Bb]2|左键|右键|中键|侧键1|侧键2)\\s*$",
+          "pipeline_type": "string",
+          "input_type": "key"
+        },
+        {
           "name": "calendar",
           "default": "L",
           "verify": "^\\s*(?:[A-Za-z0-9]|[Ff](?:[1-9]|1[0-9]|2[0-4])|[Nn][Uu][Mm][Pp][Aa][Dd][0-9]|[Ee][Ss][Cc]|[Ee][Ss][Cc][Aa][Pp][Ee]|[Ss][Pp][Aa][Cc][Ee]|[Ee][Nn][Tt][Ee][Rr]|[Rr][Ee][Tt][Uu][Rr][Nn]|[Bb][Aa][Cc][Kk][Ss][Pp][Aa][Cc][Ee]|[Tt][Aa][Bb]|[Ss][Hh][Ii][Ff][Tt]|[Cc][Tt][Rr][Ll]|[Cc][Oo][Nn][Tt][Rr][Oo][Ll]|[Aa][Ll][Tt]|[Cc][Aa][Pp][Ss][Ll][Oo][Cc][Kk]|[Uu][Pp]|[Dd][Oo][Ww][Nn]|[Ll][Ee][Ff][Tt]|[Rr][Ii][Gg][Hh][Tt]|[Ii][Nn][Ss][Ee][Rr][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee]|[Hh][Oo][Mm][Ee]|[Ee][Nn][Dd]|[Pp][Aa][Gg][Ee][Uu][Pp]|[Pp][Aa][Gg][Ee][Dd][Oo][Ww][Nn]|[Ll][Ss][Hh][Ii][Ff][Tt]|[Rr][Ss][Hh][Ii][Ff][Tt]|[Ll][Cc][Tt][Rr][Ll]|[Rr][Cc][Tt][Rr][Ll]|[Ll][Aa][Ll][Tt]|[Rr][Aa][Ll][Tt]|[Ww][Ii][Nn]|[Mm][Ee][Tt][Aa]|[Ll][Ww][Ii][Nn]|[Rr][Ww][Ii][Nn]|[Aa][Pp][Pp][Ss]|[Pp][Aa][Uu][Ss][Ee]|[Pp][Rr][Ii][Nn][Tt][Ss][Cc][Rr][Ee][Ee][Nn]|[Nn][Uu][Mm][Ll][Oo][Cc][Kk]|[Ss][Cc][Rr][Oo][Ll][Ll][Ll][Oo][Cc][Kk]|[Bb][Aa][Cc][Kk][Qq][Uu][Oo][Tt][Ee]|[Mm][Ii][Nn][Uu][Ss]|[Ee][Qq][Uu][Aa][Ll]|[Bb][Rr][Aa][Cc][Kk][Ee][Tt][Ll][Ee][Ff][Tt]|[Bb][Rr][Aa][Cc][Kk][Ee][Tt][Rr][Ii][Gg][Hh][Tt]|[Bb][Aa][Cc][Kk][Ss][Ll][Aa][Ss][Hh]|[Ss][Ee][Mm][Ii][Cc][Oo][Ll][Oo][Nn]|[Qq][Uu][Oo][Tt][Ee]|[Cc][Oo][Mm][Mm][Aa]|[Pp][Ee][Rr][Ii][Oo][Dd]|[Ss][Ll][Aa][Ss][Hh]|[Nn][Uu][Mm][Pp][Aa][Dd][Aa][Dd][Dd]|[Nn][Uu][Mm][Pp][Aa][Dd][Ss][Uu][Bb][Tt][Rr][Aa][Cc][Tt]|[Nn][Uu][Mm][Pp][Aa][Dd][Mm][Uu][Ll][Tt][Ii][Pp][Ll][Yy]|[Nn][Uu][Mm][Pp][Aa][Dd][Dd][Ii][Vv][Ii][Dd][Ee]|[Nn][Uu][Mm][Pp][Aa][Dd][Dd][Ee][Cc][Ii][Mm][Aa][Ll]|[Mm][Oo][Uu][Ss][Ee][Ll][Ee][Ff][Tt]|[Mm][Oo][Uu][Ss][Ee][Rr][Ii][Gg][Hh][Tt]|[Mm][Oo][Uu][Ss][Ee][Mm][Ii][Dd][Dd][Ll][Ee]|[Mm][Oo][Uu][Ss][Ee][Xx]1|[Mm][Oo][Uu][Ss][Ee][Xx]2|[Tt][Hh][Uu][Mm][Bb]1|[Tt][Hh][Uu][Mm][Bb]2|左键|右键|中键|侧键1|侧键2)\\s*$",
@@ -829,7 +852,7 @@
           "input_type": "key"
         }
       ],
-      "pipeline_override_sha256": "4196698ae2333a43"
+      "pipeline_override_sha256": "738cff38eff4c90d"
     },
     "GameKeysAbilities": {
       "type": "input",
@@ -1363,6 +1386,10 @@
         {
           "name": "Harvest",
           "pipeline_override_sha256": "e3570f497228eab6"
+        },
+        {
+          "name": "Cuckoo",
+          "pipeline_override_sha256": "44d510bcf756dd2d"
         }
       ],
       "default_case": "Well"
@@ -1449,6 +1476,46 @@
         {
           "name": "Expel",
           "pipeline_override_sha256": "ef7318cba606dbbc"
+        },
+        {
+          "name": "Accumulate",
+          "pipeline_override_sha256": "4e6c7f2d661ef104"
+        },
+        {
+          "name": "Offbeat",
+          "pipeline_override_sha256": "0dcf90ba0d56ace2"
+        },
+        {
+          "name": "BreakTone",
+          "pipeline_override_sha256": "3ff3d53a0b2b15b3"
+        },
+        {
+          "name": "Echo",
+          "pipeline_override_sha256": "dba40e4551c00e5b"
+        },
+        {
+          "name": "Concerto",
+          "pipeline_override_sha256": "5ddf580ced20bdf9"
+        },
+        {
+          "name": "Chord",
+          "pipeline_override_sha256": "da204a531b8f2660"
+        },
+        {
+          "name": "Allegro",
+          "pipeline_override_sha256": "7ebf6a46690d4247"
+        },
+        {
+          "name": "Hollow",
+          "pipeline_override_sha256": "3169f99e2eef06a8"
+        },
+        {
+          "name": "Accent",
+          "pipeline_override_sha256": "490af6b6ebfa90a7"
+        },
+        {
+          "name": "Finale",
+          "pipeline_override_sha256": "83301553838c5672"
         }
       ],
       "default_case": "Climb"
@@ -1463,23 +1530,28 @@
         {
           "name": "Juan",
           "pipeline_override_sha256": "6b5728fa444b242d"
+        },
+        {
+          "name": "Void",
+          "pipeline_override_sha256": "2f905d6094763722"
         }
       ],
       "default_case": [
         "Qiggeda",
-        "Juan"
+        "Juan",
+        "Void"
       ],
       "min_count": 1,
-      "max_count": 2
+      "max_count": 3
     },
     "RealmQueue": {
       "type": "input",
       "inputs": [
         {
           "name": "order",
-          "default": "weekly,-renewal,-crafting,-glow",
+          "default": "fearless,weekly,-renewal,-crafting,-glow",
           "pipeline_type": "string",
-          "verify": "^-?(weekly|renewal|crafting|glow)(,-?(weekly|renewal|crafting|glow))*$"
+          "verify": "^-?(fearless|weekly|renewal|crafting|glow)(,-?(fearless|weekly|renewal|crafting|glow))*$"
         }
       ],
       "pipeline_override_sha256": "26e74a9fdd3c7830"
@@ -1578,6 +1650,10 @@
         {
           "name": "Juan",
           "pipeline_override_sha256": "d530830bf7df575e"
+        },
+        {
+          "name": "Void",
+          "pipeline_override_sha256": "cdf81fc571791ae0"
         }
       ],
       "default_case": "Qiggeda"
@@ -1599,6 +1675,20 @@
       ],
       "min_count": 1,
       "max_count": 2
+    },
+    "CrystalTreeDrain": {
+      "type": "switch",
+      "cases": [
+        {
+          "name": "Yes",
+          "pipeline_override_sha256": "c53617d1ed105a66"
+        },
+        {
+          "name": "No",
+          "pipeline_override_sha256": "1eb3768f11d9f254"
+        }
+      ],
+      "default_case": "No"
     },
     "XinghaiForceCrystal": {
       "type": "switch",
@@ -1869,6 +1959,25 @@
         }
       ]
     },
+    "HomeShopItems": {
+      "type": "checkbox",
+      "cases": [
+        {
+          "name": "EnergyCrystal",
+          "pipeline_override_sha256": "fdc62f2007ef09c7"
+        },
+        {
+          "name": "ShinyBubbles",
+          "pipeline_override_sha256": "2e6b7346b36a96cc"
+        }
+      ],
+      "default_case": [
+        "EnergyCrystal",
+        "ShinyBubbles"
+      ],
+      "min_count": 1,
+      "max_count": 2
+    },
     "MonthlyPages": {
       "type": "checkbox",
       "cases": [
@@ -2118,6 +2227,46 @@
         }
       ]
     },
+    "GungunjiPullMode": {
+      "type": "select",
+      "default_case": "Ten",
+      "cases": [
+        {
+          "name": "Ten",
+          "pipeline_override_sha256": "e3c5685375b54107"
+        },
+        {
+          "name": "Single",
+          "pipeline_override_sha256": "88ce1a304a1f6c55"
+        }
+      ]
+    },
+    "GungunjiMaxPulls": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "max_pulls",
+          "default": "10",
+          "verify": "^[1-9][0-9]*$",
+          "pipeline_type": "int",
+          "input_type": "text"
+        }
+      ],
+      "pipeline_override_sha256": "73853f6362865ed7"
+    },
+    "GungunjiReserveBling": {
+      "type": "input",
+      "inputs": [
+        {
+          "name": "reserve_bling",
+          "default": "1000000",
+          "verify": "^[0-9]+$",
+          "pipeline_type": "int",
+          "input_type": "text"
+        }
+      ],
+      "pipeline_override_sha256": "e85449c98434204c"
+    },
     "OpenWorldRoutes": {
       "type": "input",
       "inputs": [
@@ -2195,6 +2344,20 @@
         {
           "name": "FixedRoute",
           "pipeline_override_sha256": "454dd2616bc66820"
+        }
+      ]
+    },
+    "OpenWorldLockedTeleport": {
+      "type": "select",
+      "default_case": "Remember",
+      "cases": [
+        {
+          "name": "Remember",
+          "pipeline_override_sha256": "674e0e0ca352ecde"
+        },
+        {
+          "name": "Recheck",
+          "pipeline_override_sha256": "2d16ce19f1a4ee5b"
         }
       ]
     },
@@ -2351,6 +2514,9 @@
         },
         {
           "name": "starsea_crystals",
+          "option": [
+            "RouteTestCrystalRoutes"
+          ],
           "pipeline_override_sha256": "d44cc89917aa1d26"
         },
         {
@@ -2371,6 +2537,55 @@
             "RouteTestBottleRoute"
           ],
           "pipeline_override_sha256": "1d496cffd2d4e52f"
+        }
+      ]
+    },
+    "RouteTestCrystalRoutes": {
+      "type": "checkbox",
+      "default_case": [
+        "r1",
+        "r2",
+        "r3",
+        "r4",
+        "r5",
+        "r6",
+        "r7",
+        "r8"
+      ],
+      "min_count": 1,
+      "max_count": 8,
+      "cases": [
+        {
+          "name": "r1",
+          "pipeline_override_sha256": "87c41b5ecde8fb26"
+        },
+        {
+          "name": "r2",
+          "pipeline_override_sha256": "6a82d102b04d4058"
+        },
+        {
+          "name": "r3",
+          "pipeline_override_sha256": "601b931211bd8c0e"
+        },
+        {
+          "name": "r4",
+          "pipeline_override_sha256": "5fcc2a5fd11d0f8c"
+        },
+        {
+          "name": "r5",
+          "pipeline_override_sha256": "556fab1462c756c1"
+        },
+        {
+          "name": "r6",
+          "pipeline_override_sha256": "5ea44badf67a5888"
+        },
+        {
+          "name": "r7",
+          "pipeline_override_sha256": "3220982ab6c94469"
+        },
+        {
+          "name": "r8",
+          "pipeline_override_sha256": "3d3df22e4ce127e7"
         }
       ]
     },
@@ -2421,6 +2636,9 @@
           "name": "home"
         },
         {
+          "name": "weekly_home_shop"
+        },
+        {
           "name": "monthly_pass"
         },
         {
@@ -2453,6 +2671,7 @@
     "tasks/StarlightCrystals.json",
     "tasks/Xinghai.json",
     "tasks/Home.json",
+    "tasks/WeeklyHomeShop.json",
     "tasks/MonthlyPass.json",
     "tasks/Mailbox.json",
     "tasks/RedeemCodes.json",
@@ -2461,6 +2680,7 @@
     "tasks/Crown.json",
     "tasks/Exploration.json",
     "tasks/Fishing.json",
+    "tasks/Gungunji.json",
     "tasks/OpenWorldCollect.json",
     "tasks/MinigameBling.json",
     "tasks/CustomRoute.json",
