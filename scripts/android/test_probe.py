@@ -516,5 +516,365 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn("MaaNikki_Mailbox", names)
 
 
+# ---------------------------------------------------------------- guarded taps (hudtap, pagetap)
+
+BOOT = "0f0e0d0c-1111-2222-3333-444455556666"
+TOUCH_NONE = "  Pointer Capture Requested: false\n  TouchStates: <no displays touched>\n  Display: 0\n"
+TOUCH_HELD = ("  Pointer Capture Requested: false\n  TouchStatesByDisplay:\n"
+              "    0: down=true, split=true, deviceId=-1, source=0x00001002\n  Display: 0\n")
+EARLIER = (("DOWN", 1000), ("UP", 1050))  # an earlier touch's events: the baseline's latest is 1050
+OWN_TAP = EARLIER + (("DOWN", 2000), ("UP", 2050))
+
+
+def touch_dump(held=False, events=EARLIER):
+    """A TOUCH_READING output in the form host.android.target reads (BlueStacks Air, Android 13)."""
+    queue = f"  RecentQueue: length={len(events)}\n" + "".join(
+        f"    MotionEvent(deviceId=-1, eventTime={time}, source=TOUCHSCREEN, displayId=0, action={action}, "
+        f"actionButton=0x00000000, pointers=[0: (1.0, 2.0)]), policyFlags=0x6b000000, age=10ms\n"
+        for action, time in events) if events else "  RecentQueue: <empty>\n"
+    return f"{BOOT}\n__input__\n{TOUCH_HELD if held else TOUCH_NONE}{queue}  PendingEvent: <none>\n  InboundQueue: <empty>\n"
+
+
+class TouchController(FakeController):
+    """FakeController whose touch readings come from a list (the last one repeats) and whose capture succeeds."""
+
+    def __init__(self, readings, **kwargs):
+        super().__init__(**kwargs)
+        self.readings, self.reads = list(readings), 0
+
+    def post_shell(self, command, timeout):
+        if command == probe._android().target.TOUCH_READING:
+            self.reads += 1
+            return Job(True, self.readings.pop(0) if len(self.readings) > 1 else self.readings[0])
+        return super().post_shell(command, timeout)
+
+    def post_screencap(self):
+        self.events.append(("screencap",))
+        return Job(True, np.zeros((720, 1280, 3), np.uint8))
+
+
+class FakeFrame:
+    """One captured frame as the guarded taps see it: the patched agent functions read its fields; called as
+    ``recognize(node, override)`` it answers the text OCR (actions.EXPOSED_TEXT) with its blocks inside the roi."""
+
+    def __init__(self, screen, *, exposed=None, duck=None, word=None, blocks=()):
+        self.screen, self.exposed, self.duck, self.word, self.blocks = screen, exposed, duck, word, list(blocks)
+        self.rois = []
+
+    def __call__(self, node, override=None):
+        from types import SimpleNamespace
+        if node != probe._android().actions.EXPOSED_TEXT:
+            raise AssertionError(f"unexpected recognition {node}")
+        x, y, w, h = override["roi"]
+        self.rois.append([x, y, w, h])
+        rows = [SimpleNamespace(text=text, box=box) for text, box in self.blocks
+                if x <= box[0] and y <= box[1] and box[0] + box[2] <= x + w and box[1] + box[3] <= y + h]
+        return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
+                               best_result=rows[0] if rows else None)
+
+
+class FakeRecognizer:
+    def __init__(self, frames):
+        self.frames, self.last_frame, self.judged = list(frames), None, 0
+
+    def on_one_frame(self, function):
+        frame = self.frames.pop(0)
+        self.judged += 1
+        self.last_frame = np.full((720, 1280, 3), self.judged, np.uint8)
+        return function(frame)
+
+
+SHOP_POINT = [797, 40]  # a shortcut's target: the point above its label
+DUCK = [30, 20, 54, 54]
+SECRET = "秘密文字"  # OCR text a fake frame reads: it must never reach a record, the input log or the output
+
+
+class GuardedTapTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.log_path, self.out = self.root / "log.jsonl", self.root / "out"
+        m = probe._android()
+        self.actions, self.pages = m.actions, m.pages
+        self.real_guards = (m.pages.forbidden_word_near, m.pages._forbidden_near)
+        patches = [
+            mock.patch.object(m.actions, "read_screen", side_effect=lambda frame: frame.screen),
+            mock.patch.object(m.actions, "locate_shortcut", side_effect=lambda frame, label: (SHOP_POINT, 797)),
+            mock.patch.object(m.actions, "shortcut_exposed",
+                              side_effect=lambda frame, action, x: frame.exposed or (list(SHOP_POINT), None)),
+            mock.patch.object(m.actions, "duck_exposed", side_effect=lambda frame, duck: frame.duck),
+            mock.patch.object(m.pages, "forbidden_word_near", side_effect=lambda frame, target: frame.word),
+            mock.patch.object(m.pages, "_forbidden_near", side_effect=lambda frame, box: frame.word),
+            mock.patch.object(probe, "RELEASE_PAUSE_S", 0),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def hud(self, **kwargs):
+        return FakeFrame(self.actions.Screen("hud", {"duck": list(DUCK)}), **kwargs)
+
+    def page(self, title="测试页面 7/300", back=(37, 22, 40, 40), **kwargs):
+        return FakeFrame(self.actions.Screen("page", {"back": list(back)}, title=title), **kwargs)
+
+    def run_tap(self, argv, spec, frames, readings, **controller):
+        controller = TouchController(readings, **controller)
+        device = probe.Device(controller, probe.InputLog(self.log_path, "survey test"))
+        self.controller, self.recognizer = controller, FakeRecognizer(frames)
+        args = probe.build_parser().parse_args(argv + ["--purpose", "survey test", "--out", str(self.out),
+                                                       "--after-ms", "0"])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                return probe.guarded_tap(device, self.recognizer, args, spec)
+        finally:
+            self.stdout, self.stderr = stdout.getvalue(), stderr.getvalue()
+            lines = (self.out / probe.ATTEMPTS_FILE).read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)  # one record per attempt
+            self.record = json.loads(lines[0])
+
+    def hudtap(self, frames, readings=(touch_dump(), touch_dump(), touch_dump(events=OWN_TAP)), action="shop",
+               **controller):
+        return self.run_tap(["hudtap", action], probe.HudTap(action), frames, readings, **controller)
+
+    def pagetap(self, frames, extra, readings=(touch_dump(), touch_dump(), touch_dump(events=OWN_TAP))):
+        args = probe.build_parser().parse_args(["pagetap", "--title", "测试页面", *extra, "--purpose", "t", "--out", "x"])
+        spec = probe.PageTap(args.title, args.back, args.text, args.roi)
+        return self.run_tap(["pagetap", "--title", "测试页面", *extra], spec, frames, readings)
+
+    def clicks(self):
+        return [event for event in self.controller.events if event[0] in ("click", "down", "up", "swipe")]
+
+    def log_text(self):
+        return self.log_path.read_text(encoding="utf-8") if self.log_path.exists() else ""
+
+    def assert_no_ocr_text(self, *texts):
+        written = self.stdout + self.stderr + self.log_text() + (self.out / probe.ATTEMPTS_FILE).read_text("utf-8")
+        for text in (SECRET, *texts):
+            self.assertNotIn(text, written)
+
+    def test_hudtap_refuses_when_the_deciding_frame_is_not_the_hud(self):
+        unknown = FakeFrame(self.actions.Screen("unknown", reason="认不出当前画面"))
+        status = self.hudtap([unknown, self.hud()])
+        self.assertEqual(status, probe.STATUS_REFUSED)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.recognizer.judged, 1)  # no confirming frame either
+        self.assertEqual((self.record["refused_at"], self.record["screens"]), ("decide", ["unknown"]))
+        self.assertTrue((self.out / self.record["frames"]["decide"]).is_file())  # the refusing frame is kept
+        self.assertTrue(json.loads(self.log_text().splitlines()[-1])["refused"])
+        self.assertIn("not the HUD", self.stderr)
+
+    def test_hudtap_refuses_when_the_control_is_exposed_on_the_deciding_frame_only(self):
+        for action, refused in (("shop", self.hud(exposed=(None, "「商城」的图标被压暗了"))),
+                                ("menu", self.hud(duck="鸭子图标被压暗了"))):
+            with self.subTest(action=action):
+                self.out = self.root / action
+                status = self.hudtap([self.hud(), refused], action=action)
+                self.assertEqual(status, probe.STATUS_REFUSED)
+                self.assertEqual(self.clicks(), [])
+                self.assertEqual((self.record["refused_at"], self.record["screens"]), ("confirm", ["hud", "hud"]))
+                self.assertEqual(set(self.record["frames"]), {"decide", "confirm"})
+                self.assertIn("not exposed", self.record["outcome"])
+
+    def test_hudtap_refuses_a_forbidden_word_on_the_confirming_frame(self):
+        status = self.hudtap([self.hud(), self.hud(word=f"¥6 {SECRET}")])
+        self.assertEqual(status, probe.STATUS_REFUSED)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.record["guard"], [None, "¥"])  # the word's label, not the line it was read in
+        self.assertEqual(self.record["refused_at"], "confirm")
+        self.assert_no_ocr_text("¥6")
+
+    def test_hudtap_refuses_when_a_contact_is_held_or_the_reading_is_unreadable(self):
+        cases = {"held before deciding": ([touch_dump(held=True)], "before_decide", 0),
+                 "unreadable before deciding": (["no reading"], "before_decide", 0),
+                 "held before the tap": ([touch_dump(), touch_dump(held=True)], "before_tap", 2)}
+        for name, (readings, stage, frames) in cases.items():
+            with self.subTest(name):
+                self.out = self.root / name
+                status = self.hudtap([self.hud(), self.hud()], readings=readings)
+                self.assertEqual(status, probe.STATUS_REFUSED)
+                self.assertEqual(self.clicks(), [])
+                self.assertEqual(self.record["refused_at"], stage)
+                self.assertEqual(self.recognizer.judged, frames)  # nothing captured while a contact may be down
+
+    def test_hudtap_fails_when_the_device_does_not_show_this_taps_lift(self):
+        for name, after in (("no new UP", touch_dump()), ("contact held", touch_dump(held=True, events=OWN_TAP))):
+            with self.subTest(name):
+                self.out = self.root / name
+                status = self.hudtap([self.hud(), self.hud()], readings=[touch_dump(), touch_dump(), after])
+                self.assertEqual(status, probe.STATUS_UNCONFIRMED)
+                self.assertEqual(self.clicks(), [("click", *SHOP_POINT, 0)])  # one tap, its up inside the click
+                self.assertEqual(self.controller.reads, 2 + probe.RELEASE_READS)
+                self.assertFalse(self.record["touch"]["released_after"])
+                self.assertNotIn("after", self.record["frames"])  # no capture while a contact may be down
+                self.assertNotIn(("screencap",), self.controller.events)
+                self.assertIn("did not show", self.record["outcome"])
+
+    def test_hudtap_failed_tap_is_still_released(self):
+        status = self.hudtap([self.hud(), self.hud()], fail={"click"})
+        self.assertEqual(status, probe.STATUS_UNCONFIRMED)
+        self.assertEqual(self.clicks(), [("click", *SHOP_POINT, 0), ("up", 0)])
+        self.assertIn("the tap failed", self.record["outcome"])
+
+    def test_hudtap_interrupted_tap_is_released_and_recorded(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.hudtap([self.hud(), self.hud()], interrupt={"click"})
+        self.assertEqual(self.clicks(), [("click", *SHOP_POINT, 0), ("up", 0)])
+        self.assertIn("interrupted after sending", self.record["outcome"])
+
+    def test_hudtap_success_taps_the_confirmed_point_and_records_no_ocr_text(self):
+        status = self.hudtap([self.hud(), self.hud()], action="menu")
+        self.assertEqual(status, 0, self.stderr)
+        point = [DUCK[0] + (DUCK[2] - 1) // 2, DUCK[1] + (DUCK[3] - 1) // 2]  # touch_point of the duck's box
+        self.assertEqual(self.clicks(), [("click", *point, 0)])
+        record = self.record
+        self.assertEqual((record["command"], record["args"], record["purpose"]),
+                         ("hudtap", {"action": "menu"}, "survey test"))
+        self.assertEqual((record["screens"], record["guard"], record["target"], record["point"]),
+                         (["hud", "hud"], [None, None], DUCK, point))
+        self.assertEqual(record["touch"], {"before_decide": "none", "before_tap": "none", "after": "none",
+                                           "released_after": True, "same_boot": True})
+        self.assertEqual(set(record["frames"]), {"decide", "confirm", "after"})
+        for name in record["frames"].values():
+            self.assertTrue((self.out / name).is_file())
+        self.assertNotIn("1050", json.dumps(record))  # no raw event times either
+        log = [json.loads(line) for line in self.log_text().splitlines()]
+        self.assertEqual([(r["command"], r.get("phase")) for r in log],
+                         [("tap", "sending"), ("tap", "done"), ("hudtap", None)])
+        self.assertTrue(all(r["purpose"] == "survey test" for r in log))
+        self.assertTrue(log[-1]["ok"])
+        self.assert_no_ocr_text()
+
+    def test_pagetap_refuses_a_title_that_differs_on_the_confirming_frame(self):
+        for name, fresh in (("same prefix, other title", self.page(title="测试页面 8/300")),
+                            ("another page", self.page(title="其他页面")),
+                            ("the HUD", self.hud())):
+            with self.subTest(name):
+                self.out = self.root / name
+                status = self.pagetap([self.page(), fresh], ["--back"])
+                self.assertEqual(status, probe.STATUS_REFUSED)
+                self.assertEqual(self.clicks(), [])
+                self.assertEqual((self.record["refused_at"], self.record["title_match"]), ("confirm", [True, False]))
+                self.assert_no_ocr_text("7/300", "8/300", "其他页面")
+
+    def test_pagetap_refuses_a_label_that_is_not_unique(self):
+        twice = [("领取", [500, 300, 60, 30]), ("领 取", [900, 300, 60, 30]), (SECRET, [100, 100, 80, 30])]
+        status = self.pagetap([self.page(blocks=twice), self.page(blocks=twice)], ["--text", "领取"])
+        self.assertEqual(status, probe.STATUS_REFUSED)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.record["refused_at"], "decide")
+        self.assertIn("2 times", self.record["outcome"])
+        self.assert_no_ocr_text()
+
+    def test_pagetap_refuses_a_label_that_moved_beyond_the_tolerance(self):
+        first = self.page(blocks=[("领取", [500, 300, 60, 30])])
+        moved = self.page(blocks=[("领取", [500 + self.actions.CONFIRM_TOLERANCE + 2, 300, 60, 30])])
+        status = self.pagetap([first, moved], ["--text", "领取"])
+        self.assertEqual(status, probe.STATUS_REFUSED)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.record["refused_at"], "confirm")
+        self.assertIn("moved", self.record["outcome"])
+
+    def test_pagetap_taps_the_unique_label_and_never_reads_the_uid_corner(self):
+        blocks = [("领取", [500, 300, 60, 30]), (SECRET, [100, 100, 80, 30]), ("领取", [20, 690, 60, 20])]
+        frames = [self.page(blocks=blocks), self.page(blocks=blocks)]
+        status = self.pagetap(frames, ["--text", "领取"])  # the copy in the UID corner is never read
+        self.assertEqual(status, 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 500 + 29, 300 + 14, 0)])
+        for frame in frames:
+            self.assertTrue(frame.rois)
+            for x, y, w, h in frame.rois:
+                self.assertFalse(x < probe.UID_CORNER_X and y + h > probe.UID_CORNER_Y + 1, (x, y, w, h))
+        self.assertEqual(self.record["args"], {"title": "测试页面", "back": False, "text": "领取", "roi": None})
+        self.assert_no_ocr_text("7/300")
+
+    def test_find_label_reads_a_bottom_row_whole_and_counts_a_block_once(self):
+        bottom = [314, 655, 127, 27]  # a button row right of the corner, crossing its top row
+        frame = self.page(blocks=[("领取全部", bottom), ("领取", [500, 300, 60, 30])])
+        self.assertEqual(probe.find_label(frame, "领取全部", probe.ocr_rects()), (bottom, None))
+        self.assertEqual(probe.find_label(frame, "领取", probe.ocr_rects()), ([500, 300, 60, 30], None))  # read twice
+        self.assertEqual(len(frame.rois), 4)
+
+    def test_pagetap_back_arrow_is_compared_on_both_frames(self):
+        status = self.pagetap([self.page(), self.page(back=(37, 40, 40, 40))], ["--back"])
+        self.assertEqual(status, probe.STATUS_REFUSED)
+        self.assertIn("moved", self.record["outcome"])
+        self.out = self.root / "ok"
+        self.assertEqual(self.pagetap([self.page(), self.page(back=(39, 23, 40, 40))], ["--back"]), 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 39 + 19, 23 + 19, 0)])  # the confirming frame's box
+
+    def test_ocr_rects_leave_out_the_uid_corner(self):
+        self.assertEqual(probe.ocr_rects(), [[0, 0, 1280, 661], [260, 0, 1020, 720]])
+        self.assertEqual(probe.ocr_rects([1000, 600, 400, 200]), [[1000, 600, 280, 120]])
+        self.assertEqual(probe.ocr_rects([0, 0, 300, 100]), [[0, 0, 300, 100]])
+        self.assertEqual(probe.ocr_rects([0, 600, 400, 120]), [[0, 600, 400, 61], [260, 600, 140, 120]])
+        with self.assertRaises(probe.ProbeError):
+            probe.ocr_rects([0, 680, 200, 40])  # wholly inside the corner
+        with self.assertRaises(probe.ProbeError):
+            probe.ocr_rects([1300, 0, 10, 10])
+
+    def test_guard_label_names_the_word_never_the_line(self):
+        self.assertIsNone(probe.guard_label(None))
+        self.assertEqual(probe.guard_label(f"{SECRET}删除"), "删除")
+        self.assertEqual(probe.guard_label(f"解锁{SECRET}颂歌"), "解锁.*颂歌")
+        self.assertEqual(probe.guard_label("危险按钮"), "unnamed")
+        for guard in self.real_guards:  # what the agent's guards return when their OCR could not run
+            self.assertEqual(probe.guard_label(guard(lambda *_args: None, [1, 2, 3, 4])), "unchecked")
+
+    def test_command_line(self):
+        parse = probe.build_parser().parse_args
+        args = parse(["hudtap", "calendar", "--purpose", "p", "--out", "d"])
+        self.assertEqual((args.func, args.action, args.after_ms), (probe.cmd_hudtap, "calendar", 600))
+        for argv in (["hudtap", "map", "--purpose", "p", "--out", "d"],  # the minimap is not covered
+                     ["pagetap", "--title", "t", "--purpose", "p", "--out", "d"],
+                     ["pagetap", "--title", "t", "--back", "--text", "x", "--purpose", "p", "--out", "d"],
+                     ["pagetap", "--title", "t", "--text", "x", "--roi", "1,2,3", "--purpose", "p", "--out", "d"],
+                     ["hudtap", "menu", "--purpose", "p"]):
+            with self.subTest(argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse(argv)
+        for argv in (["--raw", "hudtap", "menu", "--purpose", "p", "--out", "d"],
+                     ["hudtap", "menu", "--purpose", "p", "--out", "d", "--after-ms", "-1"],
+                     ["pagetap", "--title", "t", "--back", "--roi", "1,2,3,4", "--purpose", "p", "--out", "d"],
+                     ["pagetap", "--title", "页面12345678", "--back", "--purpose", "p", "--out", "d"],
+                     ["pagetap", "--title", " ", "--back", "--purpose", "p", "--out", "d"],
+                     ["pagetap", "--title", "t", "--text", "123456789", "--purpose", "p", "--out", "d"],
+                     ["pagetap", "--title", "t", "--text", "x", "--roi", "0,680,200,40", "--purpose", "p",
+                      "--out", "d"]):
+            with self.subTest(argv), mock.patch.object(probe, "_runner_module") as runner, \
+                    mock.patch.object(probe, "connect") as connect, self.assertRaises(probe.ProbeError):
+                args = parse(argv)
+                args.func(args)
+            connect.assert_not_called()
+            runner.return_value.take_device_lock.assert_not_called()
+
+    def test_guarded_commands_hold_the_device_lock_around_the_connection(self):
+        order = []
+        error = type("RunnerError", (Exception,), {})
+        lock = mock.Mock(close=lambda: order.append("unlock"))
+        runner = mock.Mock(take_device_lock=lambda serial: (order.append(("lock", serial)), lock)[1], RunnerError=error)
+        recognizer = mock.Mock(release=lambda: order.append("release"))
+        args = probe.build_parser().parse_args(["--serial", "s", "hudtap", "menu", "--purpose", "p", "--out", "d"])
+        with mock.patch.object(probe, "_runner_module", return_value=runner), \
+                mock.patch.object(probe, "connect", side_effect=lambda a: order.append("connect") or mock.Mock()), \
+                mock.patch.object(probe, "Recognizer", return_value=recognizer) as make, \
+                mock.patch.object(probe, "guarded_tap", side_effect=lambda *a: order.append("tap") or 0):
+            self.assertEqual(probe.cmd_hudtap(args), 0)
+        self.assertEqual(order, [("lock", "s"), "connect", "tap", "release", "unlock"])
+        self.assertTrue(make.call_args.kwargs["android_layer"])
+        busy = mock.Mock(take_device_lock=mock.Mock(side_effect=error("busy")), RunnerError=error)
+        with mock.patch.object(probe, "_runner_module", return_value=busy), \
+                mock.patch.object(probe, "connect") as connect, self.assertRaises(probe.ProbeError):
+            probe.cmd_hudtap(args)
+        connect.assert_not_called()
+
+    def test_the_runner_lock_is_the_one_the_client_takes(self):
+        runner = probe._runner_module()
+        self.assertTrue(callable(runner.take_device_lock))
+        self.assertEqual(runner.device_lock_path("127.0.0.1:5555", Path("/x")).name, "maanikki-android-127.0.0.1_5555.lock")
+
+
 if __name__ == "__main__":
     unittest.main()

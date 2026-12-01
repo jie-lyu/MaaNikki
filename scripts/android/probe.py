@@ -14,12 +14,21 @@ the check and the dispatch, and a touchable overlay can take a tap while the gam
     python -I scripts/android/probe.py gesture FILE.json --purpose TEXT
     python -I scripts/android/probe.py key KEYCODE --purpose TEXT
     python -I scripts/android/probe.py text STRING --purpose TEXT
+    python -I scripts/android/probe.py hudtap menu|shop|monthly|calendar|dress --purpose TEXT --out DIR [--after-ms MS]
+    python -I scripts/android/probe.py pagetap --title TITLE (--back | --text LABEL [--roi x,y,w,h]) --purpose TEXT
+                                               --out DIR [--after-ms MS]
     python -I scripts/android/probe.py shell NAME [--grep REGEX]   (fixed read-only diagnostics)
     python -I scripts/android/probe.py reco NODE [NODE ...] (--frame PNG | --live) [--any-roi]
     python -I scripts/android/probe.py reco-all --frame PNG [--filter REGEX] [--any-roi] [--json OUT]
     python -I scripts/android/probe.py steps FILE.json --purpose TEXT
     python -I scripts/android/probe.py bgcheck --out FILE.jsonl --purpose TEXT [--samples N --interval S]
     python -I scripts/android/probe.py fix --map ID --hint X Y (--frame PNG ... | --live)   (no input)
+
+`tap` sends a raw tap. `hudtap` and `pagetap` send one tap only under the agent's rules (guarded_tap): decided on a
+current frame and confirmed on a fresh one (the agent's screen reading, exposed-control check and target tolerance),
+no forbidden word within the guard's margin on either, focus checked, nothing held on the device before, every contact
+released in a finally, and the lift confirmed by the device (`dumpsys input`: nothing held and this tap's own injected
+UP); they hold the emulator's device lock (the runner's and the client's) and save the frames they decided on.
 
 Coordinates are in the agent's frame, whose short side is 720 (1280x720 on a 16:9 device; the controller scales
 them to the device) unless
@@ -1203,6 +1212,396 @@ def cmd_text(args) -> int:
     return _with_after(device, args, lambda: device.text(args.value))
 
 
+# ---------------------------------------------------------------- guarded taps (hudtap, pagetap)
+
+# hudtap: the HUD taps the agent's exposed-control check covers (actions.duck_exposed, shortcut_exposed); not the
+# minimap, which that check does not cover yet (plan risk 158).
+HUD_TAP_ACTIONS = ("menu", "shop", "monthly", "calendar", "dress")
+# pagetap --text never OCRs the bottom-left corner of the 720p frame, where the HUD shows the game UID.
+UID_CORNER_X, UID_CORNER_Y = 260, 660  # the corner: x < 260 and y > 660
+# After the tap, as the agent's Runtime._device_touch_released for a tap: this many short device reads.
+RELEASE_READS, RELEASE_PAUSE_S = 6, .15
+GUARD_UNCHECKED = "检查不了要点的地方附近有没有危险按钮"  # what pages' guards return when their OCR could not run
+ATTEMPTS_FILE = "attempts.jsonl"
+STATUS_REFUSED, STATUS_UNCONFIRMED = 1, 3  # nothing sent; sent but the tap or its lift was not confirmed
+
+
+class TapRefused(ProbeError):
+    """A guarded tap refused before anything was sent; ``stage`` names the step that refused."""
+
+    def __init__(self, reason: str, stage: str):
+        super().__init__(reason)
+        self.stage = stage
+
+
+def _android():
+    """The agent's Android modules the guarded taps share with the agent (imported on first use)."""
+    if str(AGENT) not in sys.path:
+        sys.path.insert(0, str(AGENT))
+    from types import SimpleNamespace
+
+    from host.android import actions, pages, target, touch_point
+    return SimpleNamespace(actions=actions, pages=pages, target=target, touch_point=touch_point)
+
+
+def guard_label(found) -> str | None:
+    """The forbidden-word guard's finding as a fixed label, never the OCR'd line it read: the pattern of
+    pages.FORBIDDEN_WORDS that the finding matches, "unchecked" when the guard's OCR could not run, "unnamed" for
+    anything else; None when nothing was found."""
+    if not found:
+        return None
+    if found == GUARD_UNCHECKED:
+        return "unchecked"
+    for word in _android().pages.FORBIDDEN_WORDS.split("|"):
+        if re.search(word, found):
+            return word
+    return "unnamed"
+
+
+def touch_reading(device: Device):
+    """One device touch reading (host.android.target.TOUCH_READING: the guest's boot id and `dumpsys input`, one
+    shell call) as a TouchSnapshot, or None when it cannot be read."""
+    target = _android().target
+    return target.touch_snapshot(device.shell(target.TOUCH_READING, 5000))
+
+
+def lift_confirmed(device: Device, baseline):
+    """``(True, snapshot)`` once a reading shows nothing held and an injected UP newer than ``baseline.latest`` (the
+    dispatcher's latest event right before the tap: this tap's own lift, TouchSnapshot.released_after) on the same
+    boot; else ``(False, last snapshot or None)`` after RELEASE_READS reads."""
+    snapshot = None
+    for attempt in range(RELEASE_READS):
+        if attempt:
+            time.sleep(RELEASE_PAUSE_S)
+        snapshot = touch_reading(device)
+        if snapshot is not None and snapshot.boot_id == baseline.boot_id and snapshot.released_after(baseline.latest):
+            return True, snapshot
+    return False, snapshot
+
+
+def parse_roi(text: str) -> list[int]:
+    try:
+        values = [int(part) for part in text.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--roi wants x,y,w,h integers, got {text!r}") from None
+    if len(values) != 4 or values[2] <= 0 or values[3] <= 0:
+        raise argparse.ArgumentTypeError(f"--roi wants x,y,w,h with a positive width and height, got {text!r}")
+    return values
+
+
+def ocr_rects(roi=None) -> list[list[int]]:
+    """The regions pagetap --text reads: ``roi`` (default the whole 1280x720 frame) clipped to the frame, minus the
+    UID corner (x < UID_CORNER_X and y > UID_CORNER_Y). When the roi takes in part of the corner it is read as two
+    overlapping rectangles, the part above the corner and the part right of it (full height), so a bottom button row
+    right of the corner or a line crossing x = UID_CORNER_X above it is read whole in one of them (find_label counts a
+    block read in both once)."""
+    x, y, w, h = roi if roi is not None else (0, 0, *FRAME)
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(FRAME[0], x + w), min(FRAME[1], y + h)
+    if x1 <= x0 or y1 <= y0:
+        raise ProbeError("--roi lies outside the 1280x720 frame")
+    split = UID_CORNER_Y + 1  # the first row of the corner
+    if x0 >= UID_CORNER_X or y1 <= split:
+        return [[x0, y0, x1 - x0, y1 - y0]]
+    rects = []
+    if split > y0:
+        rects.append([x0, y0, x1 - x0, split - y0])
+    if x1 > UID_CORNER_X:
+        rects.append([UID_CORNER_X, y0, x1 - UID_CORNER_X, y1 - y0])
+    if not rects:
+        raise ProbeError("--roi lies inside the bottom-left UID corner, which is never read")
+    return rects
+
+
+def _same_block(a, b) -> bool:
+    """Two OCR boxes of one block read in two overlapping regions: their overlap covers half the smaller box."""
+    width = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    height = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    return width > 0 and height > 0 and width * height >= .5 * min(a[2] * a[3], b[2] * b[3])
+
+
+def in_uid_corner(box) -> bool:
+    x, y, _w, h = box
+    return x < UID_CORNER_X and y + h > UID_CORNER_Y + 1
+
+
+def find_label(recognize, label: str, rects):
+    """``(box, None)`` for the one OCR block in ``rects`` whose text equals ``label`` (whitespace aside), else
+    ``(None, reason)``. Every other block's text is compared and dropped, never kept or shown."""
+    actions = _android().actions
+    wanted = re.sub(r"\s", "", label)
+    found = []
+    for rect in rects:
+        result = recognize(actions.EXPOSED_TEXT, {"roi": list(rect)})
+        if result is None:
+            return None, "the text check could not run"
+        for text, box in actions._blocks(result):
+            if text != wanted or in_uid_corner(box):
+                continue
+            same = next((index for index, seen in enumerate(found) if _same_block(seen, box)), None)
+            if same is None:
+                found.append(box)
+            elif box[2] * box[3] > found[same][2] * found[same][3]:  # the whole read beats a clipped one
+                found[same] = box
+    if len(found) != 1:
+        return None, "the label is not read on this frame" if not found else \
+            f"the label is read {len(found)} times (not unique)"
+    return found[0], None
+
+
+class HudTap:
+    """hudtap ACTION: the agent's shortcut and duck rules (pages.tap_shortcut, pages.tap_duck): the HUD on both frames,
+    actions.plan_tap (with the exposed-control check) on the deciding frame, actions.confirm_tap on the fresh one, and
+    pages.forbidden_word_near around the target on both (for the duck, around the whole duck box)."""
+
+    command = "hudtap"
+
+    def __init__(self, action: str):
+        self.action = action
+
+    def args(self) -> dict:
+        return {"action": self.action}
+
+    def decide(self, recognize) -> dict:
+        m = _android()
+        screen = m.actions.read_screen(recognize)
+        result = {"kind": screen.kind}
+        if screen.kind != "hud":
+            return {**result, "refused": "the deciding frame is not the HUD", "detail": screen.reason}
+        try:
+            plan = m.actions.plan_tap(self.action, screen, recognize)
+        except m.actions.ScreenUnrecognised as error:  # a fixed reason naming the control, never OCR text
+            return {**result, "refused": "the control is not exposed on the deciding frame", "detail": str(error)}
+        found = m.pages.forbidden_word_near(recognize, plan.target)  # plan.target: the duck's box, a shortcut's point
+        return {**result, "target": list(plan.target), "guard": guard_label(found), "_screen": screen, "_plan": plan}
+
+    def confirm(self, recognize, decided: dict) -> dict:
+        m = _android()
+        fresh = m.actions.read_screen(recognize)
+        result = {"kind": fresh.kind}
+        # The confirming frame's first reading decides, as in tap_shortcut: another screen stops before confirm_tap.
+        if fresh.kind != "hud":
+            return {**result, "refused": "the confirming frame is not the HUD", "detail": fresh.reason}
+        target = m.actions.confirm_tap(decided["_plan"], decided["_screen"], recognize)
+        if target is None:
+            return {**result, "refused": "the control is not exposed in the same place on the confirming frame"}
+        return {**result, "target": list(target), "guard": guard_label(m.pages.forbidden_word_near(recognize, target))}
+
+
+class PageTap:
+    """pagetap --title TITLE (--back | --text LABEL [--roi]): the agent's page rule (pages.tap_on_page): a page whose
+    title starts with TITLE (pages.is_page) on both frames with the same title on both (actions.same_title), the
+    target on both within actions.CONFIRM_TOLERANCE (actions._near), and pages._forbidden_near around its box on
+    both. The OCR'd title and every OCR'd text stay in memory: only kinds and booleans are recorded."""
+
+    command = "pagetap"
+
+    def __init__(self, title: str, back: bool, label: str | None, roi=None):
+        self.title, self.back, self.label, self.roi = title, back, label, roi
+        self.rects = None if back else ocr_rects(roi)
+
+    def args(self) -> dict:
+        args = {"title": self.title, "back": self.back}
+        if not self.back:
+            args.update(text=self.label, roi=self.roi)
+        return args
+
+    def _target(self, screen, recognize):
+        if self.back:
+            box = screen.targets.get("back")
+            return (list(box), None) if box else (None, "no back arrow")
+        return find_label(recognize, self.label, self.rects)
+
+    def decide(self, recognize) -> dict:
+        m = _android()
+        screen = m.actions.read_screen(recognize)
+        result = {"kind": screen.kind, "title_match": m.pages.is_page(screen, self.title)}
+        if not result["title_match"]:
+            return {**result, "refused": "the deciding frame is not the page with that title"}
+        target, why = self._target(screen, recognize)
+        if why:
+            return {**result, "refused": f"on the deciding frame: {why}"}
+        return {**result, "target": target, "guard": guard_label(m.pages._forbidden_near(recognize, target)),
+                "_screen": screen}
+
+    def confirm(self, recognize, decided: dict) -> dict:
+        m = _android()
+        fresh = m.actions.read_screen(recognize)
+        result = {"kind": fresh.kind, "title_match": m.pages.is_page(fresh, self.title)
+                  and m.actions.same_title(fresh.title, decided["_screen"].title)}
+        if not result["title_match"]:
+            return {**result, "refused": "the confirming frame is not the same page (kind or title differs)"}
+        target, why = self._target(fresh, recognize)
+        if why:
+            return {**result, "refused": f"on the confirming frame: {why}"}
+        if not m.actions._near(target, decided["target"]):
+            return {**result, "refused": f"the target moved more than {m.actions.CONFIRM_TOLERANCE} px between the frames"}
+        return {**result, "target": target, "guard": guard_label(m.pages._forbidden_near(recognize, target))}
+
+
+def guarded_tap(device: Device, recognizer, args, spec) -> int:
+    """One tap decided and confirmed by ``spec`` (HudTap, PageTap) under the agent's rules, sent only when every check
+    passes; returns the exit status (0 tapped and lift confirmed, STATUS_REFUSED nothing sent, STATUS_UNCONFIRMED sent
+    but the tap failed or the device did not show its lift).
+
+    In order: a device touch reading with nothing held; focus; the deciding frame (spec.decide, guard clear); focus;
+    a fresh confirming frame (spec.confirm, guard clear); a device touch reading with nothing held (its latest event
+    is the baseline); one tap at touch_point(confirmed target) (Device.tap: focus checked again, logged with the
+    purpose), every contact released in ``finally``; the device must then show nothing held and an injected UP newer
+    than the baseline; only then, after --after-ms, an after frame. The deciding, confirming and after frames are saved
+    under --out and one JSON line per attempt is appended to --out/attempts.jsonl (kinds, the target, guard labels,
+    touch states, outcome; no OCR text). Nothing is captured or decided while a contact of this tap may be down."""
+    import cv2
+
+    m = _android()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    now = dt.datetime.now().astimezone()
+    stamp = f"{now.strftime('%Y%m%d-%H%M%S-%f')[:-3]}-{spec.command}"
+    record = {"time": now.isoformat(timespec="milliseconds"), "command": spec.command, "args": spec.args(),
+              "purpose": args.purpose, "screens": [], "guard": [], "target": None, "point": None, "touch": {},
+              "frames": {}, "outcome": None}
+
+    def save(name, frame):
+        if frame is not None:
+            path = out / f"{stamp}-{name}.png"
+            cv2.imwrite(str(path), frame)
+            record["frames"][name] = path.name
+
+    def free(stage):
+        snapshot = touch_reading(device)
+        record["touch"][stage] = snapshot.state if snapshot is not None else None
+        if snapshot is None:
+            raise TapRefused("the device touch reading could not be read", stage)
+        if snapshot.state != "none":
+            raise TapRefused(f"the device reports a contact held ({snapshot.state})", stage)
+        return snapshot
+
+    def frame(stage, judge):
+        device.check_foreground(spec.command, record["args"])  # a refusal is logged by the device
+        recognizer.last_frame = None  # a failed capture must not save an earlier frame as this one
+        try:
+            result = recognizer.on_one_frame(judge)
+        finally:
+            save(stage, recognizer.last_frame)
+        record["screens"].append(result.get("kind"))
+        if "title_match" in result:
+            record.setdefault("title_match", []).append(result["title_match"])
+        if result.get("refused"):
+            detail = result.get("detail")
+            raise TapRefused(result["refused"] + (f" ({detail})" if detail else ""), stage)
+        record["guard"].append(result["guard"])
+        if result["guard"]:
+            raise TapRefused(f"a forbidden word ({result['guard']}) lies within the guard margin", stage)
+        return result
+
+    status, sent = STATUS_REFUSED, False
+    try:
+        free("before_decide")
+        decided = frame("decide", spec.decide)
+        record["target"] = decided["target"]
+        confirmed = frame("confirm", lambda recognize: spec.confirm(recognize, decided))
+        baseline = free("before_tap")
+        point = [int(v) for v in m.touch_point(list(confirmed["target"]))]
+        record["point"] = point
+        tapped, failed = False, []
+        try:
+            sent = True
+            tapped = device.tap(point[0], point[1])
+        except ProbeError as error:  # only the focus check right before the dispatch raises this: nothing sent
+            sent = False
+            raise TapRefused(str(error), "tap") from None
+        finally:
+            failed = device.release_all()
+        lifted, after = lift_confirmed(device, baseline)
+        record["touch"]["after"] = after.state if after is not None else None
+        record["touch"]["released_after"] = lifted
+        record["touch"]["same_boot"] = after is not None and after.boot_id == baseline.boot_id
+        if not tapped or failed or not lifted:
+            status = STATUS_UNCONFIRMED
+            record["outcome"] = "sent: " + ("the tap failed; " if not tapped else "") + \
+                (f"contacts {failed} not released; " if failed else "") + \
+                ("lift confirmed by the device" if lifted else "the device did not show this tap's lift")
+        else:
+            time.sleep(args.after_ms / 1000)
+            save("after", device.capture())
+            status, record["outcome"] = 0, "tapped; lift confirmed by the device"
+    except TapRefused as error:
+        record.update(outcome=f"refused at {error.stage}: {error}", refused_at=error.stage)
+    except ProbeError as error:  # focus, or the recognizer failed (JudgeFailed names only its kind)
+        if sent:
+            raise
+        record["outcome"] = f"refused: {error}"
+    finally:
+        if record["outcome"] is None:
+            record["outcome"] = "interrupted" + (" after sending: lift not confirmed" if sent else "; nothing sent")
+            status = STATUS_UNCONFIRMED if sent else STATUS_REFUSED
+        if status == STATUS_REFUSED:
+            device.log.write(spec.command, record["args"], False, refused=record["outcome"])
+        else:
+            device.log.write(spec.command, record["args"], status == 0, point=record["point"], outcome=record["outcome"],
+                             touch=record["touch"])
+        with (out / ATTEMPTS_FILE).open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        print(json.dumps(record, ensure_ascii=False), flush=True)
+        if status:
+            print(f"error: {record['outcome']}", file=sys.stderr, flush=True)
+    return status
+
+
+def _runner_module():
+    """scripts/android/runner.py (its device lock), sharing this module with it as _replay_module does."""
+    if __name__ in sys.modules:
+        sys.modules.setdefault("probe", sys.modules[__name__])
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import runner
+    return runner
+
+
+def _guarded_command(args, spec) -> int:
+    """Hold the emulator's host-wide device lock (the one the runner and the client take: no guarded tap while either
+    drives this emulator), connect, and run one guarded tap with one recognizer (both layers, as the client)."""
+    if args.raw:
+        raise ProbeError(f"{spec.command} decides on the 720p frame the agent's checks assume; drop --raw")
+    check_duration(args.after_ms)
+    runner = _runner_module()
+    try:
+        lock = runner.take_device_lock(args.serial)
+    except runner.RunnerError as error:
+        raise ProbeError(str(error)) from None
+    try:
+        device = connect(args)
+        recognizer = Recognizer(device.controller, android_layer=True)
+        try:
+            return guarded_tap(device, recognizer, args, spec)
+        finally:
+            recognizer.release()
+    finally:
+        lock.close()
+
+
+def _plain_argument(name: str, value: str) -> str:
+    if not re.sub(r"\s", "", value or ""):
+        raise ProbeError(f"{name} must not be empty")
+    if re.search(r"\d{8,}", value):  # nothing UID-shaped reaches the input log or the attempt records
+        raise ProbeError(f"{name} must not hold 8 or more digits in a row")
+    return value
+
+
+def cmd_hudtap(args) -> int:
+    return _guarded_command(args, HudTap(args.action))
+
+
+def cmd_pagetap(args) -> int:
+    _plain_argument("--title", args.title)
+    if args.text is not None:
+        _plain_argument("--text", args.text)
+    elif args.roi is not None:
+        raise ProbeError("--roi goes with --text")
+    return _guarded_command(args, PageTap(args.title, args.back, args.text, args.roi))
+
+
 def cmd_shell(args) -> int:
     """One of the fixed read-only DIAGNOSTICS; --grep filters its lines here, not on the device."""
     command = DIAGNOSTICS[args.name]
@@ -1408,6 +1807,25 @@ def build_parser() -> argparse.ArgumentParser:
     p = with_purpose(sub.add_parser("text"))
     p.add_argument("value")
     p.set_defaults(func=cmd_text)
+
+    def guarded(p):
+        p.add_argument("--purpose", required=True, help="why this input is sent; written to the input log")
+        p.add_argument("--out", required=True, help="directory for the deciding, confirming and after frames and "
+                                                    f"{ATTEMPTS_FILE}")
+        p.add_argument("--after-ms", type=int, default=600, help="wait before the after frame")
+        return p
+    p = guarded(sub.add_parser("hudtap", help="one HUD tap under the agent's rules (two frames, guard, device lift)"))
+    p.add_argument("action", choices=HUD_TAP_ACTIONS)
+    p.set_defaults(func=cmd_hudtap)
+    p = guarded(sub.add_parser("pagetap", help="one tap on a page under the agent's rules (two frames, guard, "
+                                               "device lift)"))
+    p.add_argument("--title", required=True, help="the page's title starts with this (whitespace aside)")
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--back", action="store_true", help="the page's back arrow")
+    group.add_argument("--text", help="the one OCR block reading exactly this text (whitespace aside)")
+    p.add_argument("--roi", type=parse_roi, help="x,y,w,h to look for --text in (default: the whole frame); the "
+                                                 "bottom-left UID corner is never read")
+    p.set_defaults(func=cmd_pagetap)
     p = sub.add_parser("shell")
     p.add_argument("name", choices=sorted(DIAGNOSTICS))
     p.add_argument("--grep", help="keep only lines matching this regular expression")
