@@ -381,15 +381,21 @@ def blank_at_dismiss(recognize) -> bool:
     return not any(len(str(getattr(row, "text", "") or "").strip()) >= 2 for row in rows if row is not None)
 
 
+def titled(screen, title) -> bool:
+    """A page whose OCR'd title is ``title``, whitespace aside (actions.same_title: 「奇想 日历」 is 奇想日历; review
+    p7-daily-r3). Every title comparison of this task goes through it or same_title."""
+    return screen is not None and screen.kind == "page" and actions.same_title(screen.title, title)
+
+
 def classify(rt, screen, frame, recognize):
     """``(kind, view)`` for one frame: "view" (每日灵感 settled on a tab), "unsettled" (每日灵感 otherwise), "calendar"
     (奇想日历), "layer" (the reward layer), "invalid" (voided by a focus change) or "other"."""
     if not rt._frame_still_valid(frame):
         return "invalid", None
-    if screen is not None and screen.kind == "page" and screen.title == TITLE:
+    if titled(screen, TITLE):
         view = read_view(frame, recognize)
         return ("view", view) if view is not None else ("unsettled", None)
-    if screen is not None and screen.kind == "page" and screen.title == CALENDAR:
+    if titled(screen, CALENDAR):
         return "calendar", None
     return ("layer" if is_reward_layer(screen, recognize) else "other"), None
 
@@ -673,10 +679,10 @@ def left_page(rt, mode, title, seconds: float = pages.LEAVE_PAGE_WAIT, step: flo
             return None, None, None
         if rt._frame_still_valid(frame):
             last = frame, screen
-            if screen.kind == "hud" or (screen.kind == "page" and screen.title != title):
+            if screen.kind == "hud" or (screen.kind == "page" and not actions.same_title(screen.title, title)):
                 return "left", frame, screen
             if screen.kind == "page":
-                if title == TITLE and shown_tab(frame, recognize) not in (None, mode):
+                if actions.same_title(title, TITLE) and shown_tab(frame, recognize) not in (None, mode):
                     return "other", frame, screen
             elif is_reward_layer(screen, recognize) or not pages.nothing_recognised(screen, recognize):
                 return "other", frame, screen
@@ -706,13 +712,13 @@ def back_home(rt, mode, attempts: int = 3) -> bool:
             continue
         if screen.kind == "hud":
             return True
-        if screen.kind != "page" or screen.title not in titles:
+        if not any(titled(screen, name) for name in titles):
             raise Stop("回大世界时出现了不该出现的画面", [frame])
-        title = screen.title
-        if title == TITLE and shown_tab(frame, _recognize) != mode:
+        title, daily_page = screen.title, titled(screen, TITLE)
+        if daily_page and shown_tab(frame, _recognize) != mode:
             raise Stop(f"回大世界时每日灵感不在「{NAMES[mode]}」页签上", [frame])
         if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True,
-                                 accept=guarded_accept(actions.BACK_ARROW, on_tab if title == TITLE else None)):
+                                 accept=guarded_accept(actions.BACK_ARROW, on_tab if daily_page else None)):
             return False
         state, frame, after = left_page(rt, mode, title)
         if state is None:
@@ -722,7 +728,7 @@ def back_home(rt, mode, attempts: int = 3) -> bool:
                        [frame])
         if after.kind == "hud":
             return True
-        if not (title == TITLE and after.kind == "page" and after.title == CALENDAR):
+        if not (daily_page and titled(after, CALENDAR)):
             raise Stop(f"点了「{title}」的返回箭头之后出现了不该出现的页面（{after.title}）", [frame])
         titles = (CALENDAR,)
     raise Stop("回大世界时返回次数用完了", [])
@@ -749,9 +755,9 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
             reason = "焦点变了，这张截图作废"
         elif screen.kind == "hud":
             return True
-        elif expected is not None and not (screen.kind == "page" and screen.title in expected):
+        elif expected is not None and not any(titled(screen, name) for name in expected):
             reason = "从每日灵感回大世界的路上出现了不该出现的画面"
-        elif screen.kind == "page" and screen.title == TITLE and (tab := shown_tab(frame, recognize)) is None:
+        elif titled(screen, TITLE) and (tab := shown_tab(frame, recognize)) is None:
             reason = "每日灵感没有停在一个页签上"
         elif screen.kind == "page":
             title = screen.title
@@ -771,15 +777,15 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
                 if state == "left":
                     if after.kind == "hud":
                         return True
-                    if title in (TITLE, CALENDAR) or expected is not None:
+                    if titled(screen, TITLE) or titled(screen, CALENDAR) or expected is not None:
                         # From 每日灵感 only 奇想日历 may follow; from 奇想日历 (on that way, or where a stopped run
                         # left it: review p7-daily-r2, 1), only the HUD.
-                        if not (title == TITLE and after.kind == "page" and after.title == CALENDAR):
+                        if not (titled(screen, TITLE) and titled(after, CALENDAR)):
                             rejected(frame, f"点了「{title}」的返回箭头之后出现了不该出现的页面（{after.title}）")
                             return False
                         expected = (CALENDAR,)
                     continue
-                shown = ("每日灵感的另一个页签" if after.kind == "page" and after.title == TITLE else
+                shown = ("每日灵感的另一个页签" if titled(after, TITLE) else
                          after.reason or after.title or after.kind)
                 reason = (f"点了「{title}」的返回箭头之后，页面一直没有离开" if state == "timeout" else
                           f"点了「{title}」的返回箭头之后出现了{shown}")

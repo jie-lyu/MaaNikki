@@ -1111,6 +1111,23 @@ class FlowTests(RecordsMixin, unittest.TestCase):
                     self.assertEqual(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))), done)
                 self.assertEqual([frame for frame, _ in rejected], [] if done else [SHOP[1]])
         self.assertEqual(rt.action.call_count, 3)
+        # Review p7-daily-r3: the same with the title read 「奇想 日历」 (an OCR space): still 奇想日历, so 商城 after its
+        # arrow is rejected (no shop arrow), and 奇想日历 read without the space afterwards is the page still open (no
+        # second calendar arrow: the wait runs out and the start is refused). 每日灵感 read 「每日 灵感」 likewise.
+        spaced = (Screen("page", {"back": BACK}, title="奇想 日历"), CALENDAR[1], CALENDAR[2])
+        daily_spaced = (Screen("page", {"back": BACK}, title="每日 灵感"), zhaoxi[1], zhaoxi[2])
+        for frames, stop, taps in (([spaced] * 3 + [SHOP], SHOP[1], 1), ([spaced] * 3 + [CALENDAR], CALENDAR[1], 1),
+                                   ([daily_spaced] * 3 + [SHOP], SHOP[1], 1),
+                                   ([daily_spaced] * 3 + [zhaoxi], zhaoxi[1], 1)):
+            with self.subTest(start=frames[0][0].title, then=frames[-1][0].title):
+                rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True),
+                                     pause=Mock(return_value=True), TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
+                rejected = []
+                with patch.object(pages, "screen_now", side_effect=frames + [frames[-1]] * 40), \
+                        patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                    self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
+                self.assertIs(rejected[0][0], stop)
+                self.assertEqual(rt.action.call_count, taps)
         # Through daily.run: that frame saved, nothing more tapped.
         game = Game(start=zhaoxi)
         game.where, game.queue = "page", [zhaoxi] * 3 + [SHOP]
