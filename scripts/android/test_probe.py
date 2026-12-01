@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import cv2
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
@@ -610,18 +611,29 @@ class TouchController(FakeController):
 
 class FakeFrame:
     """One captured frame as the guarded taps see it: the patched agent functions read its fields; called as
-    ``recognize(node, override)`` it answers the text OCR (actions.EXPOSED_TEXT) with its blocks inside the roi, and
-    a SURVEY_NODES node with ``nodes``' box for it."""
+    ``recognize(node, override)`` it answers the text OCR (actions.EXPOSED_TEXT) with its blocks inside the roi, a
+    SURVEY_NODES node with ``nodes``' box for it, an OCR node in ``rows`` with those (text, box) rows, a node in
+    ``failed`` with None (the recognition could not run), and the tasks' state and word nodes (TASK_NODES) with a
+    miss by default. ``image``: the captured pixels (FakeRecognizer's last_frame), when given."""
 
-    def __init__(self, screen, *, exposed=None, duck=None, word=None, blocks=(), nodes=None):
+    def __init__(self, screen, *, exposed=None, duck=None, word=None, blocks=(), nodes=None, rows=None, failed=(),
+                 image=None):
         self.screen, self.exposed, self.duck, self.word, self.blocks = screen, exposed, duck, word, list(blocks)
-        self.nodes, self.rois = dict(nodes or {}), []
+        self.nodes, self.rows, self.failed, self.image, self.rois = dict(nodes or {}), dict(rows or {}), set(failed), \
+            image, []
 
     def __call__(self, node, override=None):
         from types import SimpleNamespace
         a = probe._android().actions
+        if node in self.failed:
+            return None
+        if node in self.rows:
+            rows = [SimpleNamespace(text=text, box=list(box)) for text, box in self.rows[node]]
+            return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
+                                   best_result=rows[0] if rows else None)
         # also the quit and modal vetoes confirm_shortcut runs on a shortcut's confirming frame (a miss by default)
-        if node in self.nodes or node in probe.SURVEY_NODES or node in (a.QUIT_TITLE, a.QUIT_CANCEL, a.MODAL_CLOSE):
+        if node in self.nodes or node in probe.SURVEY_NODES or node in task_nodes() \
+                or node in (a.QUIT_TITLE, a.QUIT_CANCEL, a.MODAL_CLOSE):
             box = self.nodes.get(node)
             return SimpleNamespace(hit=box is not None, box=box, best_result=None)
         if node != probe._android().actions.EXPOSED_TEXT:
@@ -634,6 +646,12 @@ class FakeFrame:
                                best_result=rows[0] if rows else None)
 
 
+def task_nodes():
+    """The nodes the survey targets' task checks read besides the targets (probe.survey_check)."""
+    m = probe._android()
+    return (m.redeem.ROW_LABEL, m.redeem.IMAGE_CONTENT, m.dig.DIG_WORDS, m.dig.LAYER_TITLE, m.dig.LAYER_HINT)
+
+
 class FakeRecognizer:
     def __init__(self, frames):
         self.frames, self.last_frame, self.judged = list(frames), None, 0
@@ -641,7 +659,8 @@ class FakeRecognizer:
     def on_one_frame(self, function):
         frame = self.frames.pop(0)
         self.judged += 1
-        self.last_frame = np.full((720, 1280, 3), self.judged, np.uint8)
+        self.last_frame = frame.image if getattr(frame, "image", None) is not None else \
+            np.full((720, 1280, 3), self.judged, np.uint8)
         return function(frame)
 
 
@@ -649,6 +668,11 @@ SHOP_POINT = [797, 40]  # a shortcut's target: the point above its label
 DUCK = [30, 20, 54, 54]
 SECRET = "秘密文字"  # OCR text a fake frame reads: it must never reach a record, the input log or the output
 TASK_TAB = [20, 310, 100, 30]  # 旅行任务 on the 奇迹之旅 page
+# The survey targets' boxes on the saved frames (redeem.py, dig.py): the gear, the 其他 tab, the 兑换码 row's label and
+# its 使用 (the section header 「兑换码」 58 px above), the 兑换奖励 modal's ✕, the menu's 「美鸭梨挖掘」 entry.
+GEAR, OTHER_TAB = [610, 645, 46, 46], [82, 600, 55, 32]
+ROW_LABEL, ROW_USE, ROW_HEADER = [289, 571, 77, 33], [949, 569, 79, 34], [289, 513, 77, 33]
+MODAL_X, DIG_ENTRY = [929, 177, 36, 36], [326, 347, 108, 25]
 
 
 class GuardedTapTests(unittest.TestCase):
@@ -976,6 +1000,181 @@ class GuardedTapTests(unittest.TestCase):
         status = self.pagetap([self.page(title="美鸭梨挖掘", nodes=menu), self.page(title="美鸭梨挖掘", nodes=menu)],
                               ["--node", "MaaNikki_Android_MenuMail"], title="美鸭梨")
         self.assertEqual((status, self.record["refused_at"]), (probe.STATUS_REFUSED, "decide"))
+
+    # -- the 兑换码 and 美鸭梨挖掘 survey targets
+
+    def survey_targets(self):
+        """Each new SURVEY_NODES target as (node, title, make, box): ``make(**kwargs)`` a frame of its screen as the
+        task code taps it there (saved-frame boxes, redeem.py and dig.py)."""
+        m = probe._android()
+        redeem, dig = m.redeem, m.dig
+        image = [270, 80, 100, 30]  # 「基础设置」
+
+        def row(**kwargs):
+            rows = {redeem.ROW_USE: [("使用", ROW_USE)], redeem.ROW_LABEL: [("兑换码", ROW_HEADER), ("兑换码", ROW_LABEL)]}
+            return self.page(title="设置", rows={**rows, **kwargs.pop("rows", {})}, **kwargs)
+        return (
+            (redeem.MENU_SETTINGS, "美鸭梨", lambda **kw: self.page(title="美鸭梨", nodes={redeem.MENU_SETTINGS: GEAR}, **kw),
+             GEAR),
+            (redeem.OTHER_TAB, "设置", lambda **kw: self.page(
+                title="设置", nodes={redeem.OTHER_TAB: OTHER_TAB, redeem.IMAGE_CONTENT: image, **kw.pop("nodes", {})},
+                **kw), OTHER_TAB),
+            (redeem.ROW_USE, "设置", row, ROW_USE),
+            (m.actions.MODAL_CLOSE, "兑换奖励", lambda **kw: self.modal(**kw), MODAL_X),
+            (dig.MENU_DIG, "美鸭梨", lambda **kw: self.page(title="美鸭梨", nodes={dig.MENU_DIG: DIG_ENTRY}, **kw),
+             DIG_ENTRY),
+        )
+
+    def modal(self, **kwargs):
+        nodes = {self.actions.MODAL_CLOSE: MODAL_X, **kwargs.pop("nodes", {})}
+        return FakeFrame(self.actions.Screen("modal", {"close": list(MODAL_X)}, title="兑换奖励"), nodes=nodes, **kwargs)
+
+    def node_tap(self, frames, node, title, name):
+        self.out = self.root / name
+        return self.pagetap(frames, ["--node", node], title=title)
+
+    def assert_refused(self, status, stage, guard=None):
+        self.assertEqual(status, probe.STATUS_REFUSED, self.stderr)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.record["refused_at"], stage)
+        if guard is not None:
+            self.assertEqual(self.record["guard"][-1], guard)
+
+    def test_pagetap_nodes_are_the_tasks_own_each_only_on_its_screen(self):
+        m = probe._android()
+        redeem, dig = m.redeem, m.dig
+        self.assertEqual(probe.SURVEY_NODES, {
+            "MaaNikki_Android_MenuMail": "美鸭梨", redeem.MENU_SETTINGS: redeem.MENU, redeem.OTHER_TAB: redeem.SETTINGS,
+            redeem.ROW_USE: redeem.SETTINGS, m.actions.MODAL_CLOSE: redeem.MODAL, dig.MENU_DIG: dig.MENU})
+        self.assertEqual(probe.SURVEY_MODALS, {m.actions.MODAL_CLOSE})
+        titles = ("美鸭梨", "设置", "兑换奖励", "美鸭梨挖掘", "设置 其他", "奇迹之旅")
+        for node, title in probe.SURVEY_NODES.items():
+            probe.PageTap(title, False, None, node=node)
+            for other in titles:
+                if other != title:
+                    with self.subTest(node=node, title=other), self.assertRaises(probe.ProbeError):
+                        probe.PageTap(other, False, None, node=node)
+        never = (redeem.USE, redeem.FIELD, redeem.CLEAR, redeem.PLACEHOLDER, redeem.BANNER, redeem.ROW_LABEL,
+                 redeem.IMAGE_CONTENT, dig.QUEUE_HEADER, dig.QUEUE_COUNT, dig.DIG_WORDS, dig.HARVEST_LIKE,
+                 m.actions.BACK_ARROW, m.actions.QUIT_CANCEL)
+        for node in never:
+            for title in titles:
+                with self.subTest(node=node, title=title), self.assertRaises(probe.ProbeError):
+                    probe.PageTap(title, False, None, node=node)
+        help_text = probe.build_parser()._subparsers._group_actions[0].choices["pagetap"].format_help()
+        for node in probe.SURVEY_NODES:
+            self.assertIn(node, re.sub(r"\s", "", help_text))
+
+    def test_pagetap_survey_targets_tap_on_their_screen(self):
+        for node, title, make, (x, y, w, h) in self.survey_targets():
+            with self.subTest(node):
+                status = self.node_tap([make(), make()], node, title, node)
+                self.assertEqual(status, 0, self.stderr)
+                self.assertEqual(self.clicks(), [("click", x + (w - 1) // 2, y + (h - 1) // 2, 0)])
+                self.assertEqual((self.record["args"]["node"], self.record["guard"]), (node, [None, None]))
+
+    def test_pagetap_survey_targets_refused_on_another_screen(self):
+        wrong = {"美鸭梨": "美鸭梨挖掘", "设置": "设置 控制"}
+        for node, title, make, box in self.survey_targets():
+            if title in wrong:
+                other = self.page(title=wrong[title], nodes={node: box})
+            else:  # the modal's close mark on a page titled like the modal
+                other = self.page(title=title, nodes={node: box})
+            for stage, frames in (("decide", [other, make()]), ("confirm", [make(), other])):
+                with self.subTest(node=node, stage=stage):
+                    self.assert_refused(self.node_tap(frames, node, title, f"{node}-{stage}"), stage)
+                    self.assertFalse(self.record["title_match"][-1])
+                    self.assert_no_ocr_text(wrong.get(title, title) if title in wrong else "控制")
+
+    def test_pagetap_survey_targets_refused_by_a_forbidden_word_on_either_frame(self):
+        for node, title, make, _box in self.survey_targets():
+            for stage in ("decide", "confirm"):
+                frames = [make(word=f"{SECRET}删除") if stage == "decide" else make(),
+                          make(word=f"{SECRET}删除") if stage == "confirm" else make()]
+                with self.subTest(node=node, stage=stage):
+                    self.assert_refused(self.node_tap(frames, node, title, f"{node}-{stage}"), stage, "删除")
+                    self.assert_no_ocr_text()
+
+    def test_dig_words_guard_the_dig_entry_and_the_dig_page_back_arrow(self):
+        dig = probe._android().dig
+        near_entry = [DIG_ENTRY[0], DIG_ENTRY[1] + DIG_ENTRY[3] + 30, 90, 30]  # 30 px below: inside the margin
+        near_back = [90, 25, 80, 30]
+        far = [797, 639, 73, 39]  # the dig button's row on the saved frame
+
+        def entry(**kw):
+            return self.page(title="美鸭梨", nodes={dig.MENU_DIG: DIG_ENTRY, **kw.pop("nodes", {})}, **kw)
+
+        def dig_page(title="美鸭梨挖掘", **kw):
+            return self.page(title=title, **kw)
+        cases = (("entry", ["--node", dig.MENU_DIG], "美鸭梨", entry, near_entry),
+                 ("back", ["--back"], "美鸭梨挖掘", dig_page, near_back),
+                 ("back by prefix", ["--back"], "美鸭梨", dig_page, near_back))
+        for name, extra, title, make, near in cases:
+            for stage in ("decide", "confirm"):
+                words = {dig.DIG_WORDS: [("再次挖掘", near)]}
+                frames = [make(rows=words) if stage == "decide" else make(),
+                          make(rows=words) if stage == "confirm" else make()]
+                with self.subTest(name=name, stage=stage):
+                    self.out = self.root / f"{name}-{stage}"
+                    self.assert_refused(self.pagetap(frames, extra, title=title), stage, probe.DIG_GUARD)
+                    self.assert_no_ocr_text("再次挖掘")
+            with self.subTest(name=name, case="unchecked"):
+                self.out = self.root / f"{name}-unchecked"
+                status = self.pagetap([make(failed={dig.DIG_WORDS}), make()], extra, title=title)
+                self.assert_refused(status, "decide", "unchecked")
+            for layer in (dig.LAYER_TITLE, dig.LAYER_HINT):
+                with self.subTest(name=name, layer=layer):
+                    self.out = self.root / f"{name}-{layer}"
+                    status = self.pagetap([make(), make(nodes={layer: [560, 180, 160, 40]})], extra, title=title)
+                    self.assert_refused(status, "confirm")
+                    self.assertIn("reward layer", self.record["outcome"])
+            with self.subTest(name=name, case="far"):
+                self.out = self.root / f"{name}-far"
+                words = {dig.DIG_WORDS: [("挖掘", far)]}
+                self.assertEqual(self.pagetap([make(rows=words), make(rows=words)], extra, title=title), 0, self.stderr)
+        # Other pages' back arrows keep the shared guard only, as the redeem and mail tasks tap them.
+        for title in ("美鸭梨", "设置", "奇迹之旅"):
+            with self.subTest(other=title):
+                self.out = self.root / f"other-{title}"
+                words = {dig.DIG_WORDS: [("领取", near_back)]}
+                frames = [self.page(title=title, rows=words), self.page(title=title, rows=words)]
+                self.assertEqual(self.pagetap(frames, ["--back"], title=title), 0, self.stderr)
+
+    def test_redeem_targets_take_the_tasks_page_state_on_both_frames(self):
+        m = probe._android()
+        redeem = m.redeem
+        targets = {node: (title, make) for node, title, make, _box in self.survey_targets()}
+        title, tab = targets[redeem.OTHER_TAB]
+        on_other = {redeem.ROW_LABEL: ROW_LABEL}
+        for name, bad in (("no image header", tab(nodes={redeem.IMAGE_CONTENT: None})),
+                          ("already on 其他", tab(nodes=on_other)),
+                          ("title not exactly 设置", self.page(title="设 置", nodes={  # redeem.settings_page
+                              redeem.OTHER_TAB: OTHER_TAB, redeem.IMAGE_CONTENT: [270, 80, 100, 30]}))):
+            for stage, frames in (("decide", [bad, tab()]), ("confirm", [tab(), bad])):
+                with self.subTest(target="tab", case=name, stage=stage):
+                    status = self.node_tap(frames, redeem.OTHER_TAB, title, f"tab-{name}-{stage}")
+                    self.assert_refused(status, stage)
+        title, row = targets[redeem.ROW_USE]
+        faded = {redeem.ROW_LABEL: [("兑换码", ROW_HEADER)]}  # the row label cut by the fade: only the header reads
+        for name, bad in (("faded row", row(rows=faded)),
+                          ("two buttons", row(rows={redeem.ROW_USE: [("使用", ROW_USE), ("使用", [949, 300, 79, 34])]})),
+                          ("no row label", row(rows={redeem.ROW_LABEL: []}))):
+            for stage, frames in (("decide", [bad, row()]), ("confirm", [row(), bad])):
+                with self.subTest(target="row", case=name, stage=stage):
+                    status = self.node_tap(frames, redeem.ROW_USE, title, f"row-{name}-{stage}")
+                    self.assertEqual(status, probe.STATUS_REFUSED, self.stderr)
+                    self.assertEqual((self.clicks(), self.record["refused_at"]), ([], stage))
+        title, modal = targets[m.actions.MODAL_CLOSE]
+        banner = np.zeros((720, 1280, 3), np.uint8)
+        x, y, w, h = redeem.BANNER_BAND
+        pink = cv2.cvtColor(np.uint8([[[165, 100, 220]]]), cv2.COLOR_HSV2BGR)[0, 0]
+        banner[y:y + h, x:x + w] = pink
+        self.assertFalse(redeem.quiet(banner))
+        for stage, frames in (("decide", [modal(image=banner), modal()]), ("confirm", [modal(), modal(image=banner)])):
+            with self.subTest(target="close", stage=stage):
+                status = self.node_tap(frames, m.actions.MODAL_CLOSE, title, f"close-{stage}")
+                self.assert_refused(status, stage)
+                self.assertIn("banner", self.record["outcome"])
 
     def test_find_label_reads_a_bottom_row_whole_and_counts_a_block_once(self):
         bottom = [314, 655, 127, 27]  # a row right of the corner, crossing its top row

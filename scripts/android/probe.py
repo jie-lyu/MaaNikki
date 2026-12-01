@@ -15,8 +15,8 @@ the check and the dispatch, and a touchable overlay can take a tap while the gam
     python -I scripts/android/probe.py key KEYCODE --purpose TEXT
     python -I scripts/android/probe.py text STRING --purpose TEXT
     python -I scripts/android/probe.py hudtap menu|shop|monthly|calendar|dress --purpose TEXT --out DIR [--after-ms MS]
-    python -I scripts/android/probe.py pagetap --title TITLE (--back | --text LABEL [--roi x,y,w,h]) --purpose TEXT
-                                               --out DIR [--after-ms MS]
+    python -I scripts/android/probe.py pagetap --title TITLE (--back | --text LABEL [--roi x,y,w,h] | --node NODE)
+                                               --purpose TEXT --out DIR [--after-ms MS]
     python -I scripts/android/probe.py shell NAME [--grep REGEX]   (fixed read-only diagnostics)
     python -I scripts/android/probe.py reco NODE [NODE ...] (--frame PNG | --live) [--any-roi]
     python -I scripts/android/probe.py reco-all --frame PNG [--filter REGEX] [--any-roi] [--json OUT]
@@ -1271,9 +1271,21 @@ SURVEY_LABELS = {
     "旅行任务": ("奇迹之旅",),  # monthly.TAB_NODES
     "甄选礼包": ("商城",),  # shop.GIFTS_TAB (the left list entry)
 }
-# pagetap --node taps only these recognition nodes, each only on the page whose title is exactly the one given, as the
-# task code does (mailbox.MENU_MAIL: the mail entry of the 美鸭梨 menu, a template, tapped with exact=True).
-SURVEY_NODES = {"MaaNikki_Android_MenuMail": "美鸭梨"}
+# pagetap --node taps only these recognition nodes, each only on the screen named here, as the task code taps it
+# (pages.tap_on_page with exact=True: the page whose whole title is this one, whitespace aside; for the nodes in
+# SURVEY_MODALS, kind="modal": the recognised modal of that name), with the task's own check on both frames
+# (survey_check). Never the 兑换码 field, its clear X or the modal's 使用; nothing on the dig page but its back arrow.
+SURVEY_NODES = {
+    "MaaNikki_Android_MenuMail": "美鸭梨",  # mailbox.MENU_MAIL: the mail entry of the 美鸭梨 menu (a template)
+    "MaaNikki_Android_MenuSettings": "美鸭梨",  # redeem.MENU_SETTINGS: the gear on the menu's bottom bar
+    "MaaNikki_Android_SettingsOtherTab": "设置",  # redeem.OTHER_TAB: only while 设置 shows 图像 (redeem.image_view)
+    "MaaNikki_Android_RedeemRowUse": "设置",  # redeem.ROW_USE: only on 其他 with the 兑换码 row whole (redeem.row_use)
+    "MaaNikki_Android_ModalClose": "兑换奖励",  # actions.MODAL_CLOSE on the 兑换奖励 modal, no banner (redeem.quiet)
+    "MaaNikki_Android_MenuDig": "美鸭梨",  # dig.MENU_DIG (page 1 only): dig's words clear, no reward layer (dig.guarded)
+}
+SURVEY_MODALS = frozenset({"MaaNikki_Android_ModalClose"})
+# The label a task's own danger words get in the records (never the OCR'd line): dig.DIG_WORDS.
+DIG_GUARD = "dig.DIG_WORDS"
 # After the tap, as the agent's Runtime._device_touch_released for a tap: this many short device reads.
 RELEASE_READS, RELEASE_PAUSE_S = 6, .15
 GUARD_UNCHECKED = "检查不了要点的地方附近有没有危险按钮"  # what pages' guards return when their OCR could not run
@@ -1307,8 +1319,9 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from host.android import actions, pages, target, touch_point
-    return SimpleNamespace(actions=actions, pages=pages, target=target, touch_point=touch_point)
+    from host.android import actions, dig, pages, redeem, target, touch_point
+    return SimpleNamespace(actions=actions, dig=dig, pages=pages, redeem=redeem, target=target,
+                           touch_point=touch_point)
 
 
 def guard_label(found) -> str | None:
@@ -1323,6 +1336,34 @@ def guard_label(found) -> str | None:
         if re.search(word, found):
             return word
     return "unnamed"
+
+
+def survey_check(node: str | None, screen, image, recognize, target, *, back: bool = False) \
+        -> tuple[str | None, str | None]:
+    """``(refusal, guard)`` of the task's own rule for a pagetap target on one frame (``node``, or ``back`` for the back
+    arrow), as the task code checks it on both tap frames: a fixed refusal reason, or a guard label (DIG_GUARD,
+    "unchecked") for the task's danger words within pages.FORBIDDEN_MARGIN of ``target``; (None, None) when clear.
+
+    redeem.OTHER_TAB only on 设置 (titled exactly that) showing 图像 (redeem.image_view, as open_other taps it);
+    redeem.ROW_USE only on 其他 with the 兑换码 row whole, its 使用 lined up with its label (redeem.other_view,
+    redeem.row_use: a row cut by the list's fade is refused, never swiped here); the 兑换奖励 modal's ✕ only with no
+    result banner (redeem.quiet, as to_hud closes it); dig.MENU_DIG and the dig page's back arrow (dig.to_hud) with no
+    reward layer read (dig.layer_evidence) and no dig.DIG_WORDS label near (dig.dig_word_near, as dig.guarded)."""
+    m = _android()
+    redeem, dig = m.redeem, m.dig
+    if node == redeem.OTHER_TAB and not redeem.image_view(screen, recognize):
+        return "the settings page is not titled exactly so or does not show its image tab", None
+    if node == redeem.ROW_USE and not (redeem.other_view(screen, recognize) and redeem.row_use(recognize) is not None):
+        return "the redeem-code row is not whole on the other tab (its button not lined up with its label)", None
+    if node == m.actions.MODAL_CLOSE and (image is None or not redeem.quiet(image)):
+        return "a result banner shows over the modal (or the frame is missing)", None
+    if node == dig.MENU_DIG or (back and m.pages.is_exactly(screen, dig.DIG)):
+        if dig.layer_evidence(recognize):
+            return "a reward layer is read on the frame (or its check could not run)", None
+        found = dig.dig_word_near(recognize, target)
+        if found:
+            return None, "unchecked" if found == GUARD_UNCHECKED else DIG_GUARD
+    return None, None
 
 
 def touch_reading(device: Device):
@@ -1526,7 +1567,7 @@ class HudTap:
     def args(self) -> dict:
         return {"action": self.action}
 
-    def decide(self, recognize) -> dict:
+    def decide(self, recognize, image=None) -> dict:
         m = _android()
         screen = m.actions.read_screen(recognize)
         result = {"kind": screen.kind}
@@ -1540,7 +1581,7 @@ class HudTap:
         found = m.pages.forbidden_word_near(recognize, screen.targets["duck"] if self.action == "menu" else plan.target)
         return {**result, "target": list(plan.target), "guard": guard_label(found), "_screen": screen, "_plan": plan}
 
-    def confirm(self, recognize, decided: dict) -> dict:
+    def confirm(self, recognize, decided: dict, image=None) -> dict:
         m = _android()
         fresh = m.actions.read_screen(recognize)
         result = {"kind": fresh.kind}
@@ -1557,11 +1598,13 @@ class HudTap:
 
 class PageTap:
     """pagetap --title TITLE (--back | --text LABEL [--roi] | --node NODE): the agent's page rule (pages.tap_on_page):
-    a page whose title starts with TITLE (pages.is_page; exactly TITLE for --node, as the task code taps it) on both
-    frames with the same title on both (actions.same_title), the target on both within actions.CONFIRM_TOLERANCE
-    (actions._near), and pages._forbidden_near around its box on both. --text takes only SURVEY_LABELS, each only on
-    its pages; --node only SURVEY_NODES on its page. The OCR'd title and every OCR'd text stay in memory: only kinds
-    and booleans are recorded."""
+    a page whose title starts with TITLE (pages.is_page; exactly TITLE for --node, as the task code taps it; for the
+    SURVEY_MODALS nodes the recognised modal named TITLE) on both frames with the same title on both
+    (actions.same_title), the target on both within actions.CONFIRM_TOLERANCE (actions._near), pages._forbidden_near
+    around its box on both, and the task's own rule on both (survey_check: its page state and danger words; for
+    --back, the dig page's). --text takes only SURVEY_LABELS, each only on its pages; --node only SURVEY_NODES on
+    its screen. The OCR'd title and every OCR'd text stay in memory: only kinds, booleans and fixed labels are
+    recorded."""
 
     command = "pagetap"
 
@@ -1587,7 +1630,19 @@ class PageTap:
 
     def _on_page(self, screen) -> bool:
         pages = _android().pages
+        if self.node in SURVEY_MODALS:
+            return pages.is_modal(screen, self.title)
         return pages.is_exactly(screen, self.title) if self.node else pages.is_page(screen, self.title)
+
+    def _checked(self, result: dict, screen, image, recognize, target, stage: str) -> dict:
+        """``result`` with the target and the guard (the shared forbidden words, then the task's own), or refused by
+        the task's rule (survey_check) on this frame."""
+        m = _android()
+        refusal, task_guard = survey_check(self.node, screen, image, recognize, target, back=self.back)
+        if refusal:
+            return {**result, "refused": f"on the {stage} frame: {refusal}"}
+        return {**result, "target": target,
+                "guard": guard_label(m.pages._forbidden_near(recognize, target)) or task_guard}
 
     def _target(self, screen, recognize):
         actions = _android().actions
@@ -1599,7 +1654,7 @@ class PageTap:
             return (actions._box(result), None) if actions._hit(result) else (None, "the control is not recognised")
         return find_label(recognize, self.label, self.roi)
 
-    def decide(self, recognize) -> dict:
+    def decide(self, recognize, image=None) -> dict:
         m = _android()
         screen = m.actions.read_screen(recognize)
         result = {"kind": screen.kind, "title_match": self._on_page(screen)}
@@ -1608,10 +1663,9 @@ class PageTap:
         target, why = self._target(screen, recognize)
         if why:
             return {**result, "refused": f"on the deciding frame: {why}"}
-        return {**result, "target": target, "guard": guard_label(m.pages._forbidden_near(recognize, target)),
-                "_screen": screen}
+        return {**self._checked(result, screen, image, recognize, target, "deciding"), "_screen": screen}
 
-    def confirm(self, recognize, decided: dict) -> dict:
+    def confirm(self, recognize, decided: dict, image=None) -> dict:
         m = _android()
         fresh = m.actions.read_screen(recognize)
         result = {"kind": fresh.kind, "title_match": self._on_page(fresh)
@@ -1623,7 +1677,7 @@ class PageTap:
             return {**result, "refused": f"on the confirming frame: {why}"}
         if not m.actions._near(target, decided["target"]):
             return {**result, "refused": f"the target moved more than {m.actions.CONFIRM_TOLERANCE} px between the frames"}
-        return {**result, "target": target, "guard": guard_label(m.pages._forbidden_near(recognize, target))}
+        return self._checked(result, fresh, image, recognize, target, "confirming")
 
 
 def save_frame(out: Path, name: str, frame) -> str | None:
@@ -1686,7 +1740,8 @@ def guarded_attempt(device: Device, recognizer, spec, *, out: Path, after_ms: in
         device.check_foreground(spec.command, record["args"])  # a refusal is logged by the device
         recognizer.last_frame = None  # a failed capture must not save an earlier frame as this one
         try:
-            result = recognizer.on_one_frame(judge)
+            # The judge also gets the captured image (set before it runs), for checks by colour (redeem.quiet).
+            result = recognizer.on_one_frame(lambda recognize: judge(recognize, recognizer.last_frame))
         finally:
             name = save_frame(out, f"{stamp}-{stage}", recognizer.last_frame)
             if name:
@@ -1713,9 +1768,9 @@ def guarded_attempt(device: Device, recognizer, spec, *, out: Path, after_ms: in
         free("before_confirm")
         captured = []
 
-        def confirm(recognize):  # called right after the confirming capture, inside the probe action
+        def confirm(recognize, image):  # called right after the confirming capture, inside the probe action
             captured.append(time.monotonic())
-            return spec.confirm(recognize, decided)
+            return spec.confirm(recognize, decided, image)
         confirmed = frame("confirm", confirm)
         baseline = free("before_tap")
         point = [int(v) for v in m.touch_point(list(confirmed["target"]))]
@@ -2071,7 +2126,8 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--back", action="store_true", help="the page's back arrow")
     group.add_argument("--text", help="the one OCR block on the frame reading exactly this text (whitespace aside); "
                                       f"only {', '.join(SURVEY_LABELS)}, each on its own pages")
-    group.add_argument("--node", help=f"a recognised control: only {', '.join(SURVEY_NODES)}, on its own page")
+    group.add_argument("--node", help="a recognised control, each only on its own screen (--title exactly that): "
+                                      + ", ".join(f"{n} on {t}" for n, t in SURVEY_NODES.items()))
     p.add_argument("--roi", type=parse_roi, help="x,y,w,h where the --text block must lie (it must still be the only "
                                                  "one on the whole frame); the bottom-left UID corner is never read")
     p.set_defaults(func=cmd_pagetap)
