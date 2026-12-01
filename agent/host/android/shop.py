@@ -27,7 +27,8 @@ with both ends on empty background, and the list's measured movement is logged a
 first list swipe was decided on is kept (keep_frame).
 
 The way to the HUD before the task taps each back arrow once and waits for that page to go before another
-(pages.to_hud with single=True).
+(pages.to_hud with single=True). On the 商城 page, that back arrow and the one of the way back are tapped only when
+the arrow is clear of every price zone on both tap frames (arrow_clear), like the shop's other taps.
 
 Waits forgive only frames that show nothing recognisable yet (pages.nothing_recognised, as in the monthly pass), and
 only briefly (TRANSITION_ALLOWANCE in a row); a positively recognised other screen (the quit dialog, a popup's close
@@ -42,7 +43,8 @@ Game 3.0 (safe-stop until the 3.0 re-survey; Codex sync review round 1, finding 
 grid's left edge from x 270 to 140 and its left tab rail to x 15-115 (agent/daily/shop.py). The phone's 3.0 layout
 is not surveyed, so (1) the left tab list is never swiped: 甄选礼包 not in view stops the task with that frame (the 2.x
 client swiped it from (130,600) to (130,250), a stroke that may now run over the grid), and (2) every recognised
-price gets its card's whole band as a no-touch zone wherever it is, not only right of the old grid edge.
+price gets its card's whole band as a no-touch zone wherever it is, not only right of the old grid edge; a box that
+OCR merged from several prices gets the band of every card it could cover (round 2, price_zones).
 """
 from __future__ import annotations
 
@@ -198,23 +200,57 @@ def tab_state(frame, recognize):
 
 
 def price_zones(recognize):
-    """Where no touch point may be: every price text (¥, bare digits, 免费, 购买) as its card's whole band grown by
-    the margin, and the 回到顶部 button grown by the margin. None when the check could not run. Every price gets the
-    whole band, wherever it is: upstream's 3.0 PC grid starts at x 140, left of the 2.x list edge (LIST, x 270), and
-    the phone's 3.0 grid edge is not surveyed (safe-stop until the 3.0 re-survey). Text that only looks like a price
-    (a red dot on a left tab read as 「8」) is then also banded: a wider no-touch zone, never a new touch."""
+    """Where no touch point may be: every price text (¥, bare digits, 免费, 购买) as the whole band of every card it
+    could belong to grown by the margin, and the 回到顶部 button grown by the margin. None when the check could not
+    run. Every price gets the whole band, wherever it is: upstream's 3.0 PC grid starts at x 140, left of the 2.x list
+    edge (LIST, x 270), and the phone's 3.0 grid edge is not surveyed (safe-stop until the 3.0 re-survey). Text that
+    only looks like a price (a red dot on a left tab read as 「8」) is then also banded: a wider no-touch zone, never a
+    new touch.
+
+    A box runs from BAND_HALF_WIDTH left of its left edge to BAND_HALF_WIDTH right of its right edge (Codex sync
+    review round 2, finding 2). A price text sits in the middle of its card, so each price inside the box has its
+    centre within the box and its card's band within that span: OCR merging the prices of several cards into one box
+    (「100 200」) still protects the outer cards whole. Banding from the box's centre instead let a merged box whose
+    first price was centred at x 235 start its zone at x 185, and the 甄选礼包 tab at (129,348) was tapped."""
     result = recognize(PRICE_GUARD)
     if result is None:
         return None
     zones = []
     for _text, (x, y, w, h) in _rows(result):
-        centre = x + w // 2
-        # The card's whole band; a box wider than that (OCR merging the prices of several cards in a row) keeps its
-        # full extent.
-        left, right = min(x, centre - BAND_HALF_WIDTH), max(x + w, centre + BAND_HALF_WIDTH)
+        left, right = x - BAND_HALF_WIDTH, x + w + BAND_HALF_WIDTH
         zones.append(_grow([left, y - 8, right - left, h + 16], MARGIN))
     zones.append(_grow(list(TOP_BUTTON), MARGIN))
     return zones
+
+
+ARROW_IN_PRICE_ZONE = "商城的返回箭头在价格旁边的禁点范围里，没有点，任务停止"
+ARROW_PRICES_UNREAD = "商城价格的禁点范围没能读出，没有点返回箭头，任务停止"
+
+
+def arrow_clear(frame, recognize) -> bool:
+    """For a tap on the 商城 back arrow, on each tap frame (deciding and confirming): True when the arrow's whole box
+    is clear of every price zone read on this frame; False when the arrow is not found on it. Raises Stop with this
+    frame when the arrow's box comes into a price zone or the price check could not run: the arrow is not tapped
+    (Codex sync review round 2, finding 2: a recognised price 「100」 at [170,86,40,20] bands the arrow at (56,41)).
+    The whole box, not only its centre: a tap may land anywhere in the box."""
+    zones = price_zones(recognize)
+    if zones is None:
+        raise Stop(ARROW_PRICES_UNREAD, [frame])
+    found = recognize(actions.BACK_ARROW)
+    if not actions._hit(found):
+        return False
+    box = actions._box(found)
+    if any(_overlaps(box, zone) for zone in zones):
+        raise Stop(ARROW_IN_PRICE_ZONE, [frame])
+    return True
+
+
+def recovery_arrow_clear(title, frame, recognize) -> bool:
+    """pages.to_hud's ``accept`` before the task: on a 商城 page (its title starting with 商城, whitespace aside),
+    arrow_clear on both tap frames of its back arrow; any other page as before."""
+    if not re.sub(r"\s", "", title or "").startswith(TITLE):
+        return True
+    return arrow_clear(frame, recognize)
 
 
 def forbidden_zones(recognize):
@@ -474,12 +510,14 @@ def open_gifts(rt) -> bool:
 
 def leave(rt) -> bool:
     """Back to the HUD: only from a fresh frame of the 商城 page still on 甄选礼包, by the back arrow (both tap frames
-    on 甄选礼包, no second attempt), then the HUD must follow (watch); anything else stops with that frame saved."""
+    on 甄选礼包 with the arrow clear of every price zone, arrow_clear; no second attempt), then the HUD must follow
+    (watch); anything else stops with that frame saved."""
     frame, _recognize = watch(rt, "离开之前确认商城", ("gifts",), seconds=TRANSITION_ALLOWANCE)
     if frame is None:
         return False
     try:
-        if not pages.tap_on_page(rt, TITLE, actions.BACK_ARROW, accept=on_gifts, retry=False):
+        if not pages.tap_on_page(rt, TITLE, actions.BACK_ARROW, accept=lambda frame, recognize: (
+                on_gifts(frame, recognize) and arrow_clear(frame, recognize)), retry=False):
             return False
     except pages.FrameMismatch as error:  # the tap frame that was not the 商城 page on 甄选礼包
         raise Stop(f"离开商城时：{error}", [error.frame]) from error
@@ -571,7 +609,8 @@ def run(rt) -> bool:
     cards = None
     try:
         start = []
-        if not pages.to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), single=True):
+        if not pages.to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), single=True,
+                            accept=recovery_arrow_clear):
             for frame, reason in start:  # the screen the task would not start from (e.g. a popup)
                 rt.diagnostic("android_weekly_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
             return fail(rt, "没能回到大世界")

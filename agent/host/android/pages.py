@@ -379,7 +379,7 @@ LEAVE_PAGE_WAIT = 5  # seconds a page may stay on screen after its back arrow wa
 LEAVING = "要离开的页面"  # how messages name a page observed on screen (its OCR'd title is not for the user)
 
 
-def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False) -> bool:
+def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept=None) -> bool:
     """Back to the open-world HUD before a task: the back arrow of the page that is showing, tapped through
     tap_on_page on that page left by its whole observed title (``exact``: whitespace aside, both tap frames, with the
     forbidden-label check). A modal, the quit dialog, an unrecognised screen or a tap frame that is not that page
@@ -391,7 +391,11 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False) -> boo
     the same state stops, with that frame), and no other back arrow is decided until fresh frames show that page
     gone (left_page): the HUD (done, also after the last allowed back arrow) or a page with another title. That page
     staying up for LEAVE_PAGE_WAIT, or anything else positively recognised meanwhile (the quit dialog, a modal such
-    as 兑换奖励, an unknown popup), stops with that frame instead of being tapped again."""
+    as 兑换奖励, an unknown popup), stops with that frame instead of being tapped again.
+
+    ``accept(title, frame, recognize)``, when given, must hold on both tap frames of each back arrow too (the page's
+    observed title), as tap_on_page's ``accept``; it may also raise its own stop, which propagates with nothing sent
+    (e.g. the 商城 back arrow inside a price zone, shop.recovery_arrow_clear). Without it the tap is as before."""
     for _ in range(attempts):
         screen, frame, _ = screen_now(rt)
         if frame is None:
@@ -403,7 +407,10 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False) -> boo
         elif screen.kind == "page":
             title = screen.title
             try:
-                if not tap_on_page(rt, title, actions.BACK_ARROW, retry=not single, exact=True, place=LEAVING):
+                extra = {} if accept is None else {
+                    "accept": lambda frame, recognize, title=title: accept(title, frame, recognize)}
+                if not tap_on_page(rt, title, actions.BACK_ARROW, retry=not single, exact=True, place=LEAVING,
+                                   **extra):
                     return False
             except GuardRefusal:
                 raise

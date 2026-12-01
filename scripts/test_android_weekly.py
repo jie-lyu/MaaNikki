@@ -393,6 +393,54 @@ class FlowTests(unittest.TestCase):
         saved, = stop_diagnostics(rt)
         self.assertIs(saved.kwargs["image"], selected[1])
 
+    def test_a_merged_price_box_by_the_gifts_tab_refuses_the_tab_tap(self):
+        # Codex sync review round 2, finding 2: OCR reads the first card's 「100」 (centred at x 235) and the next
+        # card's 「200」 as one box. Banded from that box's centre, the zone started at x 185 and the tab at (129,348)
+        # was tapped; now the tab's label lies in the first card's band on the deciding frame: nothing but the
+        # shortcut is sent, that frame saved.
+        for label, prices in (("merged", [row("100 200", [225, 340, 240, 20])]),
+                              ("separate", [row("100", [225, 340, 20, 20]), row("200", [445, 340, 20, 20])])):
+            with self.subTest(label):
+                game = Game(prices=prices)
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual((game.touches, game.shortcuts), ([], 1))
+                saved, = stop_diagnostics(rt)
+                self.assertEqual(saved.kwargs["image"].shape, (720, 1280, 3))
+
+    def test_a_price_by_the_back_arrow_refuses_the_way_back_on_either_frame(self):
+        # Codex sync review round 2, finding 2: a recognised currency price 「100」 at [170,86,40,20] bands the back
+        # arrow (centre (56,41)). The way back after the scan refuses it on the deciding frame and on the confirming
+        # frame alone, with that frame saved and a reason; a price check that could not run refuses too.
+        price = row("100", [170, 86, 40, 20])
+        self.assertTrue(any(shop._overlaps([56, 41, 1, 1], zone)
+                            for zone in shop.price_zones(lambda node, override=None: result([price]))))
+        for label, where, reason in (("deciding", "all", shop.ARROW_IN_PRICE_ZONE),
+                                     ("confirming", "confirming", shop.ARROW_IN_PRICE_ZONE),
+                                     ("unread", "unread", shop.ARROW_PRICES_UNREAD)):
+            with self.subTest(label):
+                game = Game(ALL_VISIBLE)
+                gifts = (SHOP, list_frame(0), game.recognize)
+
+                def priced(node, override=None, unread=where == "unread"):
+                    if node == shop.PRICE_GUARD:
+                        return None if unread else result([price])
+                    return game.recognize(node, override)
+                last = (SHOP, list_frame(0), priced)
+                if where == "all":
+                    game.prices = [price]  # clear of the tab's label: only the arrow is in a zone
+                    game.screens = {}
+                else:  # settled twice, the check before leaving, the deciding frame, then the confirming frame
+                    game.screens = {2: [gifts] * 6 + [last]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, ["tab"])
+                saved, = stop_diagnostics(rt)
+                self.assertEqual(saved.args[1], reason)
+                if where != "all":
+                    self.assertIs(saved.kwargs["image"], last[1])
+                self.assertTrue(any(reason in line for line in rt.logs), rt.logs)
+
     def test_a_card_read_that_stops_saves_the_frame_it_was_read_on(self):
         game = Game(ALL_VISIBLE)
         frames = [(SHOP, list_frame(0), game.recognize) for _ in range(4)]
@@ -535,6 +583,40 @@ class EntryRecoveryTests(unittest.TestCase):
         saved, = rt.diagnostic.call_args_list
         self.assertEqual(saved.args[0], "android_weekly_start")
         self.assertIs(saved.kwargs["image"], modal[1])
+
+    def test_a_price_by_the_back_arrow_refuses_the_recovery_tap_on_either_frame(self):
+        # Codex sync review round 2, finding 2: from an already-open shop, the recovery back arrow is refused when a
+        # recognised price 「100」 at [170,86,40,20] bands it (centre (56,41)), on the deciding frame or on the
+        # confirming frame alone, and when the price check could not run: nothing is sent, that frame saved.
+        price = row("100", [170, 86, 40, 20])
+        for label, where, reason in (("deciding", "all", shop.ARROW_IN_PRICE_ZONE),
+                                     ("confirming", "confirming", shop.ARROW_IN_PRICE_ZONE),
+                                     ("unread", "unread", shop.ARROW_PRICES_UNREAD)):
+            with self.subTest(label):
+                game = Game(start="gifts")
+                shop_frame = (SHOP, list_frame(0), game.recognize)
+
+                def priced(node, override=None, unread=where == "unread"):
+                    if node == shop.PRICE_GUARD:
+                        return None if unread else result([price])
+                    return game.recognize(node, override)
+                last = (SHOP, list_frame(0), priced)
+                if where == "all":
+                    game.prices = [price]
+                else:  # to_hud's look, the deciding frame, the confirming one
+                    game.screens = {0: [shop_frame, shop_frame, last]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual((game.touches, game.shortcuts), ([], 0))
+                saved, = stop_diagnostics(rt)
+                self.assertEqual(saved.args[1], reason)
+                if where != "all":
+                    self.assertIs(saved.kwargs["image"], last[1])
+        # Any other page's back arrow is not checked against prices (bare digits are read on the whole screen).
+        failed = lambda node, override=None: None  # noqa: E731
+        self.assertTrue(shop.recovery_arrow_clear("邮件 7/300", None, failed))
+        with self.assertRaises(shop.Stop):
+            shop.recovery_arrow_clear("商 城", None, failed)
 
     def test_without_single_to_hud_keeps_its_old_behaviour(self):
         # The default (the mailbox): back arrows with the retrying tap, no wait for the page to go; the page is left
@@ -704,7 +786,8 @@ class SwipePointTests(unittest.TestCase):
         self.assertFalse(shop.points_clear(frame, None, (330, 412), (330, 300), zones))  # on the band, beyond the text
         for centre in (70, 140, 235, 270, 600):  # the band is the same wherever the price is
             band = shop.price_zones(lambda node, override=None, c=centre: result([row("免费", [c - 20, 300, 40, 24])]))
-            self.assertEqual(band[0][2], 2 * shop.BAND_HALF_WIDTH + 2 * shop.MARGIN, centre)
+            # Round 2: from BAND_HALF_WIDTH left of the box's left edge to BAND_HALF_WIDTH right of its right edge.
+            self.assertEqual(band[0][2], 40 + 2 * shop.BAND_HALF_WIDTH + 2 * shop.MARGIN, centre)
 
     def test_the_begin_point_must_be_empty_background(self):
         frame = list_frame(0)
@@ -784,6 +867,18 @@ class SwipePointTests(unittest.TestCase):
             self.assertTrue(any(shop._overlaps([x, 283, 1, 1], zone) for zone in zones), x)
         single = shop.price_zones(lambda node, override=None: result([row("¥30", [1050, 270, 60, 26])]))
         self.assertTrue(any(shop._overlaps([1080 - shop.BAND_HALF_WIDTH, 283, 1, 1], zone) for zone in single))
+
+    def test_a_merged_price_box_protects_the_whole_band_of_its_outer_cards(self):
+        # Codex sync review round 2, finding 2: 「100」 centred at x 235 and 「200」 one card to its right, read as one
+        # box. Separately, the first card's band (and margin) starts at x 90; banded from the merged box's centre it
+        # started at x 185. Now each card whose price lies inside the box is covered whole, whichever card it is.
+        merged = shop.price_zones(lambda node, override=None: result([row("100 200", [225, 340, 240, 20])]))
+        separate = shop.price_zones(lambda node, override=None: result([row("100", [225, 340, 20, 20]),
+                                                                        row("200", [445, 340, 20, 20])]))
+        for x in (235 - shop.BAND_HALF_WIDTH - shop.MARGIN, 129, 455 + shop.BAND_HALF_WIDTH + shop.MARGIN - 1):
+            self.assertTrue(any(shop._overlaps([x, 350, 1, 1], zone) for zone in separate), x)
+            self.assertTrue(any(shop._overlaps([x, 350, 1, 1], zone) for zone in merged), x)
+        self.assertTrue(any(shop._overlaps(TAB_BOX, zone) for zone in merged))  # the 甄选礼包 label, tap (129,348)
 
     def test_a_failed_check_offers_no_swipe(self):
         self.assertIsNone(shop.choose_swipe(list_frame(0), lambda node, override=None: None))

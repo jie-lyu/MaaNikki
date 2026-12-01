@@ -853,7 +853,11 @@
     "ToHudSingleTests.test_the_wait_is_for_the_page_that_was_tapped",
     "ToHudSingleTests.test_titles_must_match_exactly",
     "FlowTests.test_an_absent_gifts_tab_stops_without_swiping_the_left_list",
-    "SwipePointTests.test_every_price_gets_its_whole_band_whatever_its_x"
+    "SwipePointTests.test_every_price_gets_its_whole_band_whatever_its_x",
+    "FlowTests.test_a_merged_price_box_by_the_gifts_tab_refuses_the_tab_tap",
+    "FlowTests.test_a_price_by_the_back_arrow_refuses_the_way_back_on_either_frame",
+    "EntryRecoveryTests.test_a_price_by_the_back_arrow_refuses_the_recovery_tap_on_either_frame",
+    "SwipePointTests.test_a_merged_price_box_protects_the_whole_band_of_its_outer_cards"
    ],
    "known_failures": [],
    "skips": []
