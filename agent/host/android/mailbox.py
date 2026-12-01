@@ -1,6 +1,7 @@
-"""邮件 (MaaNikki_Mailbox) on the Android client: claim all attachments when the claim-all button is enabled.
+"""邮件 (MaaNikki_Mailbox) on the Android client: check that the mail has nothing to claim (game 3.0: claims nothing yet).
 
-HUD -> 美鸭梨 menu (duck) -> 邮件 (envelope) -> 领取全部 if enabled -> back to the HUD. Every tap goes through the
+HUD -> 美鸭梨 menu (duck) -> 邮件 (envelope) -> 领取全部 grey: back to the HUD; any other face: stop, nothing
+tapped. Every tap goes through the
 named actions or pages.tap_on_page (decided and confirmed on fresh focus-confirmed frames, never next to 删除 or other
 forbidden words). The two delete buttons on the mail page are never tapped. What is verified on the device and what
 is inferred: see docs/android-support-plan.md (phase C).
@@ -15,8 +16,8 @@ MENU = "美鸭梨"
 MAIL = "邮件"
 MENU_MAIL = "MaaNikki_Android_MenuMail"
 CLAIM_ALL = "MaaNikki_Android_MailClaimAll"
-# The claim-all button's face in the 1280x720 frame. Disabled (observed): grey, no gold. Enabled: inferred from the
-# two active buttons beside it (brown-gold, ~0.58 gold); not yet seen on the device.
+# The claim-all button's face in the 1280x720 frame. Disabled (observed on 2.11 and 3.0): grey, no gold. Enabled:
+# inferred from the two active buttons beside it (brown-gold, ~0.58 gold); never seen on the device, never tapped.
 BUTTON_FACE = (285, 652, 190, 40)
 ENABLED_GOLD = .4
 DISABLED_GOLD, DISABLED_GRAY = .05, .8
@@ -126,25 +127,12 @@ def claim(rt) -> bool:
     if state == "disabled":
         rt.log("邮箱没有可领取的附件。")
         return True
-    if state != "enabled":
-        raise Stop("「领取全部」按钮的状态认不出", [frame])
-    # Both tap frames must be the mail page with the label and an enabled button.
-    if not pages.tap_on_page(rt, MAIL, CLAIM_ALL, verify=lambda frame: button_state(frame)[0] == "enabled"):
-        return False
-
-    # The reward layer that follows has not been seen on the device. Success only on one valid frame that is the mail
-    # page with the label and a disabled button; mail frames are waited through, anything else recognised stops at
-    # once with its frame, without another tap.
-    def done(screen, frame, recognize):
-        return _mail(screen) and actions._hit(recognize(CLAIM_ALL)) and button_state(frame)[0] == "disabled"
-    try:
-        if pages.wait_screen(rt, "领取邮件附件", done, _mail, 8) is None:
-            return False
-    except pages.FrameMismatch as error:
-        raise Stop("领取后没有回到「领取全部」已变灰的邮件页面（奖励层还没有在设备上见过，没有处理）",
-                   [error.frame]) from None
-    rt.log("邮箱附件已全部领取。")
-    return True
+    # Game 3.0 (device session 2) has shown only the grey button. Any other face, the inferred lit one (ENABLED_GOLD)
+    # included, stops here with its frame and nothing tapped, so that the next device run surveys it (Codex refit
+    # review round 1, finding 1).
+    if state == "enabled":
+        raise Stop("「领取全部」看起来亮着；这个样子还没有在游戏 3.0 上核对过，没有点", [frame])
+    raise Stop("「领取全部」按钮的状态认不出", [frame])
 
 
 def fail(rt, reason) -> bool:

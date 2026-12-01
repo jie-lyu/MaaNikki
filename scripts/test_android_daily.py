@@ -43,18 +43,19 @@ PLACES = {"daily_title.png": (0, 0), "daily_tabs_zhaoxi.jpg": (15, 100), "daily_
           "daily_xinghai_open_tabs.jpg": (15, 100), "daily_xinghai_open_left.jpg": (15, 585),
           "daily_xinghai_open_right.jpg": (700, 585), "daily_xinghai_open_circles.png": (1162, 115),
           "daily_column_zhaoxi_30.png": (1086, 100), "daily_column_xinghai_30.png": (1086, 100),
-          "daily_circle0_claimed.png": (1173, 404), "daily_title_fading_30.png": (0, 0)}
+          "daily_circle0_claimed_211.png": (1173, 404), "daily_title_fading_30.png": (0, 0)}
 # The reward column is game 3.0's (device session 2: 朝夕心愿 at 100 with the 100 circle lit and the score pointer
 # beside it, 星海拾光 at 0 with no pointer; the band x < 1181, y 285-340 blacked out of the crops); the tabs and the
 # description panel are 2.11 crops, which read the same as on the 3.0 frames. 3.0 has not shown a claimed circle:
-# "zhaoxi claimed" puts device run 2's claimed 100 circle (2.11) into the 3.0 column.
+# "zhaoxi claimed 2.11" puts device run 2's claimed 100 circle (the 2.11 look) into the 3.0 column. It is not a 3.0
+# state: after a claim the task stops on it (daily.claim), and elsewhere it only serves as a page with nothing lit.
 PAGES = {
     # session 2 (100 lit), device run 1 (the 立即前往 wish selected), the claimed circle (composed), 星海拾光 at 0
     "zhaoxi lit": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_left_zhaoxi.jpg",
                    "daily_right_zhaoxi_check.jpg"),
     "zhaoxi lit go": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_left_zhaoxi.jpg",
                       "daily_right_zhaoxi_go.jpg"),
-    "zhaoxi claimed": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_circle0_claimed.png",
+    "zhaoxi claimed 2.11": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_circle0_claimed_211.png",
                        "daily_left_zhaoxi.jpg", "daily_right_zhaoxi_go.jpg"),
     "xinghai": ("daily_tabs_xinghai.jpg", "daily_column_xinghai_30.png", "daily_left_xinghai.jpg",
                 "daily_right_xinghai.jpg"),
@@ -185,8 +186,9 @@ class Game:
     def __init__(self, tab=daily.ZHAOXI, *, page=None, claimed=None, after_claim=(), dismiss_closes=True,
                  after_card=(), start=None, opens_on=None, after_back=None, after_dismiss=()):
         self.where, self.tab, self.taps = "hud", tab, []
-        self.page, self.claimed = page or daily_page("zhaoxi lit", 100), claimed or daily_page("zhaoxi claimed", 100)
-        self.other = daily_page("xinghai", 0) if tab == daily.ZHAOXI else daily_page("zhaoxi claimed", 100)
+        self.page = page or daily_page("zhaoxi lit", 100)
+        self.claimed = claimed or daily_page("zhaoxi claimed 2.11", 100)
+        self.other = daily_page("xinghai", 0) if tab == daily.ZHAOXI else daily_page("zhaoxi claimed 2.11", 100)
         self.opens_on = opens_on or tab
         self.after_claim, self.after_card, self.dismiss_closes = list(after_claim), list(after_card), dismiss_closes
         self.after_back, self.after_dismiss = after_back, list(after_dismiss)
@@ -261,7 +263,7 @@ class LookTests(unittest.TestCase):
     """The colour checks on the device crops (no framework needed)."""
 
     def test_circle_looks_on_the_device_crops(self):
-        lit, claimed, xinghai = FRAMES["zhaoxi lit"], FRAMES["zhaoxi claimed"], FRAMES["xinghai"]
+        lit, claimed, xinghai = FRAMES["zhaoxi lit"], FRAMES["zhaoxi claimed 2.11"], FRAMES["xinghai"]
         self.assertEqual([daily.circle_look(lit, i) for i in range(5)], [daily.LIT] + [daily.LOCKED] * 4)
         self.assertEqual([daily.circle_look(claimed, i) for i in range(5)], [daily.CLAIMED] + [daily.LOCKED] * 4)
         self.assertEqual([daily.circle_look(xinghai, i) for i in range(5)], [daily.LOCKED] * 5)
@@ -308,7 +310,7 @@ class LookTests(unittest.TestCase):
         # under the fitted blur and dim (above the band: ~0.33 x + 20).
         import cv2
         x, y = daily.CIRCLE_X, daily.CIRCLE_YS[0]
-        for name in ("zhaoxi lit", "zhaoxi claimed"):
+        for name in ("zhaoxi lit", "zhaoxi claimed 2.11"):
             with self.subTest(circles=name):
                 frame = FRAMES[name].copy()
                 for index in (3, 4):
@@ -366,17 +368,24 @@ class ScoreTests(unittest.TestCase):
 class FlowTests(unittest.TestCase):
     """daily.run with the real pages helpers over a Game."""
 
-    def test_a_lit_circle_is_claimed_the_layer_closed_and_the_claim_seen_on_settled_frames(self):
+    def assert_stopped_on_the_claimed_look(self, result, rt, game, taps=None):
+        """Game 3.0 has not shown a claimed circle: the task stops on the first frame with the (2.11) claimed look,
+        that frame saved, nothing more tapped after the claim (no further claim, no back arrow)."""
+        self.assertFalse(result)
+        self.assertEqual(game.taps[-1] if taps is None else game.taps, "claim" if taps is None else taps)
+        self.assertIs(saved(rt)[-1], FRAMES["zhaoxi claimed 2.11"])
+        self.assertTrue(any("还没有在游戏 3.0 上核对过" in text for text in rt.logs), rt.logs)
+
+    def test_a_lit_circle_is_claimed_the_layer_closed_then_the_unverified_claimed_look_stops(self):
         game = Game(after_claim=[BLANK, "layer"])
         result, rt = play(game)
-        self.assertTrue(result, rt.logs)
-        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss", "back", "back"])
-        self.assertIn("朝夕心愿 100 分的奖励已领取。", rt.logs)
-        self.assertIn("朝夕心愿：领取了 1 个奖励。", rt.logs)
-        rt.diagnostic.assert_not_called()
+        self.assert_stopped_on_the_claimed_look(result, rt, game,
+                                                ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss"])
+        self.assertEqual(len(saved(rt)), 1)
 
     def test_nothing_lit_taps_only_the_way_there_and_back(self):
-        for game in (Game(page=daily_page("zhaoxi claimed", 100)), Game(daily.XINGHAI, page=daily_page("xinghai", 0))):
+        for game in (Game(page=daily_page("zhaoxi claimed 2.11", 100)),
+                     Game(daily.XINGHAI, page=daily_page("xinghai", 0))):
             with self.subTest(tab=game.tab):
                 result, rt = play(game)
                 self.assertTrue(result, rt.logs)
@@ -388,6 +397,16 @@ class FlowTests(unittest.TestCase):
         result, rt = play(game)
         self.assertTrue(result, rt.logs)
         self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", f"tab {daily.XINGHAI}", "back", "back"])
+
+    def test_no_tab_switch_from_a_view_whose_score_disagrees_with_its_circles(self):
+        # Codex refit review round 1, finding 3: 星海拾光 asked, 每日灵感 opening on 朝夕心愿 with the 100 circle lit but
+        # the pointer missed (score read 0): the 星海拾光 tab is not tapped; that tap frame is saved.
+        game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), opens_on=daily.ZHAOXI)
+        game.other = daily_page("zhaoxi lit", 0)
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
+        self.assertIs(saved(rt)[0], FRAMES["zhaoxi lit"])
 
     def test_a_circle_that_is_not_claimed_after_the_tap_stops_without_a_second_tap(self):
         for claimed, words in ((daily_page("zhaoxi lit", 100), "没有看到它变成已领取"),
@@ -415,7 +434,7 @@ class FlowTests(unittest.TestCase):
     def test_a_layer_back_after_it_went_without_a_tap_is_reported_as_such(self):
         # Review round 3, finding 4: the layer, the claimed page on the dismissal's deciding frame (no tap), the layer
         # again: it is not tapped a second time, and the stop does not claim a blank tap was sent.
-        game = Game(after_claim=[LAYER, daily_page("zhaoxi claimed", 100)] + [LAYER] * 30)
+        game = Game(after_claim=[LAYER, daily_page("zhaoxi claimed 2.11", 100)] + [LAYER] * 30)
         result, rt = play(game)
         self.assertFalse(result)
         self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim"])
@@ -466,8 +485,8 @@ class FlowTests(unittest.TestCase):
         # The layer over 朝夕心愿 still showing after the tap is waited for (the page follows): success.
         game = Game(after_claim=["layer"], after_dismiss=[LAYER, LAYER])
         result, rt = play(game)
-        self.assertTrue(result, rt.logs)
-        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss", "back", "back"])
+        self.assert_stopped_on_the_claimed_look(result, rt, game,
+                                                ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss"])
 
     def test_a_frame_shown_while_the_back_arrow_takes_effect_is_checked(self):
         # Review round 2: after the 朝夕心愿 back arrow, one capture of the 星海拾光 page (still titled 每日灵感) or of
@@ -476,7 +495,7 @@ class FlowTests(unittest.TestCase):
         for frames, stop in (([daily_page("xinghai", 0), CALENDAR], FRAMES["xinghai"]),
                              ([LAYER_SCREENS["monthly"], CALENDAR], LAYER_FRAMES["monthly"])):
             with self.subTest(first=frames[0][0].kind):
-                game = Game(page=daily_page("zhaoxi claimed", 100), after_back=frames)
+                game = Game(page=daily_page("zhaoxi claimed 2.11", 100), after_back=frames)
                 result, rt = play(game)
                 self.assertFalse(result)
                 self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "back"])
@@ -484,8 +503,8 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(len(saved(rt)), 1)
         # 每日灵感 on 朝夕心愿 or not settled on a tab (a blank frame too) is waited through: success.
         unsettled = (Screen("page", {"back": BACK}, title=daily.TITLE), FRAMES["mixed"], page_recognizer("mixed", 0))
-        game = Game(page=daily_page("zhaoxi claimed", 100),
-                    after_back=[daily_page("zhaoxi claimed", 100), unsettled, BLANK, CALENDAR])
+        game = Game(page=daily_page("zhaoxi claimed 2.11", 100),
+                    after_back=[daily_page("zhaoxi claimed 2.11", 100), unsettled, BLANK, CALENDAR])
         result, rt = play(game)
         self.assertTrue(result, rt.logs)
         self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "back", "back"])
@@ -493,10 +512,10 @@ class FlowTests(unittest.TestCase):
     def test_the_frame_the_back_arrow_leads_to_is_checked(self):
         # Review round 1: 商城 on the frame that shows 每日灵感 gone stops with that frame (no second back arrow), and
         # so does 每日灵感 again once 奇想日历 showed.
-        for frames, stop in (([SHOP], SHOP[1]), ([CALENDAR, daily_page("zhaoxi claimed", 100)],
-                                                 FRAMES["zhaoxi claimed"])):
+        for frames, stop in (([SHOP], SHOP[1]), ([CALENDAR, daily_page("zhaoxi claimed 2.11", 100)],
+                                                 FRAMES["zhaoxi claimed 2.11"])):
             with self.subTest(first=frames[0][0].title):
-                game = Game(page=daily_page("zhaoxi claimed", 100), after_back=frames)
+                game = Game(page=daily_page("zhaoxi claimed 2.11", 100), after_back=frames)
                 result, rt = play(game)
                 self.assertFalse(result)
                 self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "back"])
@@ -506,7 +525,7 @@ class FlowTests(unittest.TestCase):
 
     def test_the_other_tab_does_not_authorise_the_daily_back_arrow(self):
         # Review round 1: the way back starts on 朝夕心愿, but a tap frame of the back arrow shows 星海拾光.
-        zhaoxi, xinghai = daily_page("zhaoxi claimed", 100), daily_page("xinghai", 0)
+        zhaoxi, xinghai = daily_page("zhaoxi claimed 2.11", 100), daily_page("xinghai", 0)
 
         def runtime():
             return SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True),
@@ -556,15 +575,13 @@ class FlowTests(unittest.TestCase):
         early = daily_page("zhaoxi lit", 0)
         game = Game(after_card=[BLANK, early, early])
         result, rt = play(game)
-        self.assertTrue(result, rt.logs)
-        self.assertIn("claim", game.taps)
+        self.assert_stopped_on_the_claimed_look(result, rt, game)
 
     def test_the_page_fading_in_after_the_card_tap_is_waited_through_briefly(self):
         # Game 3.0 (session 2): ~0.6 s after the card tap 每日灵感 was still fading in, its back arrow dimmed.
         game = Game(after_card=[FADING, FADING])
         result, rt = play(game)
-        self.assertTrue(result, rt.logs)
-        self.assertIn("claim", game.taps)
+        self.assert_stopped_on_the_claimed_look(result, rt, game)
         game = Game(after_card=[FADING] * 6)  # still dimmed past TRANSITION_ALLOWANCE: maybe a dialog, stop
         result, rt = play(game)
         self.assertFalse(result)
@@ -599,13 +616,14 @@ class FlowTests(unittest.TestCase):
         unsettled = (Screen("page", {"back": BACK}, title=daily.TITLE), FRAMES["mixed"], page_recognizer("mixed", 0))
         game = Game(after_claim=[unsettled, "layer"])
         result, rt = play(game)
-        self.assertTrue(result, rt.logs)
+        self.assert_stopped_on_the_claimed_look(result, rt, game,
+                                                ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss"])
 
     def test_the_way_back_at_the_start_keeps_to_the_tab_it_saw(self):
         # Review round 3: restarted on 每日灵感. The back arrow is bound to the tab the start frame showed: the other
         # tab on a tap frame stops with that frame, no tap; the 奇迹之旅 layer while the arrow takes effect stops
         # with that frame, no calendar arrow; a start on either tab otherwise goes back (whichever task this is).
-        zhaoxi, xinghai = daily_page("zhaoxi claimed", 100), daily_page("xinghai", 0)
+        zhaoxi, xinghai = daily_page("zhaoxi claimed 2.11", 100), daily_page("xinghai", 0)
         monthly = LAYER_SCREENS["monthly"]
         for frames, stop, taps in (([zhaoxi, zhaoxi, xinghai], xinghai[1], 0), ([zhaoxi, xinghai], xinghai[1], 0),
                                    ([zhaoxi] * 3 + [monthly, CALENDAR], monthly[1], 1),
@@ -653,7 +671,7 @@ class FlowTests(unittest.TestCase):
         # Where it is on the device frames, it is far from every target.
         game = Game(page=daily_page("zhaoxi lit go", 100, words=(GO,)))
         result, rt = play(game)
-        self.assertTrue(result, rt.logs)
+        self.assert_stopped_on_the_claimed_look(result, rt, game)
 
     def test_a_user_stop_ends_the_task_without_a_failure_line(self):
         rt = SimpleNamespace(stopped=False, log=Mock())
@@ -803,7 +821,7 @@ class FrameworkTests(unittest.TestCase):
         L, C, N = daily.LIT, daily.CLAIMED, daily.LOCKED
         self.assertEqual({name: out[name].get("view") for name in PAGES},
                          {"zhaoxi lit": ["zhaoxi", 100, [L, N, N, N, N]], "zhaoxi lit go": ["zhaoxi", 100, [L, N, N, N, N]],
-                          "zhaoxi claimed": ["zhaoxi", 100, [C, N, N, N, N]], "xinghai": ["xinghai", 0, [N] * 5],
+                          "zhaoxi claimed 2.11": ["zhaoxi", 100, [C, N, N, N, N]], "xinghai": ["xinghai", 0, [N] * 5],
                           "mixed": None})
         for name in PAGES:
             with self.subTest(name=name):
@@ -830,7 +848,8 @@ class FrameworkTests(unittest.TestCase):
         # Game 3.0's score: beside the 100 circle on 朝夕心愿 (not the wish bottle's 「100」 beside the 200 circle), none
         # on 星海拾光 at 0.
         self.assertEqual({name: out[name]["score"] for name in PAGES},
-                         {"zhaoxi lit": 100, "zhaoxi lit go": 100, "zhaoxi claimed": 100, "xinghai": 0, "mixed": 0})
+                         {"zhaoxi lit": 100, "zhaoxi lit go": 100, "zhaoxi claimed 2.11": 100, "xinghai": 0,
+                          "mixed": 0})
         px, py, pw, ph = out["zhaoxi lit"]["pointer"]
         self.assertLessEqual(max(abs(px - 1138), abs(py + ph / 2 - 430)), 3)
         self.assertIsNone(out["xinghai"]["pointer"])
@@ -844,7 +863,7 @@ class FrameworkTests(unittest.TestCase):
         self.assertNotIn("view", fading)
         self.assertEqual({out[name]["fading"] for name in PAGES}, {False})
         self.assertEqual({name: out[name]["shown"] for name in PAGES},
-                         {"zhaoxi lit": "zhaoxi", "zhaoxi lit go": "zhaoxi", "zhaoxi claimed": "zhaoxi",
+                         {"zhaoxi lit": "zhaoxi", "zhaoxi lit go": "zhaoxi", "zhaoxi claimed 2.11": "zhaoxi",
                           "xinghai": "xinghai", "mixed": None})
         for name, over in (("zhaoxi", ["zhaoxi"]), ("xinghai", ["xinghai"]), ("monthly", []), ("redeem", [])):
             with self.subTest(layer=name):

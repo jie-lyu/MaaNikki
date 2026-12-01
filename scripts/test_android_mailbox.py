@@ -232,25 +232,16 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
         self.assertIn("邮箱没有可领取的附件。", rt.logs)
 
-    def test_an_enabled_button_is_claimed_and_checked_on_one_mail_frame(self):
-        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), self.mail("enabled"),
-                                self.mail("enabled"), self.mail("enabled"), self.mail("enabled"),
-                                (BLANK, {}), self.mail("disabled"), self.mail("disabled"), self.mail("disabled"),
-                                self.mail("disabled"), self.menu(), self.menu(), self.menu(), (HUD, {})])
-        self.assertTrue(result, rt.logs)
-        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (311, 650, 132, 41), (37, 22, 40, 40),
-                                         (37, 22, 40, 40)])
-        self.assertIn("邮箱附件已全部领取。", rt.logs)
-
-    def test_another_screen_after_claiming_stops_at_once_with_that_frame(self):
-        layer = Screen("unknown", reason="认不出")
-        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), self.mail("enabled"),
-                                self.mail("enabled"), self.mail("enabled"), self.mail("enabled"),
-                                (layer, {actions.MODAL_CLOSE: hit([1100, 60, 40, 40])}), self.mail("disabled")])
+    def test_a_lit_looking_button_stops_unverified_with_nothing_tapped(self):
+        # Codex refit review round 1, finding 1: game 3.0 has shown only the grey button. The inferred lit face (at
+        # least ENABLED_GOLD gold) is not tapped: the task stops on that frame (saved), with no way back, so that the
+        # next device run surveys it.
+        lit = self.mail("enabled")
+        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), lit, lit, self.mail("disabled")])
         self.assertFalse(result)
-        self.assertNotIn("邮箱附件已全部领取。", rt.logs)
-        self.assertEqual(len(rt.clicks), 3)  # duck, envelope, claim; no way back from an unexpected screen
-        self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.frame_of("unknown"))
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])  # the duck and the envelope only
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], lit[2])
+        self.assertTrue(any("还没有在游戏 3.0 上核对过" in line for line in rt.logs), rt.logs)
 
     def test_an_unexpected_screen_while_opening_the_menu_or_the_mail_stops_with_that_frame(self):
         for frames in (DUCK + [(HUD, {}), (page("设置"), ARROW), self.menu()],
@@ -357,6 +348,66 @@ class MailboxTests(unittest.TestCase):
         with scripted(rt):
             self.assertFalse(mailbox.back_from_mail(rt))
         self.assertEqual(rt.clicks, [])
+
+
+def priced(text="100", box=(170, 86, 40, 20)):
+    """The weekly test's counterexample (test_android_weekly, Codex sync review round 2, finding 2): a bare 「100」 at
+    [170,86,40,20] read as a price: its card's band covers the back arrow at (56,41); the danger words allow it."""
+    row = SimpleNamespace(text=text, box=list(box))
+    return SimpleNamespace(hit=True, box=list(box), best_result=row, filtered_results=[row])
+
+
+class StartFromShopTests(unittest.TestCase):
+    """Codex refit review round 1, finding 4: the weekly gifts stopped on 商城, then another task starts. Every task's
+    way back at the start taps a 商城-like page's back arrow only with the shop's price check (shop.arrow_clear) on
+    both tap frames; a price band over the arrow stops it with that frame saved and nothing sent."""
+
+    def shop_frames(self, price, title="商城"):
+        from host.android import shop
+        nodes = {**ARROW, shop.PRICE_GUARD: priced()} if price else dict(ARROW)
+        return [(page(title), nodes)] * 3 + [(HUD, {})]
+
+    def run_task(self, name, rt):
+        from host.android import daily, dig, monthly, redeem
+        with scripted(rt), patch("host.android_user_stop", return_value=False), \
+                patch.object(pages, "LEAVE_PAGE_WAIT", 1), \
+                patch.object(pages, "tap_shortcut", return_value=False), \
+                patch.object(pages, "tap_duck", return_value=False):
+            if name == "mailbox":
+                return mailbox.run(rt)
+            if name == "monthly":
+                return monthly.run(rt)
+            if name == "daily":
+                return daily.run(rt, daily.ZHAOXI)
+            if name == "redeem":
+                return redeem.guarded(rt, lambda: redeem.to_hud(rt, "开始前回到大世界", any_page=True))
+            return dig.attempt(rt, lambda: dig.to_hud(rt, "开始前回到大世界", any_page=True))
+
+    def test_a_price_band_over_the_shop_arrow_refuses_it_in_every_task(self):
+        for name in ("mailbox", "monthly", "daily", "redeem", "dig"):
+            for title in ("商城", "商域"):  # an OCR misread of the title is checked too
+                with self.subTest(task=name, title=title):
+                    rt = Rt(self.shop_frames(True, title))
+                    self.assertFalse(self.run_task(name, rt))
+                    self.assertEqual(rt.clicks, [])
+                    self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.served[1][0])  # the deciding frame
+                    self.assertTrue(rt.logs)
+
+    def test_a_clear_shop_arrow_is_still_tapped(self):
+        for name in ("mailbox", "monthly", "daily", "redeem", "dig"):
+            with self.subTest(task=name):
+                rt = Rt(self.shop_frames(False))
+                self.run_task(name, rt)
+                self.assertEqual(rt.clicks, [("Click", [37, 22, 40, 40])])
+                self.assertEqual(rt.served[-1][1].kind, "hud")
+
+    def test_only_shop_like_pages_get_the_price_check(self):
+        check = Mock(return_value=True)
+        self.assertIs(pages.back_accept("邮件7/300 i", check), check)
+        self.assertIsNone(pages.back_accept("美鸭梨"))
+        self.assertIs(pages.back_accept("商城"), pages.shop_arrow_clear)
+        for title in ("商城", "商 城", "商域", "·商城"):
+            self.assertTrue(pages.shop_like(title), title)
 
 
 class FadingTests(unittest.TestCase):

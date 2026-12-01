@@ -411,6 +411,35 @@ LEAVE_PAGE_WAIT = 5  # seconds a page may stay on screen after its back arrow wa
 LEAVING = "要离开的页面"  # how messages name a page observed on screen (its OCR'd title is not for the user)
 
 
+def shop_like(title: str) -> bool:
+    """A page title that is or may be 商城 (OCR misreads such as 商域 or 「·商城」 included): its back arrow lies near
+    the shop's price bands."""
+    return "商" in _squash(title)
+
+
+def shop_arrow_clear(frame, recognize) -> bool:
+    """For a back arrow on a 商城-like page (shop_like), on each tap frame: shop.arrow_clear, the weekly task's price
+    check (the arrow's whole box clear of every price band; False when the arrow is not found), whichever task taps it
+    (Codex refit review round 1, finding 4: a task started after the weekly gifts stopped on 商城 tapped that arrow
+    without it). A price band over the arrow, or a price check that could not run, refuses as GuardRefusal with that
+    frame (no tap, no navigation afterwards)."""
+    from host.android import shop
+    try:
+        return shop.arrow_clear(frame, recognize)
+    except shop.Stop as error:
+        raise GuardRefusal(str(error), frame) from None
+
+
+def back_accept(title: str, accept=None):
+    """``accept(frame, recognize)`` for a recovery back arrow on the page observed as ``title``: ``accept`` (when
+    given) and, on a 商城-like page, shop_arrow_clear. None when there is nothing to check."""
+    if not shop_like(title):
+        return accept
+    if accept is None:
+        return shop_arrow_clear
+    return lambda frame, recognize: bool(accept(frame, recognize)) and shop_arrow_clear(frame, recognize)
+
+
 def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept=None) -> bool:
     """Back to the open-world HUD before a task: the back arrow of the page that is showing, tapped through
     tap_on_page on that page left by its whole observed title (``exact``: whitespace aside, both tap frames, with the
@@ -427,7 +456,8 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
 
     ``accept(title, frame, recognize)``, when given, must hold on both tap frames of each back arrow too (the page's
     observed title), as tap_on_page's ``accept``; it may also raise its own stop, which propagates with nothing sent
-    (e.g. the 商城 back arrow inside a price zone, shop.recovery_arrow_clear). Without it the tap is as before."""
+    (e.g. the 商城 back arrow inside a price zone, shop.recovery_arrow_clear). Without it, a 商城-like page's arrow still
+    needs shop_arrow_clear on both tap frames (back_accept)."""
     for _ in range(attempts):
         screen, frame, _ = screen_now(rt)
         if frame is None:
@@ -439,8 +469,9 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
         elif screen.kind == "page":
             title = screen.title
             try:
-                extra = {} if accept is None else {
-                    "accept": lambda frame, recognize, title=title: accept(title, frame, recognize)}
+                check = back_accept(title) if accept is None else (
+                    lambda frame, recognize, title=title: accept(title, frame, recognize))
+                extra = {} if check is None else {"accept": check}
                 if not tap_on_page(rt, title, actions.BACK_ARROW, retry=not single, exact=True, place=LEAVING,
                                    **extra):
                     return False

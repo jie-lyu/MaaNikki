@@ -629,7 +629,9 @@ class EntryRecoveryTests(unittest.TestCase):
                 patch.object(pages, "tap_on_page", return_value=True) as tap, \
                 patch.object(pages, "left_page") as left:
             self.assertTrue(pages.to_hud(rt))
-        tap.assert_called_once_with(rt, "商城", actions.BACK_ARROW, retry=True, exact=True, place=pages.LEAVING)
+        # On 商城 the shop's price check rides along (Codex refit review round 1, finding 4).
+        tap.assert_called_once_with(rt, "商城", actions.BACK_ARROW, retry=True, exact=True, place=pages.LEAVING,
+                                    accept=pages.shop_arrow_clear)
         left.assert_not_called()
 
 

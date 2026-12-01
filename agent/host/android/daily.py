@@ -385,9 +385,9 @@ def open_tab(rt, mode) -> bool:
         return True
     source = view.tab
 
-    def on_source(frame, recognize):
+    def on_source(frame, recognize):  # the score must agree with the circles too (Codex refit review round 1, 3)
         current = read_view(frame, recognize)
-        return current is not None and current.tab == source
+        return current is not None and current.tab == source and current.consistent()
     if not pages.tap_on_page(rt, TITLE, TAB_NODES[mode], accept=guarded_accept(TAB_NODES[mode], on_source),
                              retry=False, exact=True):
         return False
@@ -448,7 +448,9 @@ def dismiss_layer(rt, mode, expected):
 
 def claim(rt, mode, index, before) -> View | None:
     """Claim the lit circle ``index`` of ``before`` (the settled view): one tap, decided and confirmed on frames that
-    show exactly ``before``. Returns the settled view with that circle claimed; Stop on anything else."""
+    show exactly ``before``. None when the run stopped; otherwise always Stop, with the frame it stopped on: game 3.0
+    has not shown a claimed circle, so even the 2.11 claimed look (bronze, CLAIMED) is not taken as success there and
+    nothing more (no other claim, no back arrow) follows a claim (Codex refit review round 1, finding 2)."""
     points = (index + 1) * 100
     what = f"{NAMES[mode]} {points} 分的奖励"
 
@@ -461,26 +463,22 @@ def claim(rt, mode, index, before) -> View | None:
     pending = before
     done = View(mode, before.score, before.circles[:index] + (CLAIMED,) + before.circles[index + 1:])
     marked = time.monotonic()
-    deadline, settled_at, settled_frames, dismissed, frame, last, kind = marked + CLAIM_WAIT, None, 0, False, None, None, None
+    deadline, dismissed, frame, last, kind = marked + CLAIM_WAIT, False, None, None, None
     tapped = False  # whether the one dismissal was a tap ("tapped") or the layer went before it ("gone")
     while not rt.stopped and time.monotonic() < deadline:
         kind, view, frame, screen, recognize = look(rt)
         if kind is None:
             return None
         if kind == "view" and view == done:
-            settled_at = time.monotonic() if settled_at is None else settled_at
-            settled_frames += 1
-            if settled_frames >= 2 and time.monotonic() - settled_at >= SETTLE_SECONDS:
-                rt.log(f"{what}已领取。")
-                return view
+            raise Stop(f"领取{what}之后圆圈变成了 2.11 的「已领取」样子；这个样子还没有在游戏 3.0 上核对过，任务停止"
+                       "（奖励可能已经领到）", [frame])
         elif kind == "view" and (view == pending or (
                 view.tab == mode and view.score == before.score and view.circles[index] == UNKNOWN
                 and view.circles[:index] == before.circles[:index]
                 and view.circles[index + 1:] == before.circles[index + 1:])):
             # Not landed yet, or that circle changing its look (waited for until the deadline, never acted on).
-            settled_at, settled_frames, last = None, 0, view
+            last = view
         elif kind == "layer":
-            settled_at, settled_frames = None, 0
             if not layer_over_tab(frame, mode):  # every layer frame, before and after the one tap
                 raise Stop(f"领取{what}之后出现的「恭喜获得」奖励层下面认不出每日灵感的「{NAMES[mode]}」页签"
                            + ("" if tapped else "，没有点"), [frame])
@@ -609,8 +607,8 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
             def on_tab(frame_, recognize_, tab=tab):
                 return shown_tab(frame_, recognize_) == tab
             try:
-                if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=on_tab if tab else None, retry=False,
-                                         exact=True):
+                if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=pages.back_accept(
+                        title, on_tab if tab else None), retry=False, exact=True):
                     return False
             except pages.FrameMismatch as error:
                 frame, reason = error.frame, str(error)
