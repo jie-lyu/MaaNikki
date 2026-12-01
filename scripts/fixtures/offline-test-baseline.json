@@ -59,7 +59,7 @@
    "tests": [
     "DuplicateLoginTests.test_a_check_that_cannot_run_leaves_the_frame_unknown",
     "DuplicateLoginTests.test_a_page_tap_stops_on_its_deciding_or_confirming_frame",
-    "DuplicateLoginTests.test_a_shortcut_s_confirming_frame_refuses_it_by_its_close_mark_and_stops_on_it",
+    "DuplicateLoginTests.test_a_shortcut_s_confirming_frame_reads_the_header_before_any_target",
     "DuplicateLoginTests.test_a_wait_stops_at_once_whatever_it_forgives",
     "DuplicateLoginTests.test_frames_without_it_are_classified_as_before",
     "DuplicateLoginTests.test_it_is_its_own_screen_over_anything_and_refuses_every_action",

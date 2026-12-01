@@ -56,9 +56,9 @@ class GuardRefusal(PageMismatch):
 class DuplicateLogin(GuardRefusal):
     """The game's 「重复登录提醒」 is on ``frame`` (actions.duplicate_login: the account was logged in elsewhere and the
     emulator's session is disconnected). Raised wherever a task classifies a frame (screen_now, to_hud's first look,
-    a shortcut's confirming frame that refused), it stops the task at once: nothing sent, nothing retried, no way back
-    afterwards (a GuardRefusal, so every task's stop handler saves ``frame`` and reports the fixed message). Its ✕
-    and its 确认 are never tapped."""
+    a shortcut's confirming frame read by actions.confirm_shortcut), it stops the task at once: nothing sent,
+    nothing retried, no way back afterwards (a GuardRefusal, so every task's stop handler saves ``frame`` and reports
+    the fixed message). Its ✕ and its 确认 are never tapped."""
 
     def __init__(self, frame=None):
         super().__init__(actions.DUPLICATE_LOGIN_STOP, frame)
@@ -67,13 +67,6 @@ class DuplicateLogin(GuardRefusal):
 def refuse_duplicate_login(screen, frame) -> None:
     """DuplicateLogin with ``frame`` when ``screen`` (read_screen on it) is the 「重复登录提醒」."""
     if screen is not None and screen.kind == actions.DUPLICATE_LOGIN_KIND:
-        raise DuplicateLogin(frame)
-
-
-def stop_on_duplicate_login(recognize, frame) -> None:
-    """DuplicateLogin with ``frame`` when it shows the 「重复登录提醒」, for a frame not classified by read_screen (a
-    shortcut's confirming frame, asked only once it refused, so the confirmation's deadline does not pay for it)."""
-    if actions.duplicate_login(recognize):
         raise DuplicateLogin(frame)
 
 
@@ -643,8 +636,9 @@ def tap_shortcut(rt, action: str, *, delay: float = .35, words: str | None = Non
             continue
         recognize_b = rt._recognizer_on(confirming)
         target, reason = actions.confirm_shortcut(plan, recognize_b)
-        if target is None:  # refused (on the 「重复登录提醒」, by its close mark): which stop it is, only now
-            stop_on_duplicate_login(recognize_b, confirming)
+        if target is None:
+            if reason == actions.DUPLICATE_LOGIN_STOP:  # confirm_shortcut read the dialog's header on this frame
+                raise DuplicateLogin(confirming)
             raise FrameMismatch(f"确认时{reason}", None, confirming, recognize_b)
         word = forbidden_word_near(recognize_b, target, words)
         if word:

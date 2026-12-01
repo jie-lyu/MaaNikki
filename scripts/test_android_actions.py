@@ -33,9 +33,10 @@ def hit(box, text=""):
 MISS = SimpleNamespace(hit=False, box=None, best_result=None)
 BANNER_TEXT = "检测到您在该引导停留过长时间，是否跳过该引导？"  # game 3.0's skip-tutorial banner (upstream tutorial.py)
 FORBIDDEN = "MaaNikki_Android_Forbidden"
-# read_screen's first vetoes (the quit dialog, its 取消, a modal's close mark), which a shortcut's confirming frame keeps,
-# and what else read_screen asks for on a HUD frame (the duck, the back arrow, the duck's brightness), which it drops.
-VETOES = {actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE}
+# read_screen's first vetoes (the 重复登录提醒 header, the quit dialog, its 取消, a modal's close mark), which a shortcut's
+# confirming frame keeps, and what else read_screen asks for on a HUD frame (the duck, the back arrow, the duck's
+# brightness), which it drops.
+VETOES = {actions.DUPLICATE_LOGIN, actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE}
 DROPPED = {actions.HUD_DUCK, actions.BACK_ARROW, actions.HUD_DUCK_LIT, actions.REDEEM_TITLE}
 READ_SCREEN_HUD = VETOES | {actions.HUD_DUCK, actions.BACK_ARROW, actions.HUD_DUCK_LIT}
 
@@ -732,17 +733,18 @@ class ShortcutConfirmTests(unittest.TestCase):
                 self.assertEqual(actions.shortcut_exposed(recognize, "monthly", plan.window_x), (plan.target, None))
 
     def test_the_confirming_frame_runs_only_what_the_tap_needs(self):
-        # 奇迹之旅 through pages.tap_shortcut: on the confirming frame the three vetoes, the banner OCR, the seven
-        # exposed-control calls and the guard's full-frame OCR (12; before: read_screen twice, 16, then the same 8:
-        # 24). The deciding frame still classifies the screen.
+        # 奇迹之旅 through pages.tap_shortcut: on the confirming frame the four vetoes (the 重复登录提醒 header first), the
+        # banner OCR, the seven exposed-control calls and the guard's full-frame OCR (13; before: read_screen twice, 16,
+        # then the same 8: 24). The deciding frame still classifies the screen.
         deciding, confirming = Scripted(duck=True), Scripted(duck=True)
         rt = FrameRt([deciding, confirming])
         self.assertTrue(pages.tap_shortcut(rt, "monthly"))
         self.assertEqual(len(rt.clicks), 1)
         nodes = [node for node, _override in confirming.calls]
-        self.assertEqual(len(nodes), 12)
-        self.assertEqual(nodes[:3], [actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE])
-        self.assertEqual(confirming.calls[3], (actions.HUD_LABEL, {"roi": list(actions.TOP_BANNER_ROI),
+        self.assertEqual(len(nodes), 13)
+        self.assertEqual(nodes[:4], [actions.DUPLICATE_LOGIN, actions.QUIT_TITLE, actions.QUIT_CANCEL,
+                                     actions.MODAL_CLOSE])
+        self.assertEqual(confirming.calls[4], (actions.HUD_LABEL, {"roi": list(actions.TOP_BANNER_ROI),
                                                                    "expected": actions.TOP_BANNER_TEXT}))
         self.assertFalse(DROPPED & set(nodes))
         self.assertNotIn((actions.HUD_LABEL, {"expected": actions.HUD_ROW_TEXT}), confirming.calls)
@@ -756,7 +758,7 @@ class ShortcutConfirmTests(unittest.TestCase):
                 recognize = Scripted(duck=True)
                 self.assertEqual(actions.confirm_shortcut(plan, recognize), (plan.target, None))
                 self.assertEqual(actions.confirm_tap(plan, actions.Screen("hud"), Scripted(duck=True)), plan.target)
-                self.assertEqual(len(recognize.calls), 11)
+                self.assertEqual(len(recognize.calls), 12)
 
     def test_a_quit_dialog_or_a_modal_refuses_even_with_the_shortcut_bright(self):
         plan = self.plan()
@@ -765,7 +767,7 @@ class ShortcutConfirmTests(unittest.TestCase):
                 target, reason = actions.confirm_shortcut(plan, recognize)
                 self.assertIsNone(target)
                 self.assertIn(words, reason)
-                self.assertLessEqual(len(recognize.calls), 3)  # refused by the vetoes, before anything else
+                self.assertLessEqual(len(recognize.calls), 4)  # refused by the vetoes, before anything else
                 self.assertIsNone(actions.confirm_tap(plan, actions.Screen("hud"), recognize))
         for case, recognize, _words in self.dialogs():  # the strict helper: stops with that frame, nothing sent
             with self.subTest(helper="tap_shortcut", case=case):
@@ -801,7 +803,7 @@ class ShortcutConfirmTests(unittest.TestCase):
                 self.assertNotIn(BANNER_TEXT, reason)
                 self.assertNotIn("领取", reason)  # never the OCR'd text
                 if case.startswith("banner"):
-                    self.assertEqual(len(recognize.calls), 4)  # the vetoes, then the banner: refused there
+                    self.assertEqual(len(recognize.calls), 5)  # the vetoes, then the banner: refused there
                 self.assertIsNone(actions.confirm_tap(plan, actions.Screen("hud"), recognize))
         self.assertEqual(actions.shortcut_exposed(Scripted(duck=True, labels=moved), "monthly", plan.window_x)[1],
                          None)
@@ -982,19 +984,35 @@ class DuplicateLoginTests(unittest.TestCase):
                            frames[-1])
             send.assert_not_called()
 
-    def test_a_shortcut_s_confirming_frame_refuses_it_by_its_close_mark_and_stops_on_it(self):
-        # The confirming frame of a shortcut is not classified again (CONFIRM_DEADLINE_S): the modal close-mark veto,
-        # which matched the dialog's ✕ on the device frame, refuses it, even with the shortcut bright behind; only
-        # then is the dialog itself asked for, so the stop names it.
+    def test_a_shortcut_s_confirming_frame_reads_the_header_before_any_target(self):
+        # The confirming frame of a shortcut is not classified again (CONFIRM_DEADLINE_S), but it reads the dialog's
+        # header first (one ROI-limited OCR), so a frame whose ✕ the close-mark template misses (Codex p10-dup round 1,
+        # finding 1), with the shortcut still bright and exposed behind, gives no target and stops on that frame.
+        class NoMark(Scripted):  # the header readable, the ✕ template missing
+            def __call__(inner, node, override=None):
+                if node == actions.MODAL_CLOSE:
+                    inner.calls.append((node, override))
+                    return MISS
+                return Scripted.__call__(inner, node, override)
         plan = ShortcutConfirmTests().plan()
-        recognize = duplicate(duck=True)
-        target, reason = actions.confirm_shortcut(plan, recognize)
+        for case, recognize in (("with its close mark", duplicate(duck=True)), ("without it", NoMark(duplicate=True,
+                                                                                                  duck=True))):
+            with self.subTest(case=case):
+                self.assertEqual(actions.confirm_shortcut(plan, recognize), (None, actions.DUPLICATE_LOGIN_STOP))
+                self.assertEqual([node for node, _o in recognize.calls], [actions.DUPLICATE_LOGIN])
+                dialog = NoMark(duplicate=True, duck=True) if case == "without it" else duplicate(duck=True)
+                rt = StopRt([Scripted(duck=True), dialog])
+                self.stops(lambda: pages.tap_shortcut(rt, "monthly"), rt, dialog)
+        # The header check that cannot run on the confirming frame refuses: no tap (a frame mismatch, not this stop).
+        unread = Scripted(duck=True, errors={actions.DUPLICATE_LOGIN})
+        target, reason = actions.confirm_shortcut(plan, unread)
         self.assertIsNone(target)
-        self.assertIn("弹窗", reason)
-        self.assertNotIn(actions.DUPLICATE_LOGIN, {node for node, _o in recognize.calls})  # not paid on the way
-        dialog = duplicate(duck=True)
-        rt = StopRt([Scripted(duck=True), dialog])
-        self.stops(lambda: pages.tap_shortcut(rt, "monthly"), rt, dialog)
+        self.assertIn("检查没能完成", reason)
+        rt = StopRt([Scripted(duck=True), unread])
+        with self.assertRaises(pages.FrameMismatch) as caught:
+            pages.tap_shortcut(rt, "monthly")
+        self.assertIs(caught.exception.frame, unread)
+        self.assertEqual(rt.clicks, [])
         rt = StopRt([duplicate(duck=True)])  # on its deciding frame
         self.stops(lambda: pages.tap_shortcut(rt, "monthly"), rt, rt.frames[0])
 
@@ -1258,9 +1276,9 @@ class RuntimeKeyTests(FreshAndroidState):
 
     def test_a_named_shortcut_is_confirmed_without_reading_the_screen_again(self):
         # Device session 3: the confirming side expired on all three 奇迹之旅 attempts. Runtime.key confirms a shortcut
-        # by actions.confirm_shortcut alone (the quit and modal vetoes, the banner OCR, the exposed-control check: 11
-        # calls) plus the guard's full-frame OCR; before, that frame also ran read_screen (8 more, 3 of them the
-        # vetoes). The duck still reads the screen.
+        # by actions.confirm_shortcut alone (the 重复登录提醒 header, the quit and modal vetoes, the banner OCR, the
+        # exposed-control check: 12 calls) plus the guard's full-frame OCR; before, that frame also ran read_screen
+        # (8 more, 3 of them the vetoes). The duck still reads the screen.
         for name, screens in (("monthly", [Scripted(duck=True), Scripted(duck=True)]),
                               ("menu", [Scripted(duck=True), Scripted(duck=True)])):
             with self.subTest(name=name):
@@ -1271,7 +1289,7 @@ class RuntimeKeyTests(FreshAndroidState):
                 deciding, confirming = (screen.calls for screen in screens)
                 self.assertIn(actions.QUIT_TITLE, [node for node, _o in deciding])
                 if name == "monthly":
-                    self.assertEqual(len(confirming), 12)
+                    self.assertEqual(len(confirming), 13)
                     self.assertFalse(DROPPED & {node for node, _o in confirming})
                     self.assertTrue(VETOES <= {node for node, _o in confirming})
                 else:

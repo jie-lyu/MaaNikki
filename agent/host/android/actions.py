@@ -582,17 +582,23 @@ def confirm_shortcut(plan: Plan, recognize):
     plan_tap) seen again on a fresh frame, else ``(None, reason)``, a short reason naming the control, never the OCR'd
     text. ``recognize`` runs on the fresh frame. The confirming side has to reach the dispatch within
     CONFIRM_DEADLINE_S over the agent's IPC, so this frame is not classified again (read_screen); it runs only what
-    the tap itself needs: read_screen's first vetoes (the 退出游戏 title, its 取消 and a modal's close mark: any of
-    them seen, or a check that could not run, refuses; a dialog does not always dim the HUD enough), the top-banner
+    the tap itself needs: read_screen's first vetoes (the 「重复登录提醒」 header, one ROI-limited OCR, then the 退出游戏
+    title, its 取消 and a modal's close mark: any of them seen, or a check that could not run, refuses; a dialog does
+    not always dim the HUD enough, and the dialog's ✕ need not match the close mark on every frame), the top-banner
     OCR (top_banner: 3.0's skip-tutorial banner puts its confirm button where 奇迹之旅 is) and shortcut_exposed in the
     deciding window (the label in that window, its own icon in place above it at full brightness, no other text in
     the icon or the label box, the tap region on the icon's artwork with its tint), its point within
     CONFIRM_TOLERANCE of the decided one. Not read again here: the duck, the back arrow, the duck's brightness, the
-    modal's title and the HUD label row as a whole. The 「重复登录提醒」 is refused by the close-mark veto (its ✕ matches
-    it on the device frame of session 3f); pages.tap_shortcut asks for the dialog itself only after a refusal."""
+    modal's title and the HUD label row as a whole. A header seen refuses with exactly DUPLICATE_LOGIN_STOP as the
+    reason, which pages.tap_shortcut turns into its DuplicateLogin stop with this frame."""
     action = next((name for name, label in HUD_SHORTCUTS.items() if label == plan.label), None)
     if plan.key != "label" or action is None:
         return None, "要点的快捷入口认不出，没有点"
+    seen = duplicate_login(recognize)  # before any target can be returned (Codex p10-dup review round 1, finding 1)
+    if seen is None:
+        return None, "重复登录提醒的检查没能完成，没有点"
+    if seen:
+        return None, DUPLICATE_LOGIN_STOP
     for node, seen in ((QUIT_TITLE, "画面上有退出确认框"), (QUIT_CANCEL, "画面上像是有确认框"), (MODAL_CLOSE, "画面上有弹窗")):
         result = recognize(node)
         if result is None:
