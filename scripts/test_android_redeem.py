@@ -140,7 +140,7 @@ class Game:
             if where == "banner" and self.with_banner == "close":
                 return result([row("", [1100, 120, 36, 36])])
             return result([row("", CLOSE)]) if modal or where == "popup" else MISS
-        if node == actions.HUD_DUCK:
+        if node in (actions.HUD_DUCK, actions.DUCK_EXPOSED, actions.HUD_DUCK_LIT):  # the duck, exposed (risk 158)
             return result([row("", DUCK)]) if where == "hud" else MISS
         if node == actions.BACK_ARROW:
             return result([row("", BACK)]) if where in ("menu", "settings", "control", "other", "scrolled") else MISS

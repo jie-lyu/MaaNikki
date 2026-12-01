@@ -24,6 +24,10 @@ Game 3.0 added an undimmed banner across the top of the screen (upstream agent/d
 过长时间，是否跳过该引导？」 with a grey × and a pink ✓), where the HUD taps land (the shortcuts at y about 40, the duck).
 Until the 3.0 phone layout is surveyed, a frame on which OCR reads that banner's wording anywhere in the top strip
 (TOP_BANNER_ROI) is not the HUD, on the deciding and on the confirming frame alike, so nothing is tapped under it.
+A banner or icon layer without that wording still leaves the HUD recognised, so the duck (``menu``) and the shortcuts
+are tapped only when the control itself is positively exposed on both frames (duck_exposed, shortcut_exposed: its own
+icon in place, its label in place, no other text in either box, not dimmed; plan risk 158). ``map`` (the minimap) is
+not covered by that check yet.
 
 BACK (KEYCODE_BACK) is never sent: in the open world it opens the quit confirmation and on a dropdown it closes the
 whole settings page, and every screen it would close here has a tappable close of its own.
@@ -43,8 +47,9 @@ BACK_ARROW = "MaaNikki_Android_BackArrow"
 BACK_ARROW_LIT = "MaaNikki_Android_BackArrowLit"
 HUD_LABEL = "MaaNikki_Android_HudLabel"
 PAGE_TITLE = "MaaNikki_Android_PageTitle"
-NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
-         HUD_LABEL, PAGE_TITLE)
+DUCK_EXPOSED = "MaaNikki_Android_DuckExposed"
+ICON_LIT = "MaaNikki_Android_IconLit"
+EXPOSED_TEXT = "MaaNikki_Android_ExposedText"
 
 # Observed on BlueStacks Air at 1280x720 (phase A survey): the big map opened from the minimap at (160,105).
 MINIMAP = [130, 75, 60, 60]
@@ -78,6 +83,39 @@ CONFIRM_TOLERANCE = 8
 # this strip on every saved 2.x HUD frame (about 1,000-1,500 such pixels), so it could not tell the banner apart.
 TOP_BANNER_ROI = [0, 0, 1280, 100]
 TOP_BANNER_TEXT = "引导|引導|跳过|跳過|路过|停留|是否"
+
+# The positive check that the control a HUD tap aims at is exposed (plan risk 158): an undimmed banner or icon layer
+# with no known wording over the HUD still leaves the duck lit and the label row readable, so before the duck or a
+# shortcut is tapped, on the deciding and on the confirming frame alike, the control itself must show:
+#   1. its own icon, by a template in a tight region at its place (a shortcut's just above its label as located on
+#      that frame; the duck's in its corner). The templates are cut from a game 3.0 frame and keep only the icon's
+#      own bright pixels (the scene shows through around it); the badge corner (the red dot of every 3.0 shortcut,
+#      the duck's gift bubble), 商城's 「2ND」 quarter and the duck's eyes (they open when it animates) are pure green,
+#      which TemplateMatch's green_mask ignores;
+#   2. its label read in place (shortcuts; _label_read);
+#   3. no other text in the icon box or the label box (_icon_text, _label_text);
+#   4. the icon at full brightness (a dialog's dim layer; ICON_LIT, per shortcut count; HUD_DUCK_LIT for the duck).
+ICON_SIZE = 50  # the shortcut templates: 50x50, the icon's top 51 px above its label's OCR box
+ICON_TOP_ABOVE_LABEL = 51
+ICON_SLACK_X, ICON_SLACK_Y = 12, 8  # how far the icon may sit from that place (the label centre jitters by OCR)
+
+
+@dataclass(frozen=True)
+class Icon:
+    node: str  # the TemplateMatch node of the icon
+    lit: int  # ICON_LIT pixels the matched box needs (half the fewest seen on the 3.0 and 2.11 frames)
+    corners: tuple = ((36, 0, 14, 22),)  # boxes relative to the matched icon whose text is ignored: badges
+
+
+SHORTCUT_ICONS = {"shop": Icon("MaaNikki_Android_ShopIcon", 380, ((36, 0, 14, 22), (20, 28, 30, 22))),
+                  "monthly": Icon("MaaNikki_Android_MonthlyIcon", 340),
+                  "calendar": Icon("MaaNikki_Android_CalendarIcon", 500),
+                  "dress": Icon("MaaNikki_Android_DressIcon", 290)}
+DUCK_CORNERS = ((36, 0, 18, 24),)  # the duck's gift bubble, relative to its 54x54 box
+CORNER_SHARE = 0.6  # a text block counts as a badge's when this share of its box lies in a badge corner
+LABEL_EDGE = 6  # a clipped glyph of a neighbouring label: within this many pixels of the label window's side
+NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW, BACK_ARROW_LIT,
+         HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, *(icon.node for icon in SHORTCUT_ICONS.values()))
 
 
 class ScreenUnrecognised(Exception):
@@ -163,18 +201,173 @@ def read_screen(recognize) -> Screen:
     return Screen("unknown", reason="认不出当前画面（既不是大世界也不是带返回箭头的页面）")
 
 
-def _label_window(recognize, label, x):
-    """The tap target above ``label`` as read in a window about one label wide centred on ``x`` (the label's
-    centre and the icon just above its text), or None when that window does not read it."""
-    x0, y, _width, height = LABEL_ROW
+def _label_roi(label, x):
+    """The window about one label wide centred on ``x`` that a label is read in."""
+    _x0, y, _width, height = LABEL_ROW
     width = 18 * len(label) + 24
-    result = recognize(HUD_LABEL, {"roi": [max(0, x - width // 2), y, width, height], "expected": label})
+    return [max(0, x - width // 2), y, width, height]
+
+
+def _label_read(recognize, label, x):
+    """``(target, box)`` for ``label`` read in its window centred on ``x``: the tap target above it (the label's
+    centre and the icon just above its text) and the OCR box of what the window read, or None when the window does
+    not read it."""
+    result = recognize(HUD_LABEL, {"roi": _label_roi(label, x), "expected": label})
     text = _text(result)
     if not _hit(result) or label not in text:
         return None
-    bx, by, bw, _bh = _box(result)
+    bx, by, bw, bh = _box(result)
     centre = bx + bw * (text.find(label) + len(label) / 2) / len(text)
-    return [round(centre), max(0, by - ICON_ABOVE_LABEL)]
+    return [round(centre), max(0, by - ICON_ABOVE_LABEL)], [bx, by, bw, bh]
+
+
+def _label_window(recognize, label, x):
+    """The tap target above ``label`` as read in a window about one label wide centred on ``x``, or None when that
+    window does not read it."""
+    found = _label_read(recognize, label, x)
+    return found[0] if found else None
+
+
+def _blocks(result):
+    """Every text block OCR read (text without whitespace, box), whatever it says."""
+    rows = list(getattr(result, "filtered_results", None) or [])
+    if not rows and _hit(result):
+        rows = [getattr(result, "best_result", None)]
+    blocks = []
+    for row in rows:
+        text = re.sub(r"\s", "", str(getattr(row, "text", "") or ""))
+        box = getattr(row, "box", None)
+        if text and box is not None and len(box) == 4:
+            blocks.append((text, [int(v) for v in box]))
+    return blocks
+
+
+def _in_corner(block, box, corners) -> bool:
+    """Whether most of a text block lies in one of the badge corners (relative to the icon ``box``)."""
+    x, y, w, h = block
+    for cx, cy, cw, ch in corners:
+        left, top = box[0] + cx, box[1] + cy
+        overlap = max(0, min(x + w, left + cw) - max(x, left)) * max(0, min(y + h, top + ch) - max(y, top))
+        if overlap >= CORNER_SHARE * max(1, w * h):
+            return True
+    return False
+
+
+def _icon_text(recognize, box, corners):
+    """None when OCR over the icon ``box`` reads nothing but the icon itself, else what refuses ("check" when OCR
+    could not run, "text" for another text block). OCR reads icon art as one glyph on almost every frame (the
+    calendar's book as 日, the dress as 衣, the duck's cheek as 2 or C, the cart as SN or 1日; scores up to 0.96 on
+    saved frames), so a block is another text only when it is text-like: two or more CJK characters, or three or
+    more characters of any kind. A block lying mostly in a badge corner is the badge's (商城's 「2ND」)."""
+    result = recognize(EXPOSED_TEXT, {"roi": list(box)})
+    if result is None:
+        return "check"
+    for text, block in _blocks(result):
+        if _in_corner(block, box, corners):
+            continue
+        if len(text) >= 3 or _cjk(text) >= 2:
+            return "text"
+    return None
+
+
+def _neighbours(label):
+    labels = [name for name, _x in HUD_LABEL_ROW]
+    at = labels.index(label) if label in labels else -1
+    return at > 0, 0 <= at < len(labels) - 1
+
+
+def _label_text(recognize, label, x, box, corners):
+    """None when OCR over the label's window centred on ``x`` reads nothing but the label (or a part of it), else
+    what refuses ("check" or "text"). The labels are packed: the window also catches a glyph of the neighbouring
+    label, which OCR reads whole, clipped or as another character (厅 as T or 行), merged into the label's block or on
+    its own. So one character at a block's end is the neighbour's when that end of the block touches the window's
+    side (LABEL_EDGE) and a neighbouring label exists on that side; everything else must be part of the label. The
+    window's top also takes in the bottom of the icon (``box``): a block lying mostly in one of its badge corners
+    (商城's 「2ND」 reaches down to the label) is the badge's, as in _icon_text."""
+    roi = _label_roi(label, x)
+    result = recognize(EXPOSED_TEXT, {"roi": roi})
+    if result is None:
+        return "check"
+    has_left, has_right = _neighbours(label)
+    for text, block in _blocks(result):
+        if _in_corner(block, box, corners):
+            continue
+        bx, bw = block[0], block[2]
+        left = has_left and bx <= roi[0] + LABEL_EDGE
+        right = has_right and bx + bw >= roi[0] + roi[2] - LABEL_EDGE
+        candidates = [text]
+        if left:
+            candidates.append(text[1:])
+        if right:
+            candidates.append(text[:-1])
+        if left and right:
+            candidates.append(text[1:-1])
+        if not any(part in label for part in candidates):  # "" (only a neighbour's glyph) is in every label
+            return "text"
+    return None
+
+
+def _lit(recognize, node, box, count=None):
+    override = {"roi": list(box)}
+    if count is not None:
+        override["count"] = count
+    result = recognize(node, override)
+    return None if result is None else _hit(result)
+
+
+def shortcut_exposed(recognize, action: str, window_x: int):
+    """``(target, None)`` when the HUD shortcut ``action`` is exposed on this frame (its label read in its window
+    centred on ``window_x``, its own icon in place above it at full brightness, no other text in either box), else
+    ``(None, reason)``: a short reason naming the control, never the OCR'd text."""
+    label, icon = HUD_SHORTCUTS[action], SHORTCUT_ICONS[action]
+    found = _label_read(recognize, label, window_x)
+    if found is None:
+        return None, f"「{label}」的标签不在原位，没有点"
+    target, (_lx, ly, _lw, _lh) = found
+    left, top = target[0] - ICON_SIZE // 2, ly - ICON_TOP_ABOVE_LABEL
+    roi = [max(0, left - ICON_SLACK_X), max(0, top - ICON_SLACK_Y), ICON_SIZE + 2 * ICON_SLACK_X,
+           ICON_SIZE + 2 * ICON_SLACK_Y]
+    matched = recognize(icon.node, {"roi": roi})
+    if matched is None:
+        return None, f"「{label}」图标的检查没能完成，没有点"
+    if not _hit(matched):
+        return None, f"「{label}」的图标不在标签上方的原位（可能被别的东西盖住了），没有点"
+    box = _box(matched)
+    lit = _lit(recognize, ICON_LIT, box, icon.lit)
+    if lit is None:
+        return None, f"「{label}」图标亮度的检查没能完成，没有点"
+    if not lit:
+        return None, f"「{label}」的图标被压暗了，前面可能有认不出的弹窗，没有点"
+    seen = _icon_text(recognize, box, icon.corners)
+    if seen:
+        return None, (f"「{label}」图标上文字的检查没能完成，没有点" if seen == "check"
+                      else f"「{label}」的图标框里有不属于它的文字（可能被横幅或弹窗盖住了），没有点")
+    seen = _label_text(recognize, label, window_x, box, icon.corners)
+    if seen:
+        return None, (f"「{label}」标签文字的检查没能完成，没有点" if seen == "check"
+                      else f"「{label}」的标签框里有不属于它的文字（可能被横幅或弹窗盖住了），没有点")
+    return target, None
+
+
+def duck_exposed(recognize, duck) -> str | None:
+    """None when the duck recognised at ``duck`` (its box) is exposed on this frame: its own template matches in its
+    corner within CONFIRM_TOLERANCE of that box, at full brightness, with no other text in its box; else a short
+    reason."""
+    matched = recognize(DUCK_EXPOSED)
+    if matched is None:
+        return "鸭子图标的检查没能完成，没有点"
+    if not _hit(matched) or not _near(_box(matched), duck):
+        return "鸭子图标不完整或不在原位（可能被别的东西盖住了），没有点"
+    lit = _lit(recognize, HUD_DUCK_LIT, duck)
+    if lit is None:
+        return "鸭子图标亮度的检查没能完成，没有点"
+    if not lit:
+        return "鸭子图标被压暗了，前面可能有认不出的弹窗，没有点"
+    seen = _icon_text(recognize, duck, DUCK_CORNERS)
+    if seen:
+        return "鸭子图标上文字的检查没能完成，没有点" if seen == "check" \
+            else "鸭子图标的框里有不属于它的文字（可能被横幅或弹窗盖住了），没有点"
+    return None
 
 
 def locate_shortcut(recognize, label: str):
@@ -236,14 +429,20 @@ def plan_tap(action: str, screen: Screen, recognize) -> Plan:
     if screen.kind != "hud":
         raise ScreenUnrecognised(f"「{ACTION_NAMES[action]}」只在大世界里能用，当前画面不是大世界")
     if action == "menu":
+        reason = duck_exposed(recognize, screen.targets["duck"])
+        if reason:
+            raise ScreenUnrecognised(reason)
         return Plan(screen.targets["duck"], "duck", True)
-    if action == "map":
+    if action == "map":  # not covered by the exposed-control check (plan risk 158)
         return Plan(list(MINIMAP), "minimap", True)
     label = HUD_SHORTCUTS[action]
     found = locate_shortcut(recognize, label)
     if found is None:
         raise ScreenUnrecognised(f"大世界的快捷栏上找不到「{label}」")
-    target, window_x = found
+    _target, window_x = found
+    target, reason = shortcut_exposed(recognize, action, window_x)
+    if reason:
+        raise ScreenUnrecognised(reason)
     return Plan(target, "label", True, label, window_x)
 
 
@@ -263,8 +462,15 @@ def confirm_tap(plan: Plan, screen: Screen, recognize):
         return plan.target
     if plan.key == "label":
         # Read again in the same window as when deciding, so an unchanged strip reads the same; both coordinates
-        # are then compared.
-        found = _label_window(recognize, plan.label, plan.window_x)
+        # are then compared, and the shortcut must be exposed on this frame too.
+        action = next((name for name, label in HUD_SHORTCUTS.items() if label == plan.label), None)
+        if action is None:
+            return None
+        found, _reason = shortcut_exposed(recognize, action, plan.window_x)
         return found if _near(found, plan.target) else None
     box = fresh.targets.get(plan.key)
-    return box if _near(box, plan.target) else None
+    if not _near(box, plan.target):
+        return None
+    if plan.key == "duck" and duck_exposed(recognize, box):
+        return None
+    return box

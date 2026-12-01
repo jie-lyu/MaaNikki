@@ -93,7 +93,15 @@
     "ScreenTests.test_without_ocr_the_quit_confirmation_is_never_the_hud",
     "ScreenTests.test_a_top_banner_over_the_hud_is_not_the_hud",
     "RuntimeKeyTests.test_no_shortcut_is_tapped_under_a_top_banner_on_either_frame",
-    "RuntimeKeyTests.test_the_strict_shortcut_tap_stops_under_a_top_banner_on_either_frame"
+    "RuntimeKeyTests.test_the_strict_shortcut_tap_stops_under_a_top_banner_on_either_frame",
+    "ExposedTests.test_every_hud_tap_is_refused_on_a_deciding_frame_where_its_control_is_not_exposed",
+    "ExposedTests.test_every_hud_tap_is_refused_on_a_confirming_frame_where_its_control_is_not_exposed",
+    "ExposedTests.test_a_dimmed_duck_is_refused_by_its_own_check_too",
+    "ExposedTests.test_what_the_check_lets_through",
+    "ExposedTests.test_the_icon_is_looked_for_just_above_the_label_as_located",
+    "ExposedTests.test_the_map_is_not_covered",
+    "ExposedTests.test_hud_taps_through_the_strict_helpers_refuse_on_either_frame",
+    "RuntimeKeyTests.test_named_hud_taps_need_the_control_exposed_on_both_frames"
    ],
    "known_failures": [],
    "skips": []

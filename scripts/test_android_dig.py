@@ -102,7 +102,7 @@ class Game:
             return result([row("恭喜获得", [560, 170, 160, 40])]) if layer else MISS
         if node == dig.LAYER_HINT:
             return result([row("点击空白区域继续", [540, 640, 200, 30])]) if layer else MISS
-        if node == actions.HUD_DUCK:
+        if node in (actions.HUD_DUCK, actions.DUCK_EXPOSED, actions.HUD_DUCK_LIT):  # the duck, exposed (risk 158)
             return result([row("", DUCK)]) if where == "hud" else MISS
         if node == actions.BACK_ARROW:
             return result([row("", BACK)]) if where in TITLES else MISS

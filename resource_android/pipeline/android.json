@@ -26,9 +26,9 @@
   },
   "MaaNikki_Android_HudDuck": {
     "recognition": "TemplateMatch",
-    "template": "android/menu_duck.png",
+    "template": ["android/menu_duck.png", "android/hud_duck_exposed.png"],
     "roi": [0, 0, 160, 120],
-    "threshold": 0.8,
+    "threshold": [0.8, 0.85],
     "action": "DoNothing",
     "green_mask": true
   },
@@ -67,6 +67,61 @@
   "MaaNikki_Android_PageTitle": {
     "recognition": "OCR",
     "roi": [80, 15, 300, 55],
+    "expected": ".+",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_DuckExposed": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_duck_exposed.png",
+    "roi": [24, 12, 66, 66],
+    "threshold": 0.88,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_ShopIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_shop.png",
+    "roi": [600, 0, 680, 70],
+    "threshold": 0.93,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_MonthlyIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_monthly.png",
+    "roi": [600, 0, 680, 70],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_CalendarIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_calendar.png",
+    "roi": [600, 0, 680, 70],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_DressIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_dress.png",
+    "roi": [600, 0, 680, 70],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_IconLit": {
+    "recognition": "ColorMatch",
+    "roi": [600, 0, 680, 70],
+    "method": 40,
+    "lower": [0, 0, 200],
+    "upper": [180, 100, 255],
+    "count": 290,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_ExposedText": {
+    "recognition": "OCR",
+    "roi": [600, 0, 680, 100],
     "expected": ".+",
     "action": "DoNothing"
   }

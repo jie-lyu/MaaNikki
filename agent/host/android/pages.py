@@ -521,7 +521,7 @@ def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
 
 def tap_duck(rt, *, words=None, check=None) -> bool:
     """The 美鸭梨 menu from the HUD by one strict tap on the duck (tap_on_layer: the HUD with the duck in the same
-    place on both tap frames, no forbidden label within FORBIDDEN_MARGIN of the whole duck on either, read as the
+    place and exposed (actions.duck_exposed) on both tap frames, no forbidden label within FORBIDDEN_MARGIN of the whole duck on either, read as the
     named action reads it, forbidden_word_near). Unlike the shared named action (Runtime.key("menu"), which
     cancels a quit dialog and decides again, architecture decision 2), a quit dialog or any other screen on any
     frame stops with that frame (FrameMismatch); there is no second attempt. False when the run stopped.
@@ -536,14 +536,15 @@ def tap_duck(rt, *, words=None, check=None) -> bool:
         raise FrameMismatch("要打开美鸭梨菜单时画面不是大世界", screen, frame, recognize)
     point = touch_point(screen.targets["duck"])
 
-    def accept(screen_, recognize_):
+    def accept(screen_, recognize_):  # the duck exposed on that frame too (actions.duck_exposed, plan risk 158)
         return screen_.kind == "hud" and actions._near(screen_.targets.get("duck"), point) \
+            and actions.duck_exposed(recognize_, screen_.targets["duck"]) is None \
             and (check is None or bool(check(screen_, recognize_)))
 
     def guard(screen_, recognize_):  # around the whole duck as recognised on that frame, as the named action
         duck = screen_.targets["duck"]
         return forbidden_word_near(recognize_, duck) or (words(recognize_, duck) if words is not None else None)
-    return tap_on_layer(rt, "鸭子图标在原处的大世界", accept, point, guard=guard)
+    return tap_on_layer(rt, "鸭子图标露在外面、在原处的大世界", accept, point, guard=guard)
 
 
 def back_through(rt, titles, attempts: int = 3) -> bool:

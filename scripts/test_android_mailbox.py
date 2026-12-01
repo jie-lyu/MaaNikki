@@ -26,6 +26,9 @@ def hit(box, text=""):
 
 
 MISS = SimpleNamespace(hit=False, box=None, best_result=None)
+# On a HUD frame the duck is exposed unless a frame says otherwise (actions.duck_exposed: its own template in place,
+# lit, no other text in its box).
+EXPOSED = {actions.DUCK_EXPOSED: hit([30, 18, 54, 54]), actions.HUD_DUCK_LIT: hit([30, 18, 54, 54])}
 
 
 def page(title):
@@ -50,8 +53,9 @@ class Rt:
         return frame
 
     def _recognizer_on(self, frame):
-        _f, _screen, nodes = self.current
-        return lambda node, override=None: nodes.get(node, MISS)
+        _f, screen, nodes = self.current
+        defaults = EXPOSED if screen is not None and screen.kind == "hud" else {}
+        return lambda node, override=None: nodes.get(node, defaults.get(node, MISS))
 
     def _frame_still_valid(self, frame):
         return self.valid

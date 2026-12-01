@@ -587,7 +587,7 @@ templates = repo / "resource_android/image/android"
 under_title = cv2.imread(str(templates / "monthly_layer_title.png"))    # the page blurred under the layer, run 1
 under_unlock = cv2.imread(str(templates / "monthly_layer_unlock.png"))
 settings = crop("page_title.png")                                       # back arrow and 设置 title
-duck, row = cv2.imread(str(templates / "menu_duck.png")), crop("hud_label_row.png")  # the HUD, from device frames
+strip = crop("hud_top_strip_30.png")  # the HUD: the top 95 rows of a game 3.0 frame (duck, shortcut icons, labels)
 paid = bottom["gold"][17:59, 338:540]                                    # 「解锁悠远颂歌」 off the 奇迹之旅 page
 frames = {}
 for name, tab, button in (("task claimable", "task", "gold"), ("treasure nothing", "treasure", "none"),
@@ -616,12 +616,13 @@ for name, unlock in (("layer over settings", False), ("layer over settings with 
 # Review round 2: the HUD, and the HUD with the paid-pass label over the 奇迹之旅 shortcut icon (its label visible).
 # Review round 3: the 共鸣 glyphs (x 713-742 in the label row) moved 23 px right, their visible edge then 37 px from
 # the 奇迹之旅 target: OCR merges them into the next label and the word cannot be read on its own.
-moved = row.copy()
-moved[:, 108:131], moved[:, 131:168] = row[:, 80:103], row[:, 108:145]
-for name, over, label_row in (("hud", False, row), ("hud with paid label over the shortcut", True, row),
-                              ("hud with 共鸣 moved right", False, moved)):
+row = strip[50:95, 600:1280]
+moved = strip.copy()
+moved[50:95, 708:731], moved[50:95, 731:768] = row[:, 80:103], row[:, 108:145]
+for name, over, top in (("hud", False, strip), ("hud with paid label over the shortcut", True, strip),
+                        ("hud with 共鸣 moved right", False, moved)):
     frame = np.full((720, 1280, 3), 90, np.uint8)
-    frame[18:72, 30:84], frame[50:100, 600:1280] = duck, label_row
+    frame[0:95, 0:1280] = top
     if over:
         frame[10:52, 707:909] = paid
     frames[name] = frame
@@ -642,9 +643,20 @@ class Judge(CustomAction):
             return context.run_recognition(node, image, {node: override} if override else None)
         screen = actions.read_screen(recognize)
         if screen.kind == "hud":
-            plans = {name: actions.plan_tap(name, screen, recognize).target for name in ("menu", "monthly", "shop")}
-            results[current["name"]] = {"kind": "hud", "plans": plans, "refused": {
-                name: pages.forbidden_word_near(recognize, target) for name, target in plans.items()}}
+            # Where each tap would land (the shortcut found by its label) and the forbidden-word guard there, and
+            # whether the tap is planned at all (plan_tap: the control must also be exposed, plan risk 158).
+            plans = {"menu": screen.targets["duck"]}
+            for name in ("monthly", "shop"):
+                found = actions.locate_shortcut(recognize, actions.HUD_SHORTCUTS[name])
+                plans[name] = found and found[0]
+            exposed = {}
+            for name in plans:
+                try:
+                    exposed[name] = actions.plan_tap(name, screen, recognize).target
+                except actions.ScreenUnrecognised:
+                    exposed[name] = "refused"
+            results[current["name"]] = {"kind": "hud", "plans": plans, "exposed": exposed, "refused": {
+                name: pages.forbidden_word_near(recognize, target) for name, target in plans.items() if target}}
             return CustomAction.RunResult(success=True)
         out = {"kind": screen.kind, "title": screen.title, "layer": monthly.is_reward_layer(screen, recognize),
                "dismiss_refused": pages._forbidden_near(recognize, [*monthly.DISMISS_POINT, 1, 1])}
@@ -704,7 +716,9 @@ class FrameworkTests(unittest.TestCase):
         self.assertLessEqual(abs(shifted["plans"]["monthly"][0] - 800), 6)  # the entry is still found ...
         self.assertEqual(shifted["refused"]["monthly"], "共鸣")              # ... and refused
         self.assertEqual(hud["refused"], {"menu": None, "monthly": None, "shop": None})  # 共鸣 is not in the way
+        self.assertEqual(hud["exposed"], hud["plans"])  # every control exposed: planned where it was found
         self.assertEqual(covered["refused"]["monthly"], "解锁悠远颂歌")
+        self.assertEqual(covered["exposed"]["monthly"], "refused")  # the label over its icon: not exposed either
         self.assertIsNone(covered["refused"]["menu"])
         self.assertEqual({name: value.get("view") for name, value in outcome.items()},
                          {"task claimable": ["task", "enabled"], "treasure nothing": ["treasure", "none"],
