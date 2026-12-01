@@ -44,6 +44,7 @@ pub const ONE_AGENT_ONLY: &str = "安卓模拟器上只支持一个 agent，无�
 pub const NOT_CONNECTED: &str = "安卓模拟器没有连接，请重新连接后再开始。";
 pub const NO_RESOURCE: &str = "资源还没有加载，请等资源加载完成后再开始。";
 pub const DESKTOP_RUN_ACTIVE: &str = "这个实例还有别的任务在运行，请先停止。";
+pub const OTHER_GROUP_RUNNING: &str = "请先停止正在运行的任务组，再启动日常或辅助功能。";
 pub const DIRECT_CLICK_REFUSED: &str = "安卓模拟器上不提供直接点击：触摸只由 agent 在核对画面并记录之后发送。";
 pub const SCREENCAP_HELD: &str =
     "安卓模拟器正在运行任务，这时不另外截图（截图只由 agent 在没有按住的触点时发出），请用最近一次的截图。";
@@ -615,6 +616,12 @@ async fn start_owned(
         let resource = instance.resource.clone().filter(|r| r.loaded()).ok_or(NO_RESOURCE)?;
         if instance.tasker.as_ref().is_some_and(|t| t.running()) {
             return Err(DESKTOP_RUN_ACTIVE.to_string());
+        }
+        // Upstream v0.9.38's rule in the shared start (maa_agent.rs start_tasks_impl), which an Android start skips:
+        // one task group at a time, whichever instance runs it. Same text, so the client reads it as a start refused
+        // before anything was submitted.
+        if instances.values().any(|inst| inst.tasker.as_ref().is_some_and(|t| t.running())) {
+            return Err(OTHER_GROUP_RUNNING.to_string());
         }
         let raw = controller.raw() as usize;
         (resource, controller, raw)
