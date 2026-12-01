@@ -959,7 +959,13 @@
     "OpeningTests.test_a_tab_that_turns_selected_after_a_column_swipe_stops",
     "OpeningTests.test_the_column_swipes_are_bounded",
     "OpeningTests.test_the_dimmed_hud_and_the_loading_screen_are_waited_through_then_the_column_is_swiped",
-    "OpeningTests.test_the_label_read_twice_stops"
+    "OpeningTests.test_the_label_read_twice_stops",
+    "GapTests.test_a_gap_needs_two_rail_labels_around_it",
+    "ReviewRound1Tests.test_a_failed_tab_read_on_a_swipe_frame_refuses_the_column_swipe",
+    "ReviewRound1Tests.test_a_label_outside_the_rail_is_never_tapped",
+    "ReviewRound1Tests.test_a_title_that_only_starts_with_the_shop_s_is_another_page",
+    "ReviewRound1Tests.test_dark_artwork_without_a_rail_is_never_swiped",
+    "ReviewRound1Tests.test_nothing_requested_after_the_deadline_is_accepted"
    ],
    "known_failures": [],
    "skips": []

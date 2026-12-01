@@ -367,7 +367,7 @@ class SwipeMismatch(FrameMismatch):
     was sent and the swipe is not decided again."""
 
 
-def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: float = .5) -> bool:
+def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: float = .5, exact: bool = False) -> bool:
     """One swipe from the point ``begin`` to the point ``end`` on the page titled ``title``, with the rules of
     tap_on_page: decided on a fresh focus-confirmed frame that is that page and that ``accept(frame, recognize)``
     takes (the caller's whole expected state, e.g. the list it read, no price band near either point), neither point
@@ -375,7 +375,8 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
     frames still valid; sent as a Swipe carrying the confirming frame, through the same reserved, logged and
     device-confirmed path as a tap (the device must show this gesture's own lift afterwards). False when the run
     stopped; SwipeMismatch (nothing sent, no second attempt) with the first tap frame that is not the expected state;
-    GuardRefusal next to a forbidden word. Only a frame voided by a focus change is decided again."""
+    GuardRefusal next to a forbidden word. Only a frame voided by a focus change is decided again. ``exact``: the
+    page's whole title must be ``title`` (whitespace aside) on both frames, as in tap_on_page."""
     from host.android.gesture import DecisionExpired
     from task_control import ForegroundChanged
     points = (_point_box(begin), _point_box(end))
@@ -385,7 +386,7 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
             return False
         if not rt._frame_still_valid(decided):
             continue
-        if not is_page(screen, title):
+        if not _on_screen(screen, title, exact):
             raise SwipeMismatch(f"要滑动时画面不是「{title}」页面", screen, decided, recognize)
         for box in points:
             word = _forbidden_near(recognize, box)
@@ -399,7 +400,7 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
             return False
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
-        if not is_page(fresh, title) or not same_title(fresh.title, screen.title):
+        if not _on_screen(fresh, title, exact) or not same_title(fresh.title, screen.title):
             raise SwipeMismatch(f"确认滑动时画面已经不是「{title}」页面", fresh, confirming, recognize_b)
         for box in points:
             word = _forbidden_near(recognize_b, box)

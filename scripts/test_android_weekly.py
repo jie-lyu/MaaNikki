@@ -27,7 +27,7 @@ from host.android.actions import Screen  # noqa: E402
 
 BACKGROUND = (193, 226, 238)  # BGR of the empty gift list (saved frames)
 GOLD = (70, 150, 200)
-TAB_BOX = [82, 335, 95, 28]
+TAB_BOX = [8, 335, 100, 28]  # in the 3.0 left rail (x 0-128)
 BACK_BOX = [37, 22, 40, 40]
 HUD = Screen("hud", {"duck": [30, 18, 54, 54]})
 SHORTCUT = [655, 48]  # the 商城 shortcut on the HUD
@@ -133,7 +133,7 @@ class Game:
     def column_tab(self):
         """The 甄选礼包 label's box when it is in the column's OCR area (GIFTS_TAB: y 100-675)."""
         top = column_top(COLUMN_LABELS.index("甄选礼包"), self.column)
-        return [30, top, 80, 26] if 100 <= top and top + 26 <= 675 else None
+        return [30, top, 80, 26] if 95 <= top and top + 26 <= 655 else None  # GIFTS_TAB reads y 95-655
 
     def titles(self):
         return {name: [g["x"] - 45, g["y"] - self.offset, 90, 28] for name, g in self.gifts.items()
@@ -457,7 +457,7 @@ class FlowTests(unittest.TestCase):
         game = Game()
         left = (SHOP, list_frame(0, selected=False), game.recognize)
         selected = (SHOP, list_frame(0), game.recognize)
-        game.screens = {1: [left, left, selected]}
+        game.screens = {1: [left, left, left, selected]}  # settled (two), the deciding frame, the confirming one
         outcome, rt = play(game)
         self.assertFalse(outcome)
         self.assertEqual((game.touches, game.shortcuts), ([], 1))  # the shortcut only: no tab tap, nothing after it
@@ -467,6 +467,7 @@ class FlowTests(unittest.TestCase):
     def test_a_merged_price_box_by_the_gifts_tab_refuses_the_tab_tap(self):
         # Codex sync review round 2, finding 2: OCR reads the first card's 「100」 (centred at x 235) and the next
         # card's 「200」 as one box. Banded from that box's centre, the zone started at x 185 and the tab at (129,348)
+        # (2.11's tab list; the label now sits in the 3.0 rail, TAB_BOX, still inside the first card's band)
         # was tapped; now the tab's label lies in the first card's band on the deciding frame: nothing but the
         # shortcut is sent, that frame saved.
         for label, prices in (("merged", [row("100 200", [225, 340, 240, 20])]),
@@ -762,18 +763,112 @@ class OpeningTests(unittest.TestCase):
         self.assertIn("成了选中的页签", stop_diagnostics(rt)[0].args[1])
 
 
+class ReviewRound1Tests(unittest.TestCase):
+    """Codex weekly review round 1 (e9db212e): its fake-recognition paths, now refused with nothing more sent."""
+
+    def test_a_failed_tab_read_on_a_swipe_frame_refuses_the_column_swipe(self):
+        # Finding 1: the opening establishes 甄选礼包 absent; a tab read that fails on the deciding or the confirming
+        # swipe frame is no state at all (never None == None): no swipe, that frame saved.
+        for label, at in (("deciding", 2), ("confirming", 3)):
+            with self.subTest(label):
+                game = Game(opening="column")
+
+                def failing(node, override=None):
+                    return None if node == shop.GIFTS_TAB else game.recognize(node, override)
+                frames = [(SHOP, column_frame(0), game.recognize) for _ in range(at)]
+                bad = (SHOP, column_frame(0), failing)
+                game.screens = {1: frames + [bad]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual((game.touches, game.shortcuts), ([], 1))
+                saved, = stop_diagnostics(rt)
+                self.assertIs(saved.kwargs["image"], bad[1])
+
+    def test_a_label_outside_the_rail_is_never_tapped(self):
+        # Finding 2: a single 甄选礼包 read in the merchandise area (x 150-238) with a price lower on its card.
+        game = Game(opening="column", prices=[row("¥68", [170, 420, 40, 20])])
+        original = game.recognize
+
+        def merchandise(node, override=None):
+            if node == shop.GIFTS_TAB:
+                return result([row("甄选礼包", [150, 300, 88, 26])])
+            return original(node, override)
+        game.recognize = merchandise
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))
+        self.assertIn("不在商城左栏里", stop_diagnostics(rt)[0].args[1])
+        self.assertFalse(shop.tab_reachable([150, 300, 88, 26]))
+        self.assertFalse(shop.in_rail([100, 300, 40, 26]))
+        self.assertTrue(shop.tab_reachable([30, 300, 80, 26]))
+
+    def test_a_title_that_only_starts_with_the_shop_s_is_another_page(self):
+        # Finding 3: 「商城充值」 (a test input, not a known game title) is not the shop, in the opening wait and on a
+        # confirming swipe frame.
+        other = Screen("page", {"back": BACK_BOX}, title="商城充值")
+        game = Game(opening="column")
+        image = column_frame(0)
+        game.screens = {1: [(other, image, game.recognize)]}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))
+        self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], image)
+        game = Game(opening="column")
+        image = column_frame(0)
+        game.screens = {1: [(SHOP, column_frame(0), game.recognize)] * 3 + [(other, image, game.recognize)]}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))
+        self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], image)
+        self.assertTrue(shop.shop_view(Screen("page", {"back": BACK_BOX}, title="商 城"), column_frame(0),
+                                       lambda node, override=None: MISS) == "absent")
+
+    def test_dark_artwork_without_a_rail_is_never_swiped(self):
+        # Finding 4: the 商城 page, nothing read in the column, flat dark areas and a price between them.
+        game = Game(opening="column", prices=[row("100", [150, 440, 30, 16])])
+        original = game.recognize
+        game.recognize = lambda node, override=None: MISS if node == shop.COLUMN_TEXT else original(node, override)
+        frame = np.full((720, 1280, 3), COLUMN_DARK, np.uint8)
+        game.screen_now = lambda rt: (SHOP, frame, game.recognize) if game.where == "column" \
+            else Game.screen_now(game, rt)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))
+        self.assertIn("暗色空隙", stop_diagnostics(rt)[0].args[1])
+
+    def test_nothing_requested_after_the_deadline_is_accepted(self):
+        # Round 1's record: two equal shop frames requested at 17.75 s and 18 s do not end the opening (the column
+        # changes on every frame before them), and frames voided by focus changes stop at the deadline too.
+        game = Game(opening="column")
+        a, b = column_frame(0), column_frame(40)
+        frames = [(SHOP, a if k % 2 else b, game.recognize) for k in range(1, 72)]  # 0.25 s apart, until 17.75 s
+        game.screens = {1: frames + [(SHOP, a, game.recognize)] * 3}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))
+        self.assertIn("超时", stop_diagnostics(rt)[0].args[1])
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=False), pause=Mock())
+        voided = (SHOP, column_frame(0), MISS)
+        with patch.object(pages, "screen_now", return_value=voided), \
+                patch("time.monotonic", side_effect=itertools.count(0, .25).__next__):
+            with self.assertRaises(shop.Stop) as stop:
+                shop.watch(rt, "打开商城", shop.SHOP_VIEWS, seconds=5)
+        self.assertIn("超时", str(stop.exception))
+
+
 class GapTests(unittest.TestCase):
     """gap_clear, the start (and end) test of a 3.0 column stroke, on synthetic columns."""
 
     def texts(self, offset=0):
-        return [box for _label, label_box, english in column_boxes(offset) for box in (label_box, english)]
+        return [(text, box) for label, label_box, english in column_boxes(offset)
+                for text, box in ((label, label_box), ("[SPRAZS.NEOLE]", english))]
 
     def test_the_gaps_between_rows_pass_and_nothing_else(self):
         frame, texts = column_frame(0), self.texts()
         self.assertEqual(shop.column_gaps(frame, texts), [543, 452, 361, 270, 179])
         for y in range(95, 660):
             ok = shop.gap_clear(frame, (shop.COLUMN_X, y), texts)
-            in_gap = any(0 <= y - (column_top(i, 0) + 63) <= 6 for i in range(6)) and y <= 633
+            in_gap = any(0 <= y - (column_top(i, 0) + 63) <= 6 for i in range(5))  # a read label below each
             self.assertEqual(ok, in_gap, y)
         for _label, (x, y, w, h), _english in column_boxes(0):
             self.assertFalse(shop.gap_clear(frame, (60, y + h // 2), texts))  # on a label
@@ -796,20 +891,39 @@ class GapTests(unittest.TestCase):
             frame[250 + 3 * i, 20 + 7 * i] = 200
         self.assertTrue(shop.gap_clear(frame, (60, 270), texts))
         # A text box read within GAP_TEXT_CLEAR of the patch refuses, even where the pixels are dark.
-        self.assertFalse(shop.gap_clear(column_frame(0), (60, 270), texts + [[40, 290, 20, 4]]))
-        self.assertTrue(shop.gap_clear(column_frame(0), (60, 270), texts + [[40, 293, 20, 4]]))
+        self.assertFalse(shop.gap_clear(column_frame(0), (60, 270), texts + [("·", [40, 290, 20, 4])]))
+        self.assertTrue(shop.gap_clear(column_frame(0), (60, 270), texts + [("·", [40, 293, 20, 4])]))
 
     def test_a_point_whose_window_leaves_the_column_is_refused(self):
         frame = np.full((720, 1280, 3), COLUMN_DARK, np.uint8)
-        self.assertTrue(shop.gap_clear(frame, (shop.COLUMN_X, 300), []))
-        self.assertTrue(shop.gap_clear(frame, (75, 300), []))
-        for point in ((51, 300), (76, 300), (60, 116), (60, 634)):
-            self.assertFalse(shop.gap_clear(frame, point, []), point)
+        rail = [("当季新选", [8, 250, 100, 26]), ("心享好礼", [8, 341, 100, 26])]  # read labels only: dark pixels
+        self.assertTrue(shop.gap_clear(frame, (shop.COLUMN_X, 300), rail))
+        self.assertTrue(shop.gap_clear(frame, (75, 300), rail))
+        for point in ((51, 300), (76, 300)):
+            self.assertFalse(shop.gap_clear(frame, point, rail), point)
+        for point in ((60, 116), (60, 634)):
+            self.assertFalse(shop.gap_clear(frame, point, [("周年盛惠", [8, point[1] - 60, 100, 26]),
+                                                           ("臻享累赠", [8, point[1] + 31, 100, 26])]), point)
+
+    def test_a_gap_needs_two_rail_labels_around_it(self):
+        # Codex weekly review round 1, finding 4: flat dark artwork with no rail around it is no gap.
+        frame = np.full((720, 1280, 3), COLUMN_DARK, np.uint8)
+        point = (shop.COLUMN_X, 300)
+        for label, rows in (("no text", []),
+                            ("one label", [("当季新选", [8, 250, 100, 26])]),
+                            ("labels too far apart", [("当季新选", [8, 230, 100, 26]), ("心享好礼", [8, 361, 100, 26])]),
+                            ("not labels", [("[SRAO]", [8, 250, 100, 26]), ("8060", [8, 341, 100, 26])]),
+                            ("right of the rail", [("当季新选", [60, 250, 100, 26]), ("心享好礼", [60, 341, 100, 26])]),
+                            ("both above", [("当季新选", [8, 159, 100, 26]), ("心享好礼", [8, 250, 100, 26])])):
+            with self.subTest(label):
+                self.assertFalse(shop.gap_clear(frame, point, rows))
+        self.assertEqual(shop.column_gaps(frame, []), [])
+        self.assertIsNone(shop.choose_column_swipe(frame, lambda node, override=None: MISS))
 
     def test_the_stroke_prefers_two_row_pitches_and_falls_back_to_one(self):
         recognize = lambda node, override=None: MISS  # noqa: E731
         texts = lambda offset: (lambda node, override=None: result(  # noqa: E731
-            row("x", box) for box in self.texts(offset)) if node == shop.COLUMN_TEXT else MISS)
+            row(text, box) for text, box in self.texts(offset)) if node == shop.COLUMN_TEXT else MISS)
         self.assertEqual(shop.choose_column_swipe(column_frame(0), texts(0)), ((60, 543), (60, 361)))
         frame = column_frame(0)
         frame[340:380, 20:100] = 120  # the gap at 361 lost: 543 has no partner two pitches up, 452 has (270)
@@ -1199,7 +1313,7 @@ class SwipePointTests(unittest.TestCase):
         for x in (235 - shop.BAND_HALF_WIDTH - shop.MARGIN, 129, 455 + shop.BAND_HALF_WIDTH + shop.MARGIN - 1):
             self.assertTrue(any(shop._overlaps([x, 350, 1, 1], zone) for zone in separate), x)
             self.assertTrue(any(shop._overlaps([x, 350, 1, 1], zone) for zone in merged), x)
-        self.assertTrue(any(shop._overlaps(TAB_BOX, zone) for zone in merged))  # the 甄选礼包 label, tap (129,348)
+        self.assertTrue(any(shop._overlaps(TAB_BOX, zone) for zone in merged))  # the 甄选礼包 label
 
     def test_a_failed_check_offers_no_swipe(self):
         self.assertIsNone(shop.choose_swipe(list_frame(0), lambda node, override=None: None))
@@ -1368,7 +1482,8 @@ claimable[100:142, 55:160] = currency[100:142, 55:160]
 def compose(tab, cards):
     frame = np.full((720, 1280, 3), (193, 226, 238), np.uint8)
     frame[0:60, :] = (120, 170, 200)
-    for image, x, y in [(title, 0, 0), (tab, 0, 315), (tabs, 60, 465), *cards]:
+    # The 2.11 tab crop shifted left by 74 px: its label (x 82-177 in the crop) in the 3.0 rail, x 8-103.
+    for image, x, y in [(title, 0, 0), (tab[:, 74:], 0, 315), (tabs, 60, 465), *cards]:
         frame[y:y + image.shape[0], x:x + image.shape[1]] = image
     return frame
 
@@ -1490,8 +1605,11 @@ class Judge(CustomAction):
                "duck": actions._hit(recognize(actions.HUD_DUCK))}
         if screen.kind == "page":
             texts = shop.column_texts(recognize)
-            labels = [box for box in texts if box[3] >= 20]
-            out["texts"], out["labels"] = len(texts), len(labels)
+            labels = [box for text, box in texts if shop.rail_label(text, box)]
+            out["texts"], out["labels"] = len(texts), [box[1] for box in labels]
+            out["exact"], out["column_state"] = pages.is_exactly(screen, "商城"), shop.column_state(image, recognize)
+            # The same column with its labels unread: no rail evidence, no gap.
+            out["gaps_unread"] = shop.column_gaps(image, [(t, b) for t, b in texts if not shop.rail_label(t, b)])
             out["gaps"] = shop.column_gaps(image, texts)
             choice = shop.choose_column_swipe(image, recognize)
             out["choice"] = choice and [list(point) for point in choice]
@@ -1545,12 +1663,14 @@ class Framework30Tests(unittest.TestCase):
         self.assertEqual((dimmed["kind"], dimmed["view"], dimmed["fading"], dimmed["duck"]),
                          ("unknown", "other", True, True))
         self.assertEqual((page["kind"], page["title"], page["view"]), ("page", "商城", "absent"))
-        self.assertEqual(page["labels"], 7)  # 2ND and the six labels of the first screen
+        self.assertEqual(page["labels"], [111, 204, 295, 386, 476, 567])  # the six rail labels (not 2ND)
+        self.assertEqual((page["exact"], page["column_state"]), (True, "absent"))
+        self.assertEqual(page["gaps_unread"], [])
         self.assertEqual(page["gaps"], [541, 360, 269])
         self.assertEqual(page["choice"], [[shop.COLUMN_X, 541], [shop.COLUMN_X, 360]])
         self.assertEqual((page["clear"], page["guard"]), (True, [None, None]))
         self.assertFalse(any(page["on_labels"] + page["on_dots"] + page["on_divider"]))
-        self.assertEqual((len(page["on_labels"]), len(page["on_dots"]), len(page["on_divider"])), (7, 5, 5))
+        self.assertEqual((len(page["on_labels"]), len(page["on_dots"]), len(page["on_divider"])), (6, 5, 5))
         self.assertTrue(all(any(abs(y - gap) <= 8 for gap in page["gaps"]) for y in page["passing"]),
                         page["passing"])
         self.assertTrue(page["selected_look"])
@@ -1587,7 +1707,7 @@ class FrameworkTests(unittest.TestCase):
                           "two full rows": "selected", "two full rows lower": "selected"})
         for value in outcome.values():
             x, y = value["tab_tap"]
-            self.assertLessEqual(max(abs(x - 129), abs(y - 348)), 6)  # the survey tapped (130,350)
+            self.assertLessEqual(max(abs(x - 55), abs(y - 348)), 6)  # 2.11's (129,348), shifted into the rail
             self.assertIsNone(value["tab_refused"])
             self.assertIsNone(value["back_refused"])
             self.assertFalse(value["back_in_price_zone"])
