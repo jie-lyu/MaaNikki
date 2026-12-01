@@ -20,6 +20,13 @@ BLING_ROI = [1052, 16, 105, 34]
 RIGHT_TITLE_ROI = [895, 80, 345, 52]
 TAB_MATERIALS = [457, 36]
 TAB_GROWTH = [539, 36]
+TAB_BAR_Y = 36
+# Fallback top-bar X probe points (1280px layout, left of Bling at x=1052) used
+# only when Q/E keyboard tab stepping is unresponsive.
+TAB_BAR_X_MIN = 310
+TAB_BAR_X_MAX = 860
+TAB_PROBE_XS = (457, 539, 621, 703, 785, 832, 375, 334)
+_TAB1_EXCLUDED_KEYWORDS = ("养成", "養成", "家园", "家園", "建筑", "建築", "家具", "染色", "染料", "外观", "外觀")
 GRID_SCROLL_TARGET = [420, 360]
 
 FIRST_X = 42
@@ -903,22 +910,127 @@ def _scan_tab(
     return counts, stats, deferred_slots
 
 
-def _switch_tab(rt, *, want_growth: bool) -> bool:
-    target = TAB_GROWTH if want_growth else TAB_MATERIALS
-    for _ in range(3):
-        if rt.stopped:
-            return False
-        frame = rt.capture()
-        header = rt.text(HEADER_ROI, image=frame) if frame is not None else ""
-        if want_growth and "养成" in header:
-            return True
-        if not want_growth and "材料" in header and "养成" not in header:
-            return True
-        if not rt.action("Click", target=target) or not rt.pause(0.45):
-            return False
+def _norm_header(header: str) -> str:
+    return re.sub(r"[\s·・•.,。:：\-_/|]+", "", header or "")
+
+
+def _classify_backpack_tab(header: str) -> int | None:
+    """Classify the top-left backpack header into Tab 1 (材料) or Tab 2 (养成材料)."""
+    text = _norm_header(header)
+    if not text:
+        return None
+    if "养成" in text or "養成" in text:
+        return 2
+    if "材料" in text and not any(bad in text for bad in _TAB1_EXCLUDED_KEYWORDS):
+        return 1
+    return None
+
+
+def _switch_tab(rt, *, want_growth: bool, tab_pos: dict[int, int] | None = None) -> bool:
+    """Switch to Tab 1 (材料) or Tab 2 (养成材料) by stepping with Q/E and verifying header OCR.
+
+    In v3.0, the backpack top bar is a horizontally scrolling tab strip with Q/E hotkeys
+    whose tab order and count vary per account (e.g. 材料 may sit at the far right,
+    initially scrolled off-screen). Stepping with E/Q and confirming the top-left title
+    is independent of icon order, count, scroll offset, and tall-window geometry.
+    """
+    want_tab = 2 if want_growth else 1
+    order = tab_pos if tab_pos is not None else {}
+
     frame = rt.capture()
-    header = rt.text(HEADER_ROI, image=frame) if frame is not None else ""
-    return ("养成" in header) if want_growth else ("材料" in header and "养成" not in header)
+    last_header = rt.text(HEADER_ROI, image=frame) if frame is not None else ""
+    cur_norm = _norm_header(last_header)
+    seen_tab = _classify_backpack_tab(last_header)
+    if seen_tab == want_tab:
+        return True
+
+    pos = order.get(seen_tab, 0) if seen_tab in (1, 2) else 0
+    if seen_tab in (1, 2) and seen_tab not in order:
+        order[seen_tab] = pos
+
+    if seen_tab in order and want_tab in order and order[want_tab] != order[seen_tab]:
+        first_dir = 1 if order[want_tab] > order[seen_tab] else -1
+    else:
+        # Default to stepping right (E) first: in v3.0 backpack opens at 养成材料 on the
+        # left with 材料 to the right, and in v2.x 材料 is left of 养成材料.
+        first_dir = 1
+
+    start_norm = cur_norm
+    any_moved = False
+    wrapped = False
+
+    def _sweep(direction: int, max_steps: int, *, check_wrap: bool) -> bool:
+        nonlocal pos, last_header, cur_norm, any_moved, wrapped
+        vk = ord("E") if direction > 0 else ord("Q")
+        stale = 0
+        moved_in_sweep = False
+        for _ in range(max_steps):
+            if rt.stopped:
+                return False
+            if not rt.key(vk, 0.30):
+                return False
+            snap = rt.capture()
+            header = rt.text(HEADER_ROI, image=snap) if snap is not None else ""
+            norm = _norm_header(header)
+            if norm == cur_norm:
+                if not rt.pause(0.22):
+                    return False
+                snap = rt.capture()
+                header = rt.text(HEADER_ROI, image=snap) if snap is not None else ""
+                norm = _norm_header(header)
+            if not norm or norm == cur_norm:
+                stale += 1
+                if stale >= 2:
+                    break
+                continue
+            stale = 0
+            moved_in_sweep = True
+            any_moved = True
+            pos += direction
+            last_header = header
+            cur_norm = norm
+            tab_hit = _classify_backpack_tab(last_header)
+            if tab_hit in (1, 2):
+                order[tab_hit] = pos
+            if tab_hit == want_tab:
+                return True
+            if check_wrap and start_norm and norm == start_norm and moved_in_sweep:
+                wrapped = True
+                break
+        return False
+
+    if _sweep(first_dir, 12, check_wrap=True):
+        return True
+    if not rt.stopped and not wrapped:
+        if _sweep(-first_dir, 16, check_wrap=False):
+            return True
+
+    # Fallback only when Q/E did not move the tab bar at all (e.g. rebound keys).
+    if not rt.stopped and not any_moved:
+        for x in TAB_PROBE_XS:
+            if rt.stopped:
+                return False
+            if not (TAB_BAR_X_MIN <= x <= TAB_BAR_X_MAX):
+                continue
+            if not rt.action("Click", target=[x, TAB_BAR_Y]) or not rt.pause(0.45):
+                return False
+            snap = rt.capture()
+            last_header = rt.text(HEADER_ROI, image=snap) if snap is not None else ""
+            if _classify_backpack_tab(last_header) == want_tab:
+                return True
+
+    target_label = "养成材料" if want_growth else "材料"
+    rt.log(
+        f"背包扫描：未能切换到{target_label}页（最后识别标题：{last_header or '空'}）。",
+        detail=True,
+    )
+    if not rt.stopped:
+        rt.diagnostic(
+            "backpack_tab",
+            f"未能切换到{target_label}页",
+            details={"want_tab": want_tab, "last_header": last_header, "moved_by_qe": any_moved},
+        )
+    return False
 
 
 def scan_backpack_inventory(
@@ -958,6 +1070,7 @@ def scan_backpack_inventory(
 
         deferred_by_tab: dict[int, set[tuple[int, int]]] = {}
         entered_tabs: set[int] = set()
+        tab_pos: dict[int, int] = {}
         use_tall = 1 in scan_tabs
         tall_ctx = tall_window(rt) if use_tall else nullcontext(False)
         with tall_ctx as is_tall:
@@ -967,7 +1080,7 @@ def scan_backpack_inventory(
 
             for tab in scan_tabs:
                 want_growth = tab == 2
-                if not _switch_tab(rt, want_growth=want_growth):
+                if not _switch_tab(rt, want_growth=want_growth, tab_pos=tab_pos):
                     if tab == scan_tabs[0]:
                         return None
                     continue
@@ -985,7 +1098,7 @@ def scan_backpack_inventory(
             want_growth = tab == 2
             tab_key = f"tab{tab}"
             rt.log("背包扫描：已恢复常规窗口，正在补充识别列表末尾待定材料。", detail=True)
-            if _switch_tab(rt, want_growth=want_growth):
+            if _switch_tab(rt, want_growth=want_growth, tab_pos=tab_pos):
                 dc, ds, rem = _scan_tab(
                     rt,
                     model,
@@ -1271,15 +1384,15 @@ def ensure_backpack_scanned(
         if not refresh_tabs:
             return inv
     if refresh_tabs == (2,):
-        rt.log("正在快速核对养成材料与噗灵库存（仅养成材料页）。")
+        rt.log("正在快速核对养成材料与噗灵库存（仅养成材料页）。", live=True)
     else:
-        rt.log("正在打开背包核对所需材料库存。")
+        rt.log("正在打开背包核对所需材料库存。", live=True)
     result = scan_backpack_inventory(rt, crafting_catalog, tabs=refresh_tabs)
     if not result:
         return inv
     scanned, summary = result
     updated_inv = _apply_backpack_results(rt, account, crafting_catalog, scanned, summary)
-    rt.log(f"背包材料库存核对完成：本次读取 {len(scanned)} 项有库存物品（累计追踪 {len(updated_inv)} 项）。")
+    rt.log(f"背包材料库存核对完成：本次读取 {len(scanned)} 项有库存物品（累计追踪 {len(updated_inv)} 项）。", detail=True)
     return updated_inv
 
 

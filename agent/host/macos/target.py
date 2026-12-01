@@ -101,6 +101,12 @@ class MacOSTarget:
         # No public API reports an unresponsive app; the control unit times out its own calls.
         return False
 
+    def hung_details(self) -> dict:
+        """Window state for a hung-window stop (not reached while hung() is always False); there is no probe."""
+        window = self._window()
+        return {"game_window_id": self.window_id, "game_pid": self.pid, "exists": window is not None,
+                "minimized": window is None or not window.on_screen, "foreground": self.foreground()}
+
     def bring_to_foreground(self, controller) -> bool:
         """The preview never activates the game itself; the user brings it back."""
         return self.foreground()

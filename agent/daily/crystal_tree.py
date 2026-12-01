@@ -22,9 +22,22 @@ class CrystalTree(Starsea):
     COUNTERS = (("stored", "存储量", 120, [110, 650, 300, 48]),
                 ("ready", "待收获量", 40, [430, 650, 310, 48]))
     TITLE_ROI = [100, 520, 350, 48]
+    SIDEBAR_RECOVERY_ROI = [1030, 185, 220, 42]
 
     def panel_visible(self, frame=None):
         return "星忆晶树" in self.rt.text(self.TITLE_ROI, image=frame).replace(" ", "")
+
+    def is_recovering_without_counters(self, frame=None):
+        if frame is None or not self.panel_visible(frame):
+            return False
+        sidebar = self.rt.text(self.SIDEBAR_RECOVERY_ROI, image=frame).replace(" ", "")
+        if "星忆晶树寻回中" not in sidebar:
+            return False
+        for _key, caption, _capacity, roi in self.COUNTERS:
+            raw = re.sub(r"\s+", "", self.rt.text(roi, image=frame)).replace("／", "/")
+            if caption in raw or re.search(r"\d+/\d+", raw):
+                return False
+        return True
 
     def read_panel(self):
         frame = self.rt.frame()
@@ -94,31 +107,26 @@ class CrystalTree(Starsea):
                 return
         raise NavigationError("未能打开星忆晶树详情，未继续摇铃或收集。")
 
-    def observe_counts(self, teleporter, route, *, after_bell=None):
+    def observe_counts(self, teleporter, route):
         self.open_panel(teleporter, route)
         state = None
 
         def ready():
             nonlocal state
             state = self.read_panel()
-            if state is None:
-                return False
-            if after_bell is not None:
-                # At most 40 can fall per bell. When ready == 0 before ringing,
-                # stored crystals must condense (or new ready crystals appear);
-                # when ready > 0, ringing shakes canopy crystals to the ground
-                # even if stored stays unchanged. Natural regeneration may add a
-                # few crystals concurrently while ringing/opening the map.
-                moved = after_bell["stored"] - state["stored"]
-                if after_bell["ready"] == 0:
-                    return (1 <= moved <= 40) or (state["ready"] > 0 and moved >= 0)
-                return -20 <= moved <= 40
-            return True
+            return state is not None
 
         if not self.rt.ui.wait_page(ready, seconds=8):
-            message = "摇铃后未确认存储结晶落地" if after_bell is not None else "无法读取星忆晶树存储量和待收获量"
-            raise NavigationError(message + "，本次停止。")
-        self.events.append({"type": "tree_counts", **state, "after_bell": after_bell})
+            frame = self.rt.frame()
+            if self.is_recovering_without_counters(frame):
+                self.events.append({"type": "tree_recovering_no_counters"})
+                self.rt.log("星忆晶树当前处于「寻回中」且未显示可收取计数，本次跳过。")
+                if not self.rt.main():
+                    raise NavigationError("星忆晶树详情未能关闭，未继续移动。")
+                teleporter.locator.reset()
+                return {"stored": 0, "ready": 0}
+            raise NavigationError("无法读取星忆晶树存储量和待收获量，本次停止。")
+        self.events.append({"type": "tree_counts", **state})
         self.rt.log(f"星忆晶树：存储 {state['stored']}/120，待收获 {state['ready']}/40。")
         if not self.rt.main():
             raise NavigationError("星忆晶树详情未能关闭，未继续移动。")
@@ -147,7 +155,33 @@ class CrystalTree(Starsea):
         if self.rt.stopped:
             raise TaskStopped("星忆晶树收集已停止")
 
-    def collect(self):
+    # Stored crystals trickle onto the canopy at ~1 every 10s (~7 min per 40-crystal batch).
+    CRYSTAL_CONDENSE_SECONDS = 10.5
+    DRAIN_MAX_WAIT_SECONDS = 420
+
+    def _wait_for_condense(self, seconds: int) -> bool:
+        """Wait in short slices so Stop or focus pause interrupts promptly."""
+        remaining = float(seconds)
+        while remaining > 0:
+            if self.rt.stopped:
+                return False
+            step = min(10.0, remaining)
+            if not self.rt.pause(step):
+                return False
+            remaining -= step
+        return not self.rt.stopped
+
+    def _shake_and_sweep(self, teleporter, loop) -> bool:
+        """Ring the bell once, let shaken crystals hit the ground, then run one pickup lap."""
+        if not self.ring(at_hub=True):
+            return False
+        if not self.rt.pause(1.0):
+            return False
+        self.rt.log("正在绕树收集落地结晶。")
+        self.follow(teleporter, loop)
+        return True
+
+    def collect(self, *, drain_storage: bool = False):
         initial_total = None
         collected_total = 0
         latest_state = None
@@ -168,8 +202,39 @@ class CrystalTree(Starsea):
                 if not initial_total:
                     self.rt.log("星忆晶树没有存储或待收获的结晶，本次跳过。")
                     return True
-                self.rt.log("正在前往星忆晶树，先收取已经落地的结晶。")
+
+                if not drain_storage:
+                    # Default quick mode: do not linger waiting ~7 minutes for stored
+                    # crystals to trickle onto the canopy. Shake once, sweep the ground
+                    # lap immediately (since map "待收获量" drops to 0 as soon as crystals
+                    # leave the tree), and leave regardless of a few newly condensed ones.
+                    if before["ready"] == 0:
+                        self.rt.log(
+                            f"星忆晶树当前树上暂无待收获结晶（存储 {before['stored']}/120 正在缓慢凝结），本次先跳过；如需持续等待清空可开启「清空星忆晶树存储」。"
+                        )
+                        return True
+                    self.rt.log("正在前往星忆晶树，摇铃一次并绕树收取当前批次结晶。")
+                    self.follow(teleporter, approach)
+                    if not self._shake_and_sweep(teleporter, loop):
+                        return False
+                    collected_total = before["ready"]
+                    latest_state = {"stored": before["stored"], "ready": 0}
+                    if before["stored"] > 0:
+                        self.rt.log(
+                            f"星忆晶树本批结晶已收取完成（另有存储 {before['stored']}/120 将缓慢凝结，如需清空可开启「清空星忆晶树存储」）。"
+                        )
+                    else:
+                        self.rt.log("星忆晶树本批结晶已收取完成。")
+                    return True
+
+                # Opt-in full drain mode: collect the initial batch, then wait for stored
+                # crystals to refill the canopy (~7 min per 40) before each subsequent shake.
+                self.rt.log("正在前往星忆晶树（清空存储模式），先收取当前批次结晶。")
                 self.follow(teleporter, approach)
+                if before["ready"] > 0:
+                    self.rt.log("长按摇铃震落当前批次结晶并绕树收取。")
+                    if not self._shake_and_sweep(teleporter, loop):
+                        return False
                 state = self.observe_counts(teleporter, approach)
                 latest_state = state
                 if sum(state.values()) > sum(before.values()):
@@ -179,11 +244,7 @@ class CrystalTree(Starsea):
                     )
                 else:
                     collected_total += sum(before.values()) - sum(state.values())
-                # approach already completed one full ground lap around the tree;
-                # any remaining ready crystals are hanging in the high canopy
-                # (Fall_Ring = 1) or newly condensed onto the tree.
-                need_bell = state["ready"] > 0
-                shaken = False
+
                 condensed_retry = False
                 skipped_unchanged = False
                 growth_resets = 0
@@ -192,70 +253,55 @@ class CrystalTree(Starsea):
                     if self.rt.stopped:
                         return False
                     rounds += 1
-                    if rounds > 12:
+                    if rounds > 6:
                         skipped_unchanged = True
                         self.events.append({"type": "tree_round_cap", **state})
                         self.rt.log(
-                            f"星忆晶树已达到单次收集轮数上限（当前存储 {state['stored']}/120，待收获 {state['ready']}/40），跳过剩余结晶。"
+                            f"星忆晶树已达到单次清空轮数上限（当前存储 {state['stored']}/120，待收获 {state['ready']}/40），跳过剩余结晶。"
                         )
                         break
-                    if state["ready"] == 0 or need_bell:
-                        condensed_retry = False
-                        if state["ready"] == 0:
-                            self.rt.log("落地结晶已收完，长按摇铃取出下一批（每次最多 40 个）。")
-                        else:
-                            self.rt.log("树冠仍有待收获结晶，长按摇铃震落后继续绕树收取。")
-                        if not self.ring(at_hub=True):
-                            return False
-                        prev_before_bell = state
-                        state = self.observe_counts(teleporter, approach, after_bell=state)
-                        latest_state = state
-                        if sum(state.values()) < sum(prev_before_bell.values()):
-                            collected_total += sum(prev_before_bell.values()) - sum(state.values())
-                        need_bell = False
-                        shaken = True
-                        if sum(state.values()) == 0:
-                            break
-                        # A crystal can be picked up immediately at the bell
-                        # location. Re-check storage rather than run an empty lap.
-                        if state["ready"] == 0:
-                            continue
-                    before = state
-                    self.rt.log("正在绕树收集落地结晶。")
-                    self.follow(teleporter, loop)
+                    before_round = state
+                    if state["stored"] > 0:
+                        target_ready = min(40, state["stored"] + state["ready"])
+                        need = max(0, target_ready - state["ready"])
+                        if need > 0:
+                            wait_s = min(
+                                self.DRAIN_MAX_WAIT_SECONDS,
+                                max(15, round(need * self.CRYSTAL_CONDENSE_SECONDS)),
+                            )
+                            self.events.append({"type": "tree_drain_wait", "wait_s": wait_s, **state})
+                            self.rt.log(
+                                f"星忆晶树仍有存储 {state['stored']}/120（当前待收获 {state['ready']}/40），在树下等待约 {wait_s} 秒待凝结后再摇铃收取。"
+                            )
+                            if not self._wait_for_condense(wait_s):
+                                return False
+                    self.rt.log("长按摇铃震落当前批次结晶并绕树收取。")
+                    if not self._shake_and_sweep(teleporter, loop):
+                        return False
                     state = self.observe_counts(teleporter, approach)
                     latest_state = state
-                    if sum(state.values()) > sum(before.values()):
+                    if sum(state.values()) > sum(before_round.values()):
                         growth_resets += 1
-                        self.events.append({"type": "tree_refreshed", "before": before, "after": state})
+                        self.events.append({"type": "tree_refreshed", "before": before_round, "after": state})
                         if growth_resets > 2:
                             raise NavigationError("星忆晶树数量多次异常增长，未继续收集。")
                         self.rt.log(
                             f"绕树期间星忆晶树有新结晶凝结（存储 {state['stored']}/120，待收获 {state['ready']}/40），继续收集。"
                         )
                         condensed_retry = False
-                        shaken = False
                         continue
-                    if sum(state.values()) < sum(before.values()):
-                        collected_total += sum(before.values()) - sum(state.values())
+                    if sum(state.values()) < sum(before_round.values()):
+                        collected_total += sum(before_round.values()) - sum(state.values())
                         condensed_retry = False
-                        if state["stored"] < before["stored"]:
-                            shaken = False
                         continue
-                    if state["ready"] > 0 and not shaken:
-                        need_bell = True
-                        continue
-                    if state["stored"] < before["stored"] and not condensed_retry:
+                    if state["stored"] < before_round["stored"] and not condensed_retry:
                         condensed_retry = True
-                        if state["ready"] > 0:
-                            need_bell = True
-                        else:
-                            self.rt.log("绕树期间有存储结晶新落地，再绕树一圈确认收取。")
+                        self.rt.log("绕树期间有存储结晶新凝结到树冠，再摇铃绕树一圈确认收取。")
                         continue
                     skipped_unchanged = True
                     self.events.append({"type": "tree_skipped_unchanged", **state})
                     self.rt.log(
-                        f"星忆晶树绕树后未确认结晶继续减少（当前存储 {state['stored']}/120，待收获 {state['ready']}/40），跳过剩余结晶。"
+                        f"星忆晶树摇铃绕树后未确认结晶继续减少（当前存储 {state['stored']}/120，待收获 {state['ready']}/40），跳过剩余结晶。"
                     )
                     break
                 if not skipped_unchanged:

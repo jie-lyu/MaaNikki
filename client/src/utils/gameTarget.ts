@@ -3,7 +3,7 @@ import type { ControllerConfig, Win32Window } from '@/types/maa';
 import { buildDesktopWindowControllerConfig, getDesktopWindowFilters } from '@/utils/controller';
 
 /**
- * 内置功能（探索、钓鱼、按键读取、路线编辑、衣柜）连接游戏窗口时使用的统一目标选择器。
+ * 内置功能（探索、钓鱼、按键读取、路线编辑、衣柜、滚滚机）连接游戏窗口时使用的统一目标选择器。
  *
  * 控制器选择、窗口查找和控制器配置都集中在这里，平台差异只需在本模块内按控制器类型分支。
  * 当前只支持 Win32，行为与原先各服务内联的写法一致。

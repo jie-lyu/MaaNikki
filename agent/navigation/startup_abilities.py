@@ -19,16 +19,18 @@ teleports until the game closes):
 Highlight-ring recognition rationale and limits:
 SetSlotHighlight(true) renders an additive warm-gold circular border stroke at fixed
 720p radii (27.9 px on 60x60 AreaAbilityButton, 19.2 px on 40x40 AreaSubAbilityButton),
-adding roughly (+68, +62, +46) RGB over the scene. World surfaces behind translucent
-HUD buttons vary smoothly across the 4 px step across the border or cover only part of
-the circle, whereas over cool-blue nighttime ground additive blending mixes toward pale
-neutral white/ivory on raw pixel chroma. Measuring the 4-quadrant concentric brightness
-ridge alongside background-subtracted warmth shift (dR - dB relative to the mean of
-inner and outer rings, with absolute warm-gold chroma as a channel-clipped bright-surface
-fallback) cancels ambient tint while rejecting neutral borders and flat backgrounds.
-Decisions require CONFIRM_FRAMES consecutive agreeing frames on the settled main HUD;
-non-default HUD scales and multi-quadrant severely clipped white skies fail closed rather
-than toggling an already-active ability off.
+adding roughly (+68, +62, +46) RGB with a ~4-5 px bloom halo over the scene. World
+surfaces behind translucent HUD buttons vary smoothly across the border, whereas over
+cool-blue nighttime ground additive blending mixes toward ivory and over bright ground
+(V >= 210) the ring saturates near 255 while its bloom raises the inner/outer +/-4.2 px
+reference bands, compressing ridge contrast. Measuring the 4-quadrant concentric
+brightness ridge alongside background-subtracted warmth shift (dR - dB relative to both
++/-4.2 px and un-bloomed +7.5 px outer ground, plus a ceiling-compressed bright-ring
+branch requiring near-255 4-quadrant ring brightness, non-negative outer peak, and
+4-quadrant warmth elevation) handles dark, cool-night, and bright clipped scenes while
+rejecting neutral borders and flat bright floors. Decisions require CONFIRM_FRAMES
+consecutive agreeing frames on the settled main HUD, and activation refuses to send a
+second toggle press when post-press metrics already show a clear warmth/brightness jump.
 """
 from __future__ import annotations
 
@@ -45,16 +47,23 @@ from .ability import (
     HUD_WHITE,
     SLOTS,
     WHITE,
+    deselect_wheel_slot,
     find_ability_in_list,
     open_slot_ability_list,
+    scan_wheel_slots,
+    slot_area,
+    slot_matches_icon,
+    wait_wheel_settled,
 )
 from .gingerbread_companion import (
     BADGE_DY,
     CONFIRM_FRAMES,
     POSITION_TOLERANCE,
     badge_centres,
+    clear_gingerbread_active,
     companion_state,
     main_centre,
+    mark_gingerbread_active,
     observe as observe_gingerbread,
 )
 from .models import NavigationError
@@ -142,7 +151,7 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
     if frame is None:
         return False, {}
     x0, y0, w, h = roi
-    margin = 6
+    margin = 10
     fx0, fy0 = max(0, x0 - margin), max(0, y0 - margin)
     fx1, fy1 = min(frame.shape[1], x0 + w + margin), min(frame.shape[0], y0 + h + margin)
     patch = frame[fy0:fy1, fx0:fx1]
@@ -158,17 +167,21 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
     ring = (np.abs(rr - radius) <= 1.4) & valid
     inner = (np.abs(rr - (radius - 4.2)) <= 1.4) & valid
     outer = (np.abs(rr - (radius + 4.2)) <= 1.4) & valid
+    outer_far = (np.abs(rr - (radius + 7.5)) <= 1.6) & valid
     hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).astype(np.float32)
     bgr = patch.astype(np.float32)
     v, s, h_ch = hsv[:, :, 2], hsv[:, :, 1], hsv[:, :, 0]
     quads = ((dx < 0) & (dy <= 0), (dx >= 0) & (dy <= 0), (dx < 0) & (dy > 0), (dx >= 0) & (dy > 0))
-    dv_in, ridges, golds, drs, drbs = [], [], [], [], []
+    ring_vs, dv_in, dv_out, ridges, golds, drs, drbs, drbs_far = [], [], [], [], [], [], [], []
     for q in quads:
-        rm, im, om = ring & q, inner & q, outer & q
+        rm, im, om, ofm = ring & q, inner & q, outer & q, outer_far & q
         if int(rm.sum()) < 4 or int(im.sum()) < 4:
             return False, {}
         has_out = int(om.sum()) >= 4
+        has_far = int(ofm.sum()) >= 4
+        ring_vs.append(float(v[rm].mean()))
         dv_in.append(float(v[rm].mean() - v[im].mean()))
+        dv_out.append(float(v[rm].mean() - v[om].mean()) if has_out else 0.0)
         ref_v = 0.5 * (v[im].mean() + v[om].mean()) if has_out else float(v[im].mean())
         ridges.append(float(v[rm].mean() - ref_v))
         ref_r = 0.5 * (bgr[:, :, 2][im].mean() + bgr[:, :, 2][om].mean()) if has_out else float(bgr[:, :, 2][im].mean())
@@ -177,6 +190,10 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
         db = float(bgr[:, :, 0][rm].mean() - ref_b)
         drs.append(dr)
         drbs.append(dr - db)
+        rb_ring = float(bgr[:, :, 2][rm].mean() - bgr[:, :, 0][rm].mean())
+        rb_in = float(bgr[:, :, 2][im].mean() - bgr[:, :, 0][im].mean())
+        rb_far = float(bgr[:, :, 2][ofm].mean() - bgr[:, :, 0][ofm].mean()) if has_far else float(ref_r - ref_b)
+        drbs_far.append(rb_ring - 0.5 * (rb_in + rb_far))
         warm = (
             (h_ch[rm] >= 10)
             & (h_ch[rm] <= 42)
@@ -185,52 +202,63 @@ def slot_highlighted(frame, roi: list[int] | tuple[int, int, int, int], radius: 
             & (bgr[:, :, 2][rm] > bgr[:, :, 0][rm] + 15)
         )
         golds.append(float(warm.mean()))
+    mean_rv, min_rv = float(np.mean(ring_vs)), float(np.min(ring_vs))
     mean_in, min_in = float(np.mean(dv_in)), float(np.min(dv_in))
+    mean_out = float(np.mean(dv_out))
     mean_ridge, min_ridge = float(np.mean(ridges)), float(np.min(ridges))
     mean_gold = float(np.mean(golds))
     mean_dr = float(np.mean(drs))
     mean_drb = float(np.mean(drbs))
     second_drb = float(sorted(drbs)[1])
+    mean_drb_far = float(np.mean(drbs_far))
+    second_drb_far = float(sorted(drbs_far)[1])
     warm_ok = (mean_drb >= 9.0 and second_drb >= 4.0) or mean_gold >= 0.45
-    active = (
-        mean_in >= 30.0
+    normal_active = (
+        mean_in >= 28.0
         and min_in >= 0.0
-        and mean_ridge >= 24.0
-        and min_ridge >= 12.0
-        and mean_dr >= 24.0
+        and mean_ridge >= 20.0
+        and min_ridge >= 10.0
+        and mean_dr >= 20.0
         and warm_ok
     )
+    # Bright-ground 8-bit ceiling regime: additive highlight saturates near V=255
+    # while its ~4-5px bloom lifts inner/outer reference rings, compressing ridge/dv_in.
+    # An active ring still peaks above outer (dv_out >= 0) with strong 4-quadrant warmth.
+    bright_clipped_active = (
+        mean_rv >= 235.0
+        and min_rv >= 215.0
+        and mean_in >= 15.0
+        and min_in >= 4.0
+        and mean_ridge >= 8.0
+        and min_ridge >= 3.0
+        and mean_out >= 0.0
+        and mean_drb >= 10.0
+        and second_drb >= 7.0
+        and mean_drb_far >= 16.0
+        and second_drb_far >= 10.0
+    )
+    active = normal_active or bright_clipped_active
     return active, {
+        "ring_v": round(mean_rv, 1),
         "dv_in": round(mean_in, 1),
         "min_in": round(min_in, 1),
+        "dv_out": round(mean_out, 1),
         "ridge": round(mean_ridge, 1),
         "min_ridge": round(min_ridge, 1),
         "dr": round(mean_dr, 1),
         "drb": round(mean_drb, 1),
         "drb2": round(second_drb, 1),
+        "drb_far": round(mean_drb_far, 1),
         "gold": round(mean_gold, 2),
     }
 
 
 def _slot_area(slot: int) -> list[int]:
-    x, y = SLOTS[slot - 1]
-    return [round((x - 50) * 2 / 3), round((y - 50) * 2 / 3), 67, 67]
+    return slot_area(slot)
 
 
 def _slot_matches(runtime, group: WheelGroupSpec, slot: int, *, frame) -> bool:
-    if frame is None:
-        return False
-    return bool(
-        runtime.ui.asset(
-            group.icon,
-            image=frame,
-            roi=_slot_area(slot),
-            scale=2 / 3,
-            color=group.wheel_color,
-            threshold=0.78,
-            method=cv2.TM_CCORR_NORMED,
-        )
-    )
+    return slot_matches_icon(runtime, group.icon, slot, frame, color=group.wheel_color, threshold=0.78)
 
 
 def _find_group_slot(runtime, group: WheelGroupSpec, frame) -> int | None:
@@ -243,7 +271,7 @@ def _find_group_slot(runtime, group: WheelGroupSpec, frame) -> int | None:
 
 
 def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec], plan: int) -> dict[str, int]:
-    """Ensure all ``groups`` are present on the active ability wheel without slot conflicts.
+    """Ensure all ``groups`` are present on the active ability wheel without overwriting user slots.
 
     Returns ``{group.key: slot}`` (slot ``0`` means single group already equipped on HUD).
     Missing abilities that are not unlocked on the current account are logged and omitted.
@@ -264,14 +292,11 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
     if not ui.wait_page(ability_feature):
         raise NavigationError("未能确认能力配置页面，未更改能力轮盘。")
 
-    frame = runtime.capture()
-    if frame is None:
+    group_icons = {g.key: (g.icon, g.wheel_color) for g in groups}
+    frames = wait_wheel_settled(runtime, check_page=ability_feature)
+    if not frames:
         raise NavigationError("无法读取能力轮盘，未更改能力配置。")
-    slot_by_group: dict[str, int] = {}
-    for group in groups:
-        found = _find_group_slot(runtime, group, frame)
-        if found is not None:
-            slot_by_group[group.key] = found
+    slot_by_group, _empty_initial = scan_wheel_slots(runtime, group_icons, frames)
 
     if len(slot_by_group) < len(groups):
         actions_shim = SimpleNamespace(rt=runtime, inputs=inputs, event=event, ability=lambda _: False)
@@ -284,17 +309,13 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
         def permitted_plan() -> bool:
             return bool(ability_feature() and plan_helper.plan_selected())
 
-        frame = runtime.capture()
-        if frame is None:
+        frames = wait_wheel_settled(runtime, check_page=permitted_plan)
+        if not frames:
             raise NavigationError("无法读取所选方案的能力轮盘，未更改能力配置。")
-        slot_by_group = {}
-        for group in groups:
-            found = _find_group_slot(runtime, group, frame)
-            if found is not None:
-                slot_by_group[group.key] = found
+        slot_by_group, empty_slots = scan_wheel_slots(runtime, group_icons, frames)
 
-        reserved = set(slot_by_group.values())
-        candidates = [s for s in PREFERRED_SLOTS if s not in reserved]
+        empty_set = set(empty_slots)
+        candidates = [s for s in PREFERRED_SLOTS if s in empty_set]
         list_roi = ui.roi("AreaAbilityChange")
         saved_on_plan = False
 
@@ -302,7 +323,9 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
             if group.key in slot_by_group:
                 continue
             if not candidates:
-                raise NavigationError("能力轮盘已无可用槽位，无法继续装入常驻能力。")
+                raise NavigationError(
+                    f"能力方案 {plan} 的 8 个槽位均已占满，为防覆盖已有能力未自动替换「{group.label}」，请腾出空槽位或改选有空位的方案。"
+                )
             target_slot = candidates[0]
             if not open_slot_ability_list(runtime, target_slot, permitted_plan, list_roi):
                 raise NavigationError(f"未能打开能力槽位 {target_slot} 的更换列表。")
@@ -318,10 +341,19 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
                 event({"type": "ability_missing_skipped", "ability": group.key, "suit": group.suit})
                 continue
 
-            if not ui.wait_page(lambda g=group, s=target_slot: permitted_plan() and _slot_matches(runtime, g, s, frame=runtime.frame())):
-                raise NavigationError(f"未能确认「{group.label}」已装入槽位 {target_slot}，尚未保存搭配。")
+            if not ui.wait_page(
+                lambda g=group, s=target_slot: permitted_plan() and _slot_matches(runtime, g, s, frame=runtime.frame()),
+                seconds=2.0,
+            ):
+                deselect_wheel_slot(runtime, permitted_plan)
+                if not ui.wait_page(
+                    lambda g=group, s=target_slot: permitted_plan() and _slot_matches(runtime, g, s, frame=runtime.frame()),
+                    seconds=3.0,
+                ):
+                    raise NavigationError(f"未能确认「{group.label}」已装入槽位 {target_slot}，尚未保存搭配。")
             if not ui.click_asset("ButtonAbilitySave"):
                 raise NavigationError(f"未能点击保存按钮保存「{group.label}」能力配置。")
+            deselect_wheel_slot(runtime, permitted_plan)
             if not ui.wait_page(lambda g=group, s=target_slot: permitted_plan() and _slot_matches(runtime, g, s, frame=runtime.frame())):
                 raise NavigationError(f"保存后未能确认所选方案已装备「{group.label}」。")
             saved_on_plan = True
@@ -337,6 +369,7 @@ def _configure_wheel_groups(runtime, inputs, event, groups: list[WheelGroupSpec]
             sample_group = GROUPS[sample_key]
             if not ui.click_asset("ButtonAbilitySave"):
                 raise NavigationError(f"未能点击保存按钮启用能力方案 {plan}。")
+            deselect_wheel_slot(runtime, permitted_plan)
             if not ui.wait_page(lambda: permitted_plan() and _slot_matches(runtime, sample_group, sample_slot, frame=runtime.frame())):
                 raise NavigationError(f"保存后未能确认已启用能力方案 {plan}。")
             event({"type": "ability_plan_applied", "plan": plan})
@@ -385,10 +418,12 @@ def _activate_gingerbread(runtime, event) -> None:
     state, badges = observe_gingerbread(runtime, centre, 3.0)
     event({"type": "persistent_ability", "ability": "gingerbread", "phase": "check", "state": state})
     if state == "out":
+        mark_gingerbread_active(runtime)
         runtime.log("「幸福雪未融」小姜饼人已在身边，无需重复召唤。")
         return
     if state != "in":
         raise NavigationError("右下角未能确认「幸福雪未融」衍生召唤按钮，请检查画面是否被遮挡。")
+    clear_gingerbread_active(runtime)
     for attempt in (1, 2, 3):
         if not runtime.key("ability_derive_1", 0.3):
             raise NavigationError("未能按下「能力衍生功能1」，请检查按键设置。")
@@ -396,11 +431,27 @@ def _activate_gingerbread(runtime, event) -> None:
         state, badges = observe_gingerbread(runtime, centre, 8.0, want="out", abort_on_steady="in")
         event({"type": "persistent_ability", "ability": "gingerbread", "phase": "summon", "attempt": attempt, "state": state})
         if state == "out":
+            mark_gingerbread_active(runtime)
             runtime.log("已开启「幸福雪未融」小姜饼人随行。")
             return
         if state != "in":
             break
     raise NavigationError("已按下召唤键，但未能确认小姜饼人出现。")
+
+
+def _ring_visibly_lit_since(before: dict, after: dict) -> bool:
+    """Return True if post-press ring metrics jumped enough that a second toggle risks turning it off."""
+    if not before or not after:
+        return False
+    drb_gain = float(after.get("drb", 0.0)) - float(before.get("drb", 0.0))
+    gold_gain = float(after.get("gold", 0.0)) - float(before.get("gold", 0.0))
+    rv_gain = float(after.get("ring_v", 0.0)) - float(before.get("ring_v", 0.0))
+    ridge_gain = float(after.get("ridge", 0.0)) - float(before.get("ridge", 0.0))
+    if gold_gain >= 0.25 and (drb_gain >= 8.0 or ridge_gain >= 8.0):
+        return True
+    if drb_gain >= 10.0 and rv_gain >= 15.0:
+        return True
+    return False
 
 
 def _activate_highlighted_slot(
@@ -428,8 +479,8 @@ def _activate_highlighted_slot(
         active, metrics = slot_highlighted(frame, roi, radius)
         return ("active" if active else "inactive"), metrics
 
-    state, metrics = _observe_toggle(runtime, classify, 3.0)
-    event({"type": "persistent_ability", "ability": toggle.key, "phase": "check", "state": state, **metrics})
+    state, before_metrics = _observe_toggle(runtime, classify, 3.0)
+    event({"type": "persistent_ability", "ability": toggle.key, "phase": "check", "state": state, **before_metrics})
     if state == "active":
         runtime.log(f"「{toggle.label}」已处于开启状态，跳过按键。")
         return
@@ -446,11 +497,15 @@ def _activate_highlighted_slot(
             return
         if not runtime.main():
             raise NavigationError(f"开启「{toggle.label}」后未能回到游戏主界面。")
-        recheck, _ = _observe_toggle(runtime, classify, 2.0)
+        recheck, recheck_metrics = _observe_toggle(runtime, classify, 2.0)
         if recheck == "active":
             runtime.log(f"已开启「{toggle.label}」。")
             return
-        if recheck != "inactive":
+        if recheck != "inactive" or _ring_visibly_lit_since(before_metrics, metrics) or _ring_visibly_lit_since(before_metrics, recheck_metrics):
+            runtime.log(
+                f"检测到「{toggle.label}」按钮高亮已明显变化，为防再次按键误关已停止重试。",
+                detail=True,
+            )
             break
     raise NavigationError(f"已按下触发键，但未能确认「{toggle.label}」进入开启状态。")
 
