@@ -1192,14 +1192,24 @@ S3E_TITLE = [96, 28, 56, 30]  # where read_screen read 「商城」 (approximate
 S3E_TOP_BUTTON = [1163, 613, 61, 49]  # 回到顶部's dark pixels on the same frame
 
 
-def shop_nodes():
-    return json.loads((ROOT / "resource_android/pipeline/android_shop.json").read_text(encoding="utf-8"))
+# The card nodes of resource_android/pipeline/android_shop.json, as the recorded-read tests use them (kept equal to
+# the pipeline by test_the_title_roi_...; written out so these tests also run from the release's source ZIP, which
+# does not ship resource_android/).
+S3E_NODES = {
+    shop.GIFT_TITLE: {"roi": [150, 60, 1100, 600], "expected": "^(虹迹赠礼|芳馨赠礼|星实置业之礼)$"},
+    shop.CARD_TEXT: {"roi": [260, 60, 990, 650], "expected": ".+"},
+    shop.SOLD_OUT: {"roi": [260, 60, 990, 650], "expected": "^已售罄$"},
+    shop.WEEKLY_LIMIT: {"roi": [260, 60, 990, 650], "expected": "^本周限购\\s*\\d+\\s*/\\s*\\d+$"},
+    shop.PRICE_GUARD: {"roi": [0, 0, 1280, 720], "expected": "^\\s*[¥￥]|^[\\d\\s]+$|^免费$|购买"},
+}
+# The four cards on the frame (x, y, w, h).
+S3E_CARDS = ([170, 145, 188, 217], [384, 145, 188, 217], [597, 145, 188, 217], [172, 437, 186, 218])
 
 
 def s3e_recognize(texts=S3E_TEXTS):
     """The recorded session 3e reads as OCR nodes: a node (its roi, or the override's) returns the recorded texts whose
     box lies wholly inside the roi and that match its expected pattern, as an OCR crop would."""
-    nodes = shop_nodes()
+    nodes = S3E_NODES
 
     def recognize(node, override=None):
         if node == actions.BACK_ARROW or node == actions.BACK_ARROW_LIT:
@@ -1216,7 +1226,6 @@ def s3e_recognize(texts=S3E_TEXTS):
     return recognize
 
 
-@unittest.skipUnless((ROOT / "resource_android").is_dir(), "needs resource_android/")
 class ThreeZeroListTests(unittest.TestCase):
     """The 3.0 gift list on device session 3e's recorded reads (shop.py's 3.0 note)."""
 
@@ -1235,16 +1244,21 @@ class ThreeZeroListTests(unittest.TestCase):
             self.assertTrue(region[1] <= counter[1] and counter[1] + counter[3] <= region[1] + region[3], name)
 
     def test_the_title_roi_takes_the_3_0_first_column_but_not_the_rail_or_the_uid_corner(self):
-        x, y, w, h = shop_nodes()[shop.GIFT_TITLE]["roi"]
+        x, y, w, h = S3E_NODES[shop.GIFT_TITLE]["roi"]
         self.assertGreaterEqual(x, shop.RAIL_RIGHT + 17)  # right of the divider (x ~128-145)
         self.assertLessEqual(y + h, 660)  # the bottom-left corner (x < 260, y > 660) may show the UID
         for name in ("芳馨赠礼", "星实置业之礼"):
             bx, by, bw, bh = dict(S3E_TEXTS)[name]
             self.assertTrue(x <= bx and bx + bw <= x + w and y <= by and by + bh <= y + h, name)
         # The faint 「x 10000」 matches none of the card's nodes (and is no price).
-        nodes = shop_nodes()
         for node in (shop.GIFT_TITLE, shop.SOLD_OUT, shop.WEEKLY_LIMIT, shop.PRICE_GUARD):
-            self.assertIsNone(re.search(nodes[node]["expected"], "XT0000"), node)
+            self.assertIsNone(re.search(S3E_NODES[node]["expected"], "XT0000"), node)
+        if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
+            self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
+            return
+        pipeline = json.loads((ROOT / "resource_android/pipeline/android_shop.json").read_text(encoding="utf-8"))
+        for node, fields in S3E_NODES.items():
+            self.assertEqual({key: pipeline[node][key] for key in fields}, fields, node)
 
     def test_every_3_0_card_band_is_a_no_touch_zone_and_the_top_button_is_covered(self):
         zones = shop.price_zones(s3e_recognize())
@@ -1258,7 +1272,24 @@ class ThreeZeroListTests(unittest.TestCase):
         bx, by, bw, bh = S3E_TOP_BUTTON
         self.assertTrue(x <= bx and bx + bw <= x + w and y <= by and by + bh <= y + h)
         self.assertTrue(x <= 1160 and 1225 <= x + w and y <= 610 and 675 <= y + h)  # its whole circle
-        self.assertTrue(all(x >= 300 for x in shop.SWIPE_XS))  # never a point in the 3.0 first column
+
+    def test_a_swipe_on_the_3_0_list_starts_on_blank_background_clear_of_every_band(self):
+        # Swipe candidates reach into the 3.0 first column (x 310 and 340 lie within its cards, x 172-358): what keeps
+        # a swipe off its cards is the blank start and the price zones, not the grid.
+        frame = np.full((720, 1280, 3), BACKGROUND, np.uint8)
+        rng = np.random.default_rng(3)
+        for x, y, w, h in S3E_CARDS:
+            frame[y:y + h, x:x + w] = rng.integers(60, 250, (h, w, 3), dtype=np.uint8)
+        recognize = s3e_recognize()
+        zones = shop.price_zones(recognize)
+        begin, end = shop.choose_swipe(frame, recognize)
+        self.assertTrue(shop.blank(frame, begin))
+        self.assertFalse(any(shop._overlaps([px, py, 1, 1], zone) for px, py in (begin, end) for zone in zones))
+        cx, cy, cw, ch = S3E_CARDS[3]
+        for x in (x for x in shop.SWIPE_XS if cx <= x < cx + cw):
+            for y in range(cy, cy + ch, 10):
+                self.assertFalse(shop.points_clear(frame, recognize, (x, y), (x, y - 100), zones, end_blank=False),
+                                 (x, y))
 
     def test_the_next_run_goes_back_from_the_3_0_shop_by_its_back_arrow(self):
         # The game was left on 甄选礼包 with the list at its end: run's to_hud (single, recovery_arrow_clear) taps the
@@ -1524,19 +1555,26 @@ class SwipeOnPageTests(unittest.TestCase):
             self.assertIs(raised.exception.frame, frames[-1][1])
             self.assertEqual(rt.sent, [])
 
-    def test_a_swipe_has_its_own_deadline_and_records_its_confirming_side(self):
-        self.assertEqual(actions.CONFIRM_DEADLINE_S, 1.8)  # taps: unchanged
+    def test_only_the_shop_s_swipes_take_the_longer_deadline_and_the_confirming_side_is_recorded(self):
+        self.assertEqual(actions.CONFIRM_DEADLINE_S, 1.8)  # taps and every other swipe: unchanged
         self.assertGreater(actions.SWIPE_CONFIRM_DEADLINE_S, actions.CONFIRM_DEADLINE_S)
         self.assertLessEqual(actions.SWIPE_CONFIRM_DEADLINE_S, 2.5)
-        rt, patched = self.rt([self.frame(tag=1), self.frame(tag=2)])
-        with patched, patch("time.monotonic", return_value=100.0), patch("performance.record") as record:
-            self.assertTrue(pages.swipe_on_page(rt, "商城", (1070, 640), (1070, 390), duration=1000,
-                                                accept=lambda f, r: True))
-        (_name, fields), = rt.sent
-        self.assertAlmostEqual(fields["_not_after"], 100.0 + actions.SWIPE_CONFIRM_DEADLINE_S)
-        (name, seconds), = [c.args for c in record.call_args_list]
-        self.assertEqual(name, "confirm.swipe")
-        self.assertGreaterEqual(seconds, 0)
+        # A caller that does not opt in (e.g. 兑换码's list swipe, redeem.open_modal) keeps CONFIRM_DEADLINE_S.
+        for deadline, kwargs in ((actions.CONFIRM_DEADLINE_S, {}),
+                                 (actions.SWIPE_CONFIRM_DEADLINE_S, {"deadline": actions.SWIPE_CONFIRM_DEADLINE_S})):
+            rt, patched = self.rt([self.frame(tag=1), self.frame(tag=2)])
+            with patched, patch("time.monotonic", return_value=100.0), patch("performance.record") as record:
+                self.assertTrue(pages.swipe_on_page(rt, "商城", (1070, 640), (1070, 390), duration=1000,
+                                                    accept=lambda f, r: True, **kwargs))
+            (_name, fields), = rt.sent
+            self.assertAlmostEqual(fields["_not_after"], 100.0 + deadline)
+            (name, seconds), = [c.args for c in record.call_args_list]
+            self.assertEqual(name, "confirm.swipe")
+            self.assertGreaterEqual(seconds, 0)
+        # The shop's list and column swipes (shop.swipe) opt in: their accept checks the start pixels on both frames.
+        with patch.object(pages, "swipe_on_page", return_value=True) as swipe:
+            self.assertTrue(shop.swipe(SimpleNamespace(), (1060, 640), (1060, 390), 1000, lambda f, r: True))
+        self.assertEqual(swipe.call_args.kwargs["deadline"], actions.SWIPE_CONFIRM_DEADLINE_S)
         # A tap's confirmation keeps CONFIRM_DEADLINE_S.
         taps = []
         tap_rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=3, _frame_still_valid=Mock(return_value=True),

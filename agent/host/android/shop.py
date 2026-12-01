@@ -731,9 +731,12 @@ def settled(rt, what, source=()):
 
 
 def swipe(rt, begin, end, ms, accept) -> bool:
-    """pages.swipe_on_page on the 商城 page; a tap frame that is not the expected state stops with that frame."""
+    """pages.swipe_on_page on the 商城 page; a tap frame that is not the expected state stops with that frame. Both
+    callers' ``accept`` check the start point's pixels on both frames (blank list background, a dark column gap), so
+    the swipe takes actions.SWIPE_CONFIRM_DEADLINE_S."""
     try:
-        return pages.swipe_on_page(rt, TITLE, begin, end, duration=ms, accept=accept, exact=True)
+        return pages.swipe_on_page(rt, TITLE, begin, end, duration=ms, accept=accept, exact=True,
+                                   deadline=actions.SWIPE_CONFIRM_DEADLINE_S)
     except pages.SwipeMismatch as error:
         raise Stop(str(error), [error.frame]) from error
 

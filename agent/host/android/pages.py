@@ -383,7 +383,8 @@ def once_per_frame(recognize):
     return recognize_once
 
 
-def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: float = .5, exact: bool = False) -> bool:
+def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: float = .5, exact: bool = False,
+                  deadline: float | None = None) -> bool:
     """One swipe from the point ``begin`` to the point ``end`` on the page titled ``title``, with the rules of
     tap_on_page: decided on a fresh focus-confirmed frame that is that page and that ``accept(frame, recognize)``
     takes (the caller's whole expected state, e.g. the list it read, no price band near either point), neither point
@@ -396,9 +397,11 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
 
     On each frame every check runs as before (the whole screen read, the guard at both points, ``accept``), but each
     recognition at most once (once_per_frame: the guard's OCR serves both points, ``accept`` reuses what was already
-    read on that frame). The confirming frame's decision stays valid for actions.SWIPE_CONFIRM_DEADLINE_S, not a
-    tap's CONFIRM_DEADLINE_S; the runner's performance JSON records its confirming side (from that capture's request to
-    the dispatch call, for attempts that reach it) as "confirm.swipe"."""
+    read on that frame). The confirming frame's decision stays valid for ``deadline`` seconds, by default a tap's
+    actions.CONFIRM_DEADLINE_S; only a caller whose ``accept`` checks the start point's own pixels on both frames
+    (blank list background, a dark column gap: the weekly gifts' swipes) passes actions.SWIPE_CONFIRM_DEADLINE_S. The
+    runner's performance JSON records the confirming side (from that capture's request to the dispatch call, for
+    attempts that reach it) as "confirm.swipe"."""
     from host.android.gesture import DecisionExpired
     from performance import record
     from task_control import ForegroundChanged
@@ -419,7 +422,7 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
         if not accept(decided, recognize):
             raise SwipeMismatch(f"「{title}」页面的状态不对，没有滑动", screen, decided, recognize)
         started = time.perf_counter()  # the confirming side: recorded below only for an attempt that is sent
-        not_after = time.monotonic() + actions.SWIPE_CONFIRM_DEADLINE_S
+        not_after = time.monotonic() + (actions.CONFIRM_DEADLINE_S if deadline is None else deadline)
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
