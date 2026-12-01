@@ -29,6 +29,12 @@
     "expected": "^本周限购\\s*\\d+\\s*/\\s*\\d+$",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_ShopColumnText": {
+    "recognition": "OCR",
+    "roi": [0, 90, 150, 565],
+    "expected": ".+",
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_ShopPriceGuard": {
     "recognition": "OCR",
     "roi": [0, 0, 1280, 720],
