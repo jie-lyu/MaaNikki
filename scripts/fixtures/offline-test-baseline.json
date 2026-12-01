@@ -46,7 +46,10 @@
     "ExceptionOutputTests.test_the_exception_line_shown_in_the_ui_is_masked_on_android_only",
     "UidShapedTests.test_uid_shaped_candidate_texts",
     "ScrubTests.test_a_label_in_any_case_is_masked_at_every_android_boundary",
-    "ExceptionOutputTests.test_a_lowercase_label_in_the_exception_line_is_masked_on_android_only"
+    "ExceptionOutputTests.test_a_lowercase_label_in_the_exception_line_is_masked_on_android_only",
+    "ScrubTests.test_underscored_and_d_labels_are_masked_at_every_android_boundary",
+    "ScrubTests.test_underscored_and_d_labels_are_masked_in_the_live_payload_and_the_session_step",
+    "ExceptionOutputTests.test_underscored_and_d_labels_in_the_exception_line_are_masked_on_android_only"
    ],
    "known_failures": [],
    "skips": []

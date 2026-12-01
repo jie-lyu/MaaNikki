@@ -248,7 +248,13 @@ def confirm(rt, binding):
 # keep their own structured fields, which are not passed through scrub (message_log's "timestamp", the failure
 # scene's "time" and image name). The label in any case ("uid123…", "Uid: …", a folder "/logs/uid…/") when no letter
 # precedes it (account narrow review, finding 3; "valid 2024" and "fluid 300" are kept); upper case anywhere, as before.
-UID_LIKE = re.compile(r"(?:UID|LID|(?<![A-Za-z])(?i:uid|lid))[\s:\-]*[0-9]{3,}|" + UID_PREFIX + r"[0-9]{3,}"
+# An underscore between a label of its own (no letter before it, any case) and the digits too ("UID_…", "uid_…":
+# a file or folder name; "GUID_…" is not one), and OCR's lone label D in either case right before 8-10 digits, also
+# after an underscore ("d…", "shot_d….png"), when no letter or digit is on either side (riding review, finding 3); an
+# unlabelled underscored stem keeps its digits as before.
+UID_LIKE = re.compile(r"(?:UID|LID|(?<![A-Za-z])(?i:uid|lid))[\s:\-]*[0-9]{3,}"
+                      r"|(?<![A-Za-z])(?i:uid|lid)_[\s:\-_]*[0-9]{3,}|" + UID_PREFIX + r"[0-9]{3,}"
+                      r"|(?<![0-9A-Za-z])[Dd][\s\-_]?[0-9]{8,10}(?![0-9A-Za-z])"
                       r"|(?<![0-9A-Za-z\-_])[0-9]{8,10}(?![0-9A-Za-z\-_])")
 UID_MASK = "UID ***"
 # A candidate text (a 兑换码) that is a UID or holds one: a UID label with three or more digits, or 8-10 digits not

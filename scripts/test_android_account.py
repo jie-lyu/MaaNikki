@@ -510,6 +510,59 @@ class ScrubTests(unittest.TestCase):
                 self.assertTrue(all(UID_A in text for text in written) and all(UID_A in text for text in shown))
 
 
+    # Riding review, finding 3: an underscore between the label and the digits, and OCR's lone label D in lower case.
+    UNDERSCORED = (f"UID_{UID_A}", f"uid_{UID_A}", f"/logs/UID_{UID_A}/scene.json", f"x_Uid_{UID_A}",
+                   f"d{UID_A}", f"D{UID_A}", f"shot_d{UID_A}.png", f"d-{UID_A}", f"/logs/d{UID_A}/scene.json")
+
+    def live_log(self, backend, uid_text):
+        """Runtime.log(..., live=True) inside a task session: (payloads sent to the UI, session step texts, files
+        written), each holding ``uid_text`` on ``backend``."""
+        import message_log
+        from daily import runtime
+        root = Path(tempfile.mkdtemp())
+        shown, steps = [], []
+        rt = runtime.Runtime.__new__(runtime.Runtime)
+        rt.context = SimpleNamespace(run_task=lambda node, override: shown.append(json.dumps(override,
+                                                                                            ensure_ascii=False)))
+        with patch("host.game_backend", return_value=backend), \
+                patch.object(runtime, "active_session", return_value=SimpleNamespace(set_step_text=steps.append)), \
+                patch.object(message_log, "_DIRECTORY", root / "debug/messages"), \
+                patch.object(runtime.Runtime, "stopped", False, create=True):
+            rt.log(f"读到 {uid_text}", live=True)
+        written = [path.read_text(encoding="utf-8") for path in root.rglob("*") if path.is_file()]
+        return shown, steps, written
+
+    def test_underscored_and_d_labels_are_masked_at_every_android_boundary(self):
+        for text in self.UNDERSCORED:
+            with self.subTest(text=len(text)):
+                self.assertNotIn(UID_A[:5], account.scrub(text))
+                self.assertIn(account.UID_MASK, account.scrub(text))
+        # still kept: a label inside a word, unlabelled (underscored or hyphenated) file stems, item and GUID ids
+        for kept in ("GUID_12345", f"id_{UID_A}", f"ad{UID_A}", f"d{UID_A}ab", f"shot_20261127_{UID_A}.png",
+                     f"item_{UID_A}", "valid 2024", "squid-1234", "20261127_101530.png", "1/12345678-x"):
+            with self.subTest(text=kept):
+                self.assertEqual(account.scrub(kept), kept)
+        for uid_text in self.UNDERSCORED:
+            with self.subTest(text=len(uid_text)):
+                written, shown = self.boundaries("android", uid_text)
+                self.assertTrue(written and shown)
+                for text in (*written, *shown):
+                    self.assertNotIn(UID_A[:5], text)
+                written, shown = self.boundaries("win32", uid_text)
+                self.assertTrue(all(UID_A in text for text in written) and all(UID_A in text for text in shown))
+
+    def test_underscored_and_d_labels_are_masked_in_the_live_payload_and_the_session_step(self):
+        for uid_text in self.UNDERSCORED:
+            with self.subTest(text=len(uid_text)):
+                shown, steps, written = self.live_log("android", uid_text)
+                self.assertTrue(shown and steps and written)
+                self.assertTrue(all("[[LIVE]]" in payload for payload in shown))
+                for text in (*shown, *steps, *written):
+                    self.assertNotIn(UID_A[:5], text)
+                shown, steps, written = self.live_log("win32", uid_text)  # the desktop: as given
+                self.assertTrue(all(UID_A in text for text in (*shown, *steps, *written)))
+
+
 class ExceptionOutputTests(unittest.TestCase):
     def test_a_lowercase_label_in_the_exception_line_is_masked_on_android_only(self):
         # Account narrow review, finding 3: the message_override helper kept a path's /uid<digits>/ folder.
@@ -527,6 +580,25 @@ class ExceptionOutputTests(unittest.TestCase):
                     self.assertIn(account.UID_MASK, shown)
                 else:  # the desktop line, byte for byte as before
                     self.assertIs(shown, line)
+
+    def test_underscored_and_d_labels_in_the_exception_line_are_masked_on_android_only(self):
+        # Riding review, finding 3: a path's UID_<digits> or d<digits> part kept its digits in the override.
+        import registration
+        for part in (f"UID_{UID_A}", f"d{UID_A}"):
+            try:
+                raise PermissionError(13, "Permission denied", f"/logs/{part}/scene.json")
+            except PermissionError as error:
+                line = f"probe 未完成：{error}。"
+            for backend in ("android", "win32"):
+                with self.subTest(part=len(part), backend=backend), \
+                        patch.object(registration, "game_backend", return_value=backend), \
+                        patch("host.game_backend", return_value=backend):
+                    shown = registration._android_redacted(line)
+                    if backend == "android":
+                        self.assertNotIn(UID_A[:5], shown)
+                        self.assertIn(account.UID_MASK, shown)
+                    else:  # the desktop line, byte for byte as before
+                        self.assertIs(shown, line)
 
     def test_registration_tracebacks_are_masked_on_android_only(self):
         import contextlib
