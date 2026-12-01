@@ -296,8 +296,9 @@ def main(argv=None) -> int:
         return 2
     except Exception as error:  # noqa: BLE001 - the message may hold a path or OCR text: its type and the ordinal only
         where = f" at frame {current[0]}" if current[0] is not None else ""
-        kind = getattr(error, "kind", None)  # probe.JudgeFailed: what the judge raised in the probe action
-        what = f"{type(error).__name__} ({kind})" if isinstance(kind, str) else type(error).__name__
+        kind = getattr(error, "kind", None)  # probe.JudgeFailed only: the name of what the judge raised
+        named = type(error).__name__ == "JudgeFailed" and isinstance(kind, str) and kind.isidentifier()
+        what = f"{type(error).__name__} ({kind})" if named else type(error).__name__
         print(f"fresh check stopped{where}: {what} (message not shown)", file=sys.stderr)
         return 2
     return 0
