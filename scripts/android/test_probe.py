@@ -265,7 +265,25 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(probe.covered_fraction((0, 0, 80, 80), [(-10, -10, 200, 200)]), 1.0)
         self.assertAlmostEqual(probe.covered_fraction((0, 0, 80, 80), [(0, 0, 40, 80), (20, 0, 20, 80)]), 0.5)
 
-    def _background(self, *, hud=True, opened=True, quit_dialog=False, calendar=True, fail=()):
+    def _guarded(self, *results):
+        """A stand-in for guarded_attempt (tested on its own in GuardedTapTests): returns ``results`` in turn, raising
+        one that is an exception; the specs it was given are kept in ``self.attempts``."""
+        self.attempts, results = [], list(results)
+
+        def attempt(device, recognizer, spec, *, out, after_ms):
+            self.attempts.append(spec)
+            result = results.pop(0)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+        return mock.patch.object(probe, "guarded_attempt", side_effect=attempt)
+
+    OPENED = (0, {"outcome": "tapped; lift confirmed by the device", "screens": ["hud", "hud"]})
+    CLOSED = (0, {"outcome": "tapped; lift confirmed by the device", "title_match": [True, True]})
+    REFUSED = (1, {"outcome": "refused at decide: x", "title_match": [False]})
+    UNCONFIRMED = (3, {"outcome": "sent: the device did not show this tap's lift", "title_match": [True, True]})
+
+    def _background(self, *, hud=True, quit_dialog=False, calendar=True, fail=(), attempts=None):
         device, controller = self.device(fail=set(fail))
         frames = iter([np.zeros((720, 1280, 3), np.uint8), np.full((720, 1280, 3), 3, np.uint8)])
         device.capture = lambda: next(frames)
@@ -284,23 +302,37 @@ class ProbeTests(unittest.TestCase):
                         out.append({"node": n, "hit": hits[n][0], "box": hits[n][1] if hits[n][0] else None,
                                     "detail": {}})
                 return out
-
-            def run(self, name):
-                return {"node": name, "hit": opened}
         with mock.patch.object(probe, "mac_window_state", return_value={"available": False}), \
-                mock.patch.object(probe.time, "sleep"):
-            return probe.background_sample(device, Recognizer()), controller
+                mock.patch.object(probe.time, "sleep"), self._guarded(*(attempts or (self.OPENED, self.CLOSED))):
+            return probe.background_sample(device, Recognizer(), Path(self.tmp.name) / "frames"), controller
 
-    def test_background_sample_sends_back_only_after_the_calendar_is_recognised(self):
+    def assert_calendar_specs(self, count):
+        expected = [(probe.HudTap, {"action": "calendar"}),
+                    (probe.PageTap, {"title": probe.CALENDAR_TITLE, "back": True})][:count]
+        self.assertEqual([(type(spec), spec.args()) for spec in self.attempts], expected)
+
+    def test_background_sample_opens_and_closes_the_calendar_by_guarded_taps(self):
         sample, controller = self._background()
-        self.assertEqual(controller.events, [("click", 940, 50, 0), ("key", 4)])  # tap above the located label
+        self.assert_calendar_specs(2)
+        self.assertEqual(controller.events, [])  # no raw tap and no BACK key: only the guarded attempts
+        self.assertTrue(sample["tap_ok"] and sample["back_ok"] and sample["calendar_opened"])
         self.assertEqual(sample["change_1s"], 3.0)
-        sample, controller = self._background(opened=False)
-        self.assertEqual(controller.events, [("click", 940, 50, 0)])
-        self.assertFalse(sample["calendar_opened"])
         for kwargs in ({"hud": False}, {"calendar": False}):
             sample, controller = self._background(**kwargs)
-            self.assertEqual(controller.events, [], kwargs)
+            self.assertEqual((controller.events, self.attempts), ([], []), kwargs)
+
+    def test_background_sample_stops_when_a_guarded_tap_refuses(self):
+        sample, controller = self._background(attempts=[self.REFUSED])
+        self.assert_calendar_specs(1)
+        self.assertTrue(sample["stop"])
+        self.assertNotIn("tap_ok", sample)  # nothing was sent
+        self.assertEqual(controller.events, [])
+        sample, controller = self._background(attempts=[self.OPENED, self.REFUSED])
+        self.assert_calendar_specs(2)
+        self.assertTrue(sample["stop"])
+        self.assertFalse(sample["calendar_opened"])
+        self.assertNotIn("back_ok", sample)
+        self.assertEqual(controller.events, [])  # no raw fallback
 
     def test_calendar_shortcut_needs_windows_that_agree(self):
         def recognizer(boxes):
@@ -327,22 +359,21 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(controller.events, [("click", 496, 483, 0)])  # 取消 only
         self.assertTrue(sample["quit_cancelled"])
 
-    def test_background_sample_stops_after_a_failed_tap(self):
-        sample, controller = self._background(fail={"click"})
+    def test_background_sample_stops_after_an_unconfirmed_tap(self):
+        sample, controller = self._background(attempts=[self.UNCONFIRMED])
         self.assertFalse(sample["tap_ok"])
-        self.assertNotIn(("key", 4), controller.events)
+        self.assertTrue(sample["stop"])
+        self.assert_calendar_specs(1)  # the close is never tried
 
-    def _sample_with_states(self, states, *, opened=True, fail=()):
+    def _sample_with_states(self, states, *, attempts=None, fail=()):
         device, controller = self.device(fail=set(fail))
         frames = iter([np.zeros((720, 1280, 3), np.uint8), np.full((720, 1280, 3), 3, np.uint8)])
         device.capture = lambda: next(frames)
-        recognizer = mock.Mock()
-        recognizer.run.return_value = {"hit": opened}
         windows = iter(["before", "after"])
         with mock.patch.object(probe, "hud_state", side_effect=list(states)), \
                 mock.patch.object(probe, "mac_window_state", side_effect=lambda: next(windows)), \
-                mock.patch.object(probe.time, "sleep"):
-            return probe.background_sample(device, recognizer), controller
+                mock.patch.object(probe.time, "sleep"), self._guarded(*(attempts or (self.OPENED, self.CLOSED))):
+            return probe.background_sample(device, mock.Mock(), Path(self.tmp.name) / "frames"), controller
 
     HUD = {"hud": True, "quit_dialog": False, "calendar_icon": [940, 47]}
     QUIT = {"hud": False, "quit_dialog": True, "quit_cancel": [495, 481]}
@@ -374,10 +405,11 @@ class ProbeTests(unittest.TestCase):
         self.assertTrue(sample["stop"])
         self.assertEqual(controller.events, [])
 
-    def test_failed_back_sends_nothing_more(self):
-        sample, controller = self._sample_with_states([self.HUD, self.QUIT], fail={"key"})
+    def test_unconfirmed_back_sends_nothing_more(self):
+        sample, controller = self._sample_with_states([self.HUD], attempts=[self.OPENED, self.UNCONFIRMED])
         self.assertFalse(sample["back_ok"])
-        self.assertEqual([e[0] for e in controller.events], ["click", "key"])
+        self.assertTrue(sample["stop"])
+        self.assertEqual(controller.events, [])  # no hud_state read after it either (one state given)
         self.assertEqual(sample["window_after"], "after")
 
     def test_quit_dismissal_is_confirmed_on_a_fresh_frame(self):
@@ -404,49 +436,50 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(sample["window_after"], "after")
 
     def test_error_after_an_input_keeps_the_sample(self):
-        device_states = [self.HUD]
-        sample, controller = None, None
-        device, controller = self.device()
-        frames = iter([np.zeros((720, 1280, 3), np.uint8), np.full((720, 1280, 3), 3, np.uint8)])
-        device.capture = lambda: next(frames)
-        recognizer = mock.Mock()
-        recognizer.run.return_value = {"hit": True}
-        original_tap = device.tap
-
-        def tap_then_lose_focus(*args):
-            ok = original_tap(*args)
-            controller.focus = FOCUS_LAUNCHER
-            return ok
-        device.tap = tap_then_lose_focus
-        windows = iter(["before", "after"])
-        with mock.patch.object(probe, "hud_state", side_effect=device_states), \
-                mock.patch.object(probe, "mac_window_state", side_effect=lambda: next(windows)), \
-                mock.patch.object(probe.time, "sleep"):
-            sample = probe.background_sample(device, recognizer)
+        sample, controller = self._sample_with_states(
+            [self.HUD], attempts=[self.OPENED, probe.ProbeError("the focused window is 'x', not the game")])
         self.assertTrue(sample["tap_ok"])
         self.assertIn("not the game", sample["error"])
         self.assertTrue(sample["stop"])
         self.assertEqual((sample["window"], sample["window_after"]), ("before", "after"))
-        self.assertNotIn(("key", 4), controller.events)
+        self.assertEqual(controller.events, [])
 
     def test_window_is_recorded_again_after_a_tap_that_did_not_open_the_calendar(self):
-        sample, controller = self._sample_with_states([self.HUD], opened=False)
-        self.assertEqual(controller.events, [("click", 940, 47, 0)])
+        sample, controller = self._sample_with_states([self.HUD], attempts=[self.OPENED, self.REFUSED])
+        self.assertFalse(sample["calendar_opened"])
         self.assertEqual((sample["window"], sample["window_after"]), ("before", "after"))
 
     def test_bgcheck_fails_when_a_release_cannot_be_confirmed(self):
         device, controller = self.device(fail={"up"})
 
-        def sample(device_, recognizer):
+        def sample(device_, recognizer, frames):
             device_.held.add(0)  # e.g. an interrupted click
             return {"time": "t", "window": {}}
         args = probe.build_parser().parse_args(["bgcheck", "--purpose", "t", "--out", str(Path(self.tmp.name) / "b.jsonl"),
                                                 "--samples", "3", "--interval", "0"])
         with mock.patch.object(probe, "connect", return_value=device), mock.patch.object(probe, "Recognizer"), \
-                mock.patch.object(probe, "background_sample", side_effect=sample), \
+                mock.patch.object(probe, "device_lock"), mock.patch.object(probe, "background_sample", side_effect=sample), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(probe.cmd_bgcheck(args), 2)
         self.assertEqual(len((Path(self.tmp.name) / "b.jsonl").read_text().splitlines()), 1)  # stopped after one
+
+    def test_bgcheck_holds_the_device_lock_and_gives_the_guarded_taps_both_layers(self):
+        out = Path(self.tmp.name) / "b.jsonl"
+        args = probe.build_parser().parse_args(["--serial", "s", "bgcheck", "--purpose", "t", "--out", str(out)])
+        seen = []
+        device = mock.Mock(held=set(), release_all=mock.Mock(return_value=[]))
+        with mock.patch.object(probe, "device_lock") as lock, \
+                mock.patch.object(probe, "connect", return_value=device) as connect, \
+                mock.patch.object(probe, "Recognizer") as make, \
+                mock.patch.object(probe, "background_sample",
+                                  side_effect=lambda d, r, frames: seen.append(frames) or {"stop": True}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(probe.cmd_bgcheck(args), 1)
+        lock.assert_called_once_with("s")
+        lock.return_value.close.assert_called_once()
+        self.assertTrue(make.call_args.kwargs["android_layer"])
+        self.assertEqual(seen, [out.parent / "b-frames"])
+        connect.assert_called_once()
 
     def test_bgcheck_refuses_raw_frames(self):
         args = probe.build_parser().parse_args(["--raw", "bgcheck", "--purpose", "t", "--out", "x"])
@@ -747,6 +780,38 @@ class GuardedTapTests(unittest.TestCase):
         self.assertTrue(all(r["purpose"] == "survey test" for r in log))
         self.assertTrue(log[-1]["ok"])
         self.assert_no_ocr_text()
+
+    def test_nothing_is_sent_past_the_confirmation_deadline(self):
+        with mock.patch.object(probe, "CONFIRM_DEADLINE_S", -1):  # any wait is past it
+            status = self.hudtap([self.hud(), self.hud()])
+        self.assertEqual(status, probe.STATUS_REFUSED)
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.record["refused_at"], "deadline")
+        self.assertEqual(self.controller.reads, 2)  # checked after the pre-tap touch reading
+        self.assertIn("confirm_to_send_ms", self.record)
+        self.out = self.root / "in time"
+        self.assertEqual(self.hudtap([self.hud(), self.hud()]), 0, self.stderr)
+        self.assertLessEqual(self.record["confirm_to_send_ms"], probe.CONFIRM_DEADLINE_S * 1000)
+
+    def test_bgcheck_sample_opens_and_closes_the_calendar_through_the_guarded_path(self):
+        hud = {"hud": True, "quit_dialog": False, "calendar_icon": [940, 47]}
+        frames = [self.hud(), self.hud(), self.page(title="奇想日历"), self.page(title="奇想日历")]
+        controller = TouchController([touch_dump(), touch_dump(), touch_dump(events=OWN_TAP),  # the open
+                                      touch_dump(events=OWN_TAP), touch_dump(events=OWN_TAP),  # the close
+                                      touch_dump(events=OWN_TAP + (("DOWN", 3000), ("UP", 3050)))])
+        device = probe.Device(controller, probe.InputLog(self.log_path, "bgcheck test"))
+        self.controller, recognizer = controller, FakeRecognizer(frames)
+        with mock.patch.object(probe, "hud_state", side_effect=[hud, hud]), \
+                mock.patch.object(probe, "mac_window_state", return_value={}), \
+                mock.patch.object(probe.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            sample = probe.background_sample(device, recognizer, self.out)
+        self.assertEqual(self.clicks(), [("click", *SHOP_POINT, 0), ("click", 37 + 19, 22 + 19, 0)])
+        self.assertTrue(sample["tap_ok"] and sample["back_ok"] and sample["calendar_opened"], sample)
+        self.assertNotIn("stop", sample)
+        records = [json.loads(line) for line in (self.out / probe.ATTEMPTS_FILE).read_text("utf-8").splitlines()]
+        self.assertEqual([(r["command"], r["purpose"]) for r in records],
+                         [("hudtap", "bgcheck test"), ("pagetap", "bgcheck test")])
+        self.assertEqual(records[1]["args"], {"title": probe.CALENDAR_TITLE, "back": True})
 
     def test_pagetap_refuses_a_title_that_differs_on_the_confirming_frame(self):
         for name, fresh in (("same prefix, other title", self.page(title="测试页面 8/300")),

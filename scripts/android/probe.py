@@ -24,11 +24,14 @@ the check and the dispatch, and a touchable overlay can take a tap while the gam
     python -I scripts/android/probe.py bgcheck --out FILE.jsonl --purpose TEXT [--samples N --interval S]
     python -I scripts/android/probe.py fix --map ID --hint X Y (--frame PNG ... | --live)   (no input)
 
-`tap` sends a raw tap. `hudtap` and `pagetap` send one tap only under the agent's rules (guarded_tap): decided on a
+`tap`, `swipe`, `key`, `text` and `steps`/`gesture` send what the caller gives at the caller's coordinates, with no
+frame decision; they are not used in surveys. `hudtap` and `pagetap` send one tap only under the agent's rules (guarded_tap): decided on a
 current frame and confirmed on a fresh one (the agent's screen reading, exposed-control check and target tolerance),
 no forbidden word within the guard's margin on either, focus checked, nothing held on the device before, every contact
 released in a finally, and the lift confirmed by the device (`dumpsys input`: nothing held and this tap's own injected
-UP); they hold the emulator's device lock (the runner's and the client's) and save the frames they decided on.
+UP), sent no later than CONFIRM_DEADLINE_S after the confirming capture; they hold the emulator's device lock (the
+runner's and the client's) and save the frames they decided on. `bgcheck` opens and closes 奇想日历 through the same
+guarded taps (hudtap calendar, then pagetap on the 奇想日历 back arrow) and stops at the first refusal.
 
 Coordinates are in the agent's frame, whose short side is 720 (1280x720 on a 16:9 device; the controller scales
 them to the device) unless
@@ -1050,12 +1053,18 @@ def frame_change(a, b) -> float:
     return float(cv2.absdiff(a, b).mean())
 
 
-def background_sample(device: Device, recognizer) -> dict:
+CALENDAR_TITLE = "奇想日历"  # the calendar page's title (host.android.daily.CALENDAR)
+BGCHECK_AFTER_MS = 1500  # the wait after each guarded tap before its after frame (and before the next decision)
+
+
+def background_sample(device: Device, recognizer, frames: Path | None = None) -> dict:
     """One measurement: window state, frame freshness, and (from the HUD only) a harmless input with an unambiguous
-    result: open 奇想日历 by its shortcut, and close it with BACK only once the calendar page is recognised. The quit
-    dialog is a guard: wherever it is seen, its 取消 is tapped, its dismissal is checked on a fresh frame, and nothing
-    else is sent. Stops sending at the first input that fails. Whenever input was attempted, the window state is
-    recorded again afterwards."""
+    result: open 奇想日历 by its shortcut and close it by its back arrow, each as one guarded tap (guarded_attempt:
+    hudtap's and pagetap's rules, two frames, the exposed-control check, the forbidden-word guard, the device-confirmed
+    lift; their frames and records under ``frames``). A refusal or an unconfirmed tap stops input (``stop``), never
+    followed by a raw tap. The quit dialog is a guard: wherever it is seen, its 取消 is tapped, its dismissal is checked
+    on a fresh frame, and nothing else is sent. Whenever input was attempted, the window state is recorded again
+    afterwards."""
     sample = {"time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "window": mac_window_state()}
     started = time.perf_counter()
     first = device.capture()
@@ -1070,7 +1079,7 @@ def background_sample(device: Device, recognizer) -> dict:
     # also repeat, so a zero here is a question, not proof of staleness.
     sample["change_1s"] = round(frame_change(first, second), 2)
     try:
-        _sample_input(device, recognizer, sample)
+        _sample_input(device, recognizer, sample, frames)
     except ProbeError as error:  # e.g. focus left the game after an input: keep what was done, stop sending
         sample.update(error=str(error), stop=True)
     finally:
@@ -1079,7 +1088,12 @@ def background_sample(device: Device, recognizer) -> dict:
     return sample
 
 
-def _sample_input(device: Device, recognizer, sample: dict) -> None:
+def _attempt_summary(status: int, record: dict) -> dict:
+    return {"status": status, "outcome": record.get("outcome"), "screens": record.get("screens"),
+            "point": record.get("point"), "touch": record.get("touch")}
+
+
+def _sample_input(device: Device, recognizer, sample: dict, frames: Path | None) -> None:
     state = hud_state(recognizer)
     sample.update(hud=state["hud"], quit_dialog=state["quit_dialog"])
     if "guard_error" in state:
@@ -1091,21 +1105,28 @@ def _sample_input(device: Device, recognizer, sample: dict) -> None:
     if not state["hud"] or "calendar_icon" not in state:
         sample["input"] = "skipped: the open-world HUD or its 奇想日历 shortcut is not showing"
         return
-    sample["tap"] = state["calendar_icon"]
-    sample["tap_ok"] = device.tap(*state["calendar_icon"])
+    if frames is None:
+        raise ProbeError("no frames directory for the guarded taps")
+    status, record = guarded_attempt(device, recognizer, HudTap("calendar"), out=frames, after_ms=BGCHECK_AFTER_MS)
+    sample["open"] = _attempt_summary(status, record)
+    if status == STATUS_REFUSED:
+        sample.update(input="the guarded 奇想日历 tap refused; nothing sent", stop=True)
+        return
+    sample["tap_ok"] = status == 0
     if not sample["tap_ok"]:
-        sample["input"] = "the tap failed; nothing else sent"
+        sample.update(input="the 奇想日历 tap or its lift was not confirmed; nothing else sent", stop=True)
         return
-    time.sleep(1.5)
-    sample["calendar_opened"] = recognizer.run("MaaNikki_CalendarReady")["hit"]
-    if not sample["calendar_opened"]:
-        sample["input"] = "the tap did not open the calendar; nothing else sent"
+    status, record = guarded_attempt(device, recognizer, PageTap(CALENDAR_TITLE, True, None), out=frames,
+                                     after_ms=BGCHECK_AFTER_MS)
+    sample["close"] = _attempt_summary(status, record)
+    sample["calendar_opened"] = bool((record.get("title_match") or [False])[0])
+    if status == STATUS_REFUSED:
+        sample.update(input="the guarded back-arrow tap on 奇想日历 refused; nothing else sent", stop=True)
         return
-    sample["back_ok"] = device.key(4)
+    sample["back_ok"] = status == 0
     if not sample["back_ok"]:
-        sample["input"] = "BACK failed; nothing else sent"
+        sample.update(input="the back-arrow tap or its lift was not confirmed; nothing else sent", stop=True)
         return
-    time.sleep(1.5)
     after = hud_state(recognizer)
     sample.update(hud_after=after["hud"], quit_dialog_after=after["quit_dialog"])
     if "guard_error" in after:
@@ -1224,6 +1245,11 @@ RELEASE_READS, RELEASE_PAUSE_S = 6, .15
 GUARD_UNCHECKED = "检查不了要点的地方附近有没有危险按钮"  # what pages' guards return when their OCR could not run
 ATTEMPTS_FILE = "attempts.jsonl"
 STATUS_REFUSED, STATUS_UNCONFIRMED = 1, 3  # nothing sent; sent but the tap or its lift was not confirmed
+# The longest time from the confirming capture to the dispatch (checked right before Device.tap, after the pre-tap
+# touch reading). Not measured yet: it covers the rest of the confirming frame's recognition (the screen reading, the
+# exposed-control check, the full-frame forbidden-word OCR), saving that frame and one `dumpsys input` read; each attempt
+# records confirm_to_send_ms so the first device session can set it from the real figure.
+CONFIRM_DEADLINE_S = 3.0
 
 
 class TapRefused(ProbeError):
@@ -1439,26 +1465,31 @@ class PageTap:
 
 
 def guarded_tap(device: Device, recognizer, args, spec) -> int:
+    """The exit status of one guarded_attempt with --out and --after-ms."""
+    return guarded_attempt(device, recognizer, spec, out=Path(args.out), after_ms=args.after_ms)[0]
+
+
+def guarded_attempt(device: Device, recognizer, spec, *, out: Path, after_ms: int) -> tuple[int, dict]:
     """One tap decided and confirmed by ``spec`` (HudTap, PageTap) under the agent's rules, sent only when every check
-    passes; returns the exit status (0 tapped and lift confirmed, STATUS_REFUSED nothing sent, STATUS_UNCONFIRMED sent
-    but the tap failed or the device did not show its lift).
+    passes; returns the status (0 tapped and lift confirmed, STATUS_REFUSED nothing sent, STATUS_UNCONFIRMED sent but
+    the tap failed or the device did not show its lift) and the attempt's record. The purpose is the input log's.
 
     In order: a device touch reading with nothing held; focus; the deciding frame (spec.decide, guard clear); focus;
     a fresh confirming frame (spec.confirm, guard clear); a device touch reading with nothing held (its latest event
-    is the baseline); one tap at touch_point(confirmed target) (Device.tap: focus checked again, logged with the
+    is the baseline); no more than CONFIRM_DEADLINE_S since the confirming capture; one tap at touch_point(confirmed target) (Device.tap: focus checked again, logged with the
     purpose), every contact released in ``finally``; the device must then show nothing held and an injected UP newer
-    than the baseline; only then, after --after-ms, an after frame. The deciding, confirming and after frames are saved
-    under --out and one JSON line per attempt is appended to --out/attempts.jsonl (kinds, the target, guard labels,
+    than the baseline; only then, after ``after_ms``, an after frame. The deciding, confirming and after frames are saved
+    under ``out`` and one JSON line per attempt is appended to ``out``/attempts.jsonl (kinds, the target, guard labels,
     touch states, outcome; no OCR text). Nothing is captured or decided while a contact of this tap may be down."""
     import cv2
 
     m = _android()
-    out = Path(args.out)
+    out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     now = dt.datetime.now().astimezone()
     stamp = f"{now.strftime('%Y%m%d-%H%M%S-%f')[:-3]}-{spec.command}"
     record = {"time": now.isoformat(timespec="milliseconds"), "command": spec.command, "args": spec.args(),
-              "purpose": args.purpose, "screens": [], "guard": [], "target": None, "point": None, "touch": {},
+              "purpose": device.log.purpose, "screens": [], "guard": [], "target": None, "point": None, "touch": {},
               "frames": {}, "outcome": None}
 
     def save(name, frame):
@@ -1499,10 +1530,22 @@ def guarded_tap(device: Device, recognizer, args, spec) -> int:
         free("before_decide")
         decided = frame("decide", spec.decide)
         record["target"] = decided["target"]
-        confirmed = frame("confirm", lambda recognize: spec.confirm(recognize, decided))
+        captured = []
+
+        def confirm(recognize):  # called right after the confirming capture, inside the probe action
+            captured.append(time.monotonic())
+            return spec.confirm(recognize, decided)
+        confirmed = frame("confirm", confirm)
         baseline = free("before_tap")
         point = [int(v) for v in m.touch_point(list(confirmed["target"]))]
         record["point"] = point
+        # The confirmation's deadline, after every other check and right before the dispatch: a frame that old may no
+        # longer show the screen (the agent's runtime gets the same rule).
+        waited = time.monotonic() - captured[0]
+        record["confirm_to_send_ms"] = round(waited * 1000)
+        if waited > CONFIRM_DEADLINE_S:
+            raise TapRefused(f"{record['confirm_to_send_ms']} ms passed since the confirming capture "
+                             f"(more than {CONFIRM_DEADLINE_S} s)", "deadline")
         tapped, failed = False, []
         try:
             sent = True
@@ -1522,7 +1565,7 @@ def guarded_tap(device: Device, recognizer, args, spec) -> int:
                 (f"contacts {failed} not released; " if failed else "") + \
                 ("lift confirmed by the device" if lifted else "the device did not show this tap's lift")
         else:
-            time.sleep(args.after_ms / 1000)
+            time.sleep(after_ms / 1000)
             save("after", device.capture())
             status, record["outcome"] = 0, "tapped; lift confirmed by the device"
     except TapRefused as error:
@@ -1545,7 +1588,7 @@ def guarded_tap(device: Device, recognizer, args, spec) -> int:
         print(json.dumps(record, ensure_ascii=False), flush=True)
         if status:
             print(f"error: {record['outcome']}", file=sys.stderr, flush=True)
-    return status
+    return status, record
 
 
 def _runner_module():
@@ -1559,17 +1602,23 @@ def _runner_module():
     return runner
 
 
+def device_lock(serial: str):
+    """The emulator's host-wide device lock (runner.take_device_lock, the one the runner and the client take), held
+    until the returned handle is closed; ProbeError when another process holds it."""
+    runner = _runner_module()
+    try:
+        return runner.take_device_lock(serial)
+    except runner.RunnerError as error:
+        raise ProbeError(str(error)) from None
+
+
 def _guarded_command(args, spec) -> int:
     """Hold the emulator's host-wide device lock (the one the runner and the client take: no guarded tap while either
     drives this emulator), connect, and run one guarded tap with one recognizer (both layers, as the client)."""
     if args.raw:
         raise ProbeError(f"{spec.command} decides on the 720p frame the agent's checks assume; drop --raw")
     check_duration(args.after_ms)
-    runner = _runner_module()
-    try:
-        lock = runner.take_device_lock(args.serial)
-    except runner.RunnerError as error:
-        raise ProbeError(str(error)) from None
+    lock = device_lock(args.serial)
     try:
         device = connect(args)
         recognizer = Recognizer(device.controller, android_layer=True)
@@ -1631,21 +1680,31 @@ def cmd_steps(args) -> int:
 def cmd_bgcheck(args) -> int:
     """Sample the emulator window's state over time, with freshness and a harmless input each time (JSON lines).
 
-    Stops, with a failing exit status, when a contact may still be held, an input failed, or the quit dialog could
-    not be cancelled."""
+    Holds the emulator's device lock. Stops, with a failing exit status, when a contact may still be held, a guarded
+    tap refused or was not confirmed, an input failed, or the quit dialog could not be cancelled. The guarded taps'
+    frames and records go to OUT's folder, under <OUT stem>-frames/."""
     if args.raw:
         raise ProbeError("bgcheck works on the 720p frame its coordinates and checks assume; drop --raw")
+    lock = device_lock(args.serial)
+    try:
+        return _bgcheck(args)
+    finally:
+        lock.close()
+
+
+def _bgcheck(args) -> int:
     device = connect(args)
-    recognizer = Recognizer(device.controller)
+    recognizer = Recognizer(device.controller, android_layer=True)  # the guarded taps need both layers
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    frames = out.parent / f"{out.stem}-frames"  # the guarded taps' frames and attempts.jsonl
     status = 0
     try:
         for index in range(args.samples):
             if index:
                 time.sleep(args.interval)
             try:
-                sample = background_sample(device, recognizer)
+                sample = background_sample(device, recognizer, frames)
             except ProbeError as error:  # e.g. focus left the game: record it and stop sending
                 sample = {"time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                           "window": mac_window_state(), "error": str(error), "stop": True}
