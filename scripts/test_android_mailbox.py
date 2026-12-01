@@ -1,6 +1,7 @@
 """Android 邮件 flow (agent/host/android/mailbox.py) and page taps (pages.py): python scripts/test_android_mailbox.py"""
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 import json
 import os
@@ -85,6 +86,9 @@ HUD = Screen("hud", {"duck": [30, 18, 54, 54]})
 QUIT = Screen("quit_dialog", {"cancel": [430, 460, 130, 50]})
 BLANK = Screen("unknown", reason="认不出当前画面")  # with no node recognised on it: a transition
 ARROW = {actions.BACK_ARROW: hit([37, 22, 40, 40])}
+# A page fading in (game 3.0, session 2: the 美鸭梨 menu ~0.6 s after the duck tap): its back arrow matched but dimmed
+# (BACK_ARROW_LIT misses), nothing else recognised.
+FADING = (Screen("unknown", reason="返回箭头被压暗了"), ARROW)
 # The start's look at the HUD, then the strict duck tap's look, deciding and confirming frames (all the HUD).
 DUCK = [(HUD, {})] * 4
 
@@ -261,6 +265,24 @@ class MailboxTests(unittest.TestCase):
                 self.assertIn(rt.served[-1][1].kind, ("page", "quit_dialog"))
                 self.assertTrue(any("不该出现的画面" in line for line in rt.logs), rt.logs)
 
+    def test_the_menu_fading_in_after_the_duck_tap_is_waited_through_briefly(self):
+        result, rt = self.play(DUCK + [FADING, FADING, self.menu(), self.menu(), self.menu(), self.mail("disabled"),
+                                self.mail("disabled"), self.mail("disabled"), self.mail("disabled"),
+                                self.mail("disabled"), self.menu(), self.menu(), self.menu(), (HUD, {})])
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
+        # Past pages.FADE_ALLOWANCE a dimmed page may be a dialog: it stops with that frame, nothing more sent.
+        with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            result, rt = self.play(DUCK + [FADING] * 6 + [self.menu()])
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58)])
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.served[-1][0])
+        self.assertEqual(rt.served[-1][1].kind, "unknown")
+        # Opening the mail page allows no fade (none seen there): a dimmed frame stops at once.
+        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), FADING, self.mail("disabled")])
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
+
     def test_an_unclear_button_stops_without_a_claim_or_navigation(self):
         result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), self.mail("odd")])
         self.assertFalse(result)
@@ -335,6 +357,27 @@ class MailboxTests(unittest.TestCase):
         with scripted(rt):
             self.assertFalse(mailbox.back_from_mail(rt))
         self.assertEqual(rt.clicks, [])
+
+
+class FadingTests(unittest.TestCase):
+    """pages.fading: only an unknown screen whose one landmark (back arrow or duck) is matched but dimmed."""
+
+    def fading(self, screen, nodes):
+        return pages.fading(screen, lambda node, override=None: nodes.get(node, MISS))
+
+    def test_a_dimmed_arrow_or_duck_alone(self):
+        unknown = Screen("unknown", reason="")
+        duck = {actions.HUD_DUCK: hit([30, 18, 54, 54])}
+        self.assertTrue(self.fading(unknown, ARROW))
+        self.assertTrue(self.fading(unknown, duck))
+        self.assertFalse(self.fading(unknown, {**ARROW, actions.BACK_ARROW_LIT: hit([37, 22, 40, 40])}))  # lit
+        self.assertFalse(self.fading(unknown, {**duck, actions.HUD_DUCK_LIT: hit([30, 18, 54, 54])}))
+        self.assertFalse(self.fading(unknown, {**ARROW, **duck}))  # both: not one page or the HUD
+        self.assertFalse(self.fading(unknown, {}))                  # nothing: pages.nothing_recognised's case
+        for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):  # a dialog's own mark
+            self.assertFalse(self.fading(unknown, {**ARROW, node: hit([500, 200, 40, 40])}), node)
+        self.assertFalse(self.fading(page("美鸭梨"), ARROW))       # a recognised screen is not fading
+        self.assertFalse(pages.fading(unknown, lambda node, override=None: None))  # checks that could not run
 
 
 class HudEntryTests(unittest.TestCase):

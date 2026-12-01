@@ -15,7 +15,7 @@ from host.android import actions
 FORBIDDEN = "MaaNikki_Android_Forbidden"
 FORBIDDEN_MARGIN = 40  # pixels around the tap point that may not hold a forbidden word
 # The words of MaaNikki_Android_Forbidden's ``expected`` (a test keeps the two equal), to locate a word inside a row.
-FORBIDDEN_WORDS = "删除|购买|充值|共鸣|确认退出|解锁.*颂歌|恢复默认|¥|￥|兑换钻石|获取|开通|退出登录|切换账号|注销"
+FORBIDDEN_WORDS = "删除|购买|充值|共鸣|确认退出|解锁.*颂歌|悠远颂歌|恢复默认|¥|￥|兑换钻石|获取|开通|退出登录|切换账号|注销"
 HUD_LABELS = tuple(actions.HUD_ROW_TEXT.split("|"))
 
 
@@ -88,14 +88,16 @@ def is_exactly(screen, title: str) -> bool:
     return screen is not None and screen.kind == "page" and same_title(screen.title, title)
 
 
-def wait_screen(rt, what: str, done, source, seconds: float, step: float = .4):
+def wait_screen(rt, what: str, done, source, seconds: float, step: float = .4, fade: float = 0):
     """Poll fresh valid frames until ``done(screen, frame, recognize)`` holds and return ``(screen, frame,
     recognize)``. Frames that ``source`` takes (the screen being left) and frames on which nothing at all is
-    recognised yet (a transition) are waited through up to ``seconds``; any other frame (another page, the quit
+    recognised yet (a transition) are waited through up to ``seconds``; frames of a page or the HUD fading
+    (``fading``) only within ``fade`` seconds of the start (none by default); any other frame (another page, the quit
     dialog, a popup, ...) raises FrameMismatch with that frame at once, and so does the time running out (with the
     last frame). None when the run stopped."""
     import time
-    deadline = time.monotonic() + seconds
+    start = time.monotonic()
+    deadline = start + seconds
     while not rt.stopped:
         screen, frame, recognize = screen_now(rt)
         if frame is None:
@@ -103,7 +105,8 @@ def wait_screen(rt, what: str, done, source, seconds: float, step: float = .4):
         if rt._frame_still_valid(frame):
             if done(screen, frame, recognize):
                 return screen, frame, recognize
-            if not (source(screen, frame, recognize) or nothing_recognised(screen, recognize)):
+            faded = fade > 0 and time.monotonic() - start <= fade and fading(screen, recognize)
+            if not (source(screen, frame, recognize) or nothing_recognised(screen, recognize) or faded):
                 raise FrameMismatch(f"{what}时出现了不该出现的画面", screen, frame, recognize)
             if time.monotonic() >= deadline:
                 raise FrameMismatch(f"{what}超时", screen, frame, recognize)
@@ -122,6 +125,30 @@ def nothing_recognised(screen, recognize) -> bool:
         if result is None or actions._hit(result):
             return False
     return True
+
+
+FADE_ALLOWANCE = 1.5  # seconds after a tap that a page or the HUD may still be fading (fading), where a task allows it
+
+
+def fading(screen, recognize) -> bool:
+    """An unrecognised screen that is a page or the HUD fading in or out, positively: the quit and modal checks ran
+    and found nothing, exactly one of the duck and the back arrow is matched and it is dimmed (its lit check ran and
+    missed). Game 3.0 device frames ~0.6 s after a tap show this (session 2: HUD -> 美鸭梨 with the menu's arrow and
+    title still faint, 奇想日历 -> 每日灵感 likewise, HUD -> 商城 with the HUD dimming as the shop loads). A dialog over a
+    page dims it the same way, so a task waits through such frames only briefly right after its tap (``fade``) and
+    never decides a tap on one; read_screen keeps them unknown."""
+    if screen is None or screen.kind != "unknown":
+        return False
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return False
+    duck, arrow = recognize(actions.HUD_DUCK), recognize(actions.BACK_ARROW)
+    if duck is None or arrow is None or actions._hit(duck) == actions._hit(arrow):
+        return False
+    found, lit = (duck, actions.HUD_DUCK_LIT) if actions._hit(duck) else (arrow, actions.BACK_ARROW_LIT)
+    result = recognize(lit, {"roi": actions._box(found)})
+    return result is not None and not actions._hit(result)
 
 
 def is_modal(screen, title: str) -> bool:

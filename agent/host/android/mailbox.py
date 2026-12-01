@@ -84,7 +84,9 @@ def run(rt) -> bool:
         if not pages.tap_duck(rt):
             return False
         # Each wait stops at once on a recognised screen that is neither the one being left nor the one expected.
-        if pages.wait_screen(rt, "打开美鸭梨菜单", _menu, lambda s, f, r: s.kind == "hud", 5) is None:
+        # Game 3.0: ~0.6 s after the duck tap the menu may still be fading in (its arrow dimmed; device session 2).
+        if pages.wait_screen(rt, "打开美鸭梨菜单", _menu, lambda s, f, r: s.kind == "hud", 5,
+                             fade=pages.FADE_ALLOWANCE) is None:
             return False
         if not pages.tap_on_page(rt, MENU, MENU_MAIL, exact=True):
             return False

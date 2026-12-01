@@ -29,10 +29,18 @@
     "expected": "^每日4点刷新$",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_DailyScorePointer": {
+    "recognition": "TemplateMatch",
+    "template": "android/daily_score_pointer.png",
+    "roi": [1126, 120, 60, 350],
+    "threshold": 0.8,
+    "green_mask": true,
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_DailyScore": {
     "recognition": "OCR",
-    "roi": [1170, 510, 60, 35],
-    "expected": "^(0|[1-5]00)$",
+    "roi": [1086, 120, 60, 350],
+    "expected": "^[1-5]00$",
     "action": "DoNothing"
   },
   "MaaNikki_Android_DailyCircleLit": {

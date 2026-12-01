@@ -251,6 +251,7 @@
     "FlowTests.test_nothing_lit_taps_only_the_way_there_and_back",
     "FlowTests.test_the_frame_the_back_arrow_leads_to_is_checked",
     "FlowTests.test_the_other_tab_does_not_authorise_the_daily_back_arrow",
+    "FlowTests.test_the_page_fading_in_after_the_card_tap_is_waited_through_briefly",
     "FlowTests.test_the_page_opening_on_the_other_tab_switches_once",
     "FlowTests.test_the_way_back_at_the_start_keeps_to_the_tab_it_saw",
     "FrameworkTests.test_the_daily_pages_targets_states_and_guards",
@@ -258,7 +259,10 @@
     "LookTests.test_circle_looks_on_the_device_crops",
     "LookTests.test_tabs_and_content",
     "LookTests.test_the_page_beneath_the_layer",
-    "LookTests.test_the_score_must_agree_with_the_circles"
+    "LookTests.test_the_score_must_agree_with_the_circles",
+    "ScoreTests.test_digits_that_do_not_fit_the_pointer_are_no_score",
+    "ScoreTests.test_no_pointer_is_zero_and_a_check_that_could_not_run_is_no_score",
+    "ScoreTests.test_the_digits_just_left_of_the_pointer"
    ],
    "known_failures": [],
    "skips": []
@@ -354,6 +358,7 @@
   },
   "test_android_mailbox.py": {
    "tests": [
+    "FadingTests.test_a_dimmed_arrow_or_duck_alone",
     "FrameworkTests.test_the_mail_page_is_one_page_whatever_spacing_ocr_reads_in_its_title",
     "HudEntryTests.test_a_quit_dialog_read_first_on_the_confirming_frame_is_final",
     "HudEntryTests.test_the_duck_is_guarded_around_the_whole_icon_on_both_frames",
@@ -369,6 +374,7 @@
     "MailboxTests.test_another_screen_after_claiming_stops_at_once_with_that_frame",
     "MailboxTests.test_button_states",
     "MailboxTests.test_starting_on_the_mail_page_leaves_it_through_its_back_arrow",
+    "MailboxTests.test_the_menu_fading_in_after_the_duck_tap_is_waited_through_briefly",
     "MailboxTests.test_the_quit_dialog_on_the_confirming_frame_of_the_first_back_arrow_stops",
     "MailboxTests.test_the_way_back_only_leaves_mail_and_menu_pages",
     "PageTapTests.test_a_deciding_frame_that_is_not_the_page_is_carried_out",

@@ -554,7 +554,7 @@ class ResourceTests(unittest.TestCase):
         self.assertFalse(claim.search("领取") or claim.search("领取全部"))
         mail = json.loads((ROOT / "resource_android/pipeline/android_mailbox.json").read_text(encoding="utf-8"))
         forbidden = re.compile(mail[pages.FORBIDDEN]["expected"])
-        for text in ("解锁悠远颂歌", "购买等级", "全部恢复默认", "恢复默认图像", "¥6", "￥396¥298", "星石获取",
+        for text in ("解锁悠远颂歌", "查看悠远颂歌", "购买等级", "全部恢复默认", "恢复默认图像", "¥6", "￥396¥298", "星石获取",
                      "品获取萦雪", "兑换钻石", "开通", "删除已读", "共鸣"):
             self.assertTrue(forbidden.search(text), text)
         for text in ("键领取", "一键领取", "旅行任务", "旅行秘宝", "本周任务", "领取全部", "奇迹之旅", "乐园构想",
@@ -581,7 +581,8 @@ crop = lambda name: cv2.imread(str(fixtures / name))
 # UID-free crops of device frames, put back where they were (1280x720).
 title, subtabs, rows = crop("monthly_title.png"), crop("monthly_task_subtabs.png"), crop("monthly_treasure_rows.png")
 tabs = {"task": crop("monthly_tabs_task.png"), "treasure": crop("monthly_tabs_treasure.png")}
-bottom = {"gold": crop("monthly_bottom_task.png"), "none": crop("monthly_bottom_treasure.png")}
+bottom = {"gold": crop("monthly_bottom_task.png"), "none": crop("monthly_bottom_treasure.png"),
+          "gold 3.0": crop("monthly_bottom_task_30.png")}  # game 3.0 (session 2): 「查看悠远颂歌」 at the bottom right
 layer_title, layer_hint = crop("reward_layer_title.png"), crop("reward_layer_hint.png")  # 「恭喜获得」, device run 1
 templates = repo / "resource_android/image/android"
 under_title = cv2.imread(str(templates / "monthly_layer_title.png"))    # the page blurred under the layer, run 1
@@ -592,7 +593,8 @@ paid = bottom["gold"][17:59, 338:540]                                    # 「�
 frames = {}
 for name, tab, button in (("task claimable", "task", "gold"), ("treasure nothing", "treasure", "none"),
                           ("task button gone", "task", "none"), ("treasure with gold", "treasure", "gold"),
-                          ("dimmed task", "task", "gold"), ("reward layer", "treasure", "gold")):
+                          ("dimmed task", "task", "gold"), ("reward layer", "treasure", "gold"),
+                          ("task claimable 3.0", "task", "gold 3.0")):
     frame = np.full((720, 1280, 3), 90, np.uint8)
     marks = [(title, 0, 0), (tabs[tab], 0, 120), (bottom[button], 640, 615)]
     marks.append((subtabs, 170, 195) if tab == "task" else (rows, 160, 290))
@@ -730,7 +732,7 @@ class FrameworkTests(unittest.TestCase):
                          {"task claimable": ["task", "enabled"], "treasure nothing": ["treasure", "none"],
                           "task button gone": ["task", "none"], "treasure with gold": ["treasure", "enabled"],
                           "dimmed task": None, "reward layer": None, "layer over settings": None,
-                          "layer over settings with unlock corner": None})
+                          "layer over settings with unlock corner": None, "task claimable 3.0": ["task", "enabled"]})
         self.assertEqual({name: value["layer"] for name, value in outcome.items()},
                          {name: name == "reward layer" for name in outcome})
         self.assertEqual({value["dismiss_refused"] for value in outcome.values()}, {None})
@@ -749,6 +751,13 @@ class FrameworkTests(unittest.TestCase):
         self.assertIn("解锁悠远颂歌", claimable["forbidden"])
         self.assertEqual(claimable["beside_unlock"], "解锁悠远颂歌")
         self.assertNotIn("claim", outcome["treasure nothing"]["taps"])
+        # Game 3.0 (session 2): the paid pass's button reads 「查看悠远颂歌」; the guard still sees it, not the claim.
+        claimable = outcome["task claimable 3.0"]
+        self.assertIn("查看悠远颂歌", claimable["forbidden"])
+        self.assertEqual(claimable["beside_unlock"], "查看悠远颂歌")
+        self.assertEqual(claimable["refused"], {"claim": None, "task_tab": None, "treasure_tab": None})
+        tap = claimable["taps"]["claim"]
+        self.assertLessEqual(max(abs(tap[0] - 788), abs(tap[1] - 654)), 6, tap)
 
 
 if __name__ == "__main__":

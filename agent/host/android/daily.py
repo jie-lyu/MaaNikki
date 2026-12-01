@@ -13,11 +13,15 @@ What the device frames show (1280x720, survey of 2026-11-26): 奇想日历 has t
 the 星海拾光 card's label ~[178,645,92,30]; a tap on either label opens 每日灵感 on that tab. 每日灵感: left tabs 朝夕心愿
 ~[44,182,88,28] and 星海拾光 ~[45,317,88,28], the selected one on a gold cell (0.44-0.49 of the label box gold, the other
 0.000); 「每日4点刷新」 ~[1115,55,103,23]; the reward column's five circles at x ~1198, y ~429/359/289/219/149 (100 to 500
-points, from the bottom); the score ~[1178,513,42,28] under them. The description panel at the bottom belongs to the
-selected wish: its button at the bottom right is a green check ~(1170,680) for some wishes of 朝夕心愿 and 「立即前往」
-~[1076,678,104,28] for others and on 星海拾光 (never tapped; DAILY_WORDS blocks a tap near 立即前往); 星海拾光 also shows
-「星光小铺」 ~[37,668,75,22] (never tapped). Which tab's content shows is told by 星光小铺 and the colour of the panel's
-large star icon (STAR_BOX).
+points, from the bottom). Game 3.0 (device session 2, 2026-12-01: the rest of this paragraph holds there, the calendar
+labels sit ~13 px further right) moved the score: no longer under the circles (that place shows a ticket counter, e.g.
+「6/1」) but drawn as 「100」 and a four-point star (the pointer) just left of the circle it has reached (digits
+~[1094,415,42,28], pointer ~[1138,414,32,32] beside the 100 circle), and not at all at 0 (星海拾光 at 0: no pointer,
+every circle navy; upstream's PC 3.0 reader, agent/daily/score.py, describes the same); read_score has the rules. The
+description panel at the bottom belongs to the selected wish: its button at the bottom right is a green check
+~(1170,680) for some wishes of 朝夕心愿 and 「立即前往」 ~[1076,678,104,28] for others and on 星海拾光 (never tapped;
+DAILY_WORDS blocks a tap near 立即前往); 星海拾光 also shows 「星光小铺」 ~[37,668,75,22] (never tapped). Which tab's
+content shows is told by 星光小铺 and the colour of the panel's large star icon (STAR_BOX).
 
 The circles: not yet reached, a navy face with a white gift; reached and not claimed (seen once, 100 on 朝夕心愿), a
 larger peach face with a gold rim and a white gift, joined to the score star by a gold line; claimed (device run 2, the
@@ -60,12 +64,13 @@ CARD_NODES = {ZHAOXI: "MaaNikki_Android_CalendarZhaoxiCard", XINGHAI: "MaaNikki_
 TAB_NODES = {ZHAOXI: "MaaNikki_Android_DailyZhaoxiTab", XINGHAI: "MaaNikki_Android_DailyXinghaiTab"}
 REFRESH = "MaaNikki_Android_DailyRefresh"
 SCORE = "MaaNikki_Android_DailyScore"
+SCORE_POINTER = "MaaNikki_Android_DailyScorePointer"  # the star left of the reached circle (game 3.0)
 CIRCLE_LIT = "MaaNikki_Android_DailyCircleLit"  # the lit face by colour: 1048-1285 px on lit circles, <= 363 claimed
 SHOP_LABEL = "MaaNikki_Android_XinghaiShop"
 DAILY_WORDS = "MaaNikki_Android_DailyWords"  # 立即前往, 星光小铺 (seen), 购买, 升级 (not seen on these pages)
 LAYER_TITLE = "MaaNikki_Android_RewardLayerTitle"  # android_monthly.json: 「恭喜获得」
 LAYER_HINT = "MaaNikki_Android_RewardLayerHint"  # 「点击空白区域继续」
-NODES = (*CARD_NODES.values(), *TAB_NODES.values(), REFRESH, SCORE, CIRCLE_LIT, SHOP_LABEL, DAILY_WORDS)
+NODES = (*CARD_NODES.values(), *TAB_NODES.values(), REFRESH, SCORE, SCORE_POINTER, CIRCLE_LIT, SHOP_LABEL, DAILY_WORDS)
 
 TAB_LABELS = {ZHAOXI: (44, 182, 88, 28), XINGHAI: (45, 317, 88, 28)}
 TAB_SELECTED, TAB_OFF = .3, .05
@@ -76,6 +81,12 @@ STAR_GOLD, STAR_LAVENDER, STAR_OTHER = .15, .4, .12
 CIRCLE_X = 1198
 CIRCLE_YS = (429, 359, 289, 219, 149)  # 100, 200, 300, 400, 500 points
 CIRCLE_HALF = 26  # CIRCLE_LIT's region around a circle's centre
+# The score's digits are read from SCORE_DIGITS_LEFT to the pointer's left edge (plus a few pixels), 32 px tall around
+# its centre; the pointer's centre must lie within POINTER_ROW_SLACK of the circle the digits name (3.0 frames: the
+# pointer's centre at y 430 beside the 100 circle at 429). A wish bottle's own value label (a star, then 「100」) can
+# hang right beside a circle (3.0 frames: 「100」 at y ~362, next to the 200 circle), hence the pointer first.
+SCORE_DIGITS_LEFT = 1086
+POINTER_ROW_SLACK = 10
 LOCKED, LIT, CLAIMED, UNKNOWN = "locked", "lit", "claimed", "unknown"
 LOOK_NAMES = {LOCKED: "未达成", LIT: "可领取", CLAIMED: "已领取", UNKNOWN: "认不出"}
 SETTLE_SECONDS = 1.0
@@ -196,11 +207,25 @@ class View:
 
 
 def read_score(recognize):
-    result = recognize(SCORE)
+    """The score as game 3.0 shows it: 0 when the pointer is positively not in the reward column (the check ran and
+    found none: 3.0 draws nothing at 0); else the digits read just left of the pointer, which must be 100-500 and name
+    the circle the pointer sits beside. None when a check could not run or the digits do not fit (unreadable, or
+    beside another circle). A pointer missed while circles are reached reads 0 and View.consistent refuses it."""
+    pointer = recognize(SCORE_POINTER)
+    if pointer is None:
+        return None
+    if not actions._hit(pointer):
+        return 0
+    x, y, _w, h = actions._box(pointer)
+    centre = y + h / 2
+    result = recognize(SCORE, {"roi": [SCORE_DIGITS_LEFT, round(centre) - 16, max(1, x + 4 - SCORE_DIGITS_LEFT), 32]})
     if not actions._hit(result):
         return None
     text = actions._text(result).strip()
-    return int(text) if re.fullmatch(r"0|[1-5]00", text) else None
+    if not re.fullmatch(r"[1-5]00", text):
+        return None
+    score = int(text)
+    return score if abs(CIRCLE_YS[score // 100 - 1] - centre) <= POINTER_ROW_SLACK else None
 
 
 def shown_tab(frame, recognize) -> str | None:
@@ -309,11 +334,12 @@ class Stop(Exception):
         self.frames = [frame for frame in frames if frame is not None]
 
 
-def wait_state(rt, what, done, source, seconds=OPEN_WAIT):
+def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False):
     """Poll fresh frames until ``done(kind, view)`` holds; returns that view (or True when it has none). Frames for
     which ``source(screen, kind, view)`` holds are waited through up to ``seconds``; a frame on which nothing is
-    recognised yet or 每日灵感 not settled only within TRANSITION_ALLOWANCE; any other frame, or the time running out,
-    saves that frame and stops. None when the run stopped."""
+    recognised yet or 每日灵感 not settled only within TRANSITION_ALLOWANCE; with ``fade``, so is a page fading in
+    (pages.fading); any other frame, or the time running out, saves that frame and stops. None when the run
+    stopped."""
     start = time.monotonic()
     while not rt.stopped:
         kind, view, frame, screen, recognize = look(rt)
@@ -323,7 +349,8 @@ def wait_state(rt, what, done, source, seconds=OPEN_WAIT):
             if done(kind, view):
                 return view if view is not None else True
             elapsed = time.monotonic() - start
-            transition = kind == "unsettled" or (kind == "other" and pages.nothing_recognised(screen, recognize))
+            transition = kind == "unsettled" or (kind == "other" and (pages.nothing_recognised(screen, recognize) or (
+                fade and pages.fading(screen, recognize))))
             if not (source(screen, kind, view) or (transition and elapsed <= TRANSITION_ALLOWANCE)):
                 raise Stop(f"{what}时出现了不该出现的画面", [frame])
             if elapsed >= seconds:
@@ -342,8 +369,9 @@ def open_page(rt, mode) -> bool:
     if not pages.tap_on_page(rt, CALENDAR, CARD_NODES[mode], accept=guarded_accept(CARD_NODES[mode]), retry=False,
                              exact=True):
         return False
+    # Game 3.0: ~0.6 s after the card tap 每日灵感 may still be fading in (its arrow dimmed; device session 2).
     return wait_state(rt, f"打开{NAMES[mode]}", lambda kind, v: kind == "view",
-                      lambda screen, kind, v: kind == "calendar") is not None and not rt.stopped
+                      lambda screen, kind, v: kind == "calendar", fade=True) is not None and not rt.stopped
 
 
 def open_tab(rt, mode) -> bool:

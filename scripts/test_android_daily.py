@@ -41,19 +41,25 @@ PLACES = {"daily_title.png": (0, 0), "daily_tabs_zhaoxi.jpg": (15, 100), "daily_
           "reward_layer_title.png": (540, 140), "reward_layer_hint.png": (520, 620),
           "redeem_success_layer.jpg": (230, 140),
           "daily_xinghai_open_tabs.jpg": (15, 100), "daily_xinghai_open_left.jpg": (15, 585),
-          "daily_xinghai_open_right.jpg": (700, 585), "daily_xinghai_open_circles.png": (1162, 115)}
+          "daily_xinghai_open_right.jpg": (700, 585), "daily_xinghai_open_circles.png": (1162, 115),
+          "daily_column_zhaoxi_30.png": (1086, 100), "daily_column_xinghai_30.png": (1086, 100),
+          "daily_circle0_claimed.png": (1173, 404), "daily_title_fading_30.png": (0, 0)}
+# The reward column is game 3.0's (device session 2: 朝夕心愿 at 100 with the 100 circle lit and the score pointer
+# beside it, 星海拾光 at 0 with no pointer; the band x < 1181, y 285-340 blacked out of the crops); the tabs and the
+# description panel are 2.11 crops, which read the same as on the 3.0 frames. 3.0 has not shown a claimed circle:
+# "zhaoxi claimed" puts device run 2's claimed 100 circle (2.11) into the 3.0 column.
 PAGES = {
-    # device survey (100 lit), device run 1 (the 立即前往 wish selected), device run 2 (100 claimed), 星海拾光 at 0
-    "zhaoxi lit": ("daily_tabs_zhaoxi.jpg", "daily_circles_lit.png", "daily_left_zhaoxi.jpg",
+    # session 2 (100 lit), device run 1 (the 立即前往 wish selected), the claimed circle (composed), 星海拾光 at 0
+    "zhaoxi lit": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_left_zhaoxi.jpg",
                    "daily_right_zhaoxi_check.jpg"),
-    "zhaoxi lit go": ("daily_tabs_zhaoxi.jpg", "daily_circles_lit.png", "daily_left_zhaoxi.jpg",
+    "zhaoxi lit go": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_left_zhaoxi.jpg",
                       "daily_right_zhaoxi_go.jpg"),
-    "zhaoxi claimed": ("daily_tabs_zhaoxi.jpg", "daily_circles_claimed.png", "daily_left_zhaoxi.jpg",
-                       "daily_right_zhaoxi_go.jpg"),
-    "xinghai": ("daily_tabs_xinghai.jpg", "daily_circles_locked.png", "daily_left_xinghai.jpg",
+    "zhaoxi claimed": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_circle0_claimed.png",
+                       "daily_left_zhaoxi.jpg", "daily_right_zhaoxi_go.jpg"),
+    "xinghai": ("daily_tabs_xinghai.jpg", "daily_column_xinghai_30.png", "daily_left_xinghai.jpg",
                 "daily_right_xinghai.jpg"),
     # the 朝夕心愿 tab over 星海拾光's content (a tab switch half done): no view
-    "mixed": ("daily_tabs_zhaoxi.jpg", "daily_circles_locked.png", "daily_left_xinghai.jpg",
+    "mixed": ("daily_tabs_zhaoxi.jpg", "daily_column_xinghai_30.png", "daily_left_xinghai.jpg",
               "daily_right_xinghai.jpg"),
 }
 
@@ -82,7 +88,8 @@ LAYERS = {"zhaoxi": ("daily_layer_tabs_zhaoxi.jpg", "daily_layer_column_zhaoxi.j
 
 
 def xinghai_open(fixtures):
-    # d-xinghai-open-0.png (survey): 星海拾光 settled, but the score OCR reads 「0.」 (a sparkle beside the 0).
+    # d-xinghai-open-0.png (2.11 survey): 星海拾光 settled, its score under the circles read 「0.」 (a sparkle beside the
+    # 0); 3.0 reads no score there (no pointer: 0).
     return compose(fixtures, ("daily_title.png", "daily_refresh.png", "daily_xinghai_open_tabs.jpg",
                               "daily_xinghai_open_left.jpg", "daily_xinghai_open_right.jpg",
                               "daily_xinghai_open_circles.png"))
@@ -118,12 +125,17 @@ UNKNOWN = Screen("unknown", reason="认不出当前画面")
 
 
 def page_recognizer(name, score, *, words=(), lit=None):
-    """``recognize`` for the composed page ``name``: the OCR nodes as the real framework reads them there."""
+    """``recognize`` for the composed page ``name``: the OCR nodes as the real framework reads them there. The score
+    as game 3.0 shows it: no pointer at 0; else the pointer beside the circle the score names (beside the 100 circle
+    for a text that is no score, e.g. 「1OO」) and ``score`` read as its digits."""
     tab = daily.XINGHAI if name in ("xinghai",) else daily.ZHAOXI
     lit = (name.startswith("zhaoxi lit")) if lit is None else lit
+    row = daily.CIRCLE_YS[score // 100 - 1] if isinstance(score, int) and 100 <= score <= 500 else daily.CIRCLE_YS[0]
     nodes = {actions.BACK_ARROW: hit(BACK), daily.REFRESH: hit([1115, 55, 103, 23], "每日4点刷新"),
-             daily.SCORE: hit([1177, 510, 43, 32], str(score)),
              **{node: hit(TAB_BOXES[mode]) for mode, node in daily.TAB_NODES.items()}}
+    if score != 0:
+        nodes[daily.SCORE_POINTER] = hit([1138, row - 15, 32, 32])
+        nodes[daily.SCORE] = hit([1094, row - 14, 42, 28], str(score))
     if name in ("xinghai", "mixed"):
         nodes[daily.SHOP_LABEL] = hit([37, 668, 75, 22], "星光小铺")
     if words:
@@ -141,6 +153,7 @@ def daily_page(name, score, **kwargs):
     return Screen("page", {"back": BACK}, title=daily.TITLE), FRAMES[name], page_recognizer(name, score, **kwargs)
 
 
+# 星海拾光 with its score unreadable (the pointer found, its digits read 「0.」).
 XINGHAI_OPEN = (Screen("page", {"back": BACK}, title=daily.TITLE), xinghai_open(FIXTURES),
                 page_recognizer("xinghai", "0.", lit=False))
 CALENDAR = (Screen("page", {"back": BACK}, title=daily.CALENDAR), np.zeros((720, 1280, 3), np.uint8),
@@ -156,6 +169,9 @@ LAYER = LAYER_SCREENS["zhaoxi"]
 SHOP = (Screen("page", {"back": BACK}, title="商城"), np.zeros((720, 1280, 3), np.uint8),
         lambda node, override=None: hit(BACK) if node == actions.BACK_ARROW else MISS)
 BLANK = (UNKNOWN, np.zeros((720, 1280, 3), np.uint8), lambda node, override=None: MISS)
+# 每日灵感 fading in (game 3.0, session 2: ~0.6 s after the card tap): its back arrow matched but dimmed, nothing else.
+FADING = (Screen("unknown", reason="返回箭头被压暗了"), np.zeros((720, 1280, 3), np.uint8),
+          lambda node, override=None: hit(BACK) if node == actions.BACK_ARROW else MISS)
 
 
 class Game:
@@ -311,6 +327,40 @@ class LookTests(unittest.TestCase):
         self.assertFalse(view("zhaoxi", 0, (L, N, N, N, N)).consistent())
         self.assertFalse(view("zhaoxi", 200, (C, U, N, N, N)).consistent())
         self.assertFalse(view("zhaoxi", 100, (C, L, N, N, N)).consistent())
+
+
+class ScoreTests(unittest.TestCase):
+    """read_score on game 3.0's reward column (fakes; the framework check below reads the real crops)."""
+
+    def recognize(self, pointer=None, digits=None):
+        nodes, calls = {}, []
+        if pointer is not None:
+            nodes[daily.SCORE_POINTER] = hit(pointer)
+        if digits is not None:
+            nodes[daily.SCORE] = hit([1094, 415, 42, 28], digits)
+
+        def recognize(node, override=None):
+            calls.append((node, override))
+            return nodes.get(node, MISS)
+        return recognize, calls
+
+    def test_the_digits_just_left_of_the_pointer(self):
+        recognize, calls = self.recognize([1138, 414, 32, 32], "100")  # session 2: beside the 100 circle
+        self.assertEqual(daily.read_score(recognize), 100)
+        self.assertIn((daily.SCORE, {"roi": [1086, 414, 56, 32]}), calls)
+
+    def test_no_pointer_is_zero_and_a_check_that_could_not_run_is_no_score(self):
+        recognize, _calls = self.recognize()
+        self.assertEqual(daily.read_score(recognize), 0)  # session 2: 星海拾光 at 0 draws no pointer
+        self.assertIsNone(daily.read_score(lambda node, override=None: None))
+
+    def test_digits_that_do_not_fit_the_pointer_are_no_score(self):
+        beside_100 = [1138, 414, 32, 32]
+        for pointer, digits in ((beside_100, "200"), (beside_100, "1OO"), (beside_100, "0"), (beside_100, "600"),
+                                (beside_100, None), ([1138, 380, 32, 32], "100")):  # the last: between two circles
+            with self.subTest(pointer=pointer, digits=digits):
+                recognize, _calls = self.recognize(pointer, digits)
+                self.assertIsNone(daily.read_score(recognize))
 
 
 class FlowTests(unittest.TestCase):
@@ -509,6 +559,18 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(result, rt.logs)
         self.assertIn("claim", game.taps)
 
+    def test_the_page_fading_in_after_the_card_tap_is_waited_through_briefly(self):
+        # Game 3.0 (session 2): ~0.6 s after the card tap 每日灵感 was still fading in, its back arrow dimmed.
+        game = Game(after_card=[FADING, FADING])
+        result, rt = play(game)
+        self.assertTrue(result, rt.logs)
+        self.assertIn("claim", game.taps)
+        game = Game(after_card=[FADING] * 6)  # still dimmed past TRANSITION_ALLOWANCE: maybe a dialog, stop
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}"])
+        self.assertIs(saved(rt)[0], FADING[1])
+
     def test_an_unexpected_screen_while_opening_stops_with_that_frame(self):
         for after in ([SHOP], [BLANK] * 12):
             with self.subTest(frames=len(after)):
@@ -662,6 +724,7 @@ frames["calendar"] = compose(fixtures, ("calendar_title.png", "calendar_cards.jp
 for name in (*LAYERS, "redeem"):
     frames[f"layer {name}"] = layer(fixtures, name)
 frames["xinghai open"] = xinghai_open(fixtures)
+frames["fading"] = compose(fixtures, ("daily_title_fading_30.png", *PAGES["zhaoxi lit"]))
 current, results = {}, {}
 
 class Frame(CustomController):
@@ -681,13 +744,15 @@ class Judge(CustomAction):
         out = {"kind": screen.kind, "title": screen.title, "layer": daily.is_reward_layer(screen, recognize),
                "blank": daily.blank_at_dismiss(recognize),
                "dismiss_refused": pages._forbidden_near(recognize, [*daily.DISMISS_POINT, 1, 1]),
-               "over": [mode for mode in daily.MODES if daily.layer_over_tab(image, mode)]}
+               "over": [mode for mode in daily.MODES if daily.layer_over_tab(image, mode)],
+               "fading": pages.fading(screen, recognize)}
         if screen.kind == "page" and screen.title == daily.TITLE:
             view = daily.read_view(image, recognize)
             out["view"] = view and [view.tab, view.score, list(view.circles)]
             out["shown"] = daily.shown_tab(image, recognize)
-            score = recognize(daily.SCORE)
-            out["score"] = actions._text(score) if actions._hit(score) else None
+            out["score"] = daily.read_score(recognize)
+            pointer = recognize(daily.SCORE_POINTER)
+            out["pointer"] = list(pointer.box) if actions._hit(pointer) else None
             targets = {mode: recognize(node) for mode, node in daily.TAB_NODES.items()}
             targets.update({f"circle {i}": recognize(daily.CIRCLE_LIT, {"roi": daily.circle_roi(i)}) for i in range(5)})
             out["taps"] = {k: touch_point(list(r.box)) for k, r in targets.items() if actions._hit(r)}
@@ -762,9 +827,22 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual((calendar["kind"], calendar["title"]), ("page", daily.CALENDAR))
         for mode, (x, y) in {"zhaoxi": (223, 380), "xinghai": (223, 660)}.items():
             self.assertLessEqual(max(abs(calendar["cards"][mode][0] - x), abs(calendar["cards"][mode][1] - y)), 6)
-        opened = out["xinghai open"]  # d-xinghai-open-0: the tab told, the score not read as a score
+        # Game 3.0's score: beside the 100 circle on 朝夕心愿 (not the wish bottle's 「100」 beside the 200 circle), none
+        # on 星海拾光 at 0.
+        self.assertEqual({name: out[name]["score"] for name in PAGES},
+                         {"zhaoxi lit": 100, "zhaoxi lit go": 100, "zhaoxi claimed": 100, "xinghai": 0, "mixed": 0})
+        px, py, pw, ph = out["zhaoxi lit"]["pointer"]
+        self.assertLessEqual(max(abs(px - 1138), abs(py + ph / 2 - 430)), 3)
+        self.assertIsNone(out["xinghai"]["pointer"])
+        # d-xinghai-open-0 (2.11): its 「0.」 under the circles is not read any more; no pointer, so 0.
+        opened = out["xinghai open"]
         self.assertEqual((opened["kind"], opened["title"], opened["view"], opened["shown"]),
-                         ("page", daily.TITLE, None, "xinghai"))
+                         ("page", daily.TITLE, ["xinghai", 0, [N] * 5], "xinghai"))
+        # 每日灵感 fading in (3.0, session 2): not a page, and positively a page fading in; no page here is.
+        fading = out["fading"]
+        self.assertEqual((fading["kind"], fading["fading"]), ("unknown", True))
+        self.assertNotIn("view", fading)
+        self.assertEqual({out[name]["fading"] for name in PAGES}, {False})
         self.assertEqual({name: out[name]["shown"] for name in PAGES},
                          {"zhaoxi lit": "zhaoxi", "zhaoxi lit go": "zhaoxi", "zhaoxi claimed": "zhaoxi",
                           "xinghai": "xinghai", "mixed": None})
