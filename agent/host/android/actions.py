@@ -20,6 +20,11 @@ beside the arrow), so a failing OCR engine, which reports ordinary misses, canno
 duck still shows behind it) into the HUD. Their icon must also be at full brightness: every dialog dims what is
 behind it, so a dialog that is not recognised at all still keeps the HUD and pages from being recognised.
 
+Game 3.0 added an undimmed banner across the top of the screen (upstream agent/daily/tutorial.py: 「检测到您在该引导停留
+过长时间，是否跳过该引导？」 with a grey × and a pink ✓), where the HUD taps land (the shortcuts at y about 40, the duck).
+Until the 3.0 phone layout is surveyed, a frame on which OCR reads that banner's wording anywhere in the top strip
+(TOP_BANNER_ROI) is not the HUD, on the deciding and on the confirming frame alike, so nothing is tapped under it.
+
 BACK (KEYCODE_BACK) is never sent: in the open world it opens the quit confirmation and on a dropdown it closes the
 whole settings page, and every screen it would close here has a tappable close of its own.
 """
@@ -64,6 +69,15 @@ LABEL_AGREEMENT = 25
 ICON_ABOVE_LABEL = 15
 # How far a target may move between the deciding frame and the confirming frame.
 CONFIRM_TOLERANCE = 8
+
+# Safe-stop until the 3.0 re-survey: game 3.0's skip-tutorial banner sits in the top strip over the HUD (on PC its text
+# is at [350,4,520,52] and its ✓ about 65 px right of the text). Its phone position is not surveyed, so the whole width
+# of the strip every HUD tap lands in (the duck, the shortcut icons and their labels) is read; the HUD's own labels
+# contain none of these words. Plain alternatives only (no character classes: the pattern is matched on UTF-8 text).
+# Upstream's pink-✓ colour test is not used here: the phone HUD's own notification dots fall in that colour range in
+# this strip on every saved 2.x HUD frame (about 1,000-1,500 such pixels), so it could not tell the banner apart.
+TOP_BANNER_ROI = [0, 0, 1280, 100]
+TOP_BANNER_TEXT = "引导|引導|跳过|跳過|路过|停留|是否"
 
 
 class ScreenUnrecognised(Exception):
@@ -133,6 +147,11 @@ def read_screen(recognize) -> Screen:
             return Screen("unknown", reason="大世界的鸭子图标被压暗了，前面可能有认不出的弹窗")
         if not _hit(recognize(HUD_LABEL, {"expected": HUD_ROW_TEXT})):
             return Screen("unknown", reason="看到了大世界的鸭子图标，但读不出快捷栏的文字（文字识别可能不可用）")
+        banner = recognize(HUD_LABEL, {"roi": list(TOP_BANNER_ROI), "expected": TOP_BANNER_TEXT})
+        if banner is None:
+            return Screen("unknown", reason="大世界顶部横幅的检查没能完成")
+        if _hit(banner):
+            return Screen("unknown", reason="大世界顶部有像「是否跳过该引导」的横幅，快捷入口的点可能落在横幅上，什么都没点")
         return Screen("hud", {"duck": _box(duck)})
     if _hit(arrow) and not _hit(duck):
         if not _hit(recognize(BACK_ARROW_LIT, {"roi": _box(arrow)})):

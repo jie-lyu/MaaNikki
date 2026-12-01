@@ -84,7 +84,10 @@
     "ScreenTests.test_brightness_is_checked_on_the_matched_icon",
     "ScreenTests.test_screens",
     "ScreenTests.test_the_quit_guard_is_checked_before_anything_else",
-    "ScreenTests.test_without_ocr_the_quit_confirmation_is_never_the_hud"
+    "ScreenTests.test_without_ocr_the_quit_confirmation_is_never_the_hud",
+    "ScreenTests.test_a_top_banner_over_the_hud_is_not_the_hud",
+    "RuntimeKeyTests.test_no_shortcut_is_tapped_under_a_top_banner_on_either_frame",
+    "RuntimeKeyTests.test_the_strict_shortcut_tap_stops_under_a_top_banner_on_either_frame"
    ],
    "known_failures": [],
    "skips": []
@@ -400,7 +403,8 @@
     "LayerTests.test_the_layer_is_recognised_only_positively",
     "ResourceTests.test_nodes_tier_and_forbidden_words",
     "ViewTests.test_an_unsettled_page_has_no_view",
-    "ViewTests.test_tabs_and_button_states"
+    "ViewTests.test_tabs_and_button_states",
+    "FlowTests.test_a_top_banner_over_the_hud_stops_before_the_shortcut_with_nothing_sent"
    ],
    "known_failures": [],
    "skips": []

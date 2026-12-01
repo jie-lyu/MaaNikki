@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import host  # noqa: E402
-from host.android import actions  # noqa: E402
+from host.android import actions, pages  # noqa: E402
 from host.android.target import TouchSnapshot  # noqa: E402
 from test_android_backend import FreshAndroidState, advancing_snapshots, android_run  # noqa: E402
 
@@ -31,6 +31,7 @@ def hit(box, text=""):
 
 
 MISS = SimpleNamespace(hit=False, box=None, best_result=None)
+BANNER_TEXT = "检测到您在该引导停留过长时间，是否跳过该引导？"  # game 3.0's skip-tutorial banner (upstream tutorial.py)
 FORBIDDEN = "MaaNikki_Android_Forbidden"
 
 # The label row of the observed HUD: label -> (centre x, width), text top at y=64.
@@ -41,13 +42,15 @@ LABELS = {"商城": (657, 36), "共鸣": (727, 36), "奇迹之旅": (798, 70), "
 class Scripted:
     """A recogniser over a described screen: fixed nodes hit or miss; the label OCR reads every label that lies
     wholly inside its region (as one merged box, like the real OCR). ``ocr=False`` models an OCR engine that cannot
-    run: every OCR node reports an ordinary miss (what MaaFramework 5.16.1 does without its model)."""
+    run: every OCR node reports an ordinary miss (what MaaFramework 5.16.1 does without its model). ``banner``:
+    ``(text, box)`` of a banner over the top of the screen (game 3.0's skip-tutorial prompt), read by the label OCR
+    in any region that overlaps its box."""
 
     OCR_NODES = {actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.REDEEM_TITLE, actions.HUD_LABEL, actions.PAGE_TITLE,
                  FORBIDDEN}
 
     def __init__(self, *, quit=False, cancel=False, modal=False, redeem=True, duck=False, arrow=False, lit=None,
-                 title="设置", labels=LABELS, ocr=True, errors=(), forbidden=None, glyphs=None):
+                 title="设置", labels=LABELS, ocr=True, errors=(), forbidden=None, glyphs=None, banner=None):
         # A dialog dims what is behind it; without one the HUD and page icons are at full brightness.
         lit = not (quit or modal) if lit is None else lit
         self.fixed = {actions.QUIT_TITLE: quit and hit([560, 180, 160, 40], "退出游戏"),
@@ -69,6 +72,7 @@ class Scripted:
         # window when the window cuts it (as OCR may still read a cut word). By default the full-frame lines.
         self.glyphs = forbidden if glyphs is None else glyphs
         self.labels, self.ocr, self.errors, self.calls = labels, ocr, set(errors), []
+        self.banner = banner
 
     def window(self, roi):
         x, y, w, h = roi
@@ -93,6 +97,11 @@ class Scripted:
             return MISS  # the label row only shows with the HUD
         x, y, w, h = (override or {}).get("roi", actions.LABEL_ROW)
         expected = override["expected"]
+        if self.banner:
+            text, (bx, by, bw, bh) = self.banner
+            if bx < x + w and x < bx + bw and by < y + h and y < by + bh \
+                    and any(part in text for part in expected.split("|")):
+                return hit([bx, by, bw, bh], text)
         inside = sorted((cx, label, width) for label, (cx, width) in self.labels.items()
                         if x <= cx - width / 2 and cx + width / 2 <= x + w)
         text = "".join(label for _cx, label, _w in inside)
@@ -156,6 +165,44 @@ class ScreenTests(unittest.TestCase):
                 recognize.fixed[actions.HUD_DUCK if icon == "duck" else actions.BACK_ARROW] = hit(box)
                 self.assertEqual(actions.read_screen(recognize).kind, kind)
                 self.assertIn((lit, {"roi": box}), recognize.calls)  # not a fixed rectangle
+
+    def test_a_top_banner_over_the_hud_is_not_the_hud(self):
+        # Codex sync review round 1, finding 1: game 3.0's skip-tutorial banner, undimmed, over the HUD with the duck
+        # lit and the labels readable. Wherever in the top strip it is read (the PC's place, centred over the
+        # shortcuts, lower over their icons, the traditional wording, OCR's 路过 for 跳过), the frame is not the HUD.
+        for text, box in ((BANNER_TEXT, [350, 4, 520, 52]), (BANNER_TEXT, [560, 20, 660, 40]),
+                          ("是否跳过该引导", [700, 30, 300, 30]), ("是否跳過該引導", [300, 4, 400, 40]),
+                          ("在该引导停留过长时间", [0, 0, 400, 40]), ("是否路过该引导", [700, 60, 300, 30])):
+            with self.subTest(text=text, box=box):
+                recognize = Scripted(duck=True, banner=(text, box))
+                screen = actions.read_screen(recognize)
+                self.assertEqual(screen.kind, "unknown")
+                self.assertIn("横幅", screen.reason)
+                for action in sorted(actions.ACTIONS):
+                    with self.assertRaises(actions.ScreenUnrecognised):
+                        actions.plan_tap(action, screen, recognize)
+        # The check reads the whole strip the HUD taps land in, with plain alternatives only.
+        recognize = Scripted(duck=True)
+        self.assertEqual(actions.read_screen(recognize).kind, "hud")
+        self.assertIn((actions.HUD_LABEL, {"roi": [0, 0, 1280, 100], "expected": actions.TOP_BANNER_TEXT}),
+                      recognize.calls)
+        self.assertNotIn("[", actions.TOP_BANNER_TEXT)
+        for label, _x in actions.HUD_LABEL_ROW:  # the HUD's own labels never trip it
+            self.assertFalse(any(word in label for word in actions.TOP_BANNER_TEXT.split("|")), label)
+        # Text below the strip, or text in the strip without the banner's words, leaves the HUD as it was.
+        for banner in ((BANNER_TEXT, [350, 110, 520, 40]), ("限时活动", [350, 4, 300, 40])):
+            with self.subTest(banner=banner):
+                self.assertEqual(actions.read_screen(Scripted(duck=True, banner=banner)).kind, "hud")
+
+        # A banner check that could not run is no HUD either.
+        class BannerCheckFails(Scripted):
+            def __call__(self, node, override=None):
+                if override and override.get("expected") == actions.TOP_BANNER_TEXT:
+                    return None
+                return super().__call__(node, override)
+        screen = actions.read_screen(BannerCheckFails(duck=True))
+        self.assertEqual(screen.kind, "unknown")
+        self.assertIn("横幅", screen.reason)
 
     def test_the_quit_guard_is_checked_before_anything_else(self):
         recognize = Scripted(quit=True, cancel=True, duck=True)
@@ -412,6 +459,43 @@ class RuntimeKeyTests(FreshAndroidState):
         self.assertEqual(sent[0], ("Click", [494, 480]))  # 取消, never 确认
         self.assertLessEqual(abs(sent[1][1][0] - 939), 3)
         self.assertEqual(rt.capture.call_count, 4)
+
+    def test_no_shortcut_is_tapped_under_a_top_banner_on_either_frame(self):
+        # Codex sync review round 1, finding 1: a probe emitted Click [797, 40] (奇迹之旅) with the banner up. The
+        # banner on the deciding frame refuses at once; on the confirming frame only, the confirmation fails and
+        # the next decision (banner still up) refuses. Nothing is sent either way.
+        from navigation.models import NavigationError
+        banner = Scripted(duck=True, banner=(BANNER_TEXT, [350, 4, 520, 52]))
+        for screens in ([banner], [Scripted(duck=True), banner, banner]):
+            with self.subTest(frames=len(screens)):
+                rt = self.runtime(screens)
+                with android_run(), patch("daily.runtime.active_session", return_value=None), \
+                        self.assertRaises(NavigationError) as caught:
+                    rt.key("monthly")
+                self.assertIn("横幅", str(caught.exception))
+                self.assertIn("没有发送任何输入", str(caught.exception))
+                rt.context.run_action_direct.assert_not_called()
+                self.assertEqual(rt.capture.call_count, len(screens))
+
+    def test_the_strict_shortcut_tap_stops_under_a_top_banner_on_either_frame(self):
+        # pages.tap_shortcut (MonthlyPass, WeeklyFreeGifts): the banner on the deciding or only on the confirming
+        # frame stops with that frame, nothing sent; the plain HUD still gets its one tap above 奇迹之旅.
+        banner = Scripted(duck=True, banner=(BANNER_TEXT, [350, 4, 520, 52]))
+        for screens, refusing in (([banner], 0), ([Scripted(duck=True), banner], 1)):
+            with self.subTest(refusing=refusing):
+                rt = self.runtime(screens)
+                with android_run(), patch("daily.runtime.active_session", return_value=None), \
+                        self.assertRaises(pages.FrameMismatch) as caught:
+                    pages.tap_shortcut(rt, "monthly")
+                rt.context.run_action_direct.assert_not_called()
+                self.assertIs(caught.exception.frame, self.frames[refusing][0])
+                self.assertIn("横幅", caught.exception.screen.reason)
+        rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
+        with android_run(), patch("daily.runtime.active_session", return_value=None):
+            self.assertTrue(pages.tap_shortcut(rt, "monthly"))
+        (name, target), = self.sent(rt)
+        self.assertEqual(name, "Click")
+        self.assertLessEqual(abs(target[0] - 798), 3)
 
     def test_an_unknown_screen_sends_nothing_and_says_so(self):
         from navigation.models import NavigationError

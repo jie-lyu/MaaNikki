@@ -206,6 +206,40 @@ class FlowTests(unittest.TestCase):
         self.assertIs(rt.diagnostic.call_args.kwargs["image"], quit_frame[1])
         self.assertEqual(len(rt.logs), 1)
 
+    def test_a_top_banner_over_the_hud_stops_before_the_shortcut_with_nothing_sent(self):
+        # Codex sync review round 1, finding 1 (safe-stop until the 3.0 re-survey): game 3.0's skip-tutorial banner
+        # over a lit HUD with readable labels, through the real classification and the real strict shortcut tap. At
+        # the start, on the shortcut's deciding frame or only on its confirming frame: the run stops with that frame
+        # and never taps (the probe had emitted Click [797, 40], in the banner's strip).
+        from test_android_actions import BANNER_TEXT, Scripted
+        plain = lambda: Scripted(duck=True)  # noqa: E731
+        banner = lambda: Scripted(duck=True, banner=(BANNER_TEXT, [350, 4, 520, 52]))  # noqa: E731
+        for name, recognizers, refusing in (("start", [banner()], 0), ("deciding", [plain(), banner()], 1),
+                                            ("confirming", [plain(), plain(), banner()], 2)):
+            with self.subTest(frame=name):
+                served = []
+
+                def screen_now(rt_, queue=list(recognizers)):
+                    recognize = queue.pop(0)
+                    frame = np.zeros((720, 1280, 3), np.uint8)
+                    served.append(frame)
+                    return actions.read_screen(recognize), frame, recognize
+                clicks = []
+                rt = SimpleNamespace(stopped=False, logs=[], key=Mock(return_value=True),
+                                     _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
+                                     diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3,
+                                     action=lambda *a, **k: clicks.append((a, k)) or True)
+                rt.log = rt.logs.append
+                with patch.object(pages, "screen_now", side_effect=screen_now), \
+                        patch("host.android_user_stop", return_value=False):
+                    self.assertFalse(monthly.run(rt))
+                self.assertEqual(clicks, [])
+                rt.key.assert_not_called()
+                self.assertEqual(len(served), len(recognizers))
+                self.assertIs(rt.diagnostic.call_args.kwargs["image"], served[refusing])
+                self.assertIn("横幅" if name == "start" else "不是大世界", rt.diagnostic.call_args.args[1])
+                self.assertEqual(len(rt.logs), 1)
+
     def test_a_gold_claim_on_the_task_tab_is_claimed_and_checked_on_settled_frames(self):
         game = Game(buttons={monthly.TASK: "enabled"})
         result, rt = self.run_game(game)
