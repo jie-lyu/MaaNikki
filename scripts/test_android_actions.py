@@ -158,6 +158,12 @@ class Scripted:
             return MISS
         if node == FORBIDDEN and override and "roi" in override:
             return self.window(override["roi"])
+        if node == FORBIDDEN:  # the full-frame lines that match its expected (a task's words may widen it)
+            import re
+            rows = [row for row in (self.fixed[FORBIDDEN] and self.fixed[FORBIDDEN].filtered_results or [])
+                    if re.search((override or {}).get("expected", pages.FORBIDDEN_WORDS), row.text)]
+            return SimpleNamespace(hit=True, box=rows[0].box, best_result=rows[0], filtered_results=rows) \
+                if rows else MISS
         if node == actions.HUD_DUCK_LIT and override:  # the duck's brightness on its box, or its tap region's tint
             if "count" in override and self.veiled:
                 return MISS
@@ -571,6 +577,28 @@ class ExposedTests(unittest.TestCase):
         duck = cv2.imread(str(ROOT / "resource_android/image" / nodes[actions.DUCK_EXPOSED]["template"]))
         kept = ~np.all(duck == (0, 255, 0), axis=2)
         self.assertGreater(kept[14:18, 14:30].mean(), 0.5)
+
+    def test_a_task_s_own_words_guard_the_shortcut_on_either_frame(self):
+        # Review p7-daily-r1, 2: pages.tap_shortcut(words=...) refuses a task's danger word near the shortcut on the
+        # deciding or only on the confirming frame, read in the same full-frame OCR as the shared list (FORBIDDEN
+        # with its expected widened, no second recognition); without ``words`` that word is not the shared list's.
+        words = [("共鸣", [709, 64, 36, 22]), ("升级", [960, 20, 40, 22])]  # 33 px right of the point (927,34)
+        for frames in ([Scripted(duck=True, forbidden=words)],
+                       [Scripted(duck=True), Scripted(duck=True, forbidden=words)]):
+            with self.subTest(frames=len(frames)):
+                rt = FrameRt(frames)
+                with self.assertRaises(pages.GuardRefusal) as caught:
+                    pages.tap_shortcut(rt, "calendar", words="前往|小铺|购买|升级")
+                self.assertEqual(caught.exception.row, "升级")
+                self.assertEqual(rt.clicks, [])
+                calls = [call for frame in rt.served for call in frame.calls if call[0] == FORBIDDEN]
+                self.assertTrue(all(override and "前往|小铺|购买|升级" in override["expected"]
+                                    for _node, override in calls if not (override and "roi" in override)))
+                self.assertEqual(sum(1 for frame in rt.served[-1:] for call in frame.calls
+                                     if call[0] == FORBIDDEN and not (call[1] and "roi" in call[1])), 1)
+                rt = FrameRt(frames)
+                self.assertTrue(pages.tap_shortcut(rt, "calendar"))
+                self.assertEqual(rt.clicks, [("Click", [927, 34])])
 
     def test_a_confirmed_tap_carries_its_deadline_and_an_expired_one_is_decided_again(self):
         # Review p1-exposed r1, 5: the strict paths send with _not_after (the confirming capture's request +

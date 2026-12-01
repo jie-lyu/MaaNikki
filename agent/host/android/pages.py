@@ -231,12 +231,15 @@ def locate_word(recognize, line_text: str, line_box, start: int, word: str):
     return None
 
 
-def forbidden_word_near(recognize, target) -> str | None:
+def forbidden_word_near(recognize, target, extra: str | None = None) -> str | None:
     """A forbidden word within FORBIDDEN_MARGIN of ``target`` (a point or a box), for the named HUD actions, where
     the shortcut labels sit close together and 共鸣 (the gacha) is one of them. Every line read on the full frame
     counts with its full OCR box, except a line of HUD labels within the margin: each forbidden word in it must then
-    be read on its own (locate_word) and clear the margin, and a word that cannot be read on its own refuses."""
-    result = recognize(FORBIDDEN)
+    be read on its own (locate_word) and clear the margin, and a word that cannot be read on its own refuses.
+    ``extra``: a regular expression of a task's own danger words, read in the same OCR (FORBIDDEN's expected widened
+    to both lists), so it costs no second recognition on a confirming frame."""
+    pattern = FORBIDDEN_WORDS if extra is None else f"{FORBIDDEN_WORDS}|{extra}"
+    result = recognize(FORBIDDEN) if extra is None else recognize(FORBIDDEN, {"expected": pattern})
     if result is None:
         return "检查不了要点的地方附近有没有危险按钮"
     if not getattr(result, "hit", False):
@@ -248,7 +251,7 @@ def forbidden_word_near(recognize, target) -> str | None:
             continue
         if not hud_label_row(text):
             return text or "危险按钮"
-        for match in re.finditer(FORBIDDEN_WORDS, text):
+        for match in re.finditer(pattern, text):
             word = locate_word(recognize, text, found, match.start(), match.group(0))
             if word is None or _within_margin(word, box):
                 return match.group(0)
@@ -535,7 +538,7 @@ def left_page(rt, title: str, seconds: float | None = None, step: float = .3):
     return None, None, None
 
 
-def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
+def tap_shortcut(rt, action: str, *, delay: float = .35, words: str | None = None) -> bool:
     """One tap on the HUD shortcut ``action`` (actions.HUD_SHORTCUTS), only from the HUD: decided on a fresh frame
     that is the HUD with the shortcut found (actions.read_screen, actions.plan_tap), confirmed on a fresh frame by
     what the tap needs (actions.confirm_shortcut: no quit dialog or modal close mark, no top banner, the shortcut
@@ -545,7 +548,8 @@ def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
     on a frame that disagrees: a deciding frame that is not the HUD with the shortcut in place, or a confirming frame
     that does not confirm it, raises FrameMismatch with that frame (nothing sent; for the confirming frame without a
     screen read). False when the run stopped; GuardRefusal next to a forbidden word. Only a frame voided by a focus
-    change is decided again."""
+    change is decided again. ``words``: a task's own danger words (a regular expression), checked with the shared
+    ones on both frames in the same OCR (forbidden_word_near's ``extra``)."""
     from host.android.gesture import DecisionExpired
     from performance import record
     from task_control import ForegroundChanged
@@ -564,7 +568,7 @@ def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
             plan = actions.plan_tap(action, screen, recognize)
         except actions.ScreenUnrecognised as error:
             raise FrameMismatch(str(error), screen, decided, recognize) from error
-        word = forbidden_word_near(recognize, plan.target)
+        word = forbidden_word_near(recognize, plan.target, words)
         if word:
             raise GuardRefusal(f"「{name}」快捷入口旁边有危险按钮，没有点，任务停止", decided, word)
         started = time.perf_counter()  # the confirming side: recorded below only for an attempt that is sent
@@ -578,7 +582,7 @@ def tap_shortcut(rt, action: str, *, delay: float = .35) -> bool:
         target, reason = actions.confirm_shortcut(plan, recognize_b)
         if target is None:
             raise FrameMismatch(f"确认时{reason}", None, confirming, recognize_b)
-        word = forbidden_word_near(recognize_b, target)
+        word = forbidden_word_near(recognize_b, target, words)
         if word:
             raise GuardRefusal(f"「{name}」快捷入口旁边有危险按钮，没有点，任务停止", confirming, word)
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):

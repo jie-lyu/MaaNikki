@@ -1,7 +1,8 @@
 """每日灵感 rewards on the Android client: 朝夕心愿 (MaaNikki_Zhaoxi) and 星海拾光 (MaaNikki_Xinghai) read the score and claim
 the gift circles of the reward column that are lit, and nothing else.
 
-HUD -> 奇想日历 shortcut (pages.tap_shortcut) -> the card's label on 奇想日历 -> 每日灵感 on that card's tab -> the score and
+HUD (the game account told there, account.identify: nothing sent) -> 奇想日历 shortcut (pages.tap_shortcut, this task's
+danger words read with the shared ones) -> the card's label on 奇想日历 -> 每日灵感 on that card's tab -> the score and
 the five circles read the same on settled frames -> each lit circle, from the bottom, one tap -> the 「恭喜获得」 layer
 closed by one tap on blank space -> back to the HUD by the back arrows of 每日灵感 and 奇想日历 only.
 
@@ -50,7 +51,11 @@ shows the page gone must itself be 奇想日历 or the HUD. A start on 每日灵
 start frame showed, with the same wait (to_hud): also with a reward preview open (shown_tab does not read the score;
 session 3c left the game there), and a page that does not leave after that one arrow is refused with its frame.
 Wherever a tab is required (settling, after a claim), a frame of 每日灵感 showing another tab stops even when its
-score cannot be read (shown_tab does not need the score).
+score cannot be read (shown_tab does not need the score). Every back arrow (the way back and the start's) is also
+guarded by DAILY_WORDS on both tap frames, and a start that left 每日灵感 may only go on to 奇想日历 and the HUD.
+
+A claim sent and not yet seen to land survives a stop (PENDING_NAME per game account, claim_records): a circle found
+lit while its claim is pending is not tapped again (review p7-daily-r1, 1).
 """
 from __future__ import annotations
 
@@ -61,7 +66,8 @@ import time
 import cv2
 import numpy as np
 
-from host.android import actions, pages
+from host.android import actions, claim_records, pages
+from host.android.claim_records import RecordError
 
 TITLE, CALENDAR = "每日灵感", "奇想日历"
 ZHAOXI, XINGHAI = "zhaoxi", "xinghai"
@@ -75,6 +81,7 @@ SCORE_POINTER = "MaaNikki_Android_DailyScorePointer"  # the star left of the rea
 CIRCLE_LIT = "MaaNikki_Android_DailyCircleLit"  # the lit face by colour: 1048-1285 px on lit circles, <= 363 claimed
 SHOP_LABEL = "MaaNikki_Android_XinghaiShop"
 DAILY_WORDS = "MaaNikki_Android_DailyWords"  # 立即前往, 星光小铺 (seen), 购买, 升级 (not seen on these pages)
+DAILY_PATTERN = "前往|小铺|购买|升级"  # DAILY_WORDS' expected, for the HUD shortcut's single OCR (pages.tap_shortcut)
 LAYER_TITLE = "MaaNikki_Android_RewardLayerTitle"  # android_monthly.json: 「恭喜获得」
 LAYER_HINT = "MaaNikki_Android_RewardLayerHint"  # 「点击空白区域继续」
 NODES = (*CARD_NODES.values(), *TAB_NODES.values(), REFRESH, SCORE, SCORE_POINTER, CIRCLE_LIT, SHOP_LABEL, DAILY_WORDS)
@@ -105,6 +112,14 @@ POINTER_ROW_SLACK = 10
 PREVIEW_TOP, PREVIEW_BOTTOM, PREVIEW_RIGHT, PREVIEW_SPAN = -30, 57, 1169, (932, 1160)
 PREVIEW_LINE, PREVIEW_SHARE, PREVIEW_SLACK = 25, .6, 2
 LOCKED, LIT, CLAIMED, UNKNOWN = "locked", "lit", "claimed", "unknown"
+# A claim sent and not yet seen to land survives a stop (review p7-daily-r1, 1; claim_records): per game account
+# (told on the HUD before the shortcut), the keys "<tab>:<circle index>" in PENDING_NAME, written right before the
+# claim tap, taken back only when the input count proves the tap did not go out, cleared when that circle is seen
+# claimed (or not reached: the day was reset) on the account told at the start. A circle found lit while its claim is
+# pending stops without a tap.
+PENDING_NAME = "daily_pending.json"
+PENDING_BROKEN = ("朝夕心愿/星海拾光的安卓领取记录（数据目录里的 config/android/accounts/<账号>/daily_pending.json）读不出或写不进去；"
+                  "确认游戏里两个页签已达成的奖励都领过之后，删掉这个文件就会重置")
 LOOK_NAMES = {LOCKED: "未达成", LIT: "可领取", CLAIMED: "已领取", UNKNOWN: "认不出"}
 SETTLE_SECONDS = 1.0
 OPEN_WAIT = 6
@@ -387,6 +402,32 @@ def look(rt):
     return kind, view, frame, screen, recognize
 
 
+def data_root():
+    from app_paths import DATA_ROOT
+    return DATA_ROOT
+
+
+def pending_key(mode, index) -> str:
+    return f"{mode}:{index}"
+
+
+class PendingClaims(claim_records.PendingRecord):
+    """The circles of one game account whose claim was sent and not seen to land since (PENDING_NAME)."""
+
+    def __init__(self, root, binding):
+        super().__init__(root, binding, PENDING_NAME,
+                         {pending_key(mode, index) for mode in MODES for index in range(len(CIRCLE_YS))}, PENDING_BROKEN)
+
+
+def sent_inputs():
+    """claim_records.sent_inputs (here, so that the tests can count this task's inputs)."""
+    return claim_records.sent_inputs()
+
+
+def take_back_if_unsent(before, clear):
+    claim_records.take_back_if_unsent(before, sent_inputs(), clear)
+
+
 class Stop(Exception):
     """Something unexpected: report it and send nothing more (not even the way back). ``frames`` are saved."""
 
@@ -420,9 +461,17 @@ def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False):
     return None
 
 
+def bound(rt, pending, what, frame=None):
+    """Stop (any pending claim kept) unless the account told at the start still holds: no focus change since."""
+    if not pending.binding.valid(rt):
+        raise Stop(f"开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，{what}没有领取，记录也没有改",
+                   [frame] if frame is not None else [])
+
+
 def open_page(rt, mode) -> bool:
-    """HUD -> 奇想日历 -> the card of ``mode`` -> 每日灵感 settled on a tab."""
-    if not pages.tap_shortcut(rt, "calendar"):
+    """HUD -> 奇想日历 (the shortcut guarded by this task's danger words too) -> the card of ``mode`` -> 每日灵感
+    settled on a tab."""
+    if not pages.tap_shortcut(rt, "calendar", words=DAILY_PATTERN):
         return False
     if wait_state(rt, "打开奇想日历", lambda kind, v: kind == "calendar",
                   lambda screen, kind, v: screen is not None and screen.kind == "hud") is None:
@@ -456,21 +505,24 @@ def open_tab(rt, mode) -> bool:
                       lambda screen, kind, v: kind == "view" and v.tab == source) is not None and not rt.stopped
 
 
-def settle(rt, mode) -> View | None:
-    """The view of ``mode``'s tab once it reads the same, and agrees with the score, on at least two fresh frames
-    SETTLE_SECONDS apart (the page's opening animation can light circles or count the score up). Frames of the page
-    in between (another reading, not settled) are waited through up to OPEN_WAIT; anything else stops at once, and so
-    does a view that never settles (with the last frame and what it showed)."""
+def settle(rt, mode):
+    """``(view, frame)``: the view of ``mode``'s tab once it reads the same, and agrees with the score, on at least
+    two fresh frames captured SETTLE_SECONDS apart (the page's opening animation can light circles or count the score
+    up; the interval from the end of the first frame's reading to the request of the later one, so it never counts
+    recognition time). Frames of the page in between (another reading, not settled) are waited through up to
+    OPEN_WAIT; anything else stops at once, and so does a view that never settles (with the last frame and what it
+    showed). None when the run stopped."""
     start, stable, since, count, frame = time.monotonic(), None, None, 0, None
     while not rt.stopped:
+        requested = time.monotonic()
         kind, view, frame, screen, recognize = look(rt)
         if kind is None:
             return None
         if kind == "view" and view.tab == mode:
             if view == stable:
                 count += 1
-                if view.consistent() and count >= 2 and time.monotonic() - since >= SETTLE_SECONDS:
-                    return view
+                if view.consistent() and count >= 2 and requested - since >= SETTLE_SECONDS:
+                    return view, frame
             else:
                 stable, since, count = view, time.monotonic(), 1
         elif kind == "unsettled" and shown_tab(frame, recognize) not in (None, mode):
@@ -509,14 +561,17 @@ def dismiss_layer(rt, mode, expected):
         raise Stop("「恭喜获得」奖励层在点之前变了，但画面没有回到每日灵感", [mismatch.frame]) from None
 
 
-def claim(rt, mode, index, before):
+def claim(rt, mode, index, before, pending):
     """Claim the lit circle ``index`` of ``before`` (the settled view): one tap, decided and confirmed on frames that
     show exactly ``before``. Returns ``(view, frame)`` once the frames show that circle claimed and every other circle
     as before, on ``mode``'s tab, on two frames at least SETTLE_SECONDS apart; the score read as before, or covered:
     no pointer found while the preview of this very circle is open and the score before put the pointer beside it
     (session 3c: score 100, the 100 circle claimed and its preview over the pointer). None when the run stopped; Stop
     on anything else (the first frame with the tapped circle in an unknown look stops at once: Codex refit review
-    round 2, finding 1)."""
+    round 2, finding 1). The claim is recorded in ``pending`` (PendingClaims) before the tap (RecordError: no tap),
+    with the account told at the start still valid on both tap frames; taken back only when the input count proves
+    the tap did not go out; cleared once the claimed look settled (the account still valid). The two settled frames
+    are SETTLE_SECONDS apart as captured (from the end of the first one's reading to the request of the later one)."""
     points = (index + 1) * 100
     what = f"{NAMES[mode]} {points} 分的奖励"
     lit = before.circles[index]
@@ -532,20 +587,34 @@ def claim(rt, mode, index, before):
         return view.score == before.score or (view.score is None and view.preview == index
                                               and before.score // 100 - 1 == index)
     roi = {"roi": circle_roi(index)}
-    if not pages.tap_on_page(rt, TITLE, CIRCLE_LIT, override=roi, accept=guarded_accept(CIRCLE_LIT, same, roi),
-                             retry=False, exact=True):
+    key = pending_key(mode, index)
+    bound(rt, pending, what)
+    pending.mark(key)  # before the tap: a record that cannot be written sends nothing (RecordError)
+    before_inputs = sent_inputs()
+    try:
+        sent = pages.tap_on_page(rt, TITLE, CIRCLE_LIT, override=roi, retry=False, exact=True, accept=guarded_accept(
+            CIRCLE_LIT, lambda frame_, recognize_: pending.binding.valid(rt) and same(frame_, recognize_), roi))
+    except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
+        take_back_if_unsent(before_inputs, lambda: pending.clear(key))
+        raise
+    if not sent:  # the run stopped: before or after the send
+        take_back_if_unsent(before_inputs, lambda: pending.clear(key))
         return None
     marked = time.monotonic()
     deadline, settled_at, settled_frames, dismissed, frame, kind = marked + CLAIM_WAIT, None, 0, False, None, None
     tapped = False  # whether the one dismissal was a tap ("tapped") or the layer went before it ("gone")
     while not rt.stopped and time.monotonic() < deadline:
+        requested = time.monotonic()
         kind, view, frame, screen, recognize = look(rt)
         if kind is None:
             return None
         if kind == "view" and landed(view, CLAIMED):
-            settled_at = time.monotonic() if settled_at is None else settled_at
             settled_frames += 1
-            if settled_frames >= 2 and time.monotonic() - settled_at >= SETTLE_SECONDS:
+            if settled_at is None:
+                settled_at = time.monotonic()  # the end of this frame's reading: it was captured before
+            elif requested - settled_at >= SETTLE_SECONDS:
+                bound(rt, pending, what, frame)  # seen claimed for the account told at the start, else kept
+                pending.clear(key)
                 rt.log(f"{what}已领取。")
                 return view, frame
         elif kind == "view" and landed(view, lit):
@@ -622,7 +691,8 @@ def back_home(rt, mode, attempts: int = 3) -> bool:
     (tap_on_page with retry=False: a tap frame that is not raises FrameMismatch with that frame), and no other back
     arrow until fresh frames show that page gone (left_page: another tab or a reward layer meanwhile stops). The very
     frame that shows it gone must be the HUD or, after 每日灵感, 奇想日历; any other page there (商城, ...), 每日灵感
-    again once it was left, or anything else stops with that frame."""
+    again once it was left, or anything else stops with that frame. Both arrows are also guarded by this task's
+    danger words (guarded_accept: a DAILY_WORDS label near the arrow on either tap frame refuses, GuardRefusal)."""
     titles = (TITLE, CALENDAR)
 
     def on_tab(frame_, recognize_):
@@ -640,8 +710,8 @@ def back_home(rt, mode, attempts: int = 3) -> bool:
         title = screen.title
         if title == TITLE and shown_tab(frame, _recognize) != mode:
             raise Stop(f"回大世界时每日灵感不在「{NAMES[mode]}」页签上", [frame])
-        if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=on_tab if title == TITLE else None,
-                                 retry=False, exact=True):
+        if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True,
+                                 accept=guarded_accept(actions.BACK_ARROW, on_tab if title == TITLE else None)):
             return False
         state, frame, after = left_page(rt, mode, title)
         if state is None:
@@ -664,7 +734,11 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
     每日灵感 the arrow is bound to the tab that page showed when it was decided (shown_tab; both tap frames must show
     that same tab, whichever task this is, else FrameMismatch goes to ``rejected`` with that frame; not settled on a
     tab: rejected), and the wait for the arrow to take effect is left_page above (another tab or a reward layer
-    meanwhile: rejected with that frame)."""
+    meanwhile: rejected with that frame). Every arrow is also guarded by this task's danger words on both tap frames
+    (guarded_accept: GuardRefusal, nothing sent). Once 每日灵感 was left, the way on is back_home's: the frame that
+    shows it gone must be 奇想日历 or the HUD, and after 奇想日历's arrow the HUD; anything else is rejected with that
+    first frame (review p7-daily-r1, 3)."""
+    expected = None  # once 每日灵感 was left: the page titles the way back may still show (the HUD always)
     for _ in range(attempts):
         screen, frame, recognize = pages.screen_now(rt)
         if frame is None:
@@ -674,6 +748,8 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
             reason = "焦点变了，这张截图作废"
         elif screen.kind == "hud":
             return True
+        elif expected is not None and not (screen.kind == "page" and screen.title in expected):
+            reason = "从每日灵感回大世界的路上出现了不该出现的画面"
         elif screen.kind == "page" and screen.title == TITLE and (tab := shown_tab(frame, recognize)) is None:
             reason = "每日灵感没有停在一个页签上"
         elif screen.kind == "page":
@@ -682,8 +758,8 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
             def on_tab(frame_, recognize_, tab=tab):
                 return shown_tab(frame_, recognize_) == tab
             try:
-                if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=on_tab if tab else None, retry=False,
-                                         exact=True):
+                if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True,
+                                         accept=guarded_accept(actions.BACK_ARROW, on_tab if tab else None)):
                     return False
             except pages.FrameMismatch as error:
                 frame, reason = error.frame, str(error)
@@ -694,6 +770,12 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
                 if state == "left":
                     if after.kind == "hud":
                         return True
+                    if title == TITLE or expected is not None:
+                        # From 每日灵感 only 奇想日历 may follow; from 奇想日历 on that way, only the HUD.
+                        if not (title == TITLE and after.kind == "page" and after.title == CALENDAR):
+                            rejected(frame, f"点了「{title}」的返回箭头之后出现了不该出现的页面（{after.title}）")
+                            return False
+                        expected = (CALENDAR,)
                     continue
                 shown = ("每日灵感的另一个页签" if after.kind == "page" and after.title == TITLE else
                          after.reason or after.title or after.kind)
@@ -706,6 +788,38 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
     return False
 
 
+def open_record(rt):
+    """On the HUD: the account told (account.identify, nothing sent; one that cannot be told stops before any input)
+    and its PendingClaims read (unreadable: RecordError, before any input). None when the run stopped."""
+    from host.android import account
+    try:
+        binding = account.identify(rt)
+    except account.Unidentified as error:
+        raise Stop(f"{account.refusal(error)}，不知道是哪个账号的领取记录，没有开始", error.frames) from None
+    if binding is None or rt.stopped:
+        return None
+    pending = PendingClaims(data_root(), binding)
+    pending.load()
+    return pending
+
+
+def reconcile(rt, mode, view, frame, pending):
+    """The settled ``view`` against the claims pending on ``mode``'s tab: a pending circle seen claimed, or not
+    reached (the day was reset), is cleared (the account told at the start still valid); one seen lit stops without
+    a tap (the claim may have gone out and not shown yet)."""
+    for index, look_ in enumerate(view.circles):
+        key = pending_key(mode, index)
+        if key not in pending.keys():
+            continue
+        what = f"{NAMES[mode]} {(index + 1) * 100} 分的奖励"
+        if look_ == LIT:
+            raise Stop(f"之前领取过{what}，但没有看到它变成已领取，现在它仍可领取；为免重复领取，没有再点。"
+                       "如果其实没有领到，请手动领取一次，之后会自动恢复", [frame])
+        if look_ in (CLAIMED, LOCKED):
+            bound(rt, pending, what, frame)
+            pending.clear(key)
+
+
 def collect(rt, mode) -> bool:
     name = NAMES[mode]
     start = []
@@ -713,11 +827,16 @@ def collect(rt, mode) -> bool:
         if start:
             raise Stop(f"开始时不在大世界，也没法安全地回去：{start[0][1]}", [start[0][0]])
         return False
+    pending = open_record(rt)
+    if pending is None:
+        return False
     if not (open_page(rt, mode) and open_tab(rt, mode)):
         return False
-    view, frame = settle(rt, mode), None
-    if view is None:
+    settled = settle(rt, mode)
+    if settled is None:
         return False
+    view, frame = settled
+    reconcile(rt, mode, view, frame, pending)
     lit = [index for index, look_ in enumerate(view.circles) if look_ == LIT]
     rt.log(f"{name}当前积分 {view.score}（{view.describe()}）。")
     for position, index in enumerate(lit):
@@ -725,7 +844,7 @@ def collect(rt, mode) -> bool:
             # A tap on the next lit circle while the last claim's preview is open has not been seen (game 3.0).
             raise Stop(f"{name}领取了 {position} 个奖励；还有可领取的圆圈，但上一个奖励的预览还开着（游戏 3.0 上没见过），"
                        "没有继续领取", [frame])
-        claimed_ = claim(rt, mode, index, view)
+        claimed_ = claim(rt, mode, index, view, pending)
         if claimed_ is None:
             return False
         view, frame = claimed_
@@ -753,6 +872,8 @@ def run(rt, mode) -> bool:
         frame = getattr(error, "frame", None)
         if frame is not None:
             rt.diagnostic("android_daily_stop_0", str(error), image=frame)
+        fail(rt, mode, str(error))
+    except RecordError as error:  # the tap it guards was not sent
         fail(rt, mode, str(error))
     return False
 

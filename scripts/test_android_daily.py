@@ -207,6 +207,7 @@ class Game:
         self.after_claim, self.after_card, self.dismiss_closes = list(after_claim), list(after_card), dismiss_closes
         self.after_back, self.after_dismiss = after_back, list(after_dismiss)
         self.queue = [start] if start else []
+        self.sent = 0
 
     def screen_now(self, rt):
         if self.queue:
@@ -219,14 +220,15 @@ class Game:
                 "calendar": CALENDAR, "layer": LAYER_SCREENS[self.tab], "page": self.page,
                 "other": self.other}[self.where]
 
-    def shortcut(self, rt, action):
-        assert action == "calendar" and self.where == "hud"
+    def shortcut(self, rt, action, words=None):
+        assert action == "calendar" and self.where == "hud" and words == daily.DAILY_PATTERN
         self.taps.append("calendar")
         self.where = "calendar"
         return True
 
     def click(self, name, target, source_frame, _not_after=None):  # _not_after: the confirmation's deadline
         assert name == "Click"
+        self.sent += 1  # the input count (host.DeviceInputState.inputs) moves with every tap sent
         if target == list(daily.DISMISS_POINT):
             self.taps.append("dismiss")
             if self.dismiss_closes:
@@ -258,7 +260,16 @@ class Game:
         raise AssertionError(f"unexpected tap {target}")
 
 
-def play(game, mode=None):
+KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
+CURRENT = []  # the Game being played: its input count is what daily.sent_inputs reads
+
+
+def play(game, mode=None, fresh=True):
+    """daily.run over ``game``; ``fresh``: as a first run (no claim pending: RecordsMixin's record removed)."""
+    CURRENT[:] = [game]
+    if fresh:
+        from host.android.account import record_path
+        record_path(daily.data_root(), KEY, daily.PENDING_NAME).unlink(missing_ok=True)
     rt = SimpleNamespace(stopped=False, logs=[], _frame_still_valid=Mock(return_value=True),
                          pause=Mock(return_value=True), diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.click)
     rt.log = rt.logs.append
@@ -412,7 +423,39 @@ class ScoreTests(unittest.TestCase):
                 self.assertIsNone(daily.read_score(recognize))
 
 
-class FlowTests(unittest.TestCase):
+class RecordsMixin:
+    """A fresh data folder per test (daily.data_root), the account told as KEY (account.identify, nothing captured)
+    and the input count of the Game being played (daily.sent_inputs)."""
+
+    def setUp(self):
+        from host.android import account
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.identify = Mock(side_effect=lambda rt: account.Binding(KEY, np.zeros((1, 1, 3), np.uint8)))
+        for patcher in (patch.object(daily, "data_root", return_value=self.root),
+                        patch.object(account, "identify", self.identify),
+                        patch.object(daily, "sent_inputs", side_effect=lambda: CURRENT[0].sent if CURRENT else 0)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @property
+    def pending_file(self):
+        from host.android.account import record_path
+        return record_path(self.root, KEY, daily.PENDING_NAME)
+
+    def pending(self):
+        return set(json.loads(self.pending_file.read_text(encoding="utf-8"))["pending"]) \
+            if self.pending_file.exists() else set()
+
+    def set_pending(self, *keys):
+        self.pending_file.parent.mkdir(parents=True, exist_ok=True)
+        self.pending_file.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account",
+                                                 "account": KEY, "pending": {k: {"sent_at": "x"} for k in keys}}),
+                                     encoding="utf-8")
+
+
+class FlowTests(RecordsMixin, unittest.TestCase):
     """daily.run with the real pages helpers over a Game."""
 
     def assert_claimed(self, result, rt, game, taps=None):
@@ -490,9 +533,11 @@ class FlowTests(unittest.TestCase):
         frame = np.zeros((720, 1280, 3), np.uint8)
         after = daily.View(daily.ZHAOXI, 200, (C, L, N, N, N), 0)
         rt = SimpleNamespace(stopped=False, log=Mock())
+        records = Mock(keys=Mock(return_value=set()))
         with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
                 patch.object(daily, "open_tab", return_value=True), \
-                patch.object(daily, "settle", return_value=daily.View(daily.ZHAOXI, 200, (L, L, N, N, N))), \
+                patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
+                patch.object(daily, "open_record", return_value=records), \
                 patch.object(daily, "claim", return_value=(after, frame)) as claim, \
                 patch.object(daily, "back_home") as back, self.assertRaises(daily.Stop) as caught:
             daily.collect(rt, daily.ZHAOXI)
@@ -505,11 +550,12 @@ class FlowTests(unittest.TestCase):
         done = daily.View(daily.ZHAOXI, 200, (C, C, N, N, N))
         with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
                 patch.object(daily, "open_tab", return_value=True), \
-                patch.object(daily, "settle", return_value=daily.View(daily.ZHAOXI, 200, (L, L, N, N, N))), \
+                patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
+                patch.object(daily, "open_record", return_value=records), \
                 patch.object(daily, "claim", side_effect=[(plain, frame), (done, frame)]) as claim, \
                 patch.object(daily, "back_home", return_value=True):
             self.assertTrue(daily.collect(rt, daily.ZHAOXI))
-        self.assertEqual(claim.call_args_list[1].args[2:], (1, plain))
+        self.assertEqual(claim.call_args_list[1].args[2:], (1, plain, records))
 
     def test_nothing_lit_taps_only_the_way_there_and_back(self):
         for game in (Game(page=daily_page("zhaoxi none", 0)),
@@ -827,6 +873,224 @@ class FlowTests(unittest.TestCase):
         self.assertIs(saved(rt)[0], FRAMES["zhaoxi claimed preview"])
         self.assertTrue(any("页面一直没有离开" in text for text in rt.logs), rt.logs)
 
+    # Review p7-daily-r1, 1: a claim sent and not seen to land survives a stop (daily_pending.json per account).
+    def odd_claimed(self):
+        frame = FRAMES["zhaoxi lit"].copy()
+        x, y = daily.CIRCLE_X, daily.CIRCLE_YS[0]
+        frame[y - 22:y + 23, x - 22:x + 23] = (128, 128, 128)
+        return (Screen("page", {"back": BACK}, title=daily.TITLE), frame, page_recognizer("zhaoxi lit", 100, lit=False))
+
+    def test_a_claim_sent_and_not_seen_to_land_is_not_sent_again(self):
+        # Start, stop after the claim went out (the circle in an unknown look), start: the circle still lit is not
+        # tapped again (stop, frame saved, the message says to claim it by hand once); seen claimed, the record clears.
+        game = Game(claimed=self.odd_claimed())
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim"])
+        self.assertEqual(self.pending(), {"zhaoxi:0"})
+        game = Game()
+        result, rt = play(game, fresh=False)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}"])
+        self.assertIs(saved(rt)[0], FRAMES["zhaoxi lit"])
+        self.assertTrue(any("为免重复领取，没有再点" in text and "请手动领取一次" in text for text in rt.logs), rt.logs)
+        self.assertEqual(self.pending(), {"zhaoxi:0"})
+        game = Game(page=CLAIMED_PAGE)
+        result, rt = play(game, fresh=False)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "back", "back"])
+        self.assertEqual(self.pending(), set())
+        # Not reached any more (the day was reset): cleared too; the other tab's record is left alone.
+        self.set_pending("zhaoxi:0", "xinghai:0")
+        result, rt = play(Game(page=daily_page("zhaoxi none", 0)), fresh=False)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.pending(), {"xinghai:0"})
+        # A claim seen to land leaves no record.
+        game = Game(after_claim=[BLANK, "layer"])
+        result, rt = play(game)
+        self.assert_claimed(result, rt, game)
+        self.assertEqual(self.pending(), set())
+
+    def test_the_record_is_written_before_the_tap_and_taken_back_only_when_nothing_went_out(self):
+        from host.android import account
+        frame = FRAMES["zhaoxi lit"]
+        before = daily.View(daily.ZHAOXI, 100, (daily.LIT,) + (daily.LOCKED,) * 4)
+        mismatch = pages.FrameMismatch("确认时画面已经不是每日灵感", None, frame, None)
+        count = {"sent": 3}
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
+                             log=Mock())
+
+        def records():
+            self.pending_file.unlink(missing_ok=True)
+            return daily.PendingClaims(self.root, account.Binding(KEY, np.zeros((1, 1, 3), np.uint8)))
+
+        def sends_then(error):
+            def tap(*args, **kwargs):
+                self.assertEqual(self.pending(), {"zhaoxi:0"})  # written before the tap call
+                count["sent"] += 1
+                raise error
+            return tap
+
+        def unsent(error):
+            def tap(*args, **kwargs):
+                self.assertEqual(self.pending(), {"zhaoxi:0"})
+                if isinstance(error, BaseException):
+                    raise error
+                return error
+            return tap
+        with patch.object(daily, "sent_inputs", side_effect=lambda: count["sent"]):
+            # Stop before the dispatch (a confirming frame that did not match, the run stopped): taken back.
+            for tap, raised in ((unsent(mismatch), pages.FrameMismatch), (unsent(False), None)):
+                with self.subTest(before_dispatch=raised), patch.object(pages, "tap_on_page", side_effect=tap):
+                    pending = records()
+                    if raised:
+                        with self.assertRaises(raised):
+                            daily.claim(rt, daily.ZHAOXI, 0, before, pending)
+                    else:
+                        self.assertIsNone(daily.claim(rt, daily.ZHAOXI, 0, before, pending))
+                    self.assertEqual(self.pending(), set())
+            # Stop after the dispatch (the count moved: a device error after the touch went down): kept.
+            with patch.object(pages, "tap_on_page", side_effect=sends_then(RuntimeError("设备没有回应"))):
+                pending = records()
+                with self.assertRaises(RuntimeError):
+                    daily.claim(rt, daily.ZHAOXI, 0, before, pending)
+                self.assertEqual(self.pending(), {"zhaoxi:0"})
+        # The count unreadable: kept.
+        with patch.object(daily, "sent_inputs", return_value=None), \
+                patch.object(pages, "tap_on_page", side_effect=unsent(False)):
+            pending = records()
+            self.assertIsNone(daily.claim(rt, daily.ZHAOXI, 0, before, pending))
+            self.assertEqual(self.pending(), {"zhaoxi:0"})
+        # A record that cannot be written: no tap at all (through daily.run: the task fails, nothing claimed).
+        with patch.object(daily.PendingClaims, "mark", side_effect=daily.RecordError(daily.PENDING_BROKEN)):
+            game = Game()
+            result, rt_ = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}"])
+        self.assertTrue(any("daily_pending.json" in text for text in rt_.logs), rt_.logs)
+
+    def test_the_account_must_hold_on_both_claim_tap_frames(self):
+        from host.android import account
+        # Told on the HUD; a focus change since (the binding's frame void): no claim, nothing recorded.
+        binding_frame = np.zeros((1, 1, 3), np.uint8)
+        self.identify.side_effect = lambda rt_: account.Binding(KEY, binding_frame)
+        game = Game()
+        CURRENT[:] = [game]
+        rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), diagnostic=Mock(),
+                             TOUCH_KEY_ATTEMPTS=3, action=game.click,
+                             _frame_still_valid=Mock(side_effect=lambda frame: frame is not binding_frame))
+        rt.log = rt.logs.append
+        with patch.object(pages, "screen_now", side_effect=game.screen_now), \
+                patch.object(pages, "tap_shortcut", side_effect=game.shortcut), \
+                patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            self.assertFalse(daily.run(rt, daily.ZHAOXI))
+        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}"])
+        self.assertEqual(self.pending(), set())
+        self.assertTrue(any("焦点变过" in text for text in rt.logs), rt.logs)
+        # The binding void by the time of a tap frame: the claim's accept refuses that frame.
+        valid = {"now": True}
+        pending = daily.PendingClaims(self.root, account.Binding(KEY, binding_frame))
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=lambda frame: valid["now"] or frame is not binding_frame,
+                             pause=Mock(return_value=True), log=Mock())
+        accepts = []
+
+        def tap(*args, **kwargs):
+            accepts.append(kwargs["accept"])
+            return False
+        before = daily.View(daily.ZHAOXI, 100, (daily.LIT,) + (daily.LOCKED,) * 4)
+        with patch.object(pages, "tap_on_page", side_effect=tap):
+            daily.claim(rt, daily.ZHAOXI, 0, before, pending)
+        screen, frame, recognize = daily_page("zhaoxi lit", 100)
+        self.assertTrue(accepts[0](frame, recognize))
+        valid["now"] = False
+        self.assertFalse(accepts[0](frame, recognize))
+
+    def test_an_account_that_cannot_be_told_stops_before_any_input(self):
+        from host.android import account
+        frame = np.ones((720, 1280, 3), np.uint8)
+        self.identify.side_effect = account.Unidentified("两张截图上读到的 UID 不一样", [frame])
+        game = Game()
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, [])
+        self.assertIs(saved(rt)[0], frame)
+        self.assertTrue(any("认不出现在登录的是哪个游戏账号" in text for text in rt.logs), rt.logs)
+
+    def test_the_claimed_look_must_hold_on_captures_a_second_apart(self):
+        # Review p7-daily-r1 (record): two claimed frames captured 0.46 s apart, the second read slowly (0.70 s),
+        # are not enough; a third frame captured later is.
+        from host.android import account
+        clock = {"now": 0.}
+        claimed_view = daily.View(daily.ZHAOXI, 100, (daily.CLAIMED,) + (daily.LOCKED,) * 4)
+        before = daily.View(daily.ZHAOXI, 100, (daily.LIT,) + (daily.LOCKED,) * 4)
+        reads = iter([.06, .70, .06, .06])
+        looks = []
+
+        def look(rt):
+            looks.append(clock["now"])
+            clock["now"] += next(reads)
+            return "view", claimed_view, FRAMES["zhaoxi claimed"], None, None
+
+        def pause(seconds):
+            clock["now"] += seconds
+            return True
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True), pause=pause, log=Mock())
+        pending = daily.PendingClaims(self.root, account.Binding(KEY, np.zeros((1, 1, 3), np.uint8)))
+        with patch.object(pages, "tap_on_page", return_value=True), patch.object(daily, "look", side_effect=look), \
+                patch("time.monotonic", side_effect=lambda: clock["now"]):
+            view, _frame = daily.claim(rt, daily.ZHAOXI, 0, before, pending)
+        self.assertEqual(view, claimed_view)
+        self.assertEqual(len(looks), 3)
+        self.assertGreaterEqual(looks[2] - (looks[0] + .06), daily.SETTLE_SECONDS)
+
+    # Review p7-daily-r1, 2: this task's own danger words guard the back arrows (and the shortcut: Game.shortcut).
+    def test_the_daily_words_guard_both_back_arrows_on_either_frame(self):
+        near = (("升级", [79, 30, 40, 20]),)  # 2 px right of the arrow box [37,22,40,40]
+        plain, worded = daily_page("zhaoxi none", 0), daily_page("zhaoxi none", 0, words=near)
+        calendar_worded = (CALENDAR[0], CALENDAR[1], lambda node, override=None: rows(*near)
+                           if node == daily.DAILY_WORDS else CALENDAR[2](node, override))
+
+        def runtime():
+            return SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True),
+                                   pause=Mock(return_value=True), TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
+        cases = {"daily deciding": [plain, worded, plain], "daily confirming": [plain, plain, worded],
+                 "calendar deciding": [plain] * 3 + [CALENDAR, CALENDAR, calendar_worded, CALENDAR],
+                 "calendar confirming": [plain] * 3 + [CALENDAR, CALENDAR, CALENDAR, calendar_worded]}
+        for name, frames in cases.items():
+            for how in ("back_home", "to_hud"):
+                with self.subTest(case=name, how=how):
+                    rt = runtime()
+                    with patch.object(pages, "screen_now", side_effect=frames + [frames[-1]] * 10), \
+                            self.assertRaises(pages.GuardRefusal) as caught:
+                        if how == "back_home":
+                            daily.back_home(rt, daily.ZHAOXI)
+                        else:
+                            daily.to_hud(rt, Mock())
+                    self.assertIn("升级", str(caught.exception))
+                    self.assertEqual(rt.action.call_count, 1 if name.startswith("calendar") else 0)
+
+    # Review p7-daily-r1, 3: once recovery left 每日灵感, the way on is back_home's.
+    def test_the_way_back_at_the_start_keeps_to_the_daily_destinations(self):
+        zhaoxi = daily_page("zhaoxi none", 0)
+        for frames, stop, taps in (([zhaoxi] * 3 + [SHOP], SHOP[1], 1),
+                                   ([zhaoxi] * 3 + [CALENDAR] * 4 + [zhaoxi], FRAMES["zhaoxi none"], 2),
+                                   ([zhaoxi] * 3 + [CALENDAR] * 4 + [SHOP], SHOP[1], 2)):
+            with self.subTest(taps=taps, last=frames[-1][0].title):
+                rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True),
+                                     pause=Mock(return_value=True), TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
+                rejected = []
+                with patch.object(pages, "screen_now", side_effect=frames + [frames[-1]] * 10):
+                    self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
+                self.assertIs(rejected[0][0], stop)
+                self.assertIn("不该出现的页面", rejected[0][1])
+                self.assertEqual(rt.action.call_count, taps)
+        # Through daily.run: that frame saved, nothing more tapped.
+        game = Game(start=zhaoxi)
+        game.where, game.queue = "page", [zhaoxi] * 3 + [SHOP]
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertIs(saved(rt)[0], SHOP[1])
+
     def test_a_start_screen_that_is_not_safe_to_leave_stops_with_that_frame(self):
         popup = (UNKNOWN, np.ones((720, 1280, 3), np.uint8),
                  lambda node, override=None: hit([900, 100, 40, 40]) if node == actions.MODAL_CLOSE else MISS)
@@ -894,6 +1158,7 @@ class EntryTests(unittest.TestCase):
         import re
         for text in ("立即前往", "星光小铺", "购买", "升级"):
             self.assertTrue(re.search(nodes[daily.DAILY_WORDS]["expected"], text), text)
+        self.assertEqual(nodes[daily.DAILY_WORDS]["expected"], daily.DAILY_PATTERN)  # the shortcut's words
         for text in ("朝夕心愿", "星海拾光", "每日灵感", "每日4点刷新", "100", "奇想日历"):
             self.assertFalse(re.search(nodes[daily.DAILY_WORDS]["expected"], text), text)
 

@@ -37,14 +37,14 @@ frame of that state is saved).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import time
 
 import cv2
 
-from host.android import actions, pages
+from host.android import actions, claim_records, pages
+from host.android.claim_records import RecordError
 
 TITLE = "奇迹之旅"
 TREASURE, TASK = "treasure", "task"
@@ -118,12 +118,7 @@ def data_root():
     return DATA_ROOT
 
 
-class RecordError(Exception):
-    """A record of this task cannot be read or written: the tap it guards is not sent."""
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+_now = claim_records.now_text
 
 
 class LayerTapMarker:
@@ -159,51 +154,16 @@ class LayerTapMarker:
             raise RecordError(MARKER_BROKEN) from error
 
 
-class PendingClaims:
+class PendingClaims(claim_records.PendingRecord):
     """The tabs of one game account (``binding``: host.android.account.Binding) whose claim was sent and whose button
-    has not been seen off since (PENDING_NAME). ``binding`` must still be valid (no focus change since it was told)
-    when a claim is recorded."""
+    has not been seen off since (PENDING_NAME; claim_records.PendingRecord). ``binding`` must still be valid (no
+    focus change since it was told) when a claim is recorded."""
 
     def __init__(self, root, binding):
-        from host.android.account import record_path
-        self.binding = binding
-        try:
-            self.path = record_path(root, binding.key, PENDING_NAME)
-        except ValueError as error:
-            raise RecordError(PENDING_BROKEN) from error
-
-    def load(self) -> dict:
-        empty = {"schema_version": 1, "scope": "android_game_account", "account": self.binding.key, "pending": {}}
-        try:
-            if not self.path.exists():
-                return empty
-            data = json.loads(self.path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError) as error:
-            raise RecordError(PENDING_BROKEN) from error
-        pending = data.get("pending") if isinstance(data, dict) else None
-        if not isinstance(pending, dict) or data.get("account") != self.binding.key \
-                or any(tab not in TAB_NAMES or not isinstance(entry, dict) for tab, entry in pending.items()):
-            raise RecordError(PENDING_BROKEN)
-        return data
+        super().__init__(root, binding, PENDING_NAME, TAB_NAMES, PENDING_BROKEN)
 
     def tabs(self) -> set:
-        return set(self.load()["pending"])
-
-    def _change(self, change):
-        from file_io import exclusive_file_lock, write_json
-        try:
-            with exclusive_file_lock(self.path.with_name("monthly_pending.lock")):
-                data = self.load()
-                if change(data["pending"]):
-                    write_json(self.path, data)
-        except (OSError, ValueError) as error:
-            raise RecordError(PENDING_BROKEN) from error
-
-    def mark(self, tab):
-        self._change(lambda pending: pending.__setitem__(tab, {"sent_at": _now()}) or True)
-
-    def clear(self, tab):
-        self._change(lambda pending: pending.pop(tab, None) is not None)
+        return self.keys()
 
 
 def _fraction(frame, box, lower, upper) -> float:
@@ -355,27 +315,13 @@ def open_tab(rt, tab) -> bool:
 
 
 def sent_inputs():
-    """The Android inputs this process has sent (host.DeviceInputState.inputs: counted right before a touch's first
-    contact goes down), or None when it cannot be read."""
-    try:
-        from host import device_input
-        return device_input().inputs
-    except Exception:  # noqa: BLE001 - unreadable: every tap counts as possibly sent
-        return None
+    """claim_records.sent_inputs (here, so that the tests can count this task's inputs)."""
+    return claim_records.sent_inputs()
 
 
 def take_back_if_unsent(before, clear):
-    """After a recorded tap that did not end in a send (a stop, a refusal, an exception): take the record back only
-    when the input count proves nothing went down since ``before`` (sent_inputs before the tap call). An unreadable
-    count, or a count that moved, keeps the record (the tap may have gone out); a record that cannot be removed stays
-    too (the safe side: it only refuses)."""
-    now = sent_inputs()
-    if before is None or now is None or now != before:
-        return
-    try:
-        clear()
-    except RecordError:
-        pass
+    """claim_records.take_back_if_unsent against sent_inputs now."""
+    claim_records.take_back_if_unsent(before, sent_inputs(), clear)
 
 
 def dismiss_layer(rt, tab=None) -> bool:
