@@ -19,7 +19,9 @@ concurrency:
 jobs:
   agent:
     if: github.repository == 'jie-lyu/MaaNikki'
-    runs-on: macos-15
+    # Intel: GitHub has not assigned an Apple-silicon hosted runner (macos-15) to this fork. Nothing here is
+    # architecture-specific: the pip wheels and the Rust host target follow the runner.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
@@ -74,7 +76,7 @@ jobs:
 
   client:
     if: github.repository == 'jie-lyu/MaaNikki'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
