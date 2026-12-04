@@ -658,6 +658,27 @@ pub async fn start_tasks_impl(
     info!("agent_configs: {:?}", agent_configs);
     info!("cwd: {}, tcp_compat_mode: {}", cwd, tcp_compat_mode);
 
+    // Android emulator (macOS only): an Adb instance's start belongs to the Android run slot, which admits it and
+    // builds its own resource and agent launch (android_run.rs); nothing below runs for it.
+    #[cfg(target_os = "macos")]
+    if super::android_run::diverts(maa_state, &instance_id) {
+        return super::android_run::start(
+            app,
+            maa_state,
+            instance_id,
+            tasks,
+            tcp_compat_mode,
+            pi_envs,
+            reset_state,
+        )
+        .await;
+    }
+    // Android emulator (macOS only): the run slot, finishing included, counts as a running task group.
+    #[cfg(target_os = "macos")]
+    if reset_state && super::android_run::group_running(maa_state) {
+        return Err(super::android_run::OTHER_GROUP_RUNNING.to_string());
+    }
+
     let reconnect_config = {
         let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
         if reset_state
@@ -711,6 +732,11 @@ pub async fn start_tasks_impl(
         }
     }
 
+    // Android emulator (macOS only): checked again right before the bind (the slot is read before the instances lock).
+    #[cfg(target_os = "macos")]
+    if reset_state && super::android_run::group_running(maa_state) {
+        return Err(super::android_run::OTHER_GROUP_RUNNING.to_string());
+    }
     let (resource, controller, tasker, start_generation, stale_clients, stale_children) = {
         debug!("[start_tasks] Acquiring instances lock...");
         let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
@@ -726,6 +752,10 @@ pub async fn start_tasks_impl(
             .get_mut(&instance_id)
             .ok_or("Instance not found")?;
         debug!("[start_tasks] Instance found: {}", instance_id);
+        // Android emulator (macOS only): this start was not diverted, so its controller was not Adb; refused if the
+        // controller bound now is Adb (a connection changed it meanwhile).
+        #[cfg(target_os = "macos")]
+        super::android_run::refuse_desktop_bind(instance)?;
 
         let res = instance
             .resource
@@ -1142,6 +1172,11 @@ pub async fn maa_start_tasks(
 /// 停止所有 Agent 的核心实现（Tauri invoke 和 HTTP handler 共享）
 pub fn stop_agent_impl(maa_state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
     info!("stop_agent_impl called for instance: {}", instance_id);
+    // Android emulator (macOS only): a run in the slot for this instance is stopped and finished by the slot.
+    #[cfg(target_os = "macos")]
+    if let Some(result) = super::android_run::stop_if_busy(maa_state, instance_id) {
+        return result;
+    }
 
     let (clients, children) = {
         let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;

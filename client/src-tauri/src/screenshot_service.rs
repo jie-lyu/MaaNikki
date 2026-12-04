@@ -190,6 +190,13 @@ fn capture_loop(
                 break;
             }
 
+            // Android emulator (macOS only): no screencap while the run slot is busy for this instance (the agent may
+            // be holding a contact); subscribers get the cached image. Read right before the dispatch below, outside
+            // the instances lock (slot → instances).
+            #[cfg(target_os = "macos")]
+            let should_screencap = should_screencap
+                && !crate::commands::android_run::screencap_held(&maa_state, &instance_id);
+
             // 3. 需要截图时，重新加锁获取 Controller 引用并调用 post_screencap
             //    MutexGuard 及 Controller 引用均在块末尾 drop，不跨越 .await
             if should_screencap {

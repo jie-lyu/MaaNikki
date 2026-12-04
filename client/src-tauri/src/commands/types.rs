@@ -341,6 +341,9 @@ pub struct MaaState {
     pub log_buffer: Mutex<LogBuffer>,
     /// 后端统一截图服务（确保每实例只有一份 post_screencap 在运行）
     pub screenshot_service: crate::screenshot_service::ScreenshotService,
+    /// The process's one Android run slot (docs/android-on-upstream-design.md 3.5; macOS only)
+    #[cfg(target_os = "macos")]
+    pub android_run: super::android_run::AndroidRunSlot,
 }
 
 impl MaaState {
