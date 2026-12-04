@@ -31,7 +31,7 @@
   },
   "MaaNikki_Android_DailyScorePointer": {
     "recognition": "TemplateMatch",
-    "template": "android/daily_score_pointer.png",
+    "template": ["android/daily_score_pointer.png", "android/daily_score_pointer_xinghai.png"],
     "roi": [1126, 120, 60, 350],
     "threshold": 0.8,
     "green_mask": true,

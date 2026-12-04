@@ -43,6 +43,7 @@ PLACES = {"daily_title.png": (0, 0), "daily_tabs_zhaoxi.jpg": (15, 100), "daily_
           "daily_xinghai_open_tabs.jpg": (15, 100), "daily_xinghai_open_left.jpg": (15, 585),
           "daily_xinghai_open_right.jpg": (700, 585), "daily_xinghai_open_circles.png": (1162, 115),
           "daily_column_zhaoxi_30.png": (1086, 100), "daily_column_xinghai_30.png": (1086, 100),
+          "daily_column_xinghai_2nd.png": (1086, 100),
           "daily_circle0_claimed.png": (1173, 404), "daily_title_fading_30.png": (0, 0),
           "daily_column_zhaoxi_30_claimed_preview.png": (880, 340)}
 # The reward column is game 3.0's (device session 2: 朝夕心愿 at 100 with the 100 circle lit and the score pointer
@@ -51,7 +52,9 @@ PLACES = {"daily_title.png": (0, 0), "daily_tabs_zhaoxi.jpg": (15, 100), "daily_
 # claimed 100 circle (the 2.11 look, which 3.0 showed the same in device session 3c) into the 3.0 column with the
 # pointer beside it (3.0 has not shown that: 每日灵感 reopened after a claim). "zhaoxi claimed preview" is session 3c's
 # real 3.0 column after the claim and the layer (x 880-1280, y 340-560 of the after-capture): the claimed 100 circle
-# with its reward preview open over the score's digits and pointer.
+# with its reward preview open over the score's digits and pointer. "xinghai 500" is device session 7's 星海拾光 column
+# (2026-12-05, the same place and blacked-out band): every circle claimed, 「500」 beside the 500 circle with 星海拾光's
+# own pointer (a white and lavender four-point sparkle, not 朝夕心愿's gold star; daily_score_pointer_xinghai.png).
 PAGES = {
     # session 2 (100 lit), device run 1 (the 立即前往 wish selected), the claimed circle (composed), 星海拾光 at 0
     "zhaoxi lit": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_left_zhaoxi.jpg",
@@ -65,6 +68,8 @@ PAGES = {
                                "daily_right_zhaoxi_go.jpg"),
     "xinghai": ("daily_tabs_xinghai.jpg", "daily_column_xinghai_30.png", "daily_left_xinghai.jpg",
                 "daily_right_xinghai.jpg"),
+    "xinghai 500": ("daily_tabs_xinghai.jpg", "daily_column_xinghai_2nd.png", "daily_left_xinghai.jpg",
+                    "daily_right_xinghai.jpg"),
     # 朝夕心愿 at 0 (composed: 朝夕心愿's tabs and panel, 星海拾光's 3.0 column at 0, no pointer): nothing reached
     "zhaoxi none": ("daily_tabs_zhaoxi.jpg", "daily_column_xinghai_30.png", "daily_left_zhaoxi.jpg",
                     "daily_right_zhaoxi_go.jpg"),
@@ -1306,6 +1311,7 @@ class FrameworkTests(unittest.TestCase):
                           # session 3c: the preview over the pointer, the score covered
                           "zhaoxi claimed preview": ["zhaoxi", None, [C, N, N, N, N], 0],
                           "xinghai": ["xinghai", 0, [N] * 5, None], "zhaoxi none": ["zhaoxi", 0, [N] * 5, None],
+                          "xinghai 500": ["xinghai", 500, [C] * 5, None],
                           "mixed": None}, state)
         for name in PAGES:
             with self.subTest(name=name):
@@ -1334,11 +1340,13 @@ class FrameworkTests(unittest.TestCase):
         # on 星海拾光 at 0.
         self.assertEqual({name: out[name]["score"] for name in PAGES},
                          {"zhaoxi lit": 100, "zhaoxi lit go": 100, "zhaoxi claimed": 100, "xinghai": 0,
-                          "zhaoxi none": 0, "mixed": 0, "zhaoxi claimed preview": 0})
+                          "zhaoxi none": 0, "mixed": 0, "zhaoxi claimed preview": 0, "xinghai 500": 500})
         self.assertIsNone(out["zhaoxi claimed preview"]["pointer"])  # under the preview
         px, py, pw, ph = out["zhaoxi lit"]["pointer"]
         self.assertLessEqual(max(abs(px - 1138), abs(py + ph / 2 - 430)), 3)
         self.assertIsNone(out["xinghai"]["pointer"])
+        px, py, pw, ph = out["xinghai 500"]["pointer"]  # 星海拾光's own pointer beside the 500 circle (y 149)
+        self.assertLessEqual(max(abs(px - 1136), abs(py + ph / 2 - 151)), 3)
         # d-xinghai-open-0 (2.11): its 「0.」 under the circles is not read any more; no pointer, so 0.
         opened = out["xinghai open"]
         self.assertEqual((opened["kind"], opened["title"], opened["view"], opened["shown"]),
@@ -1351,7 +1359,7 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual({name: out[name]["shown"] for name in PAGES},
                          {"zhaoxi lit": "zhaoxi", "zhaoxi lit go": "zhaoxi", "zhaoxi claimed": "zhaoxi",
                           "zhaoxi none": "zhaoxi", "zhaoxi claimed preview": "zhaoxi",
-                          "xinghai": "xinghai", "mixed": None})
+                          "xinghai": "xinghai", "xinghai 500": "xinghai", "mixed": None})
         for name, over in (("zhaoxi", ["zhaoxi"]), ("xinghai", ["xinghai"]), ("monthly", []), ("redeem", [])):
             with self.subTest(layer=name):
                 layer = out[f"layer {name}"]

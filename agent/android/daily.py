@@ -100,6 +100,11 @@ CIRCLE_HALF = 26  # CIRCLE_LIT's region around a circle's centre
 # its centre; the pointer's centre must lie within POINTER_ROW_SLACK of the circle the digits name (3.0 frames: the
 # pointer's centre at y 430 beside the 100 circle at 429). A wish bottle's own value label (a star, then 「100」) can
 # hang right beside a circle (3.0 frames: 「100」 at y ~362, next to the 200 circle), hence the pointer first.
+# Each tab draws its own pointer: 朝夕心愿 a gold star, 星海拾光 a white and lavender four-point sparkle (device session 7,
+# 2026-12-05: 星海拾光 at 500, the sparkle's box [1136,135,32,32] beside the 500 circle; the gold star's template scores
+# 0.43-0.44 on it). SCORE_POINTER lists both templates at its threshold; in its region on the 1,124 saved frames the
+# sparkle's template scores at most 0.69 where no sparkle is (0.69 on the gold star), the star's at most 0.47 where no
+# star is: neither stands in for the other or for a wish's star. Only the 500 place has shown the sparkle so far.
 SCORE_DIGITS_LEFT = 1086
 POINTER_ROW_SLACK = 10
 # The reward preview a tap on a circle opens left of it (game 3.0, device session 3c: three item tiles in a dark frame
