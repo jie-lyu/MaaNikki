@@ -8,7 +8,7 @@
 - 「逐行搬」指方法体逐行相同，只有下面第 1 节的导入/名字替换。凡不是逐行相同的地方，都在该行的「改动」一栏写明，并在第 4 节或第 5 节单列。
 - 「去掉」指旧代码里在安卓目标上恒为假（或恒为真）的分支：写明它为什么在安卓上恒假，审查时可以对着旧代码核对条件。
 
-四处**有意的不同**只在第 4 节（第 1、2 处是设计 3.1 定的，第 3、4 处是 P2 审查后协调者加的：父进程看门狗、菜单上的第二处 UID）；第 5 节是其余所有不是逐行搬的地方（都不改变安卓上的行为，或是设计文档要求的新增）。
+六处**有意的不同**只在第 4 节（第 1、2 处是设计 3.1 定的；第 3、4 处是 P2 汇报后协调者加的：父进程看门狗、菜单上的第二处 UID；第 5、6 处来自 Codex 第一轮：每张决策帧只放行一次输入、每个输入都要截止时间）；输出目录的搬迁见第 5 节第 12 条；第 5 节是其余所有不是逐行搬的地方（都不改变安卓上的行为，或是设计文档要求的新增）。
 
 ## 1. 改名的导入和名字（全部）
 
@@ -133,14 +133,17 @@
 
 旧 `ForegroundSession` 里没有搬的：`_cached_context_setting`、`_focus_lost_mode`、`_hud_mode_setting`、`_exclude_from_capture_setting`、`_background_mode`、`_background_active`、`_returns_to_game`、`_control_mode`、`_resolve_hwnd`、`hud`/`ensure_hud`、`set_task_label`/`set_stage_label`/`set_step_text`、`_stop_queue_with_failure`/`window_hung`/`game_disconnected`、`coalesce_stop_queries`、`background_observation`/`suspend_background_observation`/`foreground_required`、`_bring_to_foreground`、`_hung_evidence_details`、`_wait_for_hung_recovery`。旧 `host/android/*.py` 都不调用它们；只经安卓上恒假的分支到达。
 
-## 4. 四处有意的不同
+## 4. 六处有意的不同
 
 1. **点击成功之后不再 `unhover`。** 旧 `_dispatch_touch` 698：`return self.pause(.1) and self.ui.unhover()`。旧栈的 `GameUI.unhover`（旧 `daily/ui.py` 475–494）在安卓上第一步 `if self.rt.stopped: return False`，然后因为 `pointer_hover` 为假直接 `return True`，不发任何东西；上游的 `unhover` 会移动窗口里的指针。新 `_dispatch_touch` 423–429（`if action == "Click":` 之后）：`if not self.pause(.1): return False` 然后 `return not self.stopped`，结果与旧的在安卓上的结果相同，且没有任何指针事件。`AndroidRuntime` 没有 `ui` 属性，不导入 `daily.ui`。测试：`test_android_actions.py` 的 `NoPointerAfterTapTests`（菜单点击成功后，事件序列在发送之后只有抬起确认的设备读取、`pause(.1)`、动作自己的延时；控制器（`maa.controller.Controller` 的完整 spec）没有任何调用；停在 0.1 s 期间或刚结束时返回 `False`）。
 2. **文字输入加上决策帧的截止时间，`AndroidRuntime.input_text` 是唯一调用 `post_input_text` 的地方。** 新方法签名 `input_text(text, *, source_frame, not_after)`，`not_after` 必填且必须是有限数（否则 `UnsupportedInput`，什么都不做）。方法体是旧 `pages.send_text` 810–893 去掉第一行的 UID 检查（留在 `pages.send_text`），`rt.` → `self.`，`held_contact(rt)` → `self._report_held_contact_text()`，`TEXT_ACTION` → `self.TEXT_ACTION`，再加一处：在 `if self._stopped_now() or state.stop_requested(): return False` 之后、`sent = True` 之前，`if wall_time.monotonic() > not_after: raise DecisionExpired(...)`——和点击（`_dispatch_touch` 的 `checked > not_after`）同一个位置、同一个规则。过期时 `sent` 仍为假，`finally` 记 `cancelled` 并放开预留，不停止输入、不计入 `inputs`；调用方重新判断。没有为文字输入记 `confirm.elapsed`（那个统计只给点击和滑动）。
    **pages.py 的改动（单独报告）**：`input_text_on_screen` 在第二张（确认）帧截图之前取 `not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S`（和 `tap_on_layer` 等点击一样，从确认帧的截图请求起算），传给 `send_text(rt, text, confirming, not_after=not_after)`，并把 `DecisionExpired` 和 `ForegroundChanged` 一样当作「在新帧上重新判断」（最多 `TOUCH_KEY_ATTEMPTS` 次，之后 `PageMismatch`，文案从「（焦点在变）」改为「（焦点在变或确认超时）」，与 `tap_on_layer` 一致）。`send_text(rt, text, source_frame, *, not_after)` 只剩 UID 检查和 `return rt.input_text(...)`；`held_contact` 随方法体搬进运行时，从 pages.py 删掉。测试：`test_android_core.py` 的 `TextInputTests`（旧 `test_android_redeem.py` `TextInputTests` 的全部检查，加上：过期不发、放开预留、不停止；截止时间在最后一次焦点读取之后检查；截止时间必填；`input_text_on_screen` 带的是确认帧的截止时间；过期后在新帧上重新判断；真实运行时上整条路径只发一次）。
 
 3. **父进程看门狗（风险 177，原 R4）。** 旧栈没有：上游的 `start_parent_exit_watchdog` 只在 Windows 上工作，Mac 上客户端被强杀后 agent 一直活着（实测 30 秒以上，停在 `AgentServer.join()`），持有 `owner.lock`。`agent_main.py`：`parent_watch_host()`（单独、可去掉的主机条件：Windows 以外都要，Windows 上是上游的看门狗）为真时，`start_parent_watch(AgentServer.shut_down)` 起一个守护线程 `watch_parent`：开始时记下 `os.getppid()`，约每秒查一次，变了（被重新收养）或一开始就是 1 时调 `parent_exited`：(a) `device_input().mark_parent_exited()`，此后 `AndroidRuntime.stopped`/`_stopped_now`、`AndroidSession.stopped` 都答「已停止」，`AndroidInput.check` 以 `TaskStopped` 结束（不是「已停止导航」），`gesture` 的 `abort()` 看到它就提前抬起（抬起照常要设备确认）；不写也不删停止请求和触摸标记，`android_user_stop()` 仍为假（不是用户停止），确认不了的触摸照旧停止输入、留下标记；(b) 最多等 5 秒（`PARENT_EXIT_GRACE_S`），直到 `registration.running_actions()` 为 0（包装器给正在执行的安卓动作计数）；(c) `AgentServer.shut_down()`（失败也继续），然后 `os._exit(0)`，`owner.lock` 随进程释放。测试：`test_android_core.py` `ParentExitTests`、`test_android_gesture.py` 的父进程退出提前抬起。实测（`parent_exit_probe.py`，2026-12-04）：客户端一侧被 `SIGKILL` 后 agent 1.06 秒退出（没有正在执行的动作，不用等宽限）。
-4. **菜单上的第二处 UID。** 旧栈和上游的图片策略都只涂黑大世界左下角的 UID（`uid_roi`）；美鸭梨菜单右侧的资料面板也显示 UID（约 x 940–1135、y 300–325）。`session.py`：`masked_frame(frame)` 在副本上涂黑 `MENU_UID_ROI` = x 900–1180、y 290–335（1280×720 坐标，按较短的参考轴缩放，和上游的角落掩码一样），`AndroidEvidence.save` 对提供的帧和最后观察的帧都先这样处理再交给上游（上游再涂左下角），不论是哪个页面；每帧只做一份副本，上游的去重和 `frame_source` 记录照旧。`AndroidRuntime.diagnostic` 经它保存。P4 里直接调 `diagnostics.save_image` 的地方（旧 `shop.keep_frame` 等）也要先过 `masked_frame`。测试：`test_android_core.py` `MenuUidMaskTests`（合成帧）。
+4. **菜单上的第二处 UID。** 旧栈和上游的图片策略都只涂黑大世界左下角的 UID（`uid_roi`）；美鸭梨菜单右侧的资料面板也显示 UID（约 x 940–1135、y 300–325）。`session.py`：`masked_frame(frame)` 在副本上涂黑 `MENU_UID_ROI` = x 900–1180、y 290–335（1280×720 坐标，按较短的参考轴缩放，和上游的角落掩码一样），`AndroidEvidence.save` 对提供的帧和最后观察的帧都先这样处理再交给 `diagnostics.save_image`（它再按上游策略涂左下角），不论是哪个页面；同一把锁管 `remember_frame`、`release_frame` 和 `save`，保存时不会拿到没处理的帧。`AndroidRuntime.diagnostic` 经它保存。P4 里直接调 `diagnostics.save_image` 的地方（旧 `shop.keep_frame` 等）也要先过 `masked_frame`。测试：`test_android_core.py` `MenuUidMaskTests`（合成帧）。
+
+5. **每张决策帧只放行一次输入（Codex 第一轮第 4 条）。** 旧规则（`DeviceInputState.predates_input(frame, gesture=...)`）：手势要帧在此前所有输入之后截，其他输入只要帧在最近一次手势之后截，于是同一张帧上可以先后点两下或点一下再输入文字（第一下可能打开一个弹窗，第二下落在弹窗上）。新：`predates_input(frame)` 对所有输入（点击、滑动、文字、手势）都要求帧上记的输入数等于当前已发的输入数，在发送锁里检查；不满足时抛 `runtime.FramePredatesInput`（`DecisionExpired` 的子类），什么都不发、不预留、不停止输入，调用方按已有的「重新判断」路径在新帧上再决定（`pages` 和 `_touch_key` 都已经捕获 `DecisionExpired`）。手势在旧规则下的拒绝原来是 `UnsupportedInput`（任务停下），现在也是这个可重新判断的异常。`test_android_gesture.py` 的 `test_5_two_taps_from_one_frame...` 改为：第二下被拒，什么都没发，没留预留，没停止输入。旧栈 P4 页面模块里没有故意从一张帧发两次输入的地方（汇报里有逐条核对）。
+6. **每个输入都要截止时间（Codex 第一轮第 3 条）。** `action` 的 `_not_after`、`gesture`、`input_text`、`gesture.joystick_step`、`bell_step`、`camera_drag` 的 `not_after` 都必填（后几个是没有默认值的关键字参数），而且必须是有限数（`runtime._require_deadline`），不再有「没有截止时间」。点击和滑动的 Maa 参数（`_android_parameters`，原 `_android_dispatch` 里构造 `JClick`/`JSwipe` 的部分）在最后检查之前就构造好，截止时间是发送前的最后一步（`_android_dispatch(context, prepared)` 只负责提交）。`camera_drag` 把截止时间带给 `action`。P2 里的调用方（`pages`、`_touch_key`）原本就带着确认帧的截止时间。
 
 ## 5. 其余不是逐行搬的地方
 
@@ -155,6 +158,9 @@
 9. **`check_action.py`（新文件）**：`nikki.android.check`，来自旧 `action/gameplay.py` 47–59 的 `android_check` 分支和 124–135 的异常处理：只跑 `check(runtime)`，不看参数，不做恢复（旧代码要入口和参数一致，否则拒绝，因为同一个 `nikki.gameplay` 还能跑会点击的东西；新动作只能做检查，所以不需要）。已登记在 `agent_main.ACTION_MODULES`。
 10. **`gesture.py` 的唯一非导入改动**：`_refuse_off_android` 去掉 `if not capabilities(game_backend()).touch_actions_only: raise …`（安卓上恒不成立）；`frame is None` 的检查保留。
 11. **`account.py` 提前到 P2 搬**（只改导入）：打码（`scrub`）和 `pages.send_text` 的 `uid_shaped` 在 P2 就要用。它的识别函数（`uid_on`、`read_uid`）懒导入 P4 的 `android.move`，P4 之前调用会 `ImportError`（P2 没有调用者）。它的测试（识别、记录）留到 P4；`scrub` 的测试见第 6 条。`account.ACCOUNTS_DIR` 和 `device.ACCOUNTS_DIR` 同值（测试固定）。
+
+12. **安卓的输出放在 `logs/android/`，不放在 `debug/`（Codex 第一轮第 1 条）。** 桌面客户端的诊断收集器（`client/src-tauri/src/commands/utils.rs` 的 `get_logs_dir()` = `<数据目录>/debug`，`telemetry.rs` 把它交给 `task_diagnostics.rs` 的 `capture_task_start`，`discover_files` 递归走这棵树，取 `*.log` 的尾部和 `on_error/` 里新写的图片，桌面任务失败时上传）会扫到同一数据目录下安卓写进 `debug/` 的东西。新：`android/device.py` 的 `ANDROID_OUTPUT_DIR = logs/android`，下面 `framework/`（安卓 agent 的 `Tasker.set_log_dir`）、`messages/`（新的 `android/messages.py`，记录格式同上游，先打码）、`on_error/`（`AndroidEvidence.save` 按上游 `FailureEvidence.save` 的字段、去重和「失败现场」消息写在这里，图片用白名单里的 `diagnostics.save_image`；为此白名单加了 `diagnostics.brief`）。给用户看的消息仍走 `MaaNikki_Daily_Message` 的 focus，不经过这个文件。安卓包不再导入上游的 `message_log`。测试在文件系统上核对：隔离测试的子进程走完核心路径后数据目录里没有 `debug/`，只有 `logs/android/`、`logs/android-input.jsonl`、`logs/performance/`、`config/android-input/`；`test_android_dispatch.py` 核对框架日志目录。客户端那边还要做的写进计划文档（风险 180 之后的 P5 备注）。
+13. **其余 Codex 第一轮的小修**：一把证据锁（见第 4 节第 4 条）；观察记录在 `brief` 截断之后连 `kind` 再打码一次；父进程退出的宽限之后、拆除之前先起一个 2 秒的强制退出计时器（`FORCED_EXIT_S`）；没有 `context.tasker` 的回调直接拒绝（R7 不能跳过）；`_capture` 在最后那把锁里重查停止输入（`halted`、`parent_exited`）之后才校验画面；所有 `post_stop` 都经过 `device.post_stop_unless_lift_queued`（有排队中的抬起就不停止任务器，`_halt_unconfirmed` 原来就这样，会话的画面尺寸停止和游戏退出停止现在也这样）；隔离测试的 AST 检查不许导入 `main`，外部导入只许标准库、`maa`、`cv2`、`numpy`。
 
 ## 6. 数据根布局和设备锁
 
@@ -174,9 +180,9 @@
 | `scripts/test_android_backend.py` | 旧同名文件，去掉任务分档、能力表、电脑后端、旧任务（月卡、商城、邮件）的测试 | 90 |
 | `scripts/test_android_actions.py` | 旧同名文件，去掉 `resource_android/` 和框架的测试（P3）、电脑分支的测试；加 `NoPointerAfterTapTests` | 70 |
 | `scripts/test_android_gesture.py` | 旧同名文件，去掉电脑后端的子进程检查；加父进程退出时提前抬起 | 47 |
-| `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径、父进程看门狗、菜单 UID 掩码 | 41 |
-| `scripts/test_android_isolation.py` | 新（设计 2.3）：子进程走核心路径、模块集合、AST 白名单、只有运行时发输入、不接遥测 | 8 |
-| `scripts/test_android_dispatch.py` | P1，`agent_main` 现在登记了只读检查 | 14 |
+| `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径、父进程看门狗、菜单 UID 掩码、Codex 第一轮 | 53 |
+| `scripts/test_android_isolation.py` | 新（设计 2.3）：子进程走核心路径、模块集合、写到哪里、AST 白名单、只有运行时发输入、不接遥测 | 9 |
+| `scripts/test_android_dispatch.py` | P1，`agent_main` 现在登记了只读检查；框架日志目录 | 15 |
 
 ## 9. R4：Mac 上客户端被强杀时 agent 会不会退出
 
