@@ -53,7 +53,8 @@ class MigrationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.old, self.new = Path(self.tmp.name) / "old", Path(self.tmp.name) / "new"
+        self.base = Path(self.tmp.name).resolve()  # macOS: /var is a link to /private/var
+        self.old, self.new = self.base / "old", self.base / "new"
         old_tree(self.old)
 
     def files(self, root: Path) -> dict:
@@ -130,7 +131,7 @@ class MigrationTests(unittest.TestCase):
                   "config/android/other/monthly_layer_tap.json"]                            # another folder
         for stray in strays:
             with self.subTest(stray=stray), tempfile.TemporaryDirectory() as tmp:
-                old, new = Path(tmp) / "old", Path(tmp) / "new"
+                old, new = Path(tmp).resolve() / "old", Path(tmp).resolve() / "new"
                 old_tree(old)
                 write(old / stray, b"x")
                 taken = []
@@ -141,12 +142,12 @@ class MigrationTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "creating a link needs a privilege on Windows")
     def test_a_link_anywhere_on_the_source_path_refuses(self):
-        real = Path(self.tmp.name) / "real"
+        real = self.base / "real"
         (self.old / "config").rename(real)
         (self.old / "config").symlink_to(real, target_is_directory=True)  # config/ itself a link
         with self.assertRaises(migration.MigrationError):
             migration.migrate(self.old, self.new, take_lock=fake_lock([]))
-        linked_root = Path(self.tmp.name) / "linked-root"
+        linked_root = self.base / "linked-root"
         linked_root.symlink_to(self.old, target_is_directory=True)
         with self.assertRaises(migration.MigrationError):
             migration.migrate(linked_root, self.new, take_lock=fake_lock([]))
@@ -161,10 +162,90 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(taken, [])
         taken = []
         with self.assertRaises(migration.MigrationError):  # the source inside the destination
-            migration.migrate(self.old, Path(self.tmp.name), take_lock=fake_lock(taken))
+            migration.migrate(self.old, self.base, take_lock=fake_lock(taken))
         self.assertEqual(taken, [])
         self.assertFalse((self.old / "config/android/accounts" / KEY / "config").exists())
         self.assertFalse((self.old / "config/android/config").exists())
+
+    def snapshot(self, root: Path) -> dict:
+        """Every path under ``root`` with its kind, bytes, mode and modification time."""
+        found = {}
+        for path in sorted(root.rglob("*")):
+            info = path.lstat()
+            found[str(path.relative_to(root))] = (path.is_dir(), path.is_symlink(), info.st_mode, info.st_mtime_ns,
+                                                  None if path.is_dir() or path.is_symlink() else path.read_bytes())
+        return found
+
+    def test_the_source_tree_is_preserved_byte_for_byte_whatever_happens(self):
+        before = self.snapshot(self.old)
+        migration.migrate(self.old, self.new, dry_run=True)
+        migration.migrate(self.old, self.new, take_lock=fake_lock([]))
+        if os.name != "nt":  # the real owner lock (no flock on Windows)
+            migration.migrate(self.old, self.new)
+        self.assertEqual(self.snapshot(self.old), before)
+        for destination in (self.old, self.old / "config/android", self.old / "config/android/accounts" / KEY):
+            with self.assertRaises(migration.MigrationError):
+                migration.migrate(self.old, destination, take_lock=fake_lock([]))
+        self.assertEqual(self.snapshot(self.old), before)
+
+    def test_a_case_insensitive_alias_of_the_source_is_the_source(self):
+        # Codex P3 narrow review 1: scripts and SCRIPTS name the same directory on a case-insensitive file system.
+        source = self.base / "Runner-Data"
+        old_tree(source)
+        alias = self.base / "RUNNER-DATA"
+        if not alias.exists():
+            self.skipTest("a case-sensitive file system: no alias to test")
+        before = self.snapshot(source)
+        for destination in (alias, alias / "child", alias / "config" / "android" / "x"):
+            taken = []
+            with self.subTest(destination=destination.name), self.assertRaises(migration.MigrationError):
+                migration.migrate(source, destination, take_lock=fake_lock(taken))
+            self.assertEqual(taken, [])  # refused before the lock
+        with self.assertRaises(migration.MigrationError):  # and the other way round
+            migration.migrate(alias / "config" / ".." / ".." / "Runner-Data", self.base / "runner-data" / "..",
+                              take_lock=fake_lock([]))
+        self.assertEqual(self.snapshot(source), before)
+
+    @unittest.skipIf(os.name == "nt", "creating a link needs a privilege on Windows")
+    def test_a_link_above_either_root_or_on_the_lock_path_refuses_before_the_lock(self):
+        real = self.base / "elsewhere"
+        real.mkdir()
+        (self.base / "link-up").symlink_to(self.base, target_is_directory=True)
+        (self.base / "link-dest").symlink_to(real, target_is_directory=True)
+        cases = {"above --from": (self.base / "link-up" / "old", self.new),
+                 "above --to": (self.old, self.base / "link-dest" / "new")}
+        lock_parent = self.base / "dest-with-linked-input"
+        (lock_parent / "config").mkdir(parents=True)
+        (lock_parent / "config" / "android-input").symlink_to(real, target_is_directory=True)
+        cases["on the owner lock's path"] = (self.old, lock_parent)
+        before = self.snapshot(self.old)
+        for name, (source, destination) in cases.items():
+            taken = []
+            with self.subTest(case=name), self.assertRaises(migration.MigrationError):
+                migration.migrate(source, destination, take_lock=fake_lock(taken))
+            self.assertEqual(taken, [])
+        self.assertEqual(list(real.iterdir()), [])  # nothing written through a link
+        self.assertFalse(self.new.exists())
+        self.assertEqual(self.snapshot(self.old), before)
+
+    def test_a_left_staging_file_is_never_reused_or_overwritten(self):
+        target = self.new / "config/android/monthly_layer_tap.json"
+        staging = migration.staging_path(target)
+        write(staging, b"left by someone")
+        with self.assertRaises(migration.MigrationError):
+            migration.migrate(self.old, self.new, take_lock=fake_lock([]))
+        self.assertEqual(staging.read_bytes(), b"left by someone")
+        self.assertFalse(target.exists())
+        staging.unlink()
+        # Created exclusively at copy time: one appearing between the plan and the copy stops the copy.
+        real_open = os.open
+
+        def racing(path, flags, *args):
+            if str(path).endswith(".migrating") and not os.path.exists(path):
+                Path(path).write_bytes(b"raced")
+            return real_open(path, flags, *args)
+        with patch.object(migration.os, "open", side_effect=racing), self.assertRaises(migration.MigrationError):
+            migration.migrate(self.old, self.new, take_lock=fake_lock([]))
 
     def test_the_inventory_is_the_old_writers(self):
         self.assertEqual(migration.ACCOUNT_RECORDS,
