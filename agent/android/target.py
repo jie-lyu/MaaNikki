@@ -76,17 +76,21 @@ def game_instance(output: str | None):
         return None
     status, colon, pids = statuses[0].partition(":")
     pids = pids.split()
-    if not colon or (status, pids) == ("1", []):
-        return () if colon else None
-    if status != "0" or not pids or not all(pid.isdigit() for pid in pids) or len(set(pids)) != len(pids):
+    if not colon:
         return None
     stats = {}
     for line in lines:
         if line.startswith("__stat="):
-            pid, colon, stat = line[len("__stat="):].partition(":")
-            if not colon or pid in stats:
+            pid, separator, stat = line[len("__stat="):].partition(":")
+            if not separator or pid in stats:
                 return None
             stats[pid] = stat
+    if set(stats) != set(pids):  # exactly one stat line for each reported pid and none for any other
+        return None
+    if (status, pids) == ("1", []):
+        return ()
+    if status != "0" or not pids or not all(pid.isdigit() for pid in pids) or len(set(pids)) != len(pids):
+        return None
     instance = []
     for pid in pids:
         start = _start_time(int(pid), stats.get(pid, ""))

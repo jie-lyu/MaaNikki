@@ -637,6 +637,19 @@ class DeviceFocusReadingTests(unittest.TestCase):
         self.assertEqual(game_instance(later), game_instance(output))
 
 
+class StatLineSetTests(unittest.TestCase):
+    """A stat line must belong to a pid pidof reported (P4 narrow confirmation): otherwise the sample is unreadable."""
+
+    def test_a_stat_line_for_an_unreported_pid_makes_the_sample_unreadable(self):
+        from android.target import game_instance
+        stat = GameInstanceTests.stat
+        both = f"__pidof=0:42 43\n__stat=42:{stat(42, 800)}\n__stat=43:{stat(43, 900)}\n"
+        self.assertEqual(game_instance(both), ((42, 800), (43, 900)))
+        self.assertIsNone(game_instance(f"__pidof=0:42\n__stat=42:{stat(42, 800)}\n__stat=43:{stat(43, 900)}\n"))
+        self.assertIsNone(game_instance(f"__pidof=1:\n__stat=43:{stat(43, 900)}\n"))
+        self.assertEqual(game_instance("__pidof=1:\n"), ())
+
+
 class FocusReadingShellTests(BindingHelpers, FreshAndroidState):
     """FOCUS_READING run by a POSIX shell (mksh-compatible syntax) with stand-in dumpsys, pidof and cat: the exit
     status, the pidof status and the stat lines reach the parser as the device's shell would give them."""
