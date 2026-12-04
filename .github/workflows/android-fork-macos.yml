@@ -66,26 +66,107 @@ jobs:
           "$py" -B scripts/android/upstream_tests.py run --root ../base --out .build/ci-results/upstream-base.json --python "$py"
           "$py" -B scripts/android/upstream_tests.py run --root . --out .build/ci-results/upstream-head.json --python "$py"
           "$py" -B scripts/android/upstream_tests.py compare .build/ci-results/upstream-base.json .build/ci-results/upstream-head.json --require-ran scripts/test_task_restart.cjs
-      - name: Android suites
+      - name: Android suites a-c
         # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
-        timeout-minutes: 35
+        timeout-minutes: 30
         shell: bash
         run: |
-          # Each file in its own process group with a time limit and its output in a file (scripts/android/ci_suites.py),
-          # so neither a hung test nor a surviving grandchild can hold the step open; slow files get process snapshots.
-          .venv/bin/python -B scripts/android/ci_suites.py --log-dir .build/ci-results/android-suites \
-            --timeout 420 --snapshot-after 150 scripts/test_android_*.py 2>&1 | tee .build/ci-results/android-suites.txt
-      - name: Android suite logs
+          # Each file in its own process group with a time limit, resource guards and its output in a file
+          # (scripts/android/ci_suites.py), so neither a hung or runaway test nor a surviving grandchild can hold the
+          # step open or wedge the machine; slow files get process snapshots. Chunks with an upload after each, so
+          # what ran before a wedged machine still leaves it.
+          shopt -s nullglob
+          files=(scripts/test_android_[a-c]*.py)
+          if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
+          .venv/bin/python -B scripts/android/ci_suites.py --log-dir .build/ci-results/android-suites-a-c \
+            --timeout 420 --snapshot-after 150 "${files[@]}" 2>&1 | tee .build/ci-results/android-suites-a-c.txt
+      - name: Android suite logs a-c
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-suites-macos
+          name: android-suites-macos-a-c
           path: |
-            .build/ci-results/android-suites.txt
-            .build/ci-results/android-suites/
+            .build/ci-results/android-suites-a-c.txt
+            .build/ci-results/android-suites-a-c/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Android suites d-l
+        if: success() || failure()
+        # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          # Each file in its own process group with a time limit, resource guards and its output in a file
+          # (scripts/android/ci_suites.py), so neither a hung or runaway test nor a surviving grandchild can hold the
+          # step open or wedge the machine; slow files get process snapshots. Chunks with an upload after each, so
+          # what ran before a wedged machine still leaves it.
+          shopt -s nullglob
+          files=(scripts/test_android_[d-l]*.py)
+          if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
+          .venv/bin/python -B scripts/android/ci_suites.py --log-dir .build/ci-results/android-suites-d-l \
+            --timeout 420 --snapshot-after 150 "${files[@]}" 2>&1 | tee .build/ci-results/android-suites-d-l.txt
+      - name: Android suite logs d-l
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-suites-macos-d-l
+          path: |
+            .build/ci-results/android-suites-d-l.txt
+            .build/ci-results/android-suites-d-l/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Android suites m-p
+        if: success() || failure()
+        # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          # Each file in its own process group with a time limit, resource guards and its output in a file
+          # (scripts/android/ci_suites.py), so neither a hung or runaway test nor a surviving grandchild can hold the
+          # step open or wedge the machine; slow files get process snapshots. Chunks with an upload after each, so
+          # what ran before a wedged machine still leaves it.
+          shopt -s nullglob
+          files=(scripts/test_android_[m-p]*.py)
+          if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
+          .venv/bin/python -B scripts/android/ci_suites.py --log-dir .build/ci-results/android-suites-m-p \
+            --timeout 420 --snapshot-after 150 "${files[@]}" 2>&1 | tee .build/ci-results/android-suites-m-p.txt
+      - name: Android suite logs m-p
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-suites-macos-m-p
+          path: |
+            .build/ci-results/android-suites-m-p.txt
+            .build/ci-results/android-suites-m-p/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Android suites q-z
+        if: success() || failure()
+        # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          # Each file in its own process group with a time limit, resource guards and its output in a file
+          # (scripts/android/ci_suites.py), so neither a hung or runaway test nor a surviving grandchild can hold the
+          # step open or wedge the machine; slow files get process snapshots. Chunks with an upload after each, so
+          # what ran before a wedged machine still leaves it.
+          shopt -s nullglob
+          files=(scripts/test_android_[q-z]*.py)
+          if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
+          .venv/bin/python -B scripts/android/ci_suites.py --log-dir .build/ci-results/android-suites-q-z \
+            --timeout 420 --snapshot-after 150 "${files[@]}" 2>&1 | tee .build/ci-results/android-suites-q-z.txt
+      - name: Android suite logs q-z
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-suites-macos-q-z
+          path: |
+            .build/ci-results/android-suites-q-z.txt
+            .build/ci-results/android-suites-q-z/
           retention-days: 7
           if-no-files-found: ignore
       - name: Android front-end tests
+        if: success() || failure()
         run: |
           failed=""
           for test in scripts/test_android_*.cjs; do
