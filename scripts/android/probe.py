@@ -509,8 +509,11 @@ class Recognizer:
             if not job.succeeded:
                 raise ProbeError("capture failed")
             image = self.last_frame = job.get()
-            return [self._request(lambda name, override=None: context.run_recognition(
-                name, image, {name: override} if override else None))]  # wrapped: None is a valid answer
+
+            def recognize(name, override=None, image=None, frame=image):  # image: one made from the frame instead
+                return context.run_recognition(name, frame if image is None else image,
+                                               {name: override} if override else None)
+            return [self._request(recognize)]  # wrapped: None is a valid answer
         names, any_roi, adhoc = self._request
         job = context.tasker.controller.post_screencap().wait()
         if not job.succeeded:

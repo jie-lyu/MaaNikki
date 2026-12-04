@@ -2,7 +2,8 @@
 
 It mirrors upstream's ``main()`` for what is host-level (worker thread caps, the framework log directory, the
 parent-exit watchdog, the AgentServer lifecycle) and leaves out what belongs to the desktop game window (16:9
-window handoff and restore, task HUDs). Only the actions in ``ACTION_MODULES`` are registered.
+window handoff and restore, task HUDs). Only the actions in ``ACTION_MODULES`` are registered. At exit (also after a
+refused socket or the parent's exit) one line of android.isolation's check goes to stderr, the agent log.
 """
 from __future__ import annotations
 
@@ -76,6 +77,8 @@ def parent_exited(shut_down, *, grace=PARENT_EXIT_GRACE_S, exit_process=os._exit
     except Exception:
         pass
     finally:
+        from android.isolation import log_isolation
+        log_isolation()  # the exit's isolation check, in the agent log (never raises)
         try:
             sys.stdout.flush()
             sys.stderr.flush()
@@ -173,12 +176,15 @@ def main(argv=None) -> int:
     start_parent_watch(AgentServer.shut_down)
     # The client's stop pipe (only when the client's run slot started this process).
     start_stop_pipe_watch()
+    from android.isolation import log_isolation
     if not AgentServer.start_up(socket_id):
         print("AgentServer failed to start.")
+        log_isolation()
         return 1
     cap_loaded_maafw_opencv(2)
     try:
         AgentServer.join()
     finally:
         AgentServer.shut_down()
+        log_isolation()  # at exit: whether a forbidden upstream module was loaded (android.isolation)
     return 0

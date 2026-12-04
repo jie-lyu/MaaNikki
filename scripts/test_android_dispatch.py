@@ -269,6 +269,16 @@ class AndroidMainTests(unittest.TestCase):
         self.assertIsNotNone(record, result.stderr[-2000:])
         self.assertEqual(record["code"], 1)
         self.assertEqual(record["calls"], REGISTERED + [["set_log_dir"], ["start_up", "sock"]])
+        self.assertIn("android isolation: no upstream platform module loaded\n", result.stderr)
+
+    def test_the_isolation_check_is_logged_at_exit(self):
+        # android.isolation's line on stderr (the runner's agent.log, the client's logs/android/agent/), once, after
+        # the server's shut-down
+        result, record = run_shell(started=True)
+        self.assertIsNotNone(record, result.stderr[-2000:])
+        self.assertEqual(record["code"], 0)
+        self.assertEqual(result.stderr.count("android isolation: "), 1, result.stderr[-2000:])
+        self.assertIn("android isolation: no upstream platform module loaded\n", result.stderr)
 
     def test_missing_socket_is_refused_before_any_framework_import(self):
         from android import agent_main

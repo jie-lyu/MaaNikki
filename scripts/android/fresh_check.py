@@ -104,7 +104,9 @@ def judge(recognize, image, extra_labels=()):
         return report, None
     seen = {}
 
-    def kept(node, override=None):  # the walker's full-frame pass, run once and reused below
+    def kept(node, override=None, image=None):  # the walker's full-frame pass, run once and reused below
+        if image is not None:  # account.read_uid's enlarged UID slot
+            return recognize(node, override, image=image)
         if node == move.SCREEN_TEXT and override is None:
             if "text" not in seen:
                 seen["text"] = recognize(node)
@@ -147,7 +149,7 @@ def judge(recognize, image, extra_labels=()):
         "bell_tap": teleport.prompt_clear(obs, BELL_POINT, move.BELL_RADIUS_PX, contact="bell"),
     }
     report["uid_slot"] = uid_slot(rows.raw)
-    digits, reason = account.read_uid(screen, kept)
+    digits, reason = account.read_uid(screen, kept, image)
     report["account"] = {"identified": digits is not None, "reason": reason,
                          "digit_count": None if digits is None else len(digits)}
     shortcuts = {}

@@ -755,10 +755,13 @@ class AndroidRuntime:
         return self.capture()
 
     def _recognizer_on(self, frame):
-        """Recognition on ``frame`` without a focus poll per call (the frame's mark is checked before any tap)."""
-        def recognize(node, override=None):
+        """Recognition on ``frame`` without a focus poll per call (the frame's mark is checked before any tap).
+        ``image``: an image made from that frame to run the node on instead (android.account's enlarged UID slot);
+        it carries no mark and decides no tap."""
+        def recognize(node, override=None, image=None):
             with measure("recognition.native"):
-                return self.context.run_recognition(node, frame, {node: override} if override else None)
+                return self.context.run_recognition(node, frame if image is None else image,
+                                                    {node: override} if override else None)
         return recognize
 
     def _frame_still_valid(self, frame):

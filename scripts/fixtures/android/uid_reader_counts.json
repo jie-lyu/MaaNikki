@@ -1,0 +1,19 @@
+{
+ "about": "android.account.read_uid on the saved HUD frames (scripts/android/account_frames.py, one replay session per group, account 1 in two). wrong: a read that is not the group's account. Counts only.",
+ "date": "2026-12-05",
+ "method": "HUD gate (read_screen hud, >= move.MIN_LABELS shortcut labels read in place by the full-frame pass), then the UID slot x 0-110, y 692-720 enlarged x3 and x2 (cv2.resize INTER_CUBIC, colour, no threshold, no padding), OCR with move.SCREEN_TEXT (normal detection); each scale clean (exactly one row, score >= 0.8, UID_TEXT with 9 digits, no other row with a digit) and both equal",
+ "baseline": {
+  "method": "previous reader: the UID region of the full-frame pass",
+  "groups": {
+   "today": {"hud": 8, "clean": 4, "refused": 4, "wrong": 0},
+   "account 2": {"hud": 38, "clean": 38, "refused": 0, "wrong": 0},
+   "account 1": {"hud": 500, "clean": 476, "refused": 24, "wrong": 0}
+  }
+ },
+ "groups": {
+  "today": {"hud": 8, "clean": 8, "refused": 0, "wrong": 0},
+  "account 2": {"hud": 38, "clean": 38, "refused": 0, "wrong": 0},
+  "account 1": {"hud": 500, "clean": 493, "refused": 7, "wrong": 0,
+                "refusals": {"no UID read in the slot": 4, "HUD gate: fewer than MIN_LABELS labels in place": 3}}
+ }
+}

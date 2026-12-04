@@ -5,26 +5,34 @@ config/android/accounts/<key>/ in the data directory (record_path). The key is m
 raw UID never leaves this module: it is not returned, stored, logged or put in a message; every reason below is a
 fixed text. Frames handed to diagnostics are masked there (diagnostics.diagnostic_image, uid_roi covers the corner).
 
-Reading (identify): two separate fresh frames, each a positively recognised HUD (android.actions.read_screen "hud",
-and the full-frame OCR pass itself positively reading at least move.MIN_LABELS distinct shortcut labels in place: a
-label merely covered by a misread block does not count), on each the full-frame OCR (move.SCREEN_TEXT, the walker's own
-pass) read in move's UID region; the rows there, with move's score and noise filters, must be exactly the UID text with
-its box where the UID row lies on the device frames (UID_BOX_*: x, y, height and right edge) and optionally the ping at
-its place; the UID text must be exactly a prefix form seen on the device (UID_PREFIX: 「UID」, misread 「LID」 or 「D」; then
-a space, a hyphen or nothing) and UID_DIGITS digits; both frames must give the same digits, and both frames' focus marks
-must still be current after the last OCR. Anything else (not the HUD, OCR not run, a cut-short UID or one with a letter
-misread among the digits, two UIDs, any other text in the corner, a focus change, the two reads disagreeing) raises
-Unidentified, and the task refuses before any record-dependent decision (it neither skips nor acts on another account's
-record). The result is a Binding (the key and the frame it was told on), void after any focus change; right before the
-record decides something the task confirms the account on one fresh HUD capture (confirm: one read equal to the key). On
-the saved device frames the corner reads 「UID 」 and nine digits (box ~[0,700,90,18], text rows y 703-714); the length
-range is that one observation. Over the 499 saved HUD frames (scripts/android/account_frames.py) 483 read a UID, all the
-same account; 16 refused, 13 of them cut short (8, 6 or 3 digits at OCR score 0.95-1.0) or misread, which a looser
-length would have turned into another account's key (re-run with the round-2 rules: 476 read, all one account, 23
-refused, 17 of them cut short, misread or other text in the corner; none by the adjacent-digit rule below). A longer
-UID cut short to exactly UID_DIGITS on every read would still pass: the second account's UID length is not yet seen on
-device frames; a digit read as a separate fragment right next to the UID box (ADJACENT_PX), even one the walker's
-noise filters drop, refuses the read (account review round 2, finding 4).
+Reading (read_uid, one frame): the frame must be a positively recognised HUD (android.actions.read_screen "hud", and
+the full-frame OCR pass, move.SCREEN_TEXT, itself positively reading at least move.MIN_LABELS distinct shortcut labels
+in place: a label merely covered by a misread block does not count). The UID itself is read from its slot alone
+(SLOT: x 0-110, y 692-720 of the 1280x720 frame; the ping starts at x >= 118), enlarged 3x and 2x (cv2.resize, bicubic,
+in colour; no threshold, no padding) and OCR'd with the same node on each enlarged image, normal detection (the
+runtime's recognize(node, override, image=...): MaaFramework's run_recognition on a supplied image). A scale's read is
+clean only when exactly one row with score >= SLOT_SCORE that passes move.counts_as_text fullmatches UID_TEXT (UID_PREFIX:
+「UID」, misread 「LID」 or 「D」, then a space, a hyphen or nothing; then exactly UID_DIGITS digits) and no other row of
+the crop holds a digit at any score; both scales must be clean and give the same digits. Anything else refuses with a
+fixed reason: no letter is mapped to a digit and nothing is voted. Thresholding the crop (Otsu, adaptive) or reading it
+recognition-only (with or without padding) produced reads of nine digits naming neither account on the saved frames,
+at scores 0.83-0.98; neither is used.
+
+The full-frame pass alone misread the low-contrast UID row on bright scenes (text-band background ~187, text ~211: an
+extra letter and one digit fewer). On the saved HUD frames (scripts/android/account_frames.py; counts in
+scripts/fixtures/android/uid_reader_counts.json) the crop reader gives clean / refused / wrong: 2026-12-05's frames
+8/0/0 (before 4/4/0), the second account's 2026-12-01 frames 38/0/0 (38/0/0), the first account's 493/7/0 (476/24/0;
+4 with no UID read in the slot, 3 stopped by the label gate). 2x, 3x and 4x read the same on these frames.
+
+Telling the account (identify): separate fresh frames (nothing sent, READ_GAP_S apart), at most CAPTURES of them,
+must give READS clean reads that agree; a frame that refuses is skipped, two clean reads that differ refuse at once,
+and every frame's focus mark must still be current after the last OCR. Anything else (not the HUD, OCR not run, a
+cut-short UID or one with a letter among the digits, a second number in the slot, the scales or the frames
+disagreeing, a focus change) raises Unidentified, and the task refuses before any record-dependent decision (it
+neither skips nor acts on another account's record). The result is a Binding (the key and the frame it was told on),
+void after any focus change; right before the record decides something the task confirms the account on one fresh
+HUD capture (confirm: one clean read, the same reader, equal to the key). A longer UID cut short to exactly
+UID_DIGITS on every read and at both scales would still pass; both accounts seen so far have nine digits.
 
 Records kept before the per-account split (config/android/redeem_codes.json, config/android/bell_attempts.json, one
 per data directory) belong to an unknown account: they are left in place and never read (docs/android-support-plan.md).
@@ -39,21 +47,25 @@ import re
 # label as seen on the device frames, 「UID」 or misread 「LID」 / 「D」, then a space, a hyphen or nothing, then the
 # digits. No UID itself is written anywhere in the code or the tests (they use made-up digits).
 UID_PREFIX = r"(?:UID|LID|D)[\s\-]?"
-UID_DIGITS = (9, 9)  # digits of the UIDs seen on the device (one account so far: nine)
+UID_DIGITS = (9, 9)  # digits of the UIDs seen on the device (both accounts so far: nine)
 UID_TEXT = re.compile(UID_PREFIX + r"([0-9]+)")
 # Where the UID row's box lies on the saved device frames (full reads: x0 0-1, y0 698-701, height 15-19, right edge
-# 86-89; with the cut-short and misread reads: x0 0-2, y0 700-702, height 14-18, right edge 79-90), with margin. A row
-# outside these bounds is no UID read, whatever it says (e.g. a D-prefixed number starting further right).
+# 86-89; with the cut-short and misread reads: x0 0-2, y0 700-702, height 14-18, right edge 79-90), with margin: the
+# walker's UID slot (in_slot; a UID-shaped block elsewhere is foreign text to it). The account's own read is SLOT's.
 UID_BOX_X0 = (0, 4)
 UID_BOX_Y0 = (694, 706)
 UID_BOX_H = (12, 22)
 UID_BOX_X1 = (78, 96)
-# A digit fragment whose box starts at most this far right of the UID box's right edge (and reaches past it, on the
-# UID row) continues the UID: a longer UID split by OCR. Under the gap to the ping's place (PING_PLACE starts at 110,
-# the UID box ends by 96), so the ping is never taken for one.
-ADJACENT_PX = 12
-READS = 2  # separate frames that must agree
-READ_GAP_S = 0.3  # between the two captures (no input in between)
+# The UID's own read (read_slot): its slot cut from the frame (x0, y0, x1, y1: the UID row lies at y 703-714 and ends
+# by x 96 on the saved frames; the ping starts at x >= 118), enlarged at each of SCALES and OCR'd on its own; every
+# scale must give the same clean read (slot_read: one row at SLOT_SCORE or above, nothing else with a digit).
+FRAME_HW = (720, 1280)
+SLOT = (0, 692, 110, 720)
+SCALES = (3, 2)
+SLOT_SCORE = 0.8
+READS = 2  # clean reads on separate frames that must agree
+CAPTURES = 3  # separate frames at most for them (a frame that refuses is skipped)
+READ_GAP_S = 0.3  # between two captures (no input in between)
 KEY_SALT = b"MaaNikki/android-account/v1\x00"
 KEY_HEX = 16
 KEY_FORM = re.compile(r"[0-9a-f]{%d}" % KEY_HEX)
@@ -107,62 +119,72 @@ def in_footer(box) -> bool:
     return in_slot(box) and UID_BOX_X1[0] <= box[0] + box[2]
 
 
-def _continues(box, uid_box) -> bool:
-    """Whether the OCR box ``box`` lies right next to ``uid_box`` on its row, reaching past its right edge (within
-    ADJACENT_PX of it): a fragment of the same row."""
-    x0, x1, cy = box[0], box[0] + box[2], box[1] + box[3] / 2
-    right = uid_box[0] + uid_box[2]
-    return uid_box[0] < x0 <= right + ADJACENT_PX and x1 > right and uid_box[1] <= cy <= uid_box[1] + uid_box[3]
+def _slot_rows(result):
+    """Every OCR row of one slot read: all_results (rows under the node's threshold included) when the result has
+    them, else its filtered rows."""
+    from android import pages
+    if result is None:
+        return []
+    rows = list(getattr(result, "all_results", None) or []) or pages._rows(result)
+    return [row for row in rows if row is not None]
 
 
-def uid_on(result):
-    """``(digits, reason)`` from one full-frame OCR result (move.SCREEN_TEXT): digits when the UID region holds exactly
-    the UID text in its slot (and at most the ping at its place), reason "" then; else (None, a fixed reason)."""
-    from android import actions, pages
-    from android.move import (ASCII_SCORE, HUD_REGIONS, PING_FORM, PING_PLACE, TEXT_SCORE, _cjk, _inside,
-                                   counts_as_text)
+def slot_read(result):
+    """``(digits, reason)`` from the OCR of one upscaled slot crop (slot_image): digits when exactly one row with
+    score >= SLOT_SCORE that passes move.counts_as_text fullmatches UID_TEXT with UID_DIGITS digits and no other row
+    holds a digit (at any score, full-width digits included); else (None, a fixed reason)."""
+    from android.move import counts_as_text
     import unicodedata
-    region = dict(HUD_REGIONS)["uid"]
-    found, other, digit_rows, uid_boxes = set(), False, [], []
-    if result is not None and actions._hit(result):
-        for row in pages._rows(result):
-            box = getattr(row, "box", None) if row is not None else None
-            if box is None:
-                continue
-            text, box = str(getattr(row, "text", "") or ""), [int(v) for v in box]
-            score = float(getattr(row, "score", 0) or 0)
-            if not _inside(box, region):
-                continue
-            x0, x1, cy = box[0], box[0] + box[2], box[1] + box[3] / 2
-            ping = bool(PING_FORM.fullmatch(text.strip())) and x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] \
-                and PING_PLACE[2] <= cy <= PING_PLACE[3]
-            if not ping and any(ch.isdigit() for ch in unicodedata.normalize("NFKC", text)):
-                digit_rows.append(box)  # at any score: checked against the UID box before the noise filters
-            if score < (TEXT_SCORE if _cjk(text) else ASCII_SCORE) or not counts_as_text(text):
-                continue  # move.read_rows' noise filters: what the walker does not count either
-            if ping:
-                continue
+    clean, digit_rows = [], 0
+    for row in _slot_rows(result):
+        text = str(getattr(row, "text", "") or "")
+        score = float(getattr(row, "score", 0) or 0)
+        has_digit = any(ch.isdigit() for ch in unicodedata.normalize("NFKC", text))
+        digit_rows += has_digit
+        if has_digit and score >= SLOT_SCORE and counts_as_text(text):
             digits = _uid_text(text)
-            if digits is None or not in_footer(box):
-                other = True
-                continue
-            found.add(digits)
-            uid_boxes.append(box)
-    if other:
-        return None, "左下角 UID 的位置读到了不完整或别的文字"
-    if any(_continues(box, uid_box) for uid_box in uid_boxes for box in digit_rows if box is not uid_box):
-        return None, "左下角 UID 的右边紧挨着还读到了数字（UID 可能更长），认不出是哪个账号"
-    if not found:
+            if digits is not None:
+                clean.append(digits)
+    if not digit_rows:
         return None, "左下角没有读到 UID"
-    if len(found) > 1:
-        return None, "左下角读到了不止一个 UID"
-    return next(iter(found)), ""
+    if len(clean) == 1 and digit_rows == 1:
+        return clean[0], ""
+    if digit_rows > 1:
+        return None, "左下角 UID 的位置读到了不止一行数字"
+    return None, "左下角的 UID 读得不完整或不清楚"
 
 
-def read_uid(screen, recognize):
-    """``(digits, reason)`` on one frame: ``screen`` (actions.read_screen) the HUD, the full-frame OCR pass itself
+def slot_image(frame, scale):
+    """The UID slot (SLOT: x0, y0, x1, y1) cut from the 1280x720 ``frame`` and enlarged ``scale`` times (bicubic, in
+    colour, nothing else: no threshold, no padding); None for a frame of another size."""
+    import cv2
+    shape = getattr(frame, "shape", None)
+    if not isinstance(shape, tuple) or len(shape) < 2 or shape[:2] != FRAME_HW:
+        return None
+    x0, y0, x1, y1 = SLOT
+    return cv2.resize(frame[y0:y1, x0:x1], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+
+
+def read_slot(frame, recognize, scale):
+    """``(digits, reason)``: slot_read of the walker's OCR node (move.SCREEN_TEXT, its ROI the whole crop, normal
+    detection) on slot_image(frame, scale), through ``recognize(node, override, image=...)``."""
+    from android.move import SCREEN_TEXT
+    image = slot_image(frame, scale)
+    if image is None:
+        return None, "截图大小不对，读不了左下角的 UID"
+    result = recognize(SCREEN_TEXT, {"roi": [0, 0, int(image.shape[1]), int(image.shape[0])]}, image=image)
+    if result is None:
+        return None, "左下角 UID 的文字识别没能完成"
+    return slot_read(result)
+
+
+def read_uid(screen, recognize, frame):
+    """``(digits, reason)`` on one frame: ``screen`` (actions.read_screen) the HUD and the full-frame OCR pass itself
     positively reading at least MIN_LABELS distinct shortcut labels in place (move.read_rows' read_labels: a label
-    merely covered by a misread block does not count) and uid_on its UID; else (None, a fixed reason)."""
+    merely covered by a misread block does not count); then the UID read from its slot on ``frame`` at every scale in
+    SCALES (read_slot), each clean and all equal. Else (None, a fixed reason). ``recognize(node, override=None,
+    image=None)`` runs a node on ``frame``, or on ``image`` when one is given (runtime._recognizer_on,
+    probe.Recognizer.on_one_frame)."""
     from android.move import MIN_LABELS, SCREEN_TEXT, read_rows
     if screen is None or screen.kind != "hud":
         return None, "画面不是大世界"
@@ -171,7 +193,15 @@ def read_uid(screen, recognize):
         return None, "全画面文字识别没能完成"
     if len(read_rows(result).read_labels) < MIN_LABELS:
         return None, "全画面文字里没有在原位读到大世界的快捷栏"
-    return uid_on(result)
+    reads = []
+    for scale in SCALES:
+        digits, reason = read_slot(frame, recognize, scale)
+        if digits is None:
+            return None, reason
+        reads.append(digits)
+    if len(set(reads)) != 1:
+        return None, "左下角的 UID 放大两倍和三倍读到的不一样"
+    return reads[0], ""
 
 
 class Binding:
@@ -204,28 +234,36 @@ class Binding:
 
 
 def identify(rt):
-    """A Binding from READS separate fresh frames (pages.screen_now; nothing is sent) that each read the same UID
-    (read_uid), every frame's focus mark still current after the last OCR. None when the run stopped meanwhile;
+    """A Binding from separate fresh frames (pages.screen_now; nothing is sent, READ_GAP_S apart): READS clean reads
+    (read_uid) that agree, among at most CAPTURES frames (a frame that refuses is skipped; two clean reads that differ
+    refuse at once), every frame's focus mark still current after the last OCR. None when the run stopped meanwhile;
     Unidentified (with the frames) when the account cannot be told."""
     from android import pages
-    seen, frames = None, []
-    for index in range(READS):
+    seen, frames, reads, reason = None, [], 0, "左下角没有读到 UID"
+    for index in range(CAPTURES):
+        if READS - reads > CAPTURES - index:  # too few captures left for the reads still missing
+            break
         if index and not rt.pause(READ_GAP_S):
             return None
         screen, frame, recognize = pages.screen_now(rt)
         if frame is None:
             return None
         if any(frame is earlier for earlier in frames):
-            raise Unidentified("读游戏账号的两张截图不是分开截的", [frame])
+            raise Unidentified("读游戏账号的几张截图不是分开截的", [frame])
         frames.append(frame)
         if not rt._frame_still_valid(frame):
             raise Unidentified("读游戏账号时焦点变了", frames)
-        digits, reason = read_uid(screen, recognize)
+        digits, reason_here = read_uid(screen, recognize, frame)
         if digits is None:
-            raise Unidentified(reason, [frame])
+            reason = reason_here
+            continue
         if seen is not None and digits != seen:
             raise Unidentified("两张截图上读到的 UID 不一样", frames)
-        seen = digits
+        seen, reads = digits, reads + 1
+        if reads == READS:
+            break
+    if reads < READS:
+        raise Unidentified(reason, frames)
     if not all(rt._frame_still_valid(frame) for frame in frames):  # a focus change during the OCR
         raise Unidentified("读游戏账号时焦点变了", frames)
     return Binding(account_key(seen), frames[-1])
@@ -238,7 +276,7 @@ def confirm_frame(rt, binding, frame) -> Binding:
     recognize = rt._recognizer_on(frame)
     screen = actions.read_screen(recognize)
     pages.refuse_duplicate_login(screen, frame)  # the 「重复登录提醒」 stops the task, not only the account check
-    digits, reason = read_uid(screen, recognize)
+    digits, reason = read_uid(screen, recognize, frame)
     if not rt._frame_still_valid(frame):
         raise Unidentified("确认游戏账号时焦点变了", [frame])
     if digits is None:

@@ -27,20 +27,16 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "agent"
 ANDROID = AGENT / "android"
+sys.path.insert(0, str(AGENT))
+# Upstream modules that must never be loaded by an Android run (design 2.2 and 2.3), telemetry and upload included:
+# android.isolation's list, which the agent also checks at exit (one list, so the two cannot drift).
+from android.isolation import FORBIDDEN_MODULES  # noqa: E402
 
 # Design 2.2(b): the upstream modules an Android run may load (the closure of the allowed top-level imports).
 ALLOWED_MODULES = frozenset({
     "account_state", "client_config", "diagnostics", "file_io", "game_view", "message_log", "navigation",
     "navigation.camera", "navigation.frames", "navigation.geometry", "navigation.heading", "navigation.matching",
     "navigation.models", "navigation.vision", "performance", "runtime_threads", "task_control", "vision",
-})
-# Upstream modules that must never be loaded by an Android run (design 2.2 and 2.3), telemetry and upload included.
-FORBIDDEN_MODULES = frozenset({
-    "macos_window", "navigation.controller", "navigation.session", "daily", "daily.runtime", "daily.redeem_codes",
-    "registration", "tall_window", "game_hud", "mouse_guard", "game_keys", "game_keys_reader", "overlay_style",
-    "start_game", "start_game_macos", "game_close", "game_close_macos", "action", "collection",
-    "collection.statistics", "navigation.telemetry", "navigation.gingerbread_pickup", "map_mask", "wardrobe",
-    "recognition", "adventure_report", "scheduling", "data_paths",
 })
 # Upstream's telemetry and diagnostic upload (agent side): never imported by Android code.
 TELEMETRY_MODULES = frozenset({"navigation.telemetry", "collection.statistics", "collection",
@@ -300,6 +296,8 @@ results["upstream writes"] = upstream_writes
 results["data files"] = sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file())
 tops = set(json.loads(sys.argv[3]))
 results["upstream modules"] = sorted(name for name in sys.modules if name.split(".")[0] in tops)
+from android.isolation import isolation_line
+results["isolation line"] = isolation_line()  # what the agent logs at exit (android.agent_main)
 print(json.dumps(results))
 """
 
@@ -380,6 +378,35 @@ class ChildRunTests(unittest.TestCase):
 
     def test_no_telemetry_or_upload_module_was_loaded(self):
         self.assertEqual(set(self.outcome["upstream modules"]) & TELEMETRY_MODULES, set())
+
+    def test_the_exit_line_reports_the_same_check(self):
+        from android import isolation
+        self.assertEqual(self.outcome["isolation line"], isolation.CLEAN_LINE)
+
+
+class ExitLineTests(unittest.TestCase):
+    """android.isolation's line, which android.agent_main writes to the agent log at exit."""
+
+    def test_the_line_names_the_forbidden_modules_loaded(self):
+        import io
+        from android import isolation
+        self.assertEqual(isolation.isolation_line(["android", "android.runtime", "diagnostics", "cv2"]),
+                         "android isolation: no upstream platform module loaded")
+        self.assertEqual(isolation.isolation_line(["android", "registration", "daily.runtime", "game_hud"]),
+                         "android isolation: upstream platform module loaded: daily.runtime, game_hud, registration")
+        self.assertTrue(TELEMETRY_MODULES <= FORBIDDEN_MODULES)
+        out = io.StringIO()
+        from unittest.mock import patch
+        with patch.dict(sys.modules, {"tall_window": object()}):
+            isolation.log_isolation(out)
+        self.assertEqual(out.getvalue(), "android isolation: upstream platform module loaded: tall_window\n")
+        self.assertTrue(out.getvalue().isascii())
+        isolation.log_isolation(_Broken())  # a broken stream: nothing raised
+
+
+class _Broken:
+    def write(self, text):
+        raise OSError("closed")
 
 
 def imports(path):

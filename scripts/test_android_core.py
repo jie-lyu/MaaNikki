@@ -734,10 +734,11 @@ class ParentExitTests(FreshAndroidState):
         marker.write_text('{"unconfirmed": true}')  # a touch left unconfirmed: its marker stays as it is
         order = []
         with patch("android.registration.running_actions", side_effect=[1, 1, 0]), \
-                patch("time.sleep"):
+                patch("time.sleep"), \
+                patch("android.isolation.log_isolation", side_effect=lambda: order.append("isolation line")):
             agent_main.parent_exited(lambda: order.append("shut_down"), exit_process=lambda code: order.append(code),
                                      timer=QuietTimer)
-        self.assertEqual(order, ["shut_down", 0])
+        self.assertEqual(order, ["shut_down", "isolation line", 0])  # the exit's isolation check is logged
         self.assertTrue(self.state.parent_exited)
         self.assertEqual(marker.read_text(), '{"unconfirmed": true}')
         self.assertFalse(self.state.stop_request().exists())  # no stop request written

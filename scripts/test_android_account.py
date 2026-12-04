@@ -1,14 +1,16 @@
-"""Android game account (agent/host/android/account.py) and the per-account records:
+"""Android game account (agent/android/account.py) and the per-account records:
 python scripts/test_android_account.py
 
 The saved device frames show the UID, so none is in the repository (the fixtures are UID-free crops): the UID text
-here is constructed OCR output at the place and size the device frames read it (box ~[0,700,90,18]), with made-up
-digits. scripts/android/account_frames.py checks the reader on the saved frames locally."""
+here is constructed OCR output of the enlarged UID slot (account.read_slot), with made-up digits, and the
+real-framework test renders the made-up UID itself. scripts/android/account_frames.py checks the reader on the saved
+frames locally; its counts are kept in scripts/fixtures/android/uid_reader_counts.json (UidReaderCountsTests)."""
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -28,6 +30,7 @@ from android.actions import Screen  # noqa: E402
 UID_A = "123456789"  # the documented fake UID (scripts/check_uid_literals.py)
 UID_B = UID_A[::-1]  # a second made-up one, derived from it
 UID_BOX = [0, 700, 90, 18]  # where the device frames read the UID (move's tests and the saved sequences)
+SLOT_BOX = {3: [0, 33, 265, 37], 2: [0, 22, 174, 24]}  # the UID row in the enlarged slot (real OCR, synthetic slot)
 HUD = Screen("hud", {"duck": [30, 18, 54, 54]})
 PAGE = Screen("page", {"back": [37, 22, 40, 40]}, title="设置")
 LABEL_ROW = (("商城", [638, 62, 38, 22]), ("共鸣", [708, 62, 38, 22]),
@@ -42,99 +45,147 @@ class Row:
 
 
 class Ocr:
-    def __init__(self, rows):
+    def __init__(self, rows, all_rows=None):
         self.hit, self.box = bool(rows), (rows[0].box if rows else None)
         self.filtered_results, self.best_result = rows, (rows[0] if rows else None)
+        if all_rows is not None:
+            self.all_results = all_rows
 
 
-def ocr(*corner, labels=True):
-    """A full-frame OCR result: the HUD's label row (unless not ``labels``), its other text, and ``corner`` rows
-    ((text, box[, score]))."""
-    rows = [Row(*row) for row in (LABEL_ROW if labels else ()) + OTHER_HUD + tuple(corner)]
-    return Ocr(rows)
+def ocr(labels=True):
+    """A full-frame OCR result: the HUD's label row (unless not ``labels``) and its other text."""
+    return Ocr([Row(*row) for row in (LABEL_ROW if labels else ()) + OTHER_HUD])
 
 
-def recognizer(result):
-    def recognize(node, override=None):
+def slot(*rows, scale=3):
+    """One enlarged slot's OCR result from ``rows`` ((text[, score][, box])); the box defaults to the UID row's."""
+    made = []
+    for row in rows:
+        text, rest = row[0], row[1:]
+        score = next((v for v in rest if isinstance(v, float)), 0.99)
+        box = next((v for v in rest if isinstance(v, list)), SLOT_BOX[scale])
+        made.append(Row(text, box, score))
+    return Ocr(made)
+
+
+def recognizer(full, slots=None, seen=None):
+    """recognize(node, override=None, image=None): ``full`` for the frame, ``slots[scale]`` for an enlarged slot
+    (told by its size); ``seen`` collects (scale, override) of the slot reads."""
+    def recognize(node, override=None, image=None):
         assert node == move.SCREEN_TEXT, node
-        return result
+        if image is None:
+            assert override is None, override
+            return full
+        scale = {330: 3, 220: 2}[image.shape[1]]
+        assert image.shape[:2] == (28 * scale, 110 * scale), image.shape
+        if seen is not None:
+            seen.append((scale, override))
+        return (slots or {}).get(scale)
     return recognize
 
 
-def read(*corner, screen=HUD, labels=True):
-    return account.read_uid(screen, recognizer(ocr(*corner, labels=labels)))
+def frame():
+    return np.zeros((720, 1280, 3), np.uint8)
+
+
+def reader(rows3, rows2=None, labels=True):
+    """A recognizer whose slot reads are ``rows3`` at x3 and ``rows2`` (default: the same rows) at x2."""
+    rows2 = rows3 if rows2 is None else rows2
+    return recognizer(ocr(labels), {3: slot(*rows3, scale=3), 2: slot(*rows2, scale=2)})
+
+
+def read(*rows, rows2=None, screen=HUD, labels=True):
+    return account.read_uid(screen, reader(rows, rows2, labels), frame())
 
 
 class ReadTests(unittest.TestCase):
-    """One frame: the UID only from the HUD, only in its slot, only in a form seen on the device, nine digits."""
+    """One frame: the HUD gate, then the UID from its enlarged slot at x3 and x2, both clean and equal."""
 
-    def test_the_forms_seen_on_the_device(self):
+    def test_both_scales_clean_and_equal_give_the_uid(self):
         for text in (f"UID {UID_A}", f"UID-{UID_A}", f"LID{UID_A}", f"D{UID_A}", f"UID{UID_A}"):
             with self.subTest(text=text):
-                self.assertEqual(read((text, UID_BOX)), (UID_A, ""))
-        # with the ping at its place (46ms, 47m, 45mm on the saved frames)
-        self.assertEqual(read((f"UID {UID_A}", UID_BOX), ("46ms", [140, 702, 30, 12])), (UID_A, ""))
+                self.assertEqual(read((text,)), (UID_A, ""))
+        # a row without a digit (an icon's glyph) is no UID read and no other number
+        self.assertEqual(read((f"UID {UID_A}",), ("口", 0.4, [300, 10, 20, 20])), (UID_A, ""))
+        self.assertEqual(read((f"UID {UID_A}",), rows2=((f"UID-{UID_A}",),)), (UID_A, ""))  # same digits
 
-    def test_a_cut_short_or_misread_uid_is_refused(self):
-        # The saved frames: cut short to 8, 6 or 3 digits at score 0.95-1.0, and a letter among the digits.
-        for text in (f"UID {UID_A[:8]}", f"UID{UID_A[:6]}", f"UID {UID_A[:3]}", "UID1234567A9", f"UID {UID_A}0",
-                     f"XUID {UID_A}", f"UID {UID_A} 46ms", f"UID {UID_A[:4]} {UID_A[4:]}", f"UID:{UID_A}",
-                     f"UID：{UID_A}"):  # (no colon was ever read there)
-            with self.subTest(text=text):
-                digits, reason = read((text, UID_BOX))
+    def test_the_slot_is_cut_enlarged_and_read_whole(self):
+        seen = []
+        recognize = recognizer(ocr(), {s: slot((f"UID {UID_A}",), scale=s) for s in (3, 2)}, seen)
+        self.assertEqual(account.read_uid(HUD, recognize, frame()), (UID_A, ""))
+        self.assertEqual(seen, [(3, {"roi": [0, 0, 330, 84]}), (2, {"roi": [0, 0, 220, 56]})])
+        image = frame()
+        image[692:720, 0:110] = 200
+        image[700, 50] = 10
+        image[691, :], image[:, 110] = 255, 255  # outside the slot
+        zoomed = account.slot_image(image, 3)
+        import cv2
+        expected = cv2.resize(image[692:720, 0:110].copy(), None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        self.assertEqual(zoomed.shape, (84, 330, 3))
+        self.assertTrue(np.array_equal(zoomed, expected))  # the slot alone (nothing of the 255 lines around it)
+        self.assertIsNone(account.slot_image(np.zeros((360, 640, 3), np.uint8), 3))
+        self.assertEqual(account.read_uid(HUD, reader(((f"UID {UID_A}",),)), np.zeros((360, 640, 3), np.uint8)),
+                         (None, "截图大小不对，读不了左下角的 UID"))
+        mask = json.loads((ROOT / "resource/data/diagnostic_images.json").read_text(encoding="utf-8"))["uid_roi"]
+        x0, y0, x1, y1 = account.SLOT
+        self.assertTrue(mask[0] <= x0 and x1 <= mask[0] + mask[2] and mask[1] <= y0 and y1 <= mask[1] + mask[3])
+        self.assertLessEqual(x1, move.PING_PLACE[0] + 8)  # the ping's box starts at x >= 118 on the saved frames
+
+    def test_scales_that_disagree_refuse(self):
+        digits, reason = read((f"UID {UID_A}",), rows2=((f"UID {UID_B}",),))
+        self.assertEqual((digits, reason), (None, "左下角的 UID 放大两倍和三倍读到的不一样"))
+        self.assertNotIn(UID_A[:3], reason)
+        digits, reason = read((f"UID {UID_A}",), rows2=((f"UID {UID_A[:8]}",),))  # one scale unclean
+        self.assertIsNone(digits)
+
+    def test_another_digit_row_in_the_slot_refuses(self):
+        for name, extra in (("a high-score digit", ("0", 0.99, [268, 34, 20, 36])),
+                            ("a low-score digit", ("7", 0.3, [268, 34, 20, 36])),
+                            ("a second uid", (f"UID {UID_B}", 0.99, [0, 0, 265, 30])),
+                            ("the same uid twice", (f"UID {UID_A}", 0.99, [0, 0, 265, 30])),
+                            ("a full-width digit", ("０", 0.99, [268, 34, 20, 36])),
+                            ("a ping fragment", ("4ms", 0.9, [300, 34, 28, 30]))):
+            with self.subTest(name):
+                digits, reason = read((f"UID {UID_A}",), extra)
+                self.assertEqual((digits, reason), (None, "左下角 UID 的位置读到了不止一行数字"))
+                digits, _reason = read((f"UID {UID_A}",), rows2=((f"UID {UID_A}",), extra))  # at x2 only
                 self.assertIsNone(digits)
-                self.assertTrue(reason)
+        # rows under the node's threshold count too (all_results)
+        low = Ocr([Row(f"UID {UID_A}", SLOT_BOX[3])], [Row(f"UID {UID_A}", SLOT_BOX[3]), Row("1", [270, 34, 9, 30], 0.2)])
+        recognize = recognizer(ocr(), {3: low, 2: slot((f"UID {UID_A}",), scale=2)})
+        self.assertEqual(account.read_uid(HUD, recognize, frame())[0], None)
+
+    def test_a_uid_of_another_length_or_shape_refuses(self):
+        for text in (f"UID {UID_A[:8]}", f"UID {UID_A}0", f"UID{UID_A[:6]}", "UID1234567A9", f"UIDX{UID_A}",
+                     f"XUID {UID_A}", f"UlD {UID_A}", f"UID:{UID_A}", f"UID：{UID_A}", f"UID {UID_A[:4]} {UID_A[4:]}",
+                     UID_A, "UID " + "".join(chr(0xFF10 + int(d)) for d in UID_A), f"UID {UID_A} 46ms"):
+            with self.subTest(text=len(text)):
+                digits, reason = read((text,))
+                self.assertEqual((digits, reason), (None, "左下角的 UID 读得不完整或不清楚"))
                 self.assertNotIn(UID_A[:3], reason)
+                self.assertIsNone(read((f"UID {UID_A}",), rows2=((text,),))[0])
 
-    def test_anything_else_in_the_corner_refuses(self):
-        cases = {
-            "two uids": ((f"UID {UID_A}", UID_BOX), (f"UID {UID_B}", [0, 690, 90, 18])),
-            "uid outside its slot": ((f"UID {UID_A}", [120, 700, 90, 18]),),
-            "uid above its slot": ((f"UID {UID_A}", [0, 668, 90, 18]),),
-            "a misread ping": ((f"UID {UID_A}", UID_BOX), ("23Gms", [120, 700, 56, 17])),
-            "other text": ((f"UID {UID_A}", UID_BOX), ("领取奖励", [100, 690, 80, 20])),
-        }
-        for name, corner in cases.items():
-            with self.subTest(name):
-                digits, reason = read(*corner)
-                self.assertIsNone(digits)
-                self.assertTrue(reason)
+    def test_a_score_under_the_floor_refuses(self):
+        self.assertEqual(read((f"UID {UID_A}", 0.79)), (None, "左下角的 UID 读得不完整或不清楚"))
+        self.assertIsNone(read((f"UID {UID_A}",), rows2=((f"UID {UID_A}", 0.6),))[0])
+        self.assertEqual(read((f"UID {UID_A}", 0.8)), (UID_A, ""))
 
-    def test_a_digit_fragment_right_next_to_the_uid_refuses(self):
-        # Account review round 2, finding 4: a longer UID split by OCR (its tenth digit a separate fragment right of
-        # the UID box, dropped by the walker's noise filters as a single character) gave the nine-digit prefix's key.
-        for name, fragment in (("a high-score digit", ("0", [90, 701, 8, 16], 0.99)),
-                               ("a low-score digit", ("7", [88, 700, 9, 17], 0.3)),
-                               ("two digits", ("01", [92, 701, 14, 16], 0.95)),
-                               ("a full-width digit", ("０", [91, 701, 8, 16], 0.99))):
-            with self.subTest(name):
-                digits, reason = read((f"UID {UID_A}", UID_BOX), fragment)
-                self.assertIsNone(digits)
-                self.assertIn("紧挨着还读到了数字", reason)
-                self.assertNotIn(UID_A[:3], reason)
-        # not a continuation: no digit, a digit further right (the ping's side), a digit on another row
-        for name, fragment in (("an icon glyph", ("口", [90, 701, 8, 16], 0.4)),
-                               ("a digit 22 px right", ("7", [112, 702, 8, 12], 0.5)),
-                               ("a digit above the row", ("7", [92, 686, 8, 10], 0.5))):
-            with self.subTest(name):
-                self.assertEqual(read((f"UID {UID_A}", UID_BOX), fragment), (UID_A, ""))
-
-    def test_no_uid_read(self):
+    def test_nothing_read_in_the_slot_refuses(self):
         self.assertEqual(read(), (None, "左下角没有读到 UID"))
-        # below the walker's score floor for ASCII text: not counted, as in move.read_rows
-        self.assertEqual(read((f"UID {UID_A}", UID_BOX, 0.7)), (None, "左下角没有读到 UID"))
-        self.assertEqual(read((f"UID {UID_A}", UID_BOX, 0.8)), (UID_A, ""))
+        self.assertEqual(read(("UID",)), (None, "左下角没有读到 UID"))
+        recognize = recognizer(ocr(), {2: slot((f"UID {UID_A}",), scale=2)})  # no result at x3
+        self.assertEqual(account.read_uid(HUD, recognize, frame()), (None, "左下角 UID 的文字识别没能完成"))
 
     def test_only_on_a_positively_recognised_hud(self):
-        corner = (f"UID {UID_A}", UID_BOX)
-        self.assertEqual(read(corner, screen=PAGE), (None, "画面不是大世界"))
-        self.assertEqual(read(corner, screen=Screen("unknown", reason="x")), (None, "画面不是大世界"))
-        self.assertEqual(read(corner, labels=False)[0], None)  # the OCR pass itself must read the label row
-        self.assertEqual(account.read_uid(HUD, recognizer(None)), (None, "全画面文字识别没能完成"))
+        uid = (f"UID {UID_A}",)
+        self.assertEqual(read(uid, screen=PAGE), (None, "画面不是大世界"))
+        self.assertEqual(read(uid, screen=Screen("unknown", reason="x")), (None, "画面不是大世界"))
+        self.assertEqual(read(uid, labels=False), (None, "全画面文字里没有在原位读到大世界的快捷栏"))
+        self.assertEqual(account.read_uid(HUD, recognizer(None), frame()), (None, "全画面文字识别没能完成"))
 
     def test_the_uid_box_is_the_footers_and_lies_under_the_diagnostic_mask(self):
         # Geometry from the saved device frames (full reads x0 0-1, y0 698-701, height 15-19, right edge 86-89), the
-        # area diagnostics black out (resource/data/diagnostic_images.json) and move's UID region.
+        # area diagnostics black out (resource/data/diagnostic_images.json) and move's UID region (the walker's slot).
         region = dict(move.HUD_REGIONS)["uid"]
         mask = json.loads((ROOT / "resource/data/diagnostic_images.json").read_text(encoding="utf-8"))["uid_roi"]
         for box in (UID_BOX, [1, 701, 85, 15], [0, 698, 88, 19]):
@@ -142,33 +193,31 @@ class ReadTests(unittest.TestCase):
         mx, my, mw, mh = mask
         self.assertTrue(mx <= account.UID_BOX_X0[0] and account.UID_BOX_X1[1] <= mx + mw
                         and my <= account.UID_BOX_Y0[0] and my + mh == 720)  # down to the frame's bottom
-        # account review round 1, finding 3: a D-prefixed number starting at x 91 (one pixel into the old slot),
-        # a box shifted, too tall or too short is no UID read
         for box in ([91, 700, 90, 18], [10, 700, 85, 18], [0, 680, 88, 18], [0, 700, 88, 30], [0, 700, 60, 18]):
             with self.subTest(box=box):
                 self.assertFalse(account.in_footer(box))
-                self.assertIsNone(read((f"D{UID_A}", box))[0])
         x, y, w, h = UID_BOX
-        frame = np.full((720, 1280, 3), 200, np.uint8)
+        image = np.full((720, 1280, 3), 200, np.uint8)
         from diagnostics import diagnostic_image
-        masked, _box = diagnostic_image(frame)
+        masked, _box = diagnostic_image(image)
         self.assertEqual(int(masked[y:y + h, x:x + w].max()), 0)
 
     def test_only_labels_read_as_themselves_count(self):
         # Account review round 1, finding 3: a misread block covering the label row counts no label here (the
         # walker's labels count includes covered places; the account reader needs MIN_LABELS read positively).
         misread = (("商城共鸣奇迹之旅活动人厅奇想日历无限之心任务设计图换装", [630, 62, 620, 22]),)
-        rows = [Row(*row) for row in misread + OTHER_HUD + ((f"UID {UID_A}", UID_BOX),)]
+        rows = [Row(*row) for row in misread + OTHER_HUD]
         self.assertGreaterEqual(move.read_rows(Ocr(rows)).labels, move.MIN_LABELS)
         self.assertEqual(move.read_rows(Ocr(rows)).read_labels, frozenset())
-        self.assertEqual(account.read_uid(HUD, recognizer(Ocr(rows))),
+        slots = {s: slot((f"UID {UID_A}",), scale=s) for s in (3, 2)}
+        self.assertEqual(account.read_uid(HUD, recognizer(Ocr(rows), slots), frame()),
                          (None, "全画面文字里没有在原位读到大世界的快捷栏"))
         self.assertEqual(len(move.read_rows(ocr()).read_labels), len(move.LABEL_CENTRES))
 
 
 def rt_with(frames, *, valid=True, pause=True):
-    """A runtime whose captures (pages.screen_now) are ``frames``: [(screen, corner rows) or None (stopped)];
-    ``valid``: every focus check's answer, or the answers in turn (a list)."""
+    """A runtime whose captures (pages.screen_now) are ``frames``: [(screen, slot rows[, x2 slot rows]) or None
+    (stopped)]; ``valid``: every focus check's answer, or the answers in turn (a list)."""
     checks = Mock(side_effect=list(valid)) if isinstance(valid, list) else Mock(return_value=valid)
     rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=pause), _frame_still_valid=checks)
     rt.log = rt.logs.append
@@ -177,8 +226,8 @@ def rt_with(frames, *, valid=True, pause=True):
         if item is None:
             shots.append((None, None, None))
             continue
-        screen, corner = item
-        shots.append((screen, np.zeros((720, 1280, 3), np.uint8), recognizer(ocr(*corner))))
+        screen, rows3, *rows2 = item
+        shots.append((screen, frame(), reader(rows3, rows2[0] if rows2 else None)))
     return rt, shots
 
 
@@ -191,12 +240,16 @@ def identify(frames, **kwargs):
             return None, error, capture.call_count, rt
 
 
-A = (HUD, ((f"UID {UID_A}", UID_BOX),))
-B = (HUD, ((f"UID {UID_B}", UID_BOX),))
+A = (HUD, ((f"UID {UID_A}",),))
+B = (HUD, ((f"UID {UID_B}",),))
+SHORT = (HUD, ((f"UID {UID_A[:8]}",),))  # refuses (a bright scene's misread)
+SPLIT = (HUD, ((f"UID {UID_A}",),), ((f"UID {UID_B}",),))  # the scales disagree: refuses
+BLANK = (HUD, ())
 
 
 class IdentifyTests(unittest.TestCase):
-    """Two separate frames that agree; anything else refuses; the UID itself is never given out."""
+    """Two clean reads that agree among at most three separate frames; anything else refuses; the UID itself is
+    never given out."""
 
     def test_two_agreeing_frames_give_the_key(self):
         binding, error, captures, rt = identify([A, A])
@@ -204,21 +257,28 @@ class IdentifyTests(unittest.TestCase):
         self.assertEqual((binding.key, captures), (account.account_key(UID_A), 2))
         rt.pause.assert_called_once_with(account.READ_GAP_S)  # the two captures are apart, nothing sent between
 
-    def test_disagreeing_frames_refuse(self):
-        key, error, _captures, _rt = identify([A, B])
-        self.assertIsNone(key)
-        self.assertEqual(str(error), "两张截图上读到的 UID 不一样")
-        self.assertEqual(len(error.frames), 2)
+    def test_a_refusing_frame_is_skipped_within_three_captures(self):
+        for frames in ([SHORT, A, A], [A, SHORT, A], [A, SPLIT, A], [PAGE_A, A, A], [BLANK, A, A]):
+            with self.subTest(frames=len(frames)):
+                binding, error, captures, rt = identify(frames)
+                self.assertIsNone(error)
+                self.assertEqual((binding.key, captures), (account.account_key(UID_A), 3))
+                self.assertEqual(rt.pause.call_count, 2)
 
-    def test_an_unreadable_frame_refuses_without_a_second_look(self):
-        for first in ((HUD, ()), (PAGE, ((f"UID {UID_A}", UID_BOX),)), (HUD, ((f"UID {UID_A[:8]}", UID_BOX),))):
-            with self.subTest(first=first[0].kind):
-                key, error, captures, _rt = identify([first, A])
-                self.assertIsNone(key)
-                self.assertIsInstance(error, account.Unidentified)
-                self.assertEqual((captures, len(error.frames)), (1, 1))
-        key, error, captures, _rt = identify([A, (HUD, ())])
-        self.assertEqual((key, captures, len(error.frames)), (None, 2, 1))
+    def test_two_clean_reads_that_differ_refuse_at_once(self):
+        key, error, captures, _rt = identify([A, B, A])
+        self.assertEqual((key, str(error), captures, len(error.frames)), (None, "两张截图上读到的 UID 不一样", 2, 2))
+        key, error, captures, _rt = identify([A, SHORT, B])
+        self.assertEqual((key, str(error), captures), (None, "两张截图上读到的 UID 不一样", 3))
+
+    def test_too_many_refusals_refuse(self):
+        key, error, captures, _rt = identify([SHORT, SHORT, A])  # one capture left cannot give two reads
+        self.assertEqual((key, str(error), captures, len(error.frames)), (None, "左下角的 UID 读得不完整或不清楚", 2, 2))
+        key, error, captures, _rt = identify([A, SHORT, BLANK])
+        self.assertEqual((key, str(error), captures, len(error.frames)), (None, "左下角没有读到 UID", 3, 3))
+        key, error, captures, _rt = identify([SHORT, A, SHORT])
+        self.assertEqual((key, captures), (None, 3))
+        self.assertIsInstance(error, account.Unidentified)
 
     def test_a_stale_or_repeated_frame_refuses(self):
         key, error, _captures, _rt = identify([A, A], valid=False)
@@ -226,44 +286,42 @@ class IdentifyTests(unittest.TestCase):
         # account review round 1, finding 2: a focus change during the second OCR voids both frames
         key, error, _captures, _rt = identify([A, A], valid=[True, True, True, False])
         self.assertEqual((key, str(error), len(error.frames)), (None, "读游戏账号时焦点变了", 2))
+        # a focus change after a skipped frame voids it too
+        key, error, _captures, _rt = identify([SHORT, A, A], valid=[True, True, True, False, True, True])
+        self.assertEqual((key, str(error), len(error.frames)), (None, "读游戏账号时焦点变了", 3))
         rt, shots = rt_with([A])
         with patch.object(pages, "screen_now", side_effect=[shots[0], shots[0]]):
             with self.assertRaises(account.Unidentified) as caught:
                 account.identify(rt)
         self.assertIn("不是分开截的", str(caught.exception))
 
-    def test_two_split_reads_of_a_longer_uid_refuse(self):
-        # Account review round 2, finding 4, as reproduced: two separate frames, each the UID in its box and a
-        # high-confidence tenth digit right of it.
-        split = (HUD, ((f"UID {UID_A}", UID_BOX), ("0", [90, 701, 8, 16], 0.99)))
-        key, error, captures, _rt = identify([split, split])
-        self.assertIsNone(key)
-        self.assertIsInstance(error, account.Unidentified)
-        self.assertEqual(captures, 1)
-
     def test_a_stop_gives_nothing(self):
         self.assertEqual(identify([None])[:2], (None, None))
         self.assertEqual(identify([A, None])[:2], (None, None))
+        self.assertEqual(identify([SHORT, A, None])[:2], (None, None))
         key, error, captures, _rt = identify([A, A], pause=False)
         self.assertEqual((key, error, captures), (None, None, 1))
 
     def test_the_uid_is_never_in_a_reason_or_a_line(self):
-        for frames in ([A, B], [(HUD, ((f"UID {UID_A[:8]}", UID_BOX),))], [(HUD, ((f"UID {UID_A}", UID_BOX),
-                                                                                    ("23Gms", [120, 700, 56, 17])))]):
+        for frames in ([A, B], [SHORT, SHORT], [SPLIT, SPLIT], [A, (HUD, ((f"UID {UID_A}",), ("23Gms",)))] * 2):
             _key, error, _captures, rt = identify(frames)
             for text in (str(error), account.refusal(error), *rt.logs):
                 self.assertNotIn(UID_A[:6], text)
                 self.assertNotIn(UID_B[:6], text)
 
 
-class ConfirmTests(unittest.TestCase):
-    """One fresh HUD read must equal the key told before; the binding is void after any focus change."""
+PAGE_A = (PAGE, ((f"UID {UID_A}",),))
 
-    def confirm(self, corner, *, valid=True, frame=True):
+
+class ConfirmTests(unittest.TestCase):
+    """One fresh HUD read (the same reader) must equal the key told before; the binding is void after any focus
+    change."""
+
+    def confirm(self, rows, *, valid=True, frame_taken=True, rows2=None):
         rt = SimpleNamespace(_frame_still_valid=Mock(side_effect=valid if callable(valid) else lambda f: valid))
-        shot = np.zeros((720, 1280, 3), np.uint8)
-        rt._fresh_device_frame = Mock(return_value=shot if frame else None)
-        rt._recognizer_on = lambda f: recognizer(ocr(*corner))
+        shot = frame()
+        rt._fresh_device_frame = Mock(return_value=shot if frame_taken else None)
+        rt._recognizer_on = lambda f: reader(rows, rows2)
         binding = account.Binding(account.account_key(UID_A), "earlier frame")
         with patch("android.actions.read_screen", return_value=HUD):
             try:
@@ -272,26 +330,28 @@ class ConfirmTests(unittest.TestCase):
                 return None, error, shot
 
     def test_the_same_account_renews_the_binding_on_the_fresh_frame(self):
-        renewed, error, shot = self.confirm(((f"UID {UID_A}", UID_BOX),))
+        renewed, error, shot = self.confirm(((f"UID {UID_A}",),))
         self.assertIsNone(error)
         self.assertEqual((renewed.key, renewed.frame is shot), (account.account_key(UID_A), True))
 
     def test_another_account_an_unreadable_uid_or_a_focus_change_refuses(self):
-        cases = {"another account": (((f"UID {UID_B}", UID_BOX),), True, "现在登录的不是开始时认出的那个游戏账号"),
-                 "unreadable": (((f"UID {UID_A[:8]}", UID_BOX),), True, "左下角 UID 的位置读到了不完整或别的文字"),
-                 "focus change": (((f"UID {UID_A}", UID_BOX),), False, "确认游戏账号时焦点变了")}
-        for name, (corner, valid, reason) in cases.items():
+        cases = {"another account": (((f"UID {UID_B}",),), None, True, "现在登录的不是开始时认出的那个游戏账号"),
+                 "unreadable": (((f"UID {UID_A[:8]}",),), None, True, "左下角的 UID 读得不完整或不清楚"),
+                 "scales disagree": (((f"UID {UID_A}",),), ((f"UID {UID_B}",),), True,
+                                     "左下角的 UID 放大两倍和三倍读到的不一样"),
+                 "focus change": (((f"UID {UID_A}",),), None, False, "确认游戏账号时焦点变了")}
+        for name, (rows, rows2, valid, reason) in cases.items():
             with self.subTest(name):
-                renewed, error, _shot = self.confirm(corner, valid=valid)
+                renewed, error, _shot = self.confirm(rows, valid=valid, rows2=rows2)
                 self.assertIsNone(renewed)
                 self.assertEqual(str(error), reason)
                 self.assertNotIn(UID_B[:5], account.refusal(error))
-        self.assertEqual(self.confirm(((f"UID {UID_A}", UID_BOX),), frame=False)[:2], (None, None))  # stopped
+        self.assertEqual(self.confirm(((f"UID {UID_A}",),), frame_taken=False)[:2], (None, None))  # stopped
 
     def test_a_binding_is_void_after_a_focus_change(self):
-        frame = object()
-        binding = account.Binding("0" * 16, frame)
-        self.assertTrue(binding.valid(SimpleNamespace(_frame_still_valid=lambda f: f is frame)))
+        token = object()
+        binding = account.Binding("0" * 16, token)
+        self.assertTrue(binding.valid(SimpleNamespace(_frame_still_valid=lambda f: f is token)))
         self.assertFalse(binding.valid(SimpleNamespace(_frame_still_valid=lambda f: False)))
 
 
@@ -673,6 +733,135 @@ class FramesToolTests(unittest.TestCase):
         frame[678:720, 0:210] = 0
         self.assertFalse(unmasked(frame))
         self.assertFalse(unmasked(None))
+
+    def test_frames_are_found_below_the_top_level_without_the_excluded_folders(self):
+        from account_frames import frame_paths
+        root = Path(tempfile.mkdtemp())
+        for name in ("top.png", "a/one.png", "a/b/two.jpg", "a/notes.txt", "skip/three.png"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(b"")
+        self.assertEqual([p.relative_to(root).as_posix() for p in frame_paths(root, ("skip",))],
+                         ["a/b/two.jpg", "a/one.png"])
+        self.assertEqual(len(frame_paths(root)), 3)
+
+    def test_each_frame_is_judged_on_the_recognizers_own_capture(self):
+        from account_frames import judge_frame
+        shot = frame()
+        seen = []
+
+        def recognize(node, override=None, image=None):
+            seen.append(image is not None)
+            return ocr() if image is None else slot((f"UID {UID_A}",), scale={330: 3, 220: 2}[image.shape[1]])
+        recognizer_stub = SimpleNamespace(last_frame=shot, on_one_frame=lambda function: function(recognize))
+        with patch("android.actions.read_screen", return_value=HUD):
+            self.assertEqual(judge_frame(recognizer_stub, None, None), (UID_A, ""))
+        self.assertEqual(seen, [False, True, True])
+        with patch("android.actions.read_screen", return_value=PAGE):
+            self.assertIsNone(judge_frame(recognizer_stub, None, None))
+
+
+class UidReaderCountsTests(unittest.TestCase):
+    """The reader's counts on the saved HUD frames (account_frames.py, recorded in the fixture; the frames hold real
+    UIDs and stay out of the repository): never a wrong account, and at least as many reads as the reader before."""
+
+    def test_no_wrong_read_and_no_fewer_reads_than_before(self):
+        data = json.loads((ROOT / "scripts/fixtures/android/uid_reader_counts.json").read_text(encoding="utf-8"))
+        groups, baseline = data["groups"], data["baseline"]["groups"]
+        self.assertEqual(set(groups), {"today", "account 2", "account 1"})
+        self.assertEqual(set(baseline), set(groups))
+        for name, counts in groups.items():
+            with self.subTest(group=name):
+                self.assertEqual(counts["wrong"], 0)
+                self.assertEqual(counts["clean"] + counts["refused"], counts["hud"])
+                self.assertEqual(counts["hud"], baseline[name]["hud"])
+                self.assertGreaterEqual(counts["clean"], baseline[name]["clean"])
+                if "refusals" in counts:
+                    self.assertEqual(sum(counts["refusals"].values()), counts["refused"])
+        text = json.dumps(data, ensure_ascii=False)
+        import re
+        self.assertIsNone(re.search(r"[0-9]{6,}", text))  # counts and a date only: nothing UID-like
+
+
+FRAMEWORK_CHECK = r"""
+import json, sys
+from pathlib import Path
+import cv2
+import numpy as np
+from maa.controller import CustomController
+from maa.custom_action import CustomAction
+from maa.resource import Resource
+from maa.tasker import Tasker
+
+repo = Path(sys.argv[1])
+sys.path.insert(0, str(repo / "agent"))
+from android import account
+
+def slot_frame(text, background, ink):
+    # the made-up UID where the device frames show the UID row (y 703-714, x 1-88), at a bright scene's contrast
+    frame = np.full((720, 1280, 3), background, np.uint8)
+    cv2.putText(frame, text, (1, 713), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (ink, ink, ink), 1, cv2.LINE_AA)
+    return frame
+
+frames = {"bright": slot_frame("UID 123456789", 187, 211), "dark": slot_frame("UID 123456789", 90, 230),
+          "ten digits": slot_frame("UID 123456789" + "0", 187, 211), "blank": slot_frame("", 187, 211)}
+current, results = {}, {}
+
+class Frame(CustomController):
+    def connect(self): return True
+    def request_uuid(self): return "android-account-test"
+    def screencap(self): return current["frame"]
+    def refuse(self, *args): return False
+    start_app = stop_app = click = swipe = touch_down = touch_move = touch_up = refuse
+    click_key = input_text = key_down = key_up = refuse
+
+class Judge(CustomAction):
+    def run(self, context, argv):
+        shot = context.tasker.controller.post_screencap().wait().get()
+        def recognize(node, override=None, image=None):
+            return context.run_recognition(node, shot if image is None else image,
+                                           {node: override} if override else None)
+        results[current["name"]] = {str(scale): account.read_slot(shot, recognize, scale)[0]
+                                    for scale in account.SCALES}
+        return CustomAction.RunResult(success=True)
+
+resource = Resource()
+for bundle in (repo / "resource", repo / "resource_android"):
+    assert resource.post_bundle(bundle).wait().succeeded, bundle
+action = Judge()
+assert resource.register_custom_action("judge", action)
+controller = Frame()
+assert controller.post_connection().wait().succeeded
+tasker = Tasker()
+assert tasker.bind(resource, controller)
+entry = {"Judge": {"recognition": "DirectHit", "action": "Custom", "custom_action": "judge", "next": []}}
+for name, image in frames.items():
+    current.update(name=name, frame=image)
+    tasker.post_task("Judge", entry).wait()
+print(json.dumps(results, ensure_ascii=True))
+"""
+
+
+@unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")
+class FrameworkTests(unittest.TestCase):
+    """The slot reader through the real OCR node (both layers) on a rendered slot with the made-up UID."""
+
+    def test_the_enlarged_slot_reads_the_uid_at_both_scales(self):
+        if not (ROOT / "resource_android").is_dir():
+            self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
+            return
+        env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
+        import framework_state  # noqa: E402
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                 FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
+                                capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
+                                cwd=tempfile.gettempdir())
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result.stderr)
+        self.assertEqual(outcome["bright"], {"3": UID_A, "2": UID_A}, state)
+        self.assertEqual(outcome["dark"], {"3": UID_A, "2": UID_A}, state)
+        self.assertEqual(outcome["ten digits"], {"3": None, "2": None}, state)
+        self.assertEqual(outcome["blank"], {"3": None, "2": None}, state)
 
 
 if __name__ == "__main__":
