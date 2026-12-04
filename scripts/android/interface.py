@@ -10,12 +10,14 @@ docs/android-on-upstream-design.md 3.4. The synthesis:
    (client/src/services/interfaceLoader.ts mergeImported: tasks, settings, presets and pretasks appended, options
    merged with the later import winning, global options and groups deduplicated keeping the first), and the
    ``import`` key is dropped: the client would otherwise append the imported tasks again, unrestricted;
-2. every upstream task (and pretask) without a ``controller`` field gets ``["nikki_windows", "nikki_macos"]``, so no
-   desktop task is offered under nikki_android;
+2. every upstream task (and pretask) without a ``controller`` field, or with an empty one (the client treats an
+   empty list as unrestricted: client/src/stores/helpers.ts isNameAllowed), gets ``["nikki_windows", "nikki_macos"]``,
+   so no desktop task is offered under nikki_android;
 3. the overlay's controller and tasks are appended (a name that clashes with upstream's is refused).
 
 The same inputs give the same bytes (render()). No Android task reads a desktop option: each is limited to
-nikki_android and has no option of its own.
+nikki_android and has no option of its own. The files are read as the client reads them (JSONC: comments and trailing
+commas allowed, client/src/utils/jsonc.ts); --out never names one of the inputs.
 """
 from __future__ import annotations
 
@@ -32,8 +34,51 @@ ANDROID_CONTROLLER = "nikki_android"
 DESKTOP_CONTROLLERS = ["nikki_windows", "nikki_macos"]
 
 
+def strip_jsonc(text: str) -> str:
+    """``text`` with // and /* */ comments outside strings removed and a comma before a closing } or ] dropped (what
+    the client's jsonc-parser accepts with allowTrailingComma); anything else malformed still fails json.loads."""
+    out, index, length = [], 0, len(text)
+    while index < length:
+        char = text[index]
+        if char == '"':
+            end = index + 1
+            while end < length and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            out.append(text[index:end + 1])
+            index = end + 1
+        elif text.startswith("//", index):
+            end = text.find("\n", index)
+            index = length if end < 0 else end
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                raise ValueError("unterminated /* comment")
+            out.append(" ")
+            index = end + 2
+        elif char == ",":
+            ahead = index + 1
+            while ahead < length:
+                if text[ahead].isspace():
+                    ahead += 1
+                elif text.startswith("//", ahead):
+                    end = text.find("\n", ahead)
+                    ahead = length if end < 0 else end
+                elif text.startswith("/*", ahead):
+                    end = text.find("*/", ahead + 2)
+                    ahead = length if end < 0 else end + 2
+                else:
+                    break
+            if ahead >= length or text[ahead] not in "}]":
+                out.append(char)
+            index += 1
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
 def read_json(path: Path):
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    return json.loads(strip_jsonc(Path(path).read_text(encoding="utf-8-sig")))
 
 
 def render(interface: dict) -> str:
@@ -86,10 +131,14 @@ def expand_imports(interface: dict, root: Path = ROOT) -> dict:
 
 
 def restrict_upstream_tasks(interface: dict) -> dict:
-    """Every task and pretask without a ``controller`` field limited to the desktop controllers."""
+    """Every task and pretask without a ``controller`` field, or with an empty one, limited to the desktop
+    controllers."""
     result = copy.deepcopy(interface)
-    for item in [*result.get("task", []), *_pretasks(result.get("pretask"))]:
-        if "controller" not in item:
+    pretasks = _pretasks(result.get("pretask"))
+    if isinstance(result.get("pretask"), dict):
+        result["pretask"] = pretasks  # one object is one pretask (normalizePretaskConfigs); kept as the same object
+    for item in [*result.get("task", []), *pretasks]:
+        if not item.get("controller"):
             item["controller"] = list(DESKTOP_CONTROLLERS)
     return result
 
@@ -119,10 +168,32 @@ def android_interface() -> dict:
     return synthesise(read_json(INTERFACE), read_json(ANDROID_OVERLAY))
 
 
+def input_paths(root: Path = ROOT) -> list[Path]:
+    """Every file the synthesis reads: upstream's interface.json, each of its imports and the overlay (resolved)."""
+    interface = Path(root) / "interface.json"
+    return [path.resolve() for path in (interface, *(Path(root) / name for name in read_json(interface).get("import", [])),
+                                        Path(root) / "build" / "android" / "interface-overlay.json")]
+
+
+def check_output(out: Path, root: Path = ROOT) -> None:
+    """ValueError when ``out`` is (or resolves to) one of the synthesis's inputs: the upstream files are never
+    written."""
+    target = Path(out).resolve()
+    if any(target == path or (target.exists() and path.exists() and target.samefile(path))
+           for path in input_paths(root)):
+        raise ValueError(f"{out} is one of the synthesis's inputs (upstream's interface, an import or the overlay)")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, help="write the synthesised interface here instead of stdout")
     args = parser.parse_args(argv)
+    if args.out is not None:
+        try:
+            check_output(args.out)
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
     text = render(android_interface())
     if args.out is None:
         sys.stdout.buffer.write(text.encode("utf-8"))

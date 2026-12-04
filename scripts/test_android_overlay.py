@@ -133,6 +133,59 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual([item["controller"] for item in restricted["pretask"]],
                              [["nikki_windows", "nikki_macos"], ["nikki_macos"]])
 
+    def test_an_empty_controller_list_is_restricted_too(self):
+        # The client treats controller: [] as unrestricted (helpers.ts isNameAllowed), so it would show under Android.
+        interface = {"task": [{"name": "a", "entry": "A", "controller": []}, {"name": "b", "entry": "B"},
+                              {"name": "c", "entry": "C", "controller": ["nikki_windows"]}],
+                     "pretask": [{"name": "p", "entry": "P", "controller": []}, {"name": "q", "entry": "Q"}]}
+        restricted = android_interface.restrict_upstream_tasks(interface)
+        self.assertEqual([task["controller"] for task in restricted["task"]],
+                         [["nikki_windows", "nikki_macos"]] * 2 + [["nikki_windows"]])
+        self.assertEqual([item["controller"] for item in restricted["pretask"]], [["nikki_windows", "nikki_macos"]] * 2)
+        single = android_interface.restrict_upstream_tasks({"pretask": {"name": "p", "entry": "P", "controller": []}})
+        self.assertEqual(single["pretask"], [{"name": "p", "entry": "P", "controller": ["nikki_windows", "nikki_macos"]}])
+        overlay = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
+        result = android_interface.apply_android_overlay({**restricted, "controller": []}, overlay)
+        self.assertFalse([task for task in result["task"] if offered(task, ANDROID) and task["entry"] not in PUBLIC_ENTRIES])
+        self.assertFalse([item for item in result["pretask"] if offered(item, ANDROID)])
+
+    def test_imports_are_read_as_jsonc_like_the_client(self):
+        text = """// a comment
+{
+  /* block */ "task": [
+    {"name": "t", "entry": "E", "label": "a // not a comment, \\" /* still a string */",},  // trailing comma
+  ],
+  "option": {"O": {"v": "x,]"},},
+}
+"""
+        self.assertEqual(json.loads(android_interface.strip_jsonc(text)),
+                         {"task": [{"name": "t", "entry": "E", "label": "a // not a comment, \" /* still a string */"}],
+                          "option": {"O": {"v": "x,]"}}})
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a.json").write_text(text, encoding="utf-8")
+            expanded = android_interface.expand_imports({"controller": [], "import": ["a.json"]}, Path(tmp))
+        self.assertEqual([task["entry"] for task in expanded["task"]], ["E"])
+        for bad in ('{"a": 1 /* open', '{"a": }'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                json.loads(android_interface.strip_jsonc(bad))
+
+    def test_the_output_never_aliases_an_input(self):
+        import contextlib
+        import io
+        repository = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
+        watched = [ROOT / "interface.json", ROOT / repository["import"][0], ROOT / "build/android/interface-overlay.json"]
+        before = {path: path.read_bytes() for path in watched}
+        with tempfile.TemporaryDirectory() as tmp:
+            link = Path(tmp) / "link.json"
+            link.symlink_to(ROOT / "interface.json")
+            relative = os.path.relpath(ROOT / "interface.json")
+            for out in (ROOT / "interface.json", ROOT / repository["import"][0], ROOT / "tasks" / ".." / "interface.json",
+                        ROOT / "build/android/interface-overlay.json", link, Path(relative)):
+                with self.subTest(out=str(out)), contextlib.redirect_stderr(io.StringIO()), \
+                        patch.object(Path, "write_text", side_effect=AssertionError("written")):
+                    self.assertEqual(android_interface.main(["--out", str(out)]), 2)
+        self.assertEqual({path: path.read_bytes() for path in watched}, before)
+
     def test_the_overlay_cannot_shadow_or_widen(self):
         interface = android_interface.restrict_upstream_tasks(android_interface.expand_imports(
             json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))))
