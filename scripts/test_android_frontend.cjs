@@ -1043,6 +1043,7 @@ test('the real isDebugVersion treats the Android package version as a debug buil
     '0.9.44-android.1+build.5': true, '0.9': false, garbage: false, '0.9.44-': false, '01.2.3-android.1': false,
     '18446744073709551616.0.0-android.1': false, '18446744073709551615.0.0-android.1': false,
     '9007199254740992.0.0-android.1': false, '9007199254740991.0.0-android.1': true,
+    '1\uff12.0.0-android.1': false, '0.9.44-android.\u0661': false, '0.9.44-android.1\nx': false,
   };
   for (const [version, debug] of Object.entries(cases)) assert.equal(isDebugVersion(version), debug, version);
 });

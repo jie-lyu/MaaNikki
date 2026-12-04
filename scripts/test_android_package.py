@@ -49,7 +49,10 @@ class VersionTests(unittest.TestCase):
                  "18446744073709551616.0.0-android.1": (False, False),
                  "18446744073709551615.0.0-android.1": (True, False),
                  # The front end's semver rejects numbers above Number.MAX_SAFE_INTEGER.
-                 "9007199254740992.0.0-android.1": (True, False), "9007199254740991.0.0-android.1": (True, True)}
+                 "9007199254740992.0.0-android.1": (True, False), "9007199254740991.0.0-android.1": (True, True),
+                 # ASCII digits only, the whole string (both real gates reject these).
+                 "1\uff12.0.0-android.1": (False, False), "0.9.44-android.\u0661": (False, False),
+                 "0.9.44-android.1\nx": (False, False)}
         for version, (rust, front) in cases.items():
             with self.subTest(version=version):
                 self.assertIs(package_android.rust_is_debug_version(version), rust)
@@ -67,7 +70,7 @@ class VersionTests(unittest.TestCase):
         # "0.9.45-beta.1-android.1" would keep the beta tag and so count as a release; oversized numbers do not
         # parse in one gate or the other.
         for upstream in ("0.9.45-beta.1", "0.9.45-rc.1", "v0.9.44", "0.9.44+meta", "0.9", "", "DEBUG_VERSION",
-                         "18446744073709551616.0.0", "9007199254740992.0.0"):
+                         "18446744073709551616.0.0", "9007199254740992.0.0", "1\uff12.0.0", "0.9.44\n"):
             with self.subTest(upstream=upstream):
                 with self.assertRaises(ValueError):
                     package_android.android_version(upstream, 1)
@@ -176,6 +179,11 @@ class OutTests(unittest.TestCase):
                             other / "artifacts", other):
                 with self.subTest(out=str(refused)), self.assertRaises(ValueError):
                     package_android.check_out(refused, repo)
+            nested = repo / ".build" / "nested-worktree"
+            write(nested / ".git", b"gitdir: elsewhere\n")
+            for refused in (nested / "artifacts", nested):
+                with self.subTest(out=str(refused)), self.assertRaises(ValueError):
+                    package_android.check_out(refused, repo)
             # .build itself holds other outputs: not empty and unmarked.
             write(repo / ".build" / "upstream-base.json", b"{}\n")
             with self.assertRaises(ValueError):
@@ -211,17 +219,34 @@ class ProvenanceTests(unittest.TestCase):
         write(repo / package_android.CLIENT_BIN, b"\xcf\xfa\xed\xfe built")
         return repo
 
+    def pinned(self, repo: Path) -> dict:
+        return {"CARGO_TARGET_DIR": str(repo / "client" / "src-tauri" / "target")}
+
+    def test_a_build_elsewhere_never_stamps_the_old_executable_at_the_default_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = self.repo(Path(folder))  # an older executable sits at client/src-tauri/target/release/mxu
+            for environ in ({}, {"CARGO_TARGET_DIR": str(Path(folder) / "elsewhere")}):
+                with self.subTest(environ=environ), self.assertRaises(ValueError):
+                    package_android.write_stamp(repo, environ)
+            self.assertFalse((repo / package_android.STAMP).exists())
+            package_android.write_stamp(repo, self.pinned(repo))
+        script = (ROOT / "scripts" / "android" / "package_macos_android.sh").read_text(encoding="utf-8")
+        pin = script.index('export CARGO_TARGET_DIR="$root/client/src-tauri/target"')
+        self.assertLess(pin, script.index("bash scripts/package_macos.sh"))
+        stamp = script.index('"$py" -I -B scripts/android/package_android.py stamp')  # the bundled Python 3.12
+        self.assertLess(script.index("bash scripts/package_macos.sh"), stamp)
+
     def test_skip_build_needs_the_wrappers_own_build_of_this_client_tree(self):
         with tempfile.TemporaryDirectory() as folder:
             repo = self.repo(Path(folder))
             with self.assertRaises(ValueError):  # no stamp: an executable of unknown origin
                 package_android.check_stamp(repo)
-            package_android.write_stamp(repo)
+            package_android.write_stamp(repo, self.pinned(repo))
             self.assertEqual(package_android.check_stamp(repo)["client_tree"], package_android.client_tree(repo))
             write(repo / package_android.CLIENT_BIN, b"\xcf\xfa\xed\xfe upstream only")
             with self.assertRaises(ValueError):  # replaced since
                 package_android.check_stamp(repo)
-            package_android.write_stamp(repo)
+            package_android.write_stamp(repo, self.pinned(repo))
             write(repo / "client" / "src" / "a.ts", b"export const changed = 1;\n")
             git(repo, "commit", "-q", "-am", "two")
             with self.assertRaises(ValueError):  # built from another client tree
@@ -242,9 +267,23 @@ class ProvenanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package_android.preflight(Path(folder) / "out", False, repo)
 
+    def test_a_clean_sparse_checkout_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = self.repo(Path(folder))
+            write(repo / "resource" / "pipeline" / "daily_executors.json", b"{}\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "resource")
+            self.assertEqual(package_android.missing_inputs(repo), [])
+            git(repo, "update-index", "--skip-worktree", "resource/pipeline/daily_executors.json")
+            (repo / "resource" / "pipeline" / "daily_executors.json").unlink()
+            self.assertEqual(package_android.dirty_inputs(repo), [], "git status stays clean")
+            self.assertEqual(package_android.missing_inputs(repo), ["resource/pipeline/daily_executors.json"])
+            with self.assertRaisesRegex(ValueError, "missing"):
+                package_android.preflight(Path(folder) / "out", False, repo)
+
     def test_this_checkouts_head_has_the_required_files(self):
         manifest = package_android.committed_manifest(ROOT)
-        for path in package_android.REQUIRED:
+        for path in (*package_android.REQUIRED, "resource/pipeline/daily_executors.json"):
             self.assertIn(path, manifest)
 
 

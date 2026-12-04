@@ -6,16 +6,19 @@
     python3 -I scripts/android/package_android.py verify --out DIR
 
 ``preflight`` runs before upstream's scripts/package_macos.sh: the package inputs must be committed (nothing modified or
-untracked under them), ``--out`` must be a directory this wrapper may write (not inside the repository except under
-``.build/``, not inside another Git worktree, and empty or carrying this wrapper's marker), and with ``--skip-build``
-the reused client executable must carry the stamp the wrapper wrote after its own build of the same client tree.
-``stamp`` writes that stamp after upstream's script has built the client. ``assemble`` copies upstream's staged
+untracked under them, every tracked file present: a sparse checkout is refused), ``--out`` must be a directory this
+wrapper may write (not inside the repository except under ``.build/``, not inside another Git worktree, and empty or
+carrying this wrapper's marker), and with ``--skip-build`` the reused client executable must carry the stamp the
+wrapper wrote after its own build: the same ``HEAD:client`` tree and the same executable bytes (the commit is
+recorded for information only). ``stamp`` writes that stamp after upstream's script has built the client with
+``CARGO_TARGET_DIR`` pinned to the directory upstream stages from. ``assemble`` copies upstream's staged
 ``MaaNikki.app`` into DIR and adds what the Android emulator needs (docs/android-on-upstream-design.md 3.4): the
 synthesised interface (scripts/android/interface.py) without upstream's telemetry and statistics endpoints and with
 ``version`` = ``<upstream>-android.<N>`` (a pre-release other than beta or rc: upstream's gates treat it as a debug
 build), ``resource_android/`` and ``maafw/MaaAgentBinary`` (the Maatouch helper from the bundled Python's MaaFw
 wheel, the same release as the dylibs); it also writes the Chinese notes the zip carries. ``verify`` checks the zip
-against its checksum file, every committed file of ``resource_android/`` and ``agent/`` (git ls-tree HEAD, compared
+against its checksum file, every committed file of ``resource/``, ``resource_android/``, ``agent/``, ``tasks/`` and
+``options/`` (git ls-tree HEAD, compared
 by Git blob id, not the working tree), the Adb pieces, the interface and the notes. Signing and zipping are the shell
 wrapper's. Upstream's files and outputs are never written.
 """
@@ -24,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -42,7 +46,8 @@ ANDROID_TAG = "android"
 MARKER = ".maanikki-android-package"
 NOTES = "README-android-preview.txt"
 STAMP = Path(".build") / "android-package-client.json"
-CLIENT_BIN = Path("client/src-tauri/target/release/mxu")
+TARGET_DIR = Path("client/src-tauri/target")  # where upstream's scripts/package_macos.sh takes the executable from
+CLIENT_BIN = TARGET_DIR / "release" / "mxu"
 # Interface keys that name an upstream reporting endpoint (Sentry DSN and diagnostics upload, the statistics worker).
 REPORTING_KEYS = ("telemetry", "statistics")
 # What the package is built from: nothing under these may be modified or untracked when packaging starts.
@@ -50,16 +55,16 @@ INPUTS = ("agent", "ai", "resource", "resource_android", "tasks", "options", "li
           "THIRD_PARTY_NOTICES.md", "requirements.txt", "build/android", "scripts/android", "scripts/package_macos.sh",
           "client")
 # Committed trees whose every file must be in the zip unchanged.
-MANIFEST_TREES = ("resource_android", "agent")
+MANIFEST_TREES = ("resource", "resource_android", "agent", "tasks", "options")
 REQUIRED = ("resource_android/pipeline/android_entries.json", "agent/android/agent_main.py", "agent/android_dispatch.py",
             "agent/main.py")
 U64_MAX = 2 ** 64 - 1
 JS_MAX_SAFE_INTEGER = 2 ** 53 - 1
-# semver.org's regular expression for a version (no leading "v").
+# semver.org's regular expression for a version (no leading "v"), ASCII digits only, always matched in full.
 SEMVER = re.compile(
-    r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
-    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$")
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
+    r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?", re.ASCII)
 
 NOTES_TEXT = """MaaNikki 安卓模拟器预览包（{version}）
 
@@ -69,9 +74,13 @@ NOTES_TEXT = """MaaNikki 安卓模拟器预览包（{version}）
 - 新用户引导的气泡里多一个「跳过（DEV）」按钮。
 - 不上报任何数据：设置 → 常规 里「帮助改进」的四个开关（错误与运行诊断、路线与坐标调优、祝福闪光统计、任务统计）强制关闭并变灰；包里的接口也去掉了上报地址。
 
-请注意：预览包和正式版的 Mac 客户端用同一个配置目录（~/Library/Application Support/MXU）。用过预览包之后，正式版里这四个「帮助改进」开关也会是关着的；如果需要，请在正式版的 设置 → 常规 里重新打开。
+警告：预览包和正式版的 Mac 客户端用同一个配置目录（~/Library/Application Support/MXU），两边会改掉对方写的东西：
 
-另外，正式版打开同一份配置时不认识安卓的控制器和任务：安卓配置里的安卓任务会被移除，控制器会被换成默认的电脑端控制器（之后一保存就写回配置）。想保留安卓配置的话，用预览包期间不要打开正式版。
+- 用过预览包之后再打开正式版：正式版不认识安卓的控制器和任务，会把安卓配置里的安卓任务删掉，并把这个配置的控制器换成列表里的第一个控制器；之后一保存就写回，安卓的设置就丢了，回到预览包要重新配置。
+- 用过较新的正式版之后再打开预览包：预览包会删掉它不认识的（正式版新加的）任务，一保存同样写回，正式版里这些任务的设置也就没了。
+- 用过预览包之后，正式版里这四个「帮助改进」开关也会是关着的；如果需要，请在正式版的 设置 → 常规 里重新打开。
+
+可以放心的是：正式版里的任何东西都不会在模拟器上运行（正式版没有安卓控制器，也没有安卓任务）。
 """
 
 
@@ -87,7 +96,7 @@ def rust_is_debug_version(version: str) -> bool:
         return False
     if version == "DEBUG_VERSION":
         return True
-    match = SEMVER.match(version.lstrip("vV"))
+    match = SEMVER.fullmatch(version.lstrip("vV"))
     if not match or not _numeric_parts_fit(match, U64_MAX) or not match.group(4):
         return False
     return not any(tag in ("beta", "rc") for tag in match.group(4).split("."))
@@ -105,10 +114,11 @@ def ts_is_debug_version(version: str) -> bool:
     if len(normalized) > 256:
         return False
     normalized = normalized.strip()
-    match = SEMVER.match(normalized[1:] if normalized.startswith("v") else normalized)
+    match = SEMVER.fullmatch(normalized[1:] if normalized.startswith("v") else normalized)
     if not match or not _numeric_parts_fit(match, JS_MAX_SAFE_INTEGER) or not match.group(4):
         return False
-    tags = [tag for tag in match.group(4).split(".") if not (tag.isdigit() and int(tag) < JS_MAX_SAFE_INTEGER)]
+    tags = [tag for tag in match.group(4).split(".")
+            if not (re.fullmatch("[0-9]+", tag) and int(tag) < JS_MAX_SAFE_INTEGER)]
     return not any(tag in ("beta", "rc") for tag in tags)
 
 
@@ -120,7 +130,7 @@ def is_debug_version(version: str) -> bool:
 def android_version(upstream: str, build: int) -> str:
     """``<upstream>-android.<build>``; upstream's version must be a plain release (no pre-release, no build metadata,
     no leading v, numeric parts within both gates' limits), and the result must be a debug build for both gates."""
-    match = SEMVER.match(upstream)
+    match = SEMVER.fullmatch(upstream)
     if not match or match.group(4) or match.group(5) or not _numeric_parts_fit(match, JS_MAX_SAFE_INTEGER):
         raise ValueError(f"upstream version {upstream!r} is not a plain release version like 0.9.44")
     if build < 1:
@@ -198,6 +208,11 @@ def check_out(out: Path, root: Path = ROOT) -> Path:
     if out == root or root in out.parents:
         if build not in out.parents:
             raise ValueError(f"{out} is inside the repository; use a directory under {build}")
+        for parent in (out, *out.parents):  # another worktree nested under .build/
+            if parent == root:
+                break
+            if (parent / ".git").exists():
+                raise ValueError(f"{out} is inside the Git worktree {parent}")
     else:
         for parent in (out, *out.parents):
             if (parent / ".git").exists():
@@ -215,12 +230,32 @@ def dirty_inputs(root: Path = ROOT) -> list:
     return [line for line in status.splitlines() if line.strip()]
 
 
+def missing_inputs(root: Path = ROOT) -> list:
+    """Tracked package inputs absent from the working tree (git status does not show skip-worktree files)."""
+    tracked = git("ls-files", "-z", "--", *INPUTS, root=root).split("\0")
+    return [path for path in tracked if path and not (root / path).is_file() and not (root / path).is_symlink()]
+
+
+def pinned_target_dir(root: Path = ROOT) -> Path:
+    return (root / TARGET_DIR).resolve()
+
+
+def check_target_dir(environ, root: Path = ROOT) -> None:
+    """The build ran with CARGO_TARGET_DIR pinned to the directory upstream stages from (else an older executable
+    there would be staged and stamped while Cargo built elsewhere)."""
+    value = environ.get("CARGO_TARGET_DIR")
+    if not value or Path(value).resolve() != pinned_target_dir(root):
+        raise ValueError(f"CARGO_TARGET_DIR is {value!r}, not {pinned_target_dir(root)}: the executable upstream "
+                         "stages may not be the one just built")
+
+
 def client_tree(root: Path = ROOT) -> str:
     return git("rev-parse", "HEAD:client", root=root).strip()
 
 
-def write_stamp(root: Path = ROOT) -> dict:
+def write_stamp(root: Path = ROOT, environ=None) -> dict:
     """After the wrapper's own build: which client tree the executable was built from."""
+    check_target_dir(os.environ if environ is None else environ, root)
     binary = root / CLIENT_BIN
     stamp = {"commit": git("rev-parse", "HEAD", root=root).strip(), "client_tree": client_tree(root),
              "sha256": sha256(binary)}
@@ -247,6 +282,9 @@ def preflight(out: Path, skip_build: bool, root: Path = ROOT) -> Path:
     dirty = dirty_inputs(root)
     if dirty:
         raise ValueError("package inputs are not committed: " + "; ".join(dirty[:5]))
+    missing = missing_inputs(root)
+    if missing:
+        raise ValueError("tracked package inputs are missing from the working tree: " + "; ".join(missing[:5]))
     if skip_build:
         check_stamp(root)
     return target

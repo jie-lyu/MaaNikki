@@ -5,7 +5,8 @@
 #    repository, never inside another worktree, empty or carrying the wrapper's marker), and --skip-build reuses only an
 #    executable this wrapper built from the same client tree (its stamp);
 # 1. upstream's scripts/package_macos.sh, unchanged, stages artifacts/MaaNikki.app (and its own zip, left as it is);
-#    after a build the wrapper stamps the executable;
+#    its build runs with CARGO_TARGET_DIR pinned to the directory upstream stages from, and the wrapper then stamps
+#    the executable (with the bundled Python 3.12);
 # 2. scripts/android/package_android.py copies that app into --out and adds the synthesised interface (version
 #    <upstream>-android.<N>, which upstream's telemetry gate treats as a debug build), resource_android/ and
 #    maafw/MaaAgentBinary, drops upstream's telemetry and statistics endpoints, checks the ADB control unit and writes
@@ -41,13 +42,15 @@ python3 -I -B scripts/android/package_android.py preflight --out "$out" $skip_bu
 tracked_before="$(git status --porcelain=v1 --untracked-files=no)"
 
 echo "== Upstream's package (scripts/package_macos.sh, unchanged)"
+# Cargo must build where upstream takes the executable from (client/src-tauri/target/release/mxu).
+export CARGO_TARGET_DIR="$root/client/src-tauri/target"
 bash scripts/package_macos.sh ${upstream_args[@]+"${upstream_args[@]}"}
-if [[ -z "$skip_build" ]]; then
-  python3 -I -B scripts/android/package_android.py stamp
-fi
 
 app="artifacts/MaaNikki.app"
 py="$app/Contents/Resources/app/python/bin/python3"  # the bundled CPython 3.12: the helper needs only its stdlib
+if [[ -z "$skip_build" ]]; then
+  "$py" -I -B scripts/android/package_android.py stamp
+fi
 echo "== Android additions into $out"
 "$py" -I -B scripts/android/package_android.py assemble --app "$app" --out "$out" --build "$build"
 version="$("$py" -I -B -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' \
