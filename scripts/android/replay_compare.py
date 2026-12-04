@@ -45,6 +45,27 @@ ROOT = Path(__file__).resolve().parents[2]
 GB = 1024 ** 3
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 EXCLUDED_FOLDERS = ("view", "uid")
+# The labels a guarded tap's guard may carry that are written as they are (probe.DIG_GUARD, probe.SHOP_GUARD and
+# probe.guard_label's fixed answers); any other guard (a pattern of pages.FORBIDDEN_WORDS) is compared, written as
+# "<pattern>".
+GUARD_LABELS = frozenset({"dig.DIG_WORDS", "shop.arrow_clear", "unchecked", "unnamed"})
+# The fields of a guarded tap's decision or confirmation that are compared (step P4).
+GUARDED_FIELDS = ("kind", "title_match", "target", "guard", "refused", "detail")
+
+
+def guarded_specs(probe) -> list:
+    """``[(key, spec)]``: every guarded tap the probe can plan (step P4: with the task modules' rules, redeem, dig and
+    the shop): hudtap on each HUD_TAP_ACTIONS control; pagetap --node on each SURVEY_NODES node on its screen; pagetap
+    --text on each SURVEY_LABELS label on each of its pages; pagetap --back on any page (title prefix "", so the back
+    arrow's rule follows the page each frame shows: back_check). Keys are ASCII; both sides' probes build them from
+    their own tables, so a table that differs shows as a difference."""
+    specs = [(f"hudtap:{action}", probe.HudTap(action)) for action in probe.HUD_TAP_ACTIONS]
+    specs += [(f"node:{node}", probe.PageTap(title, False, None, node=node))
+              for node, title in sorted(probe.SURVEY_NODES.items())]
+    for i, (label, titles) in enumerate(sorted(probe.SURVEY_LABELS.items())):
+        specs += [(f"label{i}.{j}", probe.PageTap(title, False, label)) for j, title in enumerate(titles)]
+    specs.append(("back:any", probe.PageTap("", True, None)))
+    return specs
 
 
 class ReplayCompareError(Exception):
@@ -88,10 +109,48 @@ def child(root: Path, max_seconds: float, max_rss_mb: int) -> int:
         return screen
     actions.read_screen = remembering
 
+    specs = guarded_specs(probe)
+
+    def plain(value):
+        """A decision or confirmation as compared: GUARDED_FIELDS only (the probe's own _screen/_plan dropped)."""
+        if not isinstance(value, dict):
+            return {"error": "not a decision"}
+        out = {field: value[field] for field in GUARDED_FIELDS if field in value}
+        if "target" in out and out["target"] is not None:
+            out["target"] = list(out["target"])
+        return out
+
+    def classify(recognizer):
+        def run(recognize):
+            # Recognition on one fixed frame is deterministic: one result per (node, override), shared by the screen
+            # reading and every guarded tap of the frame (the same on both sides).
+            memo = {}
+
+            def cached(node, override=None):
+                key = (node, json.dumps(override, sort_keys=True, default=str))
+                if key not in memo:
+                    memo[key] = recognize(node, override)
+                return memo[key]
+            result = probe.android_screen(cached)
+            image = recognizer.last_frame
+            guarded = {}
+            for key, spec in specs:
+                try:
+                    decided = spec.decide(cached, image)
+                    confirmed = None
+                    if decided.get("target") is not None and not decided.get("refused"):
+                        confirmed = plain(spec.confirm(cached, decided, image))  # the same frame confirms
+                    guarded[key] = {"decide": plain(decided), "confirm": confirmed}
+                except Exception as error:  # noqa: BLE001 - only its type (the message may quote OCR)
+                    guarded[key] = {"error": type(error).__name__}
+            result["guarded"] = guarded
+            return result
+        return recognizer.on_one_frame(run)
+
     def judge(recognizer, _path, _image):
         seen.clear()
         try:
-            result = recognizer.on_one_frame(probe.android_screen)
+            result = classify(recognizer)
         except Exception as error:  # noqa: BLE001 - only its type leaves this process (the message may quote OCR)
             return {"error": type(error).__name__}
         if isinstance(result, dict):
@@ -184,7 +243,7 @@ def point(value):
     return value if value is None or is_tap(value) else "<not a point>"
 
 
-def problems(result, expected_actions) -> list[str]:
+def problems(result, expected_actions, expected_guarded=None) -> list[str]:
     """Why one frame's classification is not a valid one to compare (fixed labels); [] when it is."""
     if not isinstance(result, dict):
         return ["not a classification"]
@@ -208,7 +267,26 @@ def problems(result, expected_actions) -> list[str]:
                 and isinstance(plan["completes"], bool)
             if not (refused or planned):
                 found.append(f"plan {action} invalid" if IDENTIFIER.fullmatch(str(action)) else "a plan invalid")
+    if expected_guarded is not None:
+        guarded = result.get("guarded")
+        if not isinstance(guarded, dict) or set(guarded) != set(expected_guarded):
+            found.append("guarded taps not exactly the probe's")
+        else:
+            for key, entry in guarded.items():
+                if not (isinstance(entry, dict) and set(entry) == {"decide", "confirm"}
+                        and _decision(entry["decide"]) and (entry["confirm"] is None or _decision(entry["confirm"]))):
+                    found.append(f"guarded {key} invalid" if key.isascii() else "a guarded tap invalid")
     return found
+
+
+def _decision(value) -> bool:
+    """A guarded tap's decision or confirmation as the child writes it: a screen kind, a target (a box, or the point a
+    HUD control's plan taps) or none, the other fields of their types."""
+    if not isinstance(value, dict) or not set(value) <= set(GUARDED_FIELDS) or not isinstance(value.get("kind"), str):
+        return False
+    return (value.get("target") is None or is_tap(value["target"])) \
+        and all(value.get(field) is None or isinstance(value[field], str) for field in ("guard", "refused", "detail")) \
+        and value.get("title_match") in (None, True, False)
 
 
 def writable(result: dict, scrub) -> dict:
@@ -233,7 +311,31 @@ def writable(result: dict, scrub) -> dict:
                                     "key": scrub(key) if isinstance(key, str) and IDENTIFIER.fullmatch(key) else
                                     ("<text>" if key is not None else None),
                                     "completes": bool(plan.get("completes"))}
-    return {"screen": scrub(str(result.get("screen"))), "targets": targets, "plans": plans}
+    guarded = {}
+    for key, entry in sorted((result.get("guarded") or {}).items()):
+        name = key if str(key).isascii() and len(str(key)) < 80 else "<key>"
+        if not isinstance(entry, dict) or "error" in entry:
+            guarded[name] = {"error": True}
+            continue
+        guarded[name] = {stage: None if entry.get(stage) is None else _written_decision(entry[stage], scrub)
+                         for stage in ("decide", "confirm")}
+    return {"screen": scrub(str(result.get("screen"))), "targets": targets, "plans": plans, "guarded": guarded}
+
+
+def _guard(value):
+    return None if value is None else value if value in GUARD_LABELS else "<pattern>"
+
+
+def _written_decision(value, scrub) -> dict:
+    """Kinds, booleans, the target box and fixed guard labels; a refusal or a detail only as a flag."""
+    if not isinstance(value, dict):
+        return {"error": True}
+    kind = value.get("kind")
+    target = value.get("target")
+    return {"kind": scrub(kind) if isinstance(kind, str) and IDENTIFIER.fullmatch(kind) else "<text>",
+            "title_match": value.get("title_match") if isinstance(value.get("title_match"), bool) else None,
+            "target": target if target is None or is_tap(target) else "<not a point>", "guard": _guard(value.get("guard")),
+            "refused": bool(value.get("refused"))}
 
 
 def differences(old: dict, new: dict, scrub) -> list[dict]:
@@ -268,12 +370,36 @@ def differences(old: dict, new: dict, scrub) -> list[dict]:
                                                                      "completes": a.get("completes") is True},
                       "new": {"refused": True} if "refused" in b else {"tap": point(b.get("tap")),
                                                                      "completes": b.get("completes") is True}})
+    old_guarded, new_guarded = old.get("guarded") or {}, new.get("guarded") or {}
+    for key in sorted(set(old_guarded) | set(new_guarded), key=str):
+        name = key if str(key).isascii() and len(str(key)) < 80 else "<key>"
+        for stage in ("decide", "confirm"):
+            a = (old_guarded.get(key) or {}).get(stage) or {}
+            b = (new_guarded.get(key) or {}).get(stage) or {}
+            for field in GUARDED_FIELDS:
+                if a.get(field) == b.get(field):
+                    continue
+                if field in ("refused", "detail") and a.get(field) and b.get(field):
+                    shown_old = shown_new = "<text>"  # both refused, for different reasons: only flagged
+                elif field in ("refused", "detail"):
+                    shown_old, shown_new = bool(a.get(field)), bool(b.get(field))
+                elif field == "guard":
+                    shown_old, shown_new = _guard(a.get(field)), _guard(b.get(field))
+                elif field == "target":
+                    shown_old = a.get(field) if a.get(field) is None or is_tap(a.get(field)) else "<other>"
+                    shown_new = b.get(field) if b.get(field) is None or is_tap(b.get(field)) else "<other>"
+                elif field == "kind":
+                    shown_old, shown_new = scrub(str(a.get(field))), scrub(str(b.get(field)))
+                else:
+                    shown_old, shown_new = a.get(field), b.get(field)
+                found.append({"field": f"guarded {name} {stage} {field}", "old": shown_old, "new": shown_new})
     return found
 
 
-def compare(old: dict, new: dict, frames: int, expected_actions, scrub) -> dict:
-    """The per-frame comparison of two sides' results: counts and the differing frames (no text)."""
-    differing, identical, compared_plans, skipped = [], 0, 0, 0
+def compare(old: dict, new: dict, frames: int, expected_actions, scrub, expected_guarded=None) -> dict:
+    """The per-frame comparison of two sides' results: counts and the differing frames (no text). With
+    ``expected_guarded`` (the guarded taps' keys, step P4) each frame must carry exactly those, validly."""
+    differing, identical, compared_plans, skipped, compared_guarded = [], 0, 0, 0, 0
     for ordinal in range(1, frames + 1):
         if ordinal not in old and ordinal not in new:
             skipped += 1
@@ -281,19 +407,21 @@ def compare(old: dict, new: dict, frames: int, expected_actions, scrub) -> dict:
         if ordinal not in old or ordinal not in new:
             differing.append({"frame": ordinal, "differences": [{"field": "classified on one side only"}]})
             continue
-        invalid = {side: problems(result, expected_actions) for side, result in (("old", old[ordinal]),
-                                                                                  ("new", new[ordinal]))}
+        invalid = {side: problems(result, expected_actions, expected_guarded)
+                   for side, result in (("old", old[ordinal]), ("new", new[ordinal]))}
         if invalid["old"] or invalid["new"]:
             differing.append({"frame": ordinal, "differences": [{"field": "invalid classification", **invalid}]})
             continue
         found = differences(old[ordinal], new[ordinal], scrub)
         compared_plans += len(expected_actions)
+        compared_guarded += len(expected_guarded or ())
         if found:
             differing.append({"frame": ordinal, "differences": found})
         else:
             identical += 1
     return {"frames": frames, "identical": identical, "different": len(differing), "skipped": skipped,
-            "planned_taps_compared": compared_plans, "differences": differing}
+            "planned_taps_compared": compared_plans, "guarded_taps_compared": compared_guarded,
+            "differences": differing}
 
 
 def main(argv=None) -> int:
@@ -319,6 +447,9 @@ def main(argv=None) -> int:
 
     from android.actions import ACTIONS
     expected_actions = sorted(ACTIONS)
+    sys.path.insert(0, str(args.new_root / "scripts" / "android"))
+    import probe
+    expected_guarded = [key for key, _spec in guarded_specs(probe)]
 
     try:
         paths = frame_paths(args.frames)
@@ -339,7 +470,7 @@ def main(argv=None) -> int:
         with (args.out_dir / f"replay-{side}.jsonl").open("w", encoding="utf-8") as stream:
             for ordinal in sorted(results):
                 stream.write(json.dumps({"frame": ordinal, **writable(results[ordinal], scrub)}) + "\n")
-    summary = compare(old, new, len(paths), expected_actions, scrub)
+    summary = compare(old, new, len(paths), expected_actions, scrub, expected_guarded)
     kinds = sorted({str(r.get("screen")) for r in new.values() if isinstance(r, dict)})
     summary["screens"] = {scrub(kind) if IDENTIFIER.fullmatch(kind) else "<text>":
                           sum(1 for r in new.values() if isinstance(r, dict) and str(r.get("screen")) == kind)

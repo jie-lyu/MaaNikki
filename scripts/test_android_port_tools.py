@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -20,6 +21,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts" / "android"))
 
 import compare_port  # noqa: E402
+import probe  # noqa: E402
 import replay_compare  # noqa: E402
 
 
@@ -100,6 +102,32 @@ class ComparePortTests(unittest.TestCase):
         self.assertEqual(compare_port.compare_bytes(b"\x89PNG\0\1", b"\x89PNG\0\2", (), "a", "b").status,
                          "binary different")
 
+    def test_a_rename_into_two_lines_keeps_the_old_line_numbers(self):
+        # P4: upstream's file_io has no exclusive_file_lock (android.device's); write_message's report is the Android
+        # one's. The split line counts once, and a later difference is reported at its old line.
+        old = (b"def f():\n    from file_io import exclusive_file_lock, write_json\n    from message_log import "
+               b"write_message\n    x = 1\n")
+        new = (b"def f():\n    from android.device import exclusive_file_lock\n    from file_io import write_json\n"
+               b"    from android.registration import write_message\n    x = 1\n")
+        result = compare_port.compare_bytes(old, new, (), "a.py", "a.py")
+        self.assertEqual((result.status, result.renamed), ("identical after normalisation", {"import": 2}))
+        result = compare_port.compare_bytes(old, new.replace(b"x = 1", b"x = 2"), (), "a.py", "a.py")
+        self.assertEqual(result.hunks, [(4, ["    x = 1\n"], 5, ["    x = 2\n"])])
+        # Only the exact old form splits: other file_io imports stay as they are (write_json is upstream's).
+        self.assertEqual(compare_port.normalise(["    from file_io import write_json"])[0],
+                         ["    from file_io import write_json"])
+
+    def test_the_task_tests_call_sites_are_patch_targets_only(self):
+        lines = ['    with patch("host.android.monthly.look", f):', '    with patch("host.android_user_stop", s):',
+                 '    with patch("app_paths.DATA_ROOT", r):', '    with patch("message_log.write_message", w):',
+                 '    with patch("performance.record") as record:', '    x = host_android_user_stop']
+        self.assertEqual(compare_port.normalise(lines, compare_port.TASK_TEST_SITES)[0],
+                         ['    with patch("android.monthly.look", f):',
+                          '    with patch("android.device.android_user_stop", s):',
+                          '    with patch("android.paths.DATA_ROOT", r):',
+                          '    with patch("android.registration.write_message", w):',
+                          '    with patch("android.runtime.record") as record:', '    x = host_android_user_stop'])
+
     def test_the_inventory_is_the_tracked_files_on_both_sides(self):
         with tempfile.TemporaryDirectory() as tmp:
             old_root, new_root = Path(tmp) / "old", Path(tmp) / "new"
@@ -163,9 +191,18 @@ class ComparePortTests(unittest.TestCase):
 ACTIONS = ["calendar", "dress", "leave", "map", "menu", "monthly", "shop"]
 
 
+# The guarded taps the probe plans (step P4), keyed as replay_compare.guarded_specs keys them.
+GUARDED = [key for key, _spec in replay_compare.guarded_specs(probe)]
+
+
 def classification(**changes):
     result = {"screen": "hud", "reason": "大世界", "title": "", "targets": {"duck": [30, 18, 54, 54]},
-              "plans": {action: {"tap": [10, 20], "key": "label", "completes": True} for action in ACTIONS}}
+              "plans": {action: {"tap": [10, 20], "key": "label", "completes": True} for action in ACTIONS},
+              "guarded": {key: {"decide": {"kind": "hud", "target": [30, 18, 54, 54], "guard": None},
+                                "confirm": {"kind": "hud", "target": [30, 18, 54, 54], "guard": None}}
+                          if key == "hudtap:menu" else
+                          {"decide": {"kind": "hud", "title_match": False, "refused": "不是这一页"}, "confirm": None}
+                          for key in GUARDED}}
     result["plans"]["menu"] = {"refused": "认不出"}
     result.update(changes)
     return result
@@ -186,9 +223,61 @@ class ReplayCompareTests(unittest.TestCase):
         self.assertEqual(written, {"screen": "page", "targets": {"<text>": [1, 2, 3, 4], "back": [10, 20, 30, 40]},
                                    "plans": {"leave": {"tap": [5, 6], "key": "back", "completes": True},
                                              "menu": {"refused": True},
-                                             "shop": {"tap": None, "key": "<text>", "completes": False}}})
+                                             "shop": {"tap": None, "key": "<text>", "completes": False}},
+                                   "guarded": {}})
         self.assertNotIn("设置", str(written))
         self.assertEqual(replay_compare.writable({"error": "ProbeError"}, self.scrub), {"error": "ProbeError"})
+
+    def test_the_guarded_taps_are_every_one_the_probe_plans(self):
+        # Step P4: hudtap on each control, pagetap on each survey node and label (with the task modules' rules:
+        # redeem, dig, the shop) and the back arrow on any page.
+        self.assertEqual(GUARDED[:5], [f"hudtap:{action}" for action in probe.HUD_TAP_ACTIONS])
+        self.assertEqual({key for key in GUARDED if key.startswith("node:")},
+                         {f"node:{node}" for node in probe.SURVEY_NODES})
+        self.assertEqual(sum(key.startswith("label") for key in GUARDED),
+                         sum(len(titles) for titles in probe.SURVEY_LABELS.values()))
+        self.assertEqual(GUARDED[-1], "back:any")
+        self.assertTrue(all(key.isascii() for key in GUARDED))
+
+    def test_guarded_taps_are_validated_compared_and_written_without_text(self):
+        good = classification()
+        self.assertEqual(replay_compare.problems(good, ACTIONS, GUARDED), [])
+        summary = replay_compare.compare({1: good}, {1: classification()}, 1, ACTIONS, self.scrub, GUARDED)
+        self.assertEqual((summary["identical"], summary["guarded_taps_compared"]), (1, len(GUARDED)))
+        missing = classification()
+        del missing["guarded"]["back:any"]
+        raised = classification()
+        raised["guarded"]["back:any"] = {"error": "GuardRefusal"}
+        texty = classification()
+        texty["guarded"]["hudtap:menu"]["decide"]["target"] = "UID 123456789"
+        point = classification()
+        point["guarded"]["hudtap:shop"] = {"decide": {"kind": "hud", "target": [656, 40], "guard": None},
+                                          "confirm": {"kind": "hud", "target": [656, 40], "guard": None}}
+        self.assertEqual(replay_compare.problems(point, ACTIONS, GUARDED), [])  # a HUD control's plan: a point
+        for broken in (missing, raised, texty, classification(guarded=None)):
+            with self.subTest(broken=str(broken.get("guarded"))[:40]):
+                self.assertTrue(replay_compare.problems(broken, ACTIONS, GUARDED))
+                summary = replay_compare.compare({1: broken}, {1: broken}, 1, ACTIONS, self.scrub, GUARDED)
+                self.assertEqual((summary["identical"], summary["different"]), (0, 1))
+        other = classification()
+        other["guarded"]["back:any"]["decide"]["refused"] = "别的理由 UID 123456789"
+        other["guarded"]["hudtap:menu"]["confirm"].update(target=[31, 18, 54, 54], guard="dig.DIG_WORDS")
+        found = replay_compare.differences(good, other, self.scrub)
+        self.assertEqual(found, [
+            {"field": "guarded back:any decide refused", "old": "<text>", "new": "<text>"},
+            {"field": "guarded hudtap:menu confirm target", "old": [30, 18, 54, 54], "new": [31, 18, 54, 54]},
+            {"field": "guarded hudtap:menu confirm guard", "old": None, "new": "dig.DIG_WORDS"}])
+        pattern = classification()
+        pattern["guarded"]["hudtap:menu"]["decide"]["guard"] = "购买|领取"
+        written = replay_compare.writable(pattern, self.scrub)
+        self.assertEqual(written["guarded"]["hudtap:menu"]["decide"],
+                         {"kind": "hud", "title_match": None, "target": [30, 18, 54, 54], "guard": "<pattern>",
+                          "refused": False})
+        self.assertEqual(written["guarded"]["back:any"], {"decide": {"kind": "hud", "title_match": False,
+                                                                     "target": None, "guard": None, "refused": True},
+                                                          "confirm": None})
+        for text in ("不是这一页", "购买", "别的", "123456789"):
+            self.assertNotIn(text, json.dumps(written, ensure_ascii=False))
 
     def test_differences_flag_texts_without_quoting_them(self):
         other = {**self.RESULT, "reason": "页面（别的）", "title": "别的",
