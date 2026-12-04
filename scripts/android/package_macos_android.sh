@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Build the maintainer's Mac test package with the Android emulator (docs/android-on-upstream-design.md 3.4).
 #
+# 0. preflight: the package inputs are committed, --out is a directory this wrapper may write (under .build/ inside the
+#    repository, never inside another worktree, empty or carrying the wrapper's marker), and --skip-build reuses only an
+#    executable this wrapper built from the same client tree (its stamp);
 # 1. upstream's scripts/package_macos.sh, unchanged, stages artifacts/MaaNikki.app (and its own zip, left as it is);
+#    after a build the wrapper stamps the executable;
 # 2. scripts/android/package_android.py copies that app into --out and adds the synthesised interface (version
 #    <upstream>-android.<N>, which upstream's telemetry gate treats as a debug build), resource_android/ and
-#    maafw/MaaAgentBinary, and checks the ADB control unit;
-# 3. every Mach-O file is signed ad hoc again as upstream signs it, the app is zipped and its SHA-256 written;
-# 4. the zip is verified against its checksum and contents, and upstream's tracked files are checked untouched.
+#    maafw/MaaAgentBinary, drops upstream's telemetry and statistics endpoints, checks the ADB control unit and writes
+#    the Chinese notes (README-android-preview.txt);
+# 3. every Mach-O file is signed ad hoc again as upstream signs it, the app and the notes are zipped, SHA-256 written;
+# 4. the zip is verified against its checksum, the committed resource_android/ and agent/ files (by Git blob id), the
+#    interface and the notes, and upstream's tracked files are checked untouched.
 #
 # Usage: scripts/android/package_macos_android.sh [--out DIR] [--build N] [upstream options: --python DIR, --skip-build]
 #   --out    where the Android package goes (default .build/android-package); never upstream's artifacts/
@@ -18,21 +24,27 @@ cd "$root"
 
 out=".build/android-package"
 build=1
+skip_build=""
 upstream_args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) out="$2"; shift 2 ;;
     --build) build="$2"; shift 2 ;;
     --python) upstream_args+=("$1" "$2"); shift 2 ;;
-    --skip-build) upstream_args+=("$1"); shift ;;
+    --skip-build) upstream_args+=("$1"); skip_build="--skip-build"; shift ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
+echo "== Preflight"
+python3 -I -B scripts/android/package_android.py preflight --out "$out" $skip_build
 tracked_before="$(git status --porcelain=v1 --untracked-files=no)"
 
 echo "== Upstream's package (scripts/package_macos.sh, unchanged)"
 bash scripts/package_macos.sh ${upstream_args[@]+"${upstream_args[@]}"}
+if [[ -z "$skip_build" ]]; then
+  python3 -I -B scripts/android/package_android.py stamp
+fi
 
 app="artifacts/MaaNikki.app"
 py="$app/Contents/Resources/app/python/bin/python3"  # the bundled CPython 3.12: the helper needs only its stdlib
@@ -53,6 +65,7 @@ codesign --verify "$bin_dir/MaaNikki"
 zip_name="MaaNikki-v${version}-macos-arm64.zip"
 rm -f "$out/$zip_name" "$out/MaaNikki-v${version}-macos-arm64-SHA256SUMS.txt"
 ditto -c -k --keepParent "$out/MaaNikki.app" "$out/$zip_name"
+(cd "$out" && zip -q -X "$zip_name" README-android-preview.txt)
 (cd "$out" && shasum -a 256 "$zip_name" > "MaaNikki-v${version}-macos-arm64-SHA256SUMS.txt")
 
 echo "== Verifying"

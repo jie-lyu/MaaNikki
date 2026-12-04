@@ -973,3 +973,23 @@ test('hiddenInAddTaskPanel: the rule itself', () => {
   assert.equal(hiddenInAddTaskPanel(android, 'nikki_android', 'Adb'), false);
   assert.equal(hiddenInAddTaskPanel(open, 'nikki_android', 'Adb'), false, 'an unrestricted task stays (as upstream)');
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// The package version (scripts/android/package_android.py) against the front end's real isDebugVersion
+
+test('the real isDebugVersion treats the Android package version as a debug build, as the Python port says', () => {
+  const semver = require('../client/node_modules/semver');
+  const { isDebugVersion } = load('services/updateService.ts', { semver });
+  const upstream = JSON.parse(readFileSync(resolve(__dirname, '..', 'interface.json'), 'utf8').replace(/^﻿/, '')).version;
+  assert.equal(isDebugVersion(`${upstream}-android.1`), true);
+  // The same cases as the front-end column of scripts/test_android_package.py (ts_is_debug_version).
+  const cases = {
+    '': false, DEBUG_VERSION: true, '0.9.44': false, 'v0.9.44': false, 'V1.0.0': false, '0.9.44-beta.1': false,
+    '0.9.44-rc.2': false, '1.0.0-x.beta': false, '0.9.44-ci.123': true, '0.9.44-alpha.1': true,
+    '0.9.44-android.1': true, 'v0.9.44-android.3': true, 'vv0.9.44-android.1': true, '0.9.44-betas.1': true,
+    '0.9.44-android.1+build.5': true, '0.9': false, garbage: false, '0.9.44-': false, '01.2.3-android.1': false,
+    '18446744073709551616.0.0-android.1': false, '18446744073709551615.0.0-android.1': false,
+    '9007199254740992.0.0-android.1': false, '9007199254740991.0.0-android.1': true,
+  };
+  for (const [version, debug] of Object.entries(cases)) assert.equal(isDebugVersion(version), debug, version);
+});
