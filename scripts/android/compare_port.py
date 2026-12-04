@@ -126,6 +126,8 @@ PAIRS: tuple[Pair, ...] = (
     for name in ("mailbox", "monthly", "daily", "shop", "redeem", "dig", "claim_records", "move", "teleport",
                  "minimap", "crystal_route", "walk_probe")
 ) + (
+    Pair("agent/host/android/account.py", "agent/android/account.py", "P4",
+         note="moved in P2 (imports only); P4 narrows Binding.valid back to the focus generation and epoch"),
     Pair("scripts/android/move_frames.py", "scripts/android/move_frames.py", "P4"),
     Pair("scripts/android/teleport_frames.py", "scripts/android/teleport_frames.py", "P4"),
     Pair("scripts/android/probe.py", "scripts/android/probe.py", "P4",

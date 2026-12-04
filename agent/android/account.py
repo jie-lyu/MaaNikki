@@ -5,7 +5,7 @@ config/android/accounts/<key>/ in the data directory (record_path). The key is m
 raw UID never leaves this module: it is not returned, stored, logged or put in a message; every reason below is a
 fixed text. Frames handed to diagnostics are masked there (diagnostics.diagnostic_image, uid_roi covers the corner).
 
-Reading (identify): two separate fresh frames, each a positively recognised HUD (host.android.actions.read_screen "hud",
+Reading (identify): two separate fresh frames, each a positively recognised HUD (android.actions.read_screen "hud",
 and the full-frame OCR pass itself positively reading at least move.MIN_LABELS distinct shortcut labels in place: a
 label merely covered by a misread block does not count), on each the full-frame OCR (move.SCREEN_TEXT, the walker's own
 pass) read in move's UID region; the rows there, with move's score and noise filters, must be exactly the UID text with
@@ -35,7 +35,7 @@ import hashlib
 from pathlib import Path
 import re
 
-# The UID text's shape, for any account (shared with host.android.move's UID slot, so the two cannot drift): the
+# The UID text's shape, for any account (shared with android.move's UID slot, so the two cannot drift): the
 # label as seen on the device frames, 「UID」 or misread 「LID」 / 「D」, then a space, a hyphen or nothing, then the
 # digits. No UID itself is written anywhere in the code or the tests (they use made-up digits).
 UID_PREFIX = r"(?:UID|LID|D)[\s\-]?"
@@ -95,7 +95,7 @@ def _uid_text(text):
 def in_slot(box) -> bool:
     """Whether an OCR box (x, y, w, h) lies in the left-anchored UID slot: starting where the UID row starts on the
     device frames, on its row and at its height, ending by its right edge (UID_BOX_*); a full read or one cut short
-    (host.android.move's walker accepts a UID-shaped block only here)."""
+    (android.move's walker accepts a UID-shaped block only here)."""
     x, y, w, h = box
     return (UID_BOX_X0[0] <= x <= UID_BOX_X0[1] and UID_BOX_Y0[0] <= y <= UID_BOX_Y0[1]
             and UID_BOX_H[0] <= h <= UID_BOX_H[1] and x + w <= UID_BOX_X1[1])
@@ -184,7 +184,20 @@ class Binding:
         self.key, self.frame = key, frame
 
     def valid(self, rt) -> bool:
-        return bool(rt._frame_still_valid(self.frame))
+        """The focus generation and device epoch of the binding frame are still the current ones; inputs sent since do
+        not matter (step P4, docs/android-p4-comparison.md: since step P2 rt._frame_still_valid also requires no input
+        since the frame, which voided every binding at the first tap after it). The binding frame never authorises a
+        touch; in-game taps do not change the account; an account change needs an app restart, which changes the focus
+        generation or the epoch; and every tap still needs its own current deciding frame (_frame_still_valid).
+
+        rt._frame_still_valid(frame) is this check plus the input count, so asking it first changes nothing on
+        AndroidRuntime (true there implies the marks check); it keeps the task tests' stand-in runtimes, which model a
+        current frame through it alone, meaning what they did."""
+        if rt._frame_still_valid(self.frame):
+            return True
+        from android.device import device_input
+        state = device_input()
+        return state.marks_of(self.frame) == (getattr(rt, "_focus_generation", None), state.epoch)
 
 
 def identify(rt):
@@ -261,7 +274,7 @@ UID_LIKE = re.compile(r"(?:UID|LID|(?<![A-Za-z])(?i:uid|lid))[\s:\-]*[0-9]{3,}"
                       r"|(?<![0-9A-Za-z\-_])[0-9]{8,10}(?![0-9A-Za-z\-_])")
 UID_MASK = "UID ***"
 # A candidate text (a 兑换码) that is a UID or holds one: a UID label with three or more digits, or 8-10 digits not
-# inside a word (optionally right after a lone D, OCR's form of the label). host.android.redeem drops such a candidate
+# inside a word (optionally right after a lone D, OCR's form of the label). android.redeem drops such a candidate
 # before any input and pages.send_text refuses to type one: its raw text is never journalled or kept as a record key.
 UID_CODE = re.compile(r"(?:UID|LID)[\s:\-]*[0-9]{3,}|(?<![0-9A-Za-z])D?[\s\-]?[0-9]{8,10}(?![0-9A-Za-z])", re.I)
 

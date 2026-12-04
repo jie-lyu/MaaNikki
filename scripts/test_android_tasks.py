@@ -323,13 +323,11 @@ class RedeemSourceTests(unittest.TestCase):
 
 
 class BindingAfterInputTests(FreshAndroidState):
-    """Step P2's rule that a frame stands only until the next input (docs/android-p2-method-map.md 5.14:
-    _frame_still_valid compares the input count) reaches account.Binding.valid, which the old stack meant as «no
-    focus change since» (account.py's docstring). The 朝夕心愿 / 星海拾光 claims (daily.bound and the claim tap's
-    accept), the 奇迹之旅 claim (monthly.bound and its accept) and 兑换码 (redeem.redeem_all) check the binding told
-    on the HUD at the start after the taps that open their page, so on the real runtime each of them stops before its
-    first claim or submit. Pinned here as the behaviour of this port (not changed: the coordinator decides,
-    docs/android-p4-comparison.md); nothing is sent by the stop."""
+    """account.Binding.valid compares only the binding frame's focus generation and device epoch (step P4, approved:
+    docs/android-p4-comparison.md section 2.4): inputs since do not void it, a focus or epoch change does. Step P2's
+    rule (_frame_still_valid also requires no input since the frame) stays in force for every tap's own frames. On
+    the real runtime (AndroidRuntime._frame_still_valid and the real input state, not the tests' always-valid stand-in)
+    the 朝夕心愿 and 奇迹之旅 claims reach their claim tap after the taps from the HUD to their page."""
 
     def runtime(self):
         from android.runtime import AndroidRuntime
@@ -337,20 +335,75 @@ class BindingAfterInputTests(FreshAndroidState):
         rt._focus_generation = 0
         return rt
 
-    def test_a_binding_told_before_a_tap_is_void_after_it(self):
-        from android import account, daily, monthly
-        rt = self.runtime()
+    def told(self):
+        """A binding told on a frame marked under the current focus generation and epoch, before any input."""
+        from android import account
         frame = np.zeros((4, 4, 3), np.uint8)
         self.state.mark(frame, 0, SimpleNamespace(state="none", boot_id="b", latest=1))
-        binding = account.Binding("0123456789abcdef", frame)
-        self.assertTrue(binding.valid(rt))  # no focus change, no input: valid (as in the old stack)
-        self.state.sent_input()  # one tap on the way to the page (no focus change)
-        self.assertFalse(binding.valid(rt))  # the old stack: still valid
-        pending = SimpleNamespace(binding=binding)
-        with self.assertRaises(daily.Stop):
-            daily.bound(rt, pending, "朝夕心愿 100 分的奖励")
-        with self.assertRaises(monthly.Stop):
-            monthly.bound(rt, pending, "旅行任务")
+        return account.Binding("0123456789abcdef", frame)
+
+    def test_inputs_keep_the_binding_and_a_focus_or_epoch_change_voids_it(self):
+        rt = self.runtime()
+        binding = self.told()
+        self.assertTrue(binding.valid(rt))
+        for _tap in range(3):  # the taps from the HUD to the page (no focus change)
+            self.state.sent_input()
+        self.assertFalse(rt._frame_still_valid(binding.frame))  # P2's rule for a tap's frames: unchanged
+        self.assertTrue(binding.valid(rt))
+        rt._focus_generation = 1  # a focus change (a pause and resume)
+        self.assertFalse(binding.valid(rt))
+        rt._focus_generation = 0
+        self.assertTrue(binding.valid(rt))
+        self.state.observed_loss()  # a lost device: the epoch moves
+        self.assertFalse(binding.valid(rt))
+        unmarked = type(binding)(binding.key, np.zeros((4, 4, 3), np.uint8))
+        self.assertFalse(unmarked.valid(rt))  # a frame without marks is never current
+
+    def reach(self, flow, call):
+        """``call()`` with ``flow.pages.tap_on_page`` recording whether the claim tap was reached and the binding
+        held there; the stand-in tap reports a stop before sending (nothing goes out)."""
+        reached = []
+
+        def tap_on_page(rt, title, node, **kwargs):
+            reached.append((node, self.pending.binding.valid(rt), callable(kwargs.get("accept"))))
+            return False
+        with patch.object(flow.pages, "tap_on_page", tap_on_page):
+            call()
+        return reached
+
+    def test_a_zhaoxi_claim_reaches_its_tap_after_the_taps_to_its_page(self):
+        from android import daily
+        rt = self.runtime()
+        with tempfile.TemporaryDirectory() as root:
+            self.pending = daily.PendingClaims(root, self.told())
+            for _tap in range(3):  # duck/shortcut, card, tab
+                self.state.sent_input()
+            before = daily.View(daily.ZHAOXI, 100, (daily.LIT,) + (daily.LOCKED,) * 4)
+            reached = self.reach(daily, lambda: self.assertIsNone(daily.claim(rt, daily.ZHAOXI, 0, before,
+                                                                               self.pending)))
+            self.assertEqual(reached, [(daily.CIRCLE_LIT, True, True)])
+            self.assertEqual(self.pending.keys(), set())  # recorded before the tap, taken back: nothing went out
+            rt._focus_generation = 1  # after a focus change the claim stops before its tap
+            with self.assertRaises(daily.Stop):
+                self.reach(daily, lambda: daily.claim(rt, daily.ZHAOXI, 0, before, self.pending))
+
+    def test_a_monthly_claim_reaches_its_tap_after_the_taps_to_its_page(self):
+        from android import monthly
+        rt = self.runtime()
+        frame = np.zeros((4, 4, 3), np.uint8)
+        with tempfile.TemporaryDirectory() as root:
+            self.pending = monthly.PendingClaims(root, self.told())
+            for _tap in range(3):  # the shortcut, the tab
+                self.state.sent_input()
+            view = monthly.View(monthly.TASK, "enabled", .9)
+            with patch.object(monthly, "look", return_value=("view", view, frame, None, None)):
+                reached = self.reach(monthly, lambda: self.assertFalse(monthly.claim(rt, monthly.TASK,
+                                                                                      self.pending)))
+                self.assertEqual(reached, [(monthly.CLAIM_ALL, True, True)])
+                self.assertEqual(self.pending.tabs(), set())
+                rt._focus_generation = 1
+                with self.assertRaises(monthly.Stop):
+                    self.reach(monthly, lambda: monthly.claim(rt, monthly.TASK, self.pending))
 
 
 if __name__ == "__main__":
