@@ -8,25 +8,16 @@
 
 **先说意料之外的：**
 
-1. **P2 的「一张帧只到下一次输入为止」碰到了三个任务的账号绑定（没有改，等协调者定）。** `account.Binding.valid` 是 `rt._frame_still_valid(绑定帧)`；旧栈的意思是「绑定之后焦点没变过」（`account.py` 的文档字符串原样这么写）。P2 第二轮之后 `_frame_still_valid` 还要求帧在此后所有输入之后截（方法对照第 5 节第 14 条，当时已经预告「`account.Binding.valid` 因此在任何输入之后都会作废」）。朝夕心愿/星海拾光（`daily.bound`、领取点击的 `accept`、`reconcile`）、奇迹之旅（`monthly.bound` 和领取点击的 `accept`）、兑换码（`redeem.redeem_all` 每个码提交前和记结果前）都是在大世界认出账号、**点开页面之后**才查绑定，所以在真实运行时上每个都会在第一次领取或提交之前停下（「开始时认出游戏账号之后焦点变过……没有领取，记录也没有改」/「……没有再提交兑换码」）。停下时什么都不发，所以不危险，但这三个任务在设备上跑不出结果。单元测试没发现，因为它们的假运行时把 `_frame_still_valid` 写死为真；`scripts/test_android_tasks.py` 的 `BindingAfterInputTests` 用真的 `DeviceInputState` 把现状固定下来。星海结晶路线不受影响（它在按铃之前现场再确认账号，确认帧和按铃之间没有输入）。**建议的最小改法（只改页面模块 `account.py`，不动核心）**：`Binding.valid` 只比焦点代数和设备纪元，即 P2 之前的含义：
-
-   ```python
-   def valid(self, rt) -> bool:
-       from android.device import device_input
-       state = device_input()
-       return state.marks_of(self.frame) == (rt._focus_generation, state.epoch)
-   ```
-
-   绑定帧本身从不作为点击的决策帧（点击的两张帧照旧走 `_frame_still_valid` 的完整规则），所以这样改不放松任何一次输入的检查。改的话同时把 `BindingAfterInputTests` 翻过来（输入之后仍有效、焦点变了才无效），记风险 185 关闭。
+1. **P2 的「一张帧只到下一次输入为止」碰到了三个任务的账号绑定，已按协调者的决定修（第 2.4 节，有意的不同 5）。** `account.Binding.valid` 原来是 `rt._frame_still_valid(绑定帧)`，P2 第二轮之后它在第一次点击之后就作废，朝夕心愿/星海拾光、奇迹之旅、兑换码在点开页面之后查绑定时一律停下（什么都不发）；单元测试的假运行时把 `_frame_still_valid` 写死为真，没发现。现在 `Binding.valid` 只比绑定帧的焦点代数和设备纪元（P2 之前的含义），每次点击自己的帧照旧走完整规则。
 
 2. **列表之外、但不得不改的两处**（和 P2 `gesture._refuse_off_android` 去掉恒真条件同类）：`walk_probe.run` 和 `crystal_route.run` 开头的 `from host import capabilities, game_backend` / `if not capabilities(game_backend()).touch_actions_only:`（「只在安卓模拟器上运行」）在安卓包里没有对应物且恒不成立，去掉了。开发入口的「系统不符」改由动作这一层的开关和入口绑定负责（见第 3 节）。
-3. **`redeem_source.py` 除了 `daily/redeem_codes.py` 的函数，还复制了 `data_paths.py` 的四个定义**（`_SLOT_RE`、`_REQUIRED_OVERLAY_FILES`、`_slot_complete`、`active_overlay_dir`、`data_path`）：上游的 `_load_local_catalog_codes` 经 `data_path` 读热更新覆盖层里的 `resource/data/redeem_codes.json`，而 `data_paths` 在隔离测试的禁止名单里（设计 2.2(b) 的 18 个模块之外）。复制保持行为一样、不多加载模块；另一个做法是把 `data_paths` 加进白名单（设计改动），请协调者确认。
-4. **隔离测试的名字白名单加了三个名字**：`account_state.GAME_TIMEZONE`（`crystal_route` 的重置窗口、`redeem_source` 复制来的代码）、`navigation.models.MINIMAP_CENTER`/`MINIMAP_RADIUS`（`minimap.py`）。后两个属于设计 2.2(c) 的「`navigation.models` 的常量」；`GAME_TIMEZONE` 是 `account_state` 里 `game_day` 之外的名字，2.2(c) 没有写，模块本身在 18 个之内，顶层没有平台分支。
+3. **`redeem_source.py` 除了 `daily/redeem_codes.py` 的函数，还复制了 `data_paths.py` 的五个定义（协调者同意）**（`_SLOT_RE`、`_REQUIRED_OVERLAY_FILES`、`_slot_complete`、`active_overlay_dir`、`data_path`）：上游的 `_load_local_catalog_codes` 经 `data_path` 读热更新覆盖层里的 `resource/data/redeem_codes.json`，而 `data_paths` 在隔离测试的禁止名单里（设计 2.2(b) 的 18 个模块之外）。复制保持行为一样、不多加载模块；设计 2.2(b)/(c) 已补上这一句。
+4. **隔离测试的名字白名单加了三个名字**：`account_state.GAME_TIMEZONE`（`crystal_route` 的重置窗口、`redeem_source` 复制来的代码）、`navigation.models.MINIMAP_CENTER`/`MINIMAP_RADIUS`（`minimap.py`）。后两个属于设计 2.2(c) 的「`navigation.models` 的常量」；三个名字都已补进设计 2.2(c)（协调者同意）；两个模块都在 18 个之内，顶层没有平台分支。
 5. **两个 P3 工具测试原来跳过、现在跑了才发现是错的**：`test_android_probe.py` 的 `test_the_runner_lock_is_the_one_the_client_takes` 还在查 P3 已经删掉的按序列号命名的锁（`runner.device_lock_path`），改成查主机唯一的锁（换序列号是同一把锁、没有 `device_lock_path`）。回放对照第一次运行时，校验把大世界控件的计划点（两个数）当成了不合格的框，两边各 36 张帧被判「分类无效」；改成接受点或框之后重跑（第 4 节），不是行为差异。
 
 **机械证据：**
 
-- **逐行对照**（`compare_port.py --step P4`）：24 个文件两边都有，9 个归一后相同，15 个不同；页面模块 12 个里 7 个归一后相同（`mailbox`、`monthly`、`daily`、`dig`、`claim_records`、`teleport`、`minimap`），5 个不同（`shop`、`redeem`、`move`、`crystal_route`、`walk_probe`），每一处剩余差异都在第 2 节列出的有意改动里（加上上面第 2 条）。两个工具 `move_frames.py`、`teleport_frames.py` 归一后相同；`probe.py` 剩下的只有 P3 的 `_quartz` 改动（立即导入 `android.dig`/`android.redeem` 已经恢复成旧栈的原样）。
+- **逐行对照**（`compare_port.py --step P4`）：25 个文件两边都有，9 个归一后相同，16 个不同（`account.py` 只有 `Binding.valid` 一块，第 2.4 节）；页面模块 12 个里 7 个归一后相同（`mailbox`、`monthly`、`daily`、`dig`、`claim_records`、`teleport`、`minimap`），5 个不同（`shop`、`redeem`、`move`、`crystal_route`、`walk_probe`），每一处剩余差异都在第 2 节列出的有意改动里（加上上面第 2 条）。两个工具 `move_frames.py`、`teleport_frames.py` 归一后相同；`probe.py` 剩下的只有 P3 的 `_quartz` 改动（立即导入 `android.dig`/`android.redeem` 已经恢复成旧栈的原样）。
 - **离线回放**：88 张 3.0 帧，**88 张相同，0 张不同，0 张跳过**；比较的命名动作计划点击 616 个（88 × 7），**受控点击（带 P4 的规则）1672 个**（88 × 19 种，每种都比了决定那一步和在同一张帧上的确认那一步）。内存峰值：旧 1768 MB、新 1759 MB（上限 3 GB）。
 - **测试**：全部 25 个 `scripts/test_android_*.py` 通过（第 5 节）；原来跳过的受控点击 40 条和回放 13 条都在跑（不再有跳过的条件）。
 - **检查**：`check_seam.py` 通过（安卓路径 + 共用文件只有 `agent/main.py`）；`check_uid_literals.py` 在树上和 `--commits origin/android-on-upstream..HEAD` 上都没有发现；上游测试 `upstream_tests.py compare`：两边各 396 条结果，0 条不同，`test_task_restart.cjs` 两边都跑了。
@@ -112,6 +103,23 @@ python3 -I -X utf8 scripts/android/replay_compare.py --old-root /tmp/p4-old --fr
 | `scripts/android/teleport_frames.py` | 归一后相同 |
 | `scripts/android/probe.py` | `_android()` 恢复旧栈的立即导入（`from android import actions, dig, pages, redeem, target, touch_point`，空行位置也和旧的一样），P3 的 `_AndroidModules` 删掉；和旧栈比只剩 P3 的 `_quartz` 改动 |
 
+### 2.4 `account.py`：账号绑定收回到 P2 之前的含义（有意的不同 5，协调者 2026-12-04 同意）
+
+`account.py` 在 P2 只改导入搬来；P4 改了一个方法（逐行对照里它只剩这一块，另外顺手把 P2 留下的四处注释里的 `host.android.` 改成 `android.`）：
+
+```python
+def valid(self, rt) -> bool:
+    if rt._frame_still_valid(self.frame):
+        return True
+    from android.device import device_input
+    state = device_input()
+    return state.marks_of(self.frame) == (getattr(rt, "_focus_generation", None), state.epoch)
+```
+
+含义：绑定帧的焦点代数和设备纪元仍是当前的；此后发过的输入不算。理由（写在文档字符串里）：绑定帧从不授权任何一次触摸；游戏里的点击不会换账号；换账号要重启应用，焦点代数或纪元会变；每次点击照旧要自己当前的决策帧（`_frame_still_valid` 的完整规则不变）。先问 `rt._frame_still_valid` 在真实运行时上不改变结果（它就是这同一个比较再加上输入数，为真时比较一定成立），这样任务测试里只用 `_frame_still_valid` 表示「帧还是当前的」的替身运行时保持原来的意思，不用逐个改（`getattr` 也是为了这些替身，`AndroidRuntime` 总有 `_focus_generation`）。和协调者给的写法相比只多了这一步。
+
+测试（`test_android_tasks.py` 的 `BindingAfterInputTests`，真实的 `AndroidRuntime._frame_still_valid` 和真实的输入状态，不是总答「有效」的替身）：三次点击之后绑定仍有效、而同一张帧已经不能授权点击；焦点代数变了、设备纪元变了、帧没有标记，都无效；朝夕心愿的领取（`daily.claim`）和奇迹之旅的领取（`monthly.claim`）在大世界到页面的三次点击之后走到领取那一下（`tap_on_page` 的 `CIRCLE_LIT`/`CLAIM_ALL`，此时绑定有效），焦点变了就在点击之前停下。修之前这两条会在 `bound` 处停下。
+
 ## 3. 动作注册（新代码）
 
 `agent/android/task_actions.py` 注册七个公开动作，`agent/android/dev_actions.py` 注册两个运行器专用动作，都经 `android.registration.android_action`（包装器、R7 的连接核对、证据、打码都是 P2 的），`agent_main.ACTION_MODULES` 加了这两个模块。旧代码经桌面动作分派，安卓目标上分叉到安卓模块；每个新动作调用的正是旧的那一支到达的函数：
@@ -168,7 +176,7 @@ python3 -I -X utf8 scripts/android/replay_compare.py --old-root /tmp/p4-old --fr
 | `test_android_account.py` | 同上 | 41 → 40 | 打码边界的测试改走安卓的那套（`AndroidEvidence.save`、`AndroidRuntime.diagnostic`/`log`、`android.registration.write_message`/`_android_redacted`/`_print_exc`/包装器），每组文字都保留；去掉「桌面原样写」那一条和各处的 win32 子测试（安卓包从来不是桌面的）；实时消息不再写 HUD 步骤文字（P2 去掉了），断言改为步骤文字为空；所有写入都在 `logs/android/` 下 |
 | `test_android_move.py` | 同上 | 150 → 150 | 开发入口的测试改查 `android.dev_actions`（开关、入口绑定）；「不在安卓上就拒绝」改成「没有运行器的开关就在加载地图之前拒绝」；走路记录要在 `logs/android/android_walk/` 下、帧上两处 UID 都涂黑；数据根用 `MAANIKKI_DATA_DIR` |
 | `test_android_teleport.py` | 同上 | 82 → 82 | 同上（`android.dev_actions`）；运行器读消息的测试按 P3 的格式（`logs/android/messages/`、报告在 `[[REPORT]]` 之后）；消息记录的 `report` 测试改查 `android.registration.write_message`；假设备加上 `stop_request`（`android_user_stop` 现在总会读它；旧的在测试进程里不在安卓后端上，直接答假） |
-| `test_android_tasks.py` | 新 | 14 | 动作映射和异常处理、入口和注册、开发动作的门、`redeem_source` 的复制、停止后不报失败（旧 `test_android_backend.py` 的三条）、每周礼包留帧的位置和打码、重复登录提醒（旧 `test_android_actions.py` 的一条）、绑定和输入（结论第 1 条） |
+| `test_android_tasks.py` | 新 | 16 | 动作映射和异常处理、入口和注册、开发动作的门、`redeem_source` 的复制、停止后不报失败（旧 `test_android_backend.py` 的三条）、每周礼包留帧的位置和打码、重复登录提醒（旧 `test_android_actions.py` 的一条）、绑定和输入（第 2.4 节：输入之后仍有效、焦点或纪元变了无效、真实运行时上两个领取走到点击） |
 | `test_android_isolation.py` | P2 | 9 → 10 | 子进程里每个注册的任务动作（九个）各走主路径和失败路径（见下）；名字白名单加三个名字（结论第 4 条）；`agent/android` 里每一条导入语句（含函数里的）都执行一遍再查模块集合 |
 | `test_android_dispatch.py` | P1 | 15 → 15 | 注册的动作名改成十个 |
 | `test_android_probe.py` | P3 | 81（原来 41 跑、40 跳过） | 去掉跳过的条件；锁的测试改查主机唯一的锁（结论第 5 条） |
@@ -177,15 +185,15 @@ python3 -I -X utf8 scripts/android/replay_compare.py --old-root /tmp/p4-old --fr
 
 隔离测试子进程里任务动作的两条路径：**主路径**是经包装器的真实动作，流程函数换成一个替身，替身拿到的是动作自己建的 `AndroidRuntime`、经它点一下鸭子（一次 `Click` 到假控制器），核对动作返回真、运行时的类型、发了恰好一次；**失败路径**是真实的流程，画面是「重复登录提醒」（每个流程最先认出的停止画面），核对返回假、什么都没发、至少存了一张现场；两个开发动作在运行器的开关打开时走真实流程（路线在同一画面上停下；走路探针的参数超出范围被拒），开关关着时流程不被调用。之后照旧核对：加载的上游模块是设计 2.2(b) 的子集、禁止的模块一个都没有、数据目录里没有 `debug/`、上游的写入器一次都没被调。
 
-全部安卓测试：account 40、actions 71、backend 91、check_tools 13、core 58、daily 47、dig 29、dispatch 15、gesture 49、isolation 10、mailbox 36、monthly 48、move 150、overlay 18、port_tools 23、probe 81、record_migration 15、redeem 33、replay 52、resources 6、runner 32、tasks 14、teleport 82、uid_literals 21、weekly 85，共 1119 条，全部通过。
+全部安卓测试：account 40、actions 71、backend 91、check_tools 13、core 58、daily 47、dig 29、dispatch 15、gesture 49、isolation 10、mailbox 36、monthly 48、move 150、overlay 18、port_tools 23、probe 81、record_migration 15、redeem 33、replay 52、resources 6、runner 32、tasks 16、teleport 82、uid_literals 21、weekly 85，共 1121 条，全部通过。
 
 ## 附录：`compare_port.py --step P4` 的输出
 
 完整输出在本机 `.build/p4/compare-p4.md`（只引用代码）。下面是页面模块、工具和 `probe.py` 的部分（测试文件的差异见第 5 节的说明，逐块内容见完整输出）。
 
 ```
-Summary: different: 15, identical after normalisation: 9
-Files compared on both sides: 24
+Summary: different: 16, identical after normalisation: 9
+Files compared on both sides: 25
 ```
 
 | 文件 | 结果 | 改名的行（导入/文档/调用点） |
@@ -202,6 +210,7 @@ Files compared on both sides: 24
 | `agent/android/minimap.py` | identical after normalisation | 1/0/0 |
 | `agent/android/crystal_route.py` | different | 18/7/0 |
 | `agent/android/walk_probe.py` | different | 7/2/0 |
+| `agent/android/account.py` | different | 5/4/0 |
 | `scripts/android/move_frames.py` | identical after normalisation | 4/1/0 |
 | `scripts/android/teleport_frames.py` | identical after normalisation | 4/2/0 |
 | `scripts/android/probe.py` | different | 6/3/0 |
@@ -222,4 +231,5 @@ Files compared on both sides: 24
 - `move.py`：旧 1471+1/新 1471+1、旧 1475+1/新 1475+1（`step`、`bell` 的 `not_after` 没有默认值）。
 - `crystal_route.py`：旧 38+3/新 38+3（文档字符串）、旧 370+1/新 371+1 和旧 373+1/新 374+1（`android_output_dir("android_route", …)`）、旧 449+4/新 450+0（去掉恒真的「只在安卓上」判断）。
 - `walk_probe.py`：旧 8+1、10+1、13+2、59+1（文档字符串）、旧 69+0/新 70+1 和旧 70+1/新 72+1（`masked_frame`）、旧 81+5/新 83+1（去掉恒真判断，`android_output_dir` 代替 `DATA_ROOT`）、旧 93+1/新 91+1（`android_output_dir("android_walk", …)`）。
+- `account.py`：旧 187+1/新 187+14（`Binding.valid`，第 2.4 节）。
 - `probe.py`：只有 P3 的 `_quartz` 四块（旧 986+0、989+4、1033+1、1038+1）。
