@@ -636,13 +636,19 @@ pub enum ScreencapGate {
     /// An Android run blocks this instance (its own run, or any run when the instance is Adb): no screencap; the
     /// agent captures only while no contact is held, under its own input lock, which a client screencap would bypass.
     Held,
+    /// This data directory's touch marker (config/android-input/touch.json) is there, slot idle or not: a touch was
+    /// never confirmed lifted (e.g. an agent that died with a contact down) and no Adb screencap goes out until the
+    /// recovery boundary (a restart, the runner's confirmation) removes it (P5 narrow review, finding 1).
+    Unconfirmed,
 }
 
 impl ScreencapGate {
     pub fn allows(&self) -> bool {
-        !matches!(self, ScreencapGate::Held)
+        matches!(self, ScreencapGate::Free | ScreencapGate::Pass(_))
     }
 }
+
+pub const TOUCH_UNCONFIRMED: &str = "安卓模拟器上一次的触摸没有确认抬起（触摸标记还在），恢复之前不另外截图；请检查模拟器后重新启动 MaaNikki。";
 
 /// The admission of a screencap that `will_dispatch`. Only an Adb instance's dispatching screencap takes a pass: under
 /// the slot lock, only while nothing blocks the instance. A pass is not the slot's MutexGuard (the subscription's future
@@ -654,6 +660,9 @@ pub fn screencap_gate(state: &MaaState, instance_id: &str, will_dispatch: bool) 
         return ScreencapGate::Free;
     }
     let slot = &state.android_run;
+    if touch_marker_present(slot) {
+        return ScreencapGate::Unconfirmed;
+    }
     let mut inner = lock(&slot.inner);
     if slot.blocks(state, &mut inner, instance_id, None).is_some() {
         return ScreencapGate::Held;
@@ -666,8 +675,15 @@ pub fn screencap_gate(state: &MaaState, instance_id: &str, will_dispatch: bool) 
 pub fn screencap_for_post(state: &MaaState, instance_id: &str) -> Result<ScreencapGate, String> {
     match screencap_gate(state, instance_id, true) {
         ScreencapGate::Held => Err(SCREENCAP_HELD.to_string()),
+        ScreencapGate::Unconfirmed => Err(TOUCH_UNCONFIRMED.to_string()),
         gate => Ok(gate),
     }
+}
+
+/// Whether this data directory's touch marker exists (a file-exists check; an unreadable one counts as there). No data
+/// directory: no agent of this client ever ran, so none.
+fn touch_marker_present(slot: &AndroidRunSlot) -> bool {
+    slot.lock_dir().is_ok_and(|dir| super::android_input::touch_reserved(&dir))
 }
 
 /// One Adb screencap allowed to go out (screencap_gate); dropping it ends it.

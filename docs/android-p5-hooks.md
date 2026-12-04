@@ -2,7 +2,7 @@
 
 [设计文档](android-on-upstream-design.md) · [计划文档](android-support-plan.md) · [P4 对照](android-p4-comparison.md)
 
-这是 P5 的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读，只读了已跟踪的文件）。P5 在 `android-on-upstream` 上的提交从 `ce34a36a` 之后开始（`git log ce34a36a..HEAD`）。**本文已按 Codex 第一、二、三轮（`.build/reviews/p5-r1.out.md`、`p5-r2.out.md`、`p5-r3.out.md`，以及 Windows 假设审查 `p5-win.out.md`）和协调者的决定更新**：各轮的改动分别在第 10、11、12 节；和前面冲突的地方，以编号大的一节为准。
+这是 P5 的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读，只读了已跟踪的文件）。P5 在 `android-on-upstream` 上的提交从 `ce34a36a` 之后开始（`git log ce34a36a..HEAD`）。**本文已按 Codex 第一、二、三轮（`.build/reviews/p5-r1.out.md`、`p5-r2.out.md`、`p5-r3.out.md`，以及 Windows 假设审查 `p5-win.out.md`）和协调者的决定更新**：各轮的改动分别在第 10、11、12 节（窄审在第 13 节）；和前面冲突的地方，以编号大的一节为准。
 
 ## 结论
 
@@ -184,3 +184,8 @@ Rust 测试里的写法：路径都用 `Path::join`，写文件用 UTF-8 和 `\n
 5. **排空时放开槽锁（第 7 条，协调者批准）。** `claim_at` 做完所有检查、拿到设备锁之后先发布「启动中」，再放开槽锁等 Adb 截图的通行证放掉：「启动中」本身就挡住所有 Adb 实例的新通行证和其他 Adb 钩子，按停止会取消这次开始，另一个开始被拒绝；原生 Mac 的 `maa_is_running`、`stop_if_busy`、上游的停止都不再等排空。超时（2 秒）或排空期间被停止时放掉 `StartClaim`，槽、设备锁、App Nap 守卫随之释放。测试：`native_capture_status_and_stop_never_wait_on_an_android_claims_drain`（排空期间原生的截图、单次截图、资源钩子、`maa_is_running`、`stop_if_busy` 和上游的 `stop_task_impl` 都在排空结束前返回）、`a_stop_during_the_claims_drain_cancels_the_start`、`a_claim_waits_for_a_screencap_already_allowed_and_refuses_when_one_never_ends`。
 6. **运行中 agent 意外退出（第 4 条，协调者批准）。** 提交成功后起一个看门线程（`spawn_run_watch`），在这一轮「运行中」期间每 `poll` 看一次子进程；退出了就按这一轮自己的结束收尾：未完成的任务和整轮失败，提示「安卓 agent 意外退出：<退出状态>，这一轮已结束。」，收尾线程断开客户端（等着的那次调用随之返回）、照旧遵守标记规则（标记还在就留给下一次的恢复边界），然后放掉槽、设备锁和 App Nap 守卫，不用重启客户端。阶段不再是这一轮的「运行中」时线程自己结束。收尾的等待里「agent 已退出就断开」挪到最前面，免得先 `post_stop` 再干等 10 秒。测试：`an_agent_that_exits_mid_run_ends_the_run_failed_and_frees_the_slot`（运行中放掉替身 agent：任务和整轮失败、有提示、统计注销一次、守卫结束、第二次取得槽成功；带标记的情形标记留着；正常结束的一轮不会被看门线程误判）。
 7. **Windows 假设审查的四条（都是 macOS 上的时序测试）。** `finishing_ends_only_after_the_agent_exited_and_owner_lock_is_free` 改用「看到文件才退出」的替身 agent，不再用秒表；`a_user_stop_while_running_leaves_the_unfinished_tasks_idle_and_finishes` 用闸住的假 Tasker 把收尾停在「收尾中」做完两次断言再放行；断言事件列表之前先等收尾线程的最后一个事件（`wait_for_idle_and`，收尾线程是先发布空闲、放锁、再发事件的）；排空的测试改为等「启动中」出现（排空开始）再做断言，排空上限放到 30 秒，只有专门测超时的那一段用 500 毫秒。`cargo test --lib` 连续三次全部通过（90 条通过、1 条忽略）。
+
+## 13. 窄审（`.build/reviews/p5-n.out.md`）之后改的
+
+1. **触摸标记还在时不截图（第 1 条）。** agent 在按下之后、抬起之前死掉时，收尾放掉槽（空闲），触摸标记留着，触点可能还按着。现在 Adb 实例的截图准入（订阅和单次截图 `post_screencap_impl`，两条都经 `screencap_gate`）先查本数据目录的 `config/android-input/touch.json`（只查文件在不在；读不出算在），在就拒绝（`ScreencapGate::Unconfirmed`，单次截图回「安卓模拟器上一次的触摸没有确认抬起……」），和槽忙不忙无关，直到恢复边界（重启、运行器的确认）删掉它。会往控制器发东西的其余 Adb 钩子（追加、直接点击）本来就对 Adb 一律拒绝；开始由 agent 碰到标记拒绝。Win32、MacOS 实例在 `involves_slot` 之前就放行，不查标记。测试接在 `an_agent_that_exits_mid_run_ends_the_run_failed_and_frees_the_slot` 里：agent 带着标记退出、槽空闲之后，A 和 B 的截图门、A 的单次截图都被拒绝，不发通行证；M、W 不受影响；删掉标记后 A 又能拿到通行证。
+2. 记为风险：第 2 条（风险 204）、第 3 条（风险 205）；其余记录项（第三轮第 3、5、7 条的残余时序）留给协调者。

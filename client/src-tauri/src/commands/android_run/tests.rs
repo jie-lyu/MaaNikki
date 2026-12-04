@@ -1971,6 +1971,7 @@ fn pass(gate: ScreencapGate) -> ScreencapPass {
         ScreencapGate::Pass(pass) => pass,
         ScreencapGate::Free => panic!("free"),
         ScreencapGate::Held => panic!("held"),
+        ScreencapGate::Unconfirmed => panic!("unconfirmed"),
     }
 }
 
@@ -2296,6 +2297,23 @@ fn an_agent_that_exits_mid_run_ends_the_run_failed_and_frees_the_slot() {
     wait_for_idle_and(&state, &events, "tasks-completed");
     assert!(events.kinds().iter().any(|kind| kind.contains(AGENT_DIED) && kind.contains('9')), "{:?}", events.kinds());
     assert!(marker(&dir).exists());
+    // The slot is idle, but the contact may still be down: no Adb preview or one-shot capture (narrow review, 1).
+    use crate::commands::maa_core::post_screencap_impl;
+    assert!(matches!(screencap_gate(&state, A, true), ScreencapGate::Unconfirmed));
+    assert!(matches!(screencap_gate(&state, B, true), ScreencapGate::Unconfirmed));
+    assert_eq!(post_screencap_impl(&state, A).err().as_deref(), Some(TOUCH_UNCONFIRMED));
+    assert_eq!(in_flight(&state), 0);
+    // A MacOS (or Win32) instance is never affected.
+    for desktop in [M, W] {
+        assert!(matches!(screencap_gate(&state, desktop, true), ScreencapGate::Free));
+        assert_eq!(post_screencap_impl(&state, desktop).err().as_deref(), Some("Controller not connected"));
+    }
+    // The recovery boundary removes the marker: Adb capture is admitted again.
+    std::fs::remove_file(marker(&dir)).unwrap();
+    let admitted = screencap_gate(&state, A, true);
+    assert!(matches!(admitted, ScreencapGate::Pass(_)));
+    drop(admitted);
+    assert_eq!(post_screencap_impl(&state, A).err().as_deref(), Some("Controller not connected"));
 
     // A run that ends normally stops its watch (nothing happens after it).
     let (state, _dir) = self::state();
