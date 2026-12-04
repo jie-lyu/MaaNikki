@@ -65,10 +65,53 @@ def _redact(value):
     return scrub(value)
 
 
+# The game's second place showing the UID on Android frames: the 美鸭梨 menu's profile panel (搭配师编号, about
+# x 940-1135, y 300-325 on the 1280x720 frame; it fades in). Blacked out with margin, x 900-1180, y 290-335, on every
+# frame Android saves, whatever the page (deliberate difference 4, docs/android-p2-method-map.md). Upstream's image
+# policy (resource/data/diagnostic_images.json, uid_roi) still blacks out the HUD's bottom-left corner.
+MENU_UID_ROI = (900, 290, 280, 45)  # x, y, w, h on the 1280x720 reference frame
+MASK_REFERENCE = (1280, 720)
+
+
+def masked_frame(frame):
+    """A copy of ``frame`` with MENU_UID_ROI blacked out (scaled like upstream's corner mask: by the shorter reference
+    axis, here from the top-left); ``frame`` itself is not changed. Frames without pixels are returned as they are."""
+    if frame is None or not getattr(frame, "size", 0) or getattr(frame, "ndim", 0) < 2:
+        return frame
+    height, width = frame.shape[:2]
+    scale = min(width / MASK_REFERENCE[0], height / MASK_REFERENCE[1])
+    x, y, w, h = MENU_UID_ROI
+    left, top = max(0, round(x * scale)), max(0, round(y * scale))
+    right, bottom = min(width, round((x + w) * scale)), min(height, round((y + h) * scale))
+    image = frame.copy()
+    if right > left and bottom > top:
+        image[top:bottom, left:right] = 0
+    return image
+
+
 class AndroidEvidence(FailureEvidence):
     """Upstream's failure evidence with UID-like text masked (android.account.scrub) in every observation as it is
     kept and in a scene's reason and details before they are written (the old stack redacted inside
-    diagnostics.FailureEvidence.save; upstream's does not). Frames are masked by upstream's own image policy."""
+    diagnostics.FailureEvidence.save; upstream's does not). Frames: upstream's image policy blacks out the HUD's UID
+    corner; every frame saved here also has the menu's UID panel blacked out first (masked_frame), the last observed
+    frame as well as a provided one."""
+
+    def __init__(self):
+        super().__init__()
+        self._mask_lock = RLock()
+        self._masked = None  # (original frame, its masked copy): one copy per frame, so upstream's dedupe still works
+
+    def _masked_copy(self, frame):
+        cached = self._masked
+        if cached is not None and cached[0] is frame:
+            return cached[1]
+        masked = masked_frame(frame)
+        self._masked = (frame, masked)
+        return masked
+
+    def release_frame(self):
+        super().release_frame()
+        self._masked = None
 
     def observe(self, kind, **detail):
         try:
@@ -83,7 +126,24 @@ class AndroidEvidence(FailureEvidence):
         except Exception as error:
             write_message(f"失败现场保存未完成：{type(error).__name__}", None)
             return {"image_status": "save_failed"}
-        return super().save(stage, reason, image=image, details=details, generation=generation)
+        with self._mask_lock:
+            try:
+                if image is not None:
+                    image = self._masked_copy(image)
+                    return super().save(stage, reason, image=image, details=details, generation=generation)
+                original = self.frame
+                masked = self._masked_copy(original) if original is not None else None
+            except Exception as error:  # never an unmasked frame: no scene rather than that
+                write_message(f"失败现场保存未完成：{type(error).__name__}", None)
+                return {"image_status": "save_failed"}
+            # The last observed frame, masked, saved as the last observed one (its age and source stay as upstream
+            # records them); put back unless a newer frame was remembered meanwhile.
+            self.frame = masked
+            try:
+                return super().save(stage, reason, image=None, details=details, generation=generation)
+            finally:
+                if self.frame is masked:
+                    self.frame = original
 
 
 class AndroidInput:

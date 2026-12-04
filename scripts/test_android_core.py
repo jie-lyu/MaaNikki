@@ -476,6 +476,69 @@ class ParentExitTests(FreshAndroidState):
         self.assertEqual((seen, registration.running_actions()), ([1], 0))
 
 
+class MenuUidMaskTests(unittest.TestCase):
+    """Deliberate difference 4: every frame Android saves also has the 美鸭梨 menu's UID panel blacked out."""
+
+    def frame(self, value=200, size=(720, 1280)):
+        return np.full((*size, 3), value, np.uint8)
+
+    def test_the_panel_is_blacked_out_on_a_copy(self):
+        from android.session import masked_frame
+        frame = self.frame()
+        masked = masked_frame(frame)
+        self.assertTrue((masked[290:335, 900:1180] == 0).all())
+        self.assertTrue((masked[289, 900:1180] == 200).all() and (masked[335, 900:1180] == 200).all())
+        self.assertTrue((masked[290:335, 899] == 200).all() and (masked[290:335, 1180] == 200).all())
+        self.assertTrue((frame == 200).all())  # the frame itself is untouched
+        big = masked_frame(self.frame(size=(1440, 2560)))  # scaled like the corner mask
+        self.assertTrue((big[580:670, 1800:2360] == 0).all() and (big[579, 1800:2360] == 200).all())
+
+    def saved(self, save):
+        import cv2
+        import diagnostics
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with patch.object(diagnostics, "debug_dir", lambda _root: root):
+            reference = save()
+        records = sorted((root / "on_error").glob("*.json"))
+        images = [cv2.imread(str(path)) for path in sorted((root / "on_error").glob("*.jpg"))]
+        return reference, [json.loads(path.read_text(encoding="utf-8")) for path in records], images
+
+    def assert_masked(self, image):
+        self.assertLess(image[295:330, 905:1175].max(), 20)  # the menu's UID panel (JPEG: near black)
+        self.assertLess(image[685:715, 5:205].max(), 20)      # upstream's HUD corner, still masked
+        self.assertGreater(image[100:200, 300:600].min(), 180)  # the rest kept
+
+    def test_a_provided_and_the_last_observed_frame_are_both_saved_masked(self):
+        from android.session import AndroidEvidence
+        evidence = AndroidEvidence()
+        provided = self.frame()
+        _ref, records, images = self.saved(lambda: evidence.save("android_stage", "x", image=provided))
+        self.assertEqual(len(images), 1)
+        self.assert_masked(images[0])
+        self.assertEqual(records[0]["frame_source"], "provided")
+        self.assertTrue((provided == 200).all())
+        observed = self.frame()
+        evidence.remember_frame(observed, 0)
+        _ref, records, images = self.saved(lambda: evidence.save("android_stage", "y"))
+        self.assert_masked(images[0])
+        self.assertEqual(records[0]["frame_source"], "last_observed")  # still recorded as upstream does
+        self.assertIs(evidence.frame, observed)  # put back
+        self.assertTrue((observed == 200).all())
+        # Upstream's dedupe still sees one frame (one masked copy per frame): the same scene is not saved twice.
+        reference, records, images = self.saved(lambda: evidence.save("android_stage", "y"))
+        self.assertIsNone(reference)
+        self.assertEqual(images, [])
+
+    def test_the_runtime_s_diagnostic_saves_it_masked(self):
+        from android.session import AndroidEvidence
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        rt._evidence, rt._focus_generation = AndroidEvidence(), 0
+        with patch("android.runtime.active_session", return_value=None), \
+                patch("android.runtime.android_user_stop", return_value=False):
+            _ref, _records, images = self.saved(lambda: rt.diagnostic("android_stage", "x", image=self.frame()))
+        self.assert_masked(images[0])
+
 class AndroidSessionTests(FreshAndroidState):
     def device(self, focus):
         state = SimpleNamespace(focus=focus)
