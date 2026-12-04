@@ -3,8 +3,9 @@ name: Android fork checks (macOS)
 # Fork-only safety net for the Android-emulator work (docs/android-on-upstream-design.md, section 4.3), on the host
 # the Android agent runs on: upstream's own tests give the same per-test outcomes at the PR head and at its merge
 # base, the Android suites pass (including the agent dispatch, which diverts only on macOS), and the client builds
-# and passes its unit tests. Runs on pull requests in the fork only; uploads nothing, publishes nothing, never
-# touches a game or a device. Removed before any pull request to upstream.
+# and passes its unit tests. Runs on pull requests in the fork only; publishes nothing, never
+# touches a game or a device (the only upload is the Android suites' own test logs, as a short-lived workflow
+# artifact). Removed before any pull request to upstream.
 on:
   pull_request:
   workflow_dispatch:
@@ -66,14 +67,24 @@ jobs:
           "$py" -B scripts/android/upstream_tests.py run --root . --out .build/ci-results/upstream-head.json --python "$py"
           "$py" -B scripts/android/upstream_tests.py compare .build/ci-results/upstream-base.json .build/ci-results/upstream-head.json --require-ran scripts/test_task_restart.cjs
       - name: Android suites
+        # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
+        timeout-minutes: 35
+        shell: bash
         run: |
-          failed=""
-          for test in scripts/test_android_*.py; do
-            echo "== $test"
-            # A 15-minute limit per suite, so a hang fails with the suite's name instead of the job's 60 minutes.
-            perl -e 'alarm shift; exec @ARGV or die "exec $ARGV[0]: $!\n"' 900 .venv/bin/python -B "$test" || failed="$failed $test"
-          done
-          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
+          # Each file in its own process group with a time limit and its output in a file (scripts/android/ci_suites.py),
+          # so neither a hung test nor a surviving grandchild can hold the step open; slow files get process snapshots.
+          .venv/bin/python -B scripts/android/ci_suites.py --log-dir .build/ci-results/android-suites \
+            --timeout 420 --snapshot-after 150 scripts/test_android_*.py 2>&1 | tee .build/ci-results/android-suites.txt
+      - name: Android suite logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-suites-macos
+          path: |
+            .build/ci-results/android-suites.txt
+            .build/ci-results/android-suites/
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Android front-end tests
         run: |
           failed=""
