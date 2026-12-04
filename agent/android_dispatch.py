@@ -27,7 +27,7 @@ def submitted_controller_type(environ=None):
         return None
     try:
         controller = json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):  # deeply nested input raises RecursionError
         return None
     if not isinstance(controller, dict):
         return None
@@ -44,5 +44,6 @@ def host_supported(platform=None) -> bool:
 
 
 def android_target(environ=None, platform=None) -> bool:
-    """True when this agent process is an Android emulator run."""
-    return controller_is_adb(environ) and host_supported(platform)
+    """True when this agent process is an Android emulator run. The host is checked first: on an unsupported host
+    the submitted controller is not even parsed."""
+    return host_supported(platform) and controller_is_adb(environ)

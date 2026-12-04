@@ -58,7 +58,7 @@ client/src-tauri/src/commands/android_run.rs, android_run/, android_input.rs   �
 | 1 | `agent/main.py` | 紧跟 `sys.path` 和 `MAAFW_BINARY_PATH` 两行之后、任何上游导入之前：`if android_target(): main_android(); raise SystemExit` | +4 行 | 客户端只启动 interface 里唯一的 agent（`agent/main.py`）；动作集合只能在这里、在加载任何电脑端模块之前选定 |
 | 2 | `client/src-tauri/src/commands/mod.rs` | 声明 `android_input`、`android_run` 模块 | +3 行 | Rust 模块必须登记 |
 | 3 | `client/src-tauri/src/commands/types.rs` | `MaaState` 加安卓运行槽字段 | +3 行 | 槽要挂在 Tauri 管理的全局状态上 |
-| 4 | `client/src-tauri/src/commands/maa_agent.rs` | `start_tasks_impl`：开头实例控制器是 Adb 就转 `android_run::start`；在绑定控制器、提交任务的那把锁里**再核对一次**控制器类型和开头判定的一致（两个方向都核对，不一致就拒绝）；`reset_state` 的「同时只跑一组」检查把安卓槽（含收尾）算作运行中；`start_single_agent` 在注入 `pi_envs` 之前 `env_remove("PI_CONTROLLER")`；`stop_agent_impl` 开头 `stop_if_busy`；`start_single_agent`、`emit_agent_output` 改成 `pub(super)` | 约 +30 行 | 所有开始路径（界面、定时、HTTP 接口）都经过 `start_tasks_impl`，这是唯一的总闸；开头的判定和绑定之间会释放锁、可能等待重连，期间别的连接可能换掉控制器 |
+| 4 | `client/src-tauri/src/commands/maa_agent.rs` | （P1 已做）`start_single_agent` 在 macOS 上 `env_remove("PI_CONTROLLER")`；（P5）`start_tasks_impl`：开头实例控制器是 Adb 就转 `android_run::start`；在绑定控制器、提交任务的那把锁里**再核对一次**控制器类型和开头判定的一致（两个方向都核对，不一致就拒绝）；`reset_state` 的「同时只跑一组」检查把安卓槽（含收尾）算作运行中；`start_single_agent` 在注入 `pi_envs` 之前 `env_remove("PI_CONTROLLER")`；`stop_agent_impl` 开头 `stop_if_busy`；`start_single_agent`、`emit_agent_output` 改成 `pub(super)` | 约 +30 行 | 所有开始路径（界面、定时、HTTP 接口）都经过 `start_tasks_impl`，这是唯一的总闸；开头的判定和绑定之间会释放锁、可能等待重连，期间别的连接可能换掉控制器 |
 | 5 | `client/src-tauri/src/commands/maa_core.rs` | 入口分支（都在它们拿实例锁、下发的那一段里判断）：`connect_controller_impl`（运行中拒绝；Adb 的输入固定 Maatouch、截图固定 RawWithGzip）、`stop_task_impl`、`disconnect_controller_impl`、`destroy_instance_impl`、`load_resource_impl`、`maa_destroy_resource`、`run_task_impl`（Adb 拒绝追加，HTTP `/tasks/run` 也走这里）、`override_pipeline_impl`、`post_click_impl`（Adb 一律拒绝）、`post_screencap_impl`（安卓运行中不发截图）、`maa_is_running`、`maa_get_task_status`（槽里的任务由槽回答） | 约 +65 行，12 处 | 这些命令会动实例的控制器或 Tasker，或直接往控制器发东西；安卓这一轮的 Tasker 和 agent 在槽里、不在实例上，运行中必须拒绝（旧栈 B5b-1 的教训） |
 | 6 | `client/src-tauri/src/commands/state.rs` | `get_all_states_impl` 和单实例快照：槽里在跑的实例报告「运行中」 | 约 +12 行 | 界面的运行状态来自这里 |
 | 7 | `client/src-tauri/src/lib.rs` | 启动时的恢复边界（清理本数据目录里的触摸标记，条件同旧栈）；窗口销毁和托盘退出时 `kill_on_exit` | 约 +10 行 | 生命周期事件只在这里 |
@@ -251,7 +251,8 @@ agent 侧的分流是两个独立条件：控制器是 Adb（`controller_is_adb`
 1. **范围检查**（`scripts/android/check_seam.py`，新）：与 `upstream/main` 的合并基点比，改动只能落在安卓专有路径和表 1.3 的 14 个文件里，`interface.json`、`resource/`、`tasks/`、`options/` 必须逐字节相同。每一步都跑，审查时附上输出。范围一变就是设计变了，要先告诉协调者。
 2. **每个钩子的反面测试**：`main.py` 分支对非 Adb、非 darwin 的输入走原路径；Rust 的每个钩子在 Win32/MacOS 控制器、槽空闲时原样通过（放在 `android_run/tests.rs`），包括绑定锁里的再核对对「始终是 MacOS」的开始不拒绝；前端改动对非 Adb 不读不写停止计数、前置程序和窗口预约照旧执行、添加任务面板对电脑端控制器只少了安卓任务。
 3. **上游自己的测试**：`scripts/test_*.py`、`test_task_restart.cjs`、`cargo test --lib`，在 `upstream/main` 和本分支上各跑一次，结果逐条相同（上游有已知失败也照记，比的是两边一致）。
-4. **Windows 编译和测试**：fork 里加一个只属于 fork 的工作流（`.github/workflows/android-fork-ci.yml`，推送到 `android-on-upstream` 时触发）：Windows 和 macOS 上跑第 3 条加全部安卓离线测试，Windows 上编译客户端。这个文件给上游提 PR 时去掉。
+4. **Windows 和 macOS 的编译和测试**：fork 里两个只属于 fork 的工作流（`.github/workflows/android-fork-windows.yml`、`android-fork-macos.yml`，只在 fork 的 PR 上触发，检出 PR 的头而不是 GitHub 合成的合并提交，和它与基分支的合并基点对照）：范围检查、UID 检查（树和 PR 的每个提交的消息、新增行、新增文件名）、第 3 条（含 `test_task_restart.cjs` 的每个具名测试，要求两边都真的跑了）、全部安卓离线测试；客户端 `cargo test --lib` 和链接出 `mxu` 可执行文件，Windows 上再做前端类型检查。不上传、不发布任何东西。这两个文件给上游提 PR 时去掉。
+6. **Windows 包**：从本分支打的 Windows 包会多出 `agent/android_dispatch.py` 和 `agent/android/`（`main.py` 无条件导入前者，所以不能只排除它们）。上游只从它自己的 `main` 打包，fork 不打 Windows 包，所以这只在上游合并安卓之后才有意义，到时由 `release.py` 决定（3.4）；在那之前这些文件在 Windows 上走不进去（`android_target()` 在非 darwin 上恒为假）。记为风险 R6。
 5. **审查**：每一步的 Codex 提示词都问「Windows 或原生 Mac 的行为有没有变」。
 
 ## 5. 移植顺序、验证和工作量
@@ -334,6 +335,7 @@ agent 侧的分流是两个独立条件：控制器是 Adb（`controller_is_adb`
 - **R2**：一个实例的原生开始绑定了 Tasker、在等 agent（`running()` 还是假）时，另一个实例开始安卓运行，两个都会跑。前提：两个实例在约一秒内先后按开始。后果：原生的跑在 Mac 游戏上、安卓的跑在模拟器上，不会往错的目标发东西。
 - **R3**：连接面板在销毁失败（安卓运行中被拒绝）后仍显示新选的控制器。前提：安卓运行中切换控制器。后果：界面和后端不一致；之后按开始会被总闸拒绝或按后端的 Adb 走安卓路径，不会把电脑端任务发到模拟器。
 - **R4**：Mac 上客户端异常退出时，上游的父进程看门狗不工作，安卓 agent 要等 AgentServer 的连接断开才退出。前提：客户端崩溃或被强杀。后果待 P2 实测；触点都是有时限的原子手势，按住的时间有上限。
+- **R6**：从本分支打的 Windows 包会带上不会被执行的安卓文件（P1 审查第 3 条）。前提：有人从本分支打 Windows 包。后果：包的文件清单变了，行为不变。
 - **R5**：开发客户端和打包的客户端共用同一个 Application Support 数据目录和同一套触摸标记。前提：两个客户端同时开着。后果：恢复边界只在 `owner.lock` 能拿到时清理，第二个客户端的开始会因为 `owner.lock` 或主机唯一的设备锁被拒绝。
 
 ## 附录 B：旧分支没写进计划文档的交接备忘（2026-12-04 协调者转来）

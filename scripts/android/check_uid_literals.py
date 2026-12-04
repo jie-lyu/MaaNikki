@@ -129,8 +129,10 @@ def scan_file(path: Path, denylist=frozenset()):
     """``(findings, warning)`` for one file: findings [(line, rule)]."""
     try:
         data = path.read_bytes()
-    except OSError:  # deleted in the working tree
+    except FileNotFoundError:  # deleted in the working tree
         return [], None
+    except OSError as error:  # unreadable: reported, never silently skipped
+        return [(0, f"unreadable ({type(error).__name__})")], None
     text, warning = decode(data)
     return ([] if text is None else scan_text(text, denylist)), warning
 
@@ -196,13 +198,29 @@ def scan_log(output: str, denylist=frozenset()):
 
 
 def scan_commits(revisions: str, denylist=frozenset()):
-    """[(commit, line, rule)] over the messages of the commits in ``revisions`` (e.g. origin/android-on-upstream..HEAD)."""
-    return scan_log(_git("log", "--format=%H%x00%B%x00", revisions).decode("utf-8", "replace"), denylist)
+    """[(commit, line, rule)] over the commits in ``revisions`` (e.g. origin/android-on-upstream..HEAD): their
+    messages, and every line and file name each of them adds (``git show`` per commit), so a literal added in one
+    outgoing commit and removed by a later one is still found in the history a push would publish."""
+    found = scan_log(_git("log", "--format=%H%x00%B%x00", revisions).decode("utf-8", "replace"), denylist)
+    for sha in _git("rev-list", revisions).decode("ascii").split():
+        patch = _git("show", "--format=", "--no-color", "--no-renames", "--unified=0", "--no-ext-diff", sha)
+        text, _warning = decode(patch)
+        if text is None:  # git prints "Binary files ... differ" for binaries; a NUL here means odd text
+            text = patch.decode("utf-8", "replace")
+        added = [line[1:] for line in text.splitlines() if line.startswith("+") and not line.startswith("+++")]
+        names = [line[6:] for line in text.splitlines() if line.startswith("+++ b/")]
+        for line, rule in scan_text("\n".join(added), denylist):
+            found.append((sha[:10], line, f"{rule} in an added line"))
+        for name in names:
+            for _line, rule in scan_name(name, denylist):
+                found.append((sha[:10], 0, f"{rule} in an added file name"))
+    return found
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Report game UIDs written into the repository (never the digits).")
-    parser.add_argument("--commits", metavar="A..B", help="scan these commits' messages instead of the tracked files")
+    parser.add_argument("--commits", metavar="A..B",
+                        help="scan these commits (messages, added lines and file names) instead of the tracked files")
     args = parser.parse_args(argv)
     denylist, problem = load_denylist()
     if args.commits:

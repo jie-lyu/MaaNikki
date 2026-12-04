@@ -1,8 +1,9 @@
 name: Android fork checks (Windows)
 
 # Fork-only safety net for the Android-emulator work (docs/android-on-upstream-design.md, section 4.3): upstream's
-# own tests give the same per-test outcomes at the PR's base and head, the Android suites pass, the work stays inside
-# its seam and no game UID is written anywhere. Never publishes anything, never touches a game or a device.
+# own tests give the same per-test outcomes at the PR head and at its merge base with the PR's base branch, the
+# Android suites pass, the work stays inside its seam, no game UID is written anywhere, and the client builds.
+# Runs on pull requests in the fork only; uploads nothing, publishes nothing, never touches a game or a device.
 # Removed before any pull request to upstream.
 on:
   pull_request:
@@ -22,10 +23,11 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
-      BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}
     steps:
       - uses: actions/checkout@v4
         with:
+          # The PR head itself, not GitHub's synthetic merge commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
@@ -33,6 +35,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
+      - name: Merge base with the PR's base branch
+        shell: pwsh
+        run: |
+          $target = if ('${{ github.event.pull_request.base.sha }}') { '${{ github.event.pull_request.base.sha }}' } else { 'origin/main' }
+          $base = (git merge-base HEAD $target).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $base) { throw 'no merge base' }
+          "BASE_SHA=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
       - name: Cache pinned runtime downloads
         uses: actions/cache@v4
         with:
@@ -40,7 +49,19 @@ jobs:
           key: runtime-downloads-${{ hashFiles('build/runtime.lock.json') }}
       - name: Prepare the pinned Windows runtime (upstream's release.py)
         run: python scripts/release.py prepare --output .build/ci-runtime
-      - name: Place the runtime and check out the base
+      - name: Client dependencies (the .cjs tests compile TypeScript with them)
+        shell: pwsh
+        run: |
+          $packageManager = (Get-Content -LiteralPath 'client/package.json' -Raw | ConvertFrom-Json).packageManager
+          if ($packageManager -notmatch '^pnpm@(\d+\.\d+\.\d+)') { throw 'client/package.json must pin pnpm' }
+          npm install --prefix .build/build-tools --no-save --no-package-lock --ignore-scripts --no-audit --no-fund "pnpm@$($Matches[1])"
+          if ($LASTEXITCODE -ne 0) { throw 'pnpm install failed' }
+          Push-Location client
+          try {
+            ../.build/build-tools/node_modules/.bin/pnpm.cmd install --frozen-lockfile
+            if ($LASTEXITCODE -ne 0) { throw 'client dependency install failed' }
+          } finally { Pop-Location }
+      - name: Place the runtime and check out the merge base
         shell: pwsh
         run: |
           Move-Item -LiteralPath .build/ci-runtime/python -Destination python
@@ -49,17 +70,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'base checkout failed' }
           New-Item -ItemType Junction -Path ../base/python -Target (Resolve-Path python) | Out-Null
           New-Item -ItemType Junction -Path ../base/maafw -Target (Resolve-Path maafw) | Out-Null
+          New-Item -ItemType Junction -Path ../base/client/node_modules -Target (Resolve-Path client/node_modules) | Out-Null
           New-Item -ItemType Directory -Force -Path .build/ci-results | Out-Null
       - name: Seam check
         run: python -B scripts/android/check_seam.py --base ${{ env.BASE_SHA }}
-      - name: No game UID in the tree or the PR's commit messages
+      - name: No game UID in the tree or in the PR's commits
         shell: pwsh
         run: |
           python -B scripts/android/check_uid_literals.py
           if ($LASTEXITCODE -ne 0) { throw 'UID check (tree) failed' }
           python -B scripts/android/check_uid_literals.py --commits "$env:BASE_SHA..HEAD"
           if ($LASTEXITCODE -ne 0) { throw 'UID check (commits) failed' }
-      - name: Upstream tests, base versus head
+      - name: Upstream tests, merge base versus head
         shell: pwsh
         run: |
           $py = (Resolve-Path python/python.exe).Path
@@ -67,7 +89,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'base run failed' }
           & $py -B scripts/android/upstream_tests.py run --root . --out .build/ci-results/upstream-head.json --python $py
           if ($LASTEXITCODE -ne 0) { throw 'head run failed' }
-          & $py -B scripts/android/upstream_tests.py compare .build/ci-results/upstream-base.json .build/ci-results/upstream-head.json
+          & $py -B scripts/android/upstream_tests.py compare .build/ci-results/upstream-base.json .build/ci-results/upstream-head.json --require-ran scripts/test_task_restart.cjs
           if ($LASTEXITCODE -ne 0) { throw 'upstream test outcomes changed' }
       - name: Android suites
         shell: pwsh
@@ -80,21 +102,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed += $test.Name }
           }
           if ($failed.Count) { throw "failed: $($failed -join ', ')" }
-      - name: Upload outcomes
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-fork-windows-results
-          path: .build/ci-results/
-          if-no-files-found: warn
-          retention-days: 14
 
   client:
     if: github.repository == 'jie-lyu/MaaNikki'
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
@@ -110,15 +126,15 @@ jobs:
             client/src-tauri/target
           key: android-fork-cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'client/src-tauri/Cargo.lock') }}
           restore-keys: android-fork-cargo-${{ runner.os }}-
-      - name: Rust build and unit tests
+      - name: Rust unit tests and the linked client executable
         shell: pwsh
         run: |
           Push-Location client/src-tauri
           try {
-            cargo check --locked
-            if ($LASTEXITCODE -ne 0) { throw 'cargo check failed' }
             cargo test --locked --lib
             if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
+            cargo build --locked --bin mxu
+            if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
           } finally { Pop-Location }
       - name: Frontend type check
         shell: pwsh

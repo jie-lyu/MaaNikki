@@ -4,8 +4,10 @@
     python scripts/android/upstream_tests.py compare BASE.json HEAD.json
 
 ``run`` executes every upstream test file under DIR/scripts (test_*.py except test_android_*, and test_*.cjs with
-node), each in its own process, and records one outcome per test id (ok, fail, error, skip, expected-failure,
-unexpected-success), or one outcome for the whole file when it cannot be imported or loaded. Upstream has known
+``node --test``), each in its own process, and records one outcome per test id (ok, fail, error, skip,
+expected-failure, unexpected-success; each failing subtest under its own id), plus per file the number of tests run
+(or the import error with its cause) and the process exit status. The .cjs tests need the client's node_modules
+(pnpm install in DIR/client); without them the file runs no named test, which ``compare --require-ran`` rejects. Upstream has known
 failures on some hosts (many of its tests are Windows-only); what matters is that DIR at the merge base and DIR at
 this branch's head give identical records. ``compare`` prints every difference and exits 1 if there is one.
 Output is ASCII JSON.
@@ -16,12 +18,16 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 
+# A TAP result line of node --test (any nesting): "ok 3 - name" / "not ok 4 - name # comment".
+TAP_LINE = re.compile(r"^\s*(not )?ok (\d+) - (.*?)(?: # .*)?$")
+
 HARNESS = r"""
-import importlib.util, json, sys, traceback, unittest
+import importlib.util, json, re, sys, traceback, unittest
 path, out = sys.argv[1], sys.argv[2]
 outcomes = {}
 class Recorder(unittest.TextTestResult):
@@ -42,7 +48,10 @@ class Recorder(unittest.TextTestResult):
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
         if err is not None:
-            self._put(test, "fail" if issubclass(err[0], test.failureException) else "error")
+            kind = "fail" if issubclass(err[0], test.failureException) else "error"
+            # each failing subtest under its own id (parameters included, object addresses removed)
+            outcomes[re.sub(r" at 0x[0-9A-Fa-f]+", "", subtest.id())] = kind
+            self._put(test, kind)
 try:
     sys.argv = [path]
     spec = importlib.util.spec_from_file_location("upstream_test_module", path)
@@ -52,10 +61,14 @@ try:
     suite = unittest.defaultTestLoader.loadTestsFromModule(module)
 except BaseException as error:
     traceback.print_exc()
-    outcomes["<file>"] = "import-error:" + type(error).__name__
+    # The cause, without paths or line numbers that differ between checkouts.
+    detail = str(error).replace("\\", "/").split("\n")[0]
+    for root in sys.path[:3]:
+        detail = detail.replace(root.replace("\\", "/"), "<root>")
+    outcomes["<file>"] = "import-error:" + type(error).__name__ + ":" + detail[:200]
 else:
-    unittest.TextTestRunner(resultclass=Recorder, verbosity=0, stream=sys.stderr).run(suite)
-    # A subtest failure followed by the test's own success keeps the failure.
+    result = unittest.TextTestRunner(resultclass=Recorder, verbosity=0, stream=sys.stderr).run(suite)
+    outcomes["<file>"] = "ran:%d" % result.testsRun
 with open(out, "w", encoding="ascii") as handle:
     json.dump(outcomes, handle, sort_keys=True)
 """
@@ -90,7 +103,8 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
             for test_id, outcome in json.loads(scratch.read_text(encoding="ascii")).items():
                 results[f"{name}::{test_id}"] = outcome
         else:
-            results[f"{name}::<file>"] = f"no-result:{code}"
+            results[f"{name}::<file>"] = "no-result"
+        results[f"{name}::<exit>"] = str(code)
         print(f"{name}: exit {code}", flush=True)
     scratch.unlink(missing_ok=True)
     node = shutil.which("node")
@@ -100,12 +114,21 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
             results[f"{name}::<file>"] = "skip:no-node"
             continue
         try:
-            code = subprocess.run([node, str(path)], cwd=root, env=env, capture_output=True,
-                                  timeout=timeout).returncode
+            completed = subprocess.run([node, "--test", "--test-reporter=tap", str(path)], cwd=root, env=env,
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                       timeout=timeout)
+            code, output = completed.returncode, completed.stdout
         except subprocess.TimeoutExpired:
-            code = "timeout"
-        results[f"{name}::<file>"] = "ok" if code == 0 else f"exit:{code}"
-        print(f"{name}: exit {code}", flush=True)
+            code, output = "timeout", ""
+        named = 0
+        for line in output.splitlines():
+            match = TAP_LINE.match(line)
+            if match and not match.group(3).startswith(("tests ", "suites ")):
+                results[f"{name}::{match.group(3)}"] = "ok" if not match.group(1) else "fail"
+                named += 1
+        results[f"{name}::<file>"] = f"ran:{named}"
+        results[f"{name}::<exit>"] = str(code)
+        print(f"{name}: exit {code}, {named} named tests", flush=True)
     out.write_text(json.dumps(results, indent=1, sort_keys=True), encoding="ascii")
     counts = {}
     for outcome in results.values():
@@ -114,10 +137,15 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
     return 0
 
 
-def compare(base: Path, head: Path) -> int:
+def compare(base: Path, head: Path, require_ran=()) -> int:
     before = json.loads(base.read_text(encoding="ascii"))
     after = json.loads(head.read_text(encoding="ascii"))
     differences = []
+    for name in require_ran:
+        for label, record in (("base", before), ("head", after)):
+            if record.get(f"{name}::<file>") in (None, "ran:0", "no-result") or \
+                    str(record.get(f"{name}::<file>", "")).startswith("import-error"):
+                differences.append(f"  {name}: ran no test at the {label} (missing dependency?)")
     for test_id in sorted(set(before) | set(after)):
         if before.get(test_id) != after.get(test_id):
             differences.append(f"  {test_id}: {before.get(test_id, 'absent')} -> {after.get(test_id, 'absent')}")
@@ -137,10 +165,12 @@ def main(argv=None) -> int:
     compare_parser = sub.add_parser("compare")
     compare_parser.add_argument("base", type=Path)
     compare_parser.add_argument("head", type=Path)
+    compare_parser.add_argument("--require-ran", action="append", default=[], metavar="FILE",
+                                help="test file (e.g. scripts/test_task_restart.cjs) that must run tests on both sides")
     args = parser.parse_args(argv)
     if args.command == "run":
         return run(args.root, args.out, args.python, args.timeout)
-    return compare(args.base, args.head)
+    return compare(args.base, args.head, args.require_ran)
 
 
 if __name__ == "__main__":

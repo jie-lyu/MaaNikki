@@ -49,7 +49,9 @@ def main(argv=None) -> int:
 
     # Host-level: returns at once where it has no implementation (it watches the parent on Windows only).
     start_parent_exit_watchdog(cleanup_on_parent_exit)
-    AgentServer.start_up(socket_id)
+    if not AgentServer.start_up(socket_id):
+        print("AgentServer failed to start.")
+        return 1
     cap_loaded_maafw_opencv(2)
     try:
         AgentServer.join()

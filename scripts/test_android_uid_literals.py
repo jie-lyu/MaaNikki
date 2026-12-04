@@ -207,6 +207,39 @@ class FileTests(unittest.TestCase):
                         "a denylisted number in a commit message was missed")
 
 
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class HistoryTests(unittest.TestCase):
+    def test_a_literal_added_then_removed_is_still_found_in_the_outgoing_commits(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            git("init", "-q")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "test")
+            (repo / "notes.txt").write_text("start\n", encoding="utf-8")
+            git("add", "notes.txt")
+            git("commit", "-q", "-m", "base")
+            (repo / "notes.txt").write_text(f"start\nUID {OTHER}\n", encoding="utf-8")
+            git("commit", "-q", "-am", "add")
+            (repo / "notes.txt").write_text("start\n", encoding="utf-8")
+            git("commit", "-q", "-am", "remove")
+            with patch.object(guard, "ROOT", repo):
+                found = guard.scan_commits("HEAD~2..HEAD")
+                clean = guard.scan_commits("HEAD~1..HEAD")
+        self.assertTrue(len(found) == 1 and found[0][2] == "UID form in an added line",
+                        "a UID added in an outgoing commit and removed later was missed")
+        self.assertTrue(clean == [], "a removed line was reported as added")
+
+    def test_an_unreadable_file_is_reported(self):
+        from unittest.mock import patch
+        with patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
+            found, _warning = guard.scan_file(Path("anything.txt"))
+        self.assertTrue(found == [(0, "unreadable (PermissionError)")], "an unreadable file was skipped silently")
+
+
 def local_denylist():
     """The local denylist's numbers (check_uid_literals.load_denylist); an AssertionError when it reports a problem
     (a tracked denylist, a malformed line): the tree and commit checks never run with it silently emptied."""
@@ -232,11 +265,12 @@ def _git_ok(*args) -> bool:
 
 
 def push_range() -> str:
-    """The commits a push from this branch would add: origin/android-on-upstream..HEAD when that ref exists, else the
-    last commit (HEAD~1..HEAD, or HEAD alone in a one-commit shallow clone)."""
-    if _git_ok("rev-parse", "--verify", "-q", "origin/android-on-upstream") and \
-            _git_ok("merge-base", "origin/android-on-upstream", "HEAD"):
-        return "origin/android-on-upstream..HEAD"
+    """The commits a push from this branch would add: origin/android-on-upstream..HEAD when that ref exists, else
+    everything since upstream's main (upstream/main or origin/main), else the last commit (HEAD~1..HEAD, or HEAD alone
+    in a one-commit shallow clone)."""
+    for ref in ("origin/android-on-upstream", "upstream/main", "origin/main"):
+        if _git_ok("rev-parse", "--verify", "-q", ref) and _git_ok("merge-base", ref, "HEAD"):
+            return f"{ref}..HEAD"
     return "HEAD~1..HEAD" if _git_ok("rev-parse", "--verify", "-q", "HEAD~1") else "-1"
 
 

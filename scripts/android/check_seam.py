@@ -76,6 +76,11 @@ def git(*args) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
 
 
+def git_paths(*args) -> set[str]:
+    """NUL-separated path output (-z), so a path with spaces or newlines stays one path."""
+    return {path for path in git(*args).split("\0") if path}
+
+
 def default_base() -> str:
     for ref in ("upstream/main", "origin/main"):
         if subprocess.run(["git", "rev-parse", "--verify", "-q", ref], cwd=ROOT, capture_output=True).returncode == 0:
@@ -83,13 +88,19 @@ def default_base() -> str:
     raise SystemExit("no upstream/main or origin/main ref; pass --base")
 
 
+def merge_base(base: str, head: str) -> str:
+    return git("merge-base", base, "HEAD" if head == "WORKTREE" else head).strip()
+
+
 def changed_paths(base: str, head: str) -> list[str]:
-    merge_base = git("merge-base", base, "HEAD").strip()
+    """Every path that differs; renames are reported as a deletion and an addition (--no-renames), so moving a
+    protected file into an allowed place still names the protected path."""
+    point = merge_base(base, head)
     if head == "WORKTREE":
-        paths = set(git("diff", "--name-only", merge_base).split())
-        paths |= set(git("ls-files", "--others", "--exclude-standard").split())
+        paths = git_paths("diff", "--no-renames", "--name-only", "-z", point)
+        paths |= git_paths("ls-files", "--others", "--exclude-standard", "-z")
     else:
-        paths = set(git("diff", "--name-only", merge_base, head).split())
+        paths = git_paths("diff", "--no-renames", "--name-only", "-z", point, head)
     return sorted(paths)
 
 
@@ -102,7 +113,7 @@ def main(argv=None) -> int:
     groups = {"android": [], "shared": [], "protected": [], "outside": []}
     for path in changed_paths(base, args.head):
         groups[classify(path)].append(path)
-    print(f"base {base} (merge base {git('merge-base', base, 'HEAD').strip()[:10]}), head {args.head}")
+    print(f"base {base} (merge base {merge_base(base, args.head)[:10]}), head {args.head}")
     print(f"Android-only paths changed: {len(groups['android'])}")
     print(f"shared files changed: {len(groups['shared'])} of {len(SHARED)} allowed")
     for path in groups["shared"]:
