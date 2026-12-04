@@ -562,13 +562,15 @@ def fill(rt, code) -> bool:
     return True
 
 
-def submit(rt, code):
-    """One tap on the modal's 使用 (both tap frames: the recognised modal, no banner, the field reads exactly ``code``,
-    使用 gold), then ``(outcome, banner text, frame)`` from the first banner whose text the PC's classification knows.
-    Never repeated; anything else stops with its frame."""
+def submit(rt, code, binding):
+    """One tap on the modal's 使用 (both tap frames: the account of ``binding`` still holds, the recognised modal, no
+    banner, the field reads exactly ``code``, 使用 gold), then ``(outcome, banner text, frame)`` from the first banner
+    whose text the PC's classification knows. Never repeated; anything else stops with its frame."""
     def accept(frame, recognize):
-        return (quiet(frame) and read_field(frame, recognize) == ("filled", code) and use_gold(frame) >= USE_GOLD
-                and banner_text(frame, recognize) is None)
+        # The binding on both tap frames, as daily and monthly check theirs (P4 review round 1, finding 2): a loss
+        # seen while the code was typed or during the cooldown wait means no submit.
+        return (binding.valid(rt) and quiet(frame) and read_field(frame, recognize) == ("filled", code)
+                and use_gold(frame) >= USE_GOLD and banner_text(frame, recognize) is None)
     if not pages.tap_on_page(rt, MODAL, USE, kind="modal", retry=False, accept=accept):
         return None
     start, frame = time.monotonic(), None
@@ -670,7 +672,7 @@ def redeem_all(rt, record, pending, binding) -> bool:
             remaining = USE_COOLDOWN_SECONDS - (time.monotonic() - last_use)
             if remaining > 0 and not rt.pause(remaining):
                 return False
-        result = submit(rt, code)
+        result = submit(rt, code, binding)
         last_use = time.monotonic()
         if result is None:
             return False

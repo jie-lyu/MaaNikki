@@ -415,6 +415,15 @@ class FlowTests(unittest.TestCase):
         self.assertEqual((game.touches.count("use"), rt.record), (1, {}))
         self.assertIn("确认游戏账号之后焦点变过（可能换了账号），兑换码「A」的结果没有记录", rt.logs[-1])
 
+    def test_a_focus_change_while_the_code_is_typed_stops_before_the_submit(self):
+        # P4 review round 1, finding 2: the binding checked before filling, lost while filling: the 使用 tap's frames
+        # check it too, so nothing is submitted and nothing recorded.
+        game = Game(["already_used"])
+        outcome, rt = play(game, ("A",), valid=lambda frame: frame is not CONFIRMED or not game.texts)
+        self.assertFalse(outcome)
+        self.assertEqual(game.texts, ["A"])  # typed
+        self.assertEqual((game.touches.count("use"), rt.record), (0, {}))  # never submitted, nothing recorded
+
     def test_only_the_classified_outcome_is_kept(self):
         game = Game(["already_used", "cooldown"])
         outcome, rt = play(game, ("A", "B"))
