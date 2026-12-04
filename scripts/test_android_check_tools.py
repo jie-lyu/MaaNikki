@@ -1,4 +1,5 @@
-"""The check tools themselves (scripts/android/check_seam.py, check_rust_cfg.py, upstream_tests.py): python -B scripts/test_android_check_tools.py
+"""The check tools themselves (scripts/android/check_seam.py, check_rust_cfg.py, upstream_tests.py, framework_state.py):
+python -B scripts/test_android_check_tools.py
 
 A check tool that passes when it should fail is worse than none: renames out of protected paths, paths with spaces,
 an explicit head, and comparisons where a test file ran nothing.
@@ -19,6 +20,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "android"))
 
 import check_rust_cfg  # noqa: E402
 import check_seam  # noqa: E402
+import framework_state  # noqa: E402
 import upstream_tests  # noqa: E402
 
 
@@ -263,6 +265,36 @@ class RunTests(unittest.TestCase):
             python, node = upstream_tests.test_files(Path(folder))
             self.assertEqual([path.name for path in python], ["test_a.py"])
             self.assertEqual([path.name for path in node], ["test_b.cjs"])
+
+
+class FrameworkStateTests(unittest.TestCase):
+    """framework_state: the real-framework tests' failure messages; the reporter never changes the child's outcome."""
+
+    def test_describe_takes_the_last_state_line(self):
+        stderr = "noise\nFRAMEWORK_STATE {\"a\": 1}\nmore\nFRAMEWORK_STATE {\"b\": [2, true]}\n"
+        self.assertEqual(framework_state.describe(stderr), 'framework state: {"b": [2, true]}')
+        self.assertIn("no framework state", framework_state.describe("Traceback ...\n"))
+        self.assertIn("no framework state", framework_state.describe(None))
+        self.assertIn("unreadable", framework_state.describe("FRAMEWORK_STATE {oops\n"))
+
+    def test_the_child_reports_bundles_and_ocr_files_on_stderr_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            ocr = repo / "resource" / "model" / "ocr"
+            ocr.mkdir(parents=True)
+            (ocr / "det.onnx").write_bytes(b"version https://git-lfs.github.com/spec/v1\noid sha256:0\n")
+            (ocr / "keys.txt").write_bytes(b"a\nb\n")
+            code = 'print("{\\"result\\": 1}")' + framework_state.CHILD
+            completed = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(repo)], capture_output=True,
+                                       text=True, encoding="utf-8", timeout=120, cwd=folder)
+        self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
+        self.assertEqual(completed.stdout.strip().splitlines(), ['{"result": 1}'])
+        text = framework_state.describe(completed.stderr)
+        state = json.loads(text.split(": ", 1)[1])
+        self.assertEqual(state["bundles"], {"resource": True, "resource_android": False})
+        self.assertEqual(state["ocr"]["resource"]["det.onnx"][1], True)  # a Git LFS pointer, not a model
+        self.assertEqual(state["ocr"]["resource"]["keys.txt"], [4, False])
+
 
 if __name__ == "__main__":
     unittest.main()

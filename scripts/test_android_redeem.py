@@ -823,18 +823,22 @@ class FrameworkTests(unittest.TestCase):
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
         # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
-        completed = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT)],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        completed = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                    FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
                                    capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                    cwd=tempfile.gettempdir())
         self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
         out = json.loads(completed.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(completed.stderr)
         kinds = {name: (value["kind"], value["title"]) for name, value in out.items()}
         self.assertEqual(kinds, {"menu": ("page", "美鸭梨"), "settings image": ("page", "设置"),
                                  "other faded": ("page", "设置"), "other scrolled": ("page", "设置"),
                                  "reset under the row": ("page", "设置"), "modal empty": ("modal", "兑换奖励"),
                                  "modal focused": ("modal", "兑换奖励"), "modal typed": ("modal", "兑换奖励"),
                                  "modal banner": ("unknown", ""), "success layer": ("unknown", ""),
-                                 "layer": ("unknown", "")})
+                                 "layer": ("unknown", "")}, state)
         # The gear only on the menu, where the survey tapped (633,668).
         self.assertEqual(out["menu"]["gear"], [[633, 667], None])
         self.assertEqual([name for name, value in out.items() if value["gear"]], ["menu"])

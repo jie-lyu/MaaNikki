@@ -671,13 +671,17 @@ class FrameworkTests(unittest.TestCase):
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
-        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT)],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                 FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
                                 capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                 cwd=tempfile.gettempdir())
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result.stderr)
         (kind_a, spaced), (kind_b, joined) = outcome["mail_title_spaced"], outcome["mail_title_joined"]
-        self.assertEqual((kind_a, kind_b), ("page", "page"))
+        self.assertEqual((kind_a, kind_b), ("page", "page"), state)
         self.assertTrue(pages.same_title(spaced, joined), (spaced, joined))
         self.assertTrue(pages.is_page(Screen("page", title=spaced), mailbox.MAIL))
 

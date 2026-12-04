@@ -1160,17 +1160,21 @@ class FrameworkTests(unittest.TestCase):
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
         with tempfile.TemporaryDirectory() as folder:
-            result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT),
+            sys.path.insert(0, str(ROOT / "scripts" / "android"))
+            import framework_state  # noqa: E402
+            result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                     FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT),
                                      folder], capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                     cwd=folder)
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         self.assertEqual(len(result.stdout.strip().splitlines()), 1, "a native log line reached stdout")
         outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result.stderr)
         # Risk 162: OCR ran (cwd is the frame folder) and MaaFramework wrote nothing: no maafw.log, no on_error, no
         # vision draws, in the working directory or anywhere under it.
         self.assertEqual(outcome["files"], ["hud.png", "page.png"])
         self.assertEqual(outcome["results"], [["hud.png", "hud", True], ["page.png", "page", True],
-                                              ["hud.png", "hud", True]])
+                                              ["hud.png", "hud", True]], state)
         self.assertEqual(outcome["built"], 1)
         self.assertEqual(outcome["freed"], [True] * 5)
         self.assertEqual(outcome["destroyed"],

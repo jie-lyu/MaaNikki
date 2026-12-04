@@ -750,14 +750,18 @@ class FrameworkTests(unittest.TestCase):
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
         # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
-        result_ = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT)],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        result_ = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                  FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
                                  capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                  cwd=tempfile.gettempdir())
         self.assertEqual(result_.returncode, 0, result_.stderr[-2000:])
         outcome = json.loads(result_.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result_.stderr)
         menu, page, filled = outcome["menu"], outcome["dig"], outcome["dig slot 1 filled"]
         # The menu: exactly 美鸭梨, the entry's label found where the saved frame shows it, nothing in the way.
-        self.assertEqual((menu["kind"], menu["title"]), ("page", "美鸭梨"))
+        self.assertEqual((menu["kind"], menu["title"]), ("page", "美鸭梨"), state)
         self.assertLessEqual(max(abs(menu["taps"]["entry"][0] - 379), abs(menu["taps"]["entry"][1] - 359)), 6)
         self.assertEqual(menu["words"], [])
         self.assertEqual(menu["refused"], {"back": [None, None], "entry": [None, None]})

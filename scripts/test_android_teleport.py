@@ -1600,17 +1600,21 @@ class FrameworkTests(unittest.TestCase):
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
         # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
-        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT), COMPOSE],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                 FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT), COMPOSE],
                                 capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                 cwd=tempfile.gettempdir())
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         out = json.loads(result.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result.stderr)
         none2 = [None, None]
         for name in ("xinghai default", "xinghai max"):
             with self.subTest(frame=name):
                 value = out[name]
                 self.assertEqual((value["kind"], value["title"], value["state"], value["region"], value["card"]),
-                                 ("page", "地图", "map", "星海", ["not_rung", None]))
+                                 ("page", "地图", "map", "星海", ["not_rung", None]), state)
                 self.assertEqual((value["title_tap"], value["title_guards"]), ([1094, 98], none2))
                 self.assertEqual(value["zoom_in"], [365, 668])
                 self.assertEqual((value["pillar"], value["pillar_guards"]), ([725, 320], none2))

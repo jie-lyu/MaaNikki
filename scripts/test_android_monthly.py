@@ -1029,16 +1029,20 @@ class FrameworkTests(unittest.TestCase):
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
         # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
-        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT)],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                 FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
                                 capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                 cwd=tempfile.gettempdir())
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result.stderr)
         hud, covered = outcome.pop("hud"), outcome.pop("hud with paid label over the shortcut")
         shifted = outcome.pop("hud with 共鸣 moved right")
-        self.assertLessEqual(abs(shifted["plans"]["monthly"][0] - 800), 6)  # the entry is still found ...
+        self.assertLessEqual(abs(shifted["plans"]["monthly"][0] - 800), 6, state)  # the entry is still found ...
         self.assertEqual(shifted["refused"]["monthly"], "共鸣")              # ... and refused
-        self.assertEqual(hud["refused"], {"menu": None, "monthly": None, "shop": None})  # 共鸣 is not in the way
+        self.assertEqual(hud["refused"], {"menu": None, "monthly": None, "shop": None}, state)  # 共鸣 not in the way
         # Every control exposed: planned on its verified artwork (the tap region's centre in the icon above the
         # label found; the duck's below its eyes).
         self.assertEqual(hud["exposed"]["menu"], [70, 58])

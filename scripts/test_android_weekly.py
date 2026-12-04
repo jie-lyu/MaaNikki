@@ -1850,18 +1850,23 @@ class Framework30Tests(unittest.TestCase):
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
-        completed = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK_30, str(ROOT)],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        completed = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                    FRAMEWORK_CHECK_30 + framework_state.CHILD, str(ROOT)],
                                    capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                    cwd=tempfile.gettempdir())
         self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
         outcome = json.loads(completed.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(completed.stderr)
         loading, dimmed, page = outcome["loading"], outcome["dimmed"], outcome["shop"]
         # The loading picture: nothing at all recognised, so only waited through (LOADING_WAIT), never decided on.
-        self.assertEqual((loading["kind"], loading["view"], loading["nothing"]), ("unknown", "pending", True))
+        self.assertEqual((loading["kind"], loading["view"], loading["nothing"]), ("unknown", "pending", True),
+                         state)
         # The dimmed HUD: positively a HUD fading (the duck, not lit), waited through only within OPENING_FADE.
         self.assertEqual((dimmed["kind"], dimmed["view"], dimmed["fading"], dimmed["duck"]),
-                         ("unknown", "other", True, True))
-        self.assertEqual((page["kind"], page["title"], page["view"]), ("page", "商城", "absent"))
+                         ("unknown", "other", True, True), state)
+        self.assertEqual((page["kind"], page["title"], page["view"]), ("page", "商城", "absent"), state)
         self.assertEqual(page["labels"], [111, 204, 295, 386, 476, 567])  # the six rail labels (not 2ND)
         self.assertEqual((page["exact"], page["column_state"]), (True, "absent"))
         self.assertEqual(page["gaps_unread"], [])
@@ -1886,13 +1891,17 @@ class FrameworkTests(unittest.TestCase):
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
         # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
-        completed = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT)],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        completed = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                    FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
                                    capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                    cwd=tempfile.gettempdir())
         self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
         outcome = json.loads(completed.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(completed.stderr)
         self.assertEqual({name: (value["kind"], value["title"]) for name, value in outcome.items()},
-                         {name: ("page", "商城") for name in outcome})
+                         {name: ("page", "商城") for name in outcome}, state)
         self.assertEqual({name: value["cards"] for name, value in outcome.items()}, {
             "list end": {"芳馨赠礼": ["sold_out", "免费", True, [0, 1]],
                          "星实置业之礼": ["sold_out", "免费", True, [0, 1]]},

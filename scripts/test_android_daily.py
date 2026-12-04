@@ -1288,11 +1288,15 @@ class FrameworkTests(unittest.TestCase):
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
         # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
-        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT), COMPOSE],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                 FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT), COMPOSE],
                                 capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                 cwd=tempfile.gettempdir())
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         out = json.loads(result.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result.stderr)
         L, C, N = daily.LIT, daily.CLAIMED, daily.LOCKED
         self.assertEqual({name: out[name].get("view") for name in PAGES},
                          {"zhaoxi lit": ["zhaoxi", 100, [L, N, N, N, N], None],
@@ -1301,7 +1305,7 @@ class FrameworkTests(unittest.TestCase):
                           # session 3c: the preview over the pointer, the score covered
                           "zhaoxi claimed preview": ["zhaoxi", None, [C, N, N, N, N], 0],
                           "xinghai": ["xinghai", 0, [N] * 5, None], "zhaoxi none": ["zhaoxi", 0, [N] * 5, None],
-                          "mixed": None})
+                          "mixed": None}, state)
         for name in PAGES:
             with self.subTest(name=name):
                 value = out[name]

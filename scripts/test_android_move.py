@@ -2219,12 +2219,16 @@ class FrameworkTests(unittest.TestCase):
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
             return
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
-        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK, str(ROOT)],
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                 FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
                                 capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
                                 cwd=tempfile.gettempdir())
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         outcome = json.loads(result.stdout.strip().splitlines()[-1])
-        self.assertEqual(outcome["hud"], ["hud", ""])
+        state = framework_state.describe(result.stderr)
+        self.assertEqual(outcome["hud"], ["hud", ""], state)
         self.assertEqual(outcome["starsea tracker"], ["hud", ""])  # 星海: the quest name alone, real OCR
         self.assertEqual(outcome["starsea tracker/tracker"], [["登上鸣鸣列车"], True])
         self.assertEqual(outcome["hud/tracker"], [[], False])
