@@ -81,7 +81,10 @@ class FakeShellController:
 
     def post_shell(self, command, timeout):
         self.commands.append(command)
-        output = next((value for key, value in self.outputs.items() if key in command), None)
+        # The focus reading also runs pidof for the game's process instance (android.target.FOCUS_READING, step P4):
+        # its scripted answer is the focus one (with no instance line: an unreadable instance, which changes nothing).
+        keys = sorted(self.outputs, key=lambda key: key != "mCurrentFocus")
+        output = next((self.outputs[key] for key in keys if key in command), None)
         return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=output is not None, get=lambda: output))
 
 

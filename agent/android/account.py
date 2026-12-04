@@ -187,8 +187,11 @@ class Binding:
         """The focus generation and device epoch of the binding frame are still the current ones; inputs sent since do
         not matter (step P4, docs/android-p4-comparison.md: since step P2 rt._frame_still_valid also requires no input
         since the frame, which voided every binding at the first tap after it). The binding frame never authorises a
-        touch; in-game taps do not change the account; an account change needs an app restart, which changes the focus
-        generation or the epoch; and every tap still needs its own current deciding frame (_frame_still_valid).
+        touch; in-game taps do not change the account; an account change needs either a restart of the game's process,
+        which advances the epoch (DeviceInputState.observed_instance, review round 1 of P4, finding 1), or the game's
+        title/login sequence in the same process (after its 「重复登录提醒」, a stop screen, or a logout), which a task
+        sees as frames it does not accept (plan risk 187); a pause for focus changes the generation and the epoch; and
+        every tap still needs its own current deciding frame (_frame_still_valid).
 
         rt._frame_still_valid(frame) is this check plus the input count, so asking it first changes nothing on
         AndroidRuntime (true there implies the marks check); it keeps the task tests' stand-in runtimes, which model a

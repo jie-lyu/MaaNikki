@@ -43,6 +43,29 @@ def focused_package(output: str | None) -> str | None:
     return packages.pop() if len(packages) == 1 else None
 
 
+# The focus reading also names the game's process instance, in the same shell call (step P4, review round 1, finding
+# 1): each pid of the package with its start time (field 22 of /proc/<pid>/stat, clock ticks since boot).
+FOCUS_READING = (f"dumpsys window | grep mCurrentFocus; "
+                 f"echo __game=$(for p in $(pidof {GAME_PACKAGE}); do echo $p:$(cut -d' ' -f22 /proc/$p/stat); done)")
+
+
+def game_instance(output: str | None):
+    """The game's process instance from FOCUS_READING: a sorted tuple of (pid, start time or None), () when no
+    process runs, None when it cannot be read (no __game line, or a part that is not pid:start)."""
+    if output is None:
+        return None
+    lines = [line.strip() for line in output.splitlines() if line.strip().startswith("__game=")]
+    if len(lines) != 1:
+        return None
+    instance = []
+    for part in lines[0][len("__game="):].split():
+        pid, colon, start = part.partition(":")
+        if not colon or not pid.isdigit() or (start and not start.isdigit()):
+            return None
+        instance.append((int(pid), int(start) if start else None))
+    return tuple(sorted(instance))
+
+
 def process_state(output: str | None) -> bool | None:
     """From `pidof <package>; echo __exit=$?`: True when a numeric pid is reported, False when pidof confirmed
     there is none, None when the result cannot be read (it then says nothing about the game)."""
@@ -351,9 +374,12 @@ class AndroidTarget:
             # Only the process that owns Android input reads focus: a reading elsewhere would advance an epoch
             # that the owner never sees. Raises UnsupportedInput when another agent owns it.
             state.claim()
-            package = focused_package(self._shell("dumpsys window | grep mCurrentFocus"))
+            output = self._shell(FOCUS_READING)
+            package = focused_package(output)
             if package != GAME_PACKAGE:
                 state.observed_loss()
+            # A different game process (a restart: another account may be logged in) makes earlier frames stale.
+            state.observed_instance(game_instance(output))
             return package
 
     def touch_snapshot(self, timeout_s: float | None = None) -> TouchSnapshot | None:

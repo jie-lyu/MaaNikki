@@ -111,6 +111,7 @@ class DeviceInputState:
         self.last_lift = None
         self.lifts_outstanding = False
         self.parent_exited = False
+        self.game_instance = None  # the game process instance last read (android.target.game_instance)
         self._marks = {}
         self._owner = None
 
@@ -234,6 +235,17 @@ class DeviceInputState:
     def observed_loss(self):
         with self.lock:
             self.epoch += 1
+
+    def observed_instance(self, instance):
+        """The game's process instance as just read (None: unreadable, changes nothing): a different one than last
+        seen (a restart, or the first sight of a running game) advances the epoch like a loss of focus, so frames and
+        account bindings from before it are stale (step P4, review round 1, finding 1)."""
+        if instance is None:
+            return
+        with self.lock:
+            if instance != self.game_instance:
+                self.game_instance = instance
+                self.epoch += 1
 
     def mark_if_unchanged(self, frame, generation, epoch, touch=None, inputs=None, capture=None) -> bool:
         """Record the frame's (focus generation, epoch), the device's touch reading taken right before it was

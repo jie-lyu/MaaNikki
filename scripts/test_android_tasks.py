@@ -322,12 +322,8 @@ class RedeemSourceTests(unittest.TestCase):
                          [("MaaNikki_RedeemCodes_Online",), ("MaaNikki_RedeemCodes_Extra",)])
 
 
-class BindingAfterInputTests(FreshAndroidState):
-    """account.Binding.valid compares only the binding frame's focus generation and device epoch (step P4, approved:
-    docs/android-p4-comparison.md section 2.4): inputs since do not void it, a focus or epoch change does. Step P2's
-    rule (_frame_still_valid also requires no input since the frame) stays in force for every tap's own frames. On
-    the real runtime (AndroidRuntime._frame_still_valid and the real input state, not the tests' always-valid stand-in)
-    the 朝夕心愿 and 奇迹之旅 claims reach their claim tap after the taps from the HUD to their page."""
+class BindingHelpers:
+    """A real runtime, a binding told on a marked frame, and a stand-in claim tap that records what reached it."""
 
     def runtime(self):
         from android.runtime import AndroidRuntime
@@ -341,6 +337,26 @@ class BindingAfterInputTests(FreshAndroidState):
         frame = np.zeros((4, 4, 3), np.uint8)
         self.state.mark(frame, 0, SimpleNamespace(state="none", boot_id="b", latest=1))
         return account.Binding("0123456789abcdef", frame)
+
+    def reach(self, flow, call):
+        """``call()`` with ``flow.pages.tap_on_page`` recording whether the claim tap was reached and the binding
+        held there; the stand-in tap reports a stop before sending (nothing goes out)."""
+        reached = []
+
+        def tap_on_page(rt, title, node, **kwargs):
+            reached.append((node, self.pending.binding.valid(rt), callable(kwargs.get("accept"))))
+            return False
+        with patch.object(flow.pages, "tap_on_page", tap_on_page):
+            call()
+        return reached
+
+
+class BindingAfterInputTests(BindingHelpers, FreshAndroidState):
+    """account.Binding.valid compares only the binding frame's focus generation and device epoch (step P4, approved:
+    docs/android-p4-comparison.md section 2.4): inputs since do not void it, a focus or epoch change does. Step P2's
+    rule (_frame_still_valid also requires no input since the frame) stays in force for every tap's own frames. On
+    the real runtime (AndroidRuntime._frame_still_valid and the real input state, not the tests' always-valid stand-in)
+    the 朝夕心愿 and 奇迹之旅 claims reach their claim tap after the taps from the HUD to their page."""
 
     def test_inputs_keep_the_binding_and_a_focus_or_epoch_change_voids_it(self):
         rt = self.runtime()
@@ -358,18 +374,6 @@ class BindingAfterInputTests(FreshAndroidState):
         self.assertFalse(binding.valid(rt))
         unmarked = type(binding)(binding.key, np.zeros((4, 4, 3), np.uint8))
         self.assertFalse(unmarked.valid(rt))  # a frame without marks is never current
-
-    def reach(self, flow, call):
-        """``call()`` with ``flow.pages.tap_on_page`` recording whether the claim tap was reached and the binding
-        held there; the stand-in tap reports a stop before sending (nothing goes out)."""
-        reached = []
-
-        def tap_on_page(rt, title, node, **kwargs):
-            reached.append((node, self.pending.binding.valid(rt), callable(kwargs.get("accept"))))
-            return False
-        with patch.object(flow.pages, "tap_on_page", tap_on_page):
-            call()
-        return reached
 
     def test_a_zhaoxi_claim_reaches_its_tap_after_the_taps_to_its_page(self):
         from android import daily
@@ -404,6 +408,80 @@ class BindingAfterInputTests(FreshAndroidState):
                 rt._focus_generation = 1
                 with self.assertRaises(monthly.Stop):
                     self.reach(monthly, lambda: monthly.claim(rt, monthly.TASK, self.pending))
+
+
+class GameInstanceTests(BindingHelpers, FreshAndroidState):
+    """A restart of the game (same package, another process: another account may be logged in) advances the device
+    epoch on the focus reading that sees it (step P4, review round 1, finding 1; the reading names the process in the
+    same shell call), so frames and account bindings from the old process are stale."""
+
+    @staticmethod
+    def focus(pid, start):
+        from test_android_backend import FOCUS_GAME
+        return FOCUS_GAME + f"__game={pid}:{start}\n"
+
+    def target(self, output):
+        from android.target import AndroidTarget
+        from test_android_backend import INFO, FakeShellController
+        controller = FakeShellController({"mCurrentFocus": output})
+        return AndroidTarget(INFO, controller), controller
+
+    def test_the_reading_parses_the_instance(self):
+        from android.target import FOCUS_READING, game_instance
+        self.assertIn("mCurrentFocus", FOCUS_READING)
+        self.assertIn("pidof com.papegames.infinitynikki", FOCUS_READING)
+        self.assertEqual(game_instance("x\n__game=4321:900 1234:800\n"), ((1234, 800), (4321, 900)))
+        self.assertEqual(game_instance("__game=1234:\n"), ((1234, None),))  # start time unreadable
+        self.assertEqual(game_instance("__game=\n"), ())  # no process
+        for unreadable in (None, "", "mCurrentFocus=x\n", "__game=12a:3\n", "__game=12\n", "__game=1:2\n__game=1:2\n"):
+            with self.subTest(output=unreadable):
+                self.assertIsNone(game_instance(unreadable))
+
+    def test_a_new_process_advances_the_epoch_and_nothing_else_does(self):
+        target, controller = self.target(self.focus(1234, 800))
+        self.assertTrue(target.foreground())
+        self.assertEqual(self.state.epoch, 1)  # the first sight of a running game
+        self.assertTrue(target.foreground())
+        self.assertEqual(self.state.epoch, 1)  # the same process: unchanged
+        from test_android_backend import FOCUS_GAME
+        controller.outputs["mCurrentFocus"] = FOCUS_GAME  # no instance line (unreadable): unchanged
+        self.assertTrue(target.foreground())
+        self.assertEqual(self.state.epoch, 1)
+        controller.outputs["mCurrentFocus"] = self.focus(1234, 801)  # pid reused, another start: another process
+        self.assertTrue(target.foreground())
+        self.assertEqual(self.state.epoch, 2)
+        controller.outputs["mCurrentFocus"] = self.focus(4321, 900)
+        self.assertTrue(target.foreground())
+        self.assertEqual(self.state.epoch, 3)
+        self.assertTrue(all("__game=" in command for command in controller.commands))  # one shell call per reading
+        self.assertEqual(len(controller.commands), 5)
+
+    def test_after_a_restart_the_old_binding_is_void_and_no_claim_tap_or_record_follows(self):
+        from android import daily, monthly
+        rt = self.runtime()
+        target, controller = self.target(self.focus(1234, 800))
+        self.assertTrue(target.foreground())  # account A's game process
+        frame = np.zeros((4, 4, 3), np.uint8)
+        with tempfile.TemporaryDirectory() as root:
+            binding = self.told()  # A told on the HUD of that process
+            self.state.sent_input()  # the taps to the page
+            self.assertTrue(binding.valid(rt))
+            controller.outputs["mCurrentFocus"] = self.focus(4321, 900)  # the game restarted (B may be logged in)
+            self.assertTrue(target.foreground())  # still the game's package in front
+            self.assertFalse(binding.valid(rt))
+            self.pending = daily.PendingClaims(root, binding)
+            before = daily.View(daily.ZHAOXI, 100, (daily.LIT,) + (daily.LOCKED,) * 4)
+            self.pending = monthly.PendingClaims(root, binding)
+            view = monthly.View(monthly.TASK, "enabled", .9)
+            # A claim tap would raise AssertionError, which assertRaises(Stop) does not take.
+            with patch.object(monthly, "look", return_value=("view", view, frame, None, None)), \
+                    patch.object(monthly.pages, "tap_on_page", side_effect=AssertionError("claim tap")), \
+                    patch.object(daily.pages, "tap_on_page", side_effect=AssertionError("claim tap")):
+                with self.assertRaises(monthly.Stop):
+                    monthly.claim(rt, monthly.TASK, self.pending)
+                with self.assertRaises(daily.Stop):
+                    daily.claim(rt, daily.ZHAOXI, 0, before, daily.PendingClaims(root, binding))
+            self.assertEqual([p for p in Path(root).rglob("*") if p.is_file()], [])  # A's records untouched
 
 
 if __name__ == "__main__":
