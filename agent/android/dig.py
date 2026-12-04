@@ -1,9 +1,11 @@
-"""美鸭梨挖掘 (MaaNikki_Dig) on the Android client, first version: open the dig page, read the queue, report, go back.
+"""美鸭梨挖掘 (MaaNikki_Dig) on the Android client: open the dig page, read the queue, report it (an empty or a digging
+queue is a success), or tap 一键收获 once and stop; else go back.
 
 HUD -> 美鸭梨 menu (a strict tap on the duck) -> the menu's 「美鸭梨挖掘」 entry -> the dig page, recognised by its own
 title (exactly 「美鸭梨挖掘」) and the 「挖掘队列」 header with a readable counter -> read the queue on two fresh frames at
 least SETTLE_SECONDS apart -> back to the HUD (strict back-arrow taps). Nothing on the dig page is ever tapped except its
-back arrow: never 再次挖掘, the page's 挖掘 button, 选择物资, the hour pills or 消耗. The PC flow (Gameplay.dig) is not
+back arrow and, on a finished queue, 一键收获 (below): never 再次挖掘, the page's 挖掘 button, 选择物资, the hour pills or
+消耗. The game account is told on the HUD before the duck (account.identify, nothing sent); only the harvest needs it. The PC flow (Gameplay.dig) is not
 used: it taps the gather check mark and, by default, 再次挖掘, and reports the dig targets to the statistics service;
 none of that runs here (this module does not import the statistics code). The PC's options (DigRepeat) are not read:
 an Android start submits empty options.
@@ -16,11 +18,22 @@ the counter 「(0/4)」 ~[1162,107,62,23], two empty slots and two locked ones (
 centre holds 「！选择物资」 [780,406,109,32], 「消耗」 [809,533,52,26], hour pills (OCR reads 「小时」 under two of them) and
 the 「挖掘」 button, its label read as a row of its own at [797,639,73,39]. That frame's queue was empty.
 
-The queue counts as empty only when, on both frames, the counter reads 0 of 4 (the surveyed four-slot layout), no
-harvest-like word (收获, 领取, 再次挖掘, ...) is read anywhere on the frame and every slot looks plain (dark, or the grey
-lock: no icon); a dig-page frame on the way back with a counter above 0 or harvest-like text overturns that (Later).
-Anything else (a running or finished dig, never seen on the device yet) is reported without any tap: harvesting is
-not implemented on Android, the slots must be collected by hand, and the frame is saved for the later survey.
+The queue is classified on each frame by its whole evidence only (classify; game 3.0.1 frames of 2026-12-05):
+- empty: the counter reads 0 of 4 (the surveyed four-slot layout), no harvest-like word (收获, 领取, 再次挖掘, ...)
+  anywhere, no countdown, no 一键收获, every slot plain (dark, or the grey lock: no icon);
+- digging (p7/s6-0224, 02:29): n of 4 with n > 0, a time left (H:MM:SS) under at least one slot and none elsewhere in
+  the column, nothing harvest-like, no 一键收获: reported with the longest time left, a success;
+- harvestable (p7/s4-0104, 01:05): n of 4 with n > 0, the round 一键收获 button's caption once in its place, nothing
+  else harvest-like, no countdown.
+Empty and digging count only when two reads agree; a dig-page frame on the way back that contradicts them overturns
+the outcome (Later). Anything else is reported without any tap and its frame saved for the survey, unfinished.
+
+The harvest (harvest): one tap on the 一键收获 icon (tap_harvest: pages.tap_on_layer with the page's whole state on
+both tap frames, the point verified on each, the shared forbidden words and DIG_WORDS checked around the whole button,
+the caption's own row excepted), only for an account told at the start whose record (PendingHarvest, written before
+the tap) holds no unlanded harvest. The game's answer to that tap has never been seen on this client, so the task saves
+the next frames and stops there by design as unfinished: it never taps 确认收获, 再次挖掘 or anything after it. This step
+can only be verified on the device after the dig running on 2026-12-05 finishes (about 21:40).
 
 Every tap goes through the shared strict helpers (pages.tap_duck for the duck, pages.tap_on_page with retry=False for
 the menu entry and the back arrows: decided and confirmed on fresh focus-checked frames, the shared forbidden words)
@@ -34,13 +47,14 @@ words) goes to the saved diagnostics only. No BACK key.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import time
 
 import cv2
 
-from android import actions, pages
+from android import actions, claim_records, pages
+from android.claim_records import RecordError
 
 MENU, DIG = "美鸭梨", "美鸭梨挖掘"
 MENU_DIG = "MaaNikki_Android_MenuDig"
@@ -48,7 +62,9 @@ QUEUE_HEADER = "MaaNikki_Android_DigQueueHeader"
 QUEUE_COUNT = "MaaNikki_Android_DigQueueCount"
 DIG_WORDS = "MaaNikki_Android_DigWords"
 HARVEST_LIKE = "MaaNikki_Android_DigHarvestLike"
-NODES = (MENU_DIG, QUEUE_HEADER, QUEUE_COUNT, DIG_WORDS, HARVEST_LIKE)
+COUNTDOWN = "MaaNikki_Android_DigCountdown"
+HARVEST_ALL = "MaaNikki_Android_DigHarvestAll"  # the name scripts/android/probe.py's survey target reads it by
+NODES = (MENU_DIG, QUEUE_HEADER, QUEUE_COUNT, DIG_WORDS, HARVEST_LIKE, COUNTDOWN, HARVEST_ALL)
 # The shared 「恭喜获得」 layer's texts (android_monthly.json): positive evidence that a frame is no mere transition.
 LAYER_TITLE, LAYER_HINT = "MaaNikki_Android_RewardLayerTitle", "MaaNikki_Android_RewardLayerHint"
 
@@ -64,6 +80,31 @@ SETTLE_SECONDS = 1.0
 OPEN_WAIT = 5
 TRANSITION_ALLOWANCE = 1.5
 BACK_STEPS = 4
+
+# A queue still digging (p7/s6-0224, 02:29, game 3.0.1): the counter 「(4/4)」, every filled slot's icon with its time
+# left under it, 「19:10:52」 read by COUNTDOWN at y 221/315/410/506 (box centres 33-35 px below the slot centres), no
+# 一键收获 and no harvest-like text. A countdown counts only centred COUNTDOWN_BELOW px below a slot, one per slot.
+COUNTDOWN_TEXT = re.compile(r"^(\d{1,2}):([0-5]\d):([0-5]\d)$")
+COUNTDOWN_BELOW = (22, 46)
+# A finished queue (p7/s4-0104, 01:05): 「(4/4)」, no countdown, and the round 一键收获 button at the bottom right;
+# its caption reads 「键收获」 ([1166,661,83,35] on the full frame, [1168,664,81,30] in HARVEST_ALL's roi: its top and
+# left vary with whether 「一」 is read, its right and bottom edges do not). The button is tapped on its round icon
+# (centre ~(1197,636), ~33 px in radius), HARVEST_FROM_LABEL from the caption box's bottom-right corner, as the probe's
+# survey target aims (scripts/android/probe.py harvest_aim); the point must lie within CONFIRM_TOLERANCE of
+# HARVEST_POINT on both tap frames. Its guard box is the icon's square joined with the caption box.
+HARVEST_LABEL = re.compile(r"^一?键收获$")
+HARVEST_POINT = (1197, 636)
+HARVEST_FROM_LABEL = (52, 60)
+HARVEST_HALF = 33
+OWN_ROW_EDGE = 8  # a whole-frame row is the caption's own only with every box edge within this of HARVEST_ALL's box
+# After the harvest tap: frames saved this many seconds apart (the first right after the tap's own pause), then stop.
+AFTER_HARVEST_GAPS = (0, 1.5, 1.5)
+# Per game account (android.account.record_path): the harvest tap sent and not yet seen to have landed (a later run
+# that reads the queue empty or digging again clears it). Written right before the tap (RecordError: no tap).
+PENDING_NAME = "dig_pending.json"
+HARVEST_KEY = "harvest_all"
+PENDING_BROKEN = ("美鸭梨挖掘的安卓收获记录（数据目录里的 config/android/accounts/<账号>/dig_pending.json）读不出或写不进去；"
+                  "确认游戏里的挖掘已经收获过之后，删掉这个文件就会重置")
 
 
 class Stop(Exception):
@@ -114,19 +155,27 @@ def _bright(frame, centre) -> float:
     return float((value > SLOT_BRIGHT_V).mean())
 
 
+EMPTY, RUNNING, HARVEST, UNKNOWN = "empty", "running", "harvest", "unknown"
+SETTLED = (EMPTY, RUNNING)  # the outcomes reported as such only when two reads agree (inspect)
+
+
 @dataclass(frozen=True)
 class View:
     """The dig page on one frame: the queue counter (None: not read, only on the way back), the harvest-like texts
-    read anywhere, the slots (1-based) that do not look plain."""
+    read anywhere, the slots (1-based) that do not look plain, ``kind`` (EMPTY, RUNNING, HARVEST or UNKNOWN: classify),
+    ``left`` the longest time left read under a slot in seconds (RUNNING only) and ``button`` the 一键收获 caption's
+    box (HARVEST only)."""
     count: int | None
     total: int | None
     harvest: tuple
     busy_slots: tuple
+    kind: str = UNKNOWN
+    left: int | None = None
+    button: tuple | None = None
 
     @property
     def empty(self) -> bool:
-        # Only the surveyed layout counts as empty: four slots (SLOTS), so a total other than 4 is never empty.
-        return self.count == 0 and self.total == len(SLOTS) and not self.harvest and not self.busy_slots
+        return self.kind == EMPTY
 
     def _counter(self) -> list:
         return [] if self.count is None else [f"队列 {self.count}/{self.total}"]
@@ -138,6 +187,8 @@ class View:
             parts.append("读到「" + "」「".join(self.harvest) + "」")
         if self.busy_slots:
             parts.append("第 " + "、".join(map(str, self.busy_slots)) + " 格不是空的")
+        if self.left is not None:
+            parts.append(f"剩余 {clock(self.left)}")
         return "，".join(parts)
 
     def summary(self) -> str:
@@ -148,6 +199,11 @@ class View:
         if self.busy_slots:
             parts.append("第 " + "、".join(map(str, self.busy_slots)) + " 格不是空的")
         return "，".join(parts)
+
+
+def clock(seconds: int) -> str:
+    """``seconds`` as the game shows a time left (H:MM:SS), built from the parsed numbers, not from OCR text."""
+    return f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
 
 
 def dig_page(screen) -> bool:
@@ -165,16 +221,124 @@ def read_count(recognize):
     return (count, total) if 0 <= count <= total <= 8 and total > 0 else None
 
 
+def _box_rows(result) -> list:
+    """``(text, box)`` of every row an OCR result read (none on a miss); a row without a four-number box is kept with
+    an empty box, so that it can never pass for a row in a given place."""
+    if not getattr(result, "hit", False):
+        return []
+    rows = []
+    for row in pages._rows(result):
+        box = [int(v) for v in getattr(row, "box", None) or []]
+        rows.append((str(getattr(row, "text", "") or ""), box if len(box) == 4 else []))
+    return rows
+
+
+def countdowns(result) -> list | None:
+    """The times left (seconds) read by COUNTDOWN, one per slot, each centred COUNTDOWN_BELOW px below a slot; None
+    when any row read is not such a time in such a place, or two fall under one slot. [] on a miss."""
+    seen, slots = [], set()
+    for text, box in _box_rows(result):
+        match = COUNTDOWN_TEXT.match(re.sub(r"\s", "", text))
+        if match is None or not box:
+            return None
+        centre_x, centre_y = box[0] + box[2] / 2, box[1] + box[3] / 2
+        slot = next((index for index, (x, y) in enumerate(SLOTS)
+                     if abs(centre_x - x) <= SLOT_HALF * 2 and COUNTDOWN_BELOW[0] <= centre_y - y <= COUNTDOWN_BELOW[1]),
+                    None)
+        if slot is None or slot in slots:
+            return None
+        slots.add(slot)
+        hours, minutes, seconds = (int(group) for group in match.groups())
+        seen.append(hours * 3600 + minutes * 60 + seconds)
+    return seen
+
+
+def harvest_aim(label) -> tuple[list[int], list[int]]:
+    """``(point, guard box)`` for the 一键收获 caption box ``label``: the point on the round icon above it
+    (HARVEST_FROM_LABEL from the box's bottom-right corner) and the icon's square joined with the caption box."""
+    x, y, w, h = label
+    px, py = x + w - HARVEST_FROM_LABEL[0], y + h - HARVEST_FROM_LABEL[1]
+    half = HARVEST_HALF
+    icon = [px - half, py - half, 2 * half + 1, 2 * half + 1]
+    x0, y0 = min(x, icon[0]), min(y, icon[1])
+    return [px, py], [x0, y0, max(x + w, icon[0] + icon[2]) - x0, max(y + h, icon[1] + icon[3]) - y0]
+
+
+def own_row(text: str, box, label) -> bool:
+    """Whether a row read on the whole frame is the 一键收获 caption itself: wholly that caption (whitespace aside) in
+    the caption's place (every edge within OWN_ROW_EDGE of ``label``, HARVEST_ALL's box). A merged row or another word
+    over the caption is never its own."""
+    if HARVEST_LABEL.fullmatch(re.sub(r"\s", "", text)) is None or len(box) != 4 or label is None:
+        return False
+    edges = lambda b: (b[0], b[1], b[0] + b[2], b[1] + b[3])  # noqa: E731
+    return all(abs(a - b) <= OWN_ROW_EDGE for a, b in zip(edges(box), edges(label)))
+
+
+def harvest_button(result) -> list | None:
+    """The 一键收获 caption's box when HARVEST_ALL read it exactly once and the icon's point lies within
+    actions.CONFIRM_TOLERANCE of HARVEST_POINT; else None."""
+    rows = _box_rows(result)
+    if len(rows) != 1 or not rows[0][1]:
+        return None
+    point, _guard = harvest_aim(rows[0][1])
+    return rows[0][1] if actions._near(point, list(HARVEST_POINT)) else None
+
+
+def classify(counted, harvest_rows, timers, buttons, busy) -> tuple[str, int | None, list | None]:
+    """``(kind, left, button)`` of a queue read on one frame (``counted``: read_count; ``harvest_rows``, ``timers``,
+    ``buttons``: the HARVEST_LIKE, COUNTDOWN and HARVEST_ALL results; ``busy``: busy_slots). Only the surveyed
+    four-slot layout is ever classified, and each kind only on its whole evidence:
+    EMPTY: 0 of 4, nothing harvest-like, no countdown, no 一键收获, every slot plain (the 2.11 frame);
+    RUNNING: n of 4 with n > 0, at least one countdown in its place (countdowns) and none in the wrong place, nothing
+    harvest-like, no 一键收获 caption (the 02:29 frames);
+    HARVEST: n of 4 with n > 0, the 一键收获 caption once in its place (harvest_button), no harvest-like text but that
+    caption's own row (own_row), no countdown read at all (the 01:05 frames);
+    UNKNOWN: anything else (a counter not read, a total other than 4, a countdown beside a harvest button, ...)."""
+    if counted is None or counted[1] != len(SLOTS):
+        return UNKNOWN, None, None
+    count = counted[0]
+    rows = _box_rows(harvest_rows)
+    times = countdowns(timers)
+    captions = _box_rows(buttons)
+    if count == 0:
+        plain = not rows and times == [] and not captions and not busy
+        return (EMPTY if plain else UNKNOWN), None, None
+    if not rows and not captions and times:
+        return RUNNING, max(times), None
+    button = harvest_button(buttons)
+    if button is not None and times == [] and all(own_row(text, box, button) for text, box in rows):
+        return HARVEST, None, tuple(button)
+    return UNKNOWN, None, None
+
+
+def read_queue(recognize):
+    """``(counted, harvest, timers, buttons)``: the queue's recognitions on one frame, or None when the queue header
+    is not read or any of them could not run (the counter may be unread: None)."""
+    if not actions._hit(recognize(QUEUE_HEADER)):
+        return None
+    counted = read_count(recognize)
+    found = [recognize(node) for node in (HARVEST_LIKE, COUNTDOWN, HARVEST_ALL)]
+    if any(result is None for result in found):
+        return None
+    return (counted, *found)
+
+
+def view_of(queue, frame) -> View:
+    counted, harvest, timers, buttons = queue
+    busy = busy_slots(frame)
+    kind, left, button = classify(counted, harvest, timers, buttons, busy)
+    return View(*(counted or (None, None)), _texts(harvest), busy, kind, left, button)
+
+
 def read_view(screen, frame, recognize) -> View | None:
     """The queue on one frame, or None when it is not the settled dig page (the title not exactly 「美鸭梨挖掘」, no
     「挖掘队列」 header, a counter that does not read, a check that could not run)."""
-    if not dig_page(screen) or not actions._hit(recognize(QUEUE_HEADER)):
+    if not dig_page(screen):
         return None
-    counted = read_count(recognize)
-    harvest = recognize(HARVEST_LIKE)
-    if counted is None or harvest is None:
+    queue = read_queue(recognize)
+    if queue is None or queue[0] is None:
         return None
-    return View(*counted, _texts(harvest), busy_slots(frame))
+    return view_of(queue, frame)
 
 
 def busy_slots(frame) -> tuple:
@@ -186,23 +350,35 @@ def _texts(result) -> tuple:
         if getattr(result, "hit", False) else ()
 
 
-class Later:
-    """Queue evidence on dig-page frames seen on the way back, after the queue was read empty: the first frame that
-    does not read empty by the same rules (a counter that reads other than 0 of 4, harvest-like text, a slot that
-    does not look plain; a counter not read yet is no evidence by itself) gives ``view`` and ``frame``, saved at once
-    (``saved``: the save succeeded), so that a way back that fails afterwards keeps it too. Called with ``(frame,
-    recognize)`` of frames already known to be the dig page."""
+def contradicts(kind, view, timed, captioned) -> bool:
+    """Whether a dig-page frame seen on the way back (``view``: its queue, the counter possibly unread; ``timed``:
+    COUNTDOWN read something, ``captioned``: HARVEST_ALL read something) is evidence against the outcome ``kind``
+    decided before: for EMPTY a counter that reads other than 0 of 4, harvest-like text, a countdown, a 一键收获
+    caption or a slot that does not look plain; for RUNNING a counter that reads other than n of 4 with n > 0,
+    harvest-like text or a 一键收获 caption. A counter not read yet is no evidence by itself."""
+    counted = None if view.count is None else (view.count, view.total)
+    if kind == EMPTY:
+        return (counted is not None and counted != (0, len(SLOTS))) or bool(view.harvest) or bool(view.busy_slots) \
+            or timed or captioned
+    return (counted is not None and not (counted[0] > 0 and counted[1] == len(SLOTS))) or bool(view.harvest) \
+        or captioned
 
-    def __init__(self, rt):
-        self.rt, self.view, self.frame, self.saved = rt, None, None, False
+
+class Later:
+    """Queue evidence on dig-page frames seen on the way back, after the queue was read ``kind`` (EMPTY or RUNNING)
+    on two frames: the first frame that contradicts it (contradicts) gives ``view`` and ``frame``, saved at once
+    (``saved``: the save succeeded), so that a way back that fails afterwards keeps it too. Called with ``(frame,
+    recognize)`` of frames already known to be the dig page; a recognition that could not run is no evidence."""
+
+    def __init__(self, rt, kind=EMPTY):
+        self.rt, self.kind, self.view, self.frame, self.saved = rt, kind, None, None, False
 
     def __call__(self, frame, recognize):
         if self.frame is not None:
             return
         counted = read_count(recognize)
         view = View(*(counted or (None, None)), _texts(recognize(HARVEST_LIKE)), busy_slots(frame))
-        if (counted is not None and not (view.count == 0 and view.total == len(SLOTS))) or view.harvest \
-                or view.busy_slots:
+        if contradicts(self.kind, view, bool(_box_rows(recognize(COUNTDOWN))), bool(_box_rows(recognize(HARVEST_ALL)))):
             self.view, self.frame = view, frame
             self.saved = save_queue(self.rt, view, frame)
 
@@ -237,8 +413,20 @@ def layer_evidence(recognize) -> bool:
 
 def evidence(recognize) -> bool:
     """Something positive on a frame that is therefore no mere transition: the reward layer (layer_evidence) or
-    harvest-like text (确认收获, 再次挖掘, ...); a check that could not run counts as evidence."""
-    return layer_evidence(recognize) or _any(recognize, (HARVEST_LIKE,))
+    harvest-like text (确认收获, 再次挖掘, ...) other than the dig page's own 一键收获 caption in its place (own_row of
+    harvest_button: a dig page still settling may show it before its counter reads); a check that could not run
+    counts as evidence."""
+    if layer_evidence(recognize):
+        return True
+    harvest = recognize(HARVEST_LIKE)
+    if harvest is None:
+        return True
+    rows = _box_rows(harvest)
+    if not rows:
+        return False
+    buttons = recognize(HARVEST_ALL)
+    button = None if buttons is None else harvest_button(buttons)
+    return button is None or not all(own_row(text, box, button) for text, box in rows)
 
 
 def wait_until(rt, what, done, source=lambda s, f, r: False, transitional=lambda s, f, r: False,
@@ -247,8 +435,8 @@ def wait_until(rt, what, done, source=lambda s, f, r: False, transitional=lambda
     ``(value, screen, frame, recognize)``. Frames for which ``source`` holds (the state being left) are waited through
     up to ``seconds``; a frame on which nothing at all is recognised (pages.nothing_recognised), or that
     ``transitional`` takes, only within TRANSITION_ALLOWANCE and only without positive evidence on it (``evidence``:
-    a reward layer, harvest-like text); any other frame, or the time running out, saves that frame and stops. None when the run stopped. Stricter than pages.wait_screen (kept for that): a transition is
-    forgiven only briefly, not for the whole wait, and ``transitional`` names the unsettled dig page."""
+    a reward layer, harvest-like text); any other frame, or the time running out, saves that frame and stops. None
+    when the run stopped. Stricter than pages.wait_screen (kept for that): a transition is forgiven only briefly, not for the whole wait, and ``transitional`` names the unsettled dig page."""
     start = time.monotonic()
     while not stopped(rt):
         screen, frame, recognize = pages.screen_now(rt)
@@ -373,14 +561,21 @@ def open_page(rt):
 
 
 def inspect(rt, first):
-    """``(view, frame)`` deciding the outcome: a first frame that does not read empty decides at once; an empty one
-    must be read empty again on a fresh frame at least SETTLE_SECONDS later, else that second frame decides."""
-    if not first[0].empty:
+    """``(view, frame)`` deciding the outcome: a first frame that reads neither empty nor running decides at once; an
+    empty or a running one must be read the same way again on a fresh frame at least SETTLE_SECONDS later, else that
+    second frame decides (as UNKNOWN when it reads the other one of the two: a queue does not go from digging to empty,
+    or back, in a second)."""
+    if first[0].kind not in SETTLED:
         return first
     if not rt.pause(SETTLE_SECONDS):
         return None
     found = wait_until(rt, "再读一次挖掘队列", read_view, transitional=_unsettled_dig)
-    return None if found is None else (found[0], found[2])
+    if found is None:
+        return None
+    view = found[0]
+    if view.kind in SETTLED and view.kind != first[0].kind:
+        view = replace(view, kind=UNKNOWN)
+    return view, found[2]
 
 
 def attempt(rt, step):
@@ -400,15 +595,195 @@ def attempt(rt, step):
 
 
 def save_queue(rt, view, frame) -> bool:
-    """The non-empty queue's frame for the survey; True only when the frame was saved."""
-    reference = rt.diagnostic("android_dig_queue", f"挖掘队列不是空的：{view.describe()}", image=frame)
+    """The frame of a queue read neither empty nor digging nor harvestable, for the survey; True only when saved."""
+    reference = rt.diagnostic("android_dig_queue", f"认不出的挖掘队列：{view.describe()}", image=frame)
     return isinstance(reference, dict) and reference.get("image_status") == "saved"
 
 
+# ---- the game account and the harvest record ----
+
+def data_root():
+    from android.paths import DATA_ROOT
+    return DATA_ROOT
+
+
+class PendingHarvest(claim_records.PendingRecord):
+    """The harvest tap sent for one game account (``binding``: android.account.Binding) and not yet seen to have
+    landed (PENDING_NAME, the one key HARVEST_KEY; claim_records.PendingRecord)."""
+
+    def __init__(self, root, binding):
+        super().__init__(root, binding, PENDING_NAME, (HARVEST_KEY,), PENDING_BROKEN)
+
+
+def tell_account(rt):
+    """The game account on the HUD (account.identify: separate fresh frames, nothing sent): its Binding, the
+    account.Unidentified that says why it cannot be told (only the harvest needs it: the queue is still read and
+    reported), or None when the run stopped."""
+    from android import account
+    try:
+        return account.identify(rt)
+    except account.Unidentified as error:
+        return error
+
+
+def sent_inputs():
+    """claim_records.sent_inputs (here, so that the tests can count this task's inputs)."""
+    return claim_records.sent_inputs()
+
+
+def clear_landed(rt, told) -> None:
+    """After a run that read the queue empty or digging again on two frames: a harvest recorded for the account told
+    at the start has landed (or was done by hand), so its record is cleared. Kept (the safe side: it only refuses a
+    harvest) when the account was not told or the focus changed since; RecordError when the record cannot be read or
+    written."""
+    from android import account
+    if isinstance(told, account.Binding) and told.valid(rt):
+        pending = PendingHarvest(data_root(), told)
+        if pending.path.exists():  # no record yet: nothing is written (not even its lock file)
+            pending.clear(HARVEST_KEY)
+
+
+# ---- 一键收获 ----
+
+def harvest_ready(rt, binding):
+    """``accept(screen, recognize)`` for the harvest tap, on each tap frame: the page titled exactly 美鸭梨挖掘, no
+    reward layer read, the queue reading HARVEST by its whole evidence (classify: header, n of 4, the caption once in
+    its place, nothing else harvest-like, no countdown) and the account told at the start still holding."""
+    def accept(screen, recognize):
+        if not dig_page(screen) or layer_evidence(recognize) or not binding.valid(rt):
+            return False
+        queue = read_queue(recognize)
+        return queue is not None and classify(*queue, ())[0] == HARVEST
+    return accept
+
+
+def harvest_point(_screen, recognize):
+    """The icon's point (harvest_aim) of the caption HARVEST_ALL reads on this tap frame, None when not read once."""
+    result = recognize(HARVEST_ALL)
+    button = None if result is None else harvest_button(result)
+    return None if button is None else harvest_aim(button)[0]
+
+
+def harvest_guard(_screen, recognize) -> str | None:
+    """The label that refuses the harvest tap on this tap frame, or None: a shared forbidden word (pages.FORBIDDEN)
+    or a DIG_WORDS row (再次挖掘, 挖掘, 选择物资, 消耗, ...) within pages.FORBIDDEN_MARGIN of the whole button (the icon's
+    square joined with the caption box: harvest_aim), the caption's own row excepted (own_row; DIG_WORDS lists 收获
+    too). A check that could not run, or a caption not read once, refuses."""
+    result = recognize(HARVEST_ALL)
+    button = None if result is None else harvest_button(result)
+    if button is None:
+        return "检查不了要点的地方附近有没有危险按钮"
+    _point, around = harvest_aim(button)
+    word = pages._forbidden_near(recognize, around)
+    if word:
+        return word
+    words = recognize(DIG_WORDS)
+    if words is None:
+        return "检查不了要点的地方附近有没有危险按钮"
+    for text, box in _box_rows(words):
+        if pages._within_margin(box, around) and not own_row(text, box, button):
+            return text or "危险按钮"
+    return None
+
+
+def tap_harvest(rt, binding) -> bool:
+    """The one 一键收获 tap: pages.tap_on_layer at HARVEST_POINT, decided and confirmed on two fresh frames that both
+    pass harvest_ready, with the point verified on each (harvest_point: within actions.CONFIRM_TOLERANCE of
+    HARVEST_POINT and of each other; the tap goes to the confirming frame's) and harvest_guard on each instead of the
+    bare point's forbidden-word check; the confirming frame's deadline (actions.CONFIRM_DEADLINE_S). LayerMismatch
+    with the first tap frame that does not pass, GuardRefusal next to a danger word; nothing is ever tried again."""
+    return pages.tap_on_layer(rt, "「美鸭梨挖掘」页面上可以一键收获的挖掘队列", harvest_ready(rt, binding), HARVEST_POINT,
+                              guard=harvest_guard, locate=harvest_point)
+
+
+def keep_after(rt) -> int | None:
+    """The frames after the harvest tap, saved for the survey (AFTER_HARVEST_GAPS apart; nothing is recognised on them
+    but the 「重复登录提醒」, which pages.screen_now stops on, and nothing is sent): how many were saved, None when the
+    run stopped."""
+    saved = 0
+    for index, gap in enumerate(AFTER_HARVEST_GAPS):
+        if gap and not rt.pause(gap):
+            return None
+        _screen, frame, _recognize = pages.screen_now(rt)
+        if frame is None:
+            return None
+        reference = rt.diagnostic(f"android_dig_after_harvest_{index}", "点了「一键收获」之后的画面（还没见过，没有再点）",
+                                  image=frame)
+        saved += isinstance(reference, dict) and reference.get("image_status") == "saved"
+    return saved
+
+
+def harvest(rt, frame, told) -> bool:
+    """The queue read HARVEST on ``frame``: one 一键收获 tap for the account ``told`` at the start, then stop.
+
+    Refused, with nothing sent (the frame saved, the way back, the reason reported): an account that could not be
+    told (its frames saved too), a focus change since it was told, a record that cannot be read, or a harvest already
+    recorded for it and not seen to land since. Otherwise the record (PendingHarvest, HARVEST_KEY) is written before
+    the tap (RecordError: refused, nothing sent), taken back only when the input count proves nothing went down
+    (claim_records.take_back_if_unsent), and kept after a sent tap until a later run reads the queue empty or digging.
+
+    Only verified on the device after the current dig finishes (12-05 ~21:40): what the game shows after the tap (on PC
+    a choice of 确认收获 / 再次挖掘, then a reward layer) has never been seen on this client, so the task saves the next
+    frames (keep_after) and stops there by design, unfinished; it never taps 确认收获, 再次挖掘 or anything else and
+    does not go back."""
+    from android import account
+    if isinstance(told, account.Unidentified):
+        return refuse(rt, f"{account.refusal(told)}，不知道是哪个账号的收获记录，没有点「一键收获」", [frame, *told.frames])
+    if not told.valid(rt):
+        return refuse(rt, "开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有点「一键收获」", [frame])
+    try:
+        pending = PendingHarvest(data_root(), told)
+        if HARVEST_KEY in pending.keys():
+            return refuse(rt, "之前点过一次「一键收获」，之后没有看到挖掘队列变空或重新开始挖掘；为免重复，这次没有再点。"
+                              "如果其实没有收获，请在游戏里手动收获一次，之后会自动恢复", [frame])
+        pending.mark(HARVEST_KEY)  # before the tap: a record that cannot be written sends nothing
+    except RecordError as error:
+        return refuse(rt, str(error), [frame])
+
+    def tap():
+        before = sent_inputs()
+        try:
+            sent = tap_harvest(rt, told)
+        except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
+            claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(HARVEST_KEY))
+            raise
+        if not sent:  # the run stopped: before or after the send
+            claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(HARVEST_KEY))
+        return sent
+    if not attempt(rt, tap) or stopped(rt):
+        return False
+    saved = attempt(rt, lambda: keep_after(rt))
+    if saved is None or stopped(rt):
+        return False
+    rt.log("美鸭梨挖掘：已点了一次「一键收获」。之后的画面在安卓上还没见过，这一版点完就停下，不点「确认收获」「再次挖掘」"
+           f"或别的按钮，也不返回；{'之后的画面已保存' if saved else '之后的画面没能保存'}。请在游戏里把收获做完。本项未完成。")
+    return False
+
+
+def refuse(rt, reason, frames) -> bool:
+    """A harvest refused with nothing sent: ``frames`` saved, the way back to the HUD, then ``reason`` reported."""
+    for index, frame in enumerate(frame for frame in frames if frame is not None):
+        rt.diagnostic(f"android_dig_harvest_refused_{index}", reason, image=frame)
+    back = attempt(rt, lambda: to_hud(rt, "返回大世界"))
+    if back is None or stopped(rt):
+        return False
+    if not back:
+        return fail(rt, "没能回到大世界")
+    return fail(rt, reason)
+
+
+# ---- the task ----
+
 def run(rt) -> bool:
+    told = []
+
     def look():
         if not to_hud(rt, "开始前回到大世界", any_page=True):
             return None
+        account_ = tell_account(rt)
+        if account_ is None or stopped(rt):
+            return None
+        told.append(account_)
         first = open_page(rt)
         return first and inspect(rt, first)
     seen = attempt(rt, look)
@@ -416,24 +791,34 @@ def run(rt) -> bool:
     if not seen or stopped(rt):
         return False
     view, frame = seen
-    # Saved before anything else is sent: a non-empty queue on this client, never seen yet, for the survey.
-    saved = False if view.empty else save_queue(rt, view, frame)
-    later = Later(rt) if view.empty else None
+    if view.kind == HARVEST:
+        return harvest(rt, frame, told[0])
+    # Saved before anything else is sent: a queue neither empty nor digging, never seen yet, for the survey.
+    saved = False if view.kind in SETTLED else save_queue(rt, view, frame)
+    later = Later(rt, view.kind) if view.kind in SETTLED else None
     back = attempt(rt, lambda: to_hud(rt, "返回大世界", watch=later))
     # A stop (also one only requested so far) reports nothing: neither the outcome nor a failure.
     if back is None or stopped(rt):
         return False
     if not back:
         return fail(rt, "没能回到大世界")
-    if later is not None and later.frame is not None:  # the way back saw a queue that is not empty after all
-        view, saved = later.view, later.saved  # saved when it was seen
+    if later is not None and later.frame is not None:  # the way back saw a queue that contradicts the reads
+        view, saved = replace(later.view, kind=UNKNOWN), later.saved  # saved when it was seen
     if stopped(rt):
         return False
-    if view.empty:
+    if view.kind in SETTLED:
+        try:
+            clear_landed(rt, told[0])
+        except RecordError as error:
+            return fail(rt, str(error))
+    if view.kind == EMPTY:
         rt.log("美鸭梨挖掘：没有可收获的挖掘。")
         return True
-    rt.log(f"美鸭梨挖掘：挖掘队列不是空的（{view.summary()}）。安卓上还没在设备上见过收获的画面，这一版不收获，"
-           f"请先在游戏里手动收获；{'画面已保存' if saved else '画面没能保存'}。本项未完成。")
+    if view.kind == RUNNING:
+        rt.log(f"美鸭梨挖掘：挖掘队列还在进行（队列 {view.count}/{view.total}），约 {clock(view.left)} 后挖完。")
+        return True
+    rt.log(f"美鸭梨挖掘：认不出挖掘队列的状态（{view.summary()}）。这一版只认得空的、正在挖的和挖完待收获的队列，"
+           f"没有点队列里的任何按钮，请在游戏里看一下；{'画面已保存' if saved else '画面没能保存'}。本项未完成。")
     return False
 
 

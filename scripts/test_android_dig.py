@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -21,7 +22,7 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 import numpy as np  # noqa: E402
 
-from android import actions, dig, pages  # noqa: E402
+from android import account, actions, dig, pages  # noqa: E402
 from android.actions import Screen  # noqa: E402
 
 # Where the saved frames show things (1280x720).
@@ -34,6 +35,17 @@ COUNT = [1162, 107, 62, 23]      # 「(0/4)」
 CLOSE = [900, 150, 36, 36]
 DIG_PAGE_WORDS = [("！选择物资", [780, 406, 109, 32]), ("挖掘", [797, 639, 73, 39]), ("消耗", [809, 533, 52, 26]),
                   ("小时", [970, 529, 26, 14])]
+# The 3.0.1 frames of 2026-12-05 (numbers read by the real nodes on them): a queue digging (02:29), its times left
+# under the slots as COUNTDOWN reads them; a finished queue (01:05), the 一键收获 caption as HARVEST_ALL reads it, and
+# as the whole-frame OCR (HARVEST_LIKE, DIG_WORDS) reads it.
+TIMERS = [("19:10:52", [1159, 221, 76, 21]), ("19:10:52", [1158, 315, 74, 21]), ("19:10:52", [1158, 410, 74, 21]),
+          ("19:10:52", [1159, 506, 76, 22])]
+CAPTION = ("键收获", [1168, 664, 81, 30])
+CAPTION_FULL = ("键收获", [1166, 661, 83, 35])
+HARVEST_TAP = [1197, 634]  # the icon's point from CAPTION (dig.harvest_aim)
+RUNNING = {"count": "(4/4)", "timers": TIMERS, "busy_slots": (1, 2, 4)}
+FINISHED = {"count": "(4/4)", "button": CAPTION, "busy_slots": (1, 2, 4)}
+KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 
 HUD = Screen("hud", {"duck": DUCK})
 UNKNOWN = Screen("unknown", reason="认不出当前画面")
@@ -71,9 +83,15 @@ class Game:
     while the tasker is not stopping yet (rt.stopped stays False; host.android_user_stop answers True)."""
 
     def __init__(self, *, start="hud", count="(0/4)", harvest=(), busy_slots=(), words=None, screens=None,
-                 menu="menu", stop_on=None, titles=None, request_after=None):
+                 menu="menu", stop_on=None, titles=None, request_after=None, timers=(), button=None):
         self.request_after, self.requested = request_after, False
         self.where, self.count, self.harvest, self.busy_slots = start, count, tuple(harvest), tuple(busy_slots)
+        self.timers, self.button = tuple(timers), button
+        self.on_tap = None  # on_tap(what): called right before a touch is recorded (e.g. to look at the record)
+        self.sent = 0  # touches that went down (claim_records.sent_inputs as the task reads it)
+        self.folder = tempfile.TemporaryDirectory()  # the data folder (dig.data_root), removed with the game
+        self.root = Path(self.folder.name)
+        self.identify = Mock(side_effect=lambda rt: account.Binding(KEY, np.zeros((1, 1, 3), np.uint8)))
         self.words, self.screens, self.menu, self.stop_on = dict(words or {}), dict(screens or {}), menu, stop_on
         self.titles = {**TITLES, **(titles or {})}
         self.touches, self.rt = [], None
@@ -82,7 +100,7 @@ class Game:
         """``(screen, frame, recognize)`` at ``where``, with ``count``/``harvest``/``busy_slots`` changed if given;
         ``layer=True``: the reward layer's texts read too, over a screen that still reads."""
         state = {"count": self.count, "harvest": self.harvest, "busy_slots": self.busy_slots, "layer": False,
-                 **changes}
+                 "timers": self.timers, "button": self.button, **changes}
         frame = np.zeros((720, 1280, 3), np.uint8)
         if where in ("dig", "stuck"):
             for slot in state["busy_slots"]:
@@ -121,10 +139,16 @@ class Game:
             return result([row("挖掘队列", HEADER)]) if on_dig else MISS
         if node == dig.QUEUE_COUNT:
             return result([row(state["count"], COUNT)]) if on_dig and state["count"] is not None else MISS
+        caption = [row(CAPTION_FULL[0], CAPTION_FULL[1])] if on_dig and state["button"] else []
         if node == dig.DIG_WORDS:
-            return result([row(*item) for item in (DIG_PAGE_WORDS if on_dig else []) + self.words.get(where, [])])
+            return result([row(*item) for item in (DIG_PAGE_WORDS if on_dig else []) + self.words.get(where, [])]
+                          + caption)
         if node == dig.HARVEST_LIKE:
-            return result([row(text, [1150, 200, 90, 30]) for text in state["harvest"]]) if on_dig else MISS
+            return result(([row(text, [1150, 200, 90, 30]) for text in state["harvest"]] if on_dig else []) + caption)
+        if node == dig.COUNTDOWN:
+            return result([row(*item) for item in state["timers"]]) if on_dig else MISS
+        if node == dig.HARVEST_ALL:
+            return result([row(*state["button"])]) if on_dig and state["button"] else MISS
         return MISS
 
     def screen_now(self, rt):
@@ -143,9 +167,14 @@ class Game:
             self.where, what = "dig", "entry"
         elif target == BACK and self.where in BACK_TO:
             self.where, what = BACK_TO[self.where], "back"
+        elif target == HARVEST_TAP and self.where == "dig" and self.button:
+            self.where, what = "after", "harvest"  # what follows has never been seen: an unknown screen here
         else:
             raise AssertionError(f"unexpected tap {target} on {self.where}")
+        if self.on_tap is not None:
+            self.on_tap(what)
         self.touches.append(what)
+        self.sent += 1
         if self.request_after == len(self.touches):
             self.requested = True
         if self.stop_on == what:
@@ -163,13 +192,30 @@ def runtime(game):
     return rt
 
 
+def patched(game):
+    """The fakes of ``game`` in place: its frames (pages.screen_now), the stop request, a clock that advances .25 s per
+    read, the account told on the HUD (game.identify), the data folder and the input count."""
+    stack = ExitStack()
+    for patcher in (patch.object(pages, "screen_now", side_effect=game.screen_now),
+                    patch("android.device.android_user_stop", lambda **_kwargs: game.requested),
+                    patch("time.monotonic", side_effect=itertools.count(0, .25).__next__),
+                    patch.object(account, "identify", game.identify),
+                    patch.object(dig, "data_root", return_value=game.root),
+                    patch.object(dig, "sent_inputs", side_effect=lambda: game.sent)):
+        stack.enter_context(patcher)
+    return stack
+
+
 def play(game, call=None):
     rt = runtime(game)
-    with patch.object(pages, "screen_now", side_effect=game.screen_now), \
-            patch("android.device.android_user_stop", lambda **_kwargs: game.requested), \
-            patch("time.monotonic", side_effect=itertools.count(0, .25).__next__):
+    with patched(game):
         outcome = (call or dig.run)(rt)
     return outcome, rt
+
+
+def pending_file(game):
+    from android.account import record_path
+    return record_path(game.root, KEY, dig.PENDING_NAME)
 
 
 def stops(rt):
@@ -204,8 +250,7 @@ class FlowTests(unittest.TestCase):
                 self.assertIsNotNone(queue[0].kwargs["image"])
                 self.assertEqual(stops(rt), [])
                 self.assertEqual(len(rt.logs), 1)
-                self.assertIn("还没在设备上见过收获", rt.logs[0])
-                self.assertIn("手动收获", rt.logs[0])
+                self.assertIn("认不出挖掘队列的状态", rt.logs[0])
                 self.assertNotIn("没有可收获的挖掘", rt.logs[0])
 
     def test_an_empty_first_read_needs_a_second_empty_read(self):
@@ -467,7 +512,7 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(len(queue), 1)
                 self.assertIs(queue[0].kwargs["image"], busy[1])
                 self.assertEqual(len(rt.logs), 1)
-                self.assertIn("还没在设备上见过收获", rt.logs[0])
+                self.assertIn("认不出挖掘队列的状态", rt.logs[0])
                 self.assertIn("画面已保存", rt.logs[0])
                 self.assertNotIn("没有可收获的挖掘", rt.logs[0])
                 self.assertNotIn("确认收获", rt.logs[0])
@@ -487,8 +532,7 @@ class FlowTests(unittest.TestCase):
                 game = Game(count="(1/4)")
                 rt = runtime(game)
                 rt.diagnostic.return_value = reference
-                with patch.object(pages, "screen_now", side_effect=game.screen_now), \
-                        patch("time.monotonic", side_effect=itertools.count(0, .25).__next__):
+                with patched(game):
                     self.assertFalse(dig.run(rt))
                 self.assertEqual(len(rt.logs), 1)
                 self.assertIn(words, rt.logs[0])
@@ -548,6 +592,353 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(rt.logs, [])
 
 
+RUNNING_LOG = "美鸭梨挖掘：挖掘队列还在进行（队列 4/4），约 19:10:52 后挖完。"
+INTO = ["duck", "entry"]
+
+
+def after_frames(rt):
+    return [c for c in rt.diagnostic.call_args_list if c.args[0].startswith("android_dig_after_harvest_")]
+
+
+def refused(rt):
+    return [c for c in rt.diagnostic.call_args_list if c.args[0].startswith("android_dig_harvest_refused_")]
+
+
+class RunningTests(unittest.TestCase):
+    def test_a_queue_still_digging_is_a_success_with_the_time_left(self):
+        game = Game(**RUNNING)
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, WAY)
+        self.assertEqual(game.where, "hud")
+        self.assertEqual(rt.logs, [RUNNING_LOG])
+        rt.diagnostic.assert_not_called()
+        self.assertEqual(list(game.root.iterdir()), [])  # no record and no lock file written without a harvest
+
+    def test_the_longest_time_left_is_reported(self):
+        timers = [("0:59:09", TIMERS[0][1]), ("12:00:00", TIMERS[2][1])]
+        outcome, rt = play(Game(**{**RUNNING, "count": "(2/4)", "timers": timers}))
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(rt.logs, ["美鸭梨挖掘：挖掘队列还在进行（队列 2/4），约 12:00:00 后挖完。"])
+
+    def test_only_the_whole_evidence_reads_digging(self):
+        moved = [("19:10:52", [1159, 251, 76, 21])]  # 54 px below slot 1: under no slot
+        cases = {
+            "no countdown": {"timers": ()},
+            "countdown under no slot": {"timers": moved},
+            "two countdowns under one slot": {"timers": [TIMERS[0], ("19:10:50", [1159, 225, 76, 21])]},
+            "a countdown that is no time": {"timers": [("19:70:52", TIMERS[0][1])]},
+            "a countdown beside the harvest button": {"button": CAPTION},
+            "harvest-like text": {"harvest": ("可收获",)},
+            "a counter at 0": {"count": "(0/4)"},
+            "another total": {"count": "(4/8)"},
+        }
+        for name, changes in cases.items():
+            with self.subTest(name):
+                game = Game(**{**RUNNING, **changes})
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, WAY)  # never a harvest tap either
+                self.assertEqual(len(rt.logs), 1)
+                self.assertIn("认不出挖掘队列的状态", rt.logs[0])
+                self.assertEqual([c.args[0] for c in rt.diagnostic.call_args_list], ["android_dig_queue"])
+
+    def test_digging_must_be_read_twice(self):
+        for name, second in (("then unknown", {"timers": ()}), ("then empty", {"count": "(0/4)", "timers": (),
+                                                                               "busy_slots": ()})):
+            with self.subTest(name):
+                game = Game(**RUNNING)
+                deciding = game.snapshot("dig", **second)
+                game.screens = {2: [game.snapshot("dig"), deciding]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, WAY)
+                self.assertIn("认不出挖掘队列的状态", rt.logs[-1])
+                queue = [c for c in rt.diagnostic.call_args_list if c.args[0] == "android_dig_queue"]
+                self.assertEqual(len(queue), 1)
+                self.assertIs(queue[0].kwargs["image"], deciding[1])
+
+    def test_harvest_evidence_on_the_way_back_overturns_digging(self):
+        for name, changes in (("caption", {"button": CAPTION}), ("harvest text", {"harvest": ("确认收获",)}),
+                              ("counter", {"count": "(0/4)"})):
+            with self.subTest(name):
+                game = Game(**RUNNING)
+                clean, busy = game.snapshot("dig"), game.snapshot("dig", **changes)
+                game.screens = {2: [clean, clean, busy]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, WAY)
+                queue = [c for c in rt.diagnostic.call_args_list if c.args[0] == "android_dig_queue"]
+                self.assertEqual(len(queue), 1)
+                self.assertIs(queue[0].kwargs["image"], busy[1])
+                self.assertIn("认不出挖掘队列的状态", rt.logs[0])
+        # A countdown seen on the way back is no evidence against digging; it is against an empty read.
+        game = Game(**RUNNING)
+        game.screens = {2: [game.snapshot("dig")] * 3}
+        self.assertTrue(play(game)[0])
+        game = Game()
+        game.screens = {2: [game.snapshot("dig"), game.snapshot("dig"), game.snapshot("dig", timers=TIMERS[:1])]}
+        self.assertFalse(play(game)[0])
+
+    def test_an_empty_or_digging_queue_clears_a_recorded_harvest(self):
+        for name, changes in (("empty", {}), ("digging", RUNNING)):
+            with self.subTest(name):
+                game = Game(**changes)
+                path = pending_file(game)
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                                            "pending": {dig.HARVEST_KEY: {"sent_at": "x"}}}), encoding="utf-8")
+                outcome, rt = play(game)
+                self.assertTrue(outcome, rt.logs)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["pending"], {})
+
+    def test_the_record_is_kept_when_the_account_is_not_told_and_a_broken_one_fails(self):
+        game = Game(**RUNNING)
+        game.identify.side_effect = account.Unidentified("左下角没有读到 UID", [np.zeros((720, 1280, 3), np.uint8)])
+        path = pending_file(game)
+        path.parent.mkdir(parents=True)
+        recorded = json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                               "pending": {dig.HARVEST_KEY: {"sent_at": "x"}}})
+        path.write_text(recorded, encoding="utf-8")
+        outcome, rt = play(game)
+        self.assertTrue(outcome)  # the queue is still read and reported without the account
+        self.assertEqual(rt.logs, [RUNNING_LOG])
+        self.assertEqual(path.read_text(encoding="utf-8"), recorded)
+        game = Game(**RUNNING)
+        path = pending_file(game)
+        path.parent.mkdir(parents=True)
+        path.write_text("{", encoding="utf-8")
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(rt.logs, [f"美鸭梨挖掘：{dig.PENDING_BROKEN}，本项未完成。"])
+
+
+class HarvestTests(unittest.TestCase):
+    def test_a_finished_queue_gets_one_harvest_tap_recorded_before_it_then_the_task_stops(self):
+        game = Game(**FINISHED)
+        seen = []
+        game.on_tap = lambda what: seen.append((what, pending_file(game).exists() and dig.HARVEST_KEY in
+                                                json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"]))
+        outcome, rt = play(game)
+        self.assertFalse(outcome)  # unfinished by design: what follows has never been seen
+        self.assertEqual(game.touches, INTO + ["harvest"])  # no way back, nothing after the harvest tap
+        self.assertEqual(seen[-1], ("harvest", True))
+        self.assertEqual(game.where, "after")
+        self.assertEqual(len(after_frames(rt)), len(dig.AFTER_HARVEST_GAPS))
+        self.assertEqual(stops(rt), [])
+        self.assertEqual(len(rt.logs), 1)
+        self.assertIn("已点了一次「一键收获」", rt.logs[0])
+        self.assertIn("之后的画面已保存", rt.logs[0])
+        self.assertIn("本项未完成", rt.logs[0])
+        self.assertIn(dig.HARVEST_KEY, json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
+        game.identify.assert_called_once()
+
+    def test_a_recorded_harvest_is_not_sent_again(self):
+        game = Game(**FINISHED)
+        path = pending_file(game)
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                                    "pending": {dig.HARVEST_KEY: {"sent_at": "x"}}}), encoding="utf-8")
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, WAY)
+        self.assertEqual(len(refused(rt)), 1)
+        self.assertIn("之前点过一次「一键收获」", rt.logs[0])
+
+    def test_no_harvest_without_the_account(self):
+        told = np.zeros((720, 1280, 3), np.uint8)
+        game = Game(**FINISHED)
+        game.identify.side_effect = account.Unidentified("左下角没有读到 UID", [told])
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, WAY)
+        frames = [c.kwargs["image"] for c in refused(rt)]
+        self.assertEqual(len(frames), 2)
+        self.assertIs(frames[1], told)
+        self.assertEqual(len(rt.logs), 1)
+        self.assertIn("认不出现在登录的是哪个游戏账号", rt.logs[0])
+        self.assertIn("没有点「一键收获」", rt.logs[0])
+        self.assertFalse(pending_file(game).exists())
+
+    def test_no_harvest_after_a_focus_change_since_the_account_was_told(self):
+        class Void(account.Binding):
+            def valid(self, rt):
+                return False
+        game = Game(**FINISHED)
+        game.identify.side_effect = lambda rt: Void(KEY, np.zeros((1, 1, 3), np.uint8))
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, WAY)
+        self.assertIn("焦点变过", rt.logs[0])
+        self.assertFalse(pending_file(game).exists())
+
+    def test_a_record_that_cannot_be_written_sends_nothing(self):
+        game = Game(**FINISHED)
+        with patch.object(dig.PendingHarvest, "mark", side_effect=dig.RecordError(dig.PENDING_BROKEN)):
+            outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, WAY)
+        self.assertEqual(rt.logs, [f"美鸭梨挖掘：{dig.PENDING_BROKEN}，本项未完成。"])
+
+    def test_a_danger_word_near_the_button_refuses_it_and_takes_the_record_back(self):
+        for name, at in (("deciding", 0), ("confirming", 1)):
+            for word, box in (("再次挖掘", [1100, 610, 70, 30]), ("挖掘", [1180, 700, 40, 18]),
+                              ("选择物资", [1150, 560, 90, 30]), ("键收获 消耗", [1166, 661, 120, 35])):
+                with self.subTest(name=name, word=word):
+                    game = Game(**FINISHED)
+                    clean = game.snapshot("dig")
+                    near = Game(**FINISHED, words={"dig": [(word, box)]}).snapshot("dig")
+                    # the first read, then the two tap frames (only one of them with the word)
+                    game.screens = {2: [clean, *([near, clean] if at == 0 else [clean, near])]}
+                    outcome, rt = play(game)
+                    self.assertFalse(outcome)
+                    self.assertEqual(game.touches, INTO)
+                    self.assertEqual(rt.logs, [f"美鸭梨挖掘：{pages.GUARD_TAP}，本项未完成。"])
+                    self.assertIs(stops(rt)[0].kwargs["image"], near[1])
+                    self.assertEqual(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"], {})
+
+    def test_a_shared_forbidden_word_near_the_button_refuses_it(self):
+        game = Game(**FINISHED)
+        original = game.recognize
+
+        def recognize(where, state, node):
+            if node == pages.FORBIDDEN and where == "dig":
+                return result([row("购买", [1150, 580, 50, 20])])
+            return original(where, state, node)
+        game.recognize = recognize
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, INTO)
+        self.assertEqual(rt.logs, [f"美鸭梨挖掘：{pages.GUARD_TAP}，本项未完成。"])
+
+    def test_a_tap_frame_that_is_not_the_finished_queue_stops_without_the_tap(self):
+        cases = {
+            "caption gone": {"button": None},
+            "caption moved": {"button": ("键收获", [1100, 664, 81, 30])},
+            "a countdown": {"timers": TIMERS[:1]},
+            "another harvest word": {"harvest": ("确认收获",)},
+            "a reward layer": {"layer": True},
+        }
+        for name, changes in cases.items():
+            with self.subTest(name):
+                game = Game(**FINISHED)
+                clean, other = game.snapshot("dig"), game.snapshot("dig", **changes)
+                game.screens = {2: [clean, clean, other]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, INTO)
+                self.assertEqual(len(stops(rt)), 1)
+                self.assertIs(stops(rt)[0].kwargs["image"], other[1])
+                self.assertEqual(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"], {})
+                self.assertTrue(rt.logs[0].endswith("本项未完成。"))
+
+    def test_only_the_whole_evidence_reads_harvestable(self):
+        for name, changes in (("caption twice", {"harvest": ("一键收获",)}), ("a counter at 0", {"count": "(0/4)"}),
+                              ("caption out of place", {"button": ("键收获", [1168, 600, 81, 30])}),
+                              ("another total", {"count": "(4/8)"})):
+            with self.subTest(name):
+                game = Game(**{**FINISHED, **changes})
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, WAY)
+                self.assertIn("认不出挖掘队列的状态", rt.logs[0])
+
+    def test_a_stop_at_the_harvest_tap_reports_nothing_and_keeps_the_record(self):
+        game = Game(**FINISHED, stop_on="harvest")
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, INTO + ["harvest"])
+        self.assertEqual(rt.logs, [])
+        self.assertIn(dig.HARVEST_KEY, json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
+
+    def test_a_tap_call_that_sent_nothing_takes_the_record_back(self):
+        game = Game(**FINISHED)
+        original = game.action
+
+        def unsent(name, target=None, source_frame=None, **fields):  # the runtime stopped before the contact went down
+            if list(target) == HARVEST_TAP:
+                game.rt.stopped = True
+                return False
+            return original(name, target=target, source_frame=source_frame, **fields)
+        game.action = unsent
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, INTO)
+        self.assertEqual(rt.logs, [])
+        self.assertEqual(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"], {})
+        # The same with the count unreadable: the record stays (the tap may have gone out).
+        game = Game(**FINISHED)
+        original_b = game.action
+        game.action = lambda name, target=None, source_frame=None, **fields: (
+            setattr(game.rt, "stopped", True) or setattr(game, "sent", None) or False) \
+            if list(target) == HARVEST_TAP else original_b(name, target=target, source_frame=source_frame, **fields)
+        play(game)
+        self.assertIn(dig.HARVEST_KEY, json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
+
+    def test_the_report_after_the_tap_says_whether_the_frames_were_saved(self):
+        game = Game(**FINISHED)
+        rt = runtime(game)
+        rt.diagnostic.return_value = {"image_status": "save_failed"}
+        with patched(game):
+            self.assertFalse(dig.run(rt))
+        self.assertIn("之后的画面没能保存", rt.logs[0])
+
+
+class ClassifyTests(unittest.TestCase):
+    def test_countdowns_and_the_harvest_aim(self):
+        self.assertEqual(dig.countdowns(result([row(*item) for item in TIMERS])), [69052] * 4)
+        self.assertEqual(dig.countdowns(MISS), [])
+        self.assertIsNone(dig.countdowns(result([row("19:10:52", [1159, 120, 76, 21])])))  # above slot 1
+        self.assertIsNone(dig.countdowns(result([row("19:10", TIMERS[0][1])])))
+        self.assertEqual(dig.clock(69052), "19:10:52")
+        self.assertEqual(dig.clock(59), "0:00:59")
+        point, around = dig.harvest_aim(CAPTION[1])
+        self.assertEqual(point, HARVEST_TAP)
+        self.assertEqual(around, [1164, 601, 85, 93])
+        self.assertEqual(dig.harvest_aim(CAPTION_FULL[1])[0], [1197, 636])
+        self.assertTrue(dig.own_row("键收获", CAPTION_FULL[1], CAPTION[1]))
+        self.assertTrue(dig.own_row("一键 收获", CAPTION_FULL[1], CAPTION[1]))
+        self.assertFalse(dig.own_row("键收获 消耗", CAPTION_FULL[1], CAPTION[1]))
+        self.assertFalse(dig.own_row("键收获", [1150, 661, 83, 35], CAPTION[1]))
+        self.assertIsNone(dig.harvest_button(result([row(*CAPTION), row(*CAPTION_FULL)])))
+
+    def test_classify(self):
+        caption, timers = result([row(*CAPTION)]), result([row(*item) for item in TIMERS])
+        full = result([row(*CAPTION_FULL)])
+        self.assertEqual(dig.classify((4, 4), MISS, timers, MISS, (1,)), ("running", 69052, None))
+        self.assertEqual(dig.classify((4, 4), full, MISS, caption, (1,)), ("harvest", None, tuple(CAPTION[1])))
+        self.assertEqual(dig.classify((0, 4), MISS, MISS, MISS, ()), ("empty", None, None))
+        for args in (((4, 4), full, timers, caption, ()), ((4, 4), MISS, timers, caption, ()),
+                     ((0, 4), MISS, timers, MISS, ()), ((4, 4), MISS, MISS, MISS, ()), (None, MISS, timers, MISS, ()),
+                     ((2, 3), MISS, timers, MISS, ())):
+            self.assertEqual(dig.classify(*args)[0], "unknown", args)
+
+    def test_the_caption_in_its_place_is_no_evidence_of_another_screen(self):
+        game = Game(**FINISHED)
+        _screen, _frame, recognize = game.snapshot("dig")
+        self.assertFalse(dig.evidence(recognize))
+        _screen, _frame, recognize = game.snapshot("dig", harvest=("确认收获",))
+        self.assertTrue(dig.evidence(recognize))
+        _screen, _frame, recognize = game.snapshot("dig", button=None, harvest=("一键收获",))
+        self.assertTrue(dig.evidence(recognize))
+
+    def test_the_product_node_matches_the_survey_target(self):
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import probe  # noqa: E402
+        if not (ROOT / "resource_android").is_dir():
+            return
+        nodes = json.loads((ROOT / "resource_android/pipeline/android_dig.json").read_text(encoding="utf-8"))
+        survey = probe.SURVEY_OCR[probe.DIG_HARVEST_ALL]
+        self.assertEqual(probe.DIG_HARVEST_ALL, dig.HARVEST_ALL)
+        self.assertEqual((nodes[dig.HARVEST_ALL]["roi"], nodes[dig.HARVEST_ALL]["expected"]),
+                         (survey["roi"], survey["expected"]))
+        self.assertEqual(dig.HARVEST_LABEL.pattern, survey["expected"])
+        self.assertEqual(dig.HARVEST_FROM_LABEL, probe.HARVEST_ICON_FROM_LABEL)
+        countdown = re.compile(nodes[dig.COUNTDOWN]["expected"])
+        for text, hit in (("19:10:52", True), ("0:00:59", True), ("19:10", False), ("挖掘", False)):
+            self.assertEqual(bool(countdown.search(text)), hit, text)
+
+
 class ViewTests(unittest.TestCase):
     def test_counter_text(self):
         for text, expected in (("(0/4)", (0, 4)), ("（1／4）", (1, 4)), ("2/4", (2, 4)), ("( 0 / 4 )", (0, 4)),
@@ -576,7 +967,7 @@ class EntryTests(unittest.TestCase):
         from collection import statistics
         from android import task_actions
         refuse = Mock(side_effect=AssertionError("statistics on Android"))
-        for name, changes in (("empty", {}), ("busy", {"count": "(2/4)"})):
+        for name, changes in (("empty", {}), ("running", RUNNING), ("busy", {"count": "(2/4)"})):
             with self.subTest(name):
                 game = Game(**changes)
                 rt = runtime(game)
@@ -585,11 +976,9 @@ class EntryTests(unittest.TestCase):
                 with patch.object(task_actions, "_runtime", return_value=rt), \
                         patch.object(statistics, "upload", refuse), \
                         patch.object(statistics, "sync_task_stats", refuse), \
-                        patch.object(statistics, "is_task_stats_enabled", refuse), \
-                        patch.object(pages, "screen_now", side_effect=game.screen_now), \
-                        patch("time.monotonic", side_effect=itertools.count(0, .25).__next__):
+                        patch.object(statistics, "is_task_stats_enabled", refuse), patched(game):
                     outcome = task_actions.DigAction.run.__wrapped__(None, None, None)
-                self.assertEqual(outcome, name == "empty")
+                self.assertEqual(outcome, name != "busy")
                 self.assertEqual(game.touches, WAY)
         refuse.assert_not_called()
 
@@ -623,7 +1012,8 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(task["controller"], ["nikki_android"])  # the old list's "experimental"
         self.assertTrue(task["label"].endswith("（预览）"))  # verified only after device runs
         note = task["description"]
-        for words in ("没有可收获的挖掘", "手动收获", "不点再次挖掘", "不上传挖掘统计", "从不开始新的挖掘"):
+        for words in ("没有可收获的挖掘", "手动收获", "不点再次挖掘", "不上传挖掘统计", "从不开始新的挖掘", "还在挖就报告剩余时间",
+                      "点一次「一键收获」", "确认收获", "算未完成"):
             self.assertIn(words, note)
         if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
@@ -653,6 +1043,7 @@ class ResourceTests(unittest.TestCase):
 FRAMEWORK_CHECK = r"""
 import json, sys
 from pathlib import Path
+from types import SimpleNamespace
 import cv2
 import numpy as np
 from maa.controller import CustomController
@@ -670,6 +1061,8 @@ crop = lambda name: cv2.imread(str(fixtures / name))
 menu_title, menu_row = crop("redeem_menu_title.png"), crop("menu_dig_row.jpg")
 title, queue, controls, icon = crop("dig_title.png"), crop("dig_queue.jpg"), crop("dig_controls.jpg"), \
     crop("dig_material_icon.png")
+# The queue column (x 1120-1280, y 70-710) of the 3.0.1 frames of 2026-12-05: digging (02:29), finished (01:05).
+running, finished = crop("dig_column_running.jpg"), crop("dig_column_finished.jpg")
 
 def compose(marks):
     frame = np.full((720, 1280, 3), (70, 62, 55), np.uint8)
@@ -679,7 +1072,9 @@ def compose(marks):
 
 page = [(title, 0, 0), (queue, 1120, 70), (controls, 560, 100)]  # controls: the dial, 消耗, the hours, 挖掘
 frames = {"menu": compose([(menu_title, 0, 0), (menu_row, 60, 280)]), "dig": compose(page),
-          "dig slot 1 filled": compose(page + [(icon, 1159, 159)])}
+          "dig slot 1 filled": compose(page + [(icon, 1159, 159)]),
+          "dig running": compose([(title, 0, 0), (controls, 560, 100), (running, 1120, 70)]),
+          "dig finished": compose([(title, 0, 0), (controls, 560, 100), (finished, 1120, 70)])}
 current, results = {}, {}
 
 class Frame(CustomController):
@@ -714,6 +1109,10 @@ class Judge(CustomAction):
         out["entry_accepted"] = bool(actions._hit(targets["entry"]) and dig.guarded(dig.MENU_DIG)(image, recognize))
         view = dig.read_view(screen, image, recognize)
         out["view"] = view and [view.count, view.total, list(view.harvest), list(view.busy_slots), view.empty]
+        out["queue"] = view and [view.kind, view.left, view.button and list(view.button)]
+        out["harvest"] = [dig.harvest_point(screen, recognize), dig.harvest_guard(screen, recognize),
+                          dig.harvest_ready(SimpleNamespace(), SimpleNamespace(valid=lambda rt: True))(screen, recognize),
+                          dig.evidence(recognize)]
         out["slots"] = [round(dig._bright(image, centre), 3) for centre in dig.SLOTS]
         # Points next to the dig page's controls must be refused; the title row must not be.
         out["beside"] = {name: dig.dig_word_near(recognize, box) for name, box in
@@ -790,6 +1189,23 @@ class FrameworkTests(unittest.TestCase):
         # A material icon in the first slot (the queue still reading 0/4): not empty.
         self.assertEqual(filled["view"][3], [1])
         self.assertFalse(filled["view"][4])
+        self.assertEqual(page["queue"], ["empty", None, None])
+        self.assertEqual(page["harvest"], [None, "检查不了要点的地方附近有没有危险按钮", False, False])
+        # The 3.0.1 queue still digging: four times left under the slots, the longest 19:10:52; no harvest anywhere.
+        digging, done = outcome["dig running"], outcome["dig finished"]
+        self.assertEqual(digging["view"][:3], [4, 4, []])
+        self.assertEqual(digging["queue"], ["running", 19 * 3600 + 10 * 60 + 52, None])
+        self.assertEqual(digging["harvest"][0], None)
+        self.assertFalse(digging["harvest"][2])
+        # The finished queue: the caption once, the icon's point within a few px of (1197,636), nothing near it.
+        kind, left, button = done["queue"]
+        self.assertEqual((kind, left), ("harvest", None))
+        point, guard, ready, evidence = done["harvest"]
+        self.assertLessEqual(max(abs(point[0] - 1197), abs(point[1] - 636)), 4, point)
+        self.assertIsNone(guard)
+        self.assertTrue(ready)
+        self.assertFalse(evidence)  # the caption is the page's own, not evidence of a layer or a modal
+        self.assertEqual(done["refused"], {"back": [None, None]})
 
 
 if __name__ == "__main__":
