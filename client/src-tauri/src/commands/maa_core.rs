@@ -1925,9 +1925,10 @@ pub fn maa_post_click(
 
 /// 发起截图请求（内部实现）
 pub fn post_screencap_impl(state: &MaaState, instance_id: &str) -> Result<i64, String> {
-    // Android emulator (macOS only): no screencap while the run slot is busy for this instance; held until sent.
+    // Android emulator (macOS only): no screencap while an Android run blocks this (Adb) instance; an admitted Adb
+    // screencap holds its pass until sent. Win32/MacOS instances never touch the slot.
     #[cfg(target_os = "macos")]
-    let _android = super::android_run::hold(state, instance_id, super::android_run::Op::Screencap)?;
+    let _android = super::android_run::screencap_for_post(state, instance_id)?;
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
     let controller = instance

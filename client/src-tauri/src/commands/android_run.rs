@@ -282,6 +282,9 @@ pub(crate) trait RunEvents: Send + Sync {
     /// A task that started and had no end callback when the run ended: recorded in the local task statistics as a
     /// failed run, at most once per task (later callbacks are ignored).
     fn retire(&self, instance_id: &str, task_id: i64);
+    /// A user stop ended with a touch still unconfirmed (its marker kept): the tasks the stop had left idle, and the
+    /// run, are failed after all (apply_unconfirmed).
+    fn unconfirmed(&self, instance_id: &str, stopped: &[String]);
 }
 
 struct AppEvents(tauri::AppHandle);
@@ -295,6 +298,11 @@ impl RunEvents for AppEvents {
     }
     fn retire(&self, instance_id: &str, task_id: i64) {
         super::task_stats::on_task_finished(&self.0, instance_id, task_id, false);
+    }
+    fn unconfirmed(&self, instance_id: &str, stopped: &[String]) {
+        if let Some(state) = self.0.try_state::<Arc<MaaState>>() {
+            apply_unconfirmed(&state, instance_id, stopped);
+        }
     }
 }
 
@@ -561,18 +569,35 @@ pub fn refuse_desktop_bind(instance: &InstanceRuntime) -> Result<(), String> {
     Ok(())
 }
 
-/// The slot lock, held by a shared function from its check to its dispatch (taken before the instances lock).
-pub struct Hold<'a> {
-    _inner: MutexGuard<'a, SlotInner>,
+/// Whether the slot concerns this instance at all: its bound controller, or `connecting_to` (a configuration being
+/// connected), is Adb. Read under the instances lock alone and never with the slot lock, so a Win32 or MacOS instance
+/// never waits on the slot (e.g. behind a claim that drains screencaps). The slot's own instance is always Adb (its
+/// configuration cannot change while the slot is busy for it).
+fn involves_slot(state: &MaaState, instance_id: &str, connecting_to: Option<&ControllerConfig>) -> bool {
+    let adb = |config: Option<&ControllerConfig>| matches!(config, Some(ControllerConfig::Adb { .. }));
+    adb(connecting_to)
+        || state.instances.lock().map_or(true, |instances| {
+            adb(instances.get(instance_id).and_then(|instance| instance.controller_config.as_ref()))
+        })
 }
 
-/// Refuses `op` while the slot is busy for this instance (starting, running or finishing); otherwise returns the
-/// held slot lock, which the caller keeps until it has dispatched, so no run can claim the instance in between.
+/// The slot lock, held by a shared function from its check to its dispatch (taken before the instances lock); none
+/// for an instance the slot does not concern.
+pub struct Hold<'a> {
+    _inner: Option<MutexGuard<'a, SlotInner>>,
+}
+
+/// Refuses `op` while an Android run blocks this instance (its own run, starting, running or finishing; or any run
+/// when the instance is Adb); otherwise returns the held slot lock, which the caller keeps until it has dispatched,
+/// so no run can claim in between. A Win32 or MacOS instance gets an empty hold without touching the slot.
 pub fn hold<'a>(state: &'a MaaState, instance_id: &str, op: Op) -> Result<Hold<'a>, String> {
+    if !involves_slot(state, instance_id, None) {
+        return Ok(Hold { _inner: None });
+    }
     let slot = &state.android_run;
     let mut inner = lock(&slot.inner);
     match slot.blocks(state, &mut inner, instance_id, None) {
-        None => Ok(Hold { _inner: inner }),
+        None => Ok(Hold { _inner: Some(inner) }),
         Some((phase, own)) => Err(busy_refusal_for(op, matches!(phase, Phase::Finishing { .. }), own)),
     }
 }
@@ -598,24 +623,51 @@ pub fn refuse_on(instance: &InstanceRuntime, op: AdbOp) -> Result<(), String> {
     .to_string())
 }
 
-/// The screenshot subscription: None while an Android run blocks this instance (its own run, or any run when the
-/// instance is Adb): nobody sends it a screencap then (the agent captures only while no contact is held, under its own
-/// input lock, which a client screencap would bypass). Otherwise a pass, kept through the subscription's synchronous
-/// post_screencap and dropped before its next `.await`. A pass is not the slot's MutexGuard (the subscription's future
-/// must stay Send) but has the same effect: it is taken under the slot lock only while nothing blocks the instance,
-/// and a claim waits, under the slot lock, until every pass is dropped before the run's Starting begins, so a
-/// screencap that passed the check is sent before the run exists. Taken before the instances lock.
-pub fn screencap_hold(state: &MaaState, instance_id: &str) -> Option<ScreencapPass> {
+/// A screencap's admission (the subscription and the one-shot command).
+pub enum ScreencapGate {
+    /// Not the slot's concern: a Win32 or MacOS instance, or a subscription round that sends nothing. Taken without
+    /// the slot lock and without a pass, so native capture never waits on (or delays) an Android claim.
+    Free,
+    /// An Adb instance's screencap allowed out while no run blocks it; kept through the synchronous post_screencap.
+    Pass(ScreencapPass),
+    /// An Android run blocks this instance (its own run, or any run when the instance is Adb): no screencap; the
+    /// agent captures only while no contact is held, under its own input lock, which a client screencap would bypass.
+    Held,
+}
+
+impl ScreencapGate {
+    pub fn allows(&self) -> bool {
+        !matches!(self, ScreencapGate::Held)
+    }
+}
+
+/// The admission of a screencap that `will_dispatch`. Only an Adb instance's dispatching screencap takes a pass: under
+/// the slot lock, only while nothing blocks the instance. A pass is not the slot's MutexGuard (the subscription's future
+/// must stay Send) but has the same effect: a claim waits, under the slot lock, until every pass is dropped before the
+/// run's Starting begins, so an Adb screencap that passed the check is posted before the run exists (finding 3 of
+/// review round 2, a second Adb handle's still-queued capture, is recorded as risk 199).
+pub fn screencap_gate(state: &MaaState, instance_id: &str, will_dispatch: bool) -> ScreencapGate {
+    if !will_dispatch || !involves_slot(state, instance_id, None) {
+        return ScreencapGate::Free;
+    }
     let slot = &state.android_run;
     let mut inner = lock(&slot.inner);
     if slot.blocks(state, &mut inner, instance_id, None).is_some() {
-        return None;
+        return ScreencapGate::Held;
     }
     slot.screencaps_in_flight.fetch_add(1, Ordering::SeqCst);
-    Some(ScreencapPass(Arc::clone(&slot.screencaps_in_flight)))
+    ScreencapGate::Pass(ScreencapPass(Arc::clone(&slot.screencaps_in_flight)))
 }
 
-/// One screencap allowed to go out (screencap_hold); dropping it ends it.
+/// post_screencap_impl: the gate, or the refusal (the caller serves the cached image).
+pub fn screencap_for_post(state: &MaaState, instance_id: &str) -> Result<ScreencapGate, String> {
+    match screencap_gate(state, instance_id, true) {
+        ScreencapGate::Held => Err(SCREENCAP_HELD.to_string()),
+        gate => Ok(gate),
+    }
+}
+
+/// One Adb screencap allowed to go out (screencap_gate); dropping it ends it.
 pub struct ScreencapPass(Arc<AtomicUsize>);
 
 impl Drop for ScreencapPass {
@@ -626,12 +678,24 @@ impl Drop for ScreencapPass {
 
 #[cfg(test)]
 pub(crate) fn screencap_held(state: &MaaState, instance_id: &str) -> bool {
-    screencap_hold(state, instance_id).is_none()
+    !screencap_gate(state, instance_id, true).allows()
+}
+
+/// The user stop's task states (stop_unfinished) on the instance (slot lock → instances lock).
+fn stop_tasks_of(state: &MaaState, instance_id: &str) -> Vec<String> {
+    match state.instances.lock() {
+        Ok(mut instances) => instances.get_mut(instance_id).map(stop_unfinished).unwrap_or_default(),
+        Err(e) => {
+            warn!("[android_run] instances lock poisoned while stopping: {}", e);
+            Vec::new()
+        }
+    }
 }
 
 /// Stop: handled here (Some) when the slot is busy for this instance, else None (the caller goes on as upstream).
-/// Starting → cancelled (the start finishes itself); Running → unfinished tasks failed, the run finishes; Finishing →
-/// nothing more. Repeating it has no further effect.
+/// Starting → cancelled (the start finishes itself); Running → a user stop: the unfinished tasks are left idle and
+/// the run finishes (failed only if a touch stays unconfirmed); Finishing → nothing more. Repeating it has no further
+/// effect.
 pub fn stop_if_busy(state: &MaaState, instance_id: &str) -> Option<Result<(), String>> {
     let slot = &state.android_run;
     let job = {
@@ -648,15 +712,8 @@ pub fn stop_if_busy(state: &MaaState, instance_id: &str) -> Option<Result<(), St
                 info!("[android_run] stop on {}: finishing the run", instance_id);
                 // First, before Stop returns and before any statistics I/O: begin_finishing publishes stop.request,
                 // after which the agent sends no new touch.
-                let job = begin_finishing(slot, &mut inner, token, "task-stopped");
-                match state.instances.lock() {
-                    Ok(mut instances) => {
-                        if let Some(instance) = instances.get_mut(instance_id) {
-                            fail_unfinished(instance);
-                        }
-                    }
-                    Err(e) => warn!("[android_run] instances lock poisoned while stopping: {}", e),
-                }
+                let mut job = begin_finishing(slot, &mut inner, token, "task-stopped", true);
+                job.stopped = stop_tasks_of(state, instance_id);
                 Some(job)
             }
             Phase::Finishing { .. } | Phase::Idle => None,
@@ -719,24 +776,30 @@ pub fn enter_connect(
     instance_id: &str,
     config: ControllerConfig,
 ) -> Result<(ControllerConfig, ConnectGuard), String> {
+    // Neither bound to Adb nor connecting to Adb: the slot is not involved (never counted, never locked).
+    if !involves_slot(state, instance_id, Some(&config)) {
+        return Ok((config, ConnectGuard { inner: None, instance_id: instance_id.to_string() }));
+    }
     let slot = &state.android_run;
     let mut inner = lock(&slot.inner);
     if let Some((phase, own)) = slot.blocks(state, &mut inner, instance_id, Some(&config)) {
         return Err(busy_refusal_for(Op::Connect, matches!(phase, Phase::Finishing { .. }), own));
     }
     *inner.connecting.entry(instance_id.to_string()).or_insert(0) += 1;
-    Ok((pin_adb_methods(config), ConnectGuard { inner: Arc::clone(&slot.inner), instance_id: instance_id.to_string() }))
+    let guard = ConnectGuard { inner: Some(Arc::clone(&slot.inner)), instance_id: instance_id.to_string() };
+    Ok((pin_adb_methods(config), guard))
 }
 
-/// One connection in progress; uncounted when the connection returns (or is dropped).
+/// One connection in progress that involves Adb; uncounted when the connection returns (or is dropped).
 pub struct ConnectGuard {
-    inner: Arc<Mutex<SlotInner>>,
+    inner: Option<Arc<Mutex<SlotInner>>>,
     instance_id: String,
 }
 
 impl Drop for ConnectGuard {
     fn drop(&mut self) {
-        let mut inner = lock(&self.inner);
+        let Some(inner) = &self.inner else { return };
+        let mut inner = lock(inner);
         if let Some(count) = inner.connecting.get_mut(&self.instance_id) {
             *count -= 1;
             if *count == 0 {
@@ -1459,7 +1522,7 @@ pub(crate) fn apply_task_event(
     if post_stop {
         fail_unfinished(instance);
         drop(instances);
-        let job = begin_finishing(slot, &mut inner, token, "tasks-completed");
+        let job = begin_finishing(slot, &mut inner, token, "tasks-completed", false);
         return (Applied::Aborted, Some(job));
     }
 
@@ -1500,9 +1563,42 @@ pub(crate) fn apply_task_event(
         run_state.overall_status = Some(if failed { "Failed" } else { "Succeeded" }.to_string());
         instance.task_ids.clear();
         drop(instances);
-        job = Some(begin_finishing(slot, &mut inner, token, "tasks-completed"));
+        job = Some(begin_finishing(slot, &mut inner, token, "tasks-completed", false));
     }
     (Applied::Finished { task_id, succeeded: is_succeeded, all_done }, job)
+}
+
+/// A user stop (Stop, Quit): the unfinished tasks are left idle and the run has no result (neither Succeeded nor
+/// Failed: the frontend keeps its own view); not failed, unless the stop ends with a touch unconfirmed
+/// (apply_unconfirmed). Returns the task-list entries it left idle.
+fn stop_unfinished(instance: &mut InstanceRuntime) -> Vec<String> {
+    let run_state = &mut instance.task_run_state;
+    let mut stopped = Vec::new();
+    for (selected, status) in run_state.statuses.iter_mut() {
+        if status == "pending" || status == "running" {
+            *status = "idle".to_string();
+            stopped.push(selected.clone());
+        }
+    }
+    stopped.sort();
+    run_state.overall_status = None;
+    instance.task_ids.clear();
+    stopped
+}
+
+/// The tasks a user stop left idle fail after all, and so does the run: the stop ended with a touch unconfirmed.
+pub(crate) fn apply_unconfirmed(state: &MaaState, instance_id: &str, stopped: &[String]) {
+    let Ok(mut instances) = state.instances.lock() else { return };
+    let Some(instance) = instances.get_mut(instance_id) else { return };
+    let run_state = &mut instance.task_run_state;
+    for selected in stopped {
+        if let Some(status) = run_state.statuses.get_mut(selected) {
+            if status == "idle" {
+                *status = "failed".to_string();
+            }
+        }
+    }
+    run_state.overall_status = Some("Failed".to_string());
 }
 
 /// Unfinished tasks fail, and so does the run.
@@ -1524,7 +1620,13 @@ fn fail_unfinished(instance: &mut InstanceRuntime) {
 /// Turns the running run into Finishing, takes its handles and publishes stop.request right away: before Stop returns
 /// and before any statistics I/O; from then on the agent starts no new touch. The caller holds the slot lock and spawns
 /// the returned job outside it.
-fn begin_finishing(slot: &AndroidRunSlot, inner: &mut SlotInner, token: u64, kind: &'static str) -> FinishJob {
+fn begin_finishing(
+    slot: &AndroidRunSlot,
+    inner: &mut SlotInner,
+    token: u64,
+    kind: &'static str,
+    user_stop: bool,
+) -> FinishJob {
     let instance_id = inner.phase.instance_id().unwrap_or_default().to_string();
     inner.phase = Phase::Finishing { token, instance_id: instance_id.clone(), released: false };
     let handles = inner
@@ -1533,7 +1635,8 @@ fn begin_finishing(slot: &AndroidRunSlot, inner: &mut SlotInner, token: u64, kin
         .unwrap_or_else(|| RunHandles { tasker: None, client: None, child: None, events: Arc::new(NoEvents) });
     let request = publish_stop_request(&slot.lock_dir());
     let unfinished = inner.progress.take_unfinished();
-    let job = FinishJob::new(slot, inner, token, instance_id, handles, kind, unfinished, Some(request));
+    let mut job = FinishJob::new(slot, inner, token, instance_id, handles, kind, unfinished, Some(request));
+    job.user_stop = user_stop;
     // The same stop through the agent's stdin, which needs no data directory: a request that could not be written
     // still reaches the running action (P5 review round 1, finding 1). Before Stop returns and before any
     // statistics I/O; a pipe write does not block on the agent.
@@ -1568,6 +1671,8 @@ fn publish_stop_request(lock_dir: &Result<PathBuf, String>) -> Result<(), String
 
 pub const TOUCH_STILL_RESERVED: &str = "停止时安卓 agent 还有一次触摸没有确认完成：等它确认抬起（或这一步自己结束）之后再收尾，\
 这期间不能再开始。一直等不到的话，请检查模拟器，然后重新启动 MaaNikki。";
+pub const WAITING_FOR_THE_ACTION: &str = "停止请求写不进数据目录：已经经 agent 的停止管道通知它停止，等这一步自己结束之后再收尾，\
+这期间不能再开始。";
 pub const AGENT_ALIVE_WITH_MARKER: &str = "安卓任务已经结束，但 agent 没有退出，而触摸标记还在：为了不切断可能还没确认的触摸，\
 没有结束 agent，这一轮停在收尾。请检查模拟器，然后重新启动 MaaNikki。";
 
@@ -1580,7 +1685,8 @@ enum Settled {
     ActionReturned,
 }
 
-/// Waits until no touch can be cut: the reservation is gone, or the run's action returned. Never bounded and never
+/// Waits until no touch can be cut: the reservation is gone (only when `may_release`: stop.request is on disk), or the
+/// run's action returned. Never bounded and never
 /// kills the agent: between a gesture's DOWN and its UP only the agent can finish it, and it was told to stop (stop
 /// request, stop pipe). An agent that died cannot finish its action: the client is disconnected once (bounded) so
 /// the call the tasker waits in returns. After `touch_wait` the user is told why the run is still finishing.
@@ -1594,15 +1700,13 @@ fn wait_until_settled(
     events: &dyn RunEvents,
     instance_id: &str,
     token: u64,
+    may_release: bool,
 ) -> Settled {
     let started = Instant::now();
     let (mut told, mut disconnected) = (false, false);
     loop {
-        let reserved = match lock_dir {
-            Ok(dir) => super::android_input::touch_reserved(dir),
-            Err(_) => true,
-        };
-        if !reserved {
+        let reserved = touch_reserved_or_unknown(lock_dir);
+        if may_release && !reserved {
             return Settled::Released;
         }
         if !tasker.running() {
@@ -1616,11 +1720,19 @@ fn wait_until_settled(
             disconnected = true;
         }
         if !told && started.elapsed() >= timing.touch_wait {
-            warn!("[android_run] run {}: a touch is still reserved; waiting for the agent to confirm it", token);
-            events.message(instance_id, TOUCH_STILL_RESERVED);
+            warn!("[android_run] run {}: waiting for the agent (touch reserved: {})", token, reserved);
+            events.message(instance_id, if reserved { TOUCH_STILL_RESERVED } else { WAITING_FOR_THE_ACTION });
             told = true;
         }
         std::thread::sleep(timing.touch_poll);
+    }
+}
+
+/// Whether a touch is reserved (touch.json), counting an unreadable or unknown directory as reserved.
+fn touch_reserved_or_unknown(lock_dir: &Result<PathBuf, String>) -> bool {
+    match lock_dir {
+        Ok(dir) => super::android_input::touch_reserved(dir),
+        Err(_) => true,
     }
 }
 
@@ -1638,6 +1750,7 @@ impl RunEvents for NoEvents {
     fn state_changed(&self, _: &str, _: &str) {}
     fn message(&self, _: &str, _: &str) {}
     fn retire(&self, _: &str, _: i64) {}
+    fn unconfirmed(&self, _: &str, _: &[String]) {}
 }
 
 /// Finishing a run: stop the Tasker without cutting a touch, disconnect the agent, wait for its process to exit, wait
@@ -1668,6 +1781,10 @@ pub(crate) struct FinishJob {
     unfinished: Vec<i64>,
     /// Whether stop.request was written (None: not yet; the worker writes it first if the Tasker is running).
     stop_request: Option<Result<(), String>>,
+    /// A user stop (Stop, Quit) rather than the run's own end.
+    user_stop: bool,
+    /// The task-list entries the user stop left idle (stop_unfinished).
+    stopped: Vec<String>,
 }
 
 impl FinishJob {
@@ -1699,6 +1816,8 @@ impl FinishJob {
             kind,
             unfinished,
             stop_request,
+            user_stop: false,
+            stopped: Vec::new(),
         }
     }
 
@@ -1729,21 +1848,41 @@ impl FinishJob {
             kind,
             unfinished,
             stop_request,
+            user_stop,
+            stopped,
         } = self;
         // The stop request and the stop pipe line go out before any statistics I/O (begin_finishing has already sent
         // both for a run that was running).
         let tasker_running = tasker.as_deref().is_some_and(|t| t.running());
-        if tasker_running && stop_request.is_none() {
-            let _ = publish_stop_request(&lock_dir);
-            signal_agent_stop(&agent);
-        }
+        let request = match stop_request {
+            Some(request) => request,
+            None if tasker_running => {
+                let request = publish_stop_request(&lock_dir);
+                signal_agent_stop(&agent);
+                request
+            }
+            None => Ok(()),
+        };
+        // Without stop.request on disk the agent may not have seen the stop when it reserves its next touch (the pipe
+        // line is read asynchronously): the framework's post_stop is never called for this run then; the worker
+        // waits for the action to return (P5 review round 2, finding 1).
+        let may_post_stop = request.is_ok();
         for task_id in unfinished {
             events.retire(&instance_id, task_id);
         }
         match tasker.as_deref() {
             Some(tasker) if tasker_running => {
-                let settled =
-                    wait_until_settled(&lock_dir, tasker, &agent, client.as_ref(), timing, &*events, &instance_id, token);
+                let settled = wait_until_settled(
+                    &lock_dir,
+                    tasker,
+                    &agent,
+                    client.as_ref(),
+                    timing,
+                    &*events,
+                    &instance_id,
+                    token,
+                    may_post_stop,
+                );
                 Self::mark_settled(&slot, token);
                 if settled == Settled::Released && tasker.running() {
                     // The agent sends nothing once it saw the request or the pipe after reserving, and nothing is
@@ -1769,6 +1908,11 @@ impl FinishJob {
         }
         reap_child(&agent, &lock_dir, timing, &*events, &instance_id);
         drop(tasker);
+        // A user stop is reported as stopped, not failed, unless it ended with a touch unconfirmed (the marker kept).
+        if user_stop && touch_reserved_or_unknown(&lock_dir) {
+            warn!("[android_run] run {}: the user stop ended with a touch unconfirmed; the run is failed", token);
+            events.unconfirmed(&instance_id, &stopped);
+        }
 
         let deadline = Instant::now() + timing.lock_wait;
         let lock_free = loop {
@@ -1883,9 +2027,11 @@ pub fn kill_on_exit(state: &MaaState) {
                 None
             }
             Phase::Running { token, instance_id } => {
-                let token = *token;
+                let (token, instance_id) = (*token, instance_id.clone());
                 info!("[android_run] exiting while run {} on {} is running: finishing it first", token, instance_id);
-                Some(begin_finishing(slot, &mut inner, token, "task-stopped"))
+                let mut job = begin_finishing(slot, &mut inner, token, "task-stopped", true);
+                job.stopped = stop_tasks_of(state, &instance_id);
+                Some(job)
             }
             Phase::Finishing { .. } | Phase::Idle => None,
         }

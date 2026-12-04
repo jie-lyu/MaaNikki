@@ -136,6 +136,9 @@ impl RunEvents for Recorded {
     fn retire(&self, instance_id: &str, task_id: i64) {
         self.0.lock().unwrap().push((instance_id.to_string(), format!("retire {}", task_id)));
     }
+    fn unconfirmed(&self, instance_id: &str, stopped: &[String]) {
+        self.0.lock().unwrap().push((instance_id.to_string(), format!("unconfirmed {}", stopped.join(","))));
+    }
 }
 
 impl Recorded {
@@ -928,7 +931,7 @@ fn an_internal_post_stop_fails_the_rest_and_finishes() {
 }
 
 #[test]
-fn a_user_stop_while_running_fails_the_unfinished_tasks_and_finishes() {
+fn a_user_stop_while_running_leaves_the_unfinished_tasks_idle_and_finishes() {
     let _serial = serial();
     let (state, _dir) = state();
     let events = Arc::new(Recorded::default());
@@ -936,8 +939,9 @@ fn a_user_stop_while_running_fails_the_unfinished_tasks_and_finishes() {
     apply_task_event(&state, 9, "Tasker.Task.Succeeded", r#"{"task_id":11}"#);
     apply_task_event(&state, 9, "Tasker.Task.Starting", r#"{"task_id":12}"#);
     assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
-    assert_eq!((status(&state, "x"), status(&state, "y")), ("succeeded".to_string(), "failed".to_string()));
-    assert_eq!(overall(&state).as_deref(), Some("Failed"));
+    // A user stop is no failure (P5 review round 2, finding 6): the stopped task is idle and the run has no result.
+    assert_eq!((status(&state, "x"), status(&state, "y")), ("succeeded".to_string(), "idle".to_string()));
+    assert_eq!(overall(&state), None);
     assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 9, .. } | Phase::Idle));
     assert_eq!(stop_if_busy(&state, A), Some(Ok(()))); // idempotent while finishing
     assert!(claim(&state, A).is_err());
@@ -1109,7 +1113,7 @@ fn has_message(events: &Recorded, text: &str) -> bool {
 
 fn finishing_job(state: &Arc<MaaState>, token: u64) -> FinishJob {
     let mut inner = lock(&state.android_run.inner);
-    begin_finishing(&state.android_run, &mut inner, token, "task-stopped")
+    begin_finishing(&state.android_run, &mut inner, token, "task-stopped", false)
 }
 
 fn marker(dir: &Path) -> PathBuf {
@@ -1132,6 +1136,7 @@ impl RunEvents for RetireSeesRequest {
     fn retire(&self, _: &str, _: i64) {
         self.seen.lock().unwrap().push(self.request.exists());
     }
+    fn unconfirmed(&self, _: &str, _: &[String]) {}
 }
 
 #[test]
@@ -1570,7 +1575,7 @@ fn desktop_configs_pass_the_connect_entry_untouched() {
     for (id, config) in [(W, win32()), (M, macos())] {
         let (passed, guard) = enter_connect(&state, id, config.clone()).unwrap();
         assert_eq!(passed, config);
-        assert_eq!(state.android_run.connecting(id), 1);
+        assert_eq!(state.android_run.connecting(id), 0, "a desktop connection never touches the slot");
         drop(guard);
         assert_eq!(state.android_run.connecting(id), 0);
     }
@@ -1764,7 +1769,7 @@ fn every_hook_is_macos_only_and_sits_where_it_dispatches() {
     assert_hook(function_body(maa_core, "pub fn run_task_impl("), "super::android_run::refuse_on(instance, super::android_run::AdbOp::AppendTask)?;", Some("instances.get_mut(instance_id)"), Some("instance.start_generation"));
     assert_hook(function_body(maa_core, "pub fn override_pipeline_impl("), "super::android_run::refuse_on(instance, super::android_run::AdbOp::ChangeOptions)?;", Some("instances.get(instance_id)"), Some("instance.tasker"));
     assert_hook(function_body(maa_core, "pub fn post_click_impl("), "super::android_run::refuse_on(instance, super::android_run::AdbOp::Click)?;", Some("instances.get(instance_id)"), Some("controller.post_click"));
-    assert_hook(function_body(maa_core, "pub fn post_screencap_impl("), "let _android = super::android_run::hold(", None, Some("controller.post_screencap"));
+    assert_hook(function_body(maa_core, "pub fn post_screencap_impl("), "let _android = super::android_run::screencap_for_post(", None, Some("controller.post_screencap"));
     assert_hook(function_body(maa_core, "pub fn maa_is_running("), "if super::android_run::reports_running(", None, Some("state.instances.lock()"));
     assert_hook(function_body(maa_core, "pub fn maa_get_task_status("), "if let Some(status) = super::android_run::task_status(", None, Some("state.instances.lock()"));
 
@@ -1772,8 +1777,8 @@ fn every_hook_is_macos_only_and_sits_where_it_dispatches() {
     assert_hook(function_body(state_rs, "pub fn get_all_states_impl("), "let android_running = super::android_run::running_instance(", None, Some("state.instances.lock()"));
     assert_hook(lib_rs, "commands::android_input::clear_at_startup(&data_dir);", Some("app_config.load_config(&data_dir);"), None);
     assert_eq!(lib_rs.matches("commands::android_run::kill_on_exit(&state);").count(), 2);
-    assert_hook(screenshot, "let android_hold = crate::commands::android_run::screencap_hold(", Some("if should_exit {"), Some("if should_screencap {"));
-    assert_hook(screenshot, "let should_screencap = should_screencap && android_hold.is_some();", Some("let android_hold"), Some("if should_screencap {"));
+    assert_hook(screenshot, "let android_hold =\n                crate::commands::android_run::screencap_gate(&maa_state, &instance_id, should_screencap);", Some("if should_exit {"), Some("if should_screencap {"));
+    assert_hook(screenshot, "let should_screencap = should_screencap && android_hold.allows();", Some("let android_hold"), Some("if should_screencap {"));
     assert_hook(screenshot, "drop(android_hold);", Some("ctrl.post_screencap()"), Some("tokio::time::sleep(tokio::time::Duration::from_millis(min_interval_ms)).await"));
 
     // The HTTP interface reaches the same functions: /tasks/run → run_task_impl, /tasks/start → start_tasks_impl, and
@@ -1929,30 +1934,157 @@ fn the_last_batch_keeps_its_task_status_after_the_run_until_the_next_batch() {
     assert!(task_status(&state, A, 11).is_none());
 }
 
+fn pass(gate: ScreencapGate) -> ScreencapPass {
+    match gate {
+        ScreencapGate::Pass(pass) => pass,
+        ScreencapGate::Free => panic!("free"),
+        ScreencapGate::Held => panic!("held"),
+    }
+}
+
+fn in_flight(state: &MaaState) -> usize {
+    state.android_run.screencaps_in_flight.load(Ordering::SeqCst)
+}
+
 #[test]
 fn a_claim_waits_for_a_screencap_already_allowed_and_refuses_when_one_never_ends() {
     let _serial = serial();
     let (state, _dir) = state();
-    let pass = screencap_hold(&state, A).expect("idle: allowed");
+    let adb_pass = pass(screencap_gate(&state, A, true));
     let dropper = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
-        drop(pass);
+        drop(adb_pass);
     });
     let started = Instant::now();
     let claimed = claim(&state, A).unwrap();
     assert!(started.elapsed() >= Duration::from_millis(90), "the claim waited for the screencap");
     dropper.join().unwrap();
-    // While the run holds the slot, no pass for any Adb instance; desktop instances still get theirs.
-    assert!(screencap_hold(&state, A).is_none());
-    assert!(screencap_hold(&state, B).is_none());
-    assert!(screencap_hold(&state, M).is_some());
+    // While the run holds the slot, no Adb instance gets a screencap; desktop instances are free, without a pass.
+    assert!(matches!(screencap_gate(&state, A, true), ScreencapGate::Held));
+    assert!(matches!(screencap_gate(&state, B, true), ScreencapGate::Held));
+    assert!(matches!(screencap_gate(&state, M, true), ScreencapGate::Free));
+    assert_eq!(in_flight(&state), 0);
     drop(claimed);
-    // A pass that is never dropped: the claim gives up after the bound, takes nothing, and says why.
-    let stuck = screencap_hold(&state, A).unwrap();
+    // An Adb pass that is never dropped: the claim gives up after the bound, takes nothing, and says why.
+    let stuck = pass(screencap_gate(&state, A, true));
     assert_eq!(claim(&state, A).err().as_deref(), Some(SCREENCAP_IN_FLIGHT));
     assert_eq!(state.android_run.phase(), Phase::Idle);
     drop(stuck);
     drop(claim(&state, A).unwrap());
+}
+
+#[test]
+fn native_capture_never_waits_on_or_delays_an_android_claim() {
+    let _serial = serial();
+    use crate::commands::maa_core::post_screencap_impl;
+    let (state, _dir) = state();
+    // A round that sends nothing takes no pass, even for an Adb instance.
+    assert!(matches!(screencap_gate(&state, A, false), ScreencapGate::Free));
+    assert_eq!(in_flight(&state), 0);
+    // An Adb screencap is in flight; a claim drains it (holding the slot lock) until the pass is dropped at 300 ms.
+    let adb_pass = pass(screencap_gate(&state, B, true));
+    let claimer = {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let claimed = claim(&state, A);
+            (claimed.map(|c| c.token).map_err(|e| e), started.elapsed())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100)); // the claim is draining now
+    for desktop in [W, M] {
+        let started = Instant::now();
+        assert!(matches!(screencap_gate(&state, desktop, true), ScreencapGate::Free));
+        assert_eq!(post_screencap_impl(&state, desktop).err().as_deref(), Some("Controller not connected"));
+        assert!(refuse_while_busy(&state, desktop, Op::LoadResource).is_ok());
+        assert!(started.elapsed() < Duration::from_millis(100), "{} waited {:?}", desktop, started.elapsed());
+    }
+    assert_eq!(in_flight(&state), 1, "only the Adb screencap holds a pass");
+    std::thread::sleep(Duration::from_millis(200));
+    drop(adb_pass);
+    let (claimed, waited) = claimer.join().unwrap();
+    assert!(claimed.is_ok(), "{:?}", claimed);
+    assert!(waited >= Duration::from_millis(250));
+    stop_if_busy(&state, A);
+    wait_for_idle(&state);
+}
+
+#[test]
+fn a_stop_whose_request_file_cannot_be_written_never_posts_the_framework_stop() {
+    let _serial = serial();
+    let (state, dir) = state();
+    let events = Arc::new(Recorded::default());
+    // The input directory stays writable (a touch could still be reserved there); only stop.request cannot be
+    // written (a directory has its name).
+    std::fs::create_dir_all(request(&dir)).unwrap();
+    let tasker = FakeTasker::new(true, marker(&dir));
+    let record = dir.join("pipe.txt");
+    let child = pipe_agent(&record, "30");
+    running_with(&state, 4, Some(child), &events, &tasker);
+    assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
+    wait_for("the stop line", || read_record(&record).as_deref() == Some("stop\n"));
+    // No touch is reserved, yet no post_stop: the agent may not have read the pipe when it reserves its next touch.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(tasker.post_stops().is_empty());
+    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 4, .. }));
+    wait_for("the notice", || has_message(&events, WAITING_FOR_THE_ACTION));
+    // The action returns: the run finishes without any framework stop.
+    tasker.stop();
+    wait_for_idle(&state);
+    assert!(tasker.post_stops().is_empty());
+    assert!(!events.kinds().iter().any(|kind| kind.starts_with("unconfirmed")));
+}
+
+/// Events that apply the outcome to the state as the production events do.
+struct StateEvents(Arc<MaaState>, Recorded);
+
+impl RunEvents for StateEvents {
+    fn state_changed(&self, instance_id: &str, kind: &str) {
+        self.1.state_changed(instance_id, kind);
+    }
+    fn message(&self, instance_id: &str, line: &str) {
+        self.1.message(instance_id, line);
+    }
+    fn retire(&self, instance_id: &str, task_id: i64) {
+        self.1.retire(instance_id, task_id);
+    }
+    fn unconfirmed(&self, instance_id: &str, stopped: &[String]) {
+        self.1.unconfirmed(instance_id, stopped);
+        apply_unconfirmed(&self.0, instance_id, stopped);
+    }
+}
+
+#[test]
+fn a_user_stop_is_reported_stopped_unless_its_touch_stays_unconfirmed() {
+    let _serial = serial();
+    // Confirmed (no marker at the end): idle tasks, no result, no failure.
+    let (state, _dir) = state();
+    let events = Arc::new(Recorded::default());
+    running(&state, 3, None, &events);
+    let state_events = Arc::new(StateEvents(Arc::clone(&state), Recorded::default()));
+    lock(&state.android_run.inner).run.as_mut().unwrap().events = Arc::clone(&state_events) as Arc<dyn RunEvents>;
+    apply_task_event(&state, 3, "Tasker.Task.Starting", r#"{"task_id":11}"#);
+    assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
+    wait_for_idle(&state);
+    assert_eq!((status(&state, "x"), status(&state, "y")), ("idle".to_string(), "idle".to_string()));
+    assert_eq!(overall(&state), None);
+    assert!(!state_events.1.kinds().iter().any(|kind| kind.starts_with("unconfirmed")));
+
+    // The marker stays (the agent halted with the lift unconfirmed): failed after all.
+    let (state, dir) = self::state();
+    let tasker = FakeTasker::new(true, marker(&dir));
+    running_with(&state, 4, None, &events, &tasker);
+    let state_events = Arc::new(StateEvents(Arc::clone(&state), Recorded::default()));
+    lock(&state.android_run.inner).run.as_mut().unwrap().events = Arc::clone(&state_events) as Arc<dyn RunEvents>;
+    apply_task_event(&state, 4, "Tasker.Task.Succeeded", r#"{"task_id":11}"#);
+    write(&marker(&dir), "{}\n");
+    assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
+    assert_eq!(status(&state, "y"), "idle");
+    tasker.stop(); // the action returns, the lift still unconfirmed
+    wait_for_idle(&state);
+    assert_eq!((status(&state, "x"), status(&state, "y")), ("succeeded".to_string(), "failed".to_string()));
+    assert_eq!(overall(&state).as_deref(), Some("Failed"));
+    assert!(state_events.1.kinds().contains(&"unconfirmed y".to_string()));
 }
 
 #[test]
