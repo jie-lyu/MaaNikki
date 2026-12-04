@@ -482,7 +482,9 @@ class RunnerTests(unittest.TestCase):
             worker.join()
             self.assertGreaterEqual(returned, ended[0])  # never returned (so never exited) while the tasker ran
             self.assertEqual(record["stop_path"], "agent terminated; tasker stopped late")
-            self.assertGreaterEqual(record["tasker_stop_seconds"], 0.5)
+            # Beyond the 0.2 s bound (late); its exact value depends on when stop_tasker started counting, which a
+            # slow runner delays relative to the unwedging thread (macOS CI measured 0.4 against a 0.6 s sleep).
+            self.assertGreater(record["tasker_stop_seconds"], 0.2)
             self.assertEqual((tasker.post_stops, child.killed), (0, True))
             notices = [call for call in stderr.write.call_args_list if "没有自己停下" in str(call)]
             self.assertGreaterEqual(len(notices), 2)  # a periodic notice while it waits
