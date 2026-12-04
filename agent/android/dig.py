@@ -383,15 +383,17 @@ def contradicts(settled, view, timers, captioned) -> bool:
 
 
 def contradiction(settled, frame, recognize, slots=True) -> View | None:
-    """The queue on a frame (counter possibly unread) when it contradicts ``settled`` (contradicts, or two different
-    counters read: counter_conflict), else None; ``slots``: the slots' brightness counts too (only on frames titled
+    """The queue on a frame (counter possibly unread) when it contradicts ``settled`` (contradicts, or any plausible
+    counter read in the counter's place other than the settled one, whatever else that place reads), else None; ``slots``: the slots' brightness counts too (only on frames titled
     exactly as the dig page: a frame on which nothing is recognised may be bright anywhere). A recognition that could
     not run is no evidence here (the callers' own checks refuse such frames)."""
     counted = read_count(recognize)
     view = View(*(counted or (None, None)), _texts(recognize(HARVEST_LIKE)), busy_slots(frame) if slots else ())
     timers = recognize(COUNTDOWN)
-    if counter_conflict(recognize) or contradicts(settled, view, [] if timers is None else countdowns(timers),
-                                                  bool(_box_rows(recognize(HARVEST_ALL)))):
+    plausible = {value for value in read_counts(recognize) if value is not None}
+    if any(value != (settled.count, settled.total) for value in plausible) or \
+            contradicts(settled, view, [] if timers is None else countdowns(timers),
+                        bool(_box_rows(recognize(HARVEST_ALL)))):
         return view
     return None
 
@@ -613,7 +615,8 @@ def open_page(rt):
     # The entry must be on the page shown (page 1); page 2 has no entry and is not swiped to: it stops, frame saved.
     if not pages.tap_on_page(rt, MENU, MENU_DIG, retry=False, exact=True, accept=guarded(MENU_DIG)):
         return None
-    found = wait_until(rt, "打开美鸭梨挖掘页面", read_view, _titled(MENU), _unsettled_dig, caption=True)
+    found = wait_until(rt, "打开美鸭梨挖掘页面", read_view, _titled(MENU), _unsettled_dig, caption=True,
+                       veto=lambda s, f, r: dig_page(s) and counter_conflict(r))
     return None if found is None else (found[0], found[2])
 
 

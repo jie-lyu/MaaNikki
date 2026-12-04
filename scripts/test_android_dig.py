@@ -1114,6 +1114,40 @@ class ReviewRound3Tests(unittest.TestCase):
 
 
 
+class NarrowReviewTests(unittest.TestCase):
+    """Codex p7-dig narrow review (after round 3)."""
+
+    def test_two_counters_on_the_opening_frame_stop_there(self):
+        for order in (["(4/4)", "(0/4)"], ["(0/4)", "(4/4)"]):
+            with self.subTest(order=order):
+                game = Game()
+                odd = game.snapshot("dig", counts=order)
+                game.screens = {2: [odd]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, INTO)
+                self.assertIs(stops(rt)[0].kwargs["image"], odd[1])
+
+    def test_a_plausible_other_counter_beside_a_junk_row_contradicts(self):
+        for where in ("between the reads", "on the way back"):
+            with self.subTest(where):
+                game = Game(**RUNNING)
+                path = pending_file(game)
+                path.parent.mkdir(parents=True)
+                text = json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                                   "pending": {dig.HARVEST_KEY: {"sent_at": "x"}}})
+                path.write_text(text, encoding="utf-8")
+                odd = game.snapshot("dig", counts=["(2/4)", "(9/4)"], timers=TIMERS[:2])
+                game.screens = {2: [game.snapshot("dig"), odd, game.snapshot("dig")]} if where.startswith("between") \
+                    else {2: [game.snapshot("dig"), game.snapshot("dig"), odd]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertTrue(any(c.kwargs["image"] is odd[1] for c in rt.diagnostic.call_args_list))
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+
+
+
 class ClassifyTests(unittest.TestCase):
     def test_countdowns_and_the_harvest_aim(self):
         self.assertEqual(dig.countdowns(result([row(*item) for item in TIMERS])), [69052] * 4)
