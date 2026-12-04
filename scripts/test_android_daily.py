@@ -70,6 +70,10 @@ PAGES = {
                 "daily_right_xinghai.jpg"),
     "xinghai 500": ("daily_tabs_xinghai.jpg", "daily_column_xinghai_2nd.png", "daily_left_xinghai.jpg",
                     "daily_right_xinghai.jpg"),
+    # Codex p7-fit review round 1, finding 1: 朝夕心愿's tab and panel over 星海拾光's 500 column (a switch half drawn):
+    # 星海拾光's pointer in the column gives 朝夕心愿 no score, so no view
+    "zhaoxi over xinghai 500": ("daily_tabs_zhaoxi.jpg", "daily_column_xinghai_2nd.png", "daily_left_zhaoxi.jpg",
+                                "daily_right_zhaoxi_go.jpg"),
     # 朝夕心愿 at 0 (composed: 朝夕心愿's tabs and panel, 星海拾光's 3.0 column at 0, no pointer): nothing reached
     "zhaoxi none": ("daily_tabs_zhaoxi.jpg", "daily_column_xinghai_30.png", "daily_left_zhaoxi.jpg",
                     "daily_right_zhaoxi_go.jpg"),
@@ -139,23 +143,23 @@ HUD_SCREEN = (HUD, np.zeros((720, 1280, 3), np.uint8), lambda node, override=Non
 UNKNOWN = Screen("unknown", reason="认不出当前画面")
 
 
-def page_recognizer(name, score, *, words=(), lit=None):
+def page_recognizer(name, score, *, words=(), lit=None, pointer=None):
     """``recognize`` for the composed page ``name``: the OCR nodes as the real framework reads them there. The score
     as game 3.0 shows it: no pointer at 0; else the pointer beside the circle the score names (beside the 100 circle
-    for a text that is no score, e.g. 「1OO」) and ``score`` read as its digits."""
-    tab = daily.XINGHAI if name in ("xinghai",) else daily.ZHAOXI
+    for a text that is no score, e.g. 「1OO」) and ``score`` read as its digits. The pointer is the page's own tab's
+    unless ``pointer`` names the tab whose pointer the column shows."""
+    tab = daily.XINGHAI if name in ("xinghai", "xinghai 500") else daily.ZHAOXI
     lit = (name.startswith("zhaoxi lit")) if lit is None else lit
     row = daily.CIRCLE_YS[score // 100 - 1] if isinstance(score, int) and 100 <= score <= 500 else daily.CIRCLE_YS[0]
     nodes = {actions.BACK_ARROW: hit(BACK), daily.REFRESH: hit([1115, 55, 103, 23], "每日4点刷新"),
              **{node: hit(TAB_BOXES[mode]) for mode, node in daily.TAB_NODES.items()}}
     if score != 0:
-        nodes[daily.SCORE_POINTER] = hit([1138, row - 15, 32, 32])
+        nodes[daily.POINTERS[pointer or tab]] = hit([1138, row - 15, 32, 32])
         nodes[daily.SCORE] = hit([1094, row - 14, 42, 28], str(score))
-    if name in ("xinghai", "mixed"):
+    if name in ("xinghai", "xinghai 500", "mixed"):
         nodes[daily.SHOP_LABEL] = hit([37, 668, 75, 22], "星光小铺")
     if words:
         nodes[daily.DAILY_WORDS] = rows(*words)
-    del tab
 
     def recognize(node, override=None):
         if node == daily.CIRCLE_LIT:
@@ -404,10 +408,10 @@ class LookTests(unittest.TestCase):
 class ScoreTests(unittest.TestCase):
     """read_score on game 3.0's reward column (fakes; the framework check below reads the real crops)."""
 
-    def recognize(self, pointer=None, digits=None):
+    def recognize(self, pointer=None, digits=None, node=daily.SCORE_POINTER):
         nodes, calls = {}, []
         if pointer is not None:
-            nodes[daily.SCORE_POINTER] = hit(pointer)
+            nodes[node] = hit(pointer)
         if digits is not None:
             nodes[daily.SCORE] = hit([1094, 415, 42, 28], digits)
 
@@ -418,13 +422,30 @@ class ScoreTests(unittest.TestCase):
 
     def test_the_digits_just_left_of_the_pointer(self):
         recognize, calls = self.recognize([1138, 414, 32, 32], "100")  # session 2: beside the 100 circle
-        self.assertEqual(daily.read_score(recognize), 100)
+        self.assertEqual(daily.read_score(recognize, daily.ZHAOXI), 100)
         self.assertIn((daily.SCORE, {"roi": [1086, 414, 56, 32]}), calls)
+        # Session 7: 星海拾光's own pointer (the sparkle) beside the 500 circle.
+        recognize, calls = self.recognize([1136, 135, 32, 32], "500", daily.SCORE_POINTER_XINGHAI)
+        self.assertEqual(daily.read_score(recognize, daily.XINGHAI), 500)
+        self.assertIn((daily.SCORE, {"roi": [1086, 135, 54, 32]}), calls)
+
+    def test_the_other_tabs_pointer_is_no_score(self):
+        # Codex p7-fit review round 1, finding 1: a column showing the other tab's pointer is not this tab's.
+        for mode, node in ((daily.ZHAOXI, daily.SCORE_POINTER_XINGHAI), (daily.XINGHAI, daily.SCORE_POINTER)):
+            with self.subTest(mode=mode):
+                recognize, _calls = self.recognize([1136, 135, 32, 32], "500", node)
+                self.assertIsNone(daily.read_score(recognize, mode))
+        # Either pointer check that could not run is no score either.
+        for missing in daily.POINTERS.values():
+            with self.subTest(missing=missing):
+                self.assertIsNone(daily.read_score(lambda node, override=None: None if node == missing else MISS,
+                                                   daily.ZHAOXI))
 
     def test_no_pointer_is_zero_and_a_check_that_could_not_run_is_no_score(self):
         recognize, _calls = self.recognize()
-        self.assertEqual(daily.read_score(recognize), 0)  # session 2: 星海拾光 at 0 draws no pointer
-        self.assertIsNone(daily.read_score(lambda node, override=None: None))
+        for mode in daily.MODES:
+            self.assertEqual(daily.read_score(recognize, mode), 0)  # session 2: 星海拾光 at 0 draws no pointer
+            self.assertIsNone(daily.read_score(lambda node, override=None: None, mode))
 
     def test_digits_that_do_not_fit_the_pointer_are_no_score(self):
         beside_100 = [1138, 414, 32, 32]
@@ -432,7 +453,7 @@ class ScoreTests(unittest.TestCase):
                                 (beside_100, None), ([1138, 380, 32, 32], "100")):  # the last: between two circles
             with self.subTest(pointer=pointer, digits=digits):
                 recognize, _calls = self.recognize(pointer, digits)
-                self.assertIsNone(daily.read_score(recognize))
+                self.assertIsNone(daily.read_score(recognize, daily.ZHAOXI))
 
 
 class RecordsMixin:
@@ -593,6 +614,23 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
         self.assertIs(saved(rt)[0], FRAMES["zhaoxi lit"])
+
+    def test_no_tab_switch_from_a_column_showing_the_other_tabs_pointer(self):
+        # Codex p7-fit review round 1, finding 1: 星海拾光 asked, 每日灵感 showing 朝夕心愿's tab and panel over 星海拾光's
+        # 500 column (its sparkle beside the 500 circle, every circle claimed): no score, so no view and no tab tap.
+        game = Game(daily.XINGHAI, page=daily_page("xinghai 500", 500), opens_on=daily.ZHAOXI)
+        game.other = daily_page("zhaoxi over xinghai 500", 500, pointer=daily.XINGHAI)
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
+
+    def test_xinghai_at_500_with_everything_claimed_is_done(self):
+        # Device session 7: 星海拾光 read with its own pointer, 500 and five claimed circles: nothing to claim.
+        game = Game(daily.XINGHAI, page=daily_page("xinghai 500", 500))
+        result, rt = play(game)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "back", "back"])
+        self.assertTrue(any("没有可领取的奖励" in text and "积分 500" in text for text in rt.logs), rt.logs)
 
     def test_a_circle_that_is_not_claimed_after_the_tap_stops_without_a_second_tap(self):
         for claimed, words in ((daily_page("zhaoxi lit", 100), "没有看到它变成已领取"),
@@ -1248,9 +1286,10 @@ class Judge(CustomAction):
             out["back_refused"] = (pages._forbidden_near(recognize, list(back.box)) or daily.daily_word_near(
                 recognize, list(back.box))) if actions._hit(back) else "no back arrow"
             out["shown"] = daily.shown_tab(image, recognize)
-            out["score"] = daily.read_score(recognize)
-            pointer = recognize(daily.SCORE_POINTER)
-            out["pointer"] = list(pointer.box) if actions._hit(pointer) else None
+            out["score"] = daily.read_score(recognize, out["shown"] or daily.ZHAOXI)  # mixed: no tab shown
+            found = {mode: recognize(node) for mode, node in daily.POINTERS.items()}
+            out["pointer"] = next((list(r.box) for r in found.values() if actions._hit(r)), None)
+            out["pointers"] = sorted(mode for mode, r in found.items() if actions._hit(r))
             targets = {mode: recognize(node) for mode, node in daily.TAB_NODES.items()}
             targets.update({f"circle {i}": recognize(daily.CIRCLE_LIT, {"roi": daily.circle_roi(i)}) for i in range(5)})
             out["taps"] = {k: touch_point(list(r.box)) for k, r in targets.items() if actions._hit(r)}
@@ -1311,7 +1350,7 @@ class FrameworkTests(unittest.TestCase):
                           # session 3c: the preview over the pointer, the score covered
                           "zhaoxi claimed preview": ["zhaoxi", None, [C, N, N, N, N], 0],
                           "xinghai": ["xinghai", 0, [N] * 5, None], "zhaoxi none": ["zhaoxi", 0, [N] * 5, None],
-                          "xinghai 500": ["xinghai", 500, [C] * 5, None],
+                          "xinghai 500": ["xinghai", 500, [C] * 5, None], "zhaoxi over xinghai 500": None,
                           "mixed": None}, state)
         for name in PAGES:
             with self.subTest(name=name):
@@ -1340,7 +1379,12 @@ class FrameworkTests(unittest.TestCase):
         # on 星海拾光 at 0.
         self.assertEqual({name: out[name]["score"] for name in PAGES},
                          {"zhaoxi lit": 100, "zhaoxi lit go": 100, "zhaoxi claimed": 100, "xinghai": 0,
-                          "zhaoxi none": 0, "mixed": 0, "zhaoxi claimed preview": 0, "xinghai 500": 500})
+                          "zhaoxi none": 0, "mixed": 0, "zhaoxi claimed preview": 0, "xinghai 500": 500,
+                          "zhaoxi over xinghai 500": None})
+        # Each tab's pointer is found only on its own column: the gold star on 朝夕心愿's, the sparkle on 星海拾光's.
+        self.assertEqual({name: out[name]["pointers"] for name in PAGES},
+                         {name: ["zhaoxi"] if name.startswith("zhaoxi lit") or name == "zhaoxi claimed" else
+                          ["xinghai"] if name.endswith("xinghai 500") else [] for name in PAGES})
         self.assertIsNone(out["zhaoxi claimed preview"]["pointer"])  # under the preview
         px, py, pw, ph = out["zhaoxi lit"]["pointer"]
         self.assertLessEqual(max(abs(px - 1138), abs(py + ph / 2 - 430)), 3)
@@ -1359,7 +1403,8 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual({name: out[name]["shown"] for name in PAGES},
                          {"zhaoxi lit": "zhaoxi", "zhaoxi lit go": "zhaoxi", "zhaoxi claimed": "zhaoxi",
                           "zhaoxi none": "zhaoxi", "zhaoxi claimed preview": "zhaoxi",
-                          "xinghai": "xinghai", "xinghai 500": "xinghai", "mixed": None})
+                          "xinghai": "xinghai", "xinghai 500": "xinghai", "mixed": None,
+                          "zhaoxi over xinghai 500": "zhaoxi"})
         for name, over in (("zhaoxi", ["zhaoxi"]), ("xinghai", ["xinghai"]), ("monthly", []), ("redeem", [])):
             with self.subTest(layer=name):
                 layer = out[f"layer {name}"]

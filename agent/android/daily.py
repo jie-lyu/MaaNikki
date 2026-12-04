@@ -78,14 +78,18 @@ CARD_NODES = {ZHAOXI: "MaaNikki_Android_CalendarZhaoxiCard", XINGHAI: "MaaNikki_
 TAB_NODES = {ZHAOXI: "MaaNikki_Android_DailyZhaoxiTab", XINGHAI: "MaaNikki_Android_DailyXinghaiTab"}
 REFRESH = "MaaNikki_Android_DailyRefresh"
 SCORE = "MaaNikki_Android_DailyScore"
-SCORE_POINTER = "MaaNikki_Android_DailyScorePointer"  # the star left of the reached circle (game 3.0)
+SCORE_POINTER = "MaaNikki_Android_DailyScorePointer"  # 朝夕心愿's star left of the reached circle (game 3.0)
+SCORE_POINTER_XINGHAI = "MaaNikki_Android_DailyScorePointerXinghai"  # 星海拾光's sparkle there (2026-12-05)
 CIRCLE_LIT = "MaaNikki_Android_DailyCircleLit"  # the lit face by colour: 1048-1285 px on lit circles, <= 363 claimed
 SHOP_LABEL = "MaaNikki_Android_XinghaiShop"
 DAILY_WORDS = "MaaNikki_Android_DailyWords"  # 立即前往, 星光小铺 (seen), 购买, 升级 (not seen on these pages)
 DAILY_PATTERN = "前往|小铺|购买|升级"  # DAILY_WORDS' expected, for the HUD shortcut's single OCR (pages.tap_shortcut)
 LAYER_TITLE = "MaaNikki_Android_RewardLayerTitle"  # android_monthly.json: 「恭喜获得」
 LAYER_HINT = "MaaNikki_Android_RewardLayerHint"  # 「点击空白区域继续」
-NODES = (*CARD_NODES.values(), *TAB_NODES.values(), REFRESH, SCORE, SCORE_POINTER, CIRCLE_LIT, SHOP_LABEL, DAILY_WORDS)
+NODES = (*CARD_NODES.values(), *TAB_NODES.values(), REFRESH, SCORE, SCORE_POINTER, SCORE_POINTER_XINGHAI, CIRCLE_LIT,
+         SHOP_LABEL, DAILY_WORDS)
+
+POINTERS = {ZHAOXI: SCORE_POINTER, XINGHAI: SCORE_POINTER_XINGHAI}
 
 TAB_LABELS = {ZHAOXI: (44, 182, 88, 28), XINGHAI: (45, 317, 88, 28)}
 TAB_SELECTED, TAB_OFF = .3, .05
@@ -102,9 +106,11 @@ CIRCLE_HALF = 26  # CIRCLE_LIT's region around a circle's centre
 # hang right beside a circle (3.0 frames: 「100」 at y ~362, next to the 200 circle), hence the pointer first.
 # Each tab draws its own pointer: 朝夕心愿 a gold star, 星海拾光 a white and lavender four-point sparkle (device session 7,
 # 2026-12-05: 星海拾光 at 500, the sparkle's box [1136,135,32,32] beside the 500 circle; the gold star's template scores
-# 0.43-0.44 on it). SCORE_POINTER lists both templates at its threshold; in its region on the 1,124 saved frames the
-# sparkle's template scores at most 0.69 where no sparkle is (0.69 on the gold star), the star's at most 0.47 where no
-# star is: neither stands in for the other or for a wish's star. Only the 500 place has shown the sparkle so far.
+# 0.43-0.44 on it). Each has its own node (POINTERS) at the same region and threshold, and a tab's score is read only
+# with its own pointer: the other tab's pointer found in the column means the column is not this tab's (a tab switch
+# half drawn: Codex p7-fit review round 1, finding 1) and gives no score. In the region, on the 1,124 saved frames,
+# the sparkle's template scores at most 0.69 where no sparkle is (0.69 on the gold star), the star's at most 0.47 where
+# no star is. Only the 500 place has shown the sparkle so far.
 SCORE_DIGITS_LEFT = 1086
 POINTER_ROW_SLACK = 10
 # The reward preview a tap on a circle opens left of it (game 3.0, device session 3c: three item tiles in a dark frame
@@ -285,13 +291,15 @@ class View:
         return text if self.preview is None else f"{text}（{(self.preview + 1) * 100} 分的奖励预览开着）"
 
 
-def read_score(recognize):
-    """The score as game 3.0 shows it: 0 when the pointer is positively not in the reward column (the check ran and
-    found none: 3.0 draws nothing at 0); else the digits read just left of the pointer, which must be 100-500 and name
-    the circle the pointer sits beside. None when a check could not run or the digits do not fit (unreadable, or
-    beside another circle). A pointer missed while circles are reached reads 0 and View.consistent refuses it."""
-    pointer = recognize(SCORE_POINTER)
-    if pointer is None:
+def read_score(recognize, mode):
+    """The score of ``mode``'s tab as game 3.0 shows it: 0 when neither tab's pointer is in the reward column (both
+    checks ran and found none: 3.0 draws nothing at 0); else the digits read just left of ``mode``'s own pointer, which
+    must be 100-500 and name the circle the pointer sits beside. None when a check could not run, the other tab's
+    pointer is found (the column is not this tab's) or the digits do not fit (unreadable, or beside another circle).
+    A pointer missed while circles are reached reads 0 and View.consistent refuses it."""
+    pointer = recognize(POINTERS[mode])
+    other = recognize(POINTERS[XINGHAI if mode == ZHAOXI else ZHAOXI])
+    if pointer is None or other is None or actions._hit(other):
         return None
     if not actions._hit(pointer):
         return 0
@@ -328,7 +336,7 @@ def read_view(frame, recognize) -> View | None:
     mode = shown_tab(frame, recognize)
     if mode is None or not actions._hit(recognize(REFRESH)):
         return None
-    score = read_score(recognize)
+    score = read_score(recognize, mode)
     if score is None:
         return None
     preview = next((index for index in range(len(CIRCLE_YS)) if preview_open(frame, index)), None)
