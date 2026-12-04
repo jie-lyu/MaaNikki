@@ -57,8 +57,12 @@ class RunnerTests(unittest.TestCase):
 
     def test_a_blocking_step_that_overruns_ends_with_the_adb_advice(self):
         self.assertEqual(runner.within(1, "quick", lambda: 7), 7)
-        with self.assertRaises(runner.RunnerError) as caught:
-            runner.within(0.05, "连接模拟器", lambda: threading.Event().wait(30))  # never finishes in time
+        release = threading.Event()
+        try:
+            with self.assertRaises(runner.RunnerError) as caught:
+                runner.within(0.05, "连接模拟器", release.wait)  # cannot finish before the test releases it
+        finally:
+            release.set()
         self.assertIn("adb kill-server", str(caught.exception))
         with self.assertRaises(ValueError):
             runner.within(1, "raises", lambda: (_ for _ in ()).throw(ValueError("x")))
