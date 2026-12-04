@@ -193,6 +193,12 @@ def blob_id(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
+def matches_blob(data: bytes, blob: str) -> bool:
+    """The packaged bytes are the committed blob, as checked out: .gitattributes text files (e.g. resource/model/ocr/
+    keys.txt, eol=crlf) are stored with LF and checked out with CRLF."""
+    return blob_id(data) == blob or (b"\r\n" in data and blob_id(data.replace(b"\r\n", b"\n")) == blob)
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -357,7 +363,7 @@ def verify(out: Path, root: Path = ROOT, manifest: dict | None = None) -> dict:
     with zipfile.ZipFile(archive) as bundle:
         names = set(bundle.namelist())
         mismatched = [path for path, blob in sorted(manifest.items())
-                      if prefix + path not in names or blob_id(bundle.read(prefix + path)) != blob]
+                      if prefix + path not in names or not matches_blob(bundle.read(prefix + path), blob)]
         missing = [path for path in (f"maafw/MaaAgentBinary/{MAATOUCH.as_posix()}", f"maafw/{ADB_UNIT}")
                    if prefix + path not in names]
         packed_text = bundle.read(prefix + "interface.json").decode("utf-8")

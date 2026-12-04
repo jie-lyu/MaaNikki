@@ -163,6 +163,20 @@ def out_dir(folder: Path) -> Path:
     return folder / "out"
 
 
+class BlobTests(unittest.TestCase):
+    def test_a_checked_out_crlf_text_file_matches_its_lf_blob(self):
+        committed = package_android.blob_id(b"a\nb\n")
+        self.assertTrue(package_android.matches_blob(b"a\nb\n", committed))
+        self.assertTrue(package_android.matches_blob(b"a\r\nb\r\n", committed))  # eol=crlf checkout
+        self.assertFalse(package_android.matches_blob(b"a\r\nc\r\n", committed))
+        self.assertFalse(package_android.matches_blob(b"a\nb", committed))
+
+    def test_this_checkouts_crlf_attribute_file(self):
+        path = ROOT / "resource" / "model" / "ocr" / "keys.txt"
+        blob = package_android.committed_manifest(ROOT, ("resource/model/ocr",))["resource/model/ocr/keys.txt"]
+        self.assertTrue(package_android.matches_blob(path.read_bytes(), blob))
+
+
 class OutTests(unittest.TestCase):
     def test_where_the_package_may_go(self):
         with tempfile.TemporaryDirectory() as folder:
