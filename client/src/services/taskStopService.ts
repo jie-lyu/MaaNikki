@@ -39,6 +39,16 @@ export function watchAndroidStart(instanceId: string): AndroidStartWatch {
   };
 }
 
+/** The instance whose Android start is being watched, if any (only one start runs at a time). */
+export function watchedAndroidStart(): string | undefined {
+  return androidStartStops.keys().next().value;
+}
+
+/** A stop of this instance (including an Android compensating stop and its cleanup) has not settled yet. */
+export function androidStopPending(instanceId: string): boolean {
+  return stopPromises.has(instanceId);
+}
+
 /** The instance's selected controller is Adb (the Android emulator). */
 export function instanceSelectsAdb(instanceId: string): boolean {
   const state = useAppStore.getState();
@@ -53,6 +63,7 @@ export function instanceSelectsAdb(instanceId: string): boolean {
 export function androidStartRefusal(
   preActions: ReadonlyArray<{ enabled: boolean; program: string }> | undefined,
   hasPretask: boolean,
+  explorationBusy = false,
 ): string | null {
   if ((preActions ?? []).some((action) => action.enabled && action.program.trim())) {
     return '安卓模拟器不运行前置程序（它们会在这台电脑上启动程序）：请先停用或删除这个配置的前置程序，再开始。';
@@ -60,7 +71,59 @@ export function androidStartRefusal(
   if (hasPretask) {
     return '安卓模拟器不运行前置任务（它们会在这台电脑上启动程序）：请先取消勾选前置任务，再开始。';
   }
+  if (explorationBusy) return EXPLORATION_BUSY;
   return null;
+}
+
+/** An Android start never stops or pauses the exploration assist (design 2.1); it waits for the user to turn it off. */
+export const EXPLORATION_BUSY = '辅助功能正在运行：安卓任务不会停掉它，请先关闭辅助功能，再开始。';
+
+/**
+ * Android emulator: the controller of each run, captured when the run starts (isRunning turns true), so a later change
+ * of the instance's selection (a tab-config import) does not change how its end is reported.
+ */
+const androidRunStarts = new Map<string, boolean>();
+
+export function noteRunStarts(
+  instances: ReadonlyArray<{ id: string; isRunning: boolean }>,
+  previous: ReadonlyArray<{ id: string; isRunning: boolean }>,
+): void {
+  for (const instance of instances) {
+    if (instance.isRunning && !previous.find((item) => item.id === instance.id)?.isRunning) {
+      androidRunStarts.set(instance.id, instanceSelectsAdb(instance.id));
+    }
+  }
+}
+
+/**
+ * The run-result push for an Android run that just ended, from its terminal snapshot: undefined when the run was not
+ * an Android run (the caller keeps upstream's handling), null when nothing is pushed (stopped: no Succeeded/Failed).
+ */
+export function androidRunEnd(instanceId: string, name: string): { title: string; content: string } | null | undefined {
+  const adb = androidRunStarts.get(instanceId) ?? instanceSelectsAdb(instanceId);
+  androidRunStarts.delete(instanceId);
+  if (!adb) return undefined;
+  const state = useAppStore.getState();
+  const overall = state.instanceTaskStatus[instanceId];
+  if (overall !== 'Succeeded' && overall !== 'Failed') return null;
+  const tasks = state.instances.find((item) => item.id === instanceId)?.selectedTasks ?? [];
+  const mapping = Object.entries(state.maaTaskIdMapping[instanceId] ?? {});
+  const label = (selectedId: string) => {
+    const maaTaskId = mapping.find(([, id]) => id === selectedId)?.[0];
+    const task = tasks.find((item) => item.id === selectedId);
+    return (maaTaskId !== undefined ? state.taskIdToName[Number(maaTaskId)] : undefined) ??
+      task?.customName ?? task?.taskName ?? selectedId;
+  };
+  const statuses = Object.entries(state.instanceTaskRunStatus[instanceId] ?? {});
+  const succeeded = statuses.filter(([, status]) => status === 'succeeded').map(([id]) => label(id));
+  const failed = statuses.filter(([, status]) => status === 'failed').map(([id]) => label(id));
+  if (succeeded.length === 0 && failed.length === 0) return null;
+  const title = failed.length
+    ? `MaaNikki：${failed.length} 个任务未完成`
+    : overall === 'Failed' ? 'MaaNikki：任务未完成' : 'MaaNikki：任务已完成';
+  const content = [`配置：${name}`, `完成 ${succeeded.length} 个`,
+    ...(failed.length ? [`未完成：${failed.join('、')}`] : [])].join('\n');
+  return { title, content };
 }
 
 /**
@@ -125,7 +188,12 @@ export async function stopInstanceTasks(instanceId: string, options: StopOptions
   if (androidStart) androidStart.stops += 1;
   const existing = stopPromises.get(instanceId);
   if (existing && androidStart && options.fresh) {
-    return stopAgainWhilePending(instanceId, existing);
+    // One pending operation with the earlier stop and the cleanup: a new start of this instance waits for it.
+    const combined: Promise<boolean> = stopAgainWhilePending(instanceId, existing).finally(() => {
+      if (stopPromises.get(instanceId) === combined) stopPromises.delete(instanceId);
+    });
+    stopPromises.set(instanceId, combined);
+    return combined;
   }
   if (existing) {
     return existing;
@@ -135,8 +203,8 @@ export async function stopInstanceTasks(instanceId: string, options: StopOptions
 
 /**
  * The fresh stop of an Android start while an earlier stop is pending: the backend stop is sent now; once the earlier
- * stop has settled, the usual stop (wait until the run ended, stop the agent, clear the state) follows, joining one
- * that has begun meanwhile.
+ * stop has settled, the run is waited for and cleaned up unless the earlier stop already did. A new start of the
+ * instance is refused until this settles (androidStopPending), so nothing here can reach a later run.
  */
 async function stopAgainWhilePending(instanceId: string, earlier: Promise<boolean>): Promise<boolean> {
   log.info(`[task-stop#${instanceId}] 再次发送停止（之前的停止还没返回）`);
@@ -145,8 +213,13 @@ async function stopAgainWhilePending(instanceId: string, earlier: Promise<boolea
   } catch (error) {
     log.warn(`[task-stop#${instanceId}] 再次发送停止失败:`, error);
   }
-  await earlier.catch(() => false);
-  return stopPromises.get(instanceId) ?? startStop(instanceId);
+  const earlierStopped = await earlier.catch(() => false);
+  if (earlierStopped && !(await maaService.isRunning(instanceId).catch(() => true))) return true;
+  if (!(await waitForTaskStop(instanceId))) return false;
+  const agentConfigs = normalizeAgentConfigs(useAppStore.getState().projectInterface?.agent);
+  if (agentConfigs && agentConfigs.length > 0) await maaService.stopAgent(instanceId);
+  cleanupTaskState(instanceId);
+  return true;
 }
 
 function startStop(instanceId: string): Promise<boolean> {
@@ -177,7 +250,7 @@ function startStop(instanceId: string): Promise<boolean> {
     cleanupTaskState(instanceId);
     return true;
   })().finally(() => {
-    stopPromises.delete(instanceId);
+    if (stopPromises.get(instanceId) === stopPromise) stopPromises.delete(instanceId);
   });
 
   stopPromises.set(instanceId, stopPromise);

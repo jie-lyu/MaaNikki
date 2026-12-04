@@ -65,7 +65,7 @@ function makeStore(initial) {
       }
     },
     subscribe(selector, listener) {
-      const entry = { selector, listener };
+      const entry = listener ? { selector, listener } : { selector: (state) => state, listener: selector };
       listeners.push(entry);
       return () => listeners.splice(listeners.indexOf(entry), 1);
     },
@@ -80,6 +80,7 @@ function baseState(store, overrides = {}) {
     selectedController: {},
     selectedResource: {},
     instanceTaskStatus: {},
+    instanceTaskRunStatus: {},
     maaTaskIdMapping: {},
     taskIdToName: {},
     runResultWebhook: '',
@@ -102,13 +103,20 @@ const loadHelpers = () => load('stores/helpers.ts', helpersStubs);
  * The real taskStopService with its imports stubbed. Every Map it creates records its reads and writes (module order:
  * stopPromises, then the Android start watches). Backend stop replies wait for stop.release() unless already released.
  */
-function loadStopService(store, { running = () => false } = {}) {
+function loadStopService(store, { running = () => false, backend = { run: 0 } } = {}) {
   const sent = [];
+  const reached = [];  // the backend run each stop request reached
   const pending = [];
-  const stop = { released: false, release() { stop.released = true; pending.splice(0).forEach((done) => done()); } };
+  const stop = {
+    released: false,
+    release() { stop.released = true; pending.splice(0).forEach((done) => done()); },
+    releaseNext() { pending.shift()?.(); },
+    pendingCount: () => pending.length,
+  };
   const maaService = {
     stopTask: (id) => {
       sent.push(['stopTask', id]);
+      reached.push(backend.run);
       return stop.released ? Promise.resolve() : new Promise((done) => { pending.push(done); });
     },
     isRunning: async (id) => running(id),
@@ -130,7 +138,7 @@ function loadStopService(store, { running = () => false } = {}) {
     '@/stores/helpers': loadHelpers(),
     './maaService': { maaService },
   }, { Map: RecordingMap });
-  return { service, sent, stop, maaService, watches: maps[1] };
+  return { service, sent, reached, stop, maaService, watches: maps[1] };
 }
 
 function stopFixture(selected) {
@@ -204,12 +212,16 @@ test('the compensating stop of an Android start reaches the backend while an ear
   const compensating = service.stopInstanceTasks('A', { fresh: true });
   await Promise.resolve();
   assert.deepEqual(sent, [['stopTask', 'A'], ['stopTask', 'A']], 'the backend receives the second stop at once');
-  stop.release();
+  assert.equal(service.androidStopPending('A'), true);
+  stop.releaseNext();  // the earlier stop's reply: it waits, stops the agent and cleans up
   assert.equal(await first, true);
+  assert.equal(service.androidStopPending('A'), true, 'still one pending operation until the fresh stop settled');
+  stop.releaseNext();
   assert.equal(await compensating, true);
+  assert.equal(service.androidStopPending('A'), false);
   watch.end();
-  // After the earlier stop settled, the compensating one also goes through the usual stop (wait, then clean up).
-  assert.equal(sent.filter(([kind]) => kind === 'stopTask').length, 3);
+  // The run had already ended when the earlier stop settled: no third backend stop.
+  assert.equal(sent.filter(([kind]) => kind === 'stopTask').length, 2);
 });
 
 test('without a watched Android start a fresh stop joins the pending one (desktop and Adb alike)', async () => {
@@ -326,7 +338,80 @@ for (const native of [true, false]) {
 
 const PRETASK = '__MXU_PRETASK__launch';
 
-function toolbarHarness({ instances, active, selected, tasks = [], pretask = [] }) {
+/** Lets every pending promise callback and zero-delay timer run (no wall-clock wait). */
+async function settle(rounds = 20) {
+  for (let i = 0; i < rounds; i += 1) await new Promise((done) => setImmediate(done));
+}
+
+const EXPLORATION_ID = '__exploration__';
+
+/** The real explorationService (its monitor and reserveDailyWindow) on the harness's store and stop service. */
+function loadExploration(store, stopService, calls) {
+  let created;
+  const zustand = {
+    create: (init) => {
+      const listeners = [];
+      const hook = {
+        state: undefined,
+        getState: () => hook.state,
+        setState(patch) {
+          const previous = hook.state;
+          hook.state = { ...previous, ...(typeof patch === 'function' ? patch(previous) : patch) };
+          for (const listener of [...listeners]) listener(hook.state, previous);
+        },
+        subscribe(listener) { listeners.push(listener); return () => listeners.splice(listeners.indexOf(listener), 1); },
+      };
+      hook.state = init(hook.setState, hook.getState);
+      created = hook;
+      return hook;
+    },
+  };
+  const backendRunning = () => store.state.instances.filter((item) => item.isRunning).map((item) => item.id);
+  const maaService = {
+    getAllStates: async () => ({
+      instances: Object.fromEntries([...backendRunning(), EXPLORATION_ID].map((id) => [id, {
+        isRunning: id === EXPLORATION_ID ? calls.explorationRunning === true : true, taskRunState: null }])),
+    }),
+    findWin32Windows: async () => [{ handle: 1, window_name: '无限暖暖', class_name: 'game' }],
+    isWorkstationLocked: async () => false,
+    createInstance: async () => {},
+    destroyInstance: async () => {},
+    init: async () => {},
+    connectController: async () => 9,
+    loadResource: async () => [3],
+    startTasks: async (id) => { calls.push(['explorationStart', id]); calls.explorationRunning = true; return [7]; },
+  };
+  const module = load('services/explorationService.ts', {
+    zustand,
+    sonner: { toast: { error() {} } },
+    '@/stores/appStore': { useAppStore: store },
+    '@/types/exploration': { EXPLORATION_INSTANCE_ID: EXPLORATION_ID, explorationFeatures: [{ key: 'collect' }] },
+    '@/types/interface': { normalizeAgentConfigs: (agent) => (agent ? [].concat(agent) : undefined) },
+    '@/utils/controller': {
+      buildDesktopWindowControllerConfig: () => ({ type: 'MacOS' }),
+      findGameWindowController: (list) => list?.find((item) => item.type === 'MacOS'),
+      getDesktopWindowFilters: () => ({}),
+    },
+    '@/utils/resourcePath': { computeResourcePaths: () => ['resource'] },
+    '@/utils/pipelineOverride': { generateTaskPipelineOverride: () => '{}' },
+    '@/utils/piEnv': { buildPiEnvVars: () => ({}) },
+    '@/i18n': { getInterfaceLangKey: () => 'zh_cn' },
+    '@/utils/paths': { isTauri: () => true },
+    '@/utils/logger': { loggers: { task: { info() {}, warn() {}, error() {}, debug() {} } } },
+    '@/components/connection/callbackCache': {
+      startGlobalCallbackListener: async () => {}, waitForCtrlResult: async () => 'succeeded',
+      waitForResResult: async () => 'succeeded',
+    },
+    './maaService': { maaService },
+    './taskStopService': stopService,
+  }, {
+    window: { setTimeout, clearTimeout, addEventListener() {}, removeEventListener() {} },
+    document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+  });
+  return { module, store: created };
+}
+
+function toolbarHarness({ instances, active, selected, tasks = [], pretask = [], exploration = false }) {
   const store = makeStore({});
   const calls = [];
   const logs = [];
@@ -360,13 +445,25 @@ function toolbarHarness({ instances, active, selected, tasks = [], pretask = [] 
     collapseAllTasks() {}, selectAllTasks() {}, setInstanceConnectionStatus() {}, setInstanceResourceLoaded() {},
     setScheduleExecution() {}, registerCtrlIdName() {}, registerResIdName() {}, registerResBatch() {},
     registerTaskIdName() {}, registerEntryTaskName() {}, setShowAddTaskPanel() {}, setRightPanelCollapsed() {},
+    explorationSettings: { collect: true }, maaInitialized: true, maaVersion: '5', tcpCompatMode: false,
+    setExplorationEnabledPreference() {},
   });
-  const stopper = loadStopService(store);
+  const backend = { run: 0 };
+  const stopper = loadStopService(store, { backend });
   stopper.stop.release();
-  // What happens while the start request is "on the way": tests set these.
-  const during = { beforeSubmit: async () => {}, afterSubmit: async () => {} };
+  // Every time isRunning is published for an instance (the exploration monitor wakes on it).
+  const published = [];
+  store.subscribe((state) => state.instances, (now) => {
+    for (const item of now) if (item.isRunning) published.push(item.id);
+  });
+  // What happens while the start is prepared or the request is "on the way": tests set these.
+  const during = { prepare: async () => {}, beforeSubmit: async () => {}, afterSubmit: async () => {} };
+  let prepared = false;
   const maaService = {
-    getInstanceState: async () => ({ connectionStatus: 'Connected', resourceLoaded: true }),
+    getInstanceState: async () => {
+      if (!prepared) { prepared = true; await during.prepare(); }
+      return { connectionStatus: 'Connected', resourceLoaded: true };
+    },
     isRunning: async () => false,
     stopAgent: async (id) => calls.push(['stopAgent', id]),
     setPreActionStop: async (id, value) => calls.push(['setPreActionStop', id, value]),
@@ -378,7 +475,8 @@ function toolbarHarness({ instances, active, selected, tasks = [], pretask = [] 
       calls.push(['startTasks', id, { taskConfigs, piEnvs, controllerInfo, beforeSubmit: typeof beforeSubmit }]);
       await during.beforeSubmit();
       beforeSubmit?.();
-      calls.push(['submitted', id]);
+      backend.run += 1;
+      calls.push(['submitted', id, backend.run]);
       await during.afterSubmit();
       return [11];
     },
@@ -429,8 +527,10 @@ function toolbarHarness({ instances, active, selected, tasks = [], pretask = [] 
     },
     '@/services/taskStopService': stopper.service,
     '@/services/taskStartService': { taskStartService: { setHandler: (cb) => { triggers.handler = cb; } } },
-    '@/services/explorationService': {
+    '@/services/explorationService': exploration ? undefined : {
       reserveDailyWindow: async () => { calls.push(['reserveDailyWindow']); return () => calls.push(['releaseExploration']); },
+      explorationOwnsWindow: () => false,
+      useExplorationStore: { getState: () => ({ enabled: false, status: 'off' }) },
     },
     '@/services/updateService': { isUpdateInstalledPendingRestart: () => false },
     '@/services/wardrobeService': { wardrobeBusy: () => false },
@@ -444,13 +544,24 @@ function toolbarHarness({ instances, active, selected, tasks = [], pretask = [] 
     '@/utils/piEnv': { buildPiEnvVars: ({ controllerName }) => ({ PI_CONTROLLER: controllerName }) },
     '@/utils/checkboxOptionValidation': { validateInstanceCheckboxCounts: () => [], formatCheckboxCountViolation: () => '' },
   };
-  const listeners = { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} };
-  const document = { ...listeners, documentElement: { dataset: {} }, getElementById: () => null };
-  const toolbar = load('components/Toolbar.tsx', stubs, { document, window: { ...listeners, document } });
+  const real = exploration ? loadExploration(store, stopper.service, calls) : undefined;
+  if (real) stubs['@/services/explorationService'] = real.module;
+  const handlers = {};
+  const events = {
+    addEventListener: (type, handler) => { handlers[type] = handler; }, removeEventListener() {}, dispatchEvent() {},
+  };
+  const document = { ...events, documentElement: { dataset: {} }, getElementById: () => null };
+  const toolbar = load('components/Toolbar.tsx', stubs, { document, window: { ...events, document } });
   toolbar.Toolbar({ showAddPanel: false, onToggleAddPanel() {} });
   assert.equal(typeof triggers.schedule, 'function', 'the schedule trigger is registered');
+  assert.equal(typeof handlers['mxu-stop-tasks'], 'function', 'the stop hotkey handler is registered');
   const startScheduled = (id) => triggers.schedule(store.state.instances.find((i) => i.id === id), 'policy', '08:00');
-  return { store, calls, logs, during, stopper, startScheduled, kinds: () => calls.map(([kind]) => kind) };
+  /** The stop hotkey (F11 or the configured one), through the toolbar's own handler. */
+  const stopHotkey = () => handlers['mxu-stop-tasks']({ detail: { source: 'hotkey', combo: 'F11' } });
+  return {
+    store, calls, logs, during, stopper, backend, published, startScheduled, stopHotkey, exploration: real,
+    kinds: () => calls.map(([kind]) => kind),
+  };
 }
 
 function inst(id, { preActions = [], tasks = [{ id: `${id}-1`, taskName: 'mailbox', enabled: true }] } = {}) {
@@ -538,6 +649,88 @@ test('a desktop stop during a desktop start does not cancel it (upstream behavio
   assert.deepEqual(h.stopper.watches.accesses.filter(([kind]) => kind === 'set'), []);
 });
 
+test('an Android start is refused while the exploration assist runs, before isRunning is published (real monitor)', { timeout: 60000 }, async () => {
+  const h = toolbarHarness({ instances: [inst('A')], active: 'A', selected: { A: 'nikki_android' }, exploration: true });
+  const { module, store: assist } = h.exploration;
+  module.setExplorationEnabled(true);
+  await settle();
+  assert.equal(assist.getState().status, 'running', 'the assist is up with its own task');
+  assert.equal(module.explorationOwnsWindow(), true);
+  const stopMonitor = module.monitorExploration();
+  try {
+    assert.equal(await h.startScheduled('A'), false);
+    await settle();
+    assert.deepEqual(h.published, [], 'isRunning never published: the monitor never woke');
+    assert.equal(assist.getState().status, 'running', 'the assist was never paused');
+    assert.deepEqual(h.stopper.sent, [], 'nothing stopped the assist');
+    assert.ok(!h.kinds().includes('startTasks'));
+    assert.ok(h.logs.some(([, type, message]) => type === 'error' && /辅助功能正在运行/.test(message)));
+  } finally {
+    stopMonitor();  // its timers would keep the process alive
+  }
+});
+
+test('a desktop start still pauses the exploration assist through reserveDailyWindow (upstream behaviour)', async () => {
+  const h = toolbarHarness({
+    instances: [inst('M', { tasks: DAILY('M') })], active: 'M', selected: { M: 'mac' }, exploration: true,
+  });
+  const { module, store: assist } = h.exploration;
+  module.setExplorationEnabled(true);
+  await settle();
+  assert.equal(assist.getState().status, 'running');
+  assert.equal(await h.startScheduled('M'), true);
+  assert.deepEqual(h.stopper.sent.slice(0, 1), [['stopTask', EXPLORATION_ID]], 'the assist is stopped first');
+  assert.equal(assist.getState().status, 'paused');
+});
+
+for (const active of ['A', 'W']) {
+  test(`the stop hotkey cancels a watched Android start during preparation (${active === 'A' ? 'its own tab' : 'scheduled from another tab'})`, async () => {
+    const h = toolbarHarness({
+      instances: [inst('W', { tasks: DAILY('W') }), inst('A')], active, selected: { W: 'win', A: 'nikki_android' },
+    });
+    h.during.prepare = async () => { await h.stopHotkey(); };  // while the connection is being checked
+    assert.equal(await h.startScheduled('A'), false);
+    assert.deepEqual(h.stopper.sent.filter(([kind]) => kind === 'stopTask'), [['stopTask', 'A']]);
+    assert.ok(!h.kinds().includes('startTasks'), 'nothing submitted');
+    assert.deepEqual(h.published, [], 'never shown as running');
+    assert.equal(h.store.state.instanceTaskStatus.A, null, 'cancelled, not failed');
+    assert.ok(!h.logs.some(([, type]) => type === 'error'));
+  });
+}
+
+test('the stop hotkey during a desktop start\'s preparation does nothing, as upstream', async () => {
+  const h = toolbarHarness({ instances: [inst('W', { tasks: DAILY('W') })], active: 'W', selected: { W: 'win' } });
+  h.during.prepare = async () => { await h.stopHotkey(); };
+  assert.equal(await h.startScheduled('W'), true);
+  assert.deepEqual(h.stopper.sent, []);
+  assert.ok(h.kinds().includes('submitted'));
+});
+
+test('the compensating stop and its cleanup hold off a restart, so its stops reach only run 1 (Codex runs 1,1,2)', async () => {
+  const h = toolbarHarness({ instances: [inst('A')], active: 'A', selected: { A: 'nikki_android' } });
+  const { stopper } = h;
+  stopper.stop.released = false;  // every backend stop's reply waits until released one by one
+  let earlier;
+  h.during.afterSubmit = async () => { earlier = stopper.service.stopInstanceTasks('A'); };
+  assert.equal(await h.startScheduled('A'), true);  // run 1; the compensating stop goes out after the reply
+  await settle();
+  assert.deepEqual(stopper.reached, [1, 1]);
+  stopper.stop.releaseNext();  // the first stop ends run 1 and cleans up: Start shows again
+  assert.equal(await earlier, true);
+  assert.equal(h.store.state.instances[0].isRunning, false);
+  assert.equal(await h.startScheduled('A'), false, 'refused while the compensating stop is pending');
+  assert.ok(h.logs.some(([, type, message]) => type === 'error' && /上一次停止还没结束/.test(message)));
+  stopper.stop.releaseNext();
+  await settle();
+  assert.equal(stopper.service.androidStopPending('A'), false);
+  stopper.stop.released = true;
+  h.during.afterSubmit = async () => {};  // nobody presses Stop this time
+  assert.equal(await h.startScheduled('A'), true, 'run 2');
+  await settle();
+  assert.equal(h.backend.run, 2);
+  assert.deepEqual(stopper.reached, [1, 1], 'no stop reached run 2');
+});
+
 function startArgs(h) {
   const [, , args] = h.calls.find(([kind]) => kind === 'startTasks');
   // Plain values: objects made inside the module's context have that context's prototypes.
@@ -577,15 +770,16 @@ test('desktop target and desktop tab keep upstream\'s choice (the current tab\'s
 // ---------------------------------------------------------------------------------------------------------------
 // The run-result notifier (useRunResultNotifier.ts)
 
-function notifierHarness(controller) {
+function notifierHarness(controller, { observedStart = false } = {}) {
   const store = makeStore({});
   store.state = baseState(store, {
-    instances: [{ id: 'X', name: 'X', isRunning: true, selectedTasks: [{ id: 's1', taskName: 'mailbox' }, { id: 's2', taskName: 'monthly' }] }],
+    instances: [{ id: 'X', name: 'X', isRunning: !observedStart,
+      selectedTasks: [{ id: 's1', taskName: 'mailbox' }, { id: 's2', taskName: 'monthly', customName: '奇迹之旅' }] }],
     selectedController: { X: controller },
     instanceTaskStatus: { X: 'Running' },
     maaTaskIdMapping: { X: { 1: 's1', 2: 's2' } },
     taskIdToName: { 1: '邮箱领取' },
-    runResultWebhook: 'https://example.invalid/push?t={title}',
+    runResultWebhook: 'https://example.invalid/push?t={title}&c={content}',
   });
   const pushes = [];
   let callback;
@@ -600,14 +794,23 @@ function notifierHarness(controller) {
     '@/utils/logger': { loggers: { app: { warn() {} } } },
     '@/utils/paths': { isTauri: () => true },
   }).useRunResultNotifier();
+  if (observedStart) {  // the run starts while the notifier is mounted (the toolbar publishes isRunning)
+    store.state.updateInstance('X', { isRunning: true });
+    store.state.setInstanceTaskStatus('X', 'Running');
+  }
   // The first task of the batch finished before the stop.
   callback('Tasker.Task.Succeeded', { task_id: 1, entry: 'MaaNikki_Android_Mailbox' });
-  /** The backend snapshot (appStore.restoreBackendStates): isRunning and the whole status map in one set(). */
-  const snapshot = (status) => store.setState((s) => ({
+  /**
+   * The backend snapshot (appStore.restoreBackendStates): isRunning, the whole overall-status map and the per-task
+   * statuses in one set().
+   */
+  const snapshot = (status, statuses = { s1: 'succeeded', s2: 'idle' }) => store.setState((s) => ({
     instances: s.instances.map((item) => ({ ...item, isRunning: false })),
     instanceTaskStatus: status === undefined ? {} : { X: status },
+    instanceTaskRunStatus: { X: statuses },
   }));
-  return { store, pushes, stopper, snapshot, callback };
+  const titles = () => pushes.map((url) => url.split('t=')[1].split('&c=')[0]);
+  return { store, pushes, stopper, snapshot, callback, titles };
 }
 
 test('stopping a partially completed Android batch sends no push, on the local and on the snapshot path', async () => {
@@ -619,15 +822,36 @@ test('stopping a partially completed Android batch sends no push, on the local a
   assert.deepEqual(snapshot.pushes, []);
 });
 
-test('an Android run that ends with a result is still pushed', async () => {
-  const ok = notifierHarness('nikki_android');
+test('an Android run that ends with a result is pushed from its terminal snapshot', async () => {
+  const ok = notifierHarness('nikki_android', { observedStart: true });
   ok.callback('Tasker.Task.Succeeded', { task_id: 2, entry: 'MaaNikki_Android_Monthly' });
-  ok.snapshot('Succeeded');
-  assert.deepEqual(ok.pushes.map((url) => url.split('t=')[1]), ['MaaNikki：任务已完成']);
-  const failed = notifierHarness('nikki_android');
+  ok.snapshot('Succeeded', { s1: 'succeeded', s2: 'succeeded' });
+  assert.deepEqual(ok.titles(), ['MaaNikki：任务已完成']);
+  assert.match(ok.pushes[0], /完成 2 个/);
+  const failed = notifierHarness('nikki_android', { observedStart: true });
   failed.callback('Tasker.Task.Failed', { task_id: 2, entry: 'MaaNikki_Android_Monthly' });
-  failed.snapshot('Failed');
-  assert.deepEqual(failed.pushes.map((url) => url.split('t=')[1]), ['MaaNikki：1 个任务未完成']);
+  failed.snapshot('Failed', { s1: 'succeeded', s2: 'failed' });
+  assert.deepEqual(failed.titles(), ['MaaNikki：1 个任务未完成']);
+});
+
+test('a stop whose touch stayed unconfirmed (Failed, no second callback) is reported as not completed', async () => {
+  // android_run.rs apply_unconfirmed: the stopped task 'idle' -> 'failed', overall Failed; no end callback reaches the
+  // UI for the cancelled task. Codex P6 r1 #5 saw 「任务已完成」 here.
+  const h = notifierHarness('nikki_android', { observedStart: true });
+  h.snapshot('Failed', { s1: 'succeeded', s2: 'failed' });
+  assert.deepEqual(h.titles(), ['MaaNikki：1 个任务未完成']);
+  assert.match(h.pushes[0], /未完成：奇迹之旅/);
+  assert.match(h.pushes[0], /完成 1 个/);
+});
+
+test('the run\'s controller is captured at its start: a selection changed to Mac mid-run keeps a stopped Android run silent', async () => {
+  for (const path of ['snapshot', 'local stop']) {
+    const h = notifierHarness('nikki_android', { observedStart: true });
+    h.store.setState((s) => ({ selectedController: { ...s.selectedController, X: 'mac' } }));  // a tab-config import
+    if (path === 'snapshot') h.snapshot(undefined);
+    else assert.equal(await h.stopper.service.stopInstanceTasks('X'), true);
+    assert.deepEqual(h.pushes, [], path);
+  }
 });
 
 test('desktop notifications are exactly upstream\'s: undefined pushes, null is silent, results as before', async () => {
@@ -640,15 +864,20 @@ test('desktop notifications are exactly upstream\'s: undefined pushes, null is s
     assert.deepEqual(silent.pushes, [], `${controller}: null stays silent`);
     const succeeded = notifierHarness(controller);
     succeeded.snapshot('Succeeded');
-    assert.deepEqual(succeeded.pushes.map((url) => url.split('t=')[1]), ['MaaNikki：任务已完成']);
+    assert.deepEqual(succeeded.titles(), ['MaaNikki：任务已完成']);
     const failed = notifierHarness(controller);
     failed.callback('Tasker.Task.Failed', { task_id: 2, entry: 'MaaNikki_Daily' });
     failed.snapshot('Failed');
-    assert.deepEqual(failed.pushes.map((url) => url.split('t=')[1]), ['MaaNikki：1 个任务未完成']);
+    assert.deepEqual(failed.titles(), ['MaaNikki：1 个任务未完成']);
     // Upstream's local stop flips isRunning before it clears the status, so a desktop stop still pushes.
     const stopped = notifierHarness(controller);
     assert.equal(await stopped.stopper.service.stopInstanceTasks('X'), true);
     assert.equal(stopped.pushes.length, 1, `${controller}: upstream's local-stop behaviour is kept`);
+    // A desktop run whose start was observed: still upstream's callback-based summary (one success, a Failed
+    // snapshot: upstream says 任务已完成, unchanged).
+    const observed = notifierHarness(controller, { observedStart: true });
+    observed.snapshot('Failed', { s1: 'succeeded', s2: 'failed' });
+    assert.deepEqual(observed.titles(), ['MaaNikki：任务已完成'], `${controller}: upstream's summary`);
   }
 });
 

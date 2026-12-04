@@ -66,10 +66,13 @@ import {
 } from '@/components/connection/callbackCache';
 import { scheduleService } from '@/services/scheduleService';
 import {
+  EXPLORATION_BUSY,
   androidStartRefusal,
+  androidStopPending,
   controllerForRun,
   stopInstanceTasks,
   watchAndroidStart,
+  watchedAndroidStart,
   type AndroidStartWatch,
 } from '@/services/taskStopService';
 import {
@@ -77,7 +80,11 @@ import {
   type TaskStartOptions,
   type AutoConnectPhase,
 } from '@/services/taskStartService';
-import { reserveDailyWindow } from '@/services/explorationService';
+import {
+  explorationOwnsWindow,
+  reserveDailyWindow,
+  useExplorationStore,
+} from '@/services/explorationService';
 import { isUpdateInstalledPendingRestart } from '@/services/updateService';
 import { wardrobeBusy } from '@/services/wardrobeService';
 import { fishingBusy } from '@/services/fishingService';
@@ -95,6 +102,10 @@ const log = loggers.task;
 const PRE_ACTION_CANCELLED_ERROR = 'MXU_PRE_ACTION_CANCELLED';
 // 跨所有启动入口（开始按钮、任务卡片、快捷键、托盘、定时调度、页面切换重挂载）共享的启动互斥锁
 let activeStartInFlight = false;
+
+/** Android emulator: the exploration assist holds (or is about to hold) the game window; an Android start leaves it. */
+const explorationBusy = () =>
+  explorationOwnsWindow() || ['starting', 'running', 'stopping'].includes(useExplorationStore.getState().status);
 
 /**
  * 发现 Linux 控制器所需的全部设备并构建运行时配置。
@@ -523,13 +534,20 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       // before reserveDailyWindow() stops the native exploration assist; such a batch is refused as a whole.
       const androidStart = controller.type === 'Adb';
       if (androidStart) {
+        // A compensating stop of the previous run (and its cleanup) may still be pending: never start under it.
+        if (androidStopPending(targetId)) return failStart('上一次停止还没结束，请稍候再开始。');
         const refusal = androidStartRefusal(
           targetInstance.preActions,
           compatibleTasks.some((task) => isPretaskName(task.taskName)),
+          explorationBusy(),
         );
         if (refusal) return failStart(refusal);
         androidWatch = watchAndroidStart(targetId);
       }
+      // A stop of the watched Android start (the stop hotkey works during preparation too) cancels it.
+      const throwIfAndroidStopped = () => {
+        if (androidWatch?.stopped()) throw new TaskStartRejectedError(PRE_ACTION_CANCELLED_ERROR);
+      };
       // The target's controller when the target or the current tab is the Android emulator (a scheduled run may target
       // another instance); otherwise the current tab's, as upstream.
       const runControllerName = controllerForRun(controller, {
@@ -1191,6 +1209,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             });
           }
 
+          throwIfAndroidStopped();
           if (!connectResult) {
             return failStart(t('taskList.autoConnect.connectFailed'));
           }
@@ -1260,6 +1279,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
           // 等待资源加载完成（通过 callbackCache 缓存机制，避免竞态丢失回调）
           const results = await Promise.all(resIds.map((resId) => waitForResResult(resId, 60000)));
+          throwIfAndroidStopped();
           const loadResult = results.every((r) => r === 'succeeded');
           if (loadResult) {
             setInstanceResourceLoaded(targetId, true);
@@ -1360,6 +1380,11 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
             })
           : undefined;
 
+        if (androidWatch) {
+          // Checked in the same tick as isRunning is published: that change wakes the exploration monitor.
+          throwIfAndroidStopped();
+          if (explorationBusy()) return failStart(EXPLORATION_BUSY);
+        }
         updateInstance(targetId, { isRunning: true });
         setInstanceTaskStatus(targetId, 'Running');
         setShowAddTaskPanel(false);
@@ -1845,11 +1870,13 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
     const handleStopTasks = async (evt: Event) => {
       const storeState = useAppStore.getState();
+      const watchedAndroid = watchedAndroidStart();  // an Android start still preparing (any tab, also scheduled)
       const runningInstance =
         storeState.instances.find((i) => i.isRunning) ||
         (preActionControlledInstanceIdRef.current
           ? storeState.instances.find((i) => i.id === preActionControlledInstanceIdRef.current)
-          : undefined);
+          : undefined) ||
+        (watchedAndroid ? storeState.instances.find((i) => i.id === watchedAndroid) : undefined);
       if (!runningInstance) return;
       if (isStopping) return;
 
