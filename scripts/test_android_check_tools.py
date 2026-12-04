@@ -347,6 +347,18 @@ class CpuInferenceTests(unittest.TestCase):
             with self.subTest(new=new):
                 self.assertEqual(len(self.problems(self.CHILD_OK.replace(old, new))), 1)
 
+    def test_imports_are_followed_under_any_alias(self):
+        child = 'CHECK = r"""\n{}\n"""\n'
+        for code, count in (("from replay import Replay\nwith Replay():\n    pass", 1),
+                            ("from replay import Replay as R\nR(cpu=True)", 0),
+                            ("import probe as p\np.Recognizer(c)", 1),
+                            ("from maa.resource import Resource as R\nr = R()", 1),
+                            ("import maa.resource\nr = maa.resource.Resource()\nr.use_cpu()", 0),
+                            ("import maa.resource as m\nr = m.Resource()", 1),
+                            ("from maa.tasker import Tasker\nclass Resource: pass\nr = Resource()", 0)):
+            with self.subTest(code=code):
+                self.assertEqual(len(self.problems(child.format(code))), count)
+
     def test_tools_are_classified_by_name(self):
         builds = "from maa.resource import Resource\nresource = Resource()\n"
         self.assertEqual(check_cpu_inference.tool_problems(Path("probe.py"), builds), [])  # a device tool
@@ -355,6 +367,7 @@ class CpuInferenceTests(unittest.TestCase):
         self.assertEqual(check_cpu_inference.tool_problems(Path("parent_exit_probe.py"),
                                                            builds + "resource.use_cpu()\n"), [])
         self.assertEqual(check_cpu_inference.tool_problems(Path("new_tool.py"), "x = 1\n"), [])  # builds nothing
+        self.assertEqual(check_cpu_inference.tool_problems(Path("new_tool.py"), "# Resource() Recognizer(\n"), [])
         for name in check_cpu_inference.DEVICE_TOOLS | check_cpu_inference.TEST_HELPERS:
             self.assertTrue((ROOT / "scripts" / "android" / name).is_file(), name)
 
@@ -379,6 +392,16 @@ class CpuInferenceTests(unittest.TestCase):
 class CiSuitesTests(unittest.TestCase):
     """ci_suites: a file over its limit is stopped with its whole process group, a grandchild left behind by a passing
     file is killed, and each file's status lands in the summary."""
+
+    def test_members_follow_a_worker_in_its_own_session(self):
+        # (pid, ppid, pgid, rss, elapsed, command): the test 10, its child 11 in its group, the child's worker 12 in
+        # a new session, the worker's child 13; 14 was seen earlier (same command) and is now reparented to launchd;
+        # 15 has a pid seen earlier but another command (a reused pid), 16 is unrelated.
+        rows = [(10, 1, 10, 0, "0", "t"), (11, 10, 10, 0, "0", "c"), (12, 11, 12, 0, "0", "w"),
+                (13, 12, 12, 0, "0", "x"), (14, 1, 14, 0, "0", "s"), (15, 1, 15, 0, "0", "other"),
+                (16, 1, 16, 0, "0", "u")]
+        found = [row[0] for row in ci_suites.members(10, rows, known={14: "s", 15: "old"})]
+        self.assertEqual(found, [10, 11, 12, 13, 14])
 
     def test_a_hang_and_a_leftover_grandchild(self):
         with tempfile.TemporaryDirectory() as folder:

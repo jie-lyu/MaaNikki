@@ -67,14 +67,17 @@ jobs:
           "$py" -B scripts/android/upstream_tests.py run --root . --out .build/ci-results/upstream-head.json --python "$py"
           "$py" -B scripts/android/upstream_tests.py compare .build/ci-results/upstream-base.json .build/ci-results/upstream-head.json --require-ran scripts/test_task_restart.cjs
       - name: Android suites a-c
+        if: success() || failure()
         # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
         timeout-minutes: 30
         shell: bash
+        env:
+          LC_ALL: C  # byte-order ranges in the file globs below
         run: |
           # Each file in its own process group with a time limit, resource guards and its output in a file
           # (scripts/android/ci_suites.py), so neither a hung or runaway test nor a surviving grandchild can hold the
           # step open or wedge the machine; slow files get process snapshots. Chunks with an upload after each, so
-          # what ran before a wedged machine still leaves it.
+          # what ran before a wedged machine still leaves it. The four globs cover every scripts/test_android_*.py.
           shopt -s nullglob
           files=(scripts/test_android_[a-c]*.py)
           if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
@@ -95,11 +98,13 @@ jobs:
         # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
         timeout-minutes: 30
         shell: bash
+        env:
+          LC_ALL: C  # byte-order ranges in the file globs below
         run: |
           # Each file in its own process group with a time limit, resource guards and its output in a file
           # (scripts/android/ci_suites.py), so neither a hung or runaway test nor a surviving grandchild can hold the
           # step open or wedge the machine; slow files get process snapshots. Chunks with an upload after each, so
-          # what ran before a wedged machine still leaves it.
+          # what ran before a wedged machine still leaves it. The four globs cover every scripts/test_android_*.py.
           shopt -s nullglob
           files=(scripts/test_android_[d-l]*.py)
           if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
@@ -120,11 +125,13 @@ jobs:
         # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
         timeout-minutes: 30
         shell: bash
+        env:
+          LC_ALL: C  # byte-order ranges in the file globs below
         run: |
           # Each file in its own process group with a time limit, resource guards and its output in a file
           # (scripts/android/ci_suites.py), so neither a hung or runaway test nor a surviving grandchild can hold the
           # step open or wedge the machine; slow files get process snapshots. Chunks with an upload after each, so
-          # what ran before a wedged machine still leaves it.
+          # what ran before a wedged machine still leaves it. The four globs cover every scripts/test_android_*.py.
           shopt -s nullglob
           files=(scripts/test_android_[m-p]*.py)
           if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
@@ -145,13 +152,15 @@ jobs:
         # Well under the job's limit, so a hang ends this step normally and the log and artifact below survive.
         timeout-minutes: 30
         shell: bash
+        env:
+          LC_ALL: C  # byte-order ranges in the file globs below
         run: |
           # Each file in its own process group with a time limit, resource guards and its output in a file
           # (scripts/android/ci_suites.py), so neither a hung or runaway test nor a surviving grandchild can hold the
           # step open or wedge the machine; slow files get process snapshots. Chunks with an upload after each, so
-          # what ran before a wedged machine still leaves it.
+          # what ran before a wedged machine still leaves it. The four globs cover every scripts/test_android_*.py.
           shopt -s nullglob
-          files=(scripts/test_android_[q-z]*.py)
+          files=(scripts/test_android_[!a-p]*.py)  # q-z and any other first character
           if [ ${#files[@]} -eq 0 ]; then echo "no files"; exit 0; fi
           .venv/bin/python -B scripts/android/ci_suites.py --log-dir .build/ci-results/android-suites-q-z \
             --timeout 420 --snapshot-after 150 "${files[@]}" 2>&1 | tee .build/ci-results/android-suites-q-z.txt

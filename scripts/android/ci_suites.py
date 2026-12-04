@@ -51,15 +51,18 @@ def processes() -> list[tuple[int, int, int, int, str, str]]:
     return rows
 
 
-def members(root: int, rows=None) -> list:
-    """The processes in root's process group plus every descendant of root (one that started its own group too)."""
+def members(root: int, rows=None, known=None) -> list:
+    """The processes in root's process group, those seen earlier in this file's run (`known`: pid -> command, matched
+    on both so a reused pid is left alone) and every descendant of any of them (one in its own session too)."""
     rows = processes() if rows is None else rows
     me = os.getpid()
-    found = {row[0]: row for row in rows if row[2] == root and row[0] != me}
+    known = known or {}
+    found = {row[0]: row for row in rows
+             if row[0] != me and (row[2] == root or known.get(row[0]) == row[5])}
     children: dict[int, list] = {}
     for row in rows:
         children.setdefault(row[1], []).append(row)
-    stack = [root]
+    stack = [root, *found]
     while stack:
         for row in children.get(stack.pop(), []):
             if row[0] not in found and row[0] != me:
@@ -105,9 +108,17 @@ def describe_rows(rows, limit: int = 40) -> list[str]:
             for pid, ppid, pgid, rss, elapsed, command in rows[:limit]]
 
 
-def snapshot(root: int, log_dir: Path, label: str, stacks: bool = True) -> None:
+def snapshot(root: int, log_dir: Path, label: str, stacks: bool = True, known=None) -> None:
+    """Best effort: a failure here (a full disk, say) is printed and never keeps the test from being stopped."""
+    try:
+        _snapshot(root, log_dir, label, stacks, known)
+    except Exception as error:  # noqa: BLE001
+        print(f"   [{stamp()}] snapshot {label} failed: {error!r}", flush=True)
+
+
+def _snapshot(root: int, log_dir: Path, label: str, stacks: bool, known) -> None:
     rows = processes()
-    own = members(root, rows)
+    own = members(root, rows, known)
     biggest = sorted(rows, key=lambda row: row[3], reverse=True)[:15]
     path = log_dir / f"{label}.txt"
     with open(path, "w", encoding="utf-8") as out:
@@ -122,35 +133,42 @@ def snapshot(root: int, log_dir: Path, label: str, stacks: bool = True) -> None:
     for line in describe_rows(biggest, 5):
         print(f"     {line}", flush=True)
     if stacks and sys.platform == "darwin":
-        for pid, *_ in own[:8]:
+        for pid, *_ in own[:4]:  # at most about 4 x 20 s before the file is stopped
             target = log_dir / f"{label}-sample-{pid}.txt"
             try:
-                subprocess.run(["sample", str(pid), "3", "-file", str(target)], capture_output=True, timeout=60,
+                subprocess.run(["sample", str(pid), "2", "-file", str(target)], capture_output=True, timeout=20,
                                stdin=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError) as error:
                 print(f"     sample {pid}: {error!r}", flush=True)
 
 
-def kill_all(root: int, sig: int) -> None:
-    for pid, *_ in members(root):
-        try:
-            os.kill(pid, sig)
-        except OSError:
-            pass
+def kill_all(root: int, sig: int, known=None) -> None:
+    targets = members(root, known=known)  # found before signalling, so nothing reparented in between is missed
     try:
         os.killpg(root, sig)
     except OSError:
         pass
+    for pid, *_ in targets:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
 
 
-def stop(process: subprocess.Popen) -> None:
+def stop(process: subprocess.Popen, known) -> str:
+    """SIGABRT to the test (its Python stacks), then SIGKILL for all of it; "" or why it could not be confirmed."""
+    known.update({row[0]: row[5] for row in members(process.pid, known=known)})
     try:
         process.send_signal(signal.SIGABRT)  # faulthandler writes every thread's Python stack to the log
         process.wait(timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass
-    kill_all(process.pid, signal.SIGKILL)
-    process.wait()
+    kill_all(process.pid, signal.SIGKILL, known)
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:  # stuck in the kernel: never wait on it (that would hang this runner too)
+        return f"; pid {process.pid} did not exit after SIGKILL (unkillable, likely stuck in a kernel call)"
+    return ""
 
 
 def guard(args, own, available, disk) -> str:
@@ -171,7 +189,6 @@ def run_one(test: Path, args) -> tuple[str, float]:
     name, log_dir = test.stem, args.log_dir
     log_path = log_dir / f"{name}.log"
     env = {**os.environ, "PYTHONFAULTHANDLER": "1"}
-    disks = [str(log_dir), os.environ.get("TMPDIR") or "/tmp"]
     started = time.monotonic()
     print(f"== {test} start {stamp()}", flush=True)
     with open(log_path, "wb") as log:
@@ -179,17 +196,56 @@ def run_one(test: Path, args) -> tuple[str, float]:
         process = subprocess.Popen([sys.executable, "-B", str(test), "-v", "--durations", "10"],
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
                                    start_new_session=True, close_fds=True)
-    status, snapped, last_beat, peak = "", False, started, 0
+    status, peak, known = "", 0, {}  # known: pid -> command of every process seen in this file's run
+    try:
+        status, peak = watch(process, args, name, started, known)
+    finally:
+        if not status:  # this runner itself failed while watching: never leave the test running
+            stop(process, known)
+    left = members(process.pid, known=known)
+    if left:
+        print(f"   [{stamp()}] {len(left)} process(es) left after the test ended, killed:", flush=True)
+        for line in describe_rows(left):
+            print(f"     {line}", flush=True)
+        kill_all(process.pid, signal.SIGKILL, known)
+        status += f" ({len(left)} leftover process(es))"
+    duration = time.monotonic() - started
+    echo(log_path)
+    print(f"== {test} end {stamp()} {duration:.1f}s peak rss {peak / GIB:.2f} GiB {status}", flush=True)
+    return status, duration
+
+
+ECHO_BYTES = 256 * 1024
+
+
+def echo(log_path: Path) -> None:
+    """The file's log on stdout, its last ECHO_BYTES only (the whole log stays in the uploaded folder)."""
+    try:
+        size = log_path.stat().st_size
+        with open(log_path, "rb") as log:
+            if size > ECHO_BYTES:
+                log.seek(size - ECHO_BYTES)
+                print(f"   ... {size - ECHO_BYTES} bytes of the log left out here, see {log_path.name}", flush=True)
+            sys.stdout.write(log.read().decode("utf-8", errors="replace"))
+    except OSError as error:
+        print(f"   log {log_path.name}: {error!r}", flush=True)
+
+
+def watch(process: subprocess.Popen, args, name: str, started: float, known: dict) -> tuple[str, int]:
+    """Poll the file's processes every second until it ends, a limit is reached or a guard trips."""
+    log_dir = args.log_dir
+    disks = [str(log_dir), os.environ.get("TMPDIR") or "/tmp"]
+    snapped, last_beat, peak = False, started, 0
     while True:
         try:
             code = process.wait(timeout=1)
-            status = "ok" if code == 0 else f"failed rc={code}"
-            break
+            return ("ok" if code == 0 else f"failed rc={code}"), peak
         except subprocess.TimeoutExpired:
             pass
         now = time.monotonic()
         elapsed = now - started
-        own = members(process.pid)
+        own = members(process.pid, known=known)
+        known.update({row[0]: row[5] for row in own})
         available, disk = available_memory(), free_disk(disks)
         rss = sum(row[3] for row in own)
         peak = max(peak, rss)
@@ -200,29 +256,14 @@ def run_one(test: Path, args) -> tuple[str, float]:
         reason = guard(args, own, available, disk)
         if reason:
             print(f"   [{stamp()}] resource guard: {reason}", flush=True)
-            snapshot(process.pid, log_dir, f"{name}-guard", stacks=False)
-            stop(process)
-            status = f"stopped by the resource guard: {reason}"
-            break
+            snapshot(process.pid, log_dir, f"{name}-guard", stacks=False, known=known)
+            return f"stopped by the resource guard: {reason}" + stop(process, known), peak
         if not snapped and elapsed >= args.snapshot_after:
             snapped = True
-            snapshot(process.pid, log_dir, f"{name}-slow")
+            snapshot(process.pid, log_dir, f"{name}-slow", known=known)
         if elapsed >= args.timeout:
-            snapshot(process.pid, log_dir, f"{name}-timeout")
-            stop(process)
-            status = f"timed out after {args.timeout:.0f}s"
-            break
-    left = members(process.pid)
-    if left:
-        print(f"   [{stamp()}] {len(left)} process(es) left after the test ended, killed:", flush=True)
-        for line in describe_rows(left):
-            print(f"     {line}", flush=True)
-        kill_all(process.pid, signal.SIGKILL)
-        status += f" ({len(left)} leftover process(es))"
-    duration = time.monotonic() - started
-    sys.stdout.write(log_path.read_text(encoding="utf-8", errors="replace"))
-    print(f"== {test} end {stamp()} {duration:.1f}s peak rss {peak / GIB:.2f} GiB {status}", flush=True)
-    return status, duration
+            snapshot(process.pid, log_dir, f"{name}-timeout", known=known)
+            return f"timed out after {args.timeout:.0f}s" + stop(process, known), peak
 
 
 def main(argv=None) -> int:
