@@ -136,6 +136,7 @@ Rust 侧（`telemetry.rs` `is_blocked_by_build`）：客户端启动时不初始
 - 说明文字（协调者定）：`README-android-preview.txt` 的共用配置部分改成两个方向的后果警告，并说明正式版的任何东西都不会在模拟器上运行；调试版的影响和四个开关的提醒保留。
 - 协调者决定不做「启动前备份配置」：包里没有我们自己的启动器（可执行文件是上游的 `mxu`），不加。
 - 记录为风险：第 2 条（219）、第 5a 条（220）、第 5b 条（221）。
+- **窄审（`.build/reviews/p6-n.out.md`）之后：** 补偿停止在两个分支都登记（之前没有挂着的停止、直接走到普通停止的那条路也算），所以「第一次停止在开始的回复之前就结束」的顺序同样挡住重新开始，停止只到第 1 轮（`a compensating stop after the first stop already settled is registered too`）；补偿最多挡 16 秒（两倍的 8 秒轮询期限），即使后端一直不回复补发的停止，时限一到闸门就放开，之后迟到的回复不再补发停止、不停 agent、不清状态（`…clears after its limit, and the late reply does nothing`，假时钟，不看墙钟）。之前那次普通停止自己的迟到回复仍按上游处理，记为风险 222。
 
 本轮的包：完整构建到 `.build/p6/package`（Cargo 固定在 `client/src-tauri/target`），第一次在核对 `keys.txt` 时停下（见上），修好后用 `--skip-build` 按新戳重跑，退出 0，zip 的 SHA-256 `852c5189…`；独立核对校验和、说明文字、接口（`0.9.44-android.1`，没有上报配置）、`codesign --verify` 都通过，已跟踪文件没变。
 

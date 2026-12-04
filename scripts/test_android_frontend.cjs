@@ -103,7 +103,32 @@ const loadHelpers = () => load('stores/helpers.ts', helpersStubs);
  * The real taskStopService with its imports stubbed. Every Map it creates records its reads and writes (module order:
  * stopPromises, then the Android start watches). Backend stop replies wait for stop.release() unless already released.
  */
-function loadStopService(store, { running = () => false, backend = { run: 0 } } = {}) {
+/** A clock the stop service runs on instead of the wall clock: time moves only when a test advances it. */
+function fakeClock() {
+  let now = 0;
+  let next = 1;
+  const timers = new Map();
+  class FakeDate extends Date { static now() { return now; } }
+  return {
+    globals: {
+      Date: FakeDate,
+      setTimeout: (fn, ms = 0) => { const id = next++; timers.set(id, { at: now + ms, fn }); return id; },
+      clearTimeout: (id) => { timers.delete(id); },
+    },
+    /** Moves time forward in steps, running due timers and letting promise callbacks settle in between. */
+    async advance(ms, step = 50) {
+      for (let passed = 0; passed < ms; passed += step) {
+        now += step;
+        for (const [id, timer] of [...timers]) {
+          if (timer.at <= now) { timers.delete(id); timer.fn(); }
+        }
+        await settle(4);
+      }
+    },
+  };
+}
+
+function loadStopService(store, { running = () => false, backend = { run: 0 }, clock } = {}) {
   const sent = [];
   const reached = [];  // the backend run each stop request reached
   const pending = [];
@@ -137,7 +162,7 @@ function loadStopService(store, { running = () => false, backend = { run: 0 } } 
     '@/stores/appStore': { useAppStore: store },
     '@/stores/helpers': loadHelpers(),
     './maaService': { maaService },
-  }, { Map: RecordingMap });
+  }, { Map: RecordingMap, ...(clock ? clock.globals : {}) });
   return { service, sent, reached, stop, maaService, watches: maps[1] };
 }
 
@@ -782,6 +807,70 @@ test('Android run names are captured by selected_task_id: a refused first post d
   const end = h.stopper.service.androidRunEnd('A', 'A');
   assert.equal(end.title, 'MaaNikki：2 个任务未完成');
   assert.match(end.content, /未完成：First、Second$/);
+});
+
+test('a compensating stop after the first stop already settled is registered too (Codex reply order: runs 1,1,2)', async () => {
+  const tasks = [{ id: 'A-1', taskName: 'mailbox', enabled: true }, { id: 'A-2', taskName: 'daily', enabled: true }];
+  const h = toolbarHarness({ instances: [inst('A', { tasks })], active: 'A', selected: { A: 'nikki_android' } });
+  const { stopper } = h;
+  stopper.stop.released = false;
+  h.during.afterSubmit = async () => {
+    // The first stop reaches the backend and settles completely before the start's reply arrives.
+    stopper.stop.released = true;
+    assert.equal(await stopper.service.stopInstanceTasks('A'), true);
+    stopper.stop.released = false;
+  };
+  assert.equal(await h.startScheduled('A'), true);  // Android run 1; then the compensating stop, nothing pending
+  await settle();
+  assert.deepEqual(stopper.reached, [1, 1]);
+  assert.equal(stopper.service.androidCompensationPending('A'), true, 'registered although no earlier stop was pending');
+  h.during.afterSubmit = async () => {};
+  h.store.setState((s) => ({ selectedController: { ...s.selectedController, A: 'mac' } }));
+  h.rerender();
+  assert.equal(await h.startScheduled('A'), false, 'refused until the compensation settled');
+  stopper.stop.releaseNext();
+  await settle();
+  assert.equal(stopper.service.androidCompensationPending('A'), false);
+  stopper.stop.released = true;
+  assert.equal(await h.startScheduled('A'), true, 'Mac run 2');
+  await settle();
+  assert.equal(h.backend.run, 2);
+  assert.deepEqual(stopper.reached, [1, 1], 'only run 1 was stopped');
+});
+
+test('an Android compensation whose backend reply never comes clears after its limit, and the late reply does nothing', async () => {
+  const clock = fakeClock();
+  const backend = { run: 1 };
+  const store = stopFixture({ A: 'nikki_android' });
+  const stopper = loadStopService(store, { backend, clock, running: () => true });
+  const watch = stopper.service.watchAndroidStart('A');
+  const compensation = stopper.service.stopInstanceTasks('A', { fresh: true });  // its reply never comes
+  watch.end();
+  await clock.advance(15000);
+  assert.equal(stopper.service.androidCompensationPending('A'), true, 'still within the limit');
+  await clock.advance(1100);  // past twice the 8 s polling deadline
+  assert.equal(stopper.service.androidCompensationPending('A'), false, 'the gate cleared');
+  assert.equal(await compensation, false);
+  // A later run of the instance starts; then the outstanding reply arrives.
+  backend.run = 2;
+  stopper.stop.release();
+  await clock.advance(3000);
+  assert.deepEqual(stopper.sent, [['stopTask', 'A']], 'nothing more was sent: no repost, no agent stop');
+  assert.deepEqual(stopper.reached, [1]);
+  assert.equal(store.state.instances[0].isRunning, true, 'and nothing was cleaned up');
+});
+
+test('the limit also clears a compensation that waits for an earlier stop whose reply never comes', async () => {
+  const clock = fakeClock();
+  const store = stopFixture({ A: 'nikki_android' });
+  const stopper = loadStopService(store, { clock, running: () => true });
+  const watch = stopper.service.watchAndroidStart('A');
+  void stopper.service.stopInstanceTasks('A');
+  const compensation = stopper.service.stopInstanceTasks('A', { fresh: true });
+  watch.end();
+  await clock.advance(16100);
+  assert.equal(stopper.service.androidCompensationPending('A'), false);
+  assert.equal(await compensation, false);
 });
 
 function startArgs(h) {

@@ -157,7 +157,8 @@ export function controllerForRun(
   return run.type === 'Adb' || tab.type === 'Adb' ? run.name : tab.name;
 }
 
-async function waitForTaskStop(instanceId: string) {
+// `alive` (Android compensation only): false once the compensation's limit passed; then nothing more is sent.
+async function waitForTaskStop(instanceId: string, alive: () => boolean = () => true) {
   const start = Date.now();
   let lastPost = start;
 
@@ -166,6 +167,7 @@ async function waitForTaskStop(instanceId: string) {
     if (!running) {
       return true;
     }
+    if (!alive()) return false;
 
     if (Date.now() - lastPost >= STOP_REPOST_INTERVAL_MS) {
       try {
@@ -206,15 +208,8 @@ export async function stopInstanceTasks(instanceId: string, options: StopOptions
   const androidStart = androidStartStops.get(instanceId);
   if (androidStart) androidStart.stops += 1;
   const existing = stopPromises.get(instanceId);
-  if (existing && androidStart && options.fresh) {
-    // One pending operation with the earlier stop and the cleanup: a new start of this instance waits for it.
-    const combined: Promise<boolean> = stopAgainWhilePending(instanceId, existing).finally(() => {
-      if (stopPromises.get(instanceId) === combined) stopPromises.delete(instanceId);
-      if (androidCompensations.get(instanceId) === combined) androidCompensations.delete(instanceId);
-    });
-    stopPromises.set(instanceId, combined);
-    androidCompensations.set(instanceId, combined);
-    return combined;
+  if (androidStart && options.fresh) {
+    return compensate(instanceId, existing);
   }
   if (existing) {
     return existing;
@@ -222,23 +217,57 @@ export async function stopInstanceTasks(instanceId: string, options: StopOptions
   return startStop(instanceId);
 }
 
+/** How long an Android compensation may hold off the instance's next start: the earlier stop's and its own wait. */
+const COMPENSATION_LIMIT_MS = 2 * STOP_TIMEOUT_MS;
+
 /**
- * The fresh stop of an Android start while an earlier stop is pending: the backend stop is sent now; once the earlier
- * stop has settled, the run is waited for and cleaned up unless the earlier stop already did. Any new start of the
- * instance is refused until this settles (androidCompensationPending), so nothing here can reach a later run.
+ * The fresh stop after an Android start reply (the toolbar's compensating stop), whether or not an earlier stop is
+ * still pending: one operation with its cleanup, registered so that any new start of the instance is refused until it
+ * settles (androidCompensationPending). It settles at the latest after COMPENSATION_LIMIT_MS, even if a backend reply
+ * never comes; from then on a late reply makes it do nothing more (no stop, no agent stop, no cleanup), since a later
+ * run of the instance may have started.
  */
-async function stopAgainWhilePending(instanceId: string, earlier: Promise<boolean>): Promise<boolean> {
-  log.info(`[task-stop#${instanceId}] 再次发送停止（之前的停止还没返回）`);
+function compensate(instanceId: string, earlier: Promise<boolean> | undefined): Promise<boolean> {
+  const token = { alive: true };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      token.alive = false;
+      log.warn(`[task-stop#${instanceId}] 补发的停止在时限内没有结束，不再等待`);
+      resolve(false);
+    }, COMPENSATION_LIMIT_MS);
+  });
+  const combined: Promise<boolean> = Promise.race([compensationSteps(instanceId, earlier, token), limit]).finally(() => {
+    token.alive = false;
+    clearTimeout(timer);
+    if (stopPromises.get(instanceId) === combined) stopPromises.delete(instanceId);
+    if (androidCompensations.get(instanceId) === combined) androidCompensations.delete(instanceId);
+  });
+  stopPromises.set(instanceId, combined);
+  androidCompensations.set(instanceId, combined);
+  return combined;
+}
+
+async function compensationSteps(
+  instanceId: string,
+  earlier: Promise<boolean> | undefined,
+  token: { alive: boolean },
+): Promise<boolean> {
+  log.info(`[task-stop#${instanceId}] 再次发送停止`);
   try {
     await maaService.stopTask(instanceId);
   } catch (error) {
     log.warn(`[task-stop#${instanceId}] 再次发送停止失败:`, error);
   }
-  const earlierStopped = await earlier.catch(() => false);
+  const alive = () => token.alive;
+  if (!alive()) return false;
+  const earlierStopped = earlier ? await earlier.catch(() => false) : false;
+  if (!alive()) return false;
   if (earlierStopped && !(await maaService.isRunning(instanceId).catch(() => true))) return true;
-  if (!(await waitForTaskStop(instanceId))) return false;
+  if (!alive() || !(await waitForTaskStop(instanceId, alive)) || !alive()) return false;
   const agentConfigs = normalizeAgentConfigs(useAppStore.getState().projectInterface?.agent);
   if (agentConfigs && agentConfigs.length > 0) await maaService.stopAgent(instanceId);
+  if (!alive()) return false;
   cleanupTaskState(instanceId);
   return true;
 }
