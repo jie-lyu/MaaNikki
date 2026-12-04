@@ -101,7 +101,7 @@ class Game:
         """``(screen, frame, recognize)`` at ``where``, with ``count``/``harvest``/``busy_slots`` changed if given;
         ``layer=True``: the reward layer's texts read too, over a screen that still reads."""
         state = {"count": self.count, "harvest": self.harvest, "busy_slots": self.busy_slots, "layer": False,
-                 "timers": self.timers, "button": self.button, **changes}
+                 "timers": self.timers, "button": self.button, "caption_full": True, "choice": False, **changes}
         frame = np.zeros((720, 1280, 3), np.uint8)
         if where in ("dig", "stuck"):
             for slot in state["busy_slots"]:
@@ -140,7 +140,9 @@ class Game:
             return result([row("挖掘队列", HEADER)]) if on_dig else MISS
         if node == dig.QUEUE_COUNT:
             return result([row(state["count"], COUNT)]) if on_dig and state["count"] is not None else MISS
-        caption = [row(CAPTION_FULL[0], CAPTION_FULL[1])] if on_dig and state["button"] else []
+        caption = [row(CAPTION_FULL[0], CAPTION_FULL[1])] if on_dig and state["button"] and state["caption_full"] else []
+        if state["choice"]:  # the harvest choice read over any screen (what may follow a harvest tap)
+            caption = caption + [row("确认收获", [500, 420, 120, 36])]
         if node == dig.DIG_WORDS:
             return result([row(*item) for item in (DIG_PAGE_WORDS if on_dig else []) + self.words.get(where, [])]
                           + caption)
@@ -664,7 +666,7 @@ class RunningTests(unittest.TestCase):
                 self.assertIs(queue[0].kwargs["image"], deciding[1])
 
     def test_harvest_evidence_on_the_way_back_overturns_digging(self):
-        for name, changes in (("caption", {"button": CAPTION}), ("harvest text", {"harvest": ("确认收获",)}),
+        for name, changes in (("caption", {"button": CAPTION}), ("harvest text", {"harvest": ("可收获",)}),
                               ("counter", {"count": "(0/4)"})):
             with self.subTest(name):
                 game = Game(**RUNNING)
@@ -972,6 +974,51 @@ class ReviewRound1Tests(unittest.TestCase):
         self.assertEqual(target, HARVEST_TAP)
         self.assertTrue(latest)
         self.assertTrue(isinstance(deadline, float) and math.isfinite(deadline))
+
+
+
+
+class ReviewRound2Tests(unittest.TestCase):
+    """Codex p7-dig round 2."""
+
+    def test_an_unsettled_frame_between_the_reads_that_contradicts_the_first_stops(self):
+        cases = (("caption read only in its own roi", RUNNING, {"count": None, "button": CAPTION, "caption_full": False}),
+                 ("a countdown between empty reads", {}, {"count": None, "timers": TIMERS[:1]}),
+                 ("a countdown out of place", RUNNING, {"count": None, "timers": [("19:10:52", [1159, 251, 76, 21])]}))
+        for name, start, between in cases:
+            with self.subTest(name):
+                game = Game(**start)
+                path = pending_file(game)
+                path.parent.mkdir(parents=True)
+                text = json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                                   "pending": {dig.HARVEST_KEY: {"sent_at": "x"}}})
+                path.write_text(text, encoding="utf-8")
+                odd = game.snapshot("dig", **between)
+                game.screens = {2: [game.snapshot("dig"), odd, game.snapshot("dig")]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, INTO)
+                self.assertIs(stops(rt)[0].kwargs["image"], odd[1])
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+        # Nothing contradicting on an unsettled frame (the counter not read yet): waited through as before.
+        game = Game(**RUNNING)
+        game.screens = {2: [game.snapshot("dig"), game.snapshot("dig", count=None), game.snapshot("dig")]}
+        self.assertTrue(play(game)[0])
+
+    def test_a_harvest_choice_on_any_frame_of_the_way_stops_there(self):
+        # on the start look only (the tap frames would not show it), on the duck tap frames (after the start look and
+        # tap_duck's own look), while waiting
+        for name, start, at, index in (("start look", "dig", 0, 0), ("duck deciding frame", "hud", 0, 2),
+                                       ("duck confirming frame", "hud", 0, 3), ("menu wait", "hud", 1, 0)):
+            with self.subTest(name):
+                game = Game(start=start)
+                where = "menu" if name == "menu wait" else start
+                odd = game.snapshot(where, choice=True)
+                game.screens = {at: [game.snapshot(where) for _ in range(index)] + [odd]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, ["duck"] if at == 1 else [])
+                self.assertIs(stops(rt)[0].kwargs["image"], odd[1])
 
 
 
