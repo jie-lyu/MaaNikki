@@ -73,6 +73,14 @@ jobs:
             .venv/bin/python -B "$test" || failed="$failed $test"
           done
           if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
+      - name: Android front-end tests
+        run: |
+          failed=""
+          for test in scripts/test_android_*.cjs; do
+            echo "== $test"
+            node --test "$test" || failed="$failed $test"
+          done
+          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
 
   client:
     if: github.repository == 'jie-lyu/MaaNikki'

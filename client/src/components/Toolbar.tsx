@@ -65,7 +65,13 @@ import {
   waitForResResult,
 } from '@/components/connection/callbackCache';
 import { scheduleService } from '@/services/scheduleService';
-import { stopInstanceTasks } from '@/services/taskStopService';
+import {
+  androidStartRefusal,
+  controllerForRun,
+  stopInstanceTasks,
+  watchAndroidStart,
+  type AndroidStartWatch,
+} from '@/services/taskStopService';
 import {
   taskStartService,
   type TaskStartOptions,
@@ -424,6 +430,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
 
       activeStartInFlight = true;
+      // Android emulator only: watches for a stop of this instance until the start has returned.
+      let androidWatch: AndroidStartWatch | undefined;
       try {
 
       // 获取控制器和资源配置
@@ -511,6 +519,24 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         return failStart(t('errors.controllerNotFound'));
       }
 
+      // Android emulator (Adb): decided here, before any pretask or pre-action starts a program on this computer and
+      // before reserveDailyWindow() stops the native exploration assist; such a batch is refused as a whole.
+      const androidStart = controller.type === 'Adb';
+      if (androidStart) {
+        const refusal = androidStartRefusal(
+          targetInstance.preActions,
+          compatibleTasks.some((task) => isPretaskName(task.taskName)),
+        );
+        if (refusal) return failStart(refusal);
+        androidWatch = watchAndroidStart(targetId);
+      }
+      // The target's controller when the target or the current tab is the Android emulator (a scheduled run may target
+      // another instance); otherwise the current tab's, as upstream.
+      const runControllerName = controllerForRun(controller, {
+        name: currentControllerName,
+        type: projectInterface?.controller.find((c) => c.name === currentControllerName)?.type,
+      });
+
       // 只有依赖 Windows 交互式桌面的实际控制器才受锁屏限制。
       // ADB、Linux 和 PlayCover 均可在锁屏时运行。
       if (
@@ -540,7 +566,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       try {
         if (wardrobeBusy()) throw new Error('衣柜正在读取，请先停止衣柜读取。');
         if (fishingBusy()) throw new Error('正在钓鱼，请先停止钓鱼。');
-        releaseExploration = await reserveDailyWindow();
+        if (!androidStart) releaseExploration = await reserveDailyWindow();
         let needsReconnect = false;
         let shouldDelayAfterAdbConnected = false;
 
@@ -1301,7 +1327,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
               pipeline_override: generateTaskPipelineOverride(
                 selectedTask,
                 projectInterface,
-                currentControllerName,
+                runControllerName,
                 currentResourceName,
                 useAppStore.getState().globalOptionValues,
               ),
@@ -1358,15 +1384,28 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           tcpCompatMode,
           piEnvs,
           {
-            name: currentControllerName,
-            type: projectInterface?.controller.find((c) => c.name === currentControllerName)?.type,
+            name: runControllerName,
+            type: projectInterface?.controller.find((c) => c.name === runControllerName)?.type,
           },
           collectPasswordPlaintextsFromRunnableTasks(
             runnableTasks,
             useAppStore.getState().globalOptionValues,
             projectInterface?.option ?? {},
           ),
+          androidWatch
+            ? () => {
+                // The UI accepts Stop from here on, but the backend's run slot exists only once this request arrives.
+                if (androidWatch?.stopped()) throw new TaskStartRejectedError(PRE_ACTION_CANCELLED_ERROR);
+              }
+            : undefined,
         );
+
+        if (androidWatch?.stopped()) {
+          log.info(`实例 ${targetInstance.name}: 开始请求发出后按了停止，停止这一轮安卓任务`);
+          // A fresh backend stop, never joining the earlier one: it may have reached the backend before this run
+          // claimed its slot, with its reply still pending.
+          void stopInstanceTasks(targetId, { fresh: true });
+        }
 
         // 后端已确认提交任务，确保前端运行状态不被启动期间其他实例的旧快照覆盖
         updateInstance(targetId, { isRunning: true });
@@ -1398,7 +1437,10 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
 
         const errMsg = err instanceof Error ? err.message : String(err);
         const cancelled =
-          errMsg === PRE_ACTION_CANCELLED_ERROR || errMsg.includes(PRE_ACTION_CANCELLED_ERROR);
+          errMsg === PRE_ACTION_CANCELLED_ERROR ||
+          errMsg.includes(PRE_ACTION_CANCELLED_ERROR) ||
+          // Android emulator: the backend refuses a start that a stop overtook; that is the user's stop, not a failure.
+          Boolean(androidWatch?.stopped());
         if (!cancelled) {
           const localizedErrMsg = errMsg
             .replace(
@@ -1469,6 +1511,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         releaseExploration?.();
       }
       } finally {
+        androidWatch?.end();
         activeStartInFlight = false;
       }
     },

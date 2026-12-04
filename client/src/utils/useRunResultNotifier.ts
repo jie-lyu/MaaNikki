@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { maaService } from '@/services/maaService';
+import { instanceSelectsAdb } from '@/services/taskStopService';
 import { useAppStore } from '@/stores/appStore';
 import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
@@ -48,6 +49,9 @@ export function useRunResultNotifier(): void {
         const { runResultWebhook, instanceTaskStatus } = useAppStore.getState();
         const url = runResultWebhook.trim();
         if (!url || !result || instanceTaskStatus[instance.id] === null) continue;
+        // Android emulator: only an explicit result is pushed (a stopped Android run ends with none, not with null).
+        const status = instanceTaskStatus[instance.id];
+        if (status !== 'Succeeded' && status !== 'Failed' && instanceSelectsAdb(instance.id)) continue;
         const title = result.failed.length ? `MaaNikki：${result.failed.length} 个任务未完成` : 'MaaNikki：任务已完成';
         const content = [`配置：${instance.name}`, `完成 ${result.succeeded.length} 个`,
           ...result.failed.length ? [`未完成：${result.failed.join('、')}`] : []].join('\n');

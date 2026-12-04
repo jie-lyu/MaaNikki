@@ -103,6 +103,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed += $test.Name }
           }
           if ($failed.Count) { throw "failed: $($failed -join ', ')" }
+      - name: Android front-end tests
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($test in Get-ChildItem scripts/test_android_*.cjs) {
+            Write-Host "== $($test.Name)"
+            node --test $test.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += $test.Name }
+          }
+          if ($failed.Count) { throw "failed: $($failed -join ', ')" }
 
   client:
     if: github.repository == 'jie-lyu/MaaNikki'

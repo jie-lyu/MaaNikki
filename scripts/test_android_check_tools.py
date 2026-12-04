@@ -37,7 +37,10 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(check_seam.classify("scripts/sub/test_android_x.py"), "outside")
         self.assertEqual(check_seam.classify("agent/android_dispatch.py"), "android")
         self.assertEqual(check_seam.classify("agent/android_dispatch.py.bak"), "outside")
-        self.assertEqual(len(check_seam.SHARED), 14)
+        self.assertEqual(len(check_seam.SHARED), 15)
+        self.assertEqual(check_seam.classify("client/src/utils/useRunResultNotifier.ts"), "shared")
+        self.assertEqual(check_seam.classify("client/src/utils/useExportLogs.ts"), "outside")
+        self.assertEqual(check_seam.classify("scripts/test_android_frontend.cjs"), "android")
 
 
 class RustCfgTests(unittest.TestCase):
@@ -250,6 +253,16 @@ class RunTests(unittest.TestCase):
 
     def test_moving_a_failure_between_subtests_changes_the_record(self):
         self.assertNotEqual(self.record("a"), self.record("b"))
+
+    def test_android_suites_are_not_upstream_tests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scripts = Path(folder) / "scripts"
+            scripts.mkdir()
+            for name in ("test_a.py", "test_android_x.py", "test_b.cjs", "test_android_frontend.cjs"):
+                (scripts / name).write_text("", encoding="utf-8")
+            python, node = upstream_tests.test_files(Path(folder))
+            self.assertEqual([path.name for path in python], ["test_a.py"])
+            self.assertEqual([path.name for path in node], ["test_b.cjs"])
 
 if __name__ == "__main__":
     unittest.main()

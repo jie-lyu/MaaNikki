@@ -5,7 +5,7 @@
     python scripts/android/upstream_tests.py compare BASE.json HEAD.json [--require-ran FILE] [--clean-when-empty FILE]
         [--allow-added PREFIX]
 
-``run`` executes every upstream test file under DIR/scripts (test_*.py except test_android_*, and test_*.cjs with
+``run`` executes every upstream test file under DIR/scripts (test_*.py and test_*.cjs, except test_android_*; .cjs with
 ``node --test`` and its JUnit reporter), each in its own process, and records one outcome per test id (ok, fail, error, skip,
 expected-failure, unexpected-success; each failing subtest under its own id), plus per file the number of tests run
 (or the import error with its cause) and the process exit status. The .cjs tests need the client's node_modules
@@ -145,7 +145,7 @@ sys.exit(status)
 def test_files(root: Path):
     scripts = root / "scripts"
     python = sorted(path for path in scripts.glob("test_*.py") if not path.name.startswith("test_android_"))
-    node = sorted(scripts.glob("test_*.cjs"))
+    node = sorted(path for path in scripts.glob("test_*.cjs") if not path.name.startswith("test_android_"))
     return python, node
 
 

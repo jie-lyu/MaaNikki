@@ -7,7 +7,7 @@
 ## 结论摘要
 
 - **形状**：安卓是一个自成一体的子系统。agent 侧在 `agent/main.py` 的最前面按 `PI_CONTROLLER` 把整个进程交给安卓自己的入口，安卓进程**不加载任何电脑端的动作模块**，有自己的运行时、会话和动作注册；任务用安卓自己的入口（`MaaNikki_Android_*`，节点在 `resource_android/`），不再从电脑端的任务代码里分叉。客户端保留安卓自己的运行槽（`android_run.rs`），它用自己新建的资源、自己拼出的 agent 启动参数，在上游的命令入口处挂早返回。
-- **共用文件：14 个被修改**（agent 1 个；Rust 9 个，含生成的 `Cargo.lock`；前端 4 个），另有 **1 个新文件在电脑端进程里也会执行**（`agent/android_dispatch.py`）。旧栈的安卓层改了 68 个共用文件（+7.7k 行）；这次共用文件里预计新增约 250 行，Rust 部分全部在 `cfg(target_os = "macos")` 下，前端和 Rust 都以「是 Adb / 安卓槽在忙」为条件。
+- **共用文件：15 个被修改**（agent 1 个；Rust 9 个，含生成的 `Cargo.lock`；前端 5 个。设计时是 14 个，P6 经协调者批准加了第 15 个 `useRunResultNotifier.ts`），另有 **1 个新文件在电脑端进程里也会执行**（`agent/android_dispatch.py`）。旧栈的安卓层改了 68 个共用文件（+7.7k 行）；这次共用文件里预计新增约 250 行，Rust 部分全部在 `cfg(target_os = "macos")` 下，前端和 Rust 都以「是 Adb / 安卓槽在忙」为条件。
 - **`interface.json`、`resource/`、`tasks/`、`options/` 一个字节都不改**。发布之前安卓控制器和任务只在叠加文件里，由开发目录脚本和我们自己的 Mac 打包包装脚本合成。
 - **工作量**：移植 6 步加设备复验，约 10–13 个工作日（含每步 Codex 审查），见第 5 节。
 
@@ -51,7 +51,7 @@ scripts/android/                 运行器、探针、回放、开发目录、�
 client/src-tauri/src/commands/android_run.rs, android_run/, android_input.rs   原样搬来再改接口
 ```
 
-### 1.3 需要修改的共用文件（14 个）
+### 1.3 需要修改的共用文件（15 个）
 
 | # | 文件 | 改动 | 规模 | 为什么躲不开 |
 | --- | --- | --- | --- | --- |
@@ -69,10 +69,11 @@ client/src-tauri/src/commands/android_run.rs, android_run/, android_input.rs   �
 | 12 | `client/src/services/taskStopService.ts` | 每实例的停止计数；Adb 的「新的一次」停止 | 约 +50 行 | 同上 |
 | 13 | `client/src/services/maaService.ts` | `startTasks` 的 `beforeSubmit` 回调 | +3 行 | 同上 |
 | 14 | `client/src/components/AddTaskPanel.tsx` | 选中 Adb 时隐藏只属于电脑端的任务和特殊任务区（前置程序、MXU 特殊任务）；选中电脑端控制器时隐藏只属于 `nikki_android` 的任务（而不是显示成灰色） | 约 +20 行 | 面板原样会把不兼容的任务显示为灰色，特殊任务不看控制器；Rust 总闸会整批拒绝混进来的东西，但不该让用户先配出来 |
+| 15 | `client/src/utils/useRunResultNotifier.ts` | （P6，2026-12-04 协调者批准）实例选中的控制器是 Adb、结束时的状态既不是 `Succeeded` 也不是 `Failed` 时不发运行结果推送 | +4 行 | 推送只在 `instanceTaskStatus[id] === null` 时不发；后端快照（`appStore.restoreBackendStates`）在同一次 `set` 里把 `isRunning` 置假、整张状态表换掉，用户停止的安卓运行没有整轮结果，条目是 `undefined` 不是 `null`，停止了一半的安卓运行会推送「任务已完成」；四个前端文件里改不到这条路径（P5 第三轮第 6 条、P6） |
 
 另有 **`agent/android_dispatch.py`**（新文件，约 25 行）：电脑端每次启动 agent 都会执行它的判断。
 
-Rust 改动全部在 `#[cfg(target_os = "macos")]` 下，Windows 的二进制不编译它们；macOS 上它们只在「实例的控制器是 Adb」或「安卓槽在忙」时生效。前端四处只在控制器类型是 Adb、或任务只属于 `nikki_android` 时生效。
+Rust 改动全部在 `#[cfg(target_os = "macos")]` 下，Windows 的二进制不编译它们；macOS 上它们只在「实例的控制器是 Adb」或「安卓槽在忙」时生效。前端五处只在控制器类型是 Adb、或任务只属于 `nikki_android` 时生效。
 
 **审查后去掉的**：`task_stats.rs`（槽在任务真正开始时才登记统计，没开始的不用注销）；`run_plan_with_entries`（整批准入，不再有部分拒绝）。
 
@@ -248,7 +249,7 @@ agent 侧的分流是两个独立条件：控制器是 Adb（`controller_is_adb`
 
 旧栈下面几层的 Windows 契约测试、离线基线运行器和 PR 工作流都不在上游。代替它们的是：
 
-1. **范围检查**（`scripts/android/check_seam.py`，新）：与 `upstream/main` 的合并基点比，改动只能落在安卓专有路径和表 1.3 的 14 个文件里，`interface.json`、`resource/`、`tasks/`、`options/` 必须逐字节相同。每一步都跑，审查时附上输出。范围一变就是设计变了，要先告诉协调者。
+1. **范围检查**（`scripts/android/check_seam.py`，新）：与 `upstream/main` 的合并基点比，改动只能落在安卓专有路径和表 1.3 的 15 个文件里，`interface.json`、`resource/`、`tasks/`、`options/` 必须逐字节相同。每一步都跑，审查时附上输出。范围一变就是设计变了，要先告诉协调者。
 2. **每个钩子的反面测试**：`main.py` 分支对非 Adb、非 darwin 的输入走原路径；Rust 的每个钩子在 Win32/MacOS 控制器、槽空闲时原样通过（放在 `android_run/tests.rs`），包括绑定锁里的再核对对「始终是 MacOS」的开始不拒绝；前端改动对非 Adb 不读不写停止计数、前置程序和窗口预约照旧执行、添加任务面板对电脑端控制器只少了安卓任务。
 3. **上游自己的测试**：`scripts/test_*.py`、`test_task_restart.cjs`、`cargo test --lib`，在 `upstream/main` 和本分支上各跑一次，结果逐条相同（上游有已知失败也照记，比的是两边一致）。
 4. **Windows 和 macOS 的编译和测试**：fork 里两个只属于 fork 的工作流（`.github/workflows/android-fork-windows.yml`、`android-fork-macos.yml`，只在 fork 的 PR 上触发，检出 PR 的头而不是 GitHub 合成的合并提交，和它与基分支的合并基点对照）：范围检查、UID 检查（树和 PR 的每个提交的消息、新增行、新增文件名）、第 3 条（含 `test_task_restart.cjs` 的每个具名测试，要求两边都真的跑了）、全部安卓离线测试；客户端 `cargo test --lib` 和链接出 `mxu` 可执行文件，Windows 上再做前端类型检查。不上传、不发布任何东西。这两个文件给上游提 PR 时去掉。

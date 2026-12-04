@@ -42,7 +42,7 @@ ANDROID_FILES = (
     (".github/workflows", "android-fork-*.yml"),
 )
 
-# docs/android-on-upstream-design.md, table 1.3 (14 files).
+# docs/android-on-upstream-design.md, table 1.3 (15 files).
 SHARED = (
     "agent/main.py",
     "client/src-tauri/src/commands/mod.rs",
@@ -58,6 +58,7 @@ SHARED = (
     "client/src/services/taskStopService.ts",
     "client/src/services/maaService.ts",
     "client/src/components/AddTaskPanel.tsx",
+    "client/src/utils/useRunResultNotifier.ts",
 )
 
 UNCHANGED_FILES = ("interface.json",)
