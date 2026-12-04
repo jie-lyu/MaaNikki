@@ -205,7 +205,9 @@ def scan_commits(revisions: str, denylist=frozenset()):
     push would publish."""
     found = scan_log(_git("log", "--format=%H%x00%B%x00", revisions).decode("utf-8", "replace"), denylist)
     for sha in _git("rev-list", revisions).decode("ascii").split():
-        listing = _git("diff-tree", "--root", "--no-commit-id", "-r", "--no-renames", "-z", "--name-status", sha)
+        # A merge is compared with its first parent (-m --first-parent), so what its resolution adds is scanned too.
+        listing = _git("diff-tree", "--root", "-m", "--first-parent", "--no-commit-id", "-r", "--no-renames", "-z",
+                       "--name-status", sha)
         fields = [field for field in listing.decode("utf-8", "surrogateescape").split("\0") if field]
         for status, name in zip(fields[0::2], fields[1::2]):
             if status.startswith("D"):

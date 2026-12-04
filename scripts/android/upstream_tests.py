@@ -5,7 +5,7 @@
     python scripts/android/upstream_tests.py compare BASE.json HEAD.json [--require-ran FILE]
 
 ``run`` executes every upstream test file under DIR/scripts (test_*.py except test_android_*, and test_*.cjs with
-``node --test``), each in its own process, and records one outcome per test id (ok, fail, error, skip,
+``node --test`` and its JUnit reporter), each in its own process, and records one outcome per test id (ok, fail, error, skip,
 expected-failure, unexpected-success; each failing subtest under its own id), plus per file the number of tests run
 (or the import error with its cause) and the process exit status. The .cjs tests need the client's node_modules
 (pnpm install in DIR/client); without them the file runs no named test, which ``compare --require-ran`` rejects. Upstream has known
@@ -24,35 +24,41 @@ import shutil
 import subprocess
 import sys
 
-# A TAP result line of node --test (any nesting): "ok 3 - name" / "not ok 4 - name # SKIP reason".
-TAP_LINE = re.compile(r"^(\s*)(not )?ok (\d+) - (.*?)(?: # (\w+).*)?$")
+def junit_outcomes(xml_text: str, file_names):
+    """{test name: outcome} from ``node --test --test-reporter=junit`` output, and the number of test cases that
+    actually ran (not skipped or TODO). A case is named under its enclosing suites; a name that occurs more than once
+    under the same parents gets "#2", "#3"... appended. The file-level wrapper node reports when a file fails before
+    registering tests is no test case."""
+    import xml.etree.ElementTree as ElementTree
+    results, seen, ran = {}, {}, 0
+    try:
+        tree = ElementTree.fromstring(xml_text)
+    except ElementTree.ParseError:
+        return {"<junit>": "unparseable"}, 0
 
-
-def tap_outcomes(output: str, file_names):
-    """{test name: outcome} from node --test TAP output, and the number of test cases that actually ran (not
-    skipped, not TODO, not the file-level wrapper node reports when a file fails before registering tests). A name
-    that occurs more than once gets "#2", "#3"... appended; a nested test is named under its parents."""
-    results, seen, stack, ran = {}, {}, [], 0
-    for line in output.splitlines():
-        match = TAP_LINE.match(line)
-        if not match:
-            continue
-        indent, failed, _number, name, directive = match.groups()
-        depth = len(indent) // 4
-        if name in file_names or name.startswith(("tests ", "suites ")):
-            continue
-        del stack[depth:]
-        full = " > ".join([*stack, name])
-        stack.append(name)
-        seen[full] = seen.get(full, 0) + 1
-        key = full if seen[full] == 1 else f"{full} #{seen[full]}"
-        directive = (directive or "").upper()
-        if directive in ("SKIP", "TODO"):
-            results[key] = directive.lower()
-        else:
-            results[key] = "fail" if failed else "ok"
-            ran += 1
+    def visit(element, parents):
+        nonlocal ran
+        for child in element:
+            if child.tag == "testsuite":
+                visit(child, [*parents, child.get("name", "")])
+            elif child.tag == "testcase":
+                name = child.get("name", "")
+                if name in file_names:
+                    continue
+                full = " > ".join([*parents, name])
+                seen[full] = seen.get(full, 0) + 1
+                key = full if seen[full] == 1 else f"{full} #{seen[full]}"
+                if child.find("skipped") is not None:
+                    results[key] = "skip"
+                elif child.find("failure") is not None or child.find("error") is not None:
+                    results[key] = "fail"
+                    ran += 1
+                else:
+                    results[key] = "ok"
+                    ran += 1
+    visit(tree, [])
     return results, ran
+
 
 HARNESS = r"""
 import importlib.util, json, os, re, sys, traceback, unittest
@@ -69,7 +75,13 @@ class Recorder(unittest.TextTestResult):
     def addError(self, test, err):
         super().addError(test, err); self._put(test, "error")
     def addSkip(self, test, reason):
-        super().addSkip(test, reason); self._put(test, "skip")
+        super().addSkip(test, reason)
+        parent = getattr(test, "test_case", None)
+        if parent is not None:  # a skipped subtest takes its ordinal like any other subtest
+            number = subtest_counts[parent.id()] = subtest_counts.get(parent.id(), 0) + 1
+            outcomes["%s [subtest %d]" % (parent.id(), number)] = "skip"
+        else:
+            self._put(test, "skip")
     def addExpectedFailure(self, test, err):
         super().addExpectedFailure(test, err); self._put(test, "expected-failure")
     def addUnexpectedSuccess(self, test):
@@ -94,7 +106,12 @@ try:
 except BaseException as error:
     traceback.print_exc()
     # The whole cause, with only this checkout's root replaced (it differs between the two checkouts).
-    detail = " ".join(str(error).replace("\\", "/").split())
+    chain, seen_errors, current = [], set(), error
+    while current is not None and id(current) not in seen_errors:
+        seen_errors.add(id(current))
+        chain.append(type(current).__name__ + ": " + str(current))
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+    detail = " ".join(" <- ".join(chain).replace("\\", "/").split())
     clean_root = os.path.abspath(root).replace("\\", "/")
     if clean_root:
         detail = detail.replace(clean_root, "<root>")
@@ -102,7 +119,8 @@ except BaseException as error:
     status = 2
 else:
     result = unittest.TextTestRunner(resultclass=Recorder, verbosity=0, stream=sys.stderr).run(suite)
-    outcomes["<file>"] = "ran:%d" % result.testsRun
+    executed = result.testsRun - sum(1 for test, _ in result.skipped if getattr(test, "test_case", None) is None)
+    outcomes["<file>"] = "ran:%d" % executed
     status = 0 if result.wasSuccessful() else 1
 with open(out, "w", encoding="ascii") as handle:
     json.dump(outcomes, handle, sort_keys=True)
@@ -151,13 +169,13 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
             results[f"{name}::<exit>"] = "no-node"
             continue
         try:
-            completed = subprocess.run([node, "--test", "--test-reporter=tap", str(path)], cwd=root, env=env,
+            completed = subprocess.run([node, "--test", "--test-reporter=junit", str(path)], cwd=root, env=env,
                                        capture_output=True, text=True, encoding="utf-8", errors="replace",
                                        timeout=timeout)
             code, output = completed.returncode, completed.stdout
         except subprocess.TimeoutExpired:
             code, output = "timeout", ""
-        cases, named = tap_outcomes(output, {str(path), path.as_posix(), name})
+        cases, named = junit_outcomes(output, {str(path), path.as_posix(), name})
         for case, outcome in cases.items():
             results[f"{name}::{case}"] = outcome
         results[f"{name}::<file>"] = f"ran:{named}"
@@ -171,7 +189,7 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
     return 0
 
 
-RUST_LINE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b")
+RUST_LINE = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)\b")
 
 
 def rust_run(crate: Path, out: Path, timeout: int) -> int:

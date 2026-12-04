@@ -108,9 +108,6 @@ jobs:
     if: github.repository == 'jie-lyu/MaaNikki'
     runs-on: windows-2022
     timeout-minutes: 120
-    env:
-      # One target directory for the merge base and the head, so the second build reuses the dependencies.
-      CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target
     steps:
       - uses: actions/checkout@v4
         with:
@@ -139,9 +136,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ${{ github.workspace }}/../cargo-target
-          key: android-fork-cargo2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'client/src-tauri/Cargo.lock') }}
-          restore-keys: android-fork-cargo2-${{ runner.os }}-
+            client/src-tauri/target
+            ../base/client/src-tauri/target
+          key: android-fork-cargo3-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: android-fork-cargo3-${{ runner.os }}-
       - name: Rust unit test outcomes, merge base versus head
         shell: pwsh
         run: |

@@ -115,34 +115,77 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(self.compare(record, dict(record)), 0)
         self.assertEqual(self.compare(record, dict(record), ["scripts/x.cjs"]), 1)
 
-    def test_tap_outcomes(self):
-        output = "\n".join([
-            "TAP version 13",
-            "ok 1 - passes",
-            "not ok 2 - fails",
-            "ok 3 - skipped # SKIP not today",
-            "ok 4 - passes",
-            "    ok 1 - inner",
-            "not ok 5 - /abs/scripts/x.cjs",
-            "# tests 5",
-        ])
-        cases, ran = upstream_tests.tap_outcomes(output, {"/abs/scripts/x.cjs"})
-        self.assertEqual(cases["passes"], "ok")
-        self.assertEqual(cases["passes #2"], "ok")
-        self.assertEqual(cases["skipped"], "skip")
-        self.assertEqual(cases["fails"], "fail")
-        self.assertNotIn("/abs/scripts/x.cjs", cases)  # the file wrapper is no test case
-        self.assertEqual(ran, 4)  # passes, fails, passes #2, inner; not the skip, not the wrapper
+    JUNIT = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+  <testcase name="passes" classname="test"/>
+  <testcase name="fails" classname="test"><failure message="x"/></testcase>
+  <testcase name="skipped" classname="test"><skipped type="skipped"/></testcase>
+  <testcase name="passes" classname="test"/>
+  <testsuite name="suite A"><testcase name="leaf" classname="test"/></testsuite>
+  <testsuite name="suite B"><testcase name="leaf" classname="test"><failure message="y"/></testcase></testsuite>
+  <testcase name="/abs/scripts/x.cjs" classname="test"><failure message="file"/></testcase>
+</testsuites>"""
 
-    def test_pass_to_skip_is_a_difference(self):
-        before, _ = upstream_tests.tap_outcomes("ok 1 - a\nok 2 - b", set())
-        after, _ = upstream_tests.tap_outcomes("ok 1 - a\nok 2 - b # SKIP", set())
-        self.assertNotEqual(before, after)
+    def test_junit_outcomes(self):
+        cases, ran = upstream_tests.junit_outcomes(self.JUNIT, {"/abs/scripts/x.cjs"})
+        self.assertEqual(cases, {"passes": "ok", "fails": "fail", "skipped": "skip", "passes #2": "ok",
+                                 "suite A > leaf": "ok", "suite B > leaf": "fail"})
+        self.assertEqual(ran, 5)  # not the skip, not the file wrapper
 
-    def test_a_wrapper_only_failure_ran_nothing(self):
-        _cases, ran = upstream_tests.tap_outcomes("not ok 1 - scripts/x.cjs", {"scripts/x.cjs"})
+    def test_only_skips_ran_nothing(self):
+        _cases, ran = upstream_tests.junit_outcomes(
+            '<testsuites><testcase name="a"><skipped/></testcase></testsuites>', set())
         self.assertEqual(ran, 0)
 
+    def test_rust_should_panic_lines(self):
+        self.assertEqual(upstream_tests.RUST_LINE.match("test m::t - should panic ... FAILED").group(1), "m::t")
+        self.assertEqual(upstream_tests.RUST_LINE.match("test m::u ... ok").group(2), "ok")
+
+
+DEMO_TEST = """import unittest
+class Demo(unittest.TestCase):
+    def test_passes(self):
+        pass
+    @unittest.skip("not today")
+    def test_skipped(self):
+        pass
+    def test_subtests(self):
+        for case in ("a", "b"):
+            with self.subTest(case=case):
+                if case == FAILING:
+                    self.fail("x")
+                else:
+                    self.skipTest("y")
+FAILING = "a"
+if __name__ == "__main__":
+    unittest.main()
+"""
+
+
+class RunTests(unittest.TestCase):
+    def record(self, failing):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "test_demo.py").write_text(DEMO_TEST.replace('FAILING = "a"', f'FAILING = "{failing}"'),
+                                                           encoding="utf-8")
+            out = root / "out.json"
+            with patch.object(upstream_tests.shutil, "which", return_value=None):
+                upstream_tests.run(root, out, sys.executable, 120)
+            return json.loads(out.read_text(encoding="ascii"))
+
+    def test_outcomes_ordinals_and_counts(self):
+        record = self.record("a")
+        prefix = "scripts/test_demo.py::upstream_test_module.Demo."
+        self.assertEqual(record[prefix + "test_passes"], "ok")
+        self.assertEqual(record[prefix + "test_skipped"], "skip")
+        self.assertEqual(record[prefix + "test_subtests [subtest 1]"], "fail")
+        self.assertEqual(record[prefix + "test_subtests [subtest 2]"], "skip")
+        self.assertEqual(record["scripts/test_demo.py::<file>"], "ran:2")  # the skipped test did not run
+        self.assertEqual(record["scripts/test_demo.py::<exit>"], "1")  # the suite failed
+
+    def test_moving_a_failure_between_subtests_changes_the_record(self):
+        self.assertNotEqual(self.record("a"), self.record("b"))
 
 if __name__ == "__main__":
     unittest.main()
