@@ -7,12 +7,14 @@ comparison.
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import importlib.util
 import io
 import json
 import re
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -678,6 +680,18 @@ ROW_LABEL, ROW_USE, ROW_HEADER = [289, 571, 77, 33], [949, 569, 79, 34], [289, 5
 MODAL_X, DIG_ENTRY = [929, 177, 36, 36], [326, 347, 108, 25]
 
 
+class _FrozenDatetime(dt.datetime):
+    """datetime with now() fixed at 2027-02-02 02:02:02.222 local time (no digit run of the tests' OCR sentinels)."""
+
+    @classmethod
+    def now(cls, tz=None):
+        fixed = dt.datetime(2027, 2, 2, 2, 2, 2, 222000)
+        return fixed if tz is None else fixed.astimezone(tz)
+
+
+FROZEN_DT = SimpleNamespace(**{**vars(dt), "datetime": _FrozenDatetime})
+
+
 class GuardedTapTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -698,6 +712,9 @@ class GuardedTapTests(unittest.TestCase):
             mock.patch.object(m.pages, "forbidden_word_near", side_effect=lambda frame, target: frame.word),
             mock.patch.object(m.pages, "_forbidden_near", side_effect=lambda frame, box: frame.word),
             mock.patch.object(probe, "RELEASE_PAUSE_S", 0),
+            # A fixed wall clock: the tool writes the time into frame names and records, and the no-OCR-text checks
+            # look for short numbers ("100", "1050") that a real time of day can contain (Windows CI, 10:06 UTC).
+            mock.patch.object(probe, "dt", FROZEN_DT),
             mock.patch.object(probe, "TOUCH_MARKER", self.marker),
         ]
         for patch in patches:
@@ -747,9 +764,6 @@ class GuardedTapTests(unittest.TestCase):
 
     def assert_no_ocr_text(self, *texts):
         written = self.stdout + self.stderr + self.log_text() + (self.out / probe.ATTEMPTS_FILE).read_text("utf-8")
-        # Timestamps the tool writes (frame file names, ISO times, elapsed milliseconds) are not OCR text, but at the
-        # wrong time of day they contain a short number like "100" (Windows CI at 10:06 UTC wrote "...-100620-...").
-        written = re.sub(r"\d{8}-\d{6}-\d{3}|\d{4}-\d{2}-\d{2}T[\d:.]+[+-]\d{2}:\d{2}|\"elapsed_ms\": [\d.]+", "", written)
         for text in (SECRET, *texts):
             self.assertNotIn(text, written)
 
