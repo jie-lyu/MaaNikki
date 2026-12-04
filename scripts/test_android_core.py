@@ -1,0 +1,587 @@
+"""What step P2 added or changed around the moved Android core (agent/android), with fakes:
+python/python.exe -B scripts/test_android_core.py.
+
+- AndroidRuntime.input_text, the only place text is sent, and pages.input_text_on_screen / send_text routed through it
+  (deliberate difference 2: the confirming frame's deadline checked right before the text is posted). The other
+  send_text checks are ported from the old stack's scripts/test_android_redeem.py (TextInputTests).
+- Redaction at every boundary an Android run writes or shows (ported from the old stack's test_android_account.py
+  ScrubTests and ExceptionOutputTests, Android side only), now done in the Android package before upstream's
+  message_log and diagnostics are called.
+- The Android action wrapper: the ADB check of Controller.info before any action code (risk R7), report lines, the
+  performance profile ``record`` writes to.
+- The Android session: device focus loss always pauses (never brings anything forward, never sends a key), the input
+  gate, the session lifecycle and active time.
+- The data-root layout, the host-unique device lock, the record lock and the resource lookup.
+
+The fake game UID of these tests is 123456789 (never a real one).
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time as real_time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+
+import numpy as np  # noqa: E402
+
+from android import account, device, pages  # noqa: E402
+from android.gesture import DecisionExpired  # noqa: E402
+from android.runtime import AndroidRuntime  # noqa: E402
+from android.session import ForegroundChanged  # noqa: E402
+from android.target import UnsupportedInput  # noqa: E402
+from test_android_backend import (FOCUS_GAME, FOCUS_LAUNCHER, INFO, FakeShellController, FreshAndroidState,  # noqa: E402
+                                  android_run, register_probe)
+
+UID = "123456789"  # the tests' fake game UID
+
+
+class TextInputTests(FreshAndroidState):
+    """AndroidRuntime.input_text (through pages.send_text): the last checks, the log, the reservation and the deadline
+    around Controller.post_input_text."""
+
+    def setUp(self):
+        super().setUp()
+        self.frame = np.zeros((720, 1280, 3), np.uint8)
+        self.state.mark(self.frame, 0, SimpleNamespace(state="none", boot_id="boot", latest=1))
+        self.posted, self.succeeded = [], True
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        rt.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, post_stop=Mock()))
+        rt.navigation_halted, rt._focus_generation = False, 0
+        rt.check_focus = Mock()
+        rt._device_target = SimpleNamespace(serial=INFO["adb_serial"], foreground=Mock(return_value=True),
+                                            exists=Mock(return_value=True))
+        rt.controller = SimpleNamespace(post_input_text=lambda text: self.posted.append(text) or SimpleNamespace(
+            wait=lambda: SimpleNamespace(succeeded=self.succeeded)))
+        self.rt = rt
+        session = patch("android.runtime.active_session", return_value=None)
+        session.start()
+        self.addCleanup(session.stop)
+        self.later = real_time.monotonic() + 60
+
+    def send(self, text="ABC123", frame=None, not_after=None):
+        return pages.send_text(self.rt, text, self.frame if frame is None else frame,
+                               not_after=self.later if not_after is None else not_after)
+
+    def log(self):
+        path = self.data_root / "logs/android-input.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        return [(entry["action"], entry.get("text"), entry["outcome"]) for entry in map(json.loads, lines)]
+
+    def test_the_intent_is_logged_before_and_the_outcome_after(self):
+        self.assertTrue(self.send())
+        self.assertEqual(self.posted, ["ABC123"])
+        self.assertEqual(self.log(), [("InputText", "ABC123", "sending"), ("InputText", "ABC123", "sent")])
+        self.assertFalse(self.state.marker().exists())
+        self.assertEqual(self.state.inputs, 1)
+
+    def test_a_stop_request_cancels_the_input_after_the_intent(self):
+        self.state.stop_request().parent.mkdir(parents=True, exist_ok=True)
+        self.state.stop_request().write_text("")
+        self.assertFalse(self.send())
+        self.assertEqual(self.posted, [])
+        self.assertEqual(self.log(), [("InputText", "ABC123", "sending"), ("InputText", "ABC123", "cancelled")])
+        self.assertFalse(self.state.marker().exists())
+
+    def test_nothing_is_sent_or_logged_when_input_is_halted_or_the_run_stopped(self):
+        self.rt.context.tasker.stopping = True
+        self.assertFalse(self.send())
+        self.rt.context.tasker.stopping = False
+        self.state.halt()
+        self.assertFalse(self.send())
+        self.assertEqual((self.posted, self.log()), ([], []))
+
+    def test_a_uid_shaped_text_is_refused_before_the_journal(self):
+        for text in ("UID" + UID, UID, "D" + UID):
+            with self.subTest(text=len(text)), patch.object(self.rt, "input_text") as dispatch:
+                with self.assertRaises(UnsupportedInput):
+                    self.send(text)
+                dispatch.assert_not_called()  # refused in pages.send_text, before AndroidRuntime.input_text
+                self.assertEqual((self.posted, self.log()), ([], []))
+                self.assertFalse(self.state.marker().exists())
+
+    def test_a_stale_frame_or_a_held_contact_sends_nothing(self):
+        self.state.observed_loss()
+        with self.assertRaises(ForegroundChanged):
+            self.send()
+        held = np.zeros((720, 1280, 3), np.uint8)
+        self.state.mark(held, 0, SimpleNamespace(state="injected", boot_id="boot", latest=1))
+        with self.assertRaises(device.InputUnconfirmed):
+            self.send(frame=held)
+        self.assertEqual(self.posted, [])
+        self.assertTrue(self.state.halted)
+        self.rt.context.tasker.post_stop.assert_called_once()
+
+    def test_a_user_stop_cancels_the_input_also_with_an_unreadable_touch_reading(self):
+        unread = np.zeros((720, 1280, 3), np.uint8)
+        self.state.mark(unread, 0, None)  # the touch reading before the frame could not be read
+        self.state.stop_request().parent.mkdir(parents=True, exist_ok=True)
+        self.state.stop_request().write_text("stop")
+        self.assertFalse(self.send(frame=unread))
+        self.assertEqual(self.posted, [])
+        self.assertFalse(self.state.halted)  # a stop, not an unconfirmed contact
+        self.assertEqual(self.log(), [("InputText", "ABC123", "sending"), ("InputText", "ABC123", "cancelled")])
+        self.state.stop_request().unlink()
+        with self.assertRaises(device.InputUnconfirmed):  # without a stop the unreadable reading halts all input
+            self.send(frame=unread)
+        self.assertTrue(self.state.halted)
+
+    def test_an_exception_after_the_send_is_an_unconfirmed_input(self):
+        error = OSError("adb pipe")
+        self.rt.controller = SimpleNamespace(post_input_text=lambda text: SimpleNamespace(wait=Mock(side_effect=error)))
+        with self.assertRaises(device.InputUnconfirmed) as caught:
+            self.send()
+        self.assertIs(caught.exception.__cause__, error)
+        self.assertTrue(self.state.halted and self.state.marker().exists())
+        self.assertEqual(self.log()[-1], ("InputText", "ABC123", "raised OSError"))
+
+    def test_a_failed_input_halts_all_input_and_keeps_the_reservation(self):
+        self.succeeded = False
+        with self.assertRaises(device.InputUnconfirmed):
+            self.send()
+        self.assertEqual(self.log()[-1], ("InputText", "ABC123", "failed"))
+        self.assertTrue(self.state.halted and self.state.marker().exists())
+
+    # Deliberate difference 2: the deciding frame's deadline.
+
+    def test_an_expired_confirmation_sends_nothing_frees_the_reservation_and_halts_nothing(self):
+        with self.assertRaises(DecisionExpired):
+            self.send(not_after=real_time.monotonic() - 1)
+        self.assertEqual(self.posted, [])
+        self.assertEqual(self.log(), [("InputText", "ABC123", "sending"), ("InputText", "ABC123", "cancelled")])
+        self.assertFalse(self.state.marker().exists())
+        self.assertFalse(self.state.halted)
+        self.assertEqual(self.state.inputs, 0)  # never counted as sent
+        self.assertTrue(self.send())  # a new decision on a valid deadline goes through
+
+    def test_the_deadline_is_the_last_check_after_the_focus_read(self):
+        def slow_focus():  # the deadline passes while the device answers the final focus read
+            end = real_time.monotonic() + 0.1
+            while real_time.monotonic() < end:
+                pass
+            return True
+        self.rt._device_target.foreground = Mock(side_effect=slow_focus)
+        with self.assertRaises(DecisionExpired):
+            self.send(not_after=real_time.monotonic() + 0.05)
+        self.assertEqual(self.posted, [])
+        self.assertFalse(self.state.marker().exists())
+        self.assertFalse(self.state.halted)
+
+    def test_a_deadline_is_required_and_must_be_a_finite_time(self):
+        for bad in (None, float("nan"), float("inf"), "soon"):
+            with self.subTest(bad=bad), self.assertRaises(UnsupportedInput):
+                self.rt.input_text("ABC123", source_frame=self.frame, not_after=bad)
+        with self.assertRaises(TypeError):
+            self.rt.input_text("ABC123", source_frame=self.frame)  # no deadline at all
+        self.assertEqual((self.posted, self.log()), ([], []))
+
+    def test_the_input_is_decided_and_confirmed_on_two_frames_and_carries_the_confirming_deadline(self):
+        from android import actions
+        modal = SimpleNamespace(kind="modal", title="兑换奖励", reason="")
+        frames = [(modal, np.zeros((2, 2, 3), np.uint8), None) for _ in range(2)]
+        rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=3, _frame_still_valid=Mock(return_value=True))
+        clock = iter([100.0])
+        with patch.object(pages, "screen_now", side_effect=frames), \
+                patch.object(pages.time, "monotonic", side_effect=lambda: next(clock)), \
+                patch.object(pages, "send_text", return_value=True) as send:
+            self.assertTrue(pages.input_text_on_screen(rt, "X1", "输入框", lambda s, f, r: True))
+        # The deadline is read right before the confirming capture: its request + CONFIRM_DEADLINE_S, as for a tap.
+        send.assert_called_once_with(rt, "X1", frames[1][1], not_after=100.0 + actions.CONFIRM_DEADLINE_S)
+        refused = [(modal, np.zeros((2, 2, 3), np.uint8), None),
+                   (SimpleNamespace(kind="unknown", title="", reason="x"), np.ones((2, 2, 3), np.uint8), None)]
+        with patch.object(pages, "screen_now", side_effect=refused), patch.object(pages, "send_text") as send:
+            with self.assertRaises(pages.FrameMismatch) as caught:
+                pages.input_text_on_screen(rt, "X1", "输入框", lambda s, f, r: s.kind == "modal")
+        send.assert_not_called()
+        self.assertIs(caught.exception.frame, refused[1][1])
+
+    def test_an_expired_confirmation_is_decided_again_on_new_frames(self):
+        modal = SimpleNamespace(kind="modal", title="兑换奖励", reason="")
+        frames = [(modal, np.zeros((2, 2, 3), np.uint8), None) for _ in range(6)]
+        rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=3, _frame_still_valid=Mock(return_value=True))
+        with patch.object(pages, "screen_now", side_effect=frames), \
+                patch.object(pages, "send_text", side_effect=[DecisionExpired("late"), True]) as send:
+            self.assertTrue(pages.input_text_on_screen(rt, "X1", "输入框", lambda s, f, r: True))
+        self.assertEqual([c.args[2] for c in send.call_args_list], [frames[1][1], frames[3][1]])
+        frames = [(modal, np.zeros((2, 2, 3), np.uint8), None) for _ in range(6)]
+        with patch.object(pages, "screen_now", side_effect=frames), \
+                patch.object(pages, "send_text", side_effect=DecisionExpired("late")) as send, \
+                self.assertRaises(pages.PageMismatch):
+            pages.input_text_on_screen(rt, "X1", "输入框", lambda s, f, r: True)
+        self.assertEqual(send.call_count, 3)
+
+    def test_the_whole_path_on_a_real_runtime_sends_once(self):
+        modal = SimpleNamespace(kind="modal", title="兑换奖励", reason="")
+        confirming = np.zeros((720, 1280, 3), np.uint8)
+        self.state.mark(confirming, 0, SimpleNamespace(state="none", boot_id="boot", latest=1))
+        self.rt._frame_still_valid = Mock(return_value=True)
+        with patch.object(pages, "screen_now", side_effect=[(modal, self.frame, None), (modal, confirming, None)]):
+            self.assertTrue(pages.input_text_on_screen(self.rt, "ABC123", "输入框", lambda s, f, r: True))
+        self.assertEqual(self.posted, ["ABC123"])
+
+
+class RedactionTests(FreshAndroidState):
+    """Nothing an Android run writes (message log, failure scenes) or shows holds a UID: everything is redacted in the
+    Android package before upstream's message_log.write_message or diagnostics.FailureEvidence.save sees it."""
+
+    TEXTS = (f"UID {UID}", f"账号：{UID}", f"/logs/uid{UID}/scene.json", f"UID_{UID}", f"d{UID}", f"UID _{UID}")
+
+    def boundaries(self, uid_text):
+        import diagnostics
+        import message_log
+        from android import registration
+        from android.session import AndroidEvidence
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        shown = []
+        evidence = AndroidEvidence()
+        evidence.observe("recognition", node="X", results=[{"text": uid_text, "score": 0.99}])
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        rt._evidence, rt._focus_generation, rt.navigation_halted = evidence, 0, False
+        rt.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False),
+                                     run_task=lambda node, override: shown.append(json.dumps(override,
+                                                                                             ensure_ascii=False)))
+        frame = np.full((720, 1280, 3), 120, np.uint8)
+        with patch("android.runtime.active_session", return_value=None), \
+                patch.object(diagnostics, "debug_dir", lambda _root: root / "debug"), \
+                patch.object(message_log, "_DIRECTORY", root / "debug/messages"):
+            evidence.save("action_exception", f"异常：页面标题「{uid_text}」", details={"row": uid_text,
+                                                                                  "traceback": uid_text})
+            rt.diagnostic("android_test_stop_0", f"守卫拦下了一行「{uid_text}」", image=frame, details={"digits": UID})
+            registration.write_message(f"详细：{uid_text}", uid_text, report=uid_text)
+            rt.log(f"读到 {uid_text}", live=True)
+            with patch("android.runtime.write_message", return_value=False):
+                rt.log(f"读到 {uid_text}")  # the message file failed: the text itself is displayed
+            shown.append(registration._android_redacted(f"probe 未完成：{uid_text}。"))
+        written = [path.read_text(encoding="utf-8") for path in root.rglob("*") if path.suffix in (".json", ".log")]
+        return written, shown
+
+    def test_android_writes_and_shows_no_uid_at_any_boundary(self):
+        for uid_text in self.TEXTS:
+            with self.subTest(text=len(uid_text)):
+                written, shown = self.boundaries(uid_text)
+                self.assertEqual(len([text for text in written if text.lstrip().startswith("{\n")]), 2)  # 2 scenes
+                self.assertTrue(written and len(shown) == 3)  # two log displays and the failure line
+                for text in (*written, *shown):
+                    self.assertNotIn(UID[:5], text)
+                self.assertTrue(all(account.UID_MASK in text for text in written))
+                self.assertTrue(any("[[LIVE]]" in text for text in shown))
+
+    def test_a_report_is_kept_in_the_text_of_upstreams_record(self):
+        import message_log
+        from android import registration
+        root = Path(tempfile.mkdtemp())
+        with patch.object(message_log, "_DIRECTORY", root):
+            registration.write_message("路线完成", None, report="路线完成")
+            registration.write_message("走路探针", "显示", report="到了")
+        lines = [json.loads(line) for path in root.glob("*.log") for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(line["message"], line["display"]) for line in lines],
+                         [("[[REPORT]]路线完成", None), ("走路探针\n[[REPORT]]到了", "显示")])
+        self.assertTrue(all(set(line) == {"timestamp", "pid", "action", "message", "display"} for line in lines))
+
+    def test_an_exception_trace_is_masked_on_stderr(self):
+        from android import registration
+        try:
+            raise PermissionError(13, "Permission denied", f"/logs/UID_{UID}/scene.json")
+        except PermissionError:
+            with patch.object(sys, "stderr") as stderr:
+                registration._print_exc()
+        written = "".join(c.args[0] for c in stderr.write.call_args_list)
+        self.assertIn("PermissionError", written)
+        self.assertNotIn(UID[:5], written)
+
+    def test_time_stamps_file_names_and_other_numbers_are_kept(self):
+        for kept in ("2026-11-27T10:15:30.123+08:00", "on_error/20261127-101530-123456-action_exception-ab12cd34.jpg",
+                     "46ms", "1049米", "¥648", "valid 2024", "squid-1234"):
+            with self.subTest(text=kept):
+                self.assertEqual(account.scrub(kept), kept)
+
+
+class WrapperTests(FreshAndroidState):
+    def context(self, info):
+        notices = []
+        controller = SimpleNamespace(info=info)
+        tasker = SimpleNamespace(controller=controller, stopping=False, post_stop=Mock())
+        return SimpleNamespace(tasker=tasker, run_task=Mock(side_effect=lambda entry, override: notices.append(
+            override["MaaNikki_Daily_Message"]["focus"]["Node.Action.Starting"]))), notices
+
+    def run_probe(self, info, run):
+        from android.session import _SESSIONS
+
+        class Probe:
+            pass
+        Probe.run = lambda self, context, argv: run(context)
+        Probe = register_probe("test.android_core.probe", Probe)
+        context, notices = self.context(info)
+        saved = []
+        _SESSIONS.clear()
+        try:
+            with android_run(), patch("android.registration._print_exc"), \
+                    patch("diagnostics.FailureEvidence.save", side_effect=lambda stage, reason, **kw: saved.append(
+                        (stage, reason))):
+                result = Probe().run(context, SimpleNamespace(node_name="MaaNikki_Android_Probe",
+                                                              task_detail=SimpleNamespace(task_id=7)))
+        finally:
+            _SESSIONS.clear()
+        return result, notices, saved
+
+    def test_a_desktop_connection_is_refused_before_any_action_code(self):
+        # Risk R7: PI_CONTROLLER said Adb, but the controller this run is bound to is not an ADB connection.
+        for info in ({"type": "win32", "hwnd": 1}, {"type": "macos"}, {"type": "adb"}, None):
+            with self.subTest(info=info):
+                body = Mock(return_value=True)
+                result, notices, saved = self.run_probe(info, body)
+                self.assertFalse(result)
+                body.assert_not_called()
+                self.assertEqual([stage for stage, _r in saved], ["action_exception"])
+                self.assertTrue(any("当前连接不是安卓模拟器" in n for n in notices), notices)
+
+    def test_an_adb_connection_runs_the_action_in_an_android_session(self):
+        from android.session import AndroidSession, active_session
+        seen = []
+        result, notices, saved = self.run_probe(INFO, lambda context: (seen.append(active_session()), True)[1])
+        self.assertTrue(result)
+        self.assertIsInstance(seen[0], AndroidSession)
+        self.assertEqual((notices, saved), ([], []))
+
+    def test_record_writes_to_the_running_actions_profile_only(self):
+        from android import runtime
+        profiles = []
+
+        def body(context):
+            runtime.record("confirm.elapsed", .25)
+            profiles.append(runtime._PROFILE.get())
+            return True
+        with patch("client_config.logs_dir", lambda _root: Path(tempfile.mkdtemp())):
+            result, _notices, _saved = self.run_probe(INFO, body)
+        self.assertTrue(result)
+        stages = profiles[0].snapshot()["stages"]
+        self.assertEqual(stages["confirm.elapsed"]["count"], 1)
+        self.assertIsNone(runtime._PROFILE.get())  # nothing outside an action
+        runtime.record("confirm.elapsed", .25)  # outside an action: nowhere, no error
+
+
+class AndroidSessionTests(FreshAndroidState):
+    def device(self, focus):
+        state = SimpleNamespace(focus=focus)
+
+        class Device(FakeShellController):
+            def post_shell(inner, command, timeout):
+                inner.outputs["mCurrentFocus"] = state.focus
+                return super().post_shell(command, timeout)
+        controller = Device({"pidof": "4242\n__exit=0\n"})
+        controller.info = INFO
+        for name in ("post_key_up", "post_key_down", "post_click_key", "post_touch_down", "post_touch_up",
+                     "post_touch_move", "post_click", "post_start_app"):
+            setattr(controller, name, Mock())
+        return controller, state
+
+    def test_a_lost_focus_always_pauses_and_brings_nothing_forward(self):
+        from android.session import _SESSIONS, android_session
+        controller, focus = self.device(FOCUS_LAUNCHER)
+        # The desktop's lost-focus setting says "return to the game" or "background": an Android run never reads it.
+        context = SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=False), run_task=Mock(),
+                                  get_node_data=Mock(return_value={"action": {"param": {
+                                      "custom_action_param": {"mode": "return"}}}}))
+        clock = SimpleNamespace(now=0.0)
+
+        def sleep(seconds):
+            clock.now += max(seconds, 1e-9)
+            if clock.now >= 1:
+                focus.focus = FOCUS_GAME  # the player switches back to the game on the device
+        _SESSIONS.clear()
+        try:
+            with android_run(), android_session(context, 9) as session, \
+                    patch("android.session.wall_time.monotonic", side_effect=lambda: clock.now), \
+                    patch("android.session.wall_time.sleep", side_effect=sleep), \
+                    patch("android.target.AndroidTarget.bring_to_foreground", side_effect=AssertionError):
+                session.wait()
+                self.assertEqual(session.generation, 1)  # resumed: frames from before are stale
+                self.assertGreater(session.paused_seconds, 0)
+        finally:
+            _SESSIONS.clear()
+        notices = [c.args[1]["MaaNikki_Daily_Message"]["focus"]["Node.Action.Starting"]
+                   for c in context.run_task.call_args_list]
+        self.assertEqual(notices, ["游戏已离开前台，任务暂停；切回无限暖暖后自动继续。", "游戏已回到前台，任务继续。"])
+        context.get_node_data.assert_not_called()  # the lost-focus mode is not even read
+        for name in ("post_key_up", "post_key_down", "post_click_key", "post_touch_down", "post_touch_up",
+                     "post_touch_move", "post_click", "post_start_app"):
+            getattr(controller, name).assert_not_called()
+        self.assertTrue(all(c.startswith(("dumpsys window", "pidof")) for c in controller.commands))
+
+    def test_the_input_gate_holds_nothing_and_a_user_stop_ends_as_stopped(self):
+        from android.session import AndroidInput, TaskStopped
+        from navigation.models import NavigationError
+        controller, _focus = self.device(FOCUS_GAME)
+        with android_run():
+            gate = AndroidInput(controller, lambda: True)
+            self.assertIsNone(gate.release())
+            for name in ("hold", "key_down", "click_mouse", "native", "face_camera"):
+                self.assertFalse(hasattr(gate, name), name)
+            with self.assertRaises(NavigationError) as caught:  # stopped without a user stop: 已停止导航
+                gate.check()
+            self.assertNotIsInstance(caught.exception, TaskStopped)
+            self.state.stop_request().parent.mkdir(parents=True, exist_ok=True)
+            self.state.stop_request().write_text("stop")
+            with self.assertRaises(TaskStopped):
+                gate.check()
+        self.assertEqual(controller.commands, [])
+
+    def test_a_wrong_size_frame_stops_the_queue_once(self):
+        from android.session import AndroidSession, TaskStopped
+        context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, post_stop=Mock()), run_task=Mock())
+        session = AndroidSession(context)
+        session.evidence.save = Mock()
+        with self.assertRaises(TaskStopped):
+            session.validate_frame(np.zeros((1080, 1920, 3), np.uint8))
+        with self.assertRaises(TaskStopped):
+            session.validate_frame(np.zeros((720, 1280, 3), np.uint8))  # the failure stands
+        context.tasker.post_stop.assert_called_once()
+        session.evidence.save.assert_called_once()
+        self.assertTrue(session.stopped())
+        fresh = AndroidSession(context)
+        fresh.validate_frame(np.zeros((720, 1280, 3), np.uint8))
+        self.assertTrue(fresh.frame_validated)
+
+    def test_the_session_is_shared_by_nested_actions_and_cleared_after(self):
+        from android.session import _RUNNING, _SESSIONS, active_session, android_session
+        context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=Mock()))
+        _SESSIONS.clear()
+        try:
+            with android_session(context, 3) as outer:
+                outer.adapter = object()
+                with android_session(context, 3) as inner:
+                    self.assertIs(inner, outer)
+                self.assertIs(active_session(), outer)
+            self.assertIsNone(active_session())
+            self.assertIsNone(outer.adapter)
+            self.assertEqual(_RUNNING, {})
+            self.assertIn(outer, _SESSIONS.values())  # pause accounting carries over to the task's next node
+            context.tasker.stopping = True
+            with android_session(context, 3):
+                pass
+            self.assertNotIn(outer, _SESSIONS.values())  # a stopping task forgets its session
+        finally:
+            _SESSIONS.clear()
+
+    def test_active_time_does_not_count_a_pause_and_ends_on_a_stop(self):
+        from android.session import AndroidSession, TaskStopped, _ACTIVE, android_time
+        context = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        session = AndroidSession(context)
+        session.wait = Mock()
+        session.paused_seconds = 5.0
+        token = _ACTIVE.set(session)
+        try:
+            with patch("android.session.wall_time.monotonic", return_value=105.0):
+                self.assertEqual(android_time.monotonic(), 100.0)
+            ticks, clock = [], SimpleNamespace(now=200.0)
+
+            def sleep(seconds):
+                ticks.append(seconds)
+                clock.now += seconds
+                if len(ticks) == 2:
+                    context.tasker.stopping = True
+            with patch("android.session.wall_time.monotonic", side_effect=lambda: clock.now), \
+                    patch("android.session.wall_time.sleep", side_effect=sleep), self.assertRaises(TaskStopped):
+                android_time.sleep_for(10)
+        finally:
+            _ACTIVE.reset(token)
+        self.assertLessEqual(len(ticks), 3)  # the stop is seen within the stop poll's reuse interval
+        self.assertLess(clock.now - 200.0, 1)
+
+
+class LayoutAndLockTests(FreshAndroidState):
+    def test_the_data_root_layout_is_unchanged(self):
+        root = self.data_root
+        self.assertEqual(self.state.directory(), root / "config" / "android-input")
+        self.assertEqual(self.state.marker(), root / "config" / "android-input" / "touch.json")
+        self.assertEqual(self.state.stop_request(), root / "config" / "android-input" / "stop.request")
+        self.state.claim()
+        self.assertTrue((root / "config" / "android-input" / "owner.lock").is_file())
+        self.assertTrue(self.state.record_touch("Click", {"target": [1, 2]}, "sending"))
+        self.assertTrue((root / "logs" / "android-input.jsonl").is_file())
+        self.assertEqual(device.ACCOUNTS_DIR, ("config", "android", "accounts"))
+        self.assertEqual(account.ACCOUNTS_DIR, device.ACCOUNTS_DIR)  # android.account keeps its own copy
+        self.assertEqual(account.record_path(root, "0123456789abcdef", "r.json"),
+                         root / "config/android/accounts/0123456789abcdef/r.json")
+        self.assertEqual(device.ANDROID_CONFIG_DIR, ("config", "android"))
+
+    def test_the_device_lock_is_one_fixed_host_path_whatever_the_environment(self):
+        self.assertEqual(device.DEVICE_LOCK_PATH, Path("/tmp/maanikki-android.lock"))
+        lock = self.data_root / "device.lock"
+        with patch.object(device, "DEVICE_LOCK_PATH", lock), \
+                patch.dict(os.environ, {"TMPDIR": str(self.data_root / "tmp"), "MAANIKKI_DATA_DIR": "/elsewhere"}):
+            held = device.take_device_lock()
+            try:
+                if os.name != "nt":
+                    with self.assertRaises(UnsupportedInput):
+                        device.take_device_lock()  # another driver of the emulator is refused
+            finally:
+                held.close()
+            device.take_device_lock().close()
+        self.assertTrue(lock.exists())  # never removed
+
+    def test_the_agent_never_takes_the_device_lock(self):
+        # Its parent (the client's run slot, the runner) holds it for the whole run.
+        with patch.object(device, "take_device_lock", side_effect=AssertionError("agent took the device lock")):
+            self.state.claim()
+            controller, _focus = AndroidSessionTests.device(self, FOCUS_GAME)
+            from android.target import AndroidTarget
+            self.assertTrue(AndroidTarget(INFO, controller).foreground())
+
+    @unittest.skipIf(os.name == "nt", "the record lock's flock path; Windows uses msvcrt")
+    def test_the_record_lock_is_exclusive_across_handles(self):
+        path = self.data_root / "records" / "x.lock"
+        order = []
+        with device.exclusive_file_lock(path):
+            self.assertEqual(path.read_bytes(), b"0")
+
+            def other():
+                with device.exclusive_file_lock(path):
+                    order.append("other")
+            thread = threading.Thread(target=other)
+            thread.start()
+            thread.join(0.2)
+            order.append("first done")
+        thread.join(2)
+        self.assertEqual(order, ["first done", "other"])
+
+
+class PathsTests(unittest.TestCase):
+    def test_resources_look_in_resource_android_first(self):
+        from android import paths
+        base = Path(tempfile.mkdtemp())
+        (base / "resource/image/a").mkdir(parents=True)
+        (base / "resource_android/image/a").mkdir(parents=True)
+        (base / "resource/image/a/x.png").write_bytes(b"pc")
+        (base / "resource/image/a/y.png").write_bytes(b"pc")
+        (base / "resource_android/image/a/x.png").write_bytes(b"phone")
+        self.assertEqual(paths.resource_layers(base / "resource"), (base / "resource", base / "resource_android"))
+        self.assertEqual(paths.resolve_resource_image("a/x.png", base / "resource").read_bytes(), b"phone")
+        self.assertEqual(paths.resolve_resource_image("a/y.png", base / "resource").read_bytes(), b"pc")
+        self.assertIsNone(paths.resolve_resource_image("../../etc/passwd", base / "resource"))
+        self.assertEqual(paths.RESOURCE_ROOT, ROOT)
+
+    def test_the_data_root_is_upstreams_data_dir(self):
+        from android import paths
+        with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": "/data/mxu"}):
+            self.assertEqual(paths.data_root(), Path("/data/mxu"))
+            self.assertEqual(paths.chosen_data_root(), Path("/data/mxu"))
+        env = {k: v for k, v in os.environ.items() if k not in ("MAANIKKI_DATA_DIR", "MAANIKKI_CONFIG_DIR")}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(paths.data_root(), ROOT)
+            self.assertIsNone(paths.chosen_data_root())
+
+
+if __name__ == "__main__":
+    unittest.main()
