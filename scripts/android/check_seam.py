@@ -82,7 +82,8 @@ def classify(path: str) -> str:
 
 
 def git(*args) -> str:
-    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True,
+                          encoding="utf-8").stdout
 
 
 def git_paths(*args) -> set[str]:

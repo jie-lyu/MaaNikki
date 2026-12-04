@@ -40,7 +40,6 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(len(check_seam.SHARED), 14)
 
 
-@unittest.skipUnless(shutil.which("git"), "needs git")
 class RustCfgTests(unittest.TestCase):
     """check_rust_cfg: every added hunk of a shared Rust file is cfg(macos) items only."""
 
@@ -72,6 +71,7 @@ class RustCfgTests(unittest.TestCase):
         self.assertEqual(check_rust_cfg.table_of(text, 6), "[x]")
 
 
+@unittest.skipUnless(shutil.which("git"), "needs git")
 class ChangedPathTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
