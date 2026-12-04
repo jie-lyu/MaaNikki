@@ -76,6 +76,7 @@ class MigrationTests(unittest.TestCase):
             migration.migrate(self.old, self.new, take_lock=fake_lock([]))
         self.assertEqual(self.files(self.new), {"config/android/monthly-closed.json": b'{"newer": true}\n'})
 
+    @unittest.skipIf(os.name == "nt", "creating a link needs a privilege on Windows")
     def test_a_link_in_the_source_refuses_the_whole_copy(self):
         (self.old / "config/android/accounts" / KEY / "link.json").symlink_to(self.old / "config/other.json")
         with self.assertRaises(migration.MigrationError):
