@@ -1,4 +1,4 @@
-"""The read-only Android check task (MaaNikki_AndroidCheck): one focus-confirmed frame, classified by the action
+"""The read-only Android check task (MaaNikki_Android_Check): one focus-confirmed frame, classified by the action
 table; it reports the screen and what each named action would tap now, and sends no input.
 
 Run by the nikki.gameplay action (kind "android_check"), which imports this module only when that task runs; its

@@ -471,8 +471,8 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
 
         def sleep(seconds):
             clock.now += max(seconds, 1e-9)
-        argv = SimpleNamespace(task_detail=SimpleNamespace(task_id=41, entry="MaaNikki_AndroidCheck"),
-                               node_name="MaaNikki_AndroidCheck", custom_action_param=json.dumps({"kind": "android_check"}))
+        argv = SimpleNamespace(task_detail=SimpleNamespace(task_id=41, entry="MaaNikki_Android_Check"),
+                               node_name="MaaNikki_Android_Check", custom_action_param=json.dumps({"kind": "android_check"}))
         try:
             with android_run(), \
                     patch("android.registration._print_exc"), \
