@@ -94,7 +94,7 @@
   },
   "MaaNikki_Android_MonthlyIcon": {
     "recognition": "TemplateMatch",
-    "template": "android/hud_icon_monthly.png",
+    "template": ["android/hud_icon_monthly.png", "android/hud_icon_monthly_2nd.png"],
     "roi": [600, 0, 680, 70],
     "threshold": 0.9,
     "action": "DoNothing",

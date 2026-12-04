@@ -910,6 +910,9 @@ under_title = cv2.imread(str(templates / "monthly_layer_title.png"))    # the pa
 under_header = cv2.imread(str(templates / "monthly_layer_header.png"))  # its header text, session 3b (3.0)
 settings = crop("page_title.png")                                       # back arrow and 设置 title
 strip = crop("hud_top_strip_30.png")  # the HUD: the top 95 rows of a game 3.0 frame (duck, shortcut icons, labels)
+# The same HUD on 2026-12-05 (device session 7): the 奇迹之旅 icon in its other look (the lower middle of the icon
+# differs; it scores 0.83 on the first template), matched by hud_icon_monthly_2nd.png.
+strip_2nd = crop("hud_top_strip_2nd.png")
 paid = bottom["gold"][17:59, 338:540]                                    # 「解锁悠远颂歌」 off the 奇迹之旅 page
 frames = {}
 for name, tab, button in (("task claimable", "task", "gold"), ("treasure nothing", "treasure", "none"),
@@ -943,7 +946,8 @@ row = strip[50:95, 600:1280]
 moved = strip.copy()
 moved[50:95, 708:731], moved[50:95, 731:768] = row[:, 80:103], row[:, 108:145]
 for name, over, top in (("hud", False, strip), ("hud with paid label over the shortcut", True, strip),
-                        ("hud with 共鸣 moved right", False, moved)):
+                        ("hud with 共鸣 moved right", False, moved), ("hud 2nd", False, strip_2nd),
+                        ("hud 2nd with paid label over the shortcut", True, strip_2nd)):
     frame = np.full((720, 1280, 3), 90, np.uint8)
     frame[0:95, 0:1280] = top
     if over:
@@ -1041,6 +1045,7 @@ class FrameworkTests(unittest.TestCase):
         state = framework_state.describe(result.stderr)
         hud, covered = outcome.pop("hud"), outcome.pop("hud with paid label over the shortcut")
         shifted = outcome.pop("hud with 共鸣 moved right")
+        hud_2nd, covered_2nd = outcome.pop("hud 2nd"), outcome.pop("hud 2nd with paid label over the shortcut")
         self.assertLessEqual(abs(shifted["plans"]["monthly"][0] - 800), 6, state)  # the entry is still found ...
         self.assertEqual(shifted["refused"]["monthly"], "共鸣")              # ... and refused
         self.assertEqual(hud["refused"], {"menu": None, "monthly": None, "shop": None}, state)  # 共鸣 not in the way
@@ -1054,6 +1059,12 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(covered["refused"]["monthly"], "解锁悠远颂歌")
         self.assertEqual(covered["exposed"]["monthly"], "refused")  # the label over its icon: not exposed either
         self.assertIsNone(covered["refused"]["menu"])
+        # 2026-12-05: the 奇迹之旅 icon's other look is exposed at the same point; covered, it still refuses.
+        self.assertEqual(hud_2nd["refused"], {"menu": None, "monthly": None, "shop": None}, state)
+        self.assertEqual(hud_2nd["exposed"]["monthly"], hud["exposed"]["monthly"], state)
+        self.assertNotEqual(hud_2nd["exposed"]["shop"], "refused", state)
+        self.assertEqual(covered_2nd["exposed"]["monthly"], "refused")
+        self.assertEqual(covered_2nd["refused"]["monthly"], "解锁悠远颂歌")
         self.assertEqual({name: value.get("view") for name, value in outcome.items()},
                          {"task claimable": ["task", "enabled"], "treasure nothing": ["treasure", "none"],
                           "task button gone": ["task", "none"], "treasure with gold": ["treasure", "enabled"],

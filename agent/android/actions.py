@@ -103,7 +103,11 @@ TOP_BANNER_TEXT = "引导|引導|跳过|跳過|路过|停留|是否"
 #      that frame; the duck's in its corner). The templates are cut from a game 3.0 frame and keep only the icon's
 #      own bright pixels (the scene shows through around it); the badge corner (the red dot of every 3.0 shortcut,
 #      the duck's gift bubble), 商城's 「2ND」 quarter and the duck's eyes (they open when it animates) are pure green,
-#      which TemplateMatch's green_mask ignores;
+#      which TemplateMatch's green_mask ignores. 奇迹之旅's icon has two looks (its lower middle differs; the 2.x frames
+#      alternate between them, every HUD frame of 2026-12-05 from 02:24 on shows the second, which scores 0.80-0.90 on
+#      the first template): its node lists a second template cut from a 2026-12-05 frame with the same green pixels, at
+#      the same threshold; across the top band (y < 100) of the 1,124 saved frames neither template scores above 0.70
+#      anywhere but at the icon's own place;
 #   2. its label read in place (shortcuts; _label_read);
 #   3. no other text in the icon box or the label box (_icon_text, _label_text);
 #   4. the icon at full brightness (a dialog's dim layer; ICON_LIT, per shortcut count; HUD_DUCK_LIT for the duck);
