@@ -30,9 +30,11 @@ def write(path: Path, data: bytes) -> None:
 
 def old_tree(root: Path) -> None:
     """A runner data root as the old stack leaves it: records, and what must never be copied."""
-    write(root / "config/android/accounts" / KEY / "claims.json", b'{"pending": []}\n')
-    write(root / "config/android/accounts" / KEY / "redeem.json", '{"used": ["码"]}\n'.encode("utf-8"))
-    write(root / "config/android/monthly-closed.json", b"{}\n")
+    write(root / "config/android/accounts" / KEY / "daily_pending.json", b'{"pending": {}}\n')
+    write(root / "config/android/accounts" / KEY / "redeem_codes.json", '{"used": ["码"]}\n'.encode("utf-8"))
+    write(root / "config/android/accounts" / KEY / "redeem_codes.lock", b"")  # a record's lock: left out
+    write(root / "config/android/monthly_layer_tap.json", b"{}\n")
+    write(root / "config/android/bell_attempts.json", b"{}\n")  # kept before the per-account split: left out
     write(root / "config/android-input/touch.json", b"{}")
     write(root / "config/android-input/owner.lock", b"")
     write(root / "logs/android-input.jsonl", b"{}\n")
@@ -61,24 +63,28 @@ class MigrationTests(unittest.TestCase):
         before = self.files(self.old)
         taken = []
         result = migration.migrate(self.old, self.new, take_lock=fake_lock(taken))
-        self.assertEqual(result, {"copied": 3, "identical": 0})
+        self.assertEqual(result, {"copied": 3, "identical": 0, "locks_left": 1, "legacy_left": 1})
         self.assertEqual(self.files(self.old), before)  # the source is only read
         copied = self.files(self.new)
-        self.assertEqual(copied, {name: data for name, data in before.items() if name.startswith("config/android/")})
+        self.assertEqual(sorted(copied), ["config/android/accounts/" + KEY + "/daily_pending.json",
+                                          "config/android/accounts/" + KEY + "/redeem_codes.json",
+                                          "config/android/monthly_layer_tap.json"])
+        self.assertTrue(all(copied[name] == before[name] for name in copied))
         self.assertEqual(taken, [self.new.joinpath(*device.ANDROID_INPUT_DIR, device.OWNER_LOCK), "closed"])
         self.assertEqual((migration.RECORDS, migration.INPUT_DIR), (device.ANDROID_CONFIG_DIR, device.ANDROID_INPUT_DIR))
         # Run again: everything is already there with the same bytes; nothing is written.
-        self.assertEqual(migration.migrate(self.old, self.new, take_lock=fake_lock([])), {"copied": 0, "identical": 3})
+        self.assertEqual(migration.migrate(self.old, self.new, take_lock=fake_lock([])),
+                         {"copied": 0, "identical": 3, "locks_left": 1, "legacy_left": 1})
 
     def test_a_different_destination_record_refuses_the_whole_copy(self):
-        write(self.new / "config/android/monthly-closed.json", b'{"newer": true}\n')
+        write(self.new / "config/android/monthly_layer_tap.json", b'{"newer": true}\n')
         with self.assertRaises(migration.MigrationError):
             migration.migrate(self.old, self.new, take_lock=fake_lock([]))
-        self.assertEqual(self.files(self.new), {"config/android/monthly-closed.json": b'{"newer": true}\n'})
+        self.assertEqual(self.files(self.new), {"config/android/monthly_layer_tap.json": b'{"newer": true}\n'})
 
     @unittest.skipIf(os.name == "nt", "creating a link needs a privilege on Windows")
     def test_a_link_in_the_source_refuses_the_whole_copy(self):
-        (self.old / "config/android/accounts" / KEY / "link.json").symlink_to(self.old / "config/other.json")
+        (self.old / "config/android/accounts" / KEY / "monthly_pending.json").symlink_to(self.old / "config/other.json")
         with self.assertRaises(migration.MigrationError):
             migration.migrate(self.old, self.new, take_lock=fake_lock([]))
         self.assertFalse(self.new.exists())
@@ -98,20 +104,76 @@ class MigrationTests(unittest.TestCase):
                 migration.migrate(self.old, self.new)
         finally:
             handle.close()
-        self.assertEqual(migration.migrate(self.old, self.new), {"copied": 3, "identical": 0})
+        self.assertEqual(migration.migrate(self.old, self.new)["copied"], 3)
 
     def test_the_dry_run_counts_and_the_command_line_prints_counts_only(self):
-        self.assertEqual(migration.migrate(self.old, self.new, dry_run=True), {"would_copy": 3, "identical": 0})
+        self.assertEqual(migration.migrate(self.old, self.new, dry_run=True),
+                         {"would_copy": 3, "identical": 0, "locks_left": 1, "legacy_left": 1})
         self.assertFalse(self.new.exists())
         out = io.StringIO()
         with contextlib.redirect_stdout(out), patch.object(migration, "migrate", wraps=migration.migrate) as run:
             self.assertEqual(migration.main(["--from", str(self.old), "--to", str(self.new), "--dry-run"]), 0)
-        self.assertEqual(out.getvalue(), "would_copy: 3, identical: 0\n")
+        self.assertEqual(out.getvalue(), "would_copy: 3, identical: 0, locks_left: 1, legacy_left: 1\n")
         self.assertNotIn(KEY, out.getvalue())
         run.assert_called_once()
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(migration.main(["--from", str(self.new / "missing"), "--to", str(self.new)]), 2)
             self.assertEqual(migration.main(["--from", str(self.old), "--to", str(self.old)]), 2)
+
+    def test_anything_but_the_old_records_refuses_the_whole_copy(self):
+        strays = ["config/android/frame.png", "config/android/agent.log",                    # a stray frame, a log
+                  "config/android/accounts/" + KEY + "/daily_pending.json.abc.tmp",         # write_json's temporary
+                  "config/android/accounts/" + KEY + "/notes.json",                         # an unknown name
+                  "config/android/accounts/NOT-A-KEY/redeem_codes.json",                    # not an account key
+                  "config/android/accounts/" + KEY + "/deeper/redeem_codes.json",           # a deeper folder
+                  "config/android/accounts/redeem_codes.json",                              # no account folder
+                  "config/android/other/monthly_layer_tap.json"]                            # another folder
+        for stray in strays:
+            with self.subTest(stray=stray), tempfile.TemporaryDirectory() as tmp:
+                old, new = Path(tmp) / "old", Path(tmp) / "new"
+                old_tree(old)
+                write(old / stray, b"x")
+                taken = []
+                with self.assertRaises(migration.MigrationError):
+                    migration.migrate(old, new, take_lock=fake_lock(taken))
+                self.assertFalse(new.exists())
+                self.assertEqual(taken, [])
+
+    @unittest.skipIf(os.name == "nt", "creating a link needs a privilege on Windows")
+    def test_a_link_anywhere_on_the_source_path_refuses(self):
+        real = Path(self.tmp.name) / "real"
+        (self.old / "config").rename(real)
+        (self.old / "config").symlink_to(real, target_is_directory=True)  # config/ itself a link
+        with self.assertRaises(migration.MigrationError):
+            migration.migrate(self.old, self.new, take_lock=fake_lock([]))
+        linked_root = Path(self.tmp.name) / "linked-root"
+        linked_root.symlink_to(self.old, target_is_directory=True)
+        with self.assertRaises(migration.MigrationError):
+            migration.migrate(linked_root, self.new, take_lock=fake_lock([]))
+        self.assertFalse(self.new.exists())
+
+    def test_overlapping_data_roots_are_refused_before_the_lock(self):
+        for destination in (self.old / "config/android/accounts" / KEY, self.old / "config/android", self.old,
+                            self.old / "x" / ".."):
+            taken = []
+            with self.subTest(destination=str(destination)), self.assertRaises(migration.MigrationError):
+                migration.migrate(self.old, destination, take_lock=fake_lock(taken))
+            self.assertEqual(taken, [])
+        taken = []
+        with self.assertRaises(migration.MigrationError):  # the source inside the destination
+            migration.migrate(self.old, Path(self.tmp.name), take_lock=fake_lock(taken))
+        self.assertEqual(taken, [])
+        self.assertFalse((self.old / "config/android/accounts" / KEY / "config").exists())
+        self.assertFalse((self.old / "config/android/config").exists())
+
+    def test_the_inventory_is_the_old_writers(self):
+        self.assertEqual(migration.ACCOUNT_RECORDS,
+                         {"daily_pending.json", "monthly_pending.json", "redeem_codes.json", "bell_attempts.json"})
+        self.assertEqual(migration.ROOT_RECORDS, {"monthly_layer_tap.json"})
+        self.assertEqual(migration.KEY_FORM.pattern, r"[0-9a-f]{16}")
+        from android import account
+        self.assertEqual(account.KEY_FORM.pattern, migration.KEY_FORM.pattern)
+        self.assertEqual((migration.RECORDS, migration.ACCOUNTS), (device.ACCOUNTS_DIR[:2], device.ACCOUNTS_DIR[2]))
 
     def test_the_default_destination_is_the_runners_data_root(self):
         import runner
