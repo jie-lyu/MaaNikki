@@ -5,9 +5,11 @@ task's options through daily.runtime.parameters. Both modules carry desktop path
 upstream's Runtime), so an Android run must not load them (docs/android-on-upstream-design.md 2.2(b)). The pure
 functions it needs are copied here unchanged: from agent/daily/redeem_codes.py the public code sources, their
 parsing, the candidate collection and the result classification; from agent/data_paths.py the hot-update overlay
-lookup the local catalog reads through (data_path; data_paths is outside the modules an Android run loads).
-Every copied definition is identical, character for character, to upstream's (scripts/test_android_tasks.py
-compares them by name, so a change upstream shows as a failing test). android.redeem reads the task's options with
+lookup the local catalog reads through (data_paths is outside the modules an Android run loads): its slot check as
+upstream has it, and the old stack's two-root resolver (_roots, active_overlay_dir, data_path: the slot under the
+writable data root, bundled files under the install root; upstream's takes one root for both, which would miss a
+slot in a separate data root). Every copied definition is identical, character for character, to its source
+(scripts/test_android_tasks.py compares them by name, so a change upstream shows as a failing test). android.redeem reads the task's options with
 upstream's client_config.node_action_params, which is what daily.runtime.parameters is (an alias).
 
 Not copied: the desktop class RedeemCodes, the clipboard, the error-band statistics, AccountState and the adventure
@@ -24,7 +26,13 @@ import urllib.error
 import urllib.request
 
 from account_state import GAME_TIMEZONE
-from android.paths import ROOT
+from android.paths import DATA_ROOT, RESOURCE_ROOT
+
+# The root upstream's _load_local_catalog_codes passes to data_path (daily.settings.ROOT there). None here: the old
+# stack's data_path (below) then looks for the hot-update slot under the writable data root (DATA_ROOT: the client's
+# MAANIKKI_DATA_DIR, or the runner's) and for bundled files under the install root (RESOURCE_ROOT), as the old stack's
+# redeem code list did (it called data_path without a root). P4 review round 1, finding 5.
+ROOT = None
 
 # Copied from agent/daily/redeem_codes.py (the code sources and the classification patterns).
 BILIWIKI_REDEEM_URL = (
@@ -39,7 +47,7 @@ _USED_RE = re.compile(r"已使用|已被使用|已兑换|已领取|使用过|领
 _EXPIRED_RE = re.compile(r"过期|失效|不在有效期|已结束|不存在|无效|错误|未开启|无法使用|不正确|未激活")
 
 
-# Copied from agent/data_paths.py (the hot-update overlay; ROOT is the install directory there and here).
+# Copied from agent/data_paths.py (the hot-update overlay's slot check; the same in upstream and the old stack).
 _SLOT_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 _REQUIRED_OVERLAY_FILES = (
     "resource/data/wardrobe_scoring.json",
@@ -69,14 +77,26 @@ def _slot_complete(slot_dir: Path) -> bool:
     return slot_dir.is_dir() and all((slot_dir / rel).is_file() for rel in _REQUIRED_OVERLAY_FILES)
 
 
-def active_overlay_dir(root: Path = ROOT) -> Path | None:
+# Copied from the old stack's agent/data_paths.py (5fee6e53): the slot from the data root, bundled files from the
+# install root (P4 review round 1, finding 5).
+def _roots(root, data_root, resource_root) -> tuple[Path, Path]:
+    # A single positional root keeps the old meaning: both overlay and built-in files live there.
+    data_root = data_root if data_root is not None else (root if root is not None else DATA_ROOT)
+    resource_root = resource_root if resource_root is not None else (root if root is not None else RESOURCE_ROOT)
+    return Path(data_root), Path(resource_root)
+
+
+def active_overlay_dir(root: Path | None = None, *, data_root: Path | None = None,
+                       resource_root: Path | None = None) -> Path | None:
+    """The hot-update slot under the data root, if complete and not older than the built-in data."""
+    data_root, resource_root = _roots(root, data_root, resource_root)
     env_slot = os.environ.get("PI_MAANIKKI_DATA_OVERLAY", "").strip()
     if env_slot:
         candidate = Path(env_slot)
         if _slot_complete(candidate):
             return candidate
 
-    active_file = root / "data_overlay" / "active.json"
+    active_file = data_root / "data_overlay" / "active.json"
     if not active_file.is_file():
         return None
     try:
@@ -86,11 +106,11 @@ def active_overlay_dir(root: Path = ROOT) -> Path | None:
     slot = str(record.get("slot") or "")
     if record.get("schema_version") != 1 or not _SLOT_RE.fullmatch(slot) or ".." in slot:
         return None
-    candidate = root / "data_overlay" / "slots" / slot
+    candidate = data_root / "data_overlay" / "slots" / slot
     if not _slot_complete(candidate):
         return None
 
-    builtin_ws = root / "resource/data/wardrobe_scoring.json"
+    builtin_ws = resource_root / "resource/data/wardrobe_scoring.json"
     if builtin_ws.is_file():
         try:
             ws = json.loads(builtin_ws.read_text(encoding="utf-8-sig"))
@@ -105,14 +125,17 @@ def active_overlay_dir(root: Path = ROOT) -> Path | None:
     return candidate
 
 
-def data_path(rel_path: str, root: Path = ROOT) -> Path:
+def data_path(rel_path: str, root: Path | None = None, *, data_root: Path | None = None,
+              resource_root: Path | None = None) -> Path:
+    """rel_path from the active overlay when present there, otherwise from the resource root."""
+    data_root, resource_root = _roots(root, data_root, resource_root)
     clean = rel_path.replace("\\", "/").lstrip("./")
-    overlay = active_overlay_dir(root)
+    overlay = active_overlay_dir(data_root=data_root, resource_root=resource_root)
     if overlay is not None:
         candidate = overlay / clean
         if candidate.exists():
             return candidate
-    return root / clean
+    return resource_root / clean
 
 
 # Copied from agent/daily/redeem_codes.py (the sources, the collection and the classification).

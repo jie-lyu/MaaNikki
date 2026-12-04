@@ -275,14 +275,16 @@ class RedeemSourceTests(unittest.TestCase):
                                         "_COOLDOWN_RE", "_USED_RE", "_EXPIRED_RE", "_parse_expiry", "_fetch_json",
                                         "_fetch_biliwiki_codes", "_fetch_qqbot_codes", "_load_local_catalog_codes",
                                         "parse_extra_codes", "collect_candidate_codes", "_classify_hint"),
-        "agent/data_paths.py": ("_SLOT_RE", "_REQUIRED_OVERLAY_FILES", "_slot_complete", "active_overlay_dir",
-                                "data_path"),
+        "agent/data_paths.py": ("_SLOT_RE", "_REQUIRED_OVERLAY_FILES", "_slot_complete"),
     }
+    # From the old stack's agent/data_paths.py (5fee6e53): the two-root resolver (P4 review round 1, finding 5).
+    OLD_REV, OLD_COPIED = "5fee6e53", ("_roots", "active_overlay_dir", "data_path")
+    OWN = {"ROOT"}  # None: data_path's two roots (the module's docstring)
 
     @staticmethod
-    def definitions(path):
+    def definitions(path, source=None):
         import ast
-        source = (ROOT / path).read_text(encoding="utf-8")
+        source = (ROOT / path).read_text(encoding="utf-8") if source is None else source
         found = {}
         for node in ast.parse(source).body:
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
@@ -300,7 +302,80 @@ class RedeemSourceTests(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertEqual(copy.get(name), upstream[name])
             names |= set(wanted)
-        self.assertEqual(set(copy), names)  # no definition of its own
+        self.assertEqual(set(copy), names | set(self.OLD_COPIED) | self.OWN)  # nothing else of its own
+        self.assertIsNone(__import__("android.redeem_source", fromlist=["ROOT"]).ROOT)
+
+    def old_data_paths(self):
+        """The old stack's agent/data_paths.py from Git, or skip where the old commit is not in the repository."""
+        import subprocess
+        done = subprocess.run(["git", "-C", str(ROOT), "show", f"{self.OLD_REV}:agent/data_paths.py"],
+                              capture_output=True, text=True, encoding="utf-8")
+        if done.returncode != 0:
+            self.skipTest(f"the old stack's commit {self.OLD_REV} is not in this repository")
+        return done.stdout.replace("\r\n", "\n")
+
+    def test_the_resolver_is_the_old_stacks(self):
+        copy = self.definitions("agent/android/redeem_source.py")
+        old = self.definitions("agent/data_paths.py", self.old_data_paths())
+        for name in self.OLD_COPIED:
+            with self.subTest(name=name):
+                self.assertEqual(copy[name], old[name])
+
+    def catalog(self, folder, code):
+        path = Path(folder) / "resource/data/redeem_codes.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"codes": [{"code": code}]}), encoding="utf-8", newline="\n")
+
+    def roots(self, tmp):
+        """A writable data root with a complete active slot holding an overlay-only code, and a separate install root
+        with the bundled catalog (P4 review round 1, finding 5's scenario)."""
+        from android import redeem_source
+        data, install = Path(tmp) / "data", Path(tmp) / "install"
+        slot = data / "data_overlay" / "slots" / "s1"
+        for name in redeem_source._REQUIRED_OVERLAY_FILES:
+            (slot / name).parent.mkdir(parents=True, exist_ok=True)
+            (slot / name).write_bytes(b"")
+        (data / "data_overlay" / "active.json").write_text(json.dumps({"schema_version": 1, "slot": "s1"}),
+                                                            encoding="utf-8", newline="\n")
+        self.catalog(slot, "OVERLAY1")
+        self.catalog(install, "BUNDLED1")
+        return data, install
+
+    def test_the_local_catalog_comes_from_the_slot_in_the_data_root(self):
+        import datetime as dt
+        from android import redeem_source
+        env = {k: v for k, v in os.environ.items() if k != "PI_MAANIKKI_DATA_OVERLAY"}
+        now = dt.datetime(2026, 12, 4, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            data, install = self.roots(tmp)
+            with patch.object(redeem_source, "DATA_ROOT", data), patch.object(redeem_source, "RESOURCE_ROOT", install):
+                self.assertEqual(redeem_source._load_local_catalog_codes(now, set()), ["OVERLAY1"])
+                self.assertEqual(redeem_source.collect_candidate_codes(online=False, now=now), [("OVERLAY1", False)])
+            # A slot only under the install root is not the data root's: the bundled catalog.
+            with patch.object(redeem_source, "DATA_ROOT", Path(tmp) / "empty"), \
+                    patch.object(redeem_source, "RESOURCE_ROOT", install):
+                self.assertEqual(redeem_source._load_local_catalog_codes(now, set()), ["BUNDLED1"])
+
+    def test_the_old_resolver_and_the_copy_pick_the_same_file(self):
+        import sys as _sys
+        import types
+        source = self.old_data_paths()
+        env = {k: v for k, v in os.environ.items() if k != "PI_MAANIKKI_DATA_OVERLAY"}
+        from android import redeem_source
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            data, install = self.roots(tmp)
+            for data_root in (data, Path(tmp) / "empty"):
+                with self.subTest(data_root=data_root.name):
+                    stub = types.ModuleType("app_paths")
+                    stub.DATA_ROOT, stub.RESOURCE_ROOT = data_root, install
+                    namespace = {"__name__": "old_data_paths"}
+                    with patch.dict(_sys.modules, {"app_paths": stub}):
+                        exec(compile(source, "old data_paths.py", "exec"), namespace)
+                    old = namespace["data_path"]("resource/data/redeem_codes.json")  # the old redeem code list's call
+                    with patch.object(redeem_source, "DATA_ROOT", data_root), \
+                            patch.object(redeem_source, "RESOURCE_ROOT", install):
+                        new = redeem_source.data_path("resource/data/redeem_codes.json", redeem_source.ROOT)
+                    self.assertEqual(new, old)
 
     def test_the_module_loads_neither_upstream_module(self):
         import subprocess
