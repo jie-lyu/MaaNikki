@@ -73,6 +73,10 @@ def _android_dispatch(context, prepared):
     return context.run_action_direct(name, parameter)
 
 
+class _ExpiredBeforeSend(Exception):
+    """Internal: the deadline passed at the last sample before the Maa call (nothing was posted)."""
+
+
 class FramePredatesInput(DecisionExpired):
     """The deciding frame was captured before an input this process sent since (deliberate difference 5: one input
     per deciding frame): nothing was sent or reserved, nothing is halted, and the caller decides again on a fresh
@@ -374,15 +378,16 @@ class AndroidRuntime:
                 # The deciding frame's expiry (gestures only): the last check, so no I/O above can outlast it. Its
                 # clock sample is the last thing before the send; confirm.elapsed is recorded from it only after the
                 # send (or the expiry), so the telemetry cannot delay a send past not_after.
-                checked = wall_time.monotonic()
-                if checked > not_after:
-                    self._record_confirm_elapsed(not_after, checked, send, movement)
-                    raise DecisionExpired(f"安卓模拟器上的「{action}」依据的截图已经超过了有效时间，没有发送；要在新截图上重新判断。")
-                sent = True
-                state.sent_input(gesture=fresh)
+                # (Review round 2 of P2, finding 3: the profiling block starts before the final sample, so its entry
+                # cannot push a send past not_after; the sample is the last thing before the Maa call.)
                 expired = False
                 try:
                     with measure("input.action"):
+                        checked = wall_time.monotonic()
+                        if checked > not_after:
+                            raise _ExpiredBeforeSend()  # nothing posted: cancelled and released below
+                        sent = True
+                        state.sent_input(gesture=fresh)
                         if send is None:
                             result = _android_dispatch(self.context, prepared)
                             succeeded = result is not None and bool(result.success)
@@ -411,6 +416,10 @@ class AndroidRuntime:
                             outcome = f"unconfirmed: device reports {why}"
                         else:
                             outcome = "stopped early: confirmed" if cut_short else "confirmed"
+                except _ExpiredBeforeSend:
+                    self._record_confirm_elapsed(not_after, checked, send, movement)
+                    raise DecisionExpired(f"安卓模拟器上的「{action}」依据的截图已经超过了有效时间，没有发送；"
+                                          "要在新截图上重新判断。") from None
                 except BaseException as error:
                     state.record_touch(action, fields, f"raised {type(error).__name__}")
                     self._halt_unconfirmed()
@@ -753,7 +762,11 @@ class AndroidRuntime:
         return recognize
 
     def _frame_still_valid(self, frame):
-        return device_input().marks_of(frame) == (self._focus_generation, device_input().epoch)
+        """The frame still stands for the screen: same focus generation and epoch, and captured after every input sent
+        so far (review round 2 of P2, finding 2: both frames of a two-frame decision must follow the previous input;
+        the dispatch rechecks the source frame under its lock)."""
+        state = device_input()
+        return state.marks_of(frame) == (self._focus_generation, state.epoch) and not state.predates_input(frame)
 
     def _release_touch(self, state):
         try:

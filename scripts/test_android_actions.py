@@ -1505,6 +1505,40 @@ class NoPointerAfterTapTests(FreshAndroidState):
                 self.assertEqual(rt.controller.method_calls, [])
                 self.assertFalse(state.marker().exists())  # the tap itself was confirmed and released
 
+
+class InterveningInputTests(FreshAndroidState):
+    """Review round 2 of P2, finding 2: an input sent between the deciding and the confirming capture voids the
+    deciding frame too (AndroidRuntime._frame_still_valid compares the input count), so the decision is made again
+    on two frames that both follow it; the shortcut's abbreviated confirmation never rests on a pre-input HUD."""
+    runtime, sent = RuntimeKeyTests.runtime, RuntimeKeyTests.sent
+
+    def test_the_shortcut_is_decided_again_after_an_input_between_its_two_frames(self):
+        for helper in ("strict", "named"):
+            with self.subTest(helper=helper):
+                rt = self.runtime([Scripted(duck=True)] * 4)
+                capture = rt.capture.side_effect
+                calls = []
+
+                def capture_with_an_input_before_the_second(calls=calls, capture=capture):
+                    calls.append(1)
+                    if len(calls) == 2:
+                        self.state.sent_input()  # e.g. another Runtime's tap completed meanwhile
+                    return capture()
+                rt.capture.side_effect = capture_with_an_input_before_the_second
+                sources = []
+                original = rt._dispatch_touch
+                rt._dispatch_touch = lambda action, fields, generation, source, **rest: (
+                    sources.append(source), original(action, fields, generation, source, **rest))[1]
+                with android_run(), patch("android.runtime.active_session", return_value=None):
+                    self.assertTrue(pages.tap_shortcut(rt, "monthly") if helper == "strict" else rt.key("monthly"))
+                self.assertEqual(rt.capture.call_count, 4)  # the first pair voided, decided again
+                self.assertEqual(sources, [self.frames[3][0]])
+                self.assertEqual(self.sent(rt), [("Click", tap_point("monthly"))])
+                self.state = self.fresh_state(Path(tempfile.mkdtemp()))
+                patcher = patch.object(device, "_DEVICE_INPUT", self.state)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
 class ForbiddenWordTests(unittest.TestCase):
     def test_only_lines_of_hud_labels_are_read_again(self):
         from android import pages

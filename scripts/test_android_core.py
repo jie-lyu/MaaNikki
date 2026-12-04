@@ -500,6 +500,38 @@ class ReviewRound1Tests(FreshAndroidState):
         self.assertFalse(self.state.marker().exists())
         self.assertFalse(self.state.halted)
 
+    def test_entering_the_profiling_block_cannot_push_a_tap_past_its_deadline(self):
+        # Review round 2 of P2, finding 3 (Codex's case): the clock advances 0.05 s on entry to the input.action
+        # profiling block; with the old order run_action_direct got a click at 1.05 against a 1.00 deadline.
+        from contextlib import contextmanager
+        clock = SimpleNamespace(now=0.97)
+
+        @contextmanager
+        def measure(name):
+            if name == "input.action":
+                clock.now += 0.05
+            yield
+        for deadline, sent in ((1.00, False), (1.10, True)):
+            with self.subTest(deadline=deadline):
+                rt, frame = self.tap_runtime()
+                clock.now = 0.97
+                with patch("android.runtime.active_session", return_value=None), \
+                        patch("android.runtime.measure", measure), \
+                        patch("android.runtime.wall_time.monotonic", side_effect=lambda: clock.now):
+                    if sent:
+                        self.assertTrue(rt.action("Click", target=[10, 10], source_frame=frame, _not_after=deadline))
+                    else:
+                        with self.assertRaises(DecisionExpired):
+                            rt.action("Click", target=[10, 10], source_frame=frame, _not_after=deadline)
+                self.assertEqual(rt.context.run_action_direct.called, sent)
+                self.assertFalse(self.state.marker().exists())
+                self.assertFalse(self.state.halted)
+                self.assertEqual(self.state.inputs, 1 if sent else 0)  # an unsent tap is not counted
+                self.state = self.fresh_state(Path(tempfile.mkdtemp()))
+                patcher = patch.object(device, "_DEVICE_INPUT", self.state)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
     def test_a_camera_drag_past_its_frames_deadline_is_not_sent(self):
         # Codex's case: the same frame, focus unchanged, 60 s later.
         from android import gesture as g
