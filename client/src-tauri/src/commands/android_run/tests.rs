@@ -2308,8 +2308,20 @@ fn an_agent_that_exits_mid_run_ends_the_run_failed_and_frees_the_slot() {
         assert!(matches!(screencap_gate(&state, desktop, true), ScreencapGate::Free));
         assert_eq!(post_screencap_impl(&state, desktop).err().as_deref(), Some("Controller not connected"));
     }
-    // The recovery boundary removes the marker: Adb capture is admitted again.
+    // No new Android start and no Adb connection either (narrow review 2): nothing is taken.
+    assert_eq!(claim(&state, A).err().as_deref(), Some(START_UNCONFIRMED));
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    assert!(crate::commands::android_input::take_device_lock(&dir.join("maanikki-android.lock")).unwrap().is_some());
+    assert_eq!(enter_connect(&state, A, adb()).err().as_deref(), Some(CONNECT_UNCONFIRMED));
+    assert_eq!(enter_connect(&state, "new", adb()).err().as_deref(), Some(CONNECT_UNCONFIRMED));
+    assert_eq!(state.android_run.connecting(A), 0);
+    for (desktop, config) in [(M, macos()), (W, win32()), ("new", macos())] {
+        assert!(enter_connect(&state, desktop, config).is_ok(), "{}", desktop);
+    }
+    // The recovery boundary removes the marker: Adb capture, connections and starts are admitted again.
     std::fs::remove_file(marker(&dir)).unwrap();
+    assert!(enter_connect(&state, A, adb()).is_ok());
+    drop(claim(&state, A).unwrap());
     let admitted = screencap_gate(&state, A, true);
     assert!(matches!(admitted, ScreencapGate::Pass(_)));
     drop(admitted);

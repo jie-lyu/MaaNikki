@@ -648,6 +648,8 @@ impl ScreencapGate {
     }
 }
 
+pub const CONNECT_UNCONFIRMED: &str = "安卓模拟器上一次的触摸没有确认抬起（触摸标记还在），恢复之前不连接安卓模拟器；请检查模拟器后重新启动 MaaNikki。";
+pub const START_UNCONFIRMED: &str = "安卓模拟器上一次的触摸没有确认抬起（触摸标记还在），不开始新的安卓任务；请先检查模拟器，再重新启动 MaaNikki（或用开发用运行器的恢复确认）。";
 pub const TOUCH_UNCONFIRMED: &str = "安卓模拟器上一次的触摸没有确认抬起（触摸标记还在），恢复之前不另外截图；请检查模拟器后重新启动 MaaNikki。";
 
 /// The admission of a screencap that `will_dispatch`. Only an Adb instance's dispatching screencap takes a pass: under
@@ -802,6 +804,11 @@ pub fn enter_connect(
         return Ok((config, ConnectGuard { inner: None, instance_id: instance_id.to_string() }));
     }
     let slot = &state.android_run;
+    // A connection to Adb while this data directory's touch marker exists would send ADB commands to an emulator that
+    // may still hold a contact (P5 narrow review 2, item 1): refused before any post_connection.
+    if matches!(config, ControllerConfig::Adb { .. }) && touch_marker_present(slot) {
+        return Err(CONNECT_UNCONFIRMED.to_string());
+    }
     let mut inner = lock(&slot.inner);
     if let Some((phase, own)) = slot.blocks(state, &mut inner, instance_id, Some(&config)) {
         return Err(busy_refusal_for(Op::Connect, matches!(phase, Phase::Finishing { .. }), own));
@@ -1329,6 +1336,11 @@ fn claim_at(state: &Arc<MaaState>, instance_id: &str, generation: Option<u64>) -
         }
         if (slot.telemetry_active)() {
             return Err(TELEMETRY_ACTIVE.to_string());
+        }
+        // A touch was never confirmed lifted: a new run's first frame (focus reads, screencaps) would already reach the
+        // emulator before its agent sees the marker (P5 narrow review 2, item 2). Refused before anything is taken.
+        if touch_marker_present(slot) {
+            return Err(START_UNCONFIRMED.to_string());
         }
         slot.heal(&mut inner);
         match &inner.phase {
