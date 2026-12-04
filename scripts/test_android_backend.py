@@ -1415,7 +1415,7 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         return image, rt, inputs
 
     def test_the_touch_reading_is_taken_right_before_the_capture_and_kept_with_the_frame(self):
-        rt, inputs = self.runtime([True, True])
+        rt, inputs = self.runtime([True, True, True])
         order = []
         reading = TouchSnapshot("none", 4242, 4200)
         rt._device_target.touch_snapshot.side_effect = lambda: (order.append("touch"), reading)[1]
@@ -1427,18 +1427,18 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         self.assertIs(self.state.touch_of(image), reading)
 
     def test_a_frame_with_focus_before_and_after_is_kept(self):
-        image, rt, inputs = self.capture([True, True])
+        image, rt, inputs = self.capture([True, True, True])
         self.assertEqual(int(image[0, 0, 0]), 1)
         self.assertEqual(inputs.check.call_args_list, [call()])  # the input gate only (old: Runtime._check_inputs)
 
     def test_without_focus_before_it_waits_and_captures_only_then(self):
-        image, rt, inputs = self.capture([False, True, True])
+        image, rt, inputs = self.capture([False, True, True, True])
         self.assertEqual(int(image[0, 0, 0]), 1)
         self.assertEqual(inputs.check.call_args_list, [call(), call(require_foreground=True)])
         self.assertEqual(rt.controller.post_screencap.call_count, 1)
 
     def test_a_loss_observed_after_the_last_check_is_not_stamped_onto_the_frame(self):
-        rt, inputs = self.runtime([True, True, True, True])
+        rt, inputs = self.runtime([True] * 6)  # each capture: before, as it completes, after
         calls = []
 
         def validate(image):
@@ -1452,7 +1452,7 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         self.assertIsNone(self.state.marks_of(calls[0]))
 
     def test_a_loss_between_the_focus_check_and_the_capture_discards_the_frame(self):
-        rt, inputs = self.runtime([True, True, True, True])
+        rt, inputs = self.runtime([True] * 6)  # each capture: before, as it completes, after
         original = rt._device_focus_ready
         calls = []
 
@@ -1469,7 +1469,7 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         self.assertEqual(rt.controller.post_screencap.call_count, 2)
 
     def test_validation_and_mark_are_one_locked_step(self):
-        rt, inputs = self.runtime([True, True])
+        rt, inputs = self.runtime([True, True, True])
         owned = []
         rt.validate_frame = lambda image: owned.append(self.state.lock._is_owned())
         with android_run(), patch("android.runtime.active_session", return_value=None):
@@ -1478,7 +1478,7 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         self.assertEqual(self.state.marks_of(image), (0, self.state.epoch))
 
     def test_a_loss_before_validation_skips_the_validator(self):
-        rt, inputs = self.runtime([True, True, True, True])
+        rt, inputs = self.runtime([True] * 6)  # each capture: before, as it completes, after
         validated = []
         rt.validate_frame = validated.append
         original = rt._device_focus_ready
@@ -1498,7 +1498,7 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         self.assertEqual(int(image[0, 0, 0]), 2)
 
     def test_only_an_accepted_frame_becomes_evidence(self):
-        rt, inputs = self.runtime([True, True, True, True])
+        rt, inputs = self.runtime([True] * 6)  # each capture: before, as it completes, after
         rt.validate_frame = Mock(side_effect=lambda image: self.state.observed_loss()
                                  if rt.validate_frame.call_count == 1 else None)
         with android_run(), patch("android.runtime.active_session", return_value=None):
@@ -1508,7 +1508,7 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         self.assertIs(frames[0], image)
 
     def test_a_focus_loss_seen_elsewhere_during_the_capture_discards_the_frame(self):
-        rt, inputs = self.runtime([True, True, True, True])
+        rt, inputs = self.runtime([True] * 6)  # each capture: before, as it completes, after
         original = rt.controller.post_screencap.side_effect
 
         def capture_while_another_runtime_sees_the_launcher():
@@ -1521,8 +1521,39 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         self.assertEqual(int(image[0, 0, 0]), 2)
         self.assertEqual(self.state.marks_of(image), (0, 1))
 
+    def test_a_launcher_frame_is_discarded_before_its_pixels_even_if_the_game_returns_during_the_transfer(self):
+        # Narrow review of P2 round 3 (Codex's timing): the launcher is in front as the screencap completes and the
+        # game is back by the time a later reading is taken. The in-lock reading discards the frame before
+        # result.get(); the next capture is the one returned.
+        rt, inputs = self.runtime([True, False, True, True, True, True])
+        transfers, jobs = [], []
+        post = rt.controller.post_screencap.side_effect
+
+        def screencap():
+            job = post()
+            jobs.append(job)
+            get = job.get
+            return SimpleNamespace(wait=job.wait, succeeded=True, get=lambda: (transfers.append(1), get())[1])
+        rt.controller.post_screencap.side_effect = screencap
+        with android_run(), patch("android.runtime.active_session", return_value=None):
+            image = rt._capture()
+        self.assertEqual(int(image[0, 0, 0]), 2)  # the launcher frame (1) was never transferred or marked
+        self.assertEqual(len(transfers), 1)
+        self.assertEqual(rt.controller.post_screencap.call_count, 2)
+        self.assertEqual(self.state.epoch, 1)  # the negative reading made earlier frames stale too
+        launcher = jobs[0].get()  # taken here by the test only
+        self.assertIsNone(self.state.marks_of(launcher))  # it can authorise no tap (dispatch needs its mark)
+        from android.session import ForegroundChanged
+        tap = self.runtime([True])[0]
+        tap.ensure_frame, tap.context.run_action_direct = Mock(return_value=True), Mock()
+        tap._evidence.observe = Mock()
+        with android_run(), patch("android.runtime.active_session", return_value=None), \
+                self.assertRaises(ForegroundChanged):
+            tap.action("Click", target=[10, 10], source_frame=launcher, _not_after=LATER)
+        tap.context.run_action_direct.assert_not_called()
+
     def test_a_frame_whose_focus_was_lost_by_the_end_is_discarded(self):
-        image, rt, inputs = self.capture([True, False, True, True])
+        image, rt, inputs = self.capture([True, True, False, True, True, True])
         self.assertEqual(int(image[0, 0, 0]), 2)  # the first frame was thrown away
         self.assertEqual(rt.controller.post_screencap.call_count, 2)
 

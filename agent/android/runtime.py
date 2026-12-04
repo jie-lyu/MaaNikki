@@ -909,12 +909,22 @@ class AndroidRuntime:
                         result.wait()
                     # This screencap's number, counted as it completes (DeviceInputState.captures)
                     capture_no = device_input().completed_capture()
-                    with measure("capture.transfer"):
-                        image = result.get() if result.succeeded else None
-            # Only the touch reading, the screencap and the transfer hold the input lock (review round 3 of P2): the
-            # stop check and the focus check, which can pause and wait for the game, come after it is released, so a
-            # stop on another callback (post_stop_unless_lift_queued takes this lock) is never kept waiting behind a
-            # focus pause; a frame they reject is captured again.
+                    # One bounded focus read as the screencap completes, before the pixels are transferred (narrow
+                    # review of P2 round 3): no waiting, sleeping or polling here. A negative or unreadable reading
+                    # (it also advances the epoch) discards the frame: the game may come back during the transfer,
+                    # and a later reading must not make a launcher frame current.
+                    focused = self._device_focus_now()
+                    image = None
+                    if focused:
+                        with measure("capture.transfer"):
+                            image = result.get() if result.succeeded else None
+            # Only the touch reading, the screencap, that one focus read and the transfer hold the input lock (review
+            # round 3 of P2): the stop check and the focus wait, which can pause for the game, come after it is
+            # released, so a stop on another callback (post_stop_unless_lift_queued takes this lock) is never kept
+            # waiting behind a focus pause; a rejected frame is captured again.
+            if not focused:
+                count("capture.discarded")
+                continue  # the loop's own focus check waits for the game, outside the lock
             if self.stopped:
                 return None
             self.check_focus()

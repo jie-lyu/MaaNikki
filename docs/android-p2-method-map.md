@@ -166,6 +166,8 @@
 
 15. **Codex 第三轮**：`_capture` 第一段持锁的部分只剩触摸状态读取、截图和像素传出；原来锁里的 `if self.stopped: return None`、`check_focus()` 和代数比较（旧 `Runtime._capture` 1190–1195 行在锁里）挪到放锁之后（放锁之后本来就有同样的焦点和代数检查，不通过就重新截图）。原因：`check_focus` 会进入焦点暂停、在锁里轮询 `tasker.stopping`，而另一个回调的游戏退出停止要拿这把锁才能投递，两边互相等。最后那段持锁的「纪元、停止输入、校验、打标记」不变。其余持有输入锁的地方都没有焦点等待：点击和手势的派发（焦点读取、`run_action_direct`、手势的有时限轮询、设备确认的 0.15 秒间隔读取）、文字输入（`post_input_text().wait()`）、`target._shell`/`_read_focus`（每次 shell 读取最多 5 秒）都是有上限的，故意持锁（触摸期间不截图、不让停止插进来）；画面尺寸不对时 `validate_frame` 在锁里存现场、发消息（消息节点的 `run_task`）、投递停止，也不等别的线程。
 
+16. **第三轮之后的窄审**：只把焦点检查挪到放锁之后，会让「截图完成时是桌面、传像素期间游戏回来」的帧被当成当前帧（之后的读取看到游戏，代数和纪元都没变）。现在第一段持锁的部分在 `completed_capture()` 之后、`result.get()` 之前做一次 `_device_focus_now()`（一次有上限的读取，不等、不睡、不轮询）：读到不是游戏或读不出就丢掉这张帧（读取本身也推进纪元）、放锁，再回到循环开头由原有的焦点检查在锁外等游戏、重新截图（旧 `Runtime._capture` 在锁里调 `check_focus()`，这一步代替它里面那次焦点读取，等待留在锁外）。测试：`DeviceFocusCaptureTests` 里桌面时机那条（那张帧没传像素、没打标记，从它决定的点击被拒）；`ReviewRound3Tests` 改成等 B 进入焦点暂停之后才让 A 停止，结果固定为 `TaskStopped`。
+
 ## 6. 数据根布局和设备锁
 
 数据根以下的布局不变，相对路径命名在 `android/device.py`：`ANDROID_INPUT_DIR = config/android-input`（`owner.lock`、`touch.json`、`stop.request`）、`ACCOUNTS_DIR = config/android/accounts`、`ANDROID_CONFIG_DIR = config/android`、`INPUT_LOG = logs/android-input.jsonl`。
@@ -181,7 +183,7 @@
 
 | 文件 | 来源 | 数目 |
 | --- | --- | --- |
-| `scripts/test_android_backend.py` | 旧同名文件，去掉任务分档、能力表、电脑后端、旧任务（月卡、商城、邮件）的测试 | 90 |
+| `scripts/test_android_backend.py` | 旧同名文件，去掉任务分档、能力表、电脑后端、旧任务（月卡、商城、邮件）的测试；加桌面时机那条 | 91 |
 | `scripts/test_android_actions.py` | 旧同名文件，去掉 `resource_android/` 和框架的测试（P3）、电脑分支的测试；加 `NoPointerAfterTapTests`、`InterveningInputTests` | 71 |
 | `scripts/test_android_gesture.py` | 旧同名文件，去掉电脑后端的子进程检查；加父进程退出时提前抬起 | 49 |
 | `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径、父进程看门狗、菜单 UID 掩码、Codex 第一至三轮 | 58 |

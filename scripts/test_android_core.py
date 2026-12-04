@@ -448,7 +448,7 @@ class ReviewRound1Tests(FreshAndroidState):
         rt.check_focus, rt.invalidate_frame, rt.validate_frame = Mock(), Mock(), Mock()
         rt._evidence = SimpleNamespace(remember_frame=Mock())
         rt._active_inputs = Mock(return_value=None)
-        rt._device_target = SimpleNamespace(touch_snapshot=Mock(return_value=None))
+        rt._device_target = SimpleNamespace(touch_snapshot=Mock(return_value=None), foreground=lambda: True)
         readings = iter([True, True])
 
         def ready():
@@ -662,7 +662,12 @@ class ReviewRound3Tests(FreshAndroidState):
             return SimpleNamespace(wait=wait, succeeded=True, get=lambda: frame)
         controller = SimpleNamespace(info=INFO, post_screencap=screencap)
         tasker.controller = controller
-        context = SimpleNamespace(tasker=tasker, run_task=Mock())
+        paused = threading.Event()  # B has entered the focus pause (its pause notice), outside the input lock
+
+        def run_task(entry, override):
+            if "任务暂停" in override["MaaNikki_Daily_Message"]["focus"]["Node.Action.Starting"]:
+                paused.set()
+        context = SimpleNamespace(tasker=tasker, run_task=Mock(side_effect=run_task))
         gate = SimpleNamespace(foreground=lambda: focus.game, check=Mock(), stopped=lambda: tasker.stopping,
                                release=Mock(), target=SimpleNamespace(exists=lambda: True, minimized=lambda: False))
         outcome = {}
@@ -689,8 +694,9 @@ class ReviewRound3Tests(FreshAndroidState):
         try:
             b.start()
             self.assertTrue(in_screencap.wait(5))
-            a.start()
             release_screencap.set()
+            self.assertTrue(paused.wait(5))  # deterministic order: the stop comes while B waits for the game
+            a.start()
             a.join(5)
             b.join(5)
             alive = (a.is_alive(), b.is_alive())
