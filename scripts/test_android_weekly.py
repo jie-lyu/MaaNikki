@@ -1620,7 +1620,7 @@ class ResourceTests(unittest.TestCase):
         # Shown at the task for an Adb instance (MacTaskMarks: the warning line and the hover text), against the shared
         # description, which promises claiming: the note must say plainly that Android only checks and reports.
         self.assertTrue(note.startswith("安卓上这一版只检查并报告"), note)
-        for words in ("从不领取", "请手动领取", "2026-11-26 在设备上完整跑通", "领取的弹窗还没见过"):
+        for words in ("从不领取", "请手动领取", "不记录每周状态", "任务算未完成"):
             self.assertIn(words, note)
         self.assertTrue(task["label"].endswith("（预览）"))  # verified only after device runs
         if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)

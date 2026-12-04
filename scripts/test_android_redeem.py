@@ -680,7 +680,9 @@ class ResourceTests(unittest.TestCase):
         task = overlay_task("MaaNikki_Android_RedeemCodes")
         self.assertEqual(task["controller"], ["nikki_android"])  # the old list's "experimental"
         note = task["description"]
-        for words in ("兑换码已使用", "兑换成功过一次", "还没在设备上跑过", "就不记录", "停下并保存截图"):
+        # The task has no options on Android (an Android start submits none): the note says so first.
+        self.assertTrue(note.startswith("安卓上这个任务还没有选项：总是联网同步公开的兑换码，不会加入手动填写的兑换码。"), note)
+        for words in ("不碰电脑的剪贴板", "每个码只提交一次", "停下并保存截图"):
             self.assertIn(words, note)
         if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")

@@ -1280,8 +1280,11 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(task["controller"], ["nikki_android"])  # the old list's "experimental"
         self.assertTrue(task["label"].endswith("（预览）"))  # verified only after device runs
         note = task["description"]
-        for words in ("没有可收获的挖掘", "手动收获", "不点再次挖掘", "不上传挖掘统计", "从不开始新的挖掘", "还在挖就报告剩余时间",
-                      "点一次「一键收获」", "确认收获", "算未完成"):
+        # The two facts a user must not miss lead the note: no new dig, and the harvest stops after its one tap.
+        self.assertTrue(note.startswith("美鸭梨挖掘从不开始新的挖掘；挖掘队列全部挖完、出现「一键收获」时只点一次，点完就保存截图并停下"),
+                        note)
+        for words in ("没有可收获的挖掘", "手动把收获做完", "不点再次挖掘", "不上传挖掘统计", "还在挖就报告剩余时间", "确认收获",
+                      "算未完成"):
             self.assertIn(words, note)
         if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
