@@ -51,7 +51,7 @@ TELEMETRY_MODULES = frozenset({"navigation.telemetry", "collection.statistics", 
 ALLOWED_NAMES = {
     "client_config": {"data_dir", "debug_dir", "parse_custom_param", "node_action_params"},
     "diagnostics": {"save_image", "FailureEvidence", "brief"},  # brief: the bounding AndroidEvidence applies
-    "message_log": {"write_message", "message_scope"},
+    # message_log: none since review round 1 (android.messages writes under logs/android/; upstream writes debug/)
     "performance": {"action_profile", "measure", "count"},
     "file_io": {"write_json"},
     "account_state": {"game_day"},
@@ -110,6 +110,22 @@ import numpy as np
 from test_android_actions import Scripted  # a scripted recogniser (test helper; agent/android modules only)
 from test_android_backend import FOCUS_GAME, FOCUS_LAUNCHER, INFO, advancing_snapshots
 os.environ["MAANIKKI_DATA_DIR"] = str(data)  # the test helpers point it elsewhere on import
+
+# No Android path may reach upstream's writers (debug/messages, debug/on_error): any call is recorded.
+import diagnostics
+import message_log
+upstream_writes = []
+
+
+def upstream_writer(name):
+    def record(*args, **kwargs):
+        upstream_writes.append(name)
+        raise AssertionError(f"upstream {name} reached from Android code")
+    return record
+message_log.write_message = upstream_writer("message_log.write_message")
+diagnostics.write_message = upstream_writer("diagnostics.write_message")
+for method in ("save", "republish"):
+    setattr(diagnostics.FailureEvidence, method, upstream_writer(f"FailureEvidence.{method}"))
 from android.target import AndroidTarget
 
 state = SimpleNamespace(screen=None, lost=0, sent=[], texts=[], messages=[], touches=[])
@@ -196,6 +212,7 @@ with patch.object(AndroidTarget, "touch_snapshot", side_effect=lambda timeout_s=
                 out["gesture"] = gesture.joystick_step(rt, rt.capture(), 270, 1, .2,
                                                        not_after=time.monotonic() + 60)
                 out["text"] = pages.input_text_on_screen(rt, "ABC123", "a screen", lambda s, f, r: True)
+                rt.evidence.republish([{"record": "on_error/x.json"}])  # declined: writes nothing
                 return all(out.values()) and out
     results["paths"] = Paths().run(context_for(INFO), SimpleNamespace(node_name="MaaNikki_Android_Paths",
                                                                       task_detail=SimpleNamespace(task_id=2)))
@@ -204,6 +221,7 @@ results["sent"] = state.sent
 results["touches"] = state.touches
 results["texts"] = state.texts
 results["messages"] = state.messages
+results["upstream writes"] = upstream_writes
 results["data files"] = sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file())
 tops = set(json.loads(sys.argv[3]))
 results["upstream modules"] = sorted(name for name in sys.modules if name.split(".")[0] in tops)
@@ -261,6 +279,7 @@ class ChildRunTests(unittest.TestCase):
         self.assertTrue(any(name.startswith("logs/android/on_error/") for name in files), files)  # the check's scene
         self.assertTrue(any(name.startswith("logs/android/messages/") for name in files), files)
         self.assertEqual([name for name in files if name.split("/")[0].lower() == "debug"], [])
+        self.assertEqual(self.outcome["upstream writes"], [])  # patched in the child to record and raise
         allowed = ("logs/android/", "logs/android-input.jsonl", "logs/performance/", "config/android-input/")
         self.assertEqual([name for name in files if not name.startswith(allowed)], [])
 

@@ -47,7 +47,7 @@ def write_message(text, display, *, report=None):
     from android.device import MESSAGES_DIR
     now = datetime.now().astimezone()
     record = {"timestamp": now.isoformat(timespec="milliseconds"), "pid": os.getpid(),
-              "action": _ACTION.get(), "message": text, "display": display}
+              "action": redact(_ACTION.get()), "message": text, "display": display}
     try:
         with _LOCK:
             directory = android_output_dir(MESSAGES_DIR)

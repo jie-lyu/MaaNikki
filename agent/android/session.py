@@ -176,6 +176,12 @@ class AndroidEvidence(FailureEvidence):
             write_message(f"失败现场保存未完成：{type(error).__name__}", None)
             return {"image_status": "save_failed"}
 
+    def republish(self, references):
+        """Declined (review round 2 of P2, finding 4): upstream's republish copies a scene from debug/on_error/ into a
+        failing desktop task's upload window and logs through upstream's writer into debug/messages/. Android scenes
+        stay where they were written (logs/android/on_error/); nothing is copied, nothing is written."""
+        return None
+
 
 class AndroidInput:
     """The input gate of an Android task (the old stack's ForegroundInput bound to an AndroidTarget): it waits for
@@ -434,13 +440,13 @@ class AndroidSession:
 def android_session(context, task_id):
     """The Android session of the task ``task_id`` of ``context``'s tasker, entered by android.registration around
     every Android action (the old task_session without the HUD)."""
+    tasker = getattr(context, "tasker", None)
+    if tasker is None:  # checked first: a callback without a tasker never inherits an outer session (refused)
+        yield None
+        return
     parent = active_session()
     if parent is not None:
         yield parent
-        return
-    tasker = getattr(context, "tasker", None)
-    if tasker is None:
-        yield None
         return
     handle = getattr(tasker, "_handle", None)
     handle = getattr(handle, "value", handle)

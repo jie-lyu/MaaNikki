@@ -582,6 +582,65 @@ class ReviewRound1Tests(FreshAndroidState):
         self.assertTrue(done.is_set())
 
 
+class ReviewRound2Tests(FreshAndroidState):
+    def test_republish_is_declined_and_writes_nothing(self):
+        # Codex round 2, finding 4: upstream's republish looks under debug/on_error/ and logs through upstream's writer.
+        import diagnostics
+        import message_log
+        from android.session import AndroidEvidence
+        data = Path(tempfile.mkdtemp())
+        evidence = AndroidEvidence()
+        upstream = Mock(side_effect=AssertionError("upstream writer"))
+        with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(data)}), \
+                patch.object(message_log, "write_message", upstream), patch.object(diagnostics, "write_message", upstream):
+            reference = evidence.save("android_stage", "x", image=np.full((720, 1280, 3), 90, np.uint8))
+            files = sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file())
+            self.assertIsNone(evidence.republish([reference, {"record": "on_error/x.json"}]))
+        upstream.assert_not_called()
+        self.assertEqual(sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file()), files)
+        self.assertFalse((data / "debug").exists())
+
+    def test_a_nested_callback_without_a_tasker_does_not_inherit_the_outer_session(self):
+        from android.session import _SESSIONS, android_session
+        outer = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=Mock()))
+        _SESSIONS.clear()
+        try:
+            with android_session(outer, 1) as session:
+                self.assertIsNotNone(session)
+                with android_session(SimpleNamespace(tasker=None), 1) as nested:
+                    self.assertIsNone(nested)  # the wrapper then refuses it (R7 cannot be skipped)
+            # Through the wrapper: the nested action's code never runs.
+            body = Mock(return_value=True)
+
+            class Inner:
+                pass
+            Inner.run = lambda self, context, argv: body()
+            Inner = register_probe("test.android_core.nested_inner", Inner)
+
+            class Outer:
+                pass
+            Outer.run = lambda self, context, argv: Inner().run(SimpleNamespace(tasker=None, run_task=Mock()),
+                                                                  SimpleNamespace(node_name="inner"))
+            Outer = register_probe("test.android_core.nested_outer", Outer)
+            context = SimpleNamespace(run_task=Mock(), tasker=SimpleNamespace(
+                controller=SimpleNamespace(info=INFO), stopping=False, post_stop=Mock()))
+            with patch("android.registration._print_exc"), patch("android.session.AndroidEvidence.save"):
+                self.assertFalse(Outer().run(context, SimpleNamespace(node_name="outer",
+                                                                      task_detail=SimpleNamespace(task_id=2))))
+            body.assert_not_called()
+        finally:
+            _SESSIONS.clear()
+
+    def test_the_scoped_action_name_is_redacted_in_the_message_record(self):
+        from android import messages
+        data = Path(tempfile.mkdtemp())
+        with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(data)}), messages.message_scope(f"Node_UID {UID}"):
+            self.assertTrue(messages.write_message("x", None))
+        text = "".join(path.read_text(encoding="utf-8") for path in (data / "logs/android/messages").glob("*.log"))
+        self.assertNotIn(UID[:5], text)
+        self.assertIn(account.UID_MASK, json.loads(text.splitlines()[0])["action"])
+
+
 class ParentExitTests(FreshAndroidState):
     """Deliberate difference 3 (risk 177): when the agent's parent is gone, an Android stop, a bounded grace for the
     running actions, then the AgentServer shut down and the process ended (fakes only: nothing is killed here)."""
