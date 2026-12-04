@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -57,7 +58,7 @@ class RunnerTests(unittest.TestCase):
     def test_a_blocking_step_that_overruns_ends_with_the_adb_advice(self):
         self.assertEqual(runner.within(1, "quick", lambda: 7), 7)
         with self.assertRaises(runner.RunnerError) as caught:
-            runner.within(0.05, "连接模拟器", lambda: time.sleep(0.5))
+            runner.within(0.05, "连接模拟器", lambda: threading.Event().wait(30))  # never finishes in time
         self.assertIn("adb kill-server", str(caught.exception))
         with self.assertRaises(ValueError):
             runner.within(1, "raises", lambda: (_ for _ in ()).throw(ValueError("x")))
@@ -466,24 +467,22 @@ class RunnerTests(unittest.TestCase):
             child = self.KillableChild()
             tasker = self.StoppingTasker(child, ends=False)  # a click stalled between DOWN and UP (ADB wedged)
             ended = []
+            stderr = Mock()
 
-            def unwedge():  # the click finishes well after the bound
-                time.sleep(0.6)
-                ended.append(time.monotonic())
-                tasker.ends = True
-            worker = threading.Thread(target=unwedge)
+            def write(text):  # the click finishes only after the runner has noticed twice: no thread, no sleep
+                if "没有自己停下" in str(text) and sum("没有自己停下" in str(call) for call in stderr.write.call_args_list) >= 2:
+                    ended.append(time.monotonic())
+                    tasker.ends = True
+            stderr.write.side_effect = write
             record = {}
             with patch.object(runner, "STOP_TOUCH_WAIT", 0.05), patch.object(runner, "STOP_TASKER_WAIT", 0.2), \
                     patch.object(runner, "STOP_TASKER_POLL", 0.01), patch.object(runner, "STOP_NOTICE_INTERVAL", 0.15), \
-                    patch("sys.stderr") as stderr:
-                worker.start()
+                    patch("sys.stderr", stderr):
                 self.assertTrue(runner.stop_tasker(tasker, root, record, child, Mock()))
                 returned = time.monotonic()
-            worker.join()
             self.assertGreaterEqual(returned, ended[0])  # never returned (so never exited) while the tasker ran
             self.assertEqual(record["stop_path"], "agent terminated; tasker stopped late")
-            # Beyond the 0.2 s bound (late); its exact value depends on when stop_tasker started counting, which a
-            # slow runner delays relative to the unwedging thread (macOS CI measured 0.4 against a 0.6 s sleep).
+            # It ended after the 0.2 s bound plus one 0.15 s notice interval, so the recorded duration is past the bound.
             self.assertGreater(record["tasker_stop_seconds"], 0.2)
             self.assertEqual((tasker.post_stops, child.killed), (0, True))
             notices = [call for call in stderr.write.call_args_list if "没有自己停下" in str(call)]
@@ -502,23 +501,25 @@ class RunnerTests(unittest.TestCase):
                 tasker = self.StoppingTasker(child, ends=False)  # a click stalled between DOWN and UP
                 ended = []
 
-                def unwedge():
-                    time.sleep(0.5)
-                    ended.append(time.monotonic())
-                    tasker.ends = True
-                worker = threading.Thread(target=unwedge)
+                notices = []
+
+                def write(text):  # the reader of piped stderr has gone; the task ends after two failed notices
+                    if "没有自己停下" in str(text):
+                        notices.append(time.monotonic())
+                        if len(notices) >= 2:
+                            ended.append(notices[-1])
+                            tasker.ends = True
+                    raise error
                 broken = Mock()
-                broken.write.side_effect = error  # the reader of piped stderr has gone
+                broken.write.side_effect = write
                 broken.flush.side_effect = error
                 record = {}
                 with patch.object(runner, "STOP_TOUCH_WAIT", 0.05), patch.object(runner, "STOP_TASKER_WAIT", 0.1), \
                         patch.object(runner, "STOP_TASKER_POLL", 0.01), patch.object(runner, "STOP_NOTICE_INTERVAL", 0.1), \
                         patch("sys.stderr", broken):
-                    worker.start()
                     self.assertTrue(runner.stop_tasker(tasker, root, record, child, Mock()))
                     returned = time.monotonic()
-                worker.join()
-                self.assertGreaterEqual(broken.write.call_count, 2)  # the notice kept failing, the wait went on
+                self.assertGreaterEqual(len(notices), 2)  # the notice kept failing, the wait went on
                 self.assertGreaterEqual(returned, ended[0])  # never returned while the tasker ran
                 self.assertEqual(record["stop_path"], "agent terminated; tasker stopped late")
 
