@@ -97,12 +97,12 @@ class ChangedPathTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
-    def compare(self, base, head, require=()):
+    def compare(self, base, head, require=(), clean=()):
         with tempfile.TemporaryDirectory() as folder:
             a, b = Path(folder, "a.json"), Path(folder, "b.json")
             a.write_text(json.dumps(base), encoding="ascii")
             b.write_text(json.dumps(head), encoding="ascii")
-            return upstream_tests.compare(a, b, require)
+            return upstream_tests.compare(a, b, require, clean)
 
     def test_identical_records_pass_and_any_difference_fails(self):
         record = {"scripts/t.py::<file>": "ran:2", "scripts/t.py::m.T.a": "ok", "scripts/t.py::<exit>": "0"}
@@ -114,6 +114,16 @@ class CompareTests(unittest.TestCase):
         record = {"scripts/x.cjs::<file>": "ran:0", "scripts/x.cjs::<exit>": "1"}
         self.assertEqual(self.compare(record, dict(record)), 0)
         self.assertEqual(self.compare(record, dict(record), ["scripts/x.cjs"]), 1)
+
+    def test_empty_runs_count_as_parity_only_when_the_head_exited_cleanly(self):
+        passed = {"rust::<file>": "ran:0", "rust::<exit>": "0"}
+        failed_build = {"rust::<file>": "ran:0", "rust::<exit>": "101"}
+        self.assertEqual(self.compare(passed, dict(passed), clean=["rust"]), 0)
+        self.assertEqual(self.compare(failed_build, dict(failed_build)), 0)
+        self.assertEqual(self.compare(failed_build, dict(failed_build), clean=["rust"]), 1)
+        self.assertEqual(self.compare(passed, failed_build, clean=["rust"]), 1)
+        ran = {"rust::<file>": "ran:3", "rust::a": "fail", "rust::<exit>": "101"}
+        self.assertEqual(self.compare(ran, dict(ran), clean=["rust"]), 0)
 
     JUNIT = """<?xml version="1.0" encoding="utf-8"?>
 <testsuites>

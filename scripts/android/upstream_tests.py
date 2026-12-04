@@ -2,7 +2,7 @@
 
     python scripts/android/upstream_tests.py run --root DIR --out FILE.json [--python PY]
     python scripts/android/upstream_tests.py rust-run --crate DIR/client/src-tauri --out FILE.json
-    python scripts/android/upstream_tests.py compare BASE.json HEAD.json [--require-ran FILE]
+    python scripts/android/upstream_tests.py compare BASE.json HEAD.json [--require-ran FILE] [--clean-when-empty FILE]
 
 ``run`` executes every upstream test file under DIR/scripts (test_*.py except test_android_*, and test_*.cjs with
 ``node --test`` and its JUnit reporter), each in its own process, and records one outcome per test id (ok, fail, error, skip,
@@ -221,10 +221,16 @@ def rust_run(crate: Path, out: Path, timeout: int) -> int:
     return 0
 
 
-def compare(base: Path, head: Path, require_ran=()) -> int:
+def compare(base: Path, head: Path, require_ran=(), clean_when_empty=()) -> int:
     before = json.loads(base.read_text(encoding="ascii"))
     after = json.loads(head.read_text(encoding="ascii"))
     differences = []
+    for name in clean_when_empty:
+        # Zero tests on both sides is parity only if the head's run exited cleanly: two failed builds (e.g. a
+        # cfg(test) compile error on both sides) would otherwise compare equal.
+        ran, code = str(after.get(f"{name}::<file>", "")), str(after.get(f"{name}::<exit>", ""))
+        if ran == "ran:0" and code != "0":
+            differences.append(f"  {name}: ran no test at the head and exited {code or 'absent'}")
     for name in require_ran:
         for label, record in (("base", before), ("head", after)):
             value = str(record.get(f"{name}::<file>", ""))
@@ -255,12 +261,14 @@ def main(argv=None) -> int:
     compare_parser.add_argument("head", type=Path)
     compare_parser.add_argument("--require-ran", action="append", default=[], metavar="FILE",
                                 help="test file (e.g. scripts/test_task_restart.cjs) that must run tests on both sides")
+    compare_parser.add_argument("--clean-when-empty", action="append", default=[], metavar="FILE",
+                                help="test file (e.g. rust) whose head run must exit 0 when it ran no test")
     args = parser.parse_args(argv)
     if args.command == "run":
         return run(args.root, args.out, args.python, args.timeout)
     if args.command == "rust-run":
         return rust_run(args.crate, args.out, args.timeout)
-    return compare(args.base, args.head, args.require_ran)
+    return compare(args.base, args.head, args.require_ran, args.clean_when_empty)
 
 
 if __name__ == "__main__":

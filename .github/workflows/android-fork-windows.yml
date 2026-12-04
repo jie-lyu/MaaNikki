@@ -147,8 +147,9 @@ jobs:
           python -B scripts/android/upstream_tests.py rust-run --crate ../base/client/src-tauri --out .build/ci-results/rust-base.json
           python -B scripts/android/upstream_tests.py rust-run --crate client/src-tauri --out .build/ci-results/rust-head.json
           # The client's library tests are all Unix-only today, so Windows compares names, outcomes and exit status
-          # (zero tests on both sides is parity); macOS requires that some ran.
-          python -B scripts/android/upstream_tests.py compare .build/ci-results/rust-base.json .build/ci-results/rust-head.json
+          # (zero tests on both sides is parity, but only if the head's test build exited 0); macOS requires that
+          # some ran.
+          python -B scripts/android/upstream_tests.py compare .build/ci-results/rust-base.json .build/ci-results/rust-head.json --clean-when-empty rust
           if ($LASTEXITCODE -ne 0) { throw 'Rust test outcomes changed' }
       - name: The linked client executable
         shell: pwsh
