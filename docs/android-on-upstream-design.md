@@ -69,7 +69,7 @@ client/src-tauri/src/commands/android_run.rs, android_run/, android_input.rs   �
 | 12 | `client/src/services/taskStopService.ts` | 每实例的停止计数；Adb 的「新的一次」停止 | 约 +50 行 | 同上 |
 | 13 | `client/src/services/maaService.ts` | `startTasks` 的 `beforeSubmit` 回调 | +3 行 | 同上 |
 | 14 | `client/src/components/AddTaskPanel.tsx` | 选中 Adb 时隐藏只属于电脑端的任务和特殊任务区（前置程序、MXU 特殊任务）；选中电脑端控制器时隐藏只属于 `nikki_android` 的任务（而不是显示成灰色） | 约 +20 行 | 面板原样会把不兼容的任务显示为灰色，特殊任务不看控制器；Rust 总闸会整批拒绝混进来的东西，但不该让用户先配出来 |
-| 15 | `client/src/utils/useRunResultNotifier.ts` | （P6，2026-12-04 协调者批准）实例选中的控制器是 Adb、结束时的状态既不是 `Succeeded` 也不是 `Failed` 时不发运行结果推送 | +4 行 | 推送只在 `instanceTaskStatus[id] === null` 时不发；后端快照（`appStore.restoreBackendStates`）在同一次 `set` 里把 `isRunning` 置假、整张状态表换掉，用户停止的安卓运行没有整轮结果，条目是 `undefined` 不是 `null`，停止了一半的安卓运行会推送「任务已完成」；四个前端文件里改不到这条路径（P5 第三轮第 6 条、P6） |
+| 15 | `client/src/utils/useRunResultNotifier.ts` | （P6，2026-12-04 协调者批准）安卓运行（按运行开始时的控制器判定）结束时的推送由 `taskStopService.androidRunEnd` 按终态快照的逐任务结果生成，没有 `Succeeded`/`Failed` 就不推送；电脑端照旧 | +9 行 | 推送只在 `instanceTaskStatus[id] === null` 时不发；后端快照（`appStore.restoreBackendStates`）在同一次 `set` 里把 `isRunning` 置假、整张状态表换掉，用户停止的安卓运行没有整轮结果，条目是 `undefined` 不是 `null`，停止了一半的安卓运行会推送「任务已完成」；四个前端文件里改不到这条路径（P5 第三轮第 6 条、P6） |
 
 另有 **`agent/android_dispatch.py`**（新文件，约 25 行）：电脑端每次启动 agent 都会执行它的判断。
 

@@ -4,7 +4,7 @@
 
 ## 结论
 
-- **共用前端文件 5 个**（设计表 1.3 第 11–15 行；第 15 行 `useRunResultNotifier.ts` 是 P6 中经协调者批准加的）：`Toolbar.tsx` +49/−6、`taskStopService.ts` +99/−1、`maaService.ts` +3、`AddTaskPanel.tsx` +34/−3、`useRunResultNotifier.ts` +4。删掉的 10 行都是被改写的行（函数签名、两处 `currentControllerName` 换成 `runControllerName`、`reserveDailyWindow()` 加条件、依赖数组、特殊任务区的条件、`cancelled` 的条件），没有删除任何上游逻辑。
+- **共用前端文件 5 个**（设计表 1.3 第 11–15 行；第 15 行 `useRunResultNotifier.ts` 是 P6 中经协调者批准加的）。Codex 第一轮之后：`Toolbar.tsx` +78/−8、`taskStopService.ts` +173/−2、`maaService.ts` +3、`AddTaskPanel.tsx` +34/−3、`useRunResultNotifier.ts` +9。删掉的 13 行都是被改写的行（函数签名、两处 `currentControllerName` 换成 `runControllerName`、`reserveDailyWindow()` 加条件、两个导入、依赖数组、特殊任务区的条件、`cancelled` 的条件、快捷键找实例的那一行、停止的 `finally` 只删自己的那条），没有删除任何上游逻辑。第 8 节是 Codex 第一轮之后的改动，第 9 节回答和正式版共用配置的问题。
 - 每一处只在「这次开始的控制器是 Adb」「实例选中的控制器是 Adb」「有一个 Adb 开始正在被监视」或「任务只属于 `nikki_android`」时改变行为；Win32、原生 Mac 的开始、停止、面板、推送和上游完全一样，每条都有反面测试（`scripts/test_android_frontend.cjs`，29 条）。
 - **P5 留下的两条前端问题都关了**：开始请求到达 Rust 之前按的停止会取消这次开始（第 3 节）；停止一个完成了一部分的安卓批次不再推送「MaaNikki：任务已完成」（第 4 节）。
 - **打包包装脚本** `scripts/android/package_macos_android.sh`：上游 `scripts/package_macos.sh` 原样跑，之后在 `--out` 里加安卓的东西、把接口的版本标成 `<上游版本>-android.<N>`（本次 `0.9.44-android.1`），重新临时签名、打 zip、算校验和、核对。版本规则有测试钉住上游的遥测闸门。`isDebugVersion` 对用户的影响见第 7 节。
@@ -51,7 +51,7 @@ UI 从 `isRunning` 置真（提交前）起就接受「停止」，但 Rust 的�
 - **本地停止**（`cleanupTaskState`）：上游先置 `isRunning` 假、再设 `null`。Adb 实例现在先设 `null`（四个文件之内就能修）。
 - **后端快照**：槽收尾结束时发 `task-stopped`，`App.tsx` 防抖 300 毫秒后拉快照，`restoreBackendStates` 在**同一次** `set` 里把 `isRunning` 置假并整张换掉状态表；用户停止的安卓运行没有整轮结果，条目不存在（`undefined`），不是 `null`。四个文件改不到这条路（唯一的办法是借用启动用的 `document.dataset.maanikkiStartingInstance` 保住运行状态，另一个实例的开始会删掉它，没有采用）。协调者批准改第 15 个共用文件：`useRunResultNotifier.ts` 加 4 行，Adb 实例结束时状态不是 `Succeeded`/`Failed` 就不推送。
 
-测试（`scripts/test_android_frontend.cjs` 末尾三条）：Adb 批次第一个任务完成后停止，本地路径和快照路径都不推送；Adb 正常结束（`Succeeded`/`Failed`）照常推送；Win32 和 MacOS 和上游完全一样：快照里状态缺失（`undefined`）照样推送、`null` 不推送、`Succeeded`/`Failed` 照常，本地停止仍然推送（上游自己的先后顺序，没动）。
+（第一轮之后又改了：安卓的推送改为按运行开始时的控制器、按终态快照的逐任务结果生成，见第 8 节第 5 条；下面说的是最初的版本。）测试（`scripts/test_android_frontend.cjs` 里推送的几条）：Adb 批次第一个任务完成后停止，本地路径和快照路径都不推送；Adb 正常结束（`Succeeded`/`Failed`）照常推送；Win32 和 MacOS 和上游完全一样：快照里状态缺失（`undefined`）照样推送、`null` 不推送、`Succeeded`/`Failed` 照常，本地停止仍然推送（上游自己的先后顺序，没动）。
 
 ## 5. 打包包装脚本
 
@@ -65,7 +65,7 @@ UI 从 `isRunning` 置真（提交前）起就接受「停止」，但 Rust 的�
 
 版本规则：上游版本必须是普通的正式版本（没有预发布、没有构建元数据、没有 `v`）。例如上游是 `0.9.45-beta.1` 时拼出来的 `0.9.45-beta.1-android.1` 里还有 `beta`，会被当成对外预发布、初始化遥测，所以直接拒绝。写出版本前再按上游规则核对一次。`scripts/test_android_package.py`：规则本身（Python 重写的 `is_debug_version`，19 个例子）、本仓库当前版本拼出来的结果、拒绝的情形；**漂移守卫**逐句核对 `telemetry.rs` 的 `is_debug_version`、`is_blocked_by_build`（`cfg!(debug_assertions) || is_debug_version(app_version)`）、`init_at_startup` 在 `do_init` 之前检查、版本取自接口的 `version`，以及 `updateService.ts` 的 `UPDATEABLE_TAGS = ['beta', 'rc']`，上游一改这条测试就失败；用临时目录里的假暂存 app 测组装（上游的 app 只读、其余文件逐字节不变、拒绝时什么都不写）和核对（校验和不对、少文件都失败）。测试里文件按字节写、zip 用 `zipfile` 生成，不签名、不构建、Windows 上也能跑。
 
-本次离线运行的结果见第 6 节。
+本次离线运行的结果见第 6 节；第一轮之后的运行见第 8 节末尾。
 
 ## 6. 本次运行（2026-12-04，`.build/p6/`）
 
@@ -92,8 +92,47 @@ Rust 侧（`telemetry.rs` `is_blocked_by_build`）：客户端启动时不初始
 
 如果想避开第 6 条，可选的做法（给协调者选）：换一个版本串不能避开（任何调试版都会这样）；只能在说明里提醒，或者以后让正式发布带上安卓。
 
-## 8. 新记的风险（计划文档风险表 210 起）
+## 8. Codex 第一轮（`.build/reviews/p6-r1.out.md`）之后改的
+
+每条都有按 Codex 的情形写的测试（用真实的探索辅助服务和它的监视器、真实的停止快捷键处理、真实的停止服务），把对应的修改改回去，测试就失败（确认过）。
+
+1. **安卓开始不会停掉探索辅助（第 1 条）。** 以前 `isRunning` 先置真、`maaService.startTasks` 才查后端，置真那一下就唤醒探索辅助的监视器（`monitorExploration` 订阅了「有没有实例在运行」），它的定时器跑在检查之前就会停掉辅助。现在 Adb 开始在判定时、以及发布 `isRunning` 的同一拍里都检查：辅助占着窗口（`explorationOwnsWindow()`）或处在启动中/运行中/停止中，就以「辅助功能正在运行：安卓任务不会停掉它，请先关闭辅助功能，再开始。」拒绝，`isRunning` 从不发布，监视器不醒。测试：`an Android start is refused while the exploration assist runs, before isRunning is published (real monitor)`；电脑端照旧经 `reserveDailyWindow` 停辅助（`a desktop start still pauses the exploration assist…`）。辅助开着但在「等待游戏」时安卓开始照常，运行期间辅助的状态显示为「日常期间暂停」，它本来就没占窗口（风险 218）。
+2. **停止快捷键在准备阶段也能取消安卓开始（第 2 条）。** 快捷键处理原来只找「运行中」或「执行前置程序」的实例；现在再找正在被监视的安卓开始（`watchedAndroidStart()`，任何标签页、包括定时启动的）。开始在连接之后、加载资源之后、发布 `isRunning` 之前都核对监视，按过停止就按取消结束。测试：`the stop hotkey cancels a watched Android start during preparation`（本标签页、另一个标签页的定时启动两种）；电脑端准备期间按快捷键照旧什么都不做。
+3. （第 3 条，记录为风险 213。）
+4. **补偿停止和它的收尾是一件事（第 4 条）。** `fresh` 停止现在登记在 `stopPromises` 里、取代前一次停止，前一次结束后不再发第三次停止（运行已经结束就直接返回，否则等它结束、停 agent、清状态）；它没结束之前这个实例的 Adb 开始一律拒绝（「上一次停止还没结束，请稍候再开始。」）。Codex 的「1、1、2」现在是「1、1」，第二轮运行不会被打到。测试：`the compensating stop and its cleanup hold off a restart…`。上游停止的 `finally` 改成只删自己的那条（电脑端永远是自己，行为相同）。
+5. **安卓的运行结果推送按运行开始时的控制器、按终态快照（第 5 条）。** `isRunning` 由假变真时记下这一轮是不是 Adb（`noteRunStarts`），结束时 `androidRunEnd` 用快照里的整轮结果和逐任务状态生成推送：`Succeeded` 且没有失败的任务才是「任务已完成」；有失败的任务（包括触摸没确认时被改成 `failed` 的那个）是「N 个任务未完成」并列出名字；没有整轮结果（用户停止）不推送。运行中实例的选择被改成 Mac（导入标签页配置）也按开始时的 Adb 处理。电脑端不经过这条路，和上游一样（测试里电脑端「一个成功回调 + `Failed` 快照」仍是上游的「任务已完成」）。测试：`a stop whose touch stayed unconfirmed…`、`the run's controller is captured at its start…`、`an Android run that ends with a result is pushed from its terminal snapshot`。
+6. （第 6 条，记录为风险 214。）
+7. **包里没有上报地址；版本闸门测得更直接（第 7 条）。** 合成接口去掉 `telemetry`（Sentry DSN、诊断上传地址）和 `statistics`（统计上报地址），`verify` 核对这两个键不在、上游接口里这两处的每个值都不在包里的接口文本中。版本：Python 分别移植 Rust 闸门（`semver` 解析成 u64，超出就解析失败、不算调试版）和前端闸门（`semver` 的 `MAX_SAFE_INTEGER`、长度上限），生成的版本两边都必须是调试版，超出范围的上游版本直接拒绝；前端测试用**真实的** `isDebugVersion` 跑同一组例子（含 `18446744073709551616.0.0-android.1`），和移植逐个一致；漂移守卫改成逐字（去掉注释、合并空白）钉住 `is_debug_version`、`is_blocked_by_build`、`isDebugVersion` 的代码，翻转任何一个条件都会失败。Rust 闸门没有直接跑（要动上游的 `telemetry.rs` 加测试，不在 15 个文件里），由移植加逐字守卫代替。
+8. **按提交的清单核对（第 8 条）。** `verify` 用 `git ls-tree -r HEAD -- resource_android agent` 的每个文件和 zip 里的逐个比 Git blob id（不看工作区）；另外要求清单里有 `android_entries.json`、`agent/android/agent_main.py`、`agent/android_dispatch.py`、`agent/main.py`。打包开始前（`preflight`）包的输入（`agent`、`resource`、`resource_android`、`tasks`、`options`、`client`、`interface.json`、`build/android`、`scripts/android` 等）不许有改动或未跟踪的文件。`--skip-build` 只接受包装脚本自己构建、带戳的可执行文件：完整构建之后写 `.build/android-package-client.json`（提交、`HEAD:client` 的树、可执行文件的 SHA-256），跳过构建时三样都要对上，否则拒绝。
+9. **`--out` 先核对再动手（第 9 条）。** 在调用上游脚本之前：解析后的路径在仓库里就必须在 `.build/` 下，不能在别的 Git 工作目录里，已存在的目录必须是空的或带包装脚本的标记 `.maanikki-android-package`；组装时只替换带标记的输出。测试覆盖 `--out resource`、`artifacts`、仓库根、`.build` 本身（非空无标记）、另一个工作目录和它的 `artifacts`。
+10. **（第 10 条，协调者决定：风险 211 加说明。）** 包里带 `README-android-preview.txt`（中文）：调试版的影响（不检查更新、更新设置换成提示、引导多一个跳过按钮、上报开关关闭变灰、接口去掉了上报地址），用过预览包之后正式版里四个「帮助改进」开关也是关的、需要时在正式版里重新打开，以及正式版打开同一份配置时会移除安卓任务（第 10 节）。`verify` 核对 zip 里有它、写着这个版本。
+- 记录项：空程序的前置程序不拒绝（风险 215）、限定了别的资源的安卓任务仍显示为灰色（风险 216）、`framework_state` 的兜底写入改成尽力而为（已修，两行；`a_closed_stderr_does_not_change_the_childs_exit`）。
+
+本轮的包：`--out .build/p6/package` 完整构建（release 客户端 48 秒）退出 0，又用 `--skip-build` 按戳重跑一次退出 0（`e73bf27b…`）。独立核对：校验和对得上；zip 里有 `README-android-preview.txt`、`MaaAgentBinary/maatouch/universal/maatouch`、`agent/android/agent_main.py`、`resource_android/pipeline/android_entries.json`；接口版本 `0.9.44-android.1`，没有 `telemetry`、`statistics`、`sentry`、`maanikki.cn`；与 HEAD 的 218 个已提交文件逐个一致；`codesign --verify` 通过；已跟踪文件没变。`preflight` 拒绝了 `--out resource` 和 `--out ../orange-spider/artifacts`，没有戳时拒绝了 `--skip-build`。
+
+## 9. 和正式版共用配置会怎样（协调者的问题，按代码回答，没有开界面）
+
+两个客户端都用 `get_app_data_dir()`（`client/src-tauri/src/commands/utils.rs`）：macOS 上是 `$HOME/Library/Application Support/MXU`，配置在其下的 `config/`。读配置的是同一个 `appStore.importConfig`，保存是一个订阅：初始化完成后任何持久化字段（包括 `instances`）一变就在 500 毫秒后整份写回（`debouncedSaveConfig`）。
+
+**正式版打开预览包写的配置**（实例控制器是 `nikki_android`、任务是安卓任务）：
+
+- 任务：`importConfig` 只保留接口里有的任务名（加 MXU 特殊任务和前置任务），安卓任务不在正式版的接口里，**被移除**，只在日志里警告「中有 N 个无效任务被移除」，没有弹窗。
+- 控制器：`nikki_android` 不在接口里，`controllerName` **被清空**（日志警告「已重置」），之后按默认取第一个控制器（Mac 上是 `nikki_macos`）。`savedDevice`（模拟器地址）、定时策略、前置程序原样留着。
+- 这些都只在内存里，但下一次保存（几乎任何操作）就把去掉了安卓任务、清空了控制器的实例**写回配置**；之后预览包再打开，这个实例已经是电脑端控制器、没有安卓任务。安卓配置就此丢失（模拟器本身不受影响）。
+- 会不会误跑：这个实例剩下的电脑端任务在预览包里切到安卓时已被置为不勾选（`setSelectedController` → `resolveTaskEnabledForController` 对不兼容的控制器给 `false`），正式版不重算勾选，所以定时或开机自动运行到点时通常是「没有启用的任务」而不开始。例外：用户在正式版里重新勾选、或者任务带「运行一次」标记——那时会在 Mac 游戏窗口上跑这些电脑端任务（就是正式版自己的行为，不会碰模拟器）。
+- 「帮助改进」四个开关：预览包写回的是 `false`（风险 211），正式版照读。
+
+**预览包打开较新的正式版写的配置**：同一套规则反过来——预览包的接口里没有的新任务被移除、下一次保存写回，正式版之后就看不到这些任务的配置了；新任务的选项值同样只保留接口里有的；正式版会把这些任务再标成「新任务」。控制器只要还在（`nikki_windows`、`nikki_macos`）不受影响。
+
+**最小的补救**：现在先靠说明（包里的 README 已写：用预览包期间不要打开正式版）。如果要隔开，上游已经认的只有 `HOME`：数据目录完全由 `$HOME` 决定，包装脚本可以让预览包的启动器（`Contents/MacOS/MaaNikki` 那两行）先把 `HOME` 换成单独的目录再启动。代价：所有按 `HOME` 找东西的都跟着换——adb 的密钥（`~/.android/adbkey`，模拟器可能要重新授权调试）、Python 和 agent 用的 `~`、日志目录；好处是配置、日志、触摸标记和 `owner.lock` 都和正式版分开（顺带解决风险 R5）。没有做，等协调者定。
+
+## 10. 新记的风险（计划文档风险表 210 起）
 
 - 210：2026-12-04 macOS CI 一次全部识别为 "unknown"（按偶发记录；这些测试失败时现在会带上识别器的加载状态）。
 - 211：安卓包（调试版版本号）把四个「帮助改进」开关以 `false` 写回和正式版共用的配置（第 7 节第 6 条）。
-- 212：安卓开始不停探索辅助：探索辅助开着时安卓开始被上游的「请先停止正在运行的任务组」拒绝，要用户先关探索辅助。
+- 212：安卓开始不停探索辅助（第一轮之后：在发布 `isRunning` 之前就拒绝，见第 8 节第 1 条）。
+- 213（第一轮第 3 条）：停止被后端接受之后开始请求的回复丢了。
+- 214（第一轮第 6 条）：在连着 Mac 的实例上导入安卓标签页配置。
+- 215、216：两条记录项。
+- 217：和正式版共用配置（第 9 节）。
+- 218：探索辅助「等待游戏」时安卓开始让它显示为「日常期间暂停」。
