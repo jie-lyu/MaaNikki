@@ -162,6 +162,8 @@
 12. **安卓的输出放在 `logs/android/`，不放在 `debug/`（Codex 第一轮第 1 条）。** 桌面客户端的诊断收集器（`client/src-tauri/src/commands/utils.rs` 的 `get_logs_dir()` = `<数据目录>/debug`，`telemetry.rs` 把它交给 `task_diagnostics.rs` 的 `capture_task_start`，`discover_files` 递归走这棵树，取 `*.log` 的尾部和 `on_error/` 里新写的图片，桌面任务失败时上传）会扫到同一数据目录下安卓写进 `debug/` 的东西。新：`android/device.py` 的 `ANDROID_OUTPUT_DIR = logs/android`，下面 `framework/`（安卓 agent 的 `Tasker.set_log_dir`）、`messages/`（新的 `android/messages.py`，记录格式同上游，先打码）、`on_error/`（`AndroidEvidence.save` 按上游 `FailureEvidence.save` 的字段、去重和「失败现场」消息写在这里，图片用白名单里的 `diagnostics.save_image`；为此白名单加了 `diagnostics.brief`）。给用户看的消息仍走 `MaaNikki_Daily_Message` 的 focus，不经过这个文件。安卓包不再导入上游的 `message_log`。测试在文件系统上核对：隔离测试的子进程走完核心路径后数据目录里没有 `debug/`，只有 `logs/android/`、`logs/android-input.jsonl`、`logs/performance/`、`config/android-input/`；`test_android_dispatch.py` 核对框架日志目录。客户端那边还要做的写进计划文档（风险 180 之后的 P5 备注）。
 13. **其余 Codex 第一轮的小修**：一把证据锁（见第 4 节第 4 条）；观察记录在 `brief` 截断之后连 `kind` 再打码一次；父进程退出的宽限之后、拆除之前先起一个 2 秒的强制退出计时器（`FORCED_EXIT_S`）；没有 `context.tasker` 的回调直接拒绝（R7 不能跳过）；`_capture` 在最后那把锁里重查停止输入（`halted`、`parent_exited`）之后才校验画面；所有 `post_stop` 都经过 `device.post_stop_unless_lift_queued`（有排队中的抬起就不停止任务器，`_halt_unconfirmed` 原来就这样，会话的画面尺寸停止和游戏退出停止现在也这样）；隔离测试的 AST 检查不许导入 `main`，外部导入只许标准库、`maa`、`cv2`、`numpy`。
 
+14. **Codex 第二轮**：`post_stop_unless_lift_queued` 在输入锁里一步完成「查排队中的抬起、停止任务器」（手势从预留到清理、设备确认一直持有这把锁，`keep_queue` 也在锁里设标志；`Tasker.post_stop` 只是投递，不等框架，所以持锁不会死锁），别的线程的停止要等手势出结果：抬起确认了才停，抬起还排着就不停。`_frame_still_valid` 也比较输入数（`not predates_input(frame)`），两帧决策的决定帧和确认帧都必须在上一次输入之后截（发送锁里对确认帧的检查保留）；P4 里用它判断旧帧的地方（例如 `account.Binding.valid`）因此在任何输入之后都会作废、要重新确认。点击和滑动的截止时间改在 `measure("input.action")` 里面、紧挨着 `run_action_direct` 取样（`_ExpiredBeforeSend` 走未发送的清理：记 `cancelled`、放开预留、不计入输入数、记 `confirm.elapsed`）；文字输入的检查后面只有两句内存操作就是 `post_input_text`，手势的最后一次检查在 `gesture._send_steps` 里第一个 `post_touch_down` 之前（原来就是）。`AndroidEvidence.republish` 不做任何事（上游的会去 `debug/on_error/` 找、经上游写入器写 `debug/messages/`）。没有 `tasker` 的回调先判断，不继承外层会话；消息记录的 `action` 字段也打码。隔离测试的子进程把上游的 `message_log.write_message`、`diagnostics.write_message`、`FailureEvidence.save/republish` 换成记录并抛错的函数，结束时要求一次都没被调；AST 白名单里去掉了 `message_log`。
+
 ## 6. 数据根布局和设备锁
 
 数据根以下的布局不变，相对路径命名在 `android/device.py`：`ANDROID_INPUT_DIR = config/android-input`（`owner.lock`、`touch.json`、`stop.request`）、`ACCOUNTS_DIR = config/android/accounts`、`ANDROID_CONFIG_DIR = config/android`、`INPUT_LOG = logs/android-input.jsonl`。
@@ -178,9 +180,9 @@
 | 文件 | 来源 | 数目 |
 | --- | --- | --- |
 | `scripts/test_android_backend.py` | 旧同名文件，去掉任务分档、能力表、电脑后端、旧任务（月卡、商城、邮件）的测试 | 90 |
-| `scripts/test_android_actions.py` | 旧同名文件，去掉 `resource_android/` 和框架的测试（P3）、电脑分支的测试；加 `NoPointerAfterTapTests` | 70 |
-| `scripts/test_android_gesture.py` | 旧同名文件，去掉电脑后端的子进程检查；加父进程退出时提前抬起 | 47 |
-| `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径、父进程看门狗、菜单 UID 掩码、Codex 第一轮 | 53 |
+| `scripts/test_android_actions.py` | 旧同名文件，去掉 `resource_android/` 和框架的测试（P3）、电脑分支的测试；加 `NoPointerAfterTapTests`、`InterveningInputTests` | 71 |
+| `scripts/test_android_gesture.py` | 旧同名文件，去掉电脑后端的子进程检查；加父进程退出时提前抬起 | 49 |
+| `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径、父进程看门狗、菜单 UID 掩码、Codex 第一、二轮 | 57 |
 | `scripts/test_android_isolation.py` | 新（设计 2.3）：子进程走核心路径、模块集合、写到哪里、AST 白名单、只有运行时发输入、不接遥测 | 9 |
 | `scripts/test_android_dispatch.py` | P1，`agent_main` 现在登记了只读检查；框架日志目录 | 15 |
 
