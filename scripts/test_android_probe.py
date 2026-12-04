@@ -747,6 +747,9 @@ class GuardedTapTests(unittest.TestCase):
 
     def assert_no_ocr_text(self, *texts):
         written = self.stdout + self.stderr + self.log_text() + (self.out / probe.ATTEMPTS_FILE).read_text("utf-8")
+        # Timestamps the tool writes (frame file names, ISO times, elapsed milliseconds) are not OCR text, but at the
+        # wrong time of day they contain a short number like "100" (Windows CI at 10:06 UTC wrote "...-100620-...").
+        written = re.sub(r"\d{8}-\d{6}-\d{3}|\d{4}-\d{2}-\d{2}T[\d:.]+[+-]\d{2}:\d{2}|\"elapsed_ms\": [\d.]+", "", written)
         for text in (SECRET, *texts):
             self.assertNotIn(text, written)
 
