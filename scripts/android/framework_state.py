@@ -4,8 +4,8 @@ The tests that run the real nodes and OCR in a fresh interpreter (``FRAMEWORK_CH
 append ``CHILD`` to their child script; it writes one ``FRAMEWORK_STATE {...}`` line to the child's stderr (never to
 stdout, whose last line is the test's JSON). ``describe(stderr)`` turns that line into the text an assertion's ``msg``
 carries, so a run where every frame reads as "unknown" says whether the bundles were there and loaded, whether the
-OCR model files were found (and whether they are real files or Git LFS pointers), and whether the controller and
-the tasker were initialised. Nothing here changes what the tests check.
+OCR model files were found (and whether they are real files or Git LFS pointers). It reads files only and never
+calls into the framework (a native call at the end of a child once hung a macOS CI run). Nothing here changes what the tests check.
 """
 from __future__ import annotations
 
@@ -35,26 +35,9 @@ def _framework_state():
                     files[path.relative_to(ocr).as_posix()] = [path.stat().st_size,
                                                                head.startswith(b"version https://git-lfs")]
             state["ocr"][bundle.name] = files  # name: [bytes, is a Git LFS pointer]
-    try:
-        from maa.controller import Controller as _Controller
-        from maa.resource import Resource as _Resource
-        from maa.tasker import Tasker as _Tasker
-        for name, value in sorted(globals().items()):
-            if isinstance(value, (_Resource, _Controller, _Tasker)) and getattr(value, "_handle", True) is None:
-                state[name] = "destroyed"  # freed by the test itself (a native call on it would be unsafe)
-            elif isinstance(value, _Resource):
-                state[name] = {"loaded": _flag(value.loaded), "nodes": len(_flag(value.node_list))}
-            elif isinstance(value, _Controller):
-                state[name] = {"connected": _flag(value.connected)}
-            elif isinstance(value, _Tasker):
-                state[name] = {"inited": _flag(value.inited)}
-    except Exception as error:  # the state is for a message only
-        state["error"] = repr(error)
+    # No call into the framework here: a native call on an object the test has already released (or a binding
+    # that blocks at exit) once hung a macOS CI run; the file-system facts above are what a load failure shows.
     _sys.stderr.write("FRAMEWORK_STATE " + _json.dumps(state, ensure_ascii=True, default=repr) + "\n")
-
-
-def _flag(value):
-    return value() if callable(value) else value  # a property in one binding version, a method in another
 
 
 try:

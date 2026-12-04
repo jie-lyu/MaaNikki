@@ -70,7 +70,8 @@ jobs:
           failed=""
           for test in scripts/test_android_*.py; do
             echo "== $test"
-            .venv/bin/python -B "$test" || failed="$failed $test"
+            # A 15-minute limit per suite, so a hang fails with the suite's name instead of the job's 60 minutes.
+            perl -e 'alarm shift; exec @ARGV' 900 .venv/bin/python -B "$test" || failed="$failed $test"
           done
           if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
       - name: Android front-end tests

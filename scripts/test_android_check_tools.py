@@ -295,6 +295,12 @@ class FrameworkStateTests(unittest.TestCase):
         self.assertEqual(state["ocr"]["resource"]["det.onnx"][1], True)  # a Git LFS pointer, not a model
         self.assertEqual(state["ocr"]["resource"]["keys.txt"], [4, False])
 
+    def test_the_child_never_calls_into_the_framework(self):
+        # A native call on objects a test had already destroyed (the replay test frees its tasker, resource and
+        # controller) hung a macOS CI run for an hour; the reporter reads files only.
+        self.assertNotIn("maa", framework_state.CHILD.replace("MAAFW_BINARY_PATH", ""))
+        self.assertNotIn("globals()", framework_state.CHILD)
+
     def test_a_closed_stderr_does_not_change_the_childs_exit(self):
         code = 'import sys; print("ok"); sys.stderr.close()' + framework_state.CHILD
         with tempfile.TemporaryDirectory() as folder:
