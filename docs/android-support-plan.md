@@ -40,6 +40,17 @@
   4. 风险 254（切到 Adb 标签页自动连接）：要不要处理，问协调者，因为要改上游文件。
   5. 没见过的画面（奇迹之旅和每日灵感的奖励层、星海 0 分）等有真实可领取的那天被动验证，不需要专门安排。
   6. 大的一块：3.0 上的走路和星海路线。先做一次只截图的普查，再按阶段 E 的手势基础设施重新测量。不在本次任务里。
+- **macOS CI 挂起（2026-12-05，`c660b532`，协调者派的代理修的）**：
+  - **症状**：P6 之后，macOS 的 Android 套件步骤多次挂到 60 分钟作业上限，没有日志。单文件 alarm 和步骤超时都结束不了它，说明有一个 runner 杀不掉的进程。
+  - **原因是假设，不是确诊**：真框架测试子进程原来走 MaaFramework 的默认设备，在 macos-15-intel 上就是 ONNX Runtime 的 WebGPU/Metal，用的是虚拟 GPU。一次 `sample` 栈显示它卡在 GPU 队列和 IOKit 调用上，和症状吻合。之前「每帧 unknown」的偶发可能也是它。
+  - **处理**：
+    - 测试一律 `resource.use_cpu()` / `cpu=True`，由 `scripts/android/check_cpu_inference.py` 守住；设备工具（probe、replay、runner 等）保持默认设备。
+    - macOS 套件改由 `scripts/android/ci_suites.py` 逐文件运行：每个文件独立进程组，420 秒上限，资源守卫，150 秒快照，分 4 段，每段后上传 artifact `android-suites-macos-*`。
+    - Windows 工作流不用 `ci_suites.py`，因为它依赖 POSIX 进程组。
+    - Codex 审查之后的那一轮修正没有再审，靠单元测试和四次 CI 运行覆盖。
+  - **再挂时怎么查**：下载这些 artifact，看最后一个开始的文件、它的心跳行、`*-slow.txt` / `*-timeout.txt` 里的进程表，以及 `*-sample-<pid>.txt` 里的原生栈（找 Metal、IOConnectCallMethod、dawn）。只有前面几段的 artifact 时，挂住的就是下一段。
+  - **第十五任变基后核对过**：本机 CPU 和默认两条推理路径上，10 个真框架测试文件的 3258 次识别，命中、框和 OCR 文字都相同；OCR 分数最大差 0.00027；模板和颜色匹配逐位相同（两边都是 OpenCV），所以今晚加的奇迹之旅第二模板、星海拾光指针都不受影响。UID 裁块的读数相同。
+  - **离阈值近的**（两条路径一样）：兑换码「弹窗横幅」帧上 ModalClose 是 0.8951，阈值 0.9；奇迹之旅三个快捷入口点击检查最小余量 +0.0044，阈值 0.995。
 - **本机和设备的注意事项**：
   - 探针默认的 netcat 截图在这台机器上会卡在 MaaFramework 截图测速的 `accept()`，对 SIGTERM 没有反应，只能 SIGKILL（推测和模拟器里开着 shadowsocks 有关，没有核实）；探针一律加 `--screencap gzip`。运行器只用 RawWithGzip，不受影响。
   - 02:47 按规则做过一次 `adb kill-server`：原来占着 5037 的是 AndroMeld 的 adb，现在是 homebrew 的 adb 1.0.41。
@@ -1220,6 +1231,8 @@ Windows 打包现在复制整个 `agent/`，只排除 `agent/host/macos`（`scri
 256. **一个还开着的旧 Web UI 页面，会在客户端重启后把它内存里的配置写回（P7 界面查看，上游行为，记录）**：停机时改过的配置文件会被覆盖。另外，配置里缺 `interfaceTaskSnapshot` 时所有任务都标成「NEW」，点添加任务面板的「收起」会触发一次保存。验收时只在配置文件里准备实例，客户端重启前先关掉所有页面。
 
 257. **列表里还勾着的特殊任务（如「倒计时」）让整批安卓任务开始不了（P7 措辞审查时发现，记录）**：从电脑端换成 Adb 的实例，列表里勾着的特殊任务能通过客户端的兼容过滤，安卓槽的 `batch_refusal`（`android_run.rs`）按设计整批拒绝，有效的安卓任务也一起不跑。后果是安全的：拒绝，什么都不发出。预览包说明里已提醒用户先取消勾选。要不要在前端先过滤掉，以后再定。
+
+258. **几个测试在检出目录和临时目录上用 `cv2.imread`/`imwrite`（P7 Windows 假设审查，记录）**：位置在 `test_android_daily.py` 约 90 行、`dig` 约 1330 行、`monthly` 约 901 行、`replay` 约 837 行；这几行已经推送过（`c3a8d164`、`b4fdc42b`）。路径里有非 ASCII 字符时 OpenCV 会读写失败，`imwrite` 的返回值也没有检查。托管 runner 的路径都是 ASCII，所以 CI 碰不到。要修就改成 `imdecode`/`imencode` 读写字节。
 
     **P5 客户端槽还要做的（P2 Codex 第一轮第 1 条的调查结论）**：（1）客户端把 agent 的标准输出和标准错误写进 `<数据目录>/debug/mxu-agent-<序号>-<pid>.log`（`maa_agent.rs` 的 agent 启动处，`get_logs_dir()`），收集器会取它的尾部；安卓槽启动 agent 时要把输出写到 `logs/android/` 下（安卓 agent 打印的回溯已打码，但框架自己的控制台输出没有）。（2）客户端进程里的 MaaFramework 以 `maa_init` 的用户路径（数据目录）初始化，它自己的 `maafw.log` 在 `<数据目录>/debug/` 下，安卓这一轮的识别（含 OCR 原文）也记在那里；槽要么给这一轮的框架日志换目录，要么在安卓运行期间不让收集器取它（要和上游商量的地方）。（3）前端的 `mxu-tauri` 日志也在 `debug/`，界面收到的安卓消息是打过码的文本。（4）客户端「清理日志」会删 `logs/` 下的散文件（含 `logs/android-input.jsonl`）和子目录，存储配额不管 `logs/android/`；槽要决定这两件怎么处理。（5）（Codex P2 第二轮）agent 的原始标准输出和标准错误还经 Rust 的 `info!`/`warn!` 写进 `debug/mxu-tauri.log`，并广播给 WebSocket 订阅者（`maa_agent.rs` 约 566、603 行的读取线程，245 行的 `emit_agent_output`）；之后一次桌面失败可以经收集器的日志前导（`task_diagnostics.rs` 约 553 行）带上之前的安卓行。槽要在这些复制之前把安卓 agent 的输出改道或打码。（6）（Codex P2 第二轮）客户端以共用的数据目录初始化 MaaToolkit，5.16.1 的 `save_on_error` 默认开启：安卓流水线失败、有缓存的帧时，客户端的框架会把截图写进 `debug/on_error/*.png`，重叠的桌面失败可能选中它，而上传器只涂黑桌面的 UID 区（`diagnostic_images.rs`）。槽要在安卓运行期间隔离或关闭客户端的错误截图，和框架文本日志一样。
 
