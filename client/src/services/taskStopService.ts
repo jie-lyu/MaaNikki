@@ -44,6 +44,16 @@ export function watchedAndroidStart(): string | undefined {
   return androidStartStops.keys().next().value;
 }
 
+/**
+ * Android compensations (the fresh stop after a start reply, with its cleanup) still pending, by instance, whatever
+ * controller the instance has selected since: every start of that instance waits until it settles.
+ */
+const androidCompensations = new Map<string, Promise<boolean>>();
+
+export function androidCompensationPending(instanceId: string): boolean {
+  return androidCompensations.has(instanceId);
+}
+
 /** A stop of this instance (including an Android compensating stop and its cleanup) has not settled yet. */
 export function androidStopPending(instanceId: string): boolean {
   return stopPromises.has(instanceId);
@@ -83,6 +93,12 @@ export const EXPLORATION_BUSY = '辅助功能正在运行：安卓任务不会�
  * of the instance's selection (a tab-config import) does not change how its end is reported.
  */
 const androidRunStarts = new Map<string, boolean>();
+/** Android runs: the display name of each selected task, by selected_task_id (task IDs exist only for posted tasks). */
+const androidRunNames = new Map<string, Record<string, string>>();
+
+export function noteAndroidRunNames(instanceId: string, names: Record<string, string>): void {
+  androidRunNames.set(instanceId, names);
+}
 
 export function noteRunStarts(
   instances: ReadonlyArray<{ id: string; isRunning: boolean }>,
@@ -101,7 +117,9 @@ export function noteRunStarts(
  */
 export function androidRunEnd(instanceId: string, name: string): { title: string; content: string } | null | undefined {
   const adb = androidRunStarts.get(instanceId) ?? instanceSelectsAdb(instanceId);
+  const names = androidRunNames.get(instanceId);
   androidRunStarts.delete(instanceId);
+  androidRunNames.delete(instanceId);
   if (!adb) return undefined;
   const state = useAppStore.getState();
   const overall = state.instanceTaskStatus[instanceId];
@@ -109,6 +127,7 @@ export function androidRunEnd(instanceId: string, name: string): { title: string
   const tasks = state.instances.find((item) => item.id === instanceId)?.selectedTasks ?? [];
   const mapping = Object.entries(state.maaTaskIdMapping[instanceId] ?? {});
   const label = (selectedId: string) => {
+    if (names?.[selectedId]) return names[selectedId];
     const maaTaskId = mapping.find(([, id]) => id === selectedId)?.[0];
     const task = tasks.find((item) => item.id === selectedId);
     return (maaTaskId !== undefined ? state.taskIdToName[Number(maaTaskId)] : undefined) ??
@@ -191,8 +210,10 @@ export async function stopInstanceTasks(instanceId: string, options: StopOptions
     // One pending operation with the earlier stop and the cleanup: a new start of this instance waits for it.
     const combined: Promise<boolean> = stopAgainWhilePending(instanceId, existing).finally(() => {
       if (stopPromises.get(instanceId) === combined) stopPromises.delete(instanceId);
+      if (androidCompensations.get(instanceId) === combined) androidCompensations.delete(instanceId);
     });
     stopPromises.set(instanceId, combined);
+    androidCompensations.set(instanceId, combined);
     return combined;
   }
   if (existing) {
@@ -203,8 +224,8 @@ export async function stopInstanceTasks(instanceId: string, options: StopOptions
 
 /**
  * The fresh stop of an Android start while an earlier stop is pending: the backend stop is sent now; once the earlier
- * stop has settled, the run is waited for and cleaned up unless the earlier stop already did. A new start of the
- * instance is refused until this settles (androidStopPending), so nothing here can reach a later run.
+ * stop has settled, the run is waited for and cleaned up unless the earlier stop already did. Any new start of the
+ * instance is refused until this settles (androidCompensationPending), so nothing here can reach a later run.
  */
 async function stopAgainWhilePending(instanceId: string, earlier: Promise<boolean>): Promise<boolean> {
   log.info(`[task-stop#${instanceId}] 再次发送停止（之前的停止还没返回）`);

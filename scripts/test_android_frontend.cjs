@@ -558,8 +558,10 @@ function toolbarHarness({ instances, active, selected, tasks = [], pretask = [],
   const startScheduled = (id) => triggers.schedule(store.state.instances.find((i) => i.id === id), 'policy', '08:00');
   /** The stop hotkey (F11 or the configured one), through the toolbar's own handler. */
   const stopHotkey = () => handlers['mxu-stop-tasks']({ detail: { source: 'hotkey', combo: 'F11' } });
+  /** React renders again after a store change (the start reads the selection captured by the render). */
+  const rerender = () => toolbar.Toolbar({ showAddPanel: false, onToggleAddPanel() {} });
   return {
-    store, calls, logs, during, stopper, backend, published, startScheduled, stopHotkey, exploration: real,
+    store, calls, logs, during, stopper, backend, published, startScheduled, stopHotkey, rerender, exploration: real,
     kinds: () => calls.map(([kind]) => kind),
   };
 }
@@ -729,6 +731,57 @@ test('the compensating stop and its cleanup hold off a restart, so its stops rea
   await settle();
   assert.equal(h.backend.run, 2);
   assert.deepEqual(stopper.reached, [1, 1], 'no stop reached run 2');
+});
+
+test('a pending Android compensation holds off every start of the instance, also on Mac (Codex r2 #4: runs 1,1,2)', async () => {
+  const tasks = [{ id: 'A-1', taskName: 'mailbox', enabled: true }, { id: 'A-2', taskName: 'daily', enabled: true }];
+  const h = toolbarHarness({ instances: [inst('A', { tasks })], active: 'A', selected: { A: 'nikki_android' } });
+  const { stopper } = h;
+  stopper.stop.released = false;
+  let earlier;
+  h.during.afterSubmit = async () => { earlier = stopper.service.stopInstanceTasks('A'); };
+  assert.equal(await h.startScheduled('A'), true);  // Android run 1
+  await settle();
+  assert.deepEqual(stopper.reached, [1, 1]);
+  stopper.stop.releaseNext();
+  assert.equal(await earlier, true);
+  h.during.afterSubmit = async () => {};
+  h.store.setState((s) => ({ selectedController: { ...s.selectedController, A: 'mac' } }));  // switched to Mac
+  h.rerender();
+  assert.equal(await h.startScheduled('A'), false, 'the Mac start waits for the Android compensation');
+  assert.equal(h.backend.run, 1);
+  stopper.stop.releaseNext();
+  await settle();
+  assert.equal(stopper.service.androidCompensationPending('A'), false);
+  stopper.stop.released = true;
+  assert.equal(await h.startScheduled('A'), true, 'Mac run 2');
+  await settle();
+  assert.equal(h.backend.run, 2);
+  assert.equal(h.calls.filter(([kind]) => kind === 'startTasks').pop()[2].controllerInfo.type, 'MacOS');
+  assert.deepEqual(stopper.reached, [1, 1], 'only run 1 was stopped');
+});
+
+test('a desktop instance without an Android compensation starts as before', async () => {
+  const h = toolbarHarness({ instances: [inst('W', { tasks: DAILY('W') })], active: 'W', selected: { W: 'win' } });
+  assert.equal(h.stopper.service.androidCompensationPending('W'), false);
+  assert.equal(await h.startScheduled('W'), true);
+});
+
+test('Android run names are captured by selected_task_id: a refused first post does not shift them (Codex r2 #5)', async () => {
+  const tasks = [{ id: 'A-1', taskName: 'mailbox', enabled: true, customName: 'First' },
+    { id: 'A-2', taskName: 'mailbox', enabled: true, customName: 'Second' }];
+  const h = toolbarHarness({ instances: [inst('A', { tasks })], active: 'A', selected: { A: 'nikki_android' } });
+  assert.equal(await h.startScheduled('A'), true);
+  // The backend posted only the second task (ID 11); the toolbar's positional naming gave ID 11 the first name.
+  h.store.setState((s) => ({
+    instanceTaskStatus: { ...s.instanceTaskStatus, A: 'Failed' },
+    instanceTaskRunStatus: { A: { 'A-1': 'failed', 'A-2': 'failed' } },
+    maaTaskIdMapping: { A: { 11: 'A-2' } },
+    taskIdToName: { 11: 'First' },
+  }));
+  const end = h.stopper.service.androidRunEnd('A', 'A');
+  assert.equal(end.title, 'MaaNikki：2 个任务未完成');
+  assert.match(end.content, /未完成：First、Second$/);
 });
 
 function startArgs(h) {

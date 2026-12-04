@@ -67,9 +67,11 @@ import {
 import { scheduleService } from '@/services/scheduleService';
 import {
   EXPLORATION_BUSY,
+  androidCompensationPending,
   androidStartRefusal,
   androidStopPending,
   controllerForRun,
+  noteAndroidRunNames,
   stopInstanceTasks,
   watchAndroidStart,
   watchedAndroidStart,
@@ -439,6 +441,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       ) {
         return failStart(t('taskList.autoConnect.alreadyRunning'));
       }
+      // The Android compensating stop of this instance's last run (and its cleanup) is still pending: any controller.
+      if (androidCompensationPending(targetId)) return failStart('上一次停止还没结束，请稍候再开始。');
 
       activeStartInFlight = true;
       // Android emulator only: watches for a stop of this instance until the start has returned.
@@ -1400,6 +1404,15 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         // 任务可能在 startTasks 返回前就瞬时结束，先启动全局回调缓存再提交。
         await startGlobalCallbackListener();
 
+        if (androidWatch) {
+          // Names by selected_task_id: the backend returns IDs only for the tasks it could post.
+          noteAndroidRunNames(targetId, Object.fromEntries(runnableTasks.map(({ selectedTask, taskDef, specialTask }) => [
+            selectedTask.id,
+            selectedTask.customName ||
+              (specialTask && taskDef.label ? t(taskDef.label) : resolveI18nText(taskDef.label, translations)) ||
+              selectedTask.taskName,
+          ])));
+        }
         backendStartAttempted = true;
         const startedTaskIds = await maaService.startTasks(
           targetId,
