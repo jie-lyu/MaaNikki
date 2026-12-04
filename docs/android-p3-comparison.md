@@ -2,12 +2,12 @@
 
 [设计文档](android-on-upstream-design.md) · [计划文档](android-support-plan.md) · [P2 逐方法对照](android-p2-method-map.md)
 
-这是 P3（资源和工具）的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读：逐行对照只经 Git 读它（`git ls-tree`、`git cat-file`），离线回放跑的是 `git archive` 解出来的副本 `/tmp/p3-old`；旧工作目录前后 `git status --short --ignored` 完全相同）。本文按 Codex 第一轮审查（`bcde2d4b..82988244`，七条立即修、四条记录）修过之后重新生成。按设计第 5 节，P3 只审机械证据：导入归一后的逐行对照、旧新离线回放结果相同、测试通过，加上真正新写的部分。
+这是 P3（资源和工具）的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读：逐行对照只经 Git 读它（`git ls-tree`、`git cat-file`），离线回放跑的是 `git archive` 解出来的副本 `/tmp/p3-old`；旧工作目录前后 `git status --short --ignored` 完全相同）。本文按 Codex 第一轮审查（`bcde2d4b..82988244`，七条立即修、四条记录）和窄审（`82988244..4b1a8d20`，七条；按协调者的范围裁剪，第 5 条没修，记为风险 183）修过之后重新生成。按设计第 5 节，P3 只审机械证据：导入归一后的逐行对照、旧新离线回放结果相同、测试通过，加上真正新写的部分。
 
 ## 结论
 
 - **意料之外的不同：没有。** `scripts/android/compare_port.py --step P3` 报告的每一处剩余差异都属于下面第 2 节列出的有意改动。
-- **离线回放：88 张 3.0 帧，88 张相同，0 张不同，0 张跳过**；两边每张帧都是有效的分类（没有异常，画面、理由、标题、目标框齐全，7 个命名动作各有一个有效的计划点击或拒绝），画面分类、每个目标框、分类理由和页面标题（这两样只在内存里比，不落盘）、7 个命名动作的计划点击（共 616 个）旧栈和新分支完全一致。内存峰值：旧 991 MB、新 989 MB（上限 3 GB）。
+- **离线回放：88 张 3.0 帧，88 张相同，0 张不同，0 张跳过**；两边每张帧都是有效的分类（没有异常，画面、理由、标题、目标框齐全，7 个命名动作各有一个有效的计划点击或拒绝），画面分类、每个目标框、分类理由和页面标题（这两样只在内存里比，不落盘）、7 个命名动作的计划点击（共 616 个）旧栈和新分支完全一致。内存峰值：旧 923 MB、新 989 MB（上限 3 GB）。
 - **推迟到 P4 的工具**：`move_frames.py`、`teleport_frames.py`（它们读的 `android.move`、`android.minimap`、`android.teleport`、`android.crystal_route` 是 P4 的模块）。
 
 ## 1. 怎么对照
@@ -17,7 +17,7 @@
 `scripts/android/compare_port.py` 有两张表：
 
 - 旧的一边只经 Git 读（`--old-repo <orange-spider> --old-rev 5fee6e53`：`git ls-tree` 定清单、`git cat-file` 取内容），新的一边是本分支 `git ls-files` 列出的文件（读工作区）。所以清单两边都是跟踪的文件：没跟踪的、缓存文件进不来，跟踪的一个也不会漏。
-- 归一的范围（第一轮审查第 4 条之后）：**资源 JSON、Markdown、图片和其他非 Python 文件逐字节比，不做任何改名。** Python 文件里，`IMPORT_RENAMES` 只作用在导入行上（P2 方法对照第 1 节的改名：`host.android` → `android`，`from host import …` → `android.device`/`android.target`，`app_paths` → `android.paths`，`task_control` 的名字 → 安卓会话的名字，`performance.record`、`message_log.redact`，脚本搬家后的模块名）；`DOC_RENAMES` 只作用在注释和文档字符串里（用 `tokenize` 和 `ast` 找；同样的改名加上脚本路径、`MAANIKKI_DATA_ROOT` → `MAANIKKI_DATA_DIR`、`MaaNikki_AndroidCheck` → `MaaNikki_Android_Check`）；此外只有每个文件对自己列出的 `call_sites`，每条是一个明确的调用点或字段（例如测试里的 `patch("host.android.minimap.…")`、运行器测试里的入口名 `"MaaNikki_AndroidCheck"`、开发目录的 `parents[1]`）。代码里其余的字符串一律不改，所以代码里改了一个字符串一定会显示出来。报告里每个文件写明三类改名各改了多少行。
+- 归一的范围（第一轮审查第 4 条之后）：**资源 JSON、Markdown、图片和其他非 Python 文件逐字节比，不做任何改名；字节不同就是「不同」**（窄审第 4 条之后，换行符和文件末尾的换行也算，差异里用 `[CRLF]`、`[no newline at end]` 标出）。 Python 文件里，`IMPORT_RENAMES` 只作用在导入行上（P2 方法对照第 1 节的改名：`host.android` → `android`，`from host import …` → `android.device`/`android.target`，`app_paths` → `android.paths`，`task_control` 的名字 → 安卓会话的名字，`performance.record`、`message_log.redact`，脚本搬家后的模块名）；`DOC_RENAMES` 只作用在注释和文档字符串里（用 `tokenize` 和 `ast` 找；同样的改名加上脚本路径、`MAANIKKI_DATA_ROOT` → `MAANIKKI_DATA_DIR`、`MaaNikki_AndroidCheck` → `MaaNikki_Android_Check`）；此外只有每个文件对自己列出的 `call_sites`，每条是一个明确的调用点或字段（例如测试里的 `patch("host.android.minimap.…")`、运行器测试里的入口名 `"MaaNikki_AndroidCheck"`、开发目录的 `parents[1]`）。代码里其余的字符串不改。已知的局限（风险 183，窄审第 5 条，没修）：这三类改名按整行而不是按精确的语法片段作用，构造的输入（例如赋给变量的多行字符串里恰好有一行以 `from host.android import` 开头）可能让工具把一处改动报成「归一后相同」或反过来；P3 的真实数据另有独立核对。报告里每个文件写明三类改名各改了多少行。
 - `PAIRS`：文件对（旧路径、新路径、属于哪一步、该对自己的改名）。目录对按相对路径逐个文件比，图片按字节比。P4 往里加页面模块即可复用。
 
 归一之后仍不同的行逐条列出（旧行号、新行号）。完整输出见附录；重写的三个文件（叠加文件、接口合成、叠加测试）不列逐行差异，按新代码审。
@@ -28,7 +28,7 @@
 python3 -I scripts/android/compare_port.py --old-repo <orange-spider> --old-rev 5fee6e53 --step P3
 ```
 
-未知的 `--step`、选出来是空的、或者表里的某一对两边都没有跟踪的文件，都报错退出。
+未知的 `--step`、选出来是空的、表里的某一对两边都没有跟踪的文件、或者选出来的所有文件对里没有一个文件两边都有（什么都没比，窄审第 6 条），都报错退出。报告写明两边都有、真正比较过的文件数：P3 是 152 个。
 
 汇总（和修之前相同）：154 个文件里 137 个逐字节相同（`resource_android/` 41 个中 36 个，含全部 26 张图和 `catalog.json`；`scripts/fixtures/android/` 100 个全部；`replay.py`），2 个归一后相同（`fresh_check.py`、`account_frames.py`），13 个不同，1 个只在旧栈（`android_check.json`），1 个只在新分支（`android_entries.json`）。
 
@@ -36,7 +36,7 @@ python3 -I scripts/android/compare_port.py --old-repo <orange-spider> --old-rev 
 
 `scripts/android/replay_compare.py`：旧栈的代码（`/tmp/p3-old`，带 `maafw` 链接）和新分支各起一个子进程，**一个跑完再跑另一个**，前台，各自用自己的 `scripts/android/replay.py`（整个回放一个识别器，内存上限 3 GB，每边 360 秒的时限），对每张帧做和 `probe.py screen --frame` 一样的分类（`probe.android_screen`：画面、目标框，以及每个命名动作会点哪里或为什么拒绝）。页面标题不在 `android_screen` 的输出里，子进程记下同一次 `read_screen` 的结果，把标题也拿出来比。两个子进程的输出只在父进程内存里比较；写到 `.build/p3/` 的只有帧的序号、画面类型、目标名和框、每个动作的点击点/键名/是否完成或「拒绝」，并先过安卓的 UID 打码（`android.account.scrub`）；差异报告里该是坐标的地方不是坐标就写占位符。分类理由、拒绝理由、页面标题可能引用识别出的文字，只比较、不写、不打印；帧按排序后的序号称呼，不写路径。
 
-判定规则（第一轮审查第 1、2 条之后）：两边都是有效分类（没有异常；画面、理由、标题是字符串；目标是框的映射；`android.actions.ACTIONS` 的每个命名动作恰好各有一个有效的计划点击或拒绝）而且各项都相等，才算相同；任何一张帧有异常、分类无效、只有一边分类了、或者有差异，退出码 1。帧的路径在起子进程之前解析成绝对路径；没有帧、某一边一张都没分类（全跳过）、子进程的记录对不上它的收尾计数（序号重复、越界、条数不对），退出码 2。「比较的计划点击」只数两边都有效、真的比较过的帧。
+判定规则（第一轮审查第 1、2 条和窄审第 2、3 条之后）：两边都是有效分类（没有异常；画面、理由、标题是字符串；目标是框的映射，每个框是四个有限的数；点击是两个有限的数（一个点），或者四个（小地图那一下给的是点击区域）；`android.actions.ACTIONS` 的每个命名动作恰好各有一个有效的计划点击或拒绝）而且各项都相等，才算相同；任何一张帧有异常、分类无效、只有一边分类了、或者有差异，退出码 1。帧的路径在起子进程之前解析成绝对路径；没有帧、某一边一张都没分类（全跳过）、子进程的记录对不上它的收尾计数（序号重复、越界、条数不对、计数不是整数或是布尔值、收尾记录之后还有记录），退出码 2。「比较的计划点击」只数两边都有效、真的比较过的帧。
 
 帧：旧工作目录 `.build/android/account2/` 下 2026-12-01 的八个 3.0 会话（`s20261201`、`s2-20261201`、`s3-20261201`、`s3b`–`s3f`）里的全部 PNG，不含 `view/`（涂黑的副本）和 `uid/`（裁图），共 88 张。帧原地读，不复制、不入库。
 
@@ -50,7 +50,7 @@ python3 -I scripts/android/compare_port.py --old-repo <orange-spider> --old-rev 
 | 跳过（不是 16:9） | 0 |
 | 画面分布（新） | 大世界 36、页面 44、认不出 7、重复登录提醒 1 |
 | 比较的计划点击 | 616（88 × 7 个命名动作） |
-| 内存峰值 | 旧 991 MB、新 989 MB |
+| 内存峰值 | 旧 923 MB、新 989 MB |
 | 退出码 | 0 |
 
 说明：旧栈这边用的是旧栈自己的 `resource/`（与上游 v0.9.38 同步时的），新分支用上游 main 的 `resource/`；安卓代码按名字识别的 `resource/` 节点在这 88 张帧上给出的结果没有任何不同。这次回放只覆盖 P2 已经搬来的画面分类和命名动作（`android.actions`）；各任务页面的逻辑（P4）在 P4 再按同样的办法回放。
@@ -95,7 +95,7 @@ python3 -I scripts/android/compare_port.py --old-repo <orange-spider> --old-rev 
 2. 每个没有 `controller` 字段的上游任务（以及前置任务，目前没有缺的）补上 `["nikki_windows", "nikki_macos"]`；
 3. 追加叠加文件的控制器和任务；名字和上游重复、或者任务不是只限 `nikki_android`，就拒绝。
 
-第一轮审查之后另加：显式写成空列表的 `controller: []`（客户端当作不限制）和没有这个字段一样补上电脑端限制，任务和前置任务都是；上游接口和导入文件按客户端的 JSONC 规则读（注释、尾逗号，`client/src/utils/jsonc.ts` 用的 `jsonc-parser` 加 `allowTrailingComma`），其余格式错误仍然报错；`--out` 指向上游接口、任何一个导入文件或叠加文件（按解析后的路径，含链接、相对路径、`..`）时在打开输出之前就拒绝。
+第一轮审查之后另加：显式写成空列表的 `controller: []`（客户端当作不限制）和没有这个字段一样补上电脑端限制，任务和前置任务都是；上游接口和导入文件按客户端的 JSONC 规则读（注释、成员或元素之后的尾逗号，`client/src/utils/jsonc.ts` 用的 `jsonc-parser` 加 `allowTrailingComma`），其余格式错误（包括 `{,}`、`[,]`）仍然报错，测试也按 JSONC 读上游文件，并在导入文件里加注释和 `controller: []` 的副本上核对八个安卓任务仍然只在 `nikki_android` 下；`--out` 指向上游接口、任何一个导入文件或叠加文件（按解析后的路径，含链接、相对路径、`..`）时在打开输出之前就拒绝。
 
 同样的输入得到同样的字节。测试（`scripts/test_android_overlay.py`）：上游 `interface.json` 和它导入的 27 个文件前后逐字节相同；合成结果没有 `import`；在 `nikki_android` 下客户端会列出的任务恰好是八个安卓任务；八个安卓任务在 `nikki_windows`/`nikki_macos` 下都不列；每个上游任务按原顺序、原字段都在，只多了缺的 `controller`；展开规则在合成的导入文件上逐条核对；叠加文件重名、放宽控制器都被拒绝。
 
@@ -156,7 +156,7 @@ python3 -I scripts/android/compare_port.py --old-repo <orange-spider> --old-rev 
 
 **只复制旧代码写的记录文件**（第一轮审查第 3 条之后；清单取自旧栈 `5fee6e53` 的 `agent/host/android/`）：`config/android/monthly_layer_tap.json`（`monthly.py` 的 `LAYER_TAP_FILE`），和 `config/android/accounts/<键>/` 下的 `daily_pending.json`、`monthly_pending.json`（`daily.py`、`monthly.py` 的 `PENDING_NAME`）、`redeem_codes.json`（`redeem.py`）、`bell_attempts.json`（`crystal_route.py`），键必须是 16 位小写十六进制（`account.KEY_FORM`）。不复制、只计数的：每个记录旁边的锁文件（`<记录名>.lock`）和分账号之前的两个旧记录（`config/android/redeem_codes.json`、`bell_attempts.json`，属于不知道哪个账号，旧代码已经不读）。`config/android/` 下其他任何东西（帧、日志、临时文件、不认识的名字、不是账号键的文件夹、更深的文件夹）都让整次复制拒绝。不看 `config/android/` 以外的任何东西。
 
-写之前先全部检查：两个数据根不能重叠（相同、或一个在另一个里面），这一条在拿锁之前查；数据根本身、`config/`、`config/android/` 和下面的一切都不能是链接；目标已有同名记录且内容不同就整个拒绝（绝不覆盖，内容相同的不动），目标那边有链接也拒绝。复制时拿着目标的 `owner.lock`（有运行器或 agent 在用那个数据根就拒绝），拿锁之后重新检查一遍；每个文件先写临时名再改名；源目录只读，不在那里建锁文件。只打印数字（记录的文件夹名是账号键，能反推 UID）。只在合成的目录树上测过；**没有对真正的旧目录运行**，由协调者决定什么时候跑（建议先 `--dry-run`）。
+写之前先全部检查（窄审第 1 条之后）：两个数据根不能重叠（同一个目录、或一个在另一个里面），按文件系统的身份（`st_dev`/`st_ino`，查已存在的上级目录）判断，所以大小写不同的别名也算同一个目录；`config/android/` 的任何上级（包括数据根自己的上级，所以要传解析后的真实路径，例如 macOS 上 `/private/tmp` 而不是 `/tmp`）和下面的一切都不能是链接；要写的每个路径（每个记录、它的临时文件、目标的 `owner.lock`）的任何上级都不能是链接；这些都在拿锁之前查；临时文件用 `O_EXCL` 独占创建，已经有了就停下、不覆盖；目标已有同名记录且内容不同就整个拒绝（绝不覆盖，内容相同的不动）。测试另外核对源目录树在成功和每种拒绝之后逐字节、权限、修改时间都不变。复制时拿着目标的 `owner.lock`（有运行器或 agent 在用那个数据根就拒绝），拿锁之后重新检查一遍；每个文件先写临时名再改名；源目录只读，不在那里建锁文件。只打印数字（记录的文件夹名是账号键，能反推 UID）。只在合成的目录树上测过；**没有对真正的旧目录运行**，由协调者决定什么时候跑（建议先 `--dry-run`）。
 
 另外按第一轮的记录项，协调者同意改两个 P2 文件里的文字：`agent/android/check.py` 文档字符串里的入口名、`scripts/test_android_backend.py` 里检查动作测试夹具的入口名和节点名，都改成 `MaaNikki_Android_Check`（只改文字）。
 
@@ -169,6 +169,7 @@ python3 -I scripts/android/compare_port.py --old-repo <orange-spider> --old-rev 
 ## 附录：`compare_port.py --step P3` 的输出
 
 Summary: different: 13, identical: 137, identical after normalisation: 2, only in new: 1, only in old: 1
+Files compared on both sides: 152
 
 ### resource_android
 
