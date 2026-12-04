@@ -920,7 +920,7 @@ function notifierHarness(controller, { observedStart = false } = {}) {
     selectedController: { X: controller },
     instanceTaskStatus: { X: 'Running' },
     maaTaskIdMapping: { X: { 1: 's1', 2: 's2' } },
-    taskIdToName: { 1: '邮箱领取' },
+    taskIdToName: { 1: '邮箱检查' },
     runResultWebhook: 'https://example.invalid/push?t={title}&c={content}',
   });
   const pushes = [];
