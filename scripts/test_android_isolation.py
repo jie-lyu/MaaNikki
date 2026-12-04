@@ -89,9 +89,14 @@ os.environ["MAAFW_BINARY_PATH"] = str(root / "maafw")
 os.environ["MAANIKKI_DATA_DIR"] = str(data)
 os.environ["PI_CONTROLLER"] = json.dumps({"name": "nikki_android", "type": "Adb"})
 
-from android_dispatch import android_target
-assert android_target()
+from android_dispatch import controller_is_adb
+assert controller_is_adb()  # agent/main.py's Android entry also needs a supported host (macOS); CI runs elsewhere too
 import android.agent_main as agent_main
+try:
+    import fcntl  # noqa: F401
+except ImportError:  # Windows CI: owner.lock is injected (as in test_android_backend.py); macOS takes the real lock
+    patch("android.device.take_owner_lock", side_effect=lambda path: (
+        path.parent.mkdir(parents=True, exist_ok=True), SimpleNamespace(close=lambda: None))[1]).start()
 with patch("maa.agent.agent_server.AgentServer.register_custom_action", return_value=True):
     registered = agent_main.register_actions()
     from android.registration import android_action

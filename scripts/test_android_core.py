@@ -40,8 +40,8 @@ from android.gesture import DecisionExpired  # noqa: E402
 from android.runtime import AndroidRuntime  # noqa: E402
 from android.session import ForegroundChanged  # noqa: E402
 from android.target import UnsupportedInput  # noqa: E402
-from test_android_backend import (FOCUS_GAME, FOCUS_LAUNCHER, INFO, FakeShellController, FreshAndroidState,  # noqa: E402
-                                  android_run, register_probe)
+from test_android_backend import (FOCUS_GAME, FOCUS_LAUNCHER, HAS_FLOCK, INFO, FakeShellController,  # noqa: E402
+                                  FreshAndroidState, android_run, register_probe)
 
 UID = "123456789"  # the tests' fake game UID
 
@@ -507,7 +507,8 @@ class LayoutAndLockTests(FreshAndroidState):
         self.assertEqual(self.state.marker(), root / "config" / "android-input" / "touch.json")
         self.assertEqual(self.state.stop_request(), root / "config" / "android-input" / "stop.request")
         self.state.claim()
-        self.assertTrue((root / "config" / "android-input" / "owner.lock").is_file())
+        if HAS_FLOCK:  # elsewhere (Windows CI) the owner lock is injected and no file is made
+            self.assertTrue((root / "config" / "android-input" / "owner.lock").is_file())
         self.assertTrue(self.state.record_touch("Click", {"target": [1, 2]}, "sending"))
         self.assertTrue((root / "logs" / "android-input.jsonl").is_file())
         self.assertEqual(device.ACCOUNTS_DIR, ("config", "android", "accounts"))
@@ -516,6 +517,7 @@ class LayoutAndLockTests(FreshAndroidState):
                          root / "config/android/accounts/0123456789abcdef/r.json")
         self.assertEqual(device.ANDROID_CONFIG_DIR, ("config", "android"))
 
+    @unittest.skipUnless(HAS_FLOCK, "flock is macOS/POSIX only; Android hosts are macOS for now")
     def test_the_device_lock_is_one_fixed_host_path_whatever_the_environment(self):
         self.assertEqual(device.DEVICE_LOCK_PATH, Path("/tmp/maanikki-android.lock"))
         lock = self.data_root / "device.lock"
@@ -523,9 +525,8 @@ class LayoutAndLockTests(FreshAndroidState):
                 patch.dict(os.environ, {"TMPDIR": str(self.data_root / "tmp"), "MAANIKKI_DATA_DIR": "/elsewhere"}):
             held = device.take_device_lock()
             try:
-                if os.name != "nt":
-                    with self.assertRaises(UnsupportedInput):
-                        device.take_device_lock()  # another driver of the emulator is refused
+                with self.assertRaises(UnsupportedInput):
+                    device.take_device_lock()  # another driver of the emulator is refused
             finally:
                 held.close()
             device.take_device_lock().close()
