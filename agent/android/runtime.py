@@ -497,7 +497,8 @@ class AndroidRuntime:
             return state.halted or self.navigation_halted or state.stop_requested() or state.parent_exited
 
         def keep_queue():  # a lift is still queued behind a pending job: the tasker must not be stopped (it clears it)
-            state.lifts_outstanding = True
+            with state.lock:  # the lock post_stop_unless_lift_queued checks the flag under (already held here)
+                state.lifts_outstanding = True
         return self._dispatch_touch(self.GESTURE_ACTION, fields, None, source_frame,
                                     send=lambda: perform(self.controller, gesture, abort, keep_queue,
                                                          not_after),

@@ -955,6 +955,50 @@ class ReviewRound2Tests(GestureTestCase):
         self.assert_nothing_sent()
 
 
+
+class QueuedLiftStopTests(GestureTestCase):
+    """Review round 2 of P2, finding 1: a stop from another thread (the session's window-closed or frame-size stop)
+    during a gesture's cleanup waits for the gesture's outcome under the input lock, so it never clears a queued UP."""
+
+    def stop_from_another_thread_at(self, when, rt):
+        seen = {}
+
+        def start():
+            thread = threading.Thread(target=lambda: seen.setdefault(
+                "posted", device.post_stop_unless_lift_queued(rt.context.tasker)))
+            thread.start()
+            thread.join(0.2)
+            seen["waited"] = thread.is_alive()  # blocked behind the gesture's input lock
+            seen["thread"] = thread
+        self.clock.at(when, start)
+        return seen
+
+    def test_a_stop_during_the_cleanup_of_a_lift_still_queued_is_suppressed(self):
+        rt = self.runtime()
+        self.controller.delay = {0: 1.7}  # the DOWN takes 1.7 s: the cleanup's UP stays queued behind it
+        self.clock.at(.2, lambda: stop_requested(self.state))
+        seen = self.stop_from_another_thread_at(1.1, rt)  # inside the cleanup's polls (it gives up at 1.2 s)
+        with android_run(), self.assertRaises(device.InputUnconfirmed):
+            g.joystick_step(rt, self.frame, 270, 1, 1.5, not_after=LATER)
+        seen["thread"].join(5)
+        self.assertTrue(seen["waited"])
+        self.assertIs(seen["posted"], False)
+        self.assertTrue(self.state.lifts_outstanding)
+        rt.context.tasker.post_stop.assert_not_called()  # the queued UP survives
+        self.clock.sleep(1.0)
+        self.assertEqual(self.controller.held(), set())
+
+    def test_a_stop_during_a_gesture_that_lifts_goes_ahead_once_it_is_confirmed(self):
+        rt = self.runtime()
+        seen = self.stop_from_another_thread_at(.3, rt)
+        with android_run():
+            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, .5, not_after=LATER))
+        seen["thread"].join(5)
+        self.assertTrue(seen["waited"])
+        self.assertIs(seen["posted"], True)
+        rt.context.tasker.post_stop.assert_called_once_with()
+        self.assertEqual(self.outcomes()[-1], ("Gesture", "confirmed"))  # posted only after the confirmed lift
+
 class ReviewRound3Tests(GestureTestCase):
     """Codex round 3 findings 1, 3, 5 and 6 (2 is the client's, tested in Rust; 4 the runner's)."""
 

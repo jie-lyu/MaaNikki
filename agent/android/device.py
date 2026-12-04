@@ -390,11 +390,19 @@ def post_stop_unless_lift_queued(tasker) -> bool:
     """Stop the tasker's queue, unless a gesture's lift is still queued behind a pending job
     (DeviceInputState.lifts_outstanding): MaaFramework's Tasker::post_stop clears the controller's queued jobs, that
     UP included, while the running DOWN completes and stays held. Every post_stop of the Android package goes through
-    here. True when it was posted."""
-    if device_input().lifts_outstanding:
-        return False
-    tasker.post_stop()
-    return True
+    here. True when it was posted.
+
+    The check and the stop are one step under the input lock (review round 2 of P2, finding 1): a gesture holds that
+    lock from its reservation through its cleanup and device confirmation, and sets the flag under it, so a stop from
+    another thread waits for the gesture's outcome and then either goes ahead (lift confirmed) or is suppressed (lift
+    still queued). Tasker.post_stop only posts the stop (MaaFramework's MaaTaskerPostStop returns at once), so nothing
+    waits on the framework while holding the lock."""
+    state = device_input()
+    with state.lock:
+        if state.lifts_outstanding:
+            return False
+        tasker.post_stop()
+        return True
 
 
 def android_user_stop(*, ask_tasker: bool = True) -> bool:
