@@ -51,7 +51,8 @@ shows the page gone must itself be 奇想日历 or the HUD. A start on 每日灵
 start frame showed, with the same wait (to_hud): also with a reward preview open (shown_tab does not read the score;
 session 3c left the game there), and a page that does not leave after that one arrow is refused with its frame.
 Wherever a tab is required (settling, after a claim), a frame of 每日灵感 showing another tab stops even when its
-score cannot be read (shown_tab does not need the score). Every back arrow (the way back and the start's) is also
+score cannot be read (shown_tab does not need the score); a frame showing the tab with the other tab's score pointer
+in its column ("mixed", classify) makes settling start over and stops after a claim. Every back arrow (the way back and the start's) is also
 guarded by DAILY_WORDS on both tap frames, and a start that left 每日灵感 may only go on to 奇想日历 and the HUD.
 
 A claim sent and not yet seen to land survives a stop (PENDING_NAME per game account, claim_records): a circle found
@@ -722,11 +723,13 @@ def left_page(rt, mode, title, seconds: float = pages.LEAVE_PAGE_WAIT, step: flo
             return None, None, None
         if rt._frame_still_valid(frame):
             last = frame, screen
+            # A mixed 每日灵感 frame, whichever page the arrow was on (Codex p7-fit narrow review: a start on 商城)
+            if titled(screen, TITLE) and mixed_column(frame, recognize):
+                return "other", frame, screen
             if screen.kind == "hud" or (screen.kind == "page" and not actions.same_title(screen.title, title)):
                 return "left", frame, screen
             if screen.kind == "page":
-                if actions.same_title(title, TITLE) and (shown_tab(frame, recognize) not in (None, mode)
-                                                         or mixed_column(frame, recognize)):
+                if actions.same_title(title, TITLE) and shown_tab(frame, recognize) not in (None, mode):
                     return "other", frame, screen
             elif is_reward_layer(screen, recognize) or not pages.nothing_recognised(screen, recognize):
                 return "other", frame, screen

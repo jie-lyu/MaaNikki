@@ -635,8 +635,8 @@ class FlowTests(RecordsMixin, unittest.TestCase):
 
     def test_no_tab_switch_from_a_column_showing_the_other_tabs_pointer(self):
         # Codex p7-fit review round 1, finding 1: 星海拾光 asked, 每日灵感 showing 朝夕心愿's tab and panel over 星海拾光's
-        # 500 column (its sparkle beside the 500 circle, every circle claimed): score 0 against claimed circles, no tab
-        # tap; that frame saved.
+        # 500 column (its sparkle beside the 500 circle, every circle claimed) all along: no view while the page opens,
+        # no tab tap; that frame saved when the opening allowance runs out.
         game = Game(daily.XINGHAI, page=daily_page("xinghai 500", 500), opens_on=daily.ZHAOXI)
         game.other = MIXED
         result, rt = play(game)
@@ -718,6 +718,16 @@ class FlowTests(RecordsMixin, unittest.TestCase):
                              TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
         rejected = []
         with patch.object(pages, "screen_now", side_effect=[none] * 3 + [MIXED] + [CALENDAR] * 5):
+            self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
+        self.assertIs(rejected[0][0], MIXED[1])
+        self.assertEqual(rt.action.call_count, 1)
+        # Narrow review: a start on 商城, its arrow, then the mixed frame: rejected there, no other arrow.
+        shop = (Screen("page", {"back": BACK}, title="商城"), np.zeros((720, 1280, 3), np.uint8), page_recognizer(
+            "zhaoxi none", 0))
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
+                             TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
+        rejected = []
+        with patch.object(pages, "screen_now", side_effect=[shop] * 3 + [MIXED] + [none] * 8):
             self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
         self.assertIs(rejected[0][0], MIXED[1])
         self.assertEqual(rt.action.call_count, 1)
