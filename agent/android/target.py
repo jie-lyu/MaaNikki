@@ -44,25 +44,55 @@ def focused_package(output: str | None) -> str | None:
 
 
 # The focus reading also names the game's process instance, in the same shell call (step P4, review round 1, finding
-# 1): each pid of the package with its start time (field 22 of /proc/<pid>/stat, clock ticks since boot).
-FOCUS_READING = (f"dumpsys window | grep mCurrentFocus; "
-                 f"echo __game=$(for p in $(pidof {GAME_PACKAGE}); do echo $p:$(cut -d' ' -f22 /proc/$p/stat); done)")
+# 1; narrow review, findings 1-3). The focus pipeline keeps its exit status (a reading without an mCurrentFocus line
+# fails the call as before, so repeated failures still make the device unreachable); then pidof's status and pids,
+# and each pid's /proc/<pid>/stat line whole (its start time is parsed here: the process name may hold spaces or
+# parentheses). Plain POSIX sh as Android's mksh and toybox run it.
+FOCUS_READING = (f"dumpsys window | grep mCurrentFocus || exit $?; "
+                 f"p=$(pidof {GAME_PACKAGE}); echo \"__pidof=$?:$p\"; "
+                 f"for i in $p; do echo \"__stat=$i:$(cat /proc/$i/stat)\"; done")
+STAT_START_TIME = 20  # field 22 of /proc/<pid>/stat, counted from the field after the name's closing ")" (field 3)
+
+
+def _start_time(pid: int, stat: str):
+    """The start time (field 22) from one /proc/<pid>/stat line of ``pid``, or None when it cannot be read."""
+    if not stat.startswith(f"{pid} (") or ")" not in stat:
+        return None
+    rest = stat[stat.rindex(")") + 1:].split()
+    if len(rest) < STAT_START_TIME or not rest[STAT_START_TIME - 1].isdigit():
+        return None
+    return int(rest[STAT_START_TIME - 1])
 
 
 def game_instance(output: str | None):
-    """The game's process instance from FOCUS_READING: a sorted tuple of (pid, start time or None), () when no
-    process runs, None when it cannot be read (no __game line, or a part that is not pid:start)."""
+    """The game's process instance from FOCUS_READING: a sorted tuple of (pid, start time); () only when pidof ran and
+    confirmed no match (status 1, no pid); None for anything else (no pidof line, another status, a pid that is not a
+    number, a pid without exactly one readable stat line): an unreadable sample, which changes nothing."""
     if output is None:
         return None
-    lines = [line.strip() for line in output.splitlines() if line.strip().startswith("__game=")]
-    if len(lines) != 1:
+    lines = output.splitlines()
+    statuses = [line[len("__pidof="):] for line in lines if line.startswith("__pidof=")]
+    if len(statuses) != 1:
         return None
+    status, colon, pids = statuses[0].partition(":")
+    pids = pids.split()
+    if not colon or (status, pids) == ("1", []):
+        return () if colon else None
+    if status != "0" or not pids or not all(pid.isdigit() for pid in pids) or len(set(pids)) != len(pids):
+        return None
+    stats = {}
+    for line in lines:
+        if line.startswith("__stat="):
+            pid, colon, stat = line[len("__stat="):].partition(":")
+            if not colon or pid in stats:
+                return None
+            stats[pid] = stat
     instance = []
-    for part in lines[0][len("__game="):].split():
-        pid, colon, start = part.partition(":")
-        if not colon or not pid.isdigit() or (start and not start.isdigit()):
+    for pid in pids:
+        start = _start_time(int(pid), stats.get(pid, ""))
+        if start is None:
             return None
-        instance.append((int(pid), int(start) if start else None))
+        instance.append((int(pid), start))
     return tuple(sorted(instance))
 
 

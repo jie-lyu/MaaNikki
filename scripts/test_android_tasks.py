@@ -491,9 +491,15 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
     same shell call), so frames and account bindings from the old process are stale."""
 
     @staticmethod
-    def focus(pid, start):
+    def stat(pid, start, name="(com.papegames.infinitynikki)"):
+        """A /proc/<pid>/stat line: field 22 (the start time) is the 20th field after the name."""
+        return f"{pid} {name} S " + " ".join(str(n) for n in range(1, 19)) + f" {start} 4096 512"
+
+    @classmethod
+    def focus(cls, pid, start, name="(com.papegames.infinitynikki)"):
+        """What FOCUS_READING prints with the game in front and one process ``pid`` started at ``start``."""
         from test_android_backend import FOCUS_GAME
-        return FOCUS_GAME + f"__game={pid}:{start}\n"
+        return FOCUS_GAME + f"__pidof=0:{pid}\n__stat={pid}:{cls.stat(pid, start, name)}\n"
 
     def target(self, output):
         from android.target import AndroidTarget
@@ -505,12 +511,30 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
         from android.target import FOCUS_READING, game_instance
         self.assertIn("mCurrentFocus", FOCUS_READING)
         self.assertIn("pidof com.papegames.infinitynikki", FOCUS_READING)
-        self.assertEqual(game_instance("x\n__game=4321:900 1234:800\n"), ((1234, 800), (4321, 900)))
-        self.assertEqual(game_instance("__game=1234:\n"), ((1234, None),))  # start time unreadable
-        self.assertEqual(game_instance("__game=\n"), ())  # no process
-        for unreadable in (None, "", "mCurrentFocus=x\n", "__game=12a:3\n", "__game=12\n", "__game=1:2\n__game=1:2\n"):
+        two = f"__pidof=0:4321 1234\n__stat=4321:{self.stat(4321, 900)}\n__stat=1234:{self.stat(1234, 800)}\n"
+        self.assertEqual(game_instance("x\n" + two), ((1234, 800), (4321, 900)))
+        self.assertEqual(game_instance("__pidof=1:\n"), ())  # pidof ran and confirmed no match: no process
+        # Narrow review, finding 1: a partial sample is no instance at all (None changes nothing).
+        for unreadable in (None, "", "mCurrentFocus=x\n",
+                           "__pidof=0:42\n__stat=42:\n",  # the stat read failed
+                           "__pidof=0:42\n",  # no stat line
+                           "__pidof=127:\n", "__pidof=0:\n", "__pidof=1:42\n",  # pidof missing, odd statuses
+                           "__pidof=0:4a\n", f"__pidof=0:42 43\n__stat=42:{self.stat(42, 8)}\n",  # one pid unread
+                           f"__pidof=0:42\n__stat=42:{self.stat(42, 'x')}\n",  # a start time that is no number
+                           f"__pidof=0:42\n__stat=42:{self.stat(43, 8)}\n",  # another process's line
+                           f"__pidof=0:42\n__stat=42:{self.stat(42, 8)}\n__stat=42:{self.stat(42, 8)}\n",
+                           "__pidof=0:42\n__pidof=0:42\n"):
             with self.subTest(output=unreadable):
                 self.assertIsNone(game_instance(unreadable))
+
+    def test_the_start_time_is_read_after_the_names_last_parenthesis(self):
+        # Narrow review, finding 2: spaces and parentheses in the process name do not shift field 22.
+        from android.target import game_instance
+        for name in ("(Game Worker)", "(a) b)", "(x (y) z)", "()"):
+            with self.subTest(name=name):
+                first = game_instance(f"__pidof=0:42\n__stat=42:{self.stat(42, 800, name)}\n")
+                again = game_instance(f"__pidof=0:42\n__stat=42:{self.stat(42, 900, name)}\n")
+                self.assertEqual((first, again), (((42, 800),), ((42, 900),)))
 
     def test_a_new_process_advances_the_epoch_and_nothing_else_does(self):
         target, controller = self.target(self.focus(1234, 800))
@@ -522,14 +546,53 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
         controller.outputs["mCurrentFocus"] = FOCUS_GAME  # no instance line (unreadable): unchanged
         self.assertTrue(target.foreground())
         self.assertEqual(self.state.epoch, 1)
+        controller.outputs["mCurrentFocus"] = FOCUS_GAME + "__pidof=0:1234\n__stat=1234:\n"  # partial: unchanged
+        self.assertTrue(target.foreground())
+        self.assertEqual(self.state.epoch, 1)
+        controller.outputs["mCurrentFocus"] = self.focus(1234, 800)  # good again, the same process: unchanged
+        self.assertTrue(target.foreground())
+        self.assertEqual(self.state.epoch, 1)
         controller.outputs["mCurrentFocus"] = self.focus(1234, 801)  # pid reused, another start: another process
         self.assertTrue(target.foreground())
         self.assertEqual(self.state.epoch, 2)
         controller.outputs["mCurrentFocus"] = self.focus(4321, 900)
         self.assertTrue(target.foreground())
         self.assertEqual(self.state.epoch, 3)
-        self.assertTrue(all("__game=" in command for command in controller.commands))  # one shell call per reading
-        self.assertEqual(len(controller.commands), 5)
+        self.assertTrue(all("__pidof=" in command for command in controller.commands))  # one shell call per reading
+        self.assertEqual(len(controller.commands), 7)
+
+    def test_capture_settles_while_good_and_partial_readings_alternate(self):
+        # Narrow review, finding 1: a partial reading of an unchanged process no longer advances the epoch, so the
+        # capture loop keeps a frame (after the first sight's one discarded frame) instead of discarding forever.
+        from android.runtime import AndroidRuntime
+        from test_android_backend import FOCUS_GAME, SETTLED
+        good, partial = self.focus(1234, 800), FOCUS_GAME + "__pidof=0:1234\n__stat=1234:\n"
+        readings = iter([good, partial] * 20)
+
+        class Controller:
+            def post_shell(self, command, timeout):
+                output = next(readings)
+                return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=True, get=lambda: output))
+        target = self.target(good)[0]
+        target.controller = Controller()
+        frames = iter([np.full((720, 1280, 3), value, np.uint8) for value in range(1, 9)])
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        rt.controller = SimpleNamespace(post_screencap=Mock(side_effect=lambda: SimpleNamespace(
+            wait=lambda: None, succeeded=True, get=lambda frame=next(frames): frame)))
+        rt.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        rt.navigation_halted, rt._focus_generation = False, 0
+        rt.check_focus, rt.invalidate_frame, rt.validate_frame = Mock(), Mock(), Mock()
+        rt.observation_generation = Mock(return_value=0)
+        rt._evidence = SimpleNamespace(remember_frame=Mock())
+        rt._active_inputs = Mock(return_value=SimpleNamespace(foreground=target.foreground, check=Mock(),
+                                                               window_only=False))
+        rt._device_target = SimpleNamespace(touch_snapshot=Mock(return_value=SETTLED))
+        with android_run(), patch("android.runtime.active_session", return_value=None):
+            image = rt._capture()
+        self.assertIsNotNone(image)
+        self.assertEqual(rt.controller.post_screencap.call_count, 2)  # one discarded at the first sight, one kept
+        self.assertEqual(self.state.epoch, 1)
+
 
     def test_after_a_restart_the_old_binding_is_void_and_no_claim_tap_or_record_follows(self):
         from android import daily, monthly
@@ -557,6 +620,99 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
                 with self.assertRaises(daily.Stop):
                     daily.claim(rt, daily.ZHAOXI, 0, before, daily.PendingClaims(root, binding))
             self.assertEqual([p for p in Path(root).rglob("*") if p.is_file()], [])  # A's records untouched
+
+
+class FocusReadingShellTests(BindingHelpers, FreshAndroidState):
+    """FOCUS_READING run by a POSIX shell (mksh-compatible syntax) with stand-in dumpsys, pidof and cat: the exit
+    status, the pidof status and the stat lines reach the parser as the device's shell would give them."""
+
+    def setUp(self):
+        super().setUp()
+        import shutil
+        self.sh = shutil.which("sh")
+        if os.name == "nt" or self.sh is None:
+            self.skipTest("needs a POSIX sh (macOS, Linux)")
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.focus_text = "  mCurrentFocus=Window{1 u0 com.papegames.infinitynikki/x.GameActivity}"
+        self.pidof = ("42", 0)
+        self.stats = {}
+
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+
+    def run_reading(self, command):
+        """(exit status, output) of ``command`` under sh with the stand-ins first on PATH."""
+        import subprocess
+        (self.tmp / "focus.txt").write_text(self.focus_text + "\n" if self.focus_text else "", encoding="utf-8",
+                                            newline="\n")
+        self.stub("dumpsys", f"cat '{self.tmp / 'focus.txt'}'")
+        if self.pidof is None:
+            (self.bin / "pidof").unlink(missing_ok=True)  # no pidof at all: the shell answers 127
+        else:
+            out, status = self.pidof
+            self.stub("pidof", (f"echo {out}; " if out else "") + f"exit {status}")
+        proc = self.tmp / "proc"
+        import shutil
+        shutil.rmtree(proc, ignore_errors=True)
+        for pid, line in self.stats.items():
+            (proc / pid).mkdir(parents=True, exist_ok=True)
+            (proc / pid / "stat").write_text(line + "\n", encoding="utf-8", newline="\n")
+        self.stub("cat", f'case "$1" in /proc/*) exec /bin/cat "{proc}${{1#/proc}}" ;; *) exec /bin/cat "$@" ;; esac')
+        env = {"PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin", "LC_ALL": "C"}
+        done = subprocess.run([self.sh, "-c", command], capture_output=True, text=True, encoding="utf-8", env=env,
+                              timeout=30)
+        return done.returncode, done.stdout
+
+    def instance(self):
+        from android.target import FOCUS_READING, game_instance
+        status, output = self.run_reading(FOCUS_READING)
+        self.assertEqual(status, 0)
+        return game_instance(output)
+
+    def test_the_instance_from_the_shell(self):
+        self.stats = {"42": GameInstanceTests.stat(42, 800, "(Game Worker)")}
+        self.assertEqual(self.instance(), ((42, 800),))
+        self.stats = {"42": GameInstanceTests.stat(42, 900, "(Game Worker)")}
+        self.assertEqual(self.instance(), ((42, 900),))  # PID reuse with a space in the name: another instance
+        self.stats = {}  # the stat read fails (the process is gone, or not readable): no instance
+        self.assertIsNone(self.instance())
+        self.pidof = ("", 1)  # pidof ran and found nothing
+        self.assertEqual(self.instance(), ())
+        self.pidof = None  # no pidof: unreadable, not "no process"
+        self.assertIsNone(self.instance())
+
+    def test_a_failed_focus_query_fails_the_call_as_before(self):
+        # Narrow review, finding 3: without an mCurrentFocus line the old command failed (grep's status), and three
+        # failures in a row made the device unreachable; the combined command must do the same.
+        from android.device import DeviceUnreachable
+        from android.target import AndroidTarget, FOCUS_READING
+        from test_android_backend import INFO
+        self.focus_text = ""
+        self.stats = {"42": GameInstanceTests.stat(42, 800)}
+        test = self
+
+        class Controller:
+            def __init__(self, command):
+                self.command = command
+
+            def post_shell(self, _command, timeout):
+                status, output = test.run_reading(self.command)
+                return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=status == 0, get=lambda: output))
+        for command in ("dumpsys window | grep mCurrentFocus", FOCUS_READING):  # before P4, now
+            with self.subTest(command=command[:40]):
+                self.assertNotEqual(self.run_reading(command)[0], 0)
+                target = AndroidTarget(INFO, Controller(command))
+                epoch = self.state.epoch
+                self.assertFalse(target.foreground())
+                self.assertFalse(target.foreground())
+                with self.assertRaises(DeviceUnreachable):
+                    target.foreground()
+                self.assertGreater(self.state.epoch, epoch)
 
 
 if __name__ == "__main__":
