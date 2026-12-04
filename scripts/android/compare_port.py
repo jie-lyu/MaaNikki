@@ -50,6 +50,11 @@ IMPORT_RENAMES: tuple[tuple[str, str], ...] = (
      r"\1from android.session import \2"),
     (r"^(\s*)from performance import record$", r"\1from android.runtime import record"),
     (r"^(\s*)from message_log import redact$", r"\1from android.account import scrub as redact"),
+    # P4: upstream's write_message has no report (android.registration.write_message keeps it, method map 5.3), and
+    # upstream's file_io has no exclusive_file_lock (android.device's, method map section 1): one old line, two new.
+    (r"^(\s*)from message_log import write_message$", r"\1from android.registration import write_message"),
+    (r"^(\s*)from file_io import exclusive_file_lock, write_json$",
+     r"\1from android.device import exclusive_file_lock\n\1from file_io import write_json"),
     (r"^(\s*)from android_interface import ", r"\1from interface import "),
     (r"^(\s*)import android_dev_home$", r"\1import dev_home as android_dev_home"),
 )
@@ -76,6 +81,17 @@ class Pair:
 
 MOVED_SCRIPT = ((r"^ROOT = Path\(__file__\)\.resolve\(\)\.parents\[1\]$", "ROOT = Path(__file__).resolve().parents[2]"),)
 CHECK_ENTRY = ((r"\"MaaNikki_AndroidCheck\"", "\"MaaNikki_Android_Check\""),)  # the check entry's name in test code
+# P4's task tests: patch targets and module paths named in strings, each the module the code now imports (the import
+# renames above, as the patched name is spelled in a string).
+TASK_TEST_SITES = (
+    (r"([\"'])host\.android\.", r"\1android."),  # patch("host.android.X...") -> patch("android.X...")
+    (r"\"app_paths\.(DATA_ROOT|RESOURCE_ROOT)\"", r'"android.paths.\1"'),
+    (r"\"message_log\.write_message\"", '"android.registration.write_message"'),
+    (r"\"agent/host/android/", '"agent/android/'),  # ROOT / "agent/host/android/<module>.py"
+    (r"\"host\.(android_user_stop|device_input)\"", r'"android.device.\1"'),  # from android.device import ...
+    (r"patch\.object\(host, ", "patch.object(device, "),  # import host -> from android import device
+    (r"\"performance\.record\"", '"android.runtime.record"'),  # from performance import record -> android.runtime
+)
 
 PAIRS: tuple[Pair, ...] = (
     Pair("resource_android", "resource_android", "P3"),
@@ -104,6 +120,19 @@ PAIRS: tuple[Pair, ...] = (
          call_sites=CHECK_ENTRY + ((r"patch\.object\(host, ", "patch.object(device, "),)),
     Pair("scripts/test_android_replay.py", "scripts/test_android_replay.py", "P3",
          call_sites=((r"patch\(\"host\.android\.(minimap|teleport)\.", r'patch("android.\1.'),)),
+) + tuple(  # P4: the task modules (docs/android-on-upstream-design.md 4.1), import renames only but for the intended
+    # differences listed in docs/android-p4-comparison.md
+    Pair(f"agent/host/android/{name}.py", f"agent/android/{name}.py", "P4")
+    for name in ("mailbox", "monthly", "daily", "shop", "redeem", "dig", "claim_records", "move", "teleport",
+                 "minimap", "crystal_route", "walk_probe")
+) + (
+    Pair("scripts/android/move_frames.py", "scripts/android/move_frames.py", "P4"),
+    Pair("scripts/android/teleport_frames.py", "scripts/android/teleport_frames.py", "P4"),
+    Pair("scripts/android/probe.py", "scripts/android/probe.py", "P4",
+         note="after P4: the eager import of android.dig and android.redeem is back"),
+) + tuple(
+    Pair(f"scripts/test_android_{name}.py", f"scripts/test_android_{name}.py", "P4", call_sites=TASK_TEST_SITES)
+    for name in ("mailbox", "monthly", "daily", "weekly", "redeem", "dig", "account", "move", "teleport")
 )
 
 
@@ -197,7 +226,16 @@ def compare_bytes(old_bytes: bytes | None, new_bytes: bytes | None, call_sites, 
     python = (new_name or old_name or "").endswith(".py")
     # Line endings are kept: a file that differs only in them (or in a final newline) is different, and shows so.
     normalised, renamed = normalise([line.rstrip("\r\n") for line in old_raw], call_sites, python=python)
-    normalised = [body + raw[len(raw.rstrip("\r\n")):] for body, raw in zip(normalised, old_raw)]
+    # A rename may turn one old line into several (IMPORT_RENAMES' exclusive_file_lock split); ``origin`` keeps each
+    # normalised line's old line number for the report.
+    flat, origin = [], []
+    for number, (body, raw) in enumerate(zip(normalised, old_raw), 1):
+        ending = raw[len(raw.rstrip("\r\n")):]
+        parts = body.split("\n")
+        for index, part in enumerate(parts):
+            flat.append(part + (ending if index == len(parts) - 1 else ending or "\n"))
+            origin.append(number)
+    normalised = flat
     new_lines = new_raw
     renamed = {kind: count for kind, count in renamed.items() if count}
     if python and normalised == new_lines:  # non-Python files are compared literally: unequal bytes are different
@@ -206,7 +244,8 @@ def compare_bytes(old_bytes: bytes | None, new_bytes: bytes | None, call_sites, 
     matcher = difflib.SequenceMatcher(None, normalised, new_lines, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag != "equal":
-            hunks.append((i1 + 1, normalised[i1:i2], j1 + 1, new_lines[j1:j2]))
+            hunks.append((origin[i1] if i1 < len(origin) else len(old_raw) + 1, normalised[i1:i2], j1 + 1,
+                          new_lines[j1:j2]))
     return FileResult(old_name, new_name, "different", hunks, renamed)
 
 
