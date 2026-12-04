@@ -817,6 +817,27 @@ class ParentExitTests(FreshAndroidState):
         self.assertTrue(thread.daemon)
         exited.assert_called_once_with(shut_down)
 
+    def test_the_clients_stop_pipe_sets_the_stop_every_action_honours(self):
+        """P5 review round 1, finding 1: the client's stop that needs no data directory."""
+        import io
+        from android import agent_main
+        from android.device import device_input
+        on_stop = Mock()
+        self.assertTrue(agent_main.watch_stop_pipe(on_stop, io.StringIO("noise\n  stop \nstop\n")))
+        on_stop.assert_called_once_with()
+        later = Mock()
+        self.assertFalse(agent_main.watch_stop_pipe(later, io.StringIO("stopped\n")))  # end of stream: no stop
+        later.assert_not_called()
+        # Only when the client asked for it: stdin is not read otherwise.
+        self.assertIsNone(agent_main.start_stop_pipe_watch({}, io.StringIO("stop\n"), on_stop=Mock()))
+        self.assertIsNone(agent_main.start_stop_pipe_watch({"MAANIKKI_ANDROID_STOP_PIPE": "1"}, io.StringIO("stop\n"),
+                                                           on_stop=Mock()))
+        self.assertFalse(device_input().parent_exited)
+        thread = agent_main.start_stop_pipe_watch({"MAANIKKI_ANDROID_STOP_PIPE": "stdin"}, io.StringIO("stop\n"))
+        thread.join(2)
+        self.assertTrue(thread.daemon)
+        self.assertTrue(device_input().parent_exited)
+
     def test_running_actions_are_counted_also_when_they_raise(self):
         from android import registration
         seen = []

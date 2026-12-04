@@ -94,6 +94,45 @@ def start_parent_watch(shut_down, *, platform=None, watch=watch_parent, exited=p
     return thread
 
 
+# The client's run slot (client/src-tauri/src/commands/android_run.rs) asks a run to stop through this process's
+# stdin as well as through config/android-input/stop.request: the pipe needs no data directory, so a stop reaches the
+# running action even when the request cannot be written (P5 review round 1, finding 1). Opt-in by the environment
+# (the slot sets it; the runner and a bare run do not), so stdin is read only when the client owns it.
+STOP_PIPE_ENV = "MAANIKKI_ANDROID_STOP_PIPE"
+STOP_PIPE_STDIN = "stdin"
+STOP_LINE = "stop"
+
+
+def client_stop() -> None:
+    """The Android stop every running action honours, without any file: the same flag as a vanished parent
+    (device_input().parent_exited: stop checks answer "stopped", a gesture lifts early and is confirmed, nothing is
+    written to or removed from the data directory, an unconfirmed touch keeps its marker). The process is not shut
+    down here: the run ends when its action returns, and the client then disconnects and reaps it."""
+    from android.device import device_input
+    device_input().mark_parent_exited()
+
+
+def watch_stop_pipe(on_stop, stream=None) -> bool:
+    """Read lines until the first "stop" (then call ``on_stop()`` once and return True) or the end of the stream
+    (return False; the client closing its end is not a stop: the parent watchdog handles a vanished client)."""
+    stream = sys.stdin if stream is None else stream
+    for line in stream:
+        if line.strip() == STOP_LINE:
+            on_stop()
+            return True
+    return False
+
+
+def start_stop_pipe_watch(environ=None, stream=None, watch=watch_stop_pipe, on_stop=client_stop):
+    """Start the daemon stop-pipe reader when the client asked for it; the thread, or None."""
+    environ = os.environ if environ is None else environ
+    if environ.get(STOP_PIPE_ENV) != STOP_PIPE_STDIN:
+        return None
+    thread = threading.Thread(target=watch, args=(on_stop, stream), name="android-stop-pipe", daemon=True)
+    thread.start()
+    return thread
+
+
 def main(argv=None) -> int:
     argv = sys.argv if argv is None else argv
     if len(argv) < 2:
@@ -127,6 +166,8 @@ def main(argv=None) -> int:
     start_parent_exit_watchdog(cleanup_on_parent_exit)
     # Elsewhere the Android watchdog: an Android stop, a short grace, then shut down and exit.
     start_parent_watch(AgentServer.shut_down)
+    # The client's stop pipe (only when the client's run slot started this process).
+    start_stop_pipe_watch()
     if not AgentServer.start_up(socket_id):
         print("AgentServer failed to start.")
         return 1
