@@ -113,7 +113,7 @@ Rust 改动全部在 `#[cfg(target_os = "macos")]` 下，Windows 的二进制不
 
 **上游所有平台分支（`sys.platform`、`ForegroundInput.mac`、对 `macos_window` 的引用）所在的文件，安卓进程一个都不加载**：`action/*`（含 `close_game.py`）、`daily/*`（含 `exploration`、`minigame_bling`、`redeem_codes`、`route_studio`、`starsea`、`ui`、`runtime`）、`collection/*`、`wardrobe/*`、`map_mask/*`、`navigation/controller.py`（`ForegroundInput.mac`）、`navigation/session.py`、`navigation/gingerbread_companion.py`、`overlay_style.py`、`start_game*.py`、`game_close*.py`、`tall_window.py`、`game_keys_reader.py`、`macos_window.py`、`mouse_guard.py`、`game_hud.py`、`registration.py`。
 
-**(c) 安卓进程调用的上游函数**（白名单，测试固定）：`client_config.data_dir/debug_dir/parse_custom_param/node_action_params`、`diagnostics.save_image/FailureEvidence`（只记录，安卓先打码）、`message_log.write_message/message_scope`、`performance.action_profile/measure/count`、`file_io.write_json`、`account_state.game_day`、`navigation.models` 的常量、数据类和 `maps`/`load_route`、`navigation.vision.Locator`、`navigation.camera.camera_heading`、`navigation.geometry.segment_distance`、`task_control.task_time`、`runtime_threads.configure_worker_threads/cap_loaded_maafw_opencv`。这些函数里没有平台分支，也不碰游戏窗口。
+**(c) 安卓进程调用的上游函数**（白名单，测试固定）：`client_config.data_dir/debug_dir/parse_custom_param/node_action_params`、`diagnostics.save_image/FailureEvidence`（只记录，安卓先打码）、`message_log.write_message/message_scope`、`performance.action_profile/measure/count`、`file_io.write_json`、`account_state.game_day`、`navigation.models` 的常量、数据类和 `maps`/`load_route`、`navigation.vision.Locator`、`navigation.camera.camera_heading`、`navigation.geometry.segment_distance`、`task_control.task_time`、`runtime_threads.configure_worker_threads/cap_loaded_maafw_opencv/start_parent_exit_watchdog`（看门狗是主机级的，Mac 上直接返回，留着是为了以后的 Windows 主机）。这些函数里没有平台分支，也不碰游戏窗口。
 
 **(d) MaaFramework 执行的东西。** 提交的只有公开清单里的八个入口（总闸保证），资源是槽新建的、只来自两个可信路径。入口节点调用 `nikki.android.*`，其余都是 `DoNothing` 的识别节点；`android_entries.json` 的每个入口节点 `next` 和 `on_error` 都为空（失败的自定义动作会走 `on_error`，空才保证就此结束）；一个静态测试检查 `resource_android/` 里所有节点的动作只有 `DoNothing` 和这八个入口的 `Custom`，自定义识别只有安卓注册的。安卓代码按名字跑的 `resource/` 节点只做识别（`run_recognition`）。给用户发消息的 `MaaNikki_Daily_Message` 在覆盖里钉死 `DirectHit`/`DoNothing`/`next: []`/`on_error: []`（旧栈的 `message_override`，搬进安卓包）。**向设备的输入只有三种接口**：点击和滑动经 `run_action_direct` 以完整参数发出；手势经 `post_touch_down/move/up`；兑换码经 `post_input_text`。三种都只在 `AndroidRuntime` 里调用、都带决策帧的截止时间（文字输入的截止时间是移植时补的，见 3.1），隔离测试检查安卓包里没有别处调用控制器的 `post_*`。
 
@@ -132,6 +132,15 @@ Rust 改动全部在 `#[cfg(target_os = "macos")]` 下，Windows 的二进制不
 | 安卓代码以后有人导入了 `daily.runtime` 之类 | 重新引入平台分支 | `test_android_isolation.py`：以 `PI_CONTROLLER=Adb` 起子进程，用假控制器把每个任务的主路径和失败路径各走一遍（不只是注册），之后 `sys.modules` 里的上游模块必须是 2.2(b) 的子集（`macos_window`、`navigation.controller`、`daily.runtime`、`daily.redeem_codes`、`registration`、`tall_window`、`game_hud`、`mouse_guard` 一律不许出现）；再加一条 AST 检查：`agent/android/**` 只从白名单导入白名单里的名字 |
 | 上游以后改了白名单里的模块 | 同上 | 隔离测试会在模块列表变化时失败；每次同步上游时查这 18 个文件的 `git diff` |
 | `ForegroundInput` 被误构造 | 上游的绑定会因为 `Controller.info` 不是 `nikki-macos`/`win32` 而抛错，什么都不发（`navigation/controller.py:195`、`:216`） | 只是最后一道保险，不依赖它 |
+
+### 2.4 以后支持 Windows 主机还缺什么
+
+agent 侧的分流是两个独立条件：控制器是 Adb（`controller_is_adb`），并且主机在 `SUPPORTED_HOSTS` 里（`host_supported`，现在只有 `darwin`）。加上 Windows 主机时 agent 只改这一个集合。其余要做的：
+
+- 客户端：`android_run`、`android_input` 和表 1.3 的 Rust 钩子现在只在 macOS 编译，要放开到 Windows；App Nap 守卫换成 Windows 的「执行期间不睡眠」（`SetThreadExecutionState`）或不做；`owner.lock`、主机唯一的设备锁要在 Windows 上测文件锁的语义。
+- 模拟器：MuMu、雷电、BlueStacks 的 adb 路径、端口和设备名去重，截图方式（RawWithGzip 之外是否用模拟器自带的快速截图），Maatouch 在这些模拟器上的表现，都要实测。
+- 发布：`nikki_android` 进 `interface.json` 之后 Windows 用户会看到它（3.4），要和上游商量是否只在开发者模式显示。
+- 验证：fork 的 Windows 工作流已经跑安卓的离线测试；设备会话要在一台 Windows 机器上重做一遍只读检查和邮件。
 
 ## 3. 旧栈借来的东西用什么代替
 
