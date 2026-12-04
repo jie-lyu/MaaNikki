@@ -11,7 +11,8 @@ docs/android-p2-method-map.md).
 - The input gate (AndroidInput): what the old stack's navigation.controller.ForegroundInput was for an Android target
   (check, foreground, release, stopped). Upstream's ForegroundInput, which binds a desktop window, is never built.
 - android_time: active time for an Android task (the old TaskTime, looking up this module's session).
-- Failure evidence (AndroidEvidence): upstream's FailureEvidence with every text redacted before it is kept or written.
+- Failure evidence (AndroidEvidence): upstream's FailureEvidence with every text redacted before it is kept or
+  written, every frame masked, written under logs/android/ (never debug/, which the desktop collector uploads).
 
 No HUD, no window, no background observation: those never applied to an Android target.
 """
@@ -20,16 +21,22 @@ from __future__ import annotations
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime
+import json
+import re
 from threading import RLock
 import time as wall_time
 import traceback
+from uuid import uuid4
 from weakref import WeakSet
 
-from diagnostics import FailureEvidence
+from diagnostics import FailureEvidence, brief, save_image
+from file_io import write_json
 from game_view import GameFrameSizeError, require_game_frame
-from message_log import write_message
 from navigation.models import GameWindowClosed, NavigationError
 from performance import count
+
+from android.messages import write_message
 
 
 def message_override(focus):
@@ -65,6 +72,11 @@ def _redact(value):
     return scrub(value)
 
 
+def post_stop_unless_lift_queued(tasker):
+    from android.device import post_stop_unless_lift_queued as guarded
+    return guarded(tasker)
+
+
 # The game's second place showing the UID on Android frames: the 美鸭梨 menu's profile panel (搭配师编号, about
 # x 940-1135, y 300-325 on the 1280x720 frame; it fades in). Blacked out with margin, x 900-1180, y 290-335, on every
 # frame Android saves, whatever the page (deliberate difference 4, docs/android-p2-method-map.md). Upstream's image
@@ -90,60 +102,79 @@ def masked_frame(frame):
 
 
 class AndroidEvidence(FailureEvidence):
-    """Upstream's failure evidence with UID-like text masked (android.account.scrub) in every observation as it is
-    kept and in a scene's reason and details before they are written (the old stack redacted inside
-    diagnostics.FailureEvidence.save; upstream's does not). Frames: upstream's image policy blacks out the HUD's UID
-    corner; every frame saved here also has the menu's UID panel blacked out first (masked_frame), the last observed
-    frame as well as a provided one."""
+    """Failure evidence of an Android run: upstream's FailureEvidence (its frame, observations and records) with
+    everything it keeps or writes redacted, every saved frame masked, and its scenes written under
+    logs/android/on_error/ instead of upstream's debug/on_error/ (android.device.ANDROID_OUTPUT_DIR: the desktop
+    collector uploads debug/on_error/ frames with a failed desktop task). ``save`` follows upstream's
+    FailureEvidence.save (record fields, dedupe, "失败现场" message) on that root. One lock covers remembering,
+    releasing and saving the frame, so a save never picks up a frame that was not masked."""
 
     def __init__(self):
         super().__init__()
-        self._mask_lock = RLock()
-        self._masked = None  # (original frame, its masked copy): one copy per frame, so upstream's dedupe still works
+        self._lock = RLock()
 
-    def _masked_copy(self, frame):
-        cached = self._masked
-        if cached is not None and cached[0] is frame:
-            return cached[1]
-        masked = masked_frame(frame)
-        self._masked = (frame, masked)
-        return masked
+    def remember_frame(self, image, generation):
+        with self._lock:
+            super().remember_frame(image, generation)
 
     def release_frame(self):
-        super().release_frame()
-        self._masked = None
+        with self._lock:
+            super().release_frame()
 
     def observe(self, kind, **detail):
         try:
-            detail = _redact(detail)
+            entry = {"time": datetime.now().astimezone().isoformat(timespec="milliseconds"), "kind": kind,
+                     **brief(_redact(detail))}
+            entry = _redact(entry)  # the bounded form too (brief turns objects into text after the first pass)
         except Exception:
             return  # an observation is never worth failing for, and never kept unredacted
-        super().observe(kind, **detail)
+        with self._lock:
+            self.observations.append(entry)
 
     def save(self, stage, reason, *, image=None, details=None, generation=None):
+        """Never capture, send input, or raise over the original task failure."""
+        from android.device import EVIDENCE_DIR
+        from android.messages import write_message
+        from android.paths import android_output_dir
         try:
-            reason, details = _redact(reason), _redact(details)
+            reason, details = _redact(str(reason)), _redact(details)
+            with self._lock:
+                frame = self.frame if image is None else image
+                frame_at, observed_generation = self.frame_at, self.generation
+                observations = list(self.observations)
+                key = (stage, reason, id(frame), frame_at)
+                if key == self._last_saved:
+                    return None
+                now = datetime.now().astimezone()
+                label = re.sub(r"[^a-zA-Z0-9_-]", "_", stage)[:72]
+                stem = now.strftime("%Y%m%d-%H%M%S-%f") + "-" + label + "-" + uuid4().hex[:8]
+                folder = android_output_dir(EVIDENCE_DIR)
+                folder.mkdir(parents=True, exist_ok=True)
+                record = {"time": now.isoformat(timespec="milliseconds"), "stage": stage,
+                          "reason": reason[:1200], "details": _redact(brief(details or {})),
+                          "observations": observations, "image_status": "unavailable",
+                          "frame_source": "last_observed" if image is None else "provided",
+                          "frame_age_ms": round((wall_time.monotonic() - frame_at) * 1000)
+                          if image is None and frame_at is not None else None,
+                          "focus_generation": observed_generation,
+                          "focus_changed": generation is not None and generation != observed_generation}
+                if frame is not None and getattr(frame, "size", 0):
+                    height, width = frame.shape[:2]
+                    record["frame_size"] = [width, height]
+                    path = save_image(folder / (stem + ".jpg"), masked_frame(frame))
+                    record.update(image=EVIDENCE_DIR + "/" + path.name, image_status="saved",
+                                  masked=["uid_roi (resource/data/diagnostic_images.json)", list(MENU_UID_ROI)])
+                write_json(folder / (stem + ".json"), record)
+                self.saved += 1
+                self._last_saved = key
+                reference = {"image": record.get("image"), "image_status": record["image_status"],
+                             "record": EVIDENCE_DIR + "/" + stem + ".json"}
+                self.records.append(reference)
+            write_message("失败现场：" + json.dumps(record, ensure_ascii=False, allow_nan=False), None)
+            return reference
         except Exception as error:
             write_message(f"失败现场保存未完成：{type(error).__name__}", None)
             return {"image_status": "save_failed"}
-        with self._mask_lock:
-            try:
-                if image is not None:
-                    image = self._masked_copy(image)
-                    return super().save(stage, reason, image=image, details=details, generation=generation)
-                original = self.frame
-                masked = self._masked_copy(original) if original is not None else None
-            except Exception as error:  # never an unmasked frame: no scene rather than that
-                write_message(f"失败现场保存未完成：{type(error).__name__}", None)
-                return {"image_status": "save_failed"}
-            # The last observed frame, masked, saved as the last observed one (its age and source stay as upstream
-            # records them); put back unless a newer frame was remembered meanwhile.
-            self.frame = masked
-            try:
-                return super().save(stage, reason, image=None, details=details, generation=generation)
-            finally:
-                if self.frame is masked:
-                    self.frame = original
 
 
 class AndroidInput:
@@ -284,7 +315,7 @@ class AndroidSession:
                 traceback.print_exc()
             finally:
                 try:
-                    self.context.tasker.post_stop()
+                    post_stop_unless_lift_queued(self.context.tasker)  # never clears a queued lift
                 except Exception:
                     traceback.print_exc()
             raise TaskStopped(message) from error
@@ -305,7 +336,7 @@ class AndroidSession:
             traceback.print_exc()
         finally:
             try:
-                self.context.tasker.post_stop()
+                post_stop_unless_lift_queued(self.context.tasker)  # never clears a queued lift
             except Exception:
                 traceback.print_exc()
         raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")

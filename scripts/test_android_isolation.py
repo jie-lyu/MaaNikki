@@ -50,7 +50,7 @@ TELEMETRY_MODULES = frozenset({"navigation.telemetry", "collection.statistics", 
 # docs/android-p2-method-map.md).
 ALLOWED_NAMES = {
     "client_config": {"data_dir", "debug_dir", "parse_custom_param", "node_action_params"},
-    "diagnostics": {"save_image", "FailureEvidence"},
+    "diagnostics": {"save_image", "FailureEvidence", "brief"},  # brief: the bounding AndroidEvidence applies
     "message_log": {"write_message", "message_scope"},
     "performance": {"action_profile", "measure", "count"},
     "file_io": {"write_json"},
@@ -63,6 +63,11 @@ ALLOWED_NAMES = {
     "runtime_threads": {"configure_worker_threads", "cap_loaded_maafw_opencv", "start_parent_exit_watchdog"},
     "game_view": {"require_game_frame", "GameFrameSizeError"},
 }
+
+
+# Import roots Android code may use besides this package and the whitelisted upstream modules: the standard
+# library, MaaFramework's binding, OpenCV and NumPy. Anything else (a telemetry SDK, agent/main.py) is refused.
+EXTERNAL_ROOTS = frozenset(sys.stdlib_module_names) | {"__future__", "maa", "cv2", "numpy", "android"}
 
 
 def upstream_tops() -> set[str]:
@@ -104,6 +109,7 @@ with patch("maa.agent.agent_server.AgentServer.register_custom_action", return_v
 import numpy as np
 from test_android_actions import Scripted  # a scripted recogniser (test helper; agent/android modules only)
 from test_android_backend import FOCUS_GAME, FOCUS_LAUNCHER, INFO, advancing_snapshots
+os.environ["MAANIKKI_DATA_DIR"] = str(data)  # the test helpers point it elsewhere on import
 from android.target import AndroidTarget
 
 state = SimpleNamespace(screen=None, lost=0, sent=[], texts=[], messages=[], touches=[])
@@ -198,6 +204,7 @@ results["sent"] = state.sent
 results["touches"] = state.touches
 results["texts"] = state.texts
 results["messages"] = state.messages
+results["data files"] = sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file())
 tops = set(json.loads(sys.argv[3]))
 results["upstream modules"] = sorted(name for name in sys.modules if name.split(".")[0] in tops)
 print(json.dumps(results))
@@ -247,6 +254,16 @@ class ChildRunTests(unittest.TestCase):
         self.assertEqual(loaded & FORBIDDEN_MODULES, set())
         self.assertEqual({name for name in loaded if name.split(".")[0] in ("daily", "action", "collection")}, set())
 
+    def test_nothing_was_written_where_the_desktop_collector_looks(self):
+        # client/src-tauri/src/commands/utils.rs get_logs_dir() = <data>/debug, walked by task_diagnostics.rs
+        # capture_task_start/discover_files for log tails and on_error/ frames of a failed desktop task.
+        files = self.outcome["data files"]
+        self.assertTrue(any(name.startswith("logs/android/on_error/") for name in files), files)  # the check's scene
+        self.assertTrue(any(name.startswith("logs/android/messages/") for name in files), files)
+        self.assertEqual([name for name in files if name.split("/")[0].lower() == "debug"], [])
+        allowed = ("logs/android/", "logs/android-input.jsonl", "logs/performance/", "config/android-input/")
+        self.assertEqual([name for name in files if not name.startswith(allowed)], [])
+
     def test_no_telemetry_or_upload_module_was_loaded(self):
         self.assertEqual(set(self.outcome["upstream modules"]) & TELEMETRY_MODULES, set())
 
@@ -290,7 +307,13 @@ class StaticTests(unittest.TestCase):
                 if module.startswith("."):
                     problems.append(f"{where}: relative import {module}")
                     continue
-                if module.split(".")[0] not in tops:
+                root = module.split(".")[0]
+                if root == "main":
+                    problems.append(f"{where}: import of agent/main.py")
+                    continue
+                if root not in tops:
+                    if root not in EXTERNAL_ROOTS:
+                        problems.append(f"{where}: {module} is neither upstream-whitelisted nor an allowed root")
                     continue  # this package, the standard library, maa, cv2, numpy
                 if names is None:
                     problems.append(f"{where}: import {module} (only from-imports of whitelisted names)")
@@ -323,8 +346,8 @@ class StaticTests(unittest.TestCase):
         allowed = {
             ("runtime.py", "post_input_text"): {"input_text"},
             ("runtime.py", "post_screencap"): {"_capture"},
-            ("runtime.py", "post_stop"): {"_halt_unconfirmed"},
-            ("session.py", "post_stop"): {"validate_frame", "window_closed"},
+            # every tasker stop goes through the queued-lift guard (review round 1 of P2, finding 2)
+            ("device.py", "post_stop"): {"post_stop_unless_lift_queued"},
             ("gesture.py", "post_touch_down"): {"_send_steps"},
             ("gesture.py", "post_touch_move"): {"_send_steps"},
             ("gesture.py", "post_touch_up"): {"_send_steps", "post"},  # lift's inner post()

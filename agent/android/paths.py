@@ -53,3 +53,10 @@ def resolve_resource_image(relative, base: Path | None = None) -> Path | None:
     root = (layers[0] / "image").resolve()
     path = (root / relative).resolve()
     return path if path.is_relative_to(root) else None
+
+
+def android_output_dir(*parts) -> Path:
+    """Where an Android run writes its framework log, message log and failure scenes: <data root>/logs/android/...
+    (android.device.ANDROID_OUTPUT_DIR), outside the debug/ tree the desktop client's diagnostic collector scans."""
+    from android.device import ANDROID_OUTPUT_DIR
+    return data_root().joinpath(*ANDROID_OUTPUT_DIR, *parts)

@@ -16,9 +16,9 @@ import sys
 import threading
 import traceback
 
-from message_log import message_scope, write_message as _upstream_write_message
 from performance import action_profile
 
+from android.messages import message_scope, redact, write_message  # noqa: F401  (write_message: P4 callers)
 from android.session import TaskStopped, android_session, message_override
 
 
@@ -36,22 +36,6 @@ def _count_running(delta):
     global _RUNNING_ACTIONS
     with _RUNNING_LOCK:
         _RUNNING_ACTIONS += delta
-
-
-def redact(value):
-    """``value`` with every UID-like text masked (android.account.scrub; the old stack's message_log.redact on the
-    Android target)."""
-    from android.account import scrub
-    return scrub(value)
-
-
-def write_message(text, display, *, report=None):
-    """Upstream's message_log.write_message for Android code: everything redacted first. Upstream's record has no
-    ``report`` field (the old stack's did): a report is written into the text instead, marked so tools can find it."""
-    text, display, report = redact(text), redact(display), redact(report)
-    if report is not None:
-        text = f"{text}\n[[REPORT]]{report}" if text != report else f"[[REPORT]]{report}"
-    return _upstream_write_message(text, display)
 
 
 def _print_exc():
@@ -77,10 +61,10 @@ def _check_connection(session):
     """Before any Android action code runs: the connected controller must be an ADB connection (Controller.info).
     The agent took the Android entry from the submitted PI_CONTROLLER alone, which the client's own environment can
     carry over (risk R7); a desktop controller here is refused before anything is captured or sent."""
-    if session is None:
-        return
     from android.target import check_controller_info
     from navigation.models import NavigationError
+    if session is None:  # no tasker to ask (never from MaaFramework): refused, the check is not skippable
+        raise NavigationError("无法读取当前连接的游戏窗口，请重新连接后再试。")
     try:
         info = session.controller.info
     except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as error:

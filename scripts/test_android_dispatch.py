@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 import unittest
 
@@ -180,7 +181,7 @@ agent, started = sys.argv[1], sys.argv[2] == "1"
 sys.path.insert(0, agent)
 os.environ["MAAFW_BINARY_PATH"] = os.path.join(os.path.dirname(agent), "maafw")  # as agent/main.py sets it
 upstream = set(json.loads(sys.argv[3]))
-calls = []
+calls, log_dirs = [], []
 server = types.ModuleType("maa.agent.agent_server")
 class AgentServer:
     @staticmethod
@@ -204,6 +205,7 @@ class Tasker:
     @staticmethod
     def set_log_dir(path):
         calls.append(["set_log_dir"])
+        log_dirs.append(str(path))
 tasker.Tasker = Tasker
 import maa, maa.agent
 sys.modules["maa.agent.agent_server"] = server
@@ -212,12 +214,14 @@ from android import agent_main
 code = agent_main.main(["main.py", "sock"])
 loaded = sorted(name for name in sys.modules if name.split(".")[0] in upstream)
 print(json.dumps({"code": code, "calls": calls, "upstream_loaded": loaded,
-                  "modules": list(agent_main.ACTION_MODULES)}))
+                  "modules": list(agent_main.ACTION_MODULES), "log_dirs": log_dirs}))
 """
 
 
-def run_shell(started):
-    env = {key: value for key, value in os.environ.items() if key != "PI_CONTROLLER"}
+def run_shell(started, data_dir=None):
+    env = {key: value for key, value in os.environ.items() if key not in ("PI_CONTROLLER", "MAANIKKI_CONFIG_DIR")}
+    data_dir = data_dir or tempfile.mkdtemp(prefix="maanikki-dispatch-")
+    env["MAANIKKI_DATA_DIR"] = data_dir  # the framework log directory is made there, never in the checkout
     result = subprocess.run([sys.executable, "-B", "-c", SHELL_CHILD, str(AGENT), "1" if started else "0",
                              json.dumps(sorted(upstream_modules()))], cwd=ROOT, env=env, capture_output=True,
                             text=True, encoding="utf-8", errors="replace", timeout=180)
@@ -242,6 +246,16 @@ class AndroidMainTests(unittest.TestCase):
         self.assertTrue(set(record["upstream_loaded"]) <= {
             "runtime_threads", "client_config", "message_log", "performance", "diagnostics", "file_io", "game_view",
             "navigation", "navigation.models"}, record["upstream_loaded"])
+
+    def test_the_framework_log_is_outside_the_desktop_collectors_tree(self):
+        # The desktop collector walks <data>/debug (client/src-tauri/src/commands/utils.rs get_logs_dir,
+        # task_diagnostics.rs capture_task_start/discover_files): the Android agent's maafw.log goes elsewhere.
+        data = tempfile.mkdtemp(prefix="maanikki-dispatch-")
+        result, record = run_shell(started=True, data_dir=data)
+        self.assertIsNotNone(record, result.stderr[-2000:])
+        self.assertEqual([Path(path) for path in record["log_dirs"]],
+                         [Path(data) / "logs" / "android" / "framework"])
+        self.assertFalse((Path(data) / "debug").exists())
 
     def test_a_refused_socket_ends_the_process(self):
         result, record = run_shell(started=False)

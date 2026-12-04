@@ -40,10 +40,20 @@ from android.gesture import DecisionExpired  # noqa: E402
 from android.runtime import AndroidRuntime  # noqa: E402
 from android.session import ForegroundChanged  # noqa: E402
 from android.target import UnsupportedInput  # noqa: E402
-from test_android_backend import (FOCUS_GAME, FOCUS_LAUNCHER, HAS_FLOCK, INFO, FakeShellController,  # noqa: E402
+from test_android_backend import (FOCUS_GAME, FOCUS_LAUNCHER, HAS_FLOCK, INFO, LATER, FakeShellController,  # noqa: E402
                                   FreshAndroidState, android_run, register_probe)
 
 UID = "123456789"  # the tests' fake game UID
+
+
+class QuietTimer:
+    """A forced-exit timer that never fires (android.agent_main.parent_exited's ``timer`` in the tests)."""
+
+    def __init__(self, interval, function, args):
+        self.daemon = False
+
+    def start(self):
+        pass
 
 
 class TextInputTests(FreshAndroidState):
@@ -109,6 +119,25 @@ class TextInputTests(FreshAndroidState):
                 dispatch.assert_not_called()  # refused in pages.send_text, before AndroidRuntime.input_text
                 self.assertEqual((self.posted, self.log()), ([], []))
                 self.assertFalse(self.state.marker().exists())
+
+    def test_the_runtime_method_itself_refuses_uid_shaped_text_first(self):
+        # Review round 1 of P2, finding 5: AndroidRuntime.input_text, called directly (not through pages.send_text).
+        for text in ("UID" + UID, UID, "D" + UID, f"code {UID}"):
+            with self.subTest(text=len(text)), self.assertRaises(UnsupportedInput):
+                self.rt.input_text(text, source_frame=self.frame, not_after=self.later)
+        self.assertEqual((self.posted, self.log()), ([], []))
+        self.assertFalse(self.state.marker().exists())
+        self.rt.check_focus.assert_not_called()  # refused before anything else
+
+    def test_a_text_input_after_another_input_on_the_same_frame_is_refused_without_a_trace(self):
+        # Deliberate difference 5: one input per deciding frame (the old rule let text follow a tap on one frame).
+        self.assertTrue(self.send())
+        before = self.log()
+        with self.assertRaises(DecisionExpired):  # FramePredatesInput: the caller decides again on a fresh frame
+            self.send("XYZ789")
+        self.assertEqual((self.posted, self.log()), (["ABC123"], before))
+        self.assertFalse(self.state.marker().exists())
+        self.assertFalse(self.state.halted)
 
     def test_a_stale_frame_or_a_held_contact_sends_nothing(self):
         self.state.observed_loss()
@@ -237,8 +266,6 @@ class RedactionTests(FreshAndroidState):
     TEXTS = (f"UID {UID}", f"账号：{UID}", f"/logs/uid{UID}/scene.json", f"UID_{UID}", f"d{UID}", f"UID _{UID}")
 
     def boundaries(self, uid_text):
-        import diagnostics
-        import message_log
         from android import registration
         from android.session import AndroidEvidence
         root = Path(tempfile.mkdtemp())
@@ -253,8 +280,7 @@ class RedactionTests(FreshAndroidState):
                                                                                              ensure_ascii=False)))
         frame = np.full((720, 1280, 3), 120, np.uint8)
         with patch("android.runtime.active_session", return_value=None), \
-                patch.object(diagnostics, "debug_dir", lambda _root: root / "debug"), \
-                patch.object(message_log, "_DIRECTORY", root / "debug/messages"):
+                patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(root)}):
             evidence.save("action_exception", f"异常：页面标题「{uid_text}」", details={"row": uid_text,
                                                                                   "traceback": uid_text})
             rt.diagnostic("android_test_stop_0", f"守卫拦下了一行「{uid_text}」", image=frame, details={"digits": UID})
@@ -264,6 +290,8 @@ class RedactionTests(FreshAndroidState):
                 rt.log(f"读到 {uid_text}")  # the message file failed: the text itself is displayed
             shown.append(registration._android_redacted(f"probe 未完成：{uid_text}。"))
         written = [path.read_text(encoding="utf-8") for path in root.rglob("*") if path.suffix in (".json", ".log")]
+        # Everything lands under logs/android/, nothing under the debug/ tree the desktop collector uploads.
+        self.assertTrue(all(path.is_relative_to(root / "logs" / "android") for path in root.rglob("*") if path.is_file()))
         return written, shown
 
     def test_android_writes_and_shows_no_uid_at_any_boundary(self):
@@ -278,13 +306,13 @@ class RedactionTests(FreshAndroidState):
                 self.assertTrue(any("[[LIVE]]" in text for text in shown))
 
     def test_a_report_is_kept_in_the_text_of_upstreams_record(self):
-        import message_log
         from android import registration
         root = Path(tempfile.mkdtemp())
-        with patch.object(message_log, "_DIRECTORY", root):
+        with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(root)}):
             registration.write_message("路线完成", None, report="路线完成")
             registration.write_message("走路探针", "显示", report="到了")
-        lines = [json.loads(line) for path in root.glob("*.log") for line in path.read_text(encoding="utf-8").splitlines()]
+        lines = [json.loads(line) for path in (root / "logs/android/messages").glob("*.log")
+                 for line in path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([(line["message"], line["display"]) for line in lines],
                          [("[[REPORT]]路线完成", None), ("走路探针\n[[REPORT]]到了", "显示")])
         self.assertTrue(all(set(line) == {"timestamp", "pid", "action", "message", "display"} for line in lines))
@@ -327,7 +355,7 @@ class WrapperTests(FreshAndroidState):
         _SESSIONS.clear()
         try:
             with android_run(), patch("android.registration._print_exc"), \
-                    patch("diagnostics.FailureEvidence.save", side_effect=lambda stage, reason, **kw: saved.append(
+                    patch("android.session.AndroidEvidence.save", side_effect=lambda stage, reason, **kw: saved.append(
                         (stage, reason))):
                 result = Probe().run(context, SimpleNamespace(node_name="MaaNikki_Android_Probe",
                                                               task_detail=SimpleNamespace(task_id=7)))
@@ -371,6 +399,157 @@ class WrapperTests(FreshAndroidState):
         runtime.record("confirm.elapsed", .25)  # outside an action: nowhere, no error
 
 
+class ReviewRound1Tests(FreshAndroidState):
+    """Codex review round 1 of P2: queued lifts survive every stop, deadlines are required and checked last, the
+    Android output stays outside the desktop collector's tree."""
+
+    def tap_runtime(self):
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        rt.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, post_stop=Mock()),
+                                     run_action_direct=Mock(return_value=SimpleNamespace(success=True)))
+        rt.navigation_halted, rt._focus_generation = False, 0
+        rt.check_focus, rt.ensure_frame, rt.invalidate_frame = Mock(), Mock(return_value=True), Mock()
+        rt._evidence = SimpleNamespace(observe=Mock(), remember_frame=Mock())
+        rt.pause = Mock(return_value=True)
+        from test_android_backend import advancing_snapshots
+        rt._device_target = SimpleNamespace(foreground=Mock(return_value=True), exists=Mock(return_value=True),
+                                            serial=INFO["adb_serial"],
+                                            touch_snapshot=Mock(side_effect=advancing_snapshots()))
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        self.state.mark(frame, 0, SimpleNamespace(state="none", boot_id=None, latest=900))
+        return rt, frame
+
+    def test_no_session_stop_clears_a_queued_lift(self):
+        from android.session import AndroidSession, TaskStopped
+        from navigation.models import GameWindowClosed
+        self.state.lifts_outstanding = True
+        context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, post_stop=Mock()), run_task=Mock())
+        session = AndroidSession(context)
+        session.evidence.save = Mock()
+        with self.assertRaises(TaskStopped):
+            session.validate_frame(np.zeros((960, 1280, 3), np.uint8))
+        with self.assertRaises(GameWindowClosed):
+            session.window_closed()
+        context.tasker.post_stop.assert_not_called()
+        self.state.lifts_outstanding = False
+        with self.assertRaises(GameWindowClosed):
+            AndroidSession(context).window_closed()
+        context.tasker.post_stop.assert_called_once_with()
+
+    def test_a_late_wrong_size_frame_is_not_validated_once_input_halted(self):
+        # A capture paused before its final locked step, while a gesture ended with its lift still queued and input
+        # halted: the frame is dropped under the lock, never validated (which would stop the tasker).
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        frame = np.zeros((960, 1280, 3), np.uint8)
+        rt.controller = SimpleNamespace(post_screencap=lambda: SimpleNamespace(wait=lambda: None, succeeded=True,
+                                                                               get=lambda: frame))
+        rt.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, post_stop=Mock()))
+        rt.navigation_halted, rt._focus_generation = False, 0
+        rt.check_focus, rt.invalidate_frame, rt.validate_frame = Mock(), Mock(), Mock()
+        rt._evidence = SimpleNamespace(remember_frame=Mock())
+        rt._active_inputs = Mock(return_value=None)
+        rt._device_target = SimpleNamespace(touch_snapshot=Mock(return_value=None))
+        readings = iter([True, True])
+
+        def ready():
+            result = next(readings)
+            if result and rt._device_target.touch_snapshot.call_count:  # the post-capture check, then the halt
+                self.state.lifts_outstanding = True
+                self.state.halt()
+            return result
+        rt._device_focus_ready = ready
+        with patch("android.runtime.active_session", return_value=None):
+            self.assertIsNone(rt._capture())
+        rt.validate_frame.assert_not_called()
+        rt.context.tasker.post_stop.assert_not_called()
+
+    def test_every_input_needs_a_finite_deadline(self):
+        from android import gesture as g
+        rt, frame = self.tap_runtime()
+        with patch("android.runtime.active_session", return_value=None):
+            for bad in ({}, {"_not_after": None}, {"_not_after": float("inf")}):
+                with self.subTest(bad=bad), self.assertRaises(UnsupportedInput):
+                    rt.action("Click", target=[10, 10], source_frame=frame, **bad)
+            with self.assertRaises(UnsupportedInput):
+                rt.gesture(g.joystick(270, 1, .5), source_frame=frame, not_after=None)
+            for call in (lambda: rt.gesture(g.joystick(270, 1, .5), source_frame=frame),
+                         lambda: g.joystick_step(rt, frame, 270, 1, .5),
+                         lambda: g.bell_step(rt, frame, (616, 612), 4.0),
+                         lambda: g.camera_drag(rt, frame, (640, 300), (840, 300), .4)):
+                with self.assertRaises(TypeError):  # no default: the keyword is required
+                    call()
+        rt.context.run_action_direct.assert_not_called()
+        self.assertFalse(self.state.marker().exists())
+
+    def test_the_deadline_is_checked_after_the_parameter_is_prepared(self):
+        import android.runtime as runtime_module
+        rt, frame = self.tap_runtime()
+        deadline = real_time.monotonic() + 0.05
+        prepare = runtime_module._android_parameters
+
+        def slow_preparation(action, fields):  # the frame ages out while the Maa parameter is built
+            end = real_time.monotonic() + 0.1
+            while real_time.monotonic() < end:
+                pass
+            return prepare(action, fields)
+        with patch("android.runtime.active_session", return_value=None), \
+                patch.object(runtime_module, "_android_parameters", side_effect=slow_preparation), \
+                self.assertRaises(DecisionExpired):
+            rt.action("Click", target=[10, 10], source_frame=frame, _not_after=deadline)
+        rt.context.run_action_direct.assert_not_called()
+        self.assertFalse(self.state.marker().exists())
+        self.assertFalse(self.state.halted)
+
+    def test_a_camera_drag_past_its_frames_deadline_is_not_sent(self):
+        # Codex's case: the same frame, focus unchanged, 60 s later.
+        from android import gesture as g
+        rt, frame = self.tap_runtime()
+        decided = real_time.monotonic()
+        with patch("android.runtime.active_session", return_value=None), \
+                patch("android.runtime.wall_time.monotonic", return_value=decided + 60), \
+                self.assertRaises(DecisionExpired):
+            g.camera_drag(rt, frame, (640, 300), (840, 300), .4, not_after=decided + 1.0)
+        rt.context.run_action_direct.assert_not_called()
+
+    def test_the_android_output_is_outside_the_desktop_collectors_tree(self):
+        # client/src-tauri/src/commands/utils.rs get_logs_dir() is <data>/debug; telemetry.rs passes it to
+        # task_diagnostics.rs capture_task_start(), whose discover_files() walks it for *.log tails and on_error/
+        # frames. Android writes under <data>/logs/android/ only.
+        from android import paths
+        data = Path(tempfile.mkdtemp())
+        with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(data)}):
+            for part in (device.FRAMEWORK_LOG_DIR, device.MESSAGES_DIR, device.EVIDENCE_DIR):
+                path = paths.android_output_dir(part)
+                self.assertTrue(path.is_relative_to(data / "logs" / "android"))
+                self.assertFalse(path.is_relative_to(data / "debug"))
+        self.assertNotEqual(device.ANDROID_OUTPUT_DIR[0].lower(), "debug")
+
+    def test_observations_are_scrubbed_in_their_bounded_form_and_kind(self):
+        from android.session import AndroidEvidence
+
+        class Row:
+            def __str__(self):
+                return f"row UID {UID}"
+        evidence = AndroidEvidence()
+        evidence.observe(f"kind UID {UID}", row=Row(), nested={"deep": [[[[[[f"UID {UID}"]]]]]]})
+        text = json.dumps(list(evidence.observations), ensure_ascii=False)
+        self.assertNotIn(UID[:5], text)
+        self.assertIn(account.UID_MASK, text)
+
+    def test_the_evidence_frame_is_remembered_and_released_under_the_save_lock(self):
+        from android.session import AndroidEvidence
+        evidence = AndroidEvidence()
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        done = threading.Event()
+        with evidence._lock:
+            thread = threading.Thread(target=lambda: (evidence.remember_frame(frame, 0), evidence.release_frame(),
+                                                      done.set()))
+            thread.start()
+            self.assertFalse(done.wait(0.2))  # waits while a save holds the lock
+        thread.join(2)
+        self.assertTrue(done.is_set())
+
+
 class ParentExitTests(FreshAndroidState):
     """Deliberate difference 3 (risk 177): when the agent's parent is gone, an Android stop, a bounded grace for the
     running actions, then the AgentServer shut down and the process ended (fakes only: nothing is killed here)."""
@@ -396,7 +575,8 @@ class ParentExitTests(FreshAndroidState):
         order = []
         with patch("android.registration.running_actions", side_effect=[1, 1, 0]), \
                 patch("time.sleep"):
-            agent_main.parent_exited(lambda: order.append("shut_down"), exit_process=lambda code: order.append(code))
+            agent_main.parent_exited(lambda: order.append("shut_down"), exit_process=lambda code: order.append(code),
+                                     timer=QuietTimer)
         self.assertEqual(order, ["shut_down", 0])
         self.assertTrue(self.state.parent_exited)
         self.assertEqual(marker.read_text(), '{"unconfirmed": true}')
@@ -428,7 +608,7 @@ class ParentExitTests(FreshAndroidState):
         rt.check_focus, rt.ensure_frame, rt.invalidate_frame = Mock(), Mock(return_value=True), Mock()
         self.state.mark_parent_exited()
         with patch("android.runtime.active_session", return_value=None):
-            self.assertFalse(rt.action("Click", target=[10, 10], source_frame=frame))
+            self.assertFalse(rt.action("Click", target=[10, 10], source_frame=frame, _not_after=LATER))
         rt.context.run_action_direct.assert_not_called()
         self.assertFalse(self.state.marker().exists())
         self.assertFalse(self.state.halted)
@@ -442,10 +622,26 @@ class ParentExitTests(FreshAndroidState):
             clock.now += seconds
         with patch("android.registration.running_actions", return_value=1):  # an action that never returns
             agent_main.parent_exited(Mock(side_effect=RuntimeError("gone")), exit_process=exits.append,
-                                     monotonic=lambda: clock.now, sleep=sleep)
+                                     monotonic=lambda: clock.now, sleep=sleep, timer=QuietTimer)
         self.assertEqual(exits, [0])
         self.assertGreaterEqual(clock.now, agent_main.PARENT_EXIT_GRACE_S)
         self.assertLess(clock.now, agent_main.PARENT_EXIT_GRACE_S + 0.1)
+
+    def test_a_forced_exit_timer_is_armed_after_the_grace_and_before_the_teardown(self):
+        from android import agent_main
+        order = []
+
+        class Timer:
+            def __init__(self, interval, function, args):
+                self.interval, self.function, self.args, self.daemon = interval, function, args, False
+
+            def start(self):
+                order.append(("timer", self.interval, self.daemon))
+                self.armed = self
+        with patch("android.registration.running_actions", return_value=0):
+            agent_main.parent_exited(lambda: order.append("shut_down"), exit_process=lambda code: order.append(code),
+                                     timer=Timer)
+        self.assertEqual(order, [("timer", agent_main.FORCED_EXIT_S, True), "shut_down", 0])
 
     def test_the_watchdog_runs_everywhere_but_windows(self):
         from android import agent_main
@@ -470,10 +666,30 @@ class ParentExitTests(FreshAndroidState):
                 seen.append(registration.running_actions())
                 raise RuntimeError("x")
         Probe = register_probe("test.android_core.counted", Probe)
+        context = SimpleNamespace(run_task=Mock(), tasker=SimpleNamespace(
+            controller=SimpleNamespace(info=INFO), stopping=False, post_stop=Mock()))  # a valid fake Adb connection
+        from android.session import _SESSIONS
+        _SESSIONS.clear()
+        try:
+            with patch("android.registration._print_exc"), patch("android.session.AndroidEvidence.save"):
+                self.assertFalse(Probe().run(context, SimpleNamespace(node_name="n", task_detail=SimpleNamespace(
+                    task_id=5))))
+        finally:
+            _SESSIONS.clear()
+        self.assertEqual((seen, registration.running_actions()), ([1], 0))
+
+    def test_an_action_without_a_tasker_is_refused_before_its_code(self):
+        # R7 cannot be skipped: no tasker means no controller to check, so no action code runs.
+        body = Mock(return_value=True)
+
+        class Probe:
+            pass
+        Probe.run = lambda self, context, argv: body()
+        Probe = register_probe("test.android_core.no_tasker", Probe)
         context = SimpleNamespace(run_task=Mock(), tasker=None)
         with patch("android.registration._print_exc"):
             self.assertFalse(Probe().run(context, SimpleNamespace(node_name="n")))
-        self.assertEqual((seen, registration.running_actions()), ([1], 0))
+        body.assert_not_called()
 
 
 class MenuUidMaskTests(unittest.TestCase):
@@ -495,11 +711,12 @@ class MenuUidMaskTests(unittest.TestCase):
 
     def saved(self, save):
         import cv2
-        import diagnostics
-        root = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
-        with patch.object(diagnostics, "debug_dir", lambda _root: root):
+        data = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(data, ignore_errors=True))
+        with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(data)}):
             reference = save()
+        root = data / "logs" / "android"
+        self.assertFalse((data / "debug").exists())
         records = sorted((root / "on_error").glob("*.json"))
         images = [cv2.imread(str(path)) for path in sorted((root / "on_error").glob("*.jpg"))]
         return reference, [json.loads(path.read_text(encoding="utf-8")) for path in records], images

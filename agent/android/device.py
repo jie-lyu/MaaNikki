@@ -25,6 +25,15 @@ STOP_REQUEST = "stop.request"
 ACCOUNTS_DIR = ("config", "android", "accounts")  # per-account records (android.account.record_path)
 ANDROID_CONFIG_DIR = ("config", "android")  # other Android records (e.g. the monthly pass's closed levels)
 INPUT_LOG = ("logs", "android-input.jsonl")  # one line per Android input: its intent, then its outcome
+# Everything else an Android run writes for diagnosis (the framework's own log, the message log, failure scenes and
+# their frames) goes under logs/android/, never under debug/: the desktop client's diagnostic collector walks the
+# data directory's debug/ tree (client/src-tauri/src/commands/utils.rs get_logs_dir, scanned by
+# task_diagnostics.rs capture_task_start/discover_files) and uploads log tails and on_error/ frames of a failed desktop
+# task; those frames and logs of an Android run hold the game UID. logs/android/ is read by nothing that uploads.
+ANDROID_OUTPUT_DIR = ("logs", "android")
+FRAMEWORK_LOG_DIR = "framework"  # Tasker.set_log_dir of the Android agent (maafw.log)
+MESSAGES_DIR = "messages"  # android.messages.write_message
+EVIDENCE_DIR = "on_error"  # android.session.AndroidEvidence
 
 # The host-unique Android device lock (design 3.2): one fixed path, independent of the data directory and of the
 # ADB serial (one emulator answers to several serials, e.g. 127.0.0.1:5555 and emulator-5554), so the client's run
@@ -375,6 +384,17 @@ def exclusive_file_lock(path):
 
 _DEVICE_INPUT = None
 _DEVICE_INPUT_INIT = threading.Lock()
+
+
+def post_stop_unless_lift_queued(tasker) -> bool:
+    """Stop the tasker's queue, unless a gesture's lift is still queued behind a pending job
+    (DeviceInputState.lifts_outstanding): MaaFramework's Tasker::post_stop clears the controller's queued jobs, that
+    UP included, while the running DOWN completes and stays held. Every post_stop of the Android package goes through
+    here. True when it was posted."""
+    if device_input().lifts_outstanding:
+        return False
+    tasker.post_stop()
+    return True
 
 
 def android_user_stop(*, ask_tasker: bool = True) -> bool:

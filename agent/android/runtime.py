@@ -17,11 +17,11 @@ import math
 import time as wall_time
 
 from game_view import require_game_frame
-from message_log import write_message
 from performance import count, measure
 
 from android import check_touch_fields, touch_point
-from android.device import InputUnconfirmed, android_user_stop, device_input
+from android.device import InputUnconfirmed, android_user_stop, device_input, post_stop_unless_lift_queued
+from android.messages import write_message
 from android.session import ForegroundChanged, active_session, android_time as time, message_override
 from android.gesture import DecisionExpired
 from android.target import UnsupportedInput, connect_target
@@ -783,7 +783,7 @@ class AndroidRuntime:
             # the tasker while touch.json exists).
             return
         try:
-            self.context.tasker.post_stop()
+            post_stop_unless_lift_queued(self.context.tasker)
         except Exception:
             pass
 
@@ -920,6 +920,10 @@ class AndroidRuntime:
                 if device_input().epoch != epoch:
                     count("capture.discarded")
                     continue
+                # Rechecked under this lock: input may have halted (a gesture's lift still queued, perhaps) while
+                # this capture waited; a frame validated now could stop the tasker and clear that lift.
+                if device_input().halted or device_input().parent_exited or self.navigation_halted:
+                    return None
                 self.validate_frame(image)
                 marked = device_input().mark_if_unchanged(image, self._focus_generation, epoch, touch,
                                                              inputs=inputs_sent, capture=capture_no)

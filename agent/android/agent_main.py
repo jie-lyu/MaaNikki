@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from importlib import import_module
 import os
-from pathlib import Path
 import sys
 import threading
 import time
@@ -33,6 +32,9 @@ def register_actions(modules=ACTION_MODULES) -> list[str]:
 # host except Windows, where upstream's own watchdog runs.
 PARENT_POLL_S = 1.0
 PARENT_EXIT_GRACE_S = 5.0
+# After the grace, teardown (the native shut_down, flushing the streams) gets this long before the process is ended
+# anyway by an independent timer: a teardown that blocks must not keep owner.lock.
+FORCED_EXIT_S = 2.0
 
 
 def parent_watch_host(platform=None) -> bool:
@@ -52,17 +54,21 @@ def watch_parent(on_exit, *, getppid=os.getppid, sleep=time.sleep, poll=PARENT_P
 
 
 def parent_exited(shut_down, *, grace=PARENT_EXIT_GRACE_S, exit_process=os._exit, monotonic=time.monotonic,
-                  sleep=time.sleep) -> None:
+                  sleep=time.sleep, timer=threading.Timer, forced_exit=FORCED_EXIT_S) -> None:
     """The parent is gone: (a) the Android stop every running action honours (device_input().parent_exited: its stop
     checks answer "stopped", a gesture lifts early, nothing is written to or removed from the data directory; an
     unconfirmed touch keeps its marker); (b) up to ``grace`` seconds for the running actions to return; (c) the
-    AgentServer shut down and the process ended, which releases owner.lock."""
+    AgentServer shut down and the process ended, which releases owner.lock; an independent timer, armed after the
+    grace and before the teardown, ends the process ``forced_exit`` seconds later if the teardown blocks."""
     from android.device import device_input
     from android.registration import running_actions
     device_input().mark_parent_exited()
     deadline = monotonic() + grace
     while running_actions() and monotonic() < deadline:
         sleep(.05)
+    forced = timer(forced_exit, exit_process, (0,))
+    forced.daemon = True
+    forced.start()
     try:
         shut_down()
     except Exception:
@@ -99,11 +105,15 @@ def main(argv=None) -> int:
 
     from maa.agent.agent_server import AgentServer
     from maa.tasker import Tasker
-    from client_config import debug_dir
+    from android.device import FRAMEWORK_LOG_DIR
+    from android.paths import android_output_dir
 
     register_actions()
-    project_root = Path(__file__).resolve().parents[2]
-    Tasker.set_log_dir(str(debug_dir(project_root)))
+    # The framework's own log under logs/android/framework/, never upstream's debug/ (which the desktop client's
+    # diagnostic collector uploads; android.device.ANDROID_OUTPUT_DIR): its recognition lines can hold the game UID.
+    framework_log = android_output_dir(FRAMEWORK_LOG_DIR)
+    framework_log.mkdir(parents=True, exist_ok=True)
+    Tasker.set_log_dir(str(framework_log))
 
     def cleanup_on_parent_exit() -> None:
         try:
