@@ -138,5 +138,5 @@ def claim(rt) -> bool:
 def fail(rt, reason) -> bool:
     from android.device import android_user_stop
     if not rt.stopped and not android_user_stop():  # a user stop is no failure
-        rt.log(f"邮箱领取：{reason}，本项未完成。")
+        rt.log(f"邮箱检查：{reason}，本项未完成。")
     return False

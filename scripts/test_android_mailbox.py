@@ -300,7 +300,7 @@ class MailboxTests(unittest.TestCase):
         result, rt = self.play(DUCK + [self.menu(), (page("美鸭梨"), nodes)])
         self.assertFalse(result)
         self.assertEqual(self.taps(rt), [(70, 58)])  # the duck; the envelope is refused
-        self.assertEqual(rt.logs, [f"邮箱领取：{pages.GUARD_TAP}，本项未完成。"])  # the row is not shown ...
+        self.assertEqual(rt.logs, [f"邮箱检查：{pages.GUARD_TAP}，本项未完成。"])  # the row is not shown ...
         self.assertIn("删除已读 奇迹之旅即将", rt.diagnostic.call_args.args[1])  # ... it is in the saved scene
 
     def test_a_quit_dialog_after_the_start_stops_with_its_frame_and_sends_nothing(self):
@@ -330,7 +330,7 @@ class MailboxTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(rt.clicks, [])
         rt.key.assert_not_called()
-        self.assertEqual(rt.logs, ["邮箱领取：没能回到大世界，本项未完成。"])
+        self.assertEqual(rt.logs, ["邮箱检查：没能回到大世界，本项未完成。"])
         stage, reason = rt.diagnostic.call_args.args
         self.assertEqual(stage, "android_mailbox_start")
         self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.frame_of("quit_dialog"))

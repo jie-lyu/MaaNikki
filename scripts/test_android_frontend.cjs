@@ -1040,7 +1040,7 @@ function renderPanel(controller, { pretask = [] } = {}) {
     task: [
       { name: 'daily', label: '日常', entry: 'MaaNikki_Daily', controller: ['win', 'mac'] },
       { name: 'open', label: '无限制', entry: 'MaaNikki_Open' },
-      { name: 'mailbox', label: '邮箱领取（预览）', entry: 'MaaNikki_Android_Mailbox', controller: ['nikki_android'] },
+      { name: 'mailbox', label: '邮箱检查（预览）', entry: 'MaaNikki_Android_Mailbox', controller: ['nikki_android'] },
       { name: 'both', label: '两边都能跑', entry: 'MaaNikki_Both', controller: ['mac', 'nikki_android'] },
     ],
   };
