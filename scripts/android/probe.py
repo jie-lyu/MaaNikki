@@ -1321,27 +1321,15 @@ class TapRefused(ProbeError):
         self.stage = stage
 
 
-class _AndroidModules:
-    """android.dig and android.redeem imported on first use: only the pagetap targets of their pages need them, and
-    they come with step P4 of the port (docs/android-on-upstream-design.md section 5)."""
-
-    def __init__(self, **modules):
-        self.__dict__.update(modules)
-
-    def __getattr__(self, name):
-        if name not in ("dig", "redeem"):
-            raise AttributeError(name)
-        from importlib import import_module
-        return import_module(f"android.{name}")
-
-
 def _android():
     """The agent's Android modules the guarded taps share with the agent (imported on first use)."""
     if str(AGENT) not in sys.path:
         sys.path.insert(0, str(AGENT))
+    from types import SimpleNamespace
 
-    from android import actions, pages, target, touch_point
-    return _AndroidModules(actions=actions, pages=pages, target=target, touch_point=touch_point)
+    from android import actions, dig, pages, redeem, target, touch_point
+    return SimpleNamespace(actions=actions, dig=dig, pages=pages, redeem=redeem, target=target,
+                           touch_point=touch_point)
 
 
 def guard_label(found) -> str | None:

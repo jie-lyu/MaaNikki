@@ -24,15 +24,6 @@ sys.path.insert(0, str(ROOT / "scripts" / "android"))
 import probe  # noqa: E402
 import replay  # noqa: E402
 
-# move_frames.py and teleport_frames.py (tools over the movement and teleport frames) come with step P4 of the port,
-# with the agent modules they read (android.move, android.minimap, android.teleport); their tests run once they exist.
-P4_TOOLS = all((ROOT / "scripts" / "android" / f"{name}.py").is_file() for name in ("move_frames", "teleport_frames"))
-needs_p4_tools = unittest.skipUnless(P4_TOOLS, "move_frames.py and teleport_frames.py come with step P4")
-# fresh_check.py's per-frame judge reads android.move, android.teleport, android.minimap and android.crystal_route
-# (step P4 too); its tests that run the judge wait for them.
-P4_MODULES = all((ROOT / "agent" / "android" / f"{name}.py").is_file()
-                 for name in ("move", "teleport", "minimap", "crystal_route"))
-needs_p4_modules = unittest.skipUnless(P4_MODULES, "fresh_check's judge needs android.move and the other P4 modules")
 
 
 class FakeController:
@@ -388,7 +379,6 @@ class LimitTests(unittest.TestCase):
         self.assertGreaterEqual(replay.process_peak_rss(), rss // 2)
 
 
-@needs_p4_tools
 class MeasurePassTests(unittest.TestCase):
     """move_frames' measurement pass (OpenCV only, no recognizer) under the same limits."""
 
@@ -682,7 +672,6 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(guard.collect(iter([Path("b"), Path("a")])), [Path("a"), Path("b")])
         self.assertEqual(len(reads), 1)  # a short listing is still read once before it is returned
 
-    @needs_p4_tools
     def test_move_frames_lists_its_screens_inside_the_replay(self):
         import move_frames
         with tempfile.TemporaryDirectory() as folder:
@@ -697,7 +686,6 @@ class DiscoveryTests(unittest.TestCase):
                     self.assertEqual(fakes.events, ["release recognizer", "destroy Controller"])  # the block was open
                     self.assertEqual(fakes.controllers[0].shown, [None])  # no frame shown
 
-    @needs_p4_tools
     def test_teleport_frames_loads_the_map_and_lists_frames_inside_the_replay(self):
         import teleport_frames
         order = []
@@ -718,7 +706,6 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("more than 0 frames", err.getvalue())  # 2 map frames left no room for the walk frame
         self.assertEqual(fakes.events, ["release recognizer", "destroy Controller"])
 
-    @needs_p4_tools
     def test_the_measurement_pass_checks_after_building_its_report(self):
         import move_frames
         order = []
@@ -850,7 +837,6 @@ class FreshCheckTests(unittest.TestCase):
             cv2.imwrite(str(path), np.full((720, 1280, 3), 90, np.uint8))
         return paths
 
-    @needs_p4_modules
     def test_frames_are_named_by_ordinal_and_no_path_is_printed(self):
         with tempfile.TemporaryDirectory() as folder:
             self.frames_in(folder, 2)
@@ -878,7 +864,6 @@ class FreshCheckTests(unittest.TestCase):
                     self.assertNotIn(FAKE_UID, out + err)
                     self.assertEqual(self.fakes.recognizers, [])  # no recognizer, no frame read
 
-    @needs_p4_modules
     def test_the_label_band_masks_underscored_and_d_labels(self):
         import fresh_check
         raw = [(f"UID_{FAKE_UID}", [600, 60, 90, 20]), (f"d{FAKE_UID}", [700, 60, 90, 20]),
@@ -895,7 +880,6 @@ class FreshCheckTests(unittest.TestCase):
         summary = json.loads(out[out.index("{\n"):])["summary"]
         self.assertEqual(summary["label_band_texts"]["商城"], 1)
 
-    @needs_p4_modules
     def test_an_error_names_the_frame_ordinal_and_neither_its_path_nor_its_message(self):
         def judged(image):
             raise ValueError(f"/frames/shot_{FAKE_UID}/x.png")
@@ -906,7 +890,6 @@ class FreshCheckTests(unittest.TestCase):
         self.assertNotIn(FAKE_UID, out + err)
         self.assertIn("frame 1", err)
 
-    @needs_p4_modules
     def test_counters_update_per_frame_and_the_summary_is_built_inside_the_guarded_replay(self):
         import fresh_check
         readings = iter([(fresh_report(), (FAKE_UID, "ok")), (fresh_report(), (FAKE_UID, "ok")),
@@ -955,7 +938,6 @@ class FreshCheckTests(unittest.TestCase):
         import fresh_check
         self.assertFalse(fresh_check.refused_label(["换装", "商城1234567", "v5.16.1"]))  # 7 digits: kept
 
-    @needs_p4_modules
     def test_the_label_band_masks_a_label_spaced_from_its_underscore(self):
         import fresh_check
         band = fresh_check.band_rows([(f"UID _{FAKE_UID}", [600, 60, 90, 20]),
@@ -968,7 +950,6 @@ class FreshCheckTests(unittest.TestCase):
         self.assertEqual(status, 0, err)
         self.assertNotIn(FAKE_UID[:5], out + err)
 
-    @needs_p4_modules
     def test_a_judge_failure_in_the_probe_action_is_reported_by_ordinal_and_type_only(self):
         def judged(image):
             raise probe.JudgeFailed("ValueError")  # what Recognizer.on_one_frame raises when the judge raised
@@ -979,7 +960,6 @@ class FreshCheckTests(unittest.TestCase):
         self.assertNotIn(FAKE_UID, out + err)
         self.assertIn("stopped at frame 1: JudgeFailed (ValueError) (message not shown)", err)
 
-    @needs_p4_modules
     def test_the_summary_is_serialised_and_printed_inside_the_guarded_replay(self):
         # Riding review round 2, finding 6: the clock crossing the limit while the summary is serialised fails the run.
         import fresh_check

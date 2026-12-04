@@ -678,13 +678,6 @@ ROW_LABEL, ROW_USE, ROW_HEADER = [289, 571, 77, 33], [949, 569, 79, 34], [289, 5
 MODAL_X, DIG_ENTRY = [929, 177, 36, 36], [326, 347, 108, 25]
 
 
-# The guarded taps check every target against the task modules' own rules (android.redeem, android.dig, android.shop:
-# probe.survey_check, back_check); those modules come with step P4 of the port, and these tests run once they exist.
-P4_GUARD_MODULES = ("dig", "redeem", "shop")
-P4_PRESENT = all((HERE.parent / "agent" / "android" / f"{name}.py").is_file() for name in P4_GUARD_MODULES)
-
-
-@unittest.skipUnless(P4_PRESENT, "the guarded taps need android.dig, android.redeem and android.shop (step P4)")
 class GuardedTapTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1394,9 +1387,18 @@ class GuardedTapTests(unittest.TestCase):
         connect.assert_not_called()
 
     def test_the_runner_lock_is_the_one_the_client_takes(self):
+        # The host-unique Android device lock (android.device.take_device_lock, DEVICE_LOCK_PATH; step P2), whatever
+        # the serial: the old per-serial lock file name is gone (docs/android-on-upstream-design.md 3.2).
         runner = probe._runner_module()
-        self.assertTrue(callable(runner.take_device_lock))
-        self.assertEqual(runner.device_lock_path("127.0.0.1:5555", Path("/x")).name, "maanikki-android-127.0.0.1_5555.lock")
+        probe._android()  # agent/ on sys.path
+        from android import device
+        handle = object()
+        with mock.patch.object(device, "take_device_lock", return_value=handle) as take:
+            self.assertIs(runner.take_device_lock("127.0.0.1:5555"), handle)
+            self.assertIs(runner.take_device_lock("emulator-5554"), handle)
+        self.assertEqual([c.args for c in take.call_args_list], [(), ()])
+        self.assertEqual(device.DEVICE_LOCK_PATH.as_posix(), "/tmp/maanikki-android.lock")
+        self.assertFalse(hasattr(runner, "device_lock_path"))
 
 
 if __name__ == "__main__":
