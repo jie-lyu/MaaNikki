@@ -3,6 +3,7 @@
     python scripts/android/upstream_tests.py run --root DIR --out FILE.json [--python PY]
     python scripts/android/upstream_tests.py rust-run --crate DIR/client/src-tauri --out FILE.json
     python scripts/android/upstream_tests.py compare BASE.json HEAD.json [--require-ran FILE] [--clean-when-empty FILE]
+        [--allow-added PREFIX]
 
 ``run`` executes every upstream test file under DIR/scripts (test_*.py except test_android_*, and test_*.cjs with
 ``node --test`` and its JUnit reporter), each in its own process, and records one outcome per test id (ok, fail, error, skip,
@@ -11,6 +12,10 @@ expected-failure, unexpected-success; each failing subtest under its own id), pl
 (pnpm install in DIR/client); without them the file runs no named test, which ``compare --require-ran`` rejects. Upstream has known
 failures on some hosts (many of its tests are Windows-only); what matters is that DIR at the merge base and DIR at
 this branch's head give identical records. ``compare`` prints every difference and exits 1 if there is one.
+``--allow-added PREFIX`` (e.g. ``rust::commands::android_``, the Android client tests, which exist only at the head)
+compares upstream's own tests only: a test id absent at the base and starting with PREFIX is listed as an addition, not
+a difference, if it passed (an added test that did not pass is a difference), and its file's ``ran:N`` count at the head
+is taken without the additions; every other id must be identical.
 Output is ASCII JSON.
 """
 from __future__ import annotations
@@ -221,10 +226,23 @@ def rust_run(crate: Path, out: Path, timeout: int) -> int:
     return 0
 
 
-def compare(base: Path, head: Path, require_ran=(), clean_when_empty=()) -> int:
+def compare(base: Path, head: Path, require_ran=(), clean_when_empty=(), allow_added=()) -> int:
     before = json.loads(base.read_text(encoding="ascii"))
     after = json.loads(head.read_text(encoding="ascii"))
     differences = []
+    added = {test_id: outcome for test_id, outcome in after.items()
+             if test_id not in before and not test_id.endswith(("::<file>", "::<exit>"))
+             and any(test_id.startswith(prefix) for prefix in allow_added)}
+    for test_id, outcome in sorted(added.items()):
+        if outcome != "ok":
+            differences.append(f"  {test_id}: added, {outcome}")
+    after = {test_id: outcome for test_id, outcome in after.items() if test_id not in added}
+    for name in sorted({test_id.split("::", 1)[0] for test_id in added}):
+        key, value = f"{name}::<file>", str(after.get(f"{name}::<file>", ""))
+        if value.startswith("ran:") and value[4:].isdigit():
+            ran = sum(1 for test_id, outcome in added.items()
+                      if test_id.split("::", 1)[0] == name and outcome != "skip")
+            after[key] = f"ran:{int(value[4:]) - ran}"
     for name in clean_when_empty:
         # Zero tests on both sides is parity only if the head's run exited cleanly: two failed builds (e.g. a
         # cfg(test) compile error on both sides) would otherwise compare equal.
@@ -239,6 +257,8 @@ def compare(base: Path, head: Path, require_ran=(), clean_when_empty=()) -> int:
     for test_id in sorted(set(before) | set(after)):
         if before.get(test_id) != after.get(test_id):
             differences.append(f"  {test_id}: {before.get(test_id, 'absent')} -> {after.get(test_id, 'absent')}")
+    if allow_added:
+        print(f"{len(added)} added test(s) under {', '.join(allow_added)} left out of the comparison")
     print(f"{len(before)} outcomes at the base, {len(after)} at the head, {len(differences)} different")
     print("\n".join(differences))
     return 1 if differences else 0
@@ -263,12 +283,15 @@ def main(argv=None) -> int:
                                 help="test file (e.g. scripts/test_task_restart.cjs) that must run tests on both sides")
     compare_parser.add_argument("--clean-when-empty", action="append", default=[], metavar="FILE",
                                 help="test file (e.g. rust) whose head run must exit 0 when it ran no test")
+    compare_parser.add_argument("--allow-added", action="append", default=[], metavar="PREFIX",
+                                help="test ids absent at the base under this prefix are additions, not differences, "
+                                     "when they passed")
     args = parser.parse_args(argv)
     if args.command == "run":
         return run(args.root, args.out, args.python, args.timeout)
     if args.command == "rust-run":
         return rust_run(args.crate, args.out, args.timeout)
-    return compare(args.base, args.head, args.require_ran, args.clean_when_empty)
+    return compare(args.base, args.head, args.require_ran, args.clean_when_empty, args.allow_added)
 
 
 if __name__ == "__main__":

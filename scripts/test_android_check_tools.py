@@ -1,4 +1,4 @@
-"""The check tools themselves (scripts/android/check_seam.py, upstream_tests.py): python -B scripts/test_android_check_tools.py
+"""The check tools themselves (scripts/android/check_seam.py, check_rust_cfg.py, upstream_tests.py): python -B scripts/test_android_check_tools.py
 
 A check tool that passes when it should fail is worse than none: renames out of protected paths, paths with spaces,
 an explicit head, and comparisons where a test file ran nothing.
@@ -17,6 +17,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "android"))
 
+import check_rust_cfg  # noqa: E402
 import check_seam  # noqa: E402
 import upstream_tests  # noqa: E402
 
@@ -40,6 +41,37 @@ class ClassifyTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
+class RustCfgTests(unittest.TestCase):
+    """check_rust_cfg: every added hunk of a shared Rust file is cfg(macos) items only."""
+
+    CFG = '#[cfg(target_os = "macos")]'
+
+    def test_gated_items_and_comments_pass(self):
+        lines = ["    // why", f"    {self.CFG}", "    if a(b, &c) {", '        return Err("x;}".to_string());', "    }",
+                 "", "    /// doc", f"    {self.CFG}", "    pub field: Slot,", f"    {self.CFG}",
+                 "    let x = y", "        && z(\"(\");"]
+        self.assertIsNone(check_rust_cfg.gated_items(lines))
+
+    def test_ungated_or_unfinished_lines_fail(self):
+        self.assertEqual(check_rust_cfg.gated_items(["    let x = 1;"]), "    let x = 1;")
+        self.assertIsNotNone(check_rust_cfg.gated_items([f"    {self.CFG}", "    let x = 1;", "    let y = 2;"]))
+        self.assertIsNotNone(check_rust_cfg.gated_items([f"    {self.CFG}", "    if a {"]))  # not closed
+        self.assertIsNotNone(check_rust_cfg.gated_items(['    #[cfg(windows)]', "    let x = 1;"]))
+        self.assertIsNotNone(check_rust_cfg.gated_items([f"    {self.CFG}", "    #[allow(x)]", "    let x = 1;"]))
+
+    def test_hunks_report_removed_lines(self):
+        diff = "@@ -3,0 +4,2 @@\n+a\n+b\n@@ -9 +11 @@\n-old\n+new\n"
+        found, removed = check_rust_cfg.hunks(diff)
+        self.assertEqual(found, [(4, ["a", "b"]), (11, ["new"])])
+        self.assertEqual(removed, ["old"])
+
+    def test_toml_table_of_a_line(self):
+        text = "[dependencies]\na = 1\n" + check_rust_cfg.MACOS_TABLE + "\nb = 2\nc = 3\n[x]\n"
+        self.assertEqual(check_rust_cfg.table_of(text, 2), "[dependencies]")
+        self.assertEqual(check_rust_cfg.table_of(text, 5), check_rust_cfg.MACOS_TABLE)
+        self.assertEqual(check_rust_cfg.table_of(text, 6), "[x]")
+
+
 class ChangedPathTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -97,12 +129,34 @@ class ChangedPathTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
-    def compare(self, base, head, require=(), clean=()):
+    def compare(self, base, head, require=(), clean=(), added=()):
         with tempfile.TemporaryDirectory() as folder:
             a, b = Path(folder, "a.json"), Path(folder, "b.json")
             a.write_text(json.dumps(base), encoding="ascii")
             b.write_text(json.dumps(head), encoding="ascii")
-            return upstream_tests.compare(a, b, require, clean)
+            return upstream_tests.compare(a, b, require, clean, added)
+
+    def test_added_tests_under_the_prefix_are_left_out_only_when_they_passed(self):
+        base = {"rust::<file>": "ran:2", "rust::a": "ok", "rust::b": "fail", "rust::<exit>": "101"}
+        head = {**base, "rust::<file>": "ran:4", "rust::commands::android_run::tests::x": "ok",
+                "rust::commands::android_input::tests::y": "ok"}
+        prefix = ["rust::commands::android_"]
+        self.assertEqual(self.compare(base, head), 1)  # without the option, additions are differences
+        self.assertEqual(self.compare(base, head, added=prefix), 0)
+        self.assertEqual(self.compare(base, head, ["rust"], ["rust"], prefix), 0)
+        # An added test that failed, an addition outside the prefix, a changed or missing upstream test, or a count
+        # that does not match once the additions are taken out: all differences.
+        self.assertEqual(self.compare(base, {**head, "rust::commands::android_run::tests::x": "fail"}, added=prefix), 1)
+        self.assertEqual(self.compare(base, {**head, "rust::other": "ok", "rust::<file>": "ran:5"}, added=prefix), 1)
+        self.assertEqual(self.compare(base, {**head, "rust::a": "fail"}, added=prefix), 1)
+        missing = {k: v for k, v in head.items() if k != "rust::a"}
+        self.assertEqual(self.compare(base, {**missing, "rust::<file>": "ran:3"}, added=prefix), 1)
+        self.assertEqual(self.compare(base, {**head, "rust::<file>": "ran:5"}, added=prefix), 1)
+        # A skipped addition does not count as run, and is a difference itself.
+        skipped = {**head, "rust::commands::android_run::tests::x": "skip", "rust::<file>": "ran:3"}
+        self.assertEqual(self.compare(base, skipped, added=prefix), 1)
+        # An upstream test that only exists at the base is never excused by the prefix.
+        self.assertEqual(self.compare({**base, "rust::commands::android_old": "ok"}, head, added=prefix), 1)
 
     def test_identical_records_pass_and_any_difference_fails(self):
         record = {"scripts/t.py::<file>": "ran:2", "scripts/t.py::m.T.a": "ok", "scripts/t.py::<exit>": "0"}
