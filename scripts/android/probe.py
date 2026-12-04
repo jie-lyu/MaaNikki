@@ -855,8 +855,6 @@ def recognition_nodes(pattern: str | None) -> list[str]:
 
 def run_steps(device: Device, steps: list, *, out: Path | None, recognizer=None) -> list[dict]:
     """Run a gesture/steps list on one connection; held contacts are lifted whatever happens."""
-    import cv2
-
     report = []
     try:
         for index, step in enumerate(steps):
@@ -873,7 +871,7 @@ def run_steps(device: Device, steps: list, *, out: Path | None, recognizer=None)
                 ok = frame is not None
                 if ok and out is not None:
                     out.mkdir(parents=True, exist_ok=True)
-                    cv2.imwrite(str(out / f"{step['capture']}.png"), frame)
+                    write_image(out / f"{step['capture']}.png", frame)
             elif "reco" in step:
                 if recognizer is None:
                     raise ProbeError("reco step without a recognizer")
@@ -1198,8 +1196,6 @@ def cmd_info(args) -> int:
 
 
 def cmd_capture(args) -> int:
-    import cv2
-
     device = connect(args)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1211,7 +1207,7 @@ def cmd_capture(args) -> int:
         if frame is None:
             raise ProbeError(f"capture {index} failed")
         name = f"{args.prefix}{'raw' if args.raw else '720'}-{index:02d}.png"
-        cv2.imwrite(str(out / name), frame)
+        write_image(out / name, frame)
         if args.interval:
             time.sleep(args.interval / 1000)
     print(json.dumps({"connect_ms": round(device.connect_ms), "shape": list(frame.shape),
@@ -1220,8 +1216,6 @@ def cmd_capture(args) -> int:
 
 
 def _with_after(device: Device, args, action) -> int:
-    import cv2
-
     try:
         ok = action()
     finally:
@@ -1236,7 +1230,7 @@ def _with_after(device: Device, args, action) -> int:
             out = Path(args.after)
             out.mkdir(parents=True, exist_ok=True)
             name = f"after-{dt.datetime.now().strftime('%H%M%S-%f')[:-3]}.png"
-            cv2.imwrite(str(out / name), frame)
+            write_image(out / name, frame)
             print(f"after frame: {out / name}")
     print(json.dumps({"ok": ok}))
     return 0 if ok else 1
@@ -1727,15 +1721,26 @@ class PageTap:
         return self._checked(result, fresh, image, recognize, target, "confirming")
 
 
-def save_frame(out: Path, name: str, frame) -> str | None:
-    """Write ``frame`` as ``out``/``name``.png; its file name, or None when there is no frame or it was not written."""
+def write_image(path: Path, frame) -> bool:
+    """Encode ``frame`` by ``path``'s suffix and write the bytes with Python's file API: cv2.imwrite opens the path
+    with the C library's narrow-character API, which on Windows cannot open a path holding non-ASCII characters
+    (it then returns False and writes nothing). True when written."""
     import cv2
 
+    ok, encoded = cv2.imencode(Path(path).suffix or ".png", frame)
+    if not ok:
+        return False
+    Path(path).write_bytes(encoded.tobytes())
+    return True
+
+
+def save_frame(out: Path, name: str, frame) -> str | None:
+    """Write ``frame`` as ``out``/``name``.png; its file name, or None when there is no frame or it was not written."""
     if frame is None:
         return None
     path = out / f"{name}.png"
     try:
-        written = bool(cv2.imwrite(str(path), frame))
+        written = write_image(path, frame)
     except Exception:  # noqa: BLE001 - any failure is a missing frame
         written = False
     return path.name if written else None

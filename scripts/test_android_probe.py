@@ -1386,6 +1386,21 @@ class GuardedTapTests(unittest.TestCase):
             probe.cmd_hudtap(args)
         connect.assert_not_called()
 
+    def test_frames_are_saved_under_a_non_ascii_folder_also_where_cv2_imwrite_cannot_open_it(self):
+        # Windows CI (P4): OpenCV's imwrite opens the path with the narrow-character API and fails on a non-ASCII one
+        # (it returns False), so every guarded tap whose --out held Chinese was refused at its deciding frame ("the
+        # frame could not be saved"). Simulated here: imwrite refuses such paths; probe.save_frame still writes.
+        real = cv2.imwrite
+        frame = np.full((4, 6, 3), 7, np.uint8)
+        folder = self.root / "设置 其他"
+        folder.mkdir()
+        with mock.patch.object(cv2, "imwrite", side_effect=lambda path, *a, **k: str(path).isascii() and real(
+                path, *a, **k)):
+            self.assertEqual(probe.save_frame(folder, "decide", frame), "decide.png")
+        saved = cv2.imdecode(np.frombuffer((folder / "decide.png").read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        self.assertTrue(np.array_equal(saved, frame))  # lossless PNG
+        self.assertIsNone(probe.save_frame(folder, "none", None))
+
     def test_the_runner_lock_is_the_one_the_client_takes(self):
         # The host-unique Android device lock (android.device.take_device_lock, DEVICE_LOCK_PATH; step P2), whatever
         # the serial: the old per-serial lock file name is gone (docs/android-on-upstream-design.md 3.2).
