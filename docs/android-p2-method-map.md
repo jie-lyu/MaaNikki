@@ -164,6 +164,8 @@
 
 14. **Codex 第二轮**：`post_stop_unless_lift_queued` 在输入锁里一步完成「查排队中的抬起、停止任务器」（手势从预留到清理、设备确认一直持有这把锁，`keep_queue` 也在锁里设标志；`Tasker.post_stop` 只是投递，不等框架，所以持锁不会死锁），别的线程的停止要等手势出结果：抬起确认了才停，抬起还排着就不停。`_frame_still_valid` 也比较输入数（`not predates_input(frame)`），两帧决策的决定帧和确认帧都必须在上一次输入之后截（发送锁里对确认帧的检查保留）；P4 里用它判断旧帧的地方（例如 `account.Binding.valid`）因此在任何输入之后都会作废、要重新确认。点击和滑动的截止时间改在 `measure("input.action")` 里面、紧挨着 `run_action_direct` 取样（`_ExpiredBeforeSend` 走未发送的清理：记 `cancelled`、放开预留、不计入输入数、记 `confirm.elapsed`）；文字输入的检查后面只有两句内存操作就是 `post_input_text`，手势的最后一次检查在 `gesture._send_steps` 里第一个 `post_touch_down` 之前（原来就是）。`AndroidEvidence.republish` 不做任何事（上游的会去 `debug/on_error/` 找、经上游写入器写 `debug/messages/`）。没有 `tasker` 的回调先判断，不继承外层会话；消息记录的 `action` 字段也打码。隔离测试的子进程把上游的 `message_log.write_message`、`diagnostics.write_message`、`FailureEvidence.save/republish` 换成记录并抛错的函数，结束时要求一次都没被调；AST 白名单里去掉了 `message_log`。
 
+15. **Codex 第三轮**：`_capture` 第一段持锁的部分只剩触摸状态读取、截图和像素传出；原来锁里的 `if self.stopped: return None`、`check_focus()` 和代数比较（旧 `Runtime._capture` 1190–1195 行在锁里）挪到放锁之后（放锁之后本来就有同样的焦点和代数检查，不通过就重新截图）。原因：`check_focus` 会进入焦点暂停、在锁里轮询 `tasker.stopping`，而另一个回调的游戏退出停止要拿这把锁才能投递，两边互相等。最后那段持锁的「纪元、停止输入、校验、打标记」不变。其余持有输入锁的地方都没有焦点等待：点击和手势的派发（焦点读取、`run_action_direct`、手势的有时限轮询、设备确认的 0.15 秒间隔读取）、文字输入（`post_input_text().wait()`）、`target._shell`/`_read_focus`（每次 shell 读取最多 5 秒）都是有上限的，故意持锁（触摸期间不截图、不让停止插进来）；画面尺寸不对时 `validate_frame` 在锁里存现场、发消息（消息节点的 `run_task`）、投递停止，也不等别的线程。
+
 ## 6. 数据根布局和设备锁
 
 数据根以下的布局不变，相对路径命名在 `android/device.py`：`ANDROID_INPUT_DIR = config/android-input`（`owner.lock`、`touch.json`、`stop.request`）、`ACCOUNTS_DIR = config/android/accounts`、`ANDROID_CONFIG_DIR = config/android`、`INPUT_LOG = logs/android-input.jsonl`。
@@ -182,7 +184,7 @@
 | `scripts/test_android_backend.py` | 旧同名文件，去掉任务分档、能力表、电脑后端、旧任务（月卡、商城、邮件）的测试 | 90 |
 | `scripts/test_android_actions.py` | 旧同名文件，去掉 `resource_android/` 和框架的测试（P3）、电脑分支的测试；加 `NoPointerAfterTapTests`、`InterveningInputTests` | 71 |
 | `scripts/test_android_gesture.py` | 旧同名文件，去掉电脑后端的子进程检查；加父进程退出时提前抬起 | 49 |
-| `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径、父进程看门狗、菜单 UID 掩码、Codex 第一、二轮 | 57 |
+| `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径、父进程看门狗、菜单 UID 掩码、Codex 第一至三轮 | 58 |
 | `scripts/test_android_isolation.py` | 新（设计 2.3）：子进程走核心路径、模块集合、写到哪里、AST 白名单、只有运行时发输入、不接遥测 | 9 |
 | `scripts/test_android_dispatch.py` | P1，`agent_main` 现在登记了只读检查；框架日志目录 | 15 |
 

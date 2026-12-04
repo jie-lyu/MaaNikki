@@ -641,6 +641,69 @@ class ReviewRound2Tests(FreshAndroidState):
         self.assertIn(account.UID_MASK, json.loads(text.splitlines()[0])["action"])
 
 
+class ReviewRound3Tests(FreshAndroidState):
+    def test_a_window_closed_stop_is_not_kept_waiting_by_a_capture_that_loses_focus(self):
+        # Codex round 3: callback A sees the game exit and posts the queue stop (under the input lock) while callback
+        # B's screencap is in flight and the device loses focus. B used to enter the focus pause holding the lock,
+        # polling a tasker that could never be stopped. Now the stop is posted and both callbacks end.
+        from android.session import AndroidSession, TaskStopped, _SESSIONS, android_session
+        from navigation.models import GameWindowClosed
+        focus = SimpleNamespace(game=True)
+        in_screencap, release_screencap = threading.Event(), threading.Event()
+        tasker = SimpleNamespace(stopping=False)
+        tasker.post_stop = Mock(side_effect=lambda: setattr(tasker, "stopping", True))
+        frame = np.zeros((720, 1280, 3), np.uint8)
+
+        def screencap():
+            def wait():
+                focus.game = False  # the device shows something else from now on
+                in_screencap.set()
+                release_screencap.wait(5)
+            return SimpleNamespace(wait=wait, succeeded=True, get=lambda: frame)
+        controller = SimpleNamespace(info=INFO, post_screencap=screencap)
+        tasker.controller = controller
+        context = SimpleNamespace(tasker=tasker, run_task=Mock())
+        gate = SimpleNamespace(foreground=lambda: focus.game, check=Mock(), stopped=lambda: tasker.stopping,
+                               release=Mock(), target=SimpleNamespace(exists=lambda: True, minimized=lambda: False))
+        outcome = {}
+
+        def capture():
+            try:
+                with android_session(context, 4) as session:
+                    session.adapter = gate
+                    rt = AndroidRuntime(context)
+                    rt._device_target = SimpleNamespace(touch_snapshot=lambda: SimpleNamespace(
+                        state="none", boot_id=None, latest=1))
+                    outcome["capture"] = rt.capture()
+            except BaseException as error:  # noqa: BLE001 - reported below
+                outcome["capture"] = error
+
+        def window_closed():
+            try:
+                AndroidSession(context).window_closed()
+            except BaseException as error:  # noqa: BLE001
+                outcome["closed"] = error
+        _SESSIONS.clear()
+        b = threading.Thread(target=capture, daemon=True)
+        a = threading.Thread(target=window_closed, daemon=True)
+        try:
+            b.start()
+            self.assertTrue(in_screencap.wait(5))
+            a.start()
+            release_screencap.set()
+            a.join(5)
+            b.join(5)
+            alive = (a.is_alive(), b.is_alive())
+        finally:
+            tasker.stopping = True  # frees a thread left behind by a regression
+            release_screencap.set()
+            _SESSIONS.clear()
+        self.assertEqual(alive, (False, False))
+        tasker.post_stop.assert_called_once_with()
+        self.assertIsInstance(outcome["closed"], GameWindowClosed)
+        self.assertIsInstance(outcome["capture"], TaskStopped)  # the focus pause ended with the stop
+
+
 class ParentExitTests(FreshAndroidState):
     """Deliberate difference 3 (risk 177): when the agent's parent is gone, an Android stop, a bounded grace for the
     running actions, then the AgentServer shut down and the process ended (fakes only: nothing is killed here)."""

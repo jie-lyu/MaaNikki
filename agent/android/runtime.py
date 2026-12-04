@@ -909,14 +909,14 @@ class AndroidRuntime:
                         result.wait()
                     # This screencap's number, counted as it completes (DeviceInputState.captures)
                     capture_no = device_input().completed_capture()
-                    if self.stopped:
-                        return None
-                    self.check_focus()
-                    if obs_gen != self.observation_generation():
-                        count("capture.discarded")
-                        continue
                     with measure("capture.transfer"):
                         image = result.get() if result.succeeded else None
+            # Only the touch reading, the screencap and the transfer hold the input lock (review round 3 of P2): the
+            # stop check and the focus check, which can pause and wait for the game, come after it is released, so a
+            # stop on another callback (post_stop_unless_lift_queued takes this lock) is never kept waiting behind a
+            # focus pause; a frame they reject is captured again.
+            if self.stopped:
+                return None
             self.check_focus()
             if obs_gen != self.observation_generation():
                 count("capture.discarded")
