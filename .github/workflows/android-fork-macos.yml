@@ -107,7 +107,7 @@ jobs:
           mkdir -p .build/ci-results
           python -B scripts/android/upstream_tests.py rust-run --crate ../base/client/src-tauri --out .build/ci-results/rust-base.json
           python -B scripts/android/upstream_tests.py rust-run --crate client/src-tauri --out .build/ci-results/rust-head.json
-          python -B scripts/android/upstream_tests.py compare .build/ci-results/rust-base.json .build/ci-results/rust-head.json --require-ran rust
+          python -B scripts/android/upstream_tests.py compare .build/ci-results/rust-base.json .build/ci-results/rust-head.json --require-ran rust --allow-added rust::commands::android_
       - name: The linked client executable
         working-directory: client/src-tauri
         run: cargo build --locked --bin mxu
