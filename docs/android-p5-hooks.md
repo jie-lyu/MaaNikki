@@ -2,12 +2,12 @@
 
 [设计文档](android-on-upstream-design.md) · [计划文档](android-support-plan.md) · [P4 对照](android-p4-comparison.md)
 
-这是 P5 的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读，只读了已跟踪的文件）。P5 在 `android-on-upstream` 上的提交从 `ce34a36a` 之后开始（`git log ce34a36a..HEAD`）。**本文已按 Codex 第一轮（`.build/reviews/p5-r1.out.md`）和协调者的决定更新**：第一轮的改动集中在第 10 节，各节的数字和表格是改过之后的。
+这是 P5 的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读，只读了已跟踪的文件）。P5 在 `android-on-upstream` 上的提交从 `ce34a36a` 之后开始（`git log ce34a36a..HEAD`）。**本文已按 Codex 第一轮、第二轮（`.build/reviews/p5-r1.out.md`、`p5-r2.out.md`）和协调者的决定更新**：两轮的改动分别在第 10、11 节；第 1–9 节的表格以第 11 节为准（第 11 节和前面冲突的地方，第 11 节是现在的行为）。
 
 ## 结论
 
 - **安卓运行槽**（`client/src-tauri/src/commands/android_run.rs`、`android_run/activity.rs`、`android_run/tests.rs`）和**数据根上的文件握手**（`android_input.rs`）从旧栈搬来，按设计 2.1、3.2、3.5 改了接口（第 2 节列出所有不是逐行搬的地方）。
-- **共用文件只多了 138 行，没有删改任何一行**：`maa_agent.rs` +35、`maa_core.rs` +47、`state.rs` +19、`lib.rs` +14、`screenshot_service.rs` +10、`mod.rs` +4、`types.rs` +3、`Cargo.toml` +4、`Cargo.lock` +2。每一处 Rust 新增都是一个以 `#[cfg(target_os = "macos")]` 开头的语句或条目，只在「实例绑定的控制器是 Adb」或「槽在忙」时起作用，Win32 和 MacOS 实例上从不成立（第 3 节逐条列出）。`scripts/android/check_rust_cfg.py`（新）机械地核对这一点。
+- **共用文件只多了 140 行，没有删改任何一行**（第二轮后）：`maa_agent.rs` +35、`maa_core.rs` +47、`state.rs` +19、`lib.rs` +14、`screenshot_service.rs` +11、`maa_core.rs` 的截图钩子改成两行（共 +48）、`mod.rs` +4、`types.rs` +3、`Cargo.toml` +4、`Cargo.lock` +2。每一处 Rust 新增都是一个以 `#[cfg(target_os = "macos")]` 开头的语句或条目，只在「实例绑定的控制器是 Adb」或「槽在忙」时起作用，Win32 和 MacOS 实例上从不成立（第 3 节逐条列出）。`scripts/android/check_rust_cfg.py`（新）机械地核对这一点。
 - **Windows 编译的是上游的原文**：共用 Rust 文件的差异只有新增、每个新增都在 `cfg(macos)` 下，新文件只经 `cfg(macos)` 的 `mod` 声明引入；本机没有 Windows 目标，没有交叉编译（第 4 节）。
 - **上游自己的测试结果相同**：macOS 上上游列出 9 条（8 条运行、1 条忽略），两边逐条相同（本分支另有 74 条安卓测试，用新加的 `compare --allow-added rust::commands::android_` 排除在比较之外，第 5 节）；Windows 上上游没有库测试（9 条都按平台选在 Unix/macOS），安卓测试也不编译；Python/Node 396 条结果 0 条不同。`cargo build --locked --bin mxu` 在 macOS 上通过，编译警告和上游完全相同（6 行）。
 - **`debug/` 遗留**：(a) 安卓 agent 的标准输出和标准错误由槽自己的启动代码写到 `<数据目录>/logs/android/agent/agent-<pid>.log`，不进 `debug/mxu-agent-*.log`、不经 `info!`/`warn!` 进 `debug/mxu-tauri.log`、不发给界面和 WebSocket。(b) **客户端进程里 MaaFramework 的 `maafw.log` 和 `save_on_error` 截图**：MaaFramework 5.16.1 只有全局选项能管它们；协调者定：**不切全局选项**，P6 的打包包装脚本给包标上非发布版本号，让上游的遥测闸门不初始化；P5 只加一道闸：这个客户端进程里上游遥测处于激活状态（`telemetry::is_active()`，已有的公开函数，只读）时不开始安卓运行（第 6.2 节）。
@@ -164,3 +164,11 @@ Rust 测试里的写法：路径都用 `Path::join`，写文件用 UTF-8 和 `\n
 5. **fork 的 macOS 工作流**的 Rust 对照加 `--allow-added rust::commands::android_`，Windows 照旧严格；第 5 节的测试数改正。
 6. （前端「开始后马上停止」：P6。）
 7. 记录项里顺手修的：请求的 `pi_envs` 不能覆盖 `PI_MAANIKKI_DATA_OVERLAY`（`a_request_cannot_set_the_slots_own_environment`，同一个测试也核对 Rust 和 `agent_main.py` 的管道名字一致）；`check_seam.git`（`check_rust_cfg.py` 也用它）按 UTF-8 解码；「需要 git」的跳过条件挪回用 git 的测试类上。其余记录项记为风险 194–196。
+
+## 11. Codex 第二轮（`.build/reviews/p5-r2.out.md`）之后改的
+
+1. **用户停止是停止，不是失败（第 6 条）。** agent 侧：标准输入的 `stop` 有自己的标志 `DeviceInputState.client_stopped`（`mark_client_stop` 同时设 `parent_exited`，因为每个动作都认的是那个停止检查），`android_user_stop` 和 `stop_requested` 都对它答「是」，所以动作的异常处理不会对用户取消发「任务未完成」；真正的父进程退出照旧不算用户停止。Rust 侧：普通的停止（和退出）不再把未完成的任务和整轮标成 `Failed`，而是把未完成的任务改成 `idle`、整轮没有结果（`overall_status` 为空：前端只认 `Succeeded`/`Failed`，其余保持自己的显示）；收尾结束时如果触摸标记还在（输入没确认），才把这些任务和整轮改成失败（`RunEvents::unconfirmed` → `apply_unconfirmed`）。这一轮自己结束（全部完成、内部 `post_stop`）照旧。测试：Python `test_the_clients_stop_pipe_sets_the_stop_every_action_honours`、`test_a_parent_exit_is_no_user_stop_but_the_pipe_stop_is`、`test_a_user_cancellation_through_the_pipe_ends_an_action_without_a_failure_message`；Rust `a_user_stop_while_running_leaves_the_unfinished_tasks_idle_and_finishes`、`a_user_stop_is_reported_stopped_unless_its_touch_stays_unconfirmed`。
+2. **原生 Mac 的截图不碰槽（第 5 条）。** `involves_slot` 只在实例锁里看实例绑定的（或要连接的）控制器是不是 Adb，**不拿槽锁**；不是 Adb 的实例，`hold`、`enter_connect`、截图一律直接放行，不计数、不等 `claim` 的排空。截图只有「会真的发出去的 Adb 截图」才拿通行证（`screencap_gate(.., will_dispatch)`；订阅这一轮不截图时也不拿），所以原生的截图既不会被安卓开始的排空拖住，也不可能让安卓开始因为通行证没放而被拒绝。`post_screencap_impl` 的钩子同样换成 `screencap_for_post`。测试：`native_capture_never_waits_on_or_delays_an_android_claim`（`claim` 排空期间 W、M 的截图门、单次截图、资源钩子都在 100 毫秒内返回，通行证计数只有那张 Adb 截图）。连接面：原生实例的连接不再登记到槽里（`desktop_configs_pass_the_connect_entry_untouched` 改为期待计数 0）。
+3. **停止请求写不进去时从不 `post_stop`（第 1 条）。** 工作线程只在 `stop.request` 确实写在磁盘上时，才把「没有触摸预留」当作可以 `post_stop`；写不进去时只等这一步自己结束（和标记规则），提示「停止请求写不进数据目录……」。没有应答协议。测试：`a_stop_whose_request_file_cannot_be_written_never_posts_the_framework_stop`（输入目录可写、`stop.request` 被同名目录占着：没有预留也不 `post_stop`，动作返回后结束，从头到尾没有 `post_stop`）。
+4. 记录项里修的：agent 的读取线程把关闭的流（`ValueError`/`OSError`）和没有标准输入（`None`）当作结束（`test_a_closed_or_missing_stdin_ends_the_reader_quietly`）。
+5. 只记录（计划文档风险 198–201）：第 2 条（动作返回时标记还在：退出提前结束 agent、收尾后槽回到空闲时 Adb 预览又能截图）、第 3 条（另一个 Adb 句柄排队中的截图）、第 4 条（槽取得之前已经放行的另一个 Adb 连接）、全部提交失败的替换批次让上一批的状态查询落空。
