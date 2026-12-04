@@ -54,8 +54,11 @@ ALLOWED_NAMES = {
     # message_log: none since review round 1 (android.messages writes under logs/android/; upstream writes debug/)
     "performance": {"action_profile", "measure", "count"},
     "file_io": {"write_json"},
-    "account_state": {"game_day"},
-    "navigation.models": {"NavigationError", "GameWindowClosed", "maps", "load_route"},
+    # GAME_TIMEZONE: crystal_route's reset window and redeem_source's copied code list (step P4)
+    "account_state": {"game_day", "GAME_TIMEZONE"},
+    # the minimap's centre and radius: android.minimap (step P4; design 2.2(c) «navigation.models 的常量»)
+    "navigation.models": {"NavigationError", "GameWindowClosed", "maps", "load_route", "MINIMAP_CENTER",
+                          "MINIMAP_RADIUS"},
     "navigation.vision": {"Locator"},
     "navigation.camera": {"camera_heading"},
     "navigation.geometry": {"segment_distance"},
@@ -217,10 +220,82 @@ with patch.object(AndroidTarget, "touch_snapshot", side_effect=lambda timeout_s=
     results["paths"] = Paths().run(context_for(INFO), SimpleNamespace(node_name="MaaNikki_Android_Paths",
                                                                       task_detail=SimpleNamespace(task_id=2)))
 
-results["sent"] = state.sent
+results["sent"] = list(state.sent)
 results["touches"] = state.touches
 results["texts"] = state.texts
-results["messages"] = state.messages
+results["messages"] = list(state.messages)
+
+# Every registered task action (step P4) through the wrapper, on the fake controller: its main path (the action's
+# call reaching its flow with the real AndroidRuntime the action built: here a stand-in for the flow that taps the duck
+# through that runtime) and a failure path (the real flow on the 「重复登录提醒」, a stop screen every flow recognises
+# first: nothing sent, its frame saved). The dev actions with the runner's switch: crystal_route's real flow on the same
+# screen, walk_probe's real flow with parameters it refuses; without the switch both are refused before their flow.
+from importlib import import_module
+import android.dev_actions as dev_actions
+import android.task_actions as task_actions
+FLOWS = {"MailboxAction": "mailbox", "MonthlyPassAction": "monthly", "WeeklyFreeGiftsAction": "shop",
+         "RedeemCodesAction": "redeem", "DigAction": "dig", "ZhaoxiAction": "daily", "XinghaiAction": "daily",
+         "WalkProbeAction": "walk_probe", "CrystalRouteAction": "crystal_route"}
+DEV = {"WalkProbeAction": ("MaaNikki_AndroidWalkProbe", {"kind": "android_walk_probe", "map": "miraland",
+                                                         "hint": [1, 2], "target": [3, 4], "timeout": 9999}),
+       "CrystalRouteAction": ("MaaNikki_AndroidCrystalRoute", {"kind": "android_crystal_route"})}
+task_results = {}
+with patch.object(AndroidTarget, "touch_snapshot", side_effect=lambda timeout_s=None: next(snapshots)), \
+        patch("time.sleep"):
+    for number, (cls_name, module) in enumerate(FLOWS.items(), 10):
+        cls = getattr(task_actions, cls_name, None) or getattr(dev_actions, cls_name)
+        entry, param = DEV.get(cls_name, (f"MaaNikki_Android_{cls_name[:-6]}", {}))
+        argv = SimpleNamespace(node_name=entry, custom_action_param=json.dumps(param),
+                               task_detail=SimpleNamespace(task_id=number, entry=entry))
+        env = {dev_actions.DEV_ENTRIES_ENV: entry} if cls_name in DEV else {}
+        flow = import_module(f"android.{module}")
+        seen = {}
+
+        def stand_in(rt, *args, seen=seen):
+            seen["runtime"] = type(rt).__name__
+            state.screen = Scripted(duck=True)
+            return rt.key("menu", 0)
+        sent_before = len(state.sent)
+        with patch.dict(os.environ, env), patch.object(flow, "run", stand_in):
+            main = cls().run(context_for(INFO), argv)
+        main_sent = len(state.sent) - sent_before
+        state.screen = Scripted(duplicate=True, duck=True)
+        sent_before, scenes_before = len(state.sent), len(list(data.rglob("on_error/*.json")))
+        with patch.dict(os.environ, env):
+            failed = cls().run(context_for(INFO), argv)
+        record = {"main": main, "main runtime": seen.get("runtime"), "main sent": main_sent, "failure": failed,
+                  "failure sent": len(state.sent) - sent_before,
+                  "failure scenes": len(list(data.rglob("on_error/*.json"))) - scenes_before}
+        if cls_name in DEV:
+            with patch.dict(os.environ, {dev_actions.DEV_ENTRIES_ENV: ""}), \
+                    patch.object(flow, "run", side_effect=AssertionError("ran without the switch")):
+                record["without the switch"] = cls().run(context_for(INFO), argv)
+        task_results[cls_name] = record
+results["tasks"] = task_results
+
+# Every import statement anywhere in agent/android (nested ones included) executed, so that the module check below
+# covers what any path of any task could load.
+import ast as _ast
+
+
+def load(name):
+    try:
+        return import_module(name)
+    except ModuleNotFoundError:
+        if name.split(".")[0] in sys.stdlib_module_names:  # another host's module (msvcrt, fcntl): never this one's
+            return None
+        raise
+for path in sorted((root / "agent" / "android").glob("*.py")):
+    for node in _ast.walk(_ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, _ast.ImportFrom) and node.module and not node.level:
+            module = load(node.module)
+            for alias in node.names:
+                if module is not None and not hasattr(module, alias.name):
+                    load(f"{node.module}.{alias.name}")
+        elif isinstance(node, _ast.Import):
+            for alias in node.names:
+                load(alias.name)
+results["messages after tasks"] = [text for _entry, text in state.messages]
 results["upstream writes"] = upstream_writes
 results["data files"] = sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file())
 tops = set(json.loads(sys.argv[3]))
@@ -250,7 +325,8 @@ class ChildRunTests(unittest.TestCase):
         self.assertIsNotNone(self.outcome, self.result.stderr[-3000:])
 
     def test_the_core_paths_ran(self):
-        self.assertEqual(self.outcome["registered"], ["android.check_action"])
+        self.assertEqual(self.outcome["registered"], ["android.check_action", "android.task_actions",
+                                                     "android.dev_actions"])
         self.assertIs(self.outcome["check"], True)
         self.assertIs(self.outcome["check on the duplicate login"], False)
         self.assertIs(self.outcome["check on a desktop connection"], False)
@@ -264,6 +340,25 @@ class ChildRunTests(unittest.TestCase):
         self.assertIn("游戏已回到前台，任务继续。", notices)
         self.assertTrue(any("当前连接不是安卓模拟器" in text for text in notices))  # the refused connection
         self.assertEqual({entry for entry, _text in self.outcome["messages"]}, {"MaaNikki_Daily_Message"})
+
+    def test_every_task_action_ran_its_main_and_its_failure_path(self):
+        tasks = self.outcome["tasks"]
+        self.assertEqual(set(tasks), {"MailboxAction", "MonthlyPassAction", "WeeklyFreeGiftsAction",
+                                      "RedeemCodesAction", "DigAction", "ZhaoxiAction", "XinghaiAction",
+                                      "WalkProbeAction", "CrystalRouteAction"})
+        for name, record in tasks.items():
+            with self.subTest(action=name):
+                # main: the flow got the real runtime and its one tap reached the fake controller
+                self.assertEqual((record["main"], record["main runtime"], record["main sent"]),
+                                 (True, "AndroidRuntime", 1))
+                self.assertIs(record["failure"], False)
+                self.assertEqual(record["failure sent"], 0)  # nothing sent on the failure path
+                if name != "WalkProbeAction":  # (its refused parameters stop before any frame)
+                    self.assertGreaterEqual(record["failure scenes"], 1)  # the frame saved (logs/android/on_error)
+                if name in ("WalkProbeAction", "CrystalRouteAction"):
+                    self.assertIs(record["without the switch"], False)
+        notices = self.outcome["messages after tasks"]
+        self.assertTrue(any("不在当前系统开放" in text for text in notices))  # the dev switch's refusal
 
     def test_only_the_allowed_upstream_modules_were_loaded(self):
         loaded = set(self.outcome["upstream modules"])
