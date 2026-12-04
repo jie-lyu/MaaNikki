@@ -108,7 +108,9 @@ CIRCLE_HALF = 26  # CIRCLE_LIT's region around a circle's centre
 # 2026-12-05: 星海拾光 at 500, the sparkle's box [1136,135,32,32] beside the 500 circle; the gold star's template scores
 # 0.43-0.44 on it). Each has its own node (POINTERS) at the same region and threshold, and a tab's score is read only
 # with its own pointer: the other tab's pointer found in the column means the column is not this tab's (a tab switch
-# half drawn: Codex p7-fit review round 1, finding 1) and gives no score. In the region, on the 1,124 saved frames,
+# half drawn: Codex p7-fit review round 1, finding 1) and reads as no pointer of this tab, score 0, as before the
+# sparkle was known (the reached circles of that column then disagree with it: View.consistent; review round 2), and
+# no back arrow is tapped on such a frame (on_own_column). In the region, on the 1,124 saved frames,
 # the sparkle's template scores at most 0.69 where no sparkle is (0.69 on the gold star), the star's at most 0.47 where
 # no star is. Only the 500 place has shown the sparkle so far.
 SCORE_DIGITS_LEFT = 1086
@@ -291,17 +293,29 @@ class View:
         return text if self.preview is None else f"{text}（{(self.preview + 1) * 100} 分的奖励预览开着）"
 
 
+def other_pointer(recognize, mode):
+    """Whether the other tab's pointer is in the reward column (None: the check could not run)."""
+    result = recognize(POINTERS[XINGHAI if mode == ZHAOXI else ZHAOXI])
+    return None if result is None else actions._hit(result)
+
+
+def on_own_column(frame, recognize, mode) -> bool:
+    """``mode``'s tab shown (shown_tab) and the other tab's pointer positively not in the reward column: a frame a
+    back arrow bound to ``mode`` may be tapped on (Codex p7-fit review round 2, finding 1)."""
+    return shown_tab(frame, recognize) == mode and other_pointer(recognize, mode) is False
+
+
 def read_score(recognize, mode):
-    """The score of ``mode``'s tab as game 3.0 shows it: 0 when neither tab's pointer is in the reward column (both
-    checks ran and found none: 3.0 draws nothing at 0); else the digits read just left of ``mode``'s own pointer, which
-    must be 100-500 and name the circle the pointer sits beside. None when a check could not run, the other tab's
-    pointer is found (the column is not this tab's) or the digits do not fit (unreadable, or beside another circle).
-    A pointer missed while circles are reached reads 0 and View.consistent refuses it."""
-    pointer = recognize(POINTERS[mode])
-    other = recognize(POINTERS[XINGHAI if mode == ZHAOXI else ZHAOXI])
-    if pointer is None or other is None or actions._hit(other):
+    """The score of ``mode``'s tab as game 3.0 shows it: 0 when its own pointer is positively not in the reward column
+    (3.0 draws nothing at 0) or the other tab's pointer is there (the column is not this tab's: read as before the
+    second pointer was known, so its reached circles disagree with 0); else the digits read just left of ``mode``'s
+    own pointer, which must be 100-500 and name the circle the pointer sits beside. None when a check could not run or
+    the digits do not fit (unreadable, or beside another circle). A pointer missed while circles are reached reads 0
+    and View.consistent refuses it."""
+    pointer, other = recognize(POINTERS[mode]), other_pointer(recognize, mode)
+    if pointer is None or other is None:
         return None
-    if not actions._hit(pointer):
+    if other or not actions._hit(pointer):
         return 0
     x, y, _w, h = actions._box(pointer)
     centre = y + h / 2
@@ -707,7 +721,7 @@ def left_page(rt, mode, title, seconds: float = pages.LEAVE_PAGE_WAIT, step: flo
 
 def back_home(rt, mode, attempts: int = 3) -> bool:
     """The way back after the task: the back arrow, one attempt each, only on a page titled exactly 每日灵感 showing
-    ``mode``'s tab (shown_tab, on the frame that decides which page this is and on both tap frames) or 奇想日历
+    ``mode``'s tab with its own column (on_own_column, on the frame that decides which page this is and on both tap frames) or 奇想日历
     (tap_on_page with retry=False: a tap frame that is not raises FrameMismatch with that frame), and no other back
     arrow until fresh frames show that page gone (left_page: another tab or a reward layer meanwhile stops). The very
     frame that shows it gone must be the HUD or, after 每日灵感, 奇想日历; any other page there (商城, ...), 每日灵感
@@ -716,7 +730,7 @@ def back_home(rt, mode, attempts: int = 3) -> bool:
     titles = (TITLE, CALENDAR)
 
     def on_tab(frame_, recognize_):
-        return shown_tab(frame_, recognize_) == mode
+        return on_own_column(frame_, recognize_, mode)
     for _ in range(attempts):
         screen, frame, _recognize = pages.screen_now(rt)
         if frame is None:
@@ -728,7 +742,7 @@ def back_home(rt, mode, attempts: int = 3) -> bool:
         if not any(titled(screen, name) for name in titles):
             raise Stop("回大世界时出现了不该出现的画面", [frame])
         title, daily_page = screen.title, titled(screen, TITLE)
-        if daily_page and shown_tab(frame, _recognize) != mode:
+        if daily_page and not on_own_column(frame, _recognize, mode):
             raise Stop(f"回大世界时每日灵感不在「{NAMES[mode]}」页签上", [frame])
         if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True,
                                  accept=guarded_accept(actions.BACK_ARROW, on_tab if daily_page else None)):
@@ -751,8 +765,8 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
     """Back to the HUD before the task, as pages.to_hud(single=True) (each back arrow one attempt on the page with
     exactly the title it was decided for, no other until fresh frames show that page gone; the HUD done; a modal,
     the quit dialog or an unrecognised screen ``rejected(frame, reason)`` without a tap), with this task's checks: on
-    每日灵感 the arrow is bound to the tab that page showed when it was decided (shown_tab; both tap frames must show
-    that same tab, whichever task this is, else FrameMismatch goes to ``rejected`` with that frame; not settled on a
+    每日灵感 the arrow is bound to the tab that page showed when it was decided (shown_tab, with its own column: on_own_column;
+    both tap frames must show that same tab, whichever task this is, else FrameMismatch goes to ``rejected`` with that frame; not settled on a
     tab: rejected), and the wait for the arrow to take effect is left_page above (another tab or a reward layer
     meanwhile: rejected with that frame). Every arrow is also guarded by this task's danger words on both tap frames
     (guarded_accept: GuardRefusal, nothing sent). Once 每日灵感 was left, the way on is back_home's: the frame that
@@ -770,13 +784,14 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
             return True
         elif expected is not None and not any(titled(screen, name) for name in expected):
             reason = "从每日灵感回大世界的路上出现了不该出现的画面"
-        elif titled(screen, TITLE) and (tab := shown_tab(frame, recognize)) is None:
+        elif titled(screen, TITLE) and ((tab := shown_tab(frame, recognize)) is None
+                                        or not on_own_column(frame, recognize, tab)):
             reason = "每日灵感没有停在一个页签上"
         elif screen.kind == "page":
             title = screen.title
 
             def on_tab(frame_, recognize_, tab=tab):
-                return shown_tab(frame_, recognize_) == tab
+                return on_own_column(frame_, recognize_, tab)
             try:
                 if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True,
                                          accept=guarded_accept(actions.BACK_ARROW, on_tab if tab else None)):
