@@ -12,7 +12,9 @@ import importlib.util
 import io
 import json
 import re
+import signal
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
@@ -591,8 +593,9 @@ READINGS = (FREE, FREE, FREE, LIFTED)  # before deciding, before confirming, bef
 
 
 class TouchController(FakeController):
-    """FakeController whose touch readings come from a list (the last one repeats) and whose capture succeeds;
-    ``slow_focus`` (seconds, reads): focus queries made after that many readings take that long."""
+    """FakeController whose touch readings come from a list (the last one repeats; a callable is called for its
+    reading, and may raise) and whose capture succeeds; ``slow_focus`` (seconds, reads): focus queries made after that
+    many readings take that long. ``marker_at_click``: whether the touch marker existed at each click."""
 
     def __init__(self, readings, slow_focus=None, **kwargs):
         super().__init__(**kwargs)
@@ -601,7 +604,8 @@ class TouchController(FakeController):
     def post_shell(self, command, timeout):
         if command == probe._android().target.TOUCH_READING:
             self.reads += 1
-            return Job(True, self.readings.pop(0) if len(self.readings) > 1 else self.readings[0])
+            reading = self.readings.pop(0) if len(self.readings) > 1 else self.readings[0]
+            return Job(True, reading() if callable(reading) else reading)
         if self.slow_focus and "dumpsys window" in command and self.reads >= self.slow_focus[1]:
             import time
             time.sleep(self.slow_focus[0])
@@ -610,6 +614,10 @@ class TouchController(FakeController):
     def post_screencap(self):
         self.events.append(("screencap",))
         return Job(True, np.zeros((720, 1280, 3), np.uint8))
+
+    def post_click(self, x, y, contact, pressure):
+        self.marker_at_click = getattr(self, "marker_at_click", []) + [probe.TOUCH_MARKER.exists()]
+        return super().post_click(x, y, contact, pressure)
 
 
 class FakeFrame:
@@ -638,6 +646,11 @@ class FakeFrame:
             node, override = survey, None
         if node in self.failed:
             return None
+        if node == probe._android().pages.FORBIDDEN and node not in self.rows:
+            # the shared forbidden words read anywhere on the frame (the guards themselves are patched to frame.word)
+            rows = [SimpleNamespace(text=self.word, box=[900, 600, 120, 40])] if self.word else []
+            return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
+                                   best_result=rows[0] if rows else None)
         if node in self.rows:
             rows = [SimpleNamespace(text=text, box=list(box)) for text, box in self.rows[node]]
             return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
@@ -663,7 +676,7 @@ def task_nodes():
     m = probe._android()
     return (m.redeem.ROW_LABEL, m.redeem.IMAGE_CONTENT, m.dig.DIG_WORDS, m.dig.LAYER_TITLE, m.dig.LAYER_HINT,
             m.dig.QUEUE_HEADER, m.dig.QUEUE_COUNT, m.actions.BACK_ARROW, m.dig.HARVEST_LIKE, probe.DIG_GATHER_CONFIRM,
-            probe.DIG_AGAIN)
+            probe.DIG_AGAIN, m.actions.REDEEM_TITLE)
 
 
 class FakeRecognizer:
@@ -743,11 +756,11 @@ class GuardedTapTests(unittest.TestCase):
     def page(self, title="奇迹之旅", back=(37, 22, 40, 40), **kwargs):
         return FakeFrame(self.actions.Screen("page", {"back": list(back)}, title=title), **kwargs)
 
-    def run_tap(self, argv, spec, frames, readings, **controller):
+    def run_tap(self, argv, spec, frames, readings, recognizer=None, **controller):
         controller = TouchController(readings, **controller)
         device = probe.Device(controller, probe.InputLog(self.log_path, "survey test"))
         device.serial = "127.0.0.1:5555"
-        self.controller, self.recognizer = controller, FakeRecognizer(frames)
+        self.controller, self.recognizer = controller, (recognizer or FakeRecognizer)(frames)
         args = probe.build_parser().parse_args(argv + ["--purpose", "survey test", "--out", str(self.out),
                                                        "--after-ms", "0"])
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -892,7 +905,7 @@ class GuardedTapTests(unittest.TestCase):
                          (["hud", "hud"], [None, None], point, point))
         self.assertEqual(record["touch"], {"before_decide": "none", "before_confirm": "none", "before_tap": "none",
                                            "after": "none", "released_after": True, "same_boot": True,
-                                           "explicit_up": False, "release_failed": []})
+                                           "explicit_up": False, "release_failed": [], "interrupted": False})
         self.assertEqual(set(record["frames"]), {"decide", "confirm", "after"})
         for name in record["frames"].values():
             self.assertTrue((self.out / name).is_file())
@@ -903,6 +916,85 @@ class GuardedTapTests(unittest.TestCase):
         self.assertTrue(all(r["purpose"] == "survey test" for r in log))
         self.assertTrue(log[-1]["ok"])
         self.assert_no_ocr_text()
+
+    def test_a_late_confirming_capture_cannot_extend_the_deadline(self):
+        class Late(FakeRecognizer):
+            def on_one_frame(self, function):
+                if self.judged == 1:
+                    time.sleep(.3)  # the confirming capture is delivered late (the deadline runs from its request)
+                return super().on_one_frame(function)
+        with mock.patch.object(probe, "CONFIRM_DEADLINE_S", .2):
+            status = self.run_tap(["hudtap", "shop"], probe.HudTap("shop"), [self.hud(), self.hud()], READINGS,
+                                  recognizer=Late)
+        self.assertEqual((status, self.record["refused_at"]), (probe.STATUS_REFUSED, "deadline"))
+        self.assertEqual(self.clicks(), [])
+        self.assertGreaterEqual(self.record["confirm_to_send_ms"], 300)
+        self.assertFalse(self.marker.exists())  # nothing was sent: the marker reserved for the tap is gone
+
+    def test_the_marker_is_on_disk_from_before_the_tap_until_the_lift_is_confirmed(self):
+        self.assertEqual(self.hudtap([self.hud(), self.hud()]), 0, self.stderr)
+        self.assertEqual(self.controller.marker_at_click, [True])
+        self.assertFalse(self.marker.exists())
+        # a marker already there (another process, or a crash): nothing is sent
+        self.marker.write_text("{}", encoding="utf-8")
+        self.out = self.root / "held marker"
+        status = self.hudtap([self.hud(), self.hud()])
+        self.assertEqual((status, self.record["refused_at"]), (probe.STATUS_REFUSED, "tap"))
+        self.assertEqual(self.clicks(), [])
+        self.assertEqual(self.marker.read_text(encoding="utf-8"), "{}")
+
+    def test_an_interruption_during_the_lift_check_still_recovers_and_keeps_the_marker(self):
+        held = touch_dump(held=True, events=HELD_AFTER)
+
+        def interrupt():
+            raise KeyboardInterrupt
+        lifted = touch_dump(events=HELD_AFTER + (("UP", 2100),))
+        for name, rest in (("still held", held), ("lifted after the UP", lifted)):
+            with self.subTest(name):
+                self.out = self.root / name
+                self.marker.unlink(missing_ok=True)
+                with self.assertRaises(KeyboardInterrupt):
+                    self.hudtap([self.hud(), self.hud()], readings=[FREE, FREE, FREE, held, interrupt, rest])
+                self.assertEqual(self.clicks(), [("click", *SHOP_POINT, 0), ("up", 0)])  # the explicit UP still sent
+                self.assertTrue(self.record["touch"]["interrupted"])
+                self.assertEqual(self.marker.exists(), name == "still held")
+                self.assertEqual(self.record["touch"]["released_after"], name != "still held")
+                self.assertTrue(self.record["outcome"].startswith("interrupted after sending"))
+
+    def test_sigterm_during_the_recovery_is_deferred_until_it_is_done(self):
+        held = touch_dump(held=True, events=HELD_AFTER)
+
+        def terminate():
+            signal.raise_signal(signal.SIGTERM)  # as `timeout` sends it, in the middle of the release poll
+            return held
+        with probe.terminate_as_interrupt(), self.assertRaises(probe.Terminated):
+            self.hudtap([self.hud(), self.hud()], readings=[FREE, FREE, FREE, terminate, held])
+        self.assertEqual(self.clicks(), [("click", *SHOP_POINT, 0), ("up", 0)])
+        self.assertEqual(self.controller.reads, 3 + 2 * probe.RELEASE_READS)  # every read of the recovery ran
+        self.assertTrue(self.marker.exists())
+        self.assertTrue(self.record["touch"]["interrupted"])
+
+    def test_sigterm_is_an_interrupt_while_the_probe_runs(self):
+        before = signal.getsignal(signal.SIGTERM)
+        with self.assertRaises(KeyboardInterrupt), probe.terminate_as_interrupt():
+            signal.raise_signal(signal.SIGTERM)
+            time.sleep(1)  # not reached
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        self.assertTrue(issubclass(probe.Terminated, KeyboardInterrupt))
+
+    def test_reco_never_prints_a_uid_shaped_number(self):
+        result = {"node": "MaaNikki_Android_DigWords", "hit": False, "detail": {"all": [{"text": "UID123456789"},
+                                                                                         {"text": "１２３４５６７８９"}]}}
+        out = io.StringIO()
+        with mock.patch.object(probe, "frame_controller"), mock.patch.object(probe, "Recognizer") as recognizer, \
+                contextlib.redirect_stdout(out):
+            recognizer.return_value.run_many.return_value = [result]
+            args = probe.build_parser().parse_args(["reco", "MaaNikki_Android_DigWords", "--frame", "f.png"])
+            self.assertEqual(args.func(args), 0)
+        self.assertNotIn("123456789", out.getvalue())
+        self.assertNotIn("１２３４５６７８９", out.getvalue())
+        self.assertIn("UID#", out.getvalue())
+        self.assertEqual(probe.uid_masked("1234567 (4/4) 12345678"), "1234567 (4/4) #")
 
     def test_a_missing_after_frame_is_a_failure(self):
         with mock.patch.object(probe, "save_frame", side_effect=lambda out, name, frame:
@@ -1274,7 +1366,16 @@ class GuardedTapTests(unittest.TestCase):
             "加速 over the icon": (dict(more={dig.DIG_WORDS: [("加速", [1180, 600, 40, 20])]}), ("guard", probe.DIG_GUARD)),
             "dig words unchecked": (dict(failed={dig.DIG_WORDS}), ("guard", "unchecked")),
             "forbidden word": (dict(word=f"{SECRET}购买"), ("guard", "购买")),
-        }, ("再次挖掘", "确认收获", "领取", "键收获"))
+            # the label's own row only by its exact text and its box (Codex p7-probe-r1, 1)
+            "a merged row over the icon": (dict(rows={dig.DIG_WORDS: [("消耗 键收获", [1120, 620, 129, 76])]}),
+                                          ("guard", probe.DIG_GUARD)),
+            "a merged harvest-like row": (dict(rows={dig.HARVEST_LIKE: [("消耗 键收获", [1120, 620, 129, 76])]}),
+                                         "harvest-like text besides"),
+            "the label's text on another box": (dict(rows={dig.DIG_WORDS: [("键收获", [1150, 640, 99, 56])]}),
+                                                ("guard", probe.DIG_GUARD)),
+            "a 消耗 box on the label": (dict(more={dig.DIG_WORDS: [("消耗", [1180, 665, 40, 25])]}),
+                                     ("guard", probe.DIG_GUARD)),
+        }, ("再次挖掘", "确认收获", "领取", "键收获", "消耗"))
         self.assert_refused(self.harvest([self.harvest_page(), self.harvest_page(label=[1180, 661, 83, 35])], "moved"),
                             "confirm")
         self.assertIn("moved", self.record["outcome"])
@@ -1298,19 +1399,21 @@ class GuardedTapTests(unittest.TestCase):
         return self.run_tap(argv, spec, frames, readings)
 
     def test_dig_confirm_taps_the_confirm_button_of_the_choice_modal(self):
-        for kind in probe.CHOICE_KINDS:
-            with self.subTest(kind=kind):
-                status = self.layertap([self.choice(kind=kind), self.choice(kind=kind)], ["--dig-confirm"], kind)
-                self.assertEqual(status, 0, self.stderr)
-                self.assertEqual(self.clicks(), [("click", 420 + 79, 500 + 19, 0)])
-                self.assertEqual((self.record["command"], self.record["args"], self.record["guard"]),
-                                 ("layertap", {"mode": "dig-confirm"}, [None, None]))
-                self.assert_no_ocr_text("确认收获", "再次挖掘")
+        status = self.layertap([self.choice(), self.choice()], ["--dig-confirm"], "ok")
+        self.assertEqual(status, 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 420 + 79, 500 + 19, 0)])
+        self.assertEqual((self.record["command"], self.record["args"], self.record["guard"]),
+                         ("layertap", {"mode": "dig-confirm"}, [None, None]))
+        self.assert_no_ocr_text("确认收获", "再次挖掘")
+        # a whole-frame read of 确认收获 a few px off its own read is still its own row
+        own = [CHOICE_CONFIRM[0] - 3, CHOICE_CONFIRM[1] + 2, CHOICE_CONFIRM[2] + 5, CHOICE_CONFIRM[3] - 4]
+        frames = [self.choice(rows={probe._android().dig.DIG_WORDS: [("确认 收获", own)]})] * 2
+        self.assertEqual(self.layertap(frames, ["--dig-confirm"], "own row"), 0, self.stderr)
 
     def test_dig_confirm_refused_on_either_frame(self):
-        dig = probe._android().dig
+        dig, a = probe._android().dig, self.actions
         near = [CHOICE_CONFIRM[0], CHOICE_CONFIRM[1] + 60, 80, 24]  # 20 px below 确认收获: inside the margin
-        kind = "not a modal or page"
+        hit = [500, 300, 200, 40]
         self.run_refusals(self.choice, lambda frames, name: self.layertap(frames, ["--dig-confirm"], name), {
             "only 确认收获": (dict(again=None), "again button is read 0 times"),
             "only 再次挖掘": (dict(confirm=None), "confirm button is read 0 times"),
@@ -1322,23 +1425,47 @@ class GuardedTapTests(unittest.TestCase):
             "再次挖掘 under it": (dict(again=[420, 545, 160, 40]), "not on one row"),
             "再次挖掘 within 100 px": (dict(again=[580, 500, 160, 40]), "within 100 px"),
             "reward layer": (dict(nodes={dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
-            "the HUD": (dict(kind="hud"), kind),
-            "the quit dialog": (dict(kind="quit_dialog"), kind),
-            "the duplicate-login stop screen": (dict(kind="duplicate_login"), kind),
+            # never another screen, whatever labels it shows (Codex p7-probe-r1, 2)
+            "the HUD": (dict(kind="hud"), "recognised as a hud"),
+            "the quit dialog": (dict(kind="quit_dialog"), "recognised as a quit_dialog"),
+            "the duplicate-login stop screen": (dict(kind="duplicate_login"), "recognised as a duplicate_login"),
+            "a page (also the dig page through a dim)": (dict(kind="page"), "recognised as a page"),
+            "the redeem modal": (dict(kind="modal"), "recognised as a modal"),
+            "商城 with 购买 and both labels": (dict(kind="page", word=f"{SECRET}购买"), "recognised as a page"),
+            "购买 anywhere on an unknown frame": (dict(word=f"{SECRET}购买"), "forbidden word is read on the frame"),
+            "退出游戏 with 取消 unread": (dict(nodes={a.QUIT_TITLE: hit}), "part of the quit dialog"),
+            "取消 alone": (dict(nodes={a.QUIT_CANCEL: hit}), "part of the quit dialog"),
+            "the redeem modal's title": (dict(nodes={a.REDEEM_TITLE: hit}), "part of the redeem modal"),
+            "the duplicate-login header": (dict(nodes={a.DUPLICATE_LOGIN: hit}), "duplicate-login stop screen"),
+            "duplicate-login check failed": (dict(failed={a.DUPLICATE_LOGIN}), "duplicate-login check could not run"),
+            "quit title check failed": (dict(failed={a.QUIT_TITLE}), "quit dialog check could not run"),
+            "quit cancel check failed": (dict(failed={a.QUIT_CANCEL}), "quit dialog check could not run"),
+            "redeem title check failed": (dict(failed={a.REDEEM_TITLE}), "redeem modal check could not run"),
+            "forbidden-word check failed": (dict(failed={probe._android().pages.FORBIDDEN}),
+                                            "forbidden-word check could not run"),
             "confirm check failed": (dict(failed={probe.DIG_GATHER_CONFIRM}), "confirm button's check could not run"),
             "again check failed": (dict(failed={probe.DIG_AGAIN}), "again button's check could not run"),
             "消耗 near": (dict(more={dig.DIG_WORDS: [("消耗", near)]}), ("guard", probe.DIG_GUARD)),
             "开始挖掘 near": (dict(more={dig.DIG_WORDS: [("开始挖掘", near)]}), ("guard", probe.DIG_GUARD)),
+            # a 消耗 box over the confirm point, overlapping 确认收获's box (Codex p7-probe-r1, 1)
+            "消耗 over the confirm point": (dict(more={dig.DIG_WORDS: [("消耗", [480, 505, 40, 24])]}),
+                                       ("guard", probe.DIG_GUARD)),
+            "a merged row over 确认收获": (dict(rows={dig.DIG_WORDS: [("消耗确认收获", [380, 500, 200, 40]),
+                                                                ("再次挖掘", CHOICE_AGAIN)]}), ("guard", probe.DIG_GUARD)),
             "dig words unchecked": (dict(failed={dig.DIG_WORDS}), ("guard", "unchecked")),
-            "forbidden word": (dict(word=f"{SECRET}充值"), ("guard", "充值")),
-        }, ("确认收获", "再次挖掘", "消耗"))
+        }, ("确认收获", "再次挖掘", "消耗", "购买"))
         status = self.layertap([self.choice(), self.choice(confirm=[432, 500, 160, 40], again=[712, 500, 160, 40])],
                                ["--dig-confirm"], "moved")
         self.assert_refused(status, "confirm")
         self.assertIn("moved", self.record["outcome"])
+        # the shared forbidden-word guard near the target (frame.word also reads anywhere: patched here to near only)
+        with mock.patch.object(probe, "foreign_layer", return_value=None):
+            status = self.layertap([self.choice(word=f"{SECRET}充值"), self.choice()], ["--dig-confirm"], "near")
+        self.assert_refused(status, "decide", "充值")
 
     def reward_layer(self, kind="unknown", layer=True, blocks=(), **kw):
-        """The shared 「恭喜获得」 layer (its title and hint, as daily.is_reward_layer reads them; boxes as monthly's)."""
+        """The shared 「恭喜获得」 layer (its title and hint, as daily.is_reward_layer reads them; boxes as monthly's),
+        on plain pixels unless ``image`` is given."""
         dig = probe._android().dig
         nodes = {dig.LAYER_TITLE: [560, 160, 160, 40], dig.LAYER_HINT: [569, 640, 140, 19]} if layer else {}
         nodes.update(kw.pop("nodes", {}))
@@ -1346,36 +1473,55 @@ class GuardedTapTests(unittest.TestCase):
         return FakeFrame(self.actions.Screen(kind, {}), nodes=nodes, blocks=[*texts, *blocks], **kw)
 
     def test_reward_layer_tap_on_blank_space(self):
-        for extra, point in (([], [600, 705]), (["--point", "800,705"], [800, 705])):
+        for extra, point in (([], [600, 705]), (["--point", "800,705"], [800, 705]),
+                             (["--point", "480,660"], [480, 660]), (["--point", "602,703"], [602, 703])):
             with self.subTest(extra=extra):
                 frames = [self.reward_layer(), self.reward_layer()]
                 status = self.layertap(frames, ["--reward", *extra], str(point))
                 self.assertEqual(status, 0, self.stderr)
                 self.assertEqual(self.clicks(), [("click", *point, 0)])
                 self.assertEqual(self.record["args"], {"mode": "reward", "point": point})
+                self.assertEqual(self.record["patch"], [{"std": 0.0, "edges": 0}] * 2)
                 self.assert_no_ocr_text("恭喜获得", "点击空白区域继续")
                 for frame in frames:  # the blank check reads the whole frame but never the UID corner
                     self.assertEqual(frame.rois, probe.ocr_rects())
-        self.assertEqual(list(probe._android().redeem.DISMISS_POINT), [600, 705])
+        self.assertEqual(probe.dismiss_points(), {"redeem": (600, 705), "daily": (800, 705), "monthly": (480, 660)})
 
     def test_reward_layer_tap_refused_on_either_frame(self):
-        dig = probe._android().dig
+        dig, a = probe._android().dig, self.actions
         layer, text = "reward layer is not recognised", "text is read within the guard margin"
+        hit = [500, 300, 200, 40]
+        icon = np.full((720, 1280, 3), 40, np.uint8)
+        cv2.circle(icon, (600, 705), 12, (230, 230, 230), -1)  # a solid icon drawn at the point (Codex p7-probe-r1, 3)
+        outline = np.full((720, 1280, 3), 40, np.uint8)
+        cv2.rectangle(outline, (585, 690), (640, 730), (110, 110, 110), 1)  # a dim button's outline over the point
+        texture = np.random.default_rng(7).integers(0, 255, (720, 1280, 3), dtype=np.uint8)  # busy pixels
         self.run_refusals(self.reward_layer, lambda frames, name: self.layertap(frames, ["--reward"], name), {
             "no layer": (dict(layer=False), layer),
             "only the title": (dict(layer=False, nodes={dig.LAYER_TITLE: [560, 160, 160, 40]}), layer),
-            "a page": (dict(kind="page"), layer),
-            "a modal": (dict(kind="modal"), layer),
-            "a quit dialog check that hits": (dict(nodes={self.actions.QUIT_TITLE: [500, 300, 200, 40]}), layer),
+            "a page": (dict(kind="page"), "recognised as a page"),
+            "a modal": (dict(kind="modal"), "recognised as a modal"),
+            "a quit dialog title": (dict(nodes={a.QUIT_TITLE: hit}), "part of the quit dialog"),
+            "the duplicate-login header": (dict(nodes={a.DUPLICATE_LOGIN: hit}), "duplicate-login stop screen"),
+            "duplicate-login check failed": (dict(failed={a.DUPLICATE_LOGIN}), "duplicate-login check could not run"),
+            "quit check failed": (dict(failed={a.QUIT_CANCEL}), "quit dialog check could not run"),
+            "modal check failed": (dict(failed={a.MODAL_CLOSE}), layer),  # daily.is_reward_layer's own check
+            "a solid icon at the point": (dict(image=icon), "pixels around the point are not plain"),
+            "a button outline over the point": (dict(image=outline), "pixels around the point are not plain"),
+            "busy pixels at the point": (dict(image=texture), "pixels around the point are not plain"),
             "text at the point": (dict(blocks=[("确定", [570, 690, 60, 30])]), text),
             "one character within the margin": (dict(blocks=[("1", [620, 670, 12, 20])]), text),
-            "text check failed": (dict(failed={self.actions.EXPOSED_TEXT}), "text check could not run"),
+            "text check failed": (dict(failed={a.EXPOSED_TEXT}), "text check could not run"),
             "forbidden word": (dict(word=f"{SECRET}获取"), ("guard", "获取")),
             "dig word near": (dict(rows={dig.DIG_WORDS: [("领取", [630, 690, 40, 25])]}), ("guard", probe.DIG_GUARD)),
         }, ("确定", "领取"))
         # Text farther than the margin does not matter (the hint 46 px above the default point).
         self.assertEqual(self.layertap([self.reward_layer(blocks=[("1", [700, 690, 12, 20])])] * 2, ["--reward"], "far"),
                          0, self.stderr)
+        self.assertTrue(probe.patch_plain(np.full((720, 1280, 3), 90, np.uint8), (600, 705))["plain"])
+        gradient = np.tile(np.linspace(60, 110, 1280, dtype=np.uint8)[None, :, None], (720, 1, 3))  # a dimmed glow
+        self.assertTrue(probe.patch_plain(gradient, (600, 705))["plain"])
+        self.assertFalse(probe.patch_plain(None, (600, 705))["plain"])
 
     def test_survey_recognitions_read_the_generic_ocr_node_with_their_roi_and_expected(self):
         self.assertEqual(probe.SURVEY_OCR_BASE, self.actions.EXPOSED_TEXT)
@@ -1407,7 +1553,8 @@ class GuardedTapTests(unittest.TestCase):
         recognizer.return_value.run_many.assert_called_once_with(["MaaNikki_Android_DigQueueHeader"], any_roi=False)
 
     def test_layertap_points_and_modes_checked_before_connecting(self):
-        for point in ([100, 700], [250, 650], [1000, 300], [1190, 330], [1200, 30], [1280, 10], [-1, 300], [600, 720]):
+        for point in ([100, 700], [250, 650], [1000, 300], [1190, 330], [1200, 30], [1280, 10], [-1, 300], [600, 720],
+                      [640, 350], [604, 705], [600, 709], [700, 705], [800, 600]):  # only the tasks' dismissal points
             with self.subTest(point=point), self.assertRaises(probe.ProbeError):
                 probe.LayerTap("reward", point)
         for mode, point in (("dig-confirm", [600, 705]), ("claim", None)):
@@ -1421,7 +1568,7 @@ class GuardedTapTests(unittest.TestCase):
             with self.subTest(argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse(argv)
         for argv in (["layertap", "--reward", "--point", "100,700"], ["layertap", "--dig-confirm", "--point", "600,705"],
-                     ["layertap", "--reward", "--point", "1200,40"]):
+                     ["layertap", "--reward", "--point", "1200,40"], ["layertap", "--reward", "--point", "640,350"]):
             with self.subTest(argv), mock.patch.object(probe, "_runner_module") as runner, \
                     mock.patch.object(probe, "connect") as connect, contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(probe.main(argv + ["--purpose", "survey", "--out", str(self.out)]), 2)

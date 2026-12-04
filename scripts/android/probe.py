@@ -32,9 +32,10 @@ rules (guarded_tap): decided on a current frame and confirmed on a fresh one (th
 exposed-control check and target tolerance), no forbidden word within the guard's margin on either, focus checked,
 nothing held on the device before, every contact released in a finally, and the lift confirmed by the device
 (`dumpsys input`: nothing held and this tap's own injected UP), sent no later than CONFIRM_DEADLINE_S after the
-confirming capture; they hold the emulator's device lock (the runner's and the client's) and save the frames they
-decided on. `bgcheck` opens and closes 奇想日历 through the same guarded taps (hudtap calendar, then pagetap on the
-奇想日历 back arrow) and stops at the first refusal.
+confirming capture was requested, the touch marker on disk from before the tap until its lift is confirmed; they
+hold the emulator's device lock (the runner's and the client's) and save the frames they decided on. `bgcheck` opens
+and closes 奇想日历 through the same guarded taps (hudtap calendar, then pagetap on the 奇想日历 back arrow) and stops
+at the first refusal. SIGTERM is handled as an interrupt (Terminated): the release and recovery paths run for it.
 
 Coordinates are in the agent's frame, whose short side is 720 (1280x720 on a 16:9 device; the controller scales
 them to the device) unless
@@ -72,13 +73,16 @@ candidate: it can be the same element moved, or a different element with the sam
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import datetime as dt
 import json
 import math
 import os
 import re
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -1323,9 +1327,20 @@ HARVEST_POINT_REGION = (1150, 590, 1245, 700)  # x0, y0, x1, y1 (inclusive): whe
 # The choice modal's two buttons are side by side on PC (确认收获 left of 再次挖掘, ~200 px apart).
 CHOICE_ROW_DY = 40  # the two buttons' centres differ by less than this vertically
 CHOICE_AGAIN_CLEAR = 100  # 再次挖掘's box at least this far from the tap point
-# The screens a choice modal can be read as (read_screen): over the dig page its title may still read (page), a
-# close mark may match (modal); never the HUD, the quit dialog or the 重复登录提醒.
-CHOICE_KINDS = ("page", "modal", "unknown")
+# A row read by a word list counts as the target's own label only with every box edge within this of the target's.
+OWN_ROW_EDGE = 8
+# layertap --reward taps only within this of one of the tasks' dismissal points (dismiss_points), and only where the
+# pixels around the point are plain on both frames (patch_plain). Measured (one replay, 2026-12-05) on the 10 saved
+# 「恭喜获得」 frames (all over 奇迹之旅: monthly run 1 and the 2.11/3.0 monthly stops; daily.is_reward_layer and
+# monthly.is_reward_layer both true, no OCR text within the margin of any of the three points): in the 33x33 patch the
+# grey std is at most 10.43 (redeem's point; daily's 8.96, monthly's 7.66) and Canny(60,150) finds 0 edge pixels at
+# every point; the undimmed dig page (p7 frames) reads std 11.1/14.6/7.5 and 0 edges there. A drawn icon or button
+# gives a std far above and tens of edge pixels (a dust mote of a few px, seen near monthly's point, stays below 8).
+DISMISS_POINT_TOLERANCE = 3
+PATCH_HALF = 16
+PATCH_CANNY = (60, 150)
+PATCH_MAX_STD = 16.0
+PATCH_MAX_EDGES = 8
 # Where the game shows the UID or something as sensitive (1280x720): the HUD's bottom-left corner, the 美鸭梨 menu's
 # profile panel, the top-right counter row. A layertap point within pages.FORBIDDEN_MARGIN of one is refused.
 UID_REGIONS = ([0, 661, 260, 59], [900, 290, 280, 45], [1150, 15, 110, 35])
@@ -1339,14 +1354,15 @@ ATTEMPTS_FILE = "attempts.jsonl"
 # Exit statuses: nothing sent; sent but the tap or its lift was not confirmed; sent and its lift confirmed, but the
 # after frame is missing.
 STATUS_REFUSED, STATUS_UNCONFIRMED, STATUS_NO_AFTER_FRAME = 1, 3, 4
-# The longest time from the confirming capture to posting the tap (Device.tap checks it last: after its own focus query
-# and the intent log write, right before post_click). Not measured yet: it covers the rest of the confirming frame's
-# recognition (the screen reading, the exposed-control check, the full-frame forbidden-word OCR), saving that frame,
-# one `dumpsys input` read and the final focus query; each attempt records confirm_to_send_ms so the first device
-# session can set it from the real figure.
+# The longest time from requesting the confirming capture to posting the tap (Device.tap checks it last: after its own
+# focus query and the intent log write, right before post_click). Not measured yet: it covers the capture, the
+# confirming frame's recognition (the screen reading, the exposed-control check, the full-frame forbidden-word OCR),
+# saving that frame, one `dumpsys input` read and the final focus query; each attempt records confirm_to_send_ms so
+# the first device session can set it from the real figure.
 CONFIRM_DEADLINE_S = 3.0
-# A tap whose lift the device never showed, even after an explicit UP: every later input command refuses while this
-# file exists, until a reading shows nothing held and the operator passes --clear-touch-marker.
+# Created before each guarded tap and removed once the device showed its lift: a tap whose lift was never shown (even
+# after an explicit UP, or the probe interrupted or killed in between) leaves it, and every later input command
+# refuses while this file exists, until a reading shows nothing held and the operator passes --clear-touch-marker.
 TOUCH_MARKER = ROOT / ".build" / "android" / "probe-touch-unresolved.json"
 PROBE_CONTACT = 0  # the contact every guarded tap uses
 
@@ -1365,9 +1381,9 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from android import actions, daily, dig, pages, redeem, target, touch_point
-    return SimpleNamespace(actions=actions, daily=daily, dig=dig, pages=pages, redeem=redeem, target=target,
-                           touch_point=touch_point)
+    from android import actions, daily, dig, monthly, pages, redeem, target, touch_point
+    return SimpleNamespace(actions=actions, daily=daily, dig=dig, monthly=monthly, pages=pages, redeem=redeem,
+                           target=target, touch_point=touch_point)
 
 
 def guard_label(found) -> str | None:
@@ -1501,15 +1517,32 @@ def harvest_aim(label) -> tuple[list[int], list[int]]:
     return _point_box((px, py)), _union(label, [px - half, py - half, 2 * half + 1, 2 * half + 1])
 
 
-def _other_word_near(recognize, node, own, around) -> str | None:
+def _edges(box) -> tuple:
+    x, y, w, h = box
+    return x, y, x + w, y + h
+
+
+def own_row(text: str, box, pattern: str, own) -> bool:
+    """Whether an OCR row is the target's own label: its text (whitespace stripped) is wholly the intended label
+    (``pattern``, the target's SURVEY_OCR expected) and its box is the target's ``own`` box (every edge within
+    OWN_ROW_EDGE px: a whole-frame read and the target's own read of one label differ by a few px). A merged row
+    (「消耗 键收获」) or another word's box over the label is never the target's own."""
+    return re.fullmatch(pattern, re.sub(r"\s", "", text)) is not None \
+        and all(abs(a - b) <= OWN_ROW_EDGE for a, b in zip(_edges(box), _edges(own)))
+
+
+def _other_word_near(recognize, node, own, pattern, around) -> str | None:
     """``node`` (an OCR word list, read on the whole frame) as a guard label: DIG_GUARD for a row within
-    pages.FORBIDDEN_MARGIN of ``around`` that is not the target's own block ``own`` (_same_block), "unchecked" when
-    the recognition could not run; None when clear."""
-    pages = _android().pages
-    boxes = _ocr_boxes(recognize(node))
-    if boxes is None:
+    pages.FORBIDDEN_MARGIN of ``around`` that is not the target's own label (own_row), "unchecked" when the
+    recognition could not run; None when clear. The rows' text is compared in memory only."""
+    m = _android()
+    result = recognize(node)
+    if result is None:
         return "unchecked"
-    return DIG_GUARD if any(not _same_block(box, own) and pages._within_margin(box, around) for box in boxes) else None
+    for text, box in m.actions._blocks(result):
+        if m.pages._within_margin(box, around) and not own_row(text, box, pattern, own):
+            return DIG_GUARD
+    return None
 
 
 def harvest_check(recognize, label) -> tuple[str | None, str | None]:
@@ -1517,9 +1550,10 @@ def harvest_check(recognize, label) -> tuple[str | None, str | None]:
     title, 美鸭梨挖掘): that label read exactly once; the tap point (harvest_aim) within HARVEST_POINT_REGION; no reward
     layer read (dig.layer_evidence); the queue header read and the counter reading n of 4 with n > 0 (dig.read_count,
     the surveyed four-slot layout); no harvest-like text (dig.HARVEST_LIKE: 确认收获, 再次挖掘, 领取, ...) anywhere but
-    the label's own block (else a modal or another layer is up); and, as the guard, no dig.DIG_WORDS row within
-    pages.FORBIDDEN_MARGIN of the button (icon and label) but the label's own block."""
-    dig = _android().dig
+    the label's own row (own_row; else a modal or another layer is up); and, as the guard, no dig.DIG_WORDS row
+    within pages.FORBIDDEN_MARGIN of the button (icon and label) but the label's own row."""
+    m = _android()
+    dig, pattern = m.dig, SURVEY_OCR[DIG_HARVEST_ALL]["expected"]
     boxes = _ocr_boxes(survey_recognize(recognize, DIG_HARVEST_ALL))
     if not boxes or len(boxes) != 1:
         return "the harvest button's label is not read exactly once", None
@@ -1529,28 +1563,63 @@ def harvest_check(recognize, label) -> tuple[str | None, str | None]:
         return "the harvest button is not where the dig page's is", None
     if dig.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
-    counted = dig.read_count(recognize) if _android().actions._hit(recognize(dig.QUEUE_HEADER)) else None
+    counted = dig.read_count(recognize) if m.actions._hit(recognize(dig.QUEUE_HEADER)) else None
     if counted is None:
         return "the dig page's queue header and counter are not read", None
     if counted[1] != len(dig.SLOTS) or counted[0] == 0:
         return "the queue counter does not read a finished or running dig of the four-slot queue", None
-    harvest = _ocr_boxes(recognize(dig.HARVEST_LIKE))
+    harvest = recognize(dig.HARVEST_LIKE)
     if harvest is None:
         return "the harvest-like text check could not run", None
-    if any(not _same_block(box, label) for box in harvest):
+    if any(not own_row(text, box, pattern, label) for text, box in m.actions._blocks(harvest)):
         return "harvest-like text besides the button's label is read (a modal or another layer?)", None
-    return None, _other_word_near(recognize, dig.DIG_WORDS, label, around)
+    return None, _other_word_near(recognize, dig.DIG_WORDS, label, pattern, around)
+
+
+def foreign_layer(screen, recognize, *, paid: bool = False) -> str | None:
+    """Why this frame is not a bare layer (the choice modal, the reward layer), or None: read_screen must classify it
+    "unknown" (never a page: any page title read refuses, also the dig page's read through a modal's dim, a
+    deliberate refusal until the device shows how the modal reads; never the HUD, the quit dialog, the 重复登录提醒
+    or the 兑换奖励 modal), and the checks behind that must have run and missed on this frame: the 重复登录提醒
+    (actions.duplicate_login), both quit-dialog checks (a 退出游戏 title with its 取消 unread reads "unknown" too),
+    the 兑换奖励 modal's title. ``paid``: no shared forbidden word (pages.FORBIDDEN: 购买, 充值, ...) anywhere on the
+    frame either, the evidence of a paid screen under or around the labels."""
+    m = _android()
+    a = m.actions
+    if screen.kind != "unknown":
+        return f"the frame is recognised as a {screen.kind} (no layer)"
+    seen = a.duplicate_login(recognize)
+    if seen is None:
+        return "the duplicate-login check could not run"
+    if seen:
+        return "the duplicate-login stop screen is read"
+    for node, name in ((a.QUIT_TITLE, "quit dialog"), (a.QUIT_CANCEL, "quit dialog"),
+                       (a.REDEEM_TITLE, "redeem modal")):
+        result = recognize(node)
+        if result is None:
+            return f"the {name} check could not run"
+        if a._hit(result):
+            return f"part of the {name} is read"
+    if paid:
+        result = recognize(m.pages.FORBIDDEN)
+        if result is None:
+            return "the forbidden-word check could not run"
+        if getattr(result, "hit", False):
+            return "a forbidden word is read on the frame (a paid screen?)"
+    return None
 
 
 def dig_choice(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
-    """``(target, refusal, guard)`` for the choice modal's 确认收获 on one frame: a screen of CHOICE_KINDS; no reward
-    layer read; 「确认收获」 and 「再次挖掘」 each read exactly once on the whole frame, their centres less than
-    CHOICE_ROW_DY apart vertically (one row, as on PC), 再次挖掘's box at least CHOICE_AGAIN_CLEAR from the tap point
-    (确认收获's centre); the guard: no shared forbidden word (pages._forbidden_near) and no dig.DIG_WORDS row other than
-    确认收获's own block within pages.FORBIDDEN_MARGIN of 确认收获's box."""
+    """``(target, refusal, guard)`` for the choice modal's 确认收获 on one frame: a bare layer (foreign_layer with the
+    paid-screen check); no reward layer read; 「确认收获」 and 「再次挖掘」 each read exactly once on the whole frame,
+    their centres less than CHOICE_ROW_DY apart vertically (one row, as on PC), 再次挖掘's box at least
+    CHOICE_AGAIN_CLEAR from the tap point (确认收获's centre); the guard: no shared forbidden word
+    (pages._forbidden_near) and no dig.DIG_WORDS row but 确认收获's own (own_row) within pages.FORBIDDEN_MARGIN of
+    确认收获's box."""
     m = _android()
-    if screen.kind not in CHOICE_KINDS:
-        return None, f"the frame is not a modal or page ({screen.kind})", None
+    foreign = foreign_layer(screen, recognize, paid=True)
+    if foreign:
+        return None, foreign, None
     if m.dig.layer_evidence(recognize):
         return None, "a reward layer is read on the frame (or its check could not run)", None
     found = {}
@@ -1568,20 +1637,51 @@ def dig_choice(screen, recognize) -> tuple[list[int] | None, str | None, str | N
     if _box_distance(point, again) < CHOICE_AGAIN_CLEAR:
         return None, f"the again button lies within {CHOICE_AGAIN_CLEAR} px of the tap point", None
     guard = guard_label(m.pages._forbidden_near(recognize, confirm)) \
-        or _other_word_near(recognize, m.dig.DIG_WORDS, confirm, confirm)
+        or _other_word_near(recognize, m.dig.DIG_WORDS, confirm, SURVEY_OCR[DIG_GATHER_CONFIRM]["expected"], confirm)
     return confirm, None, guard
 
 
+def dismiss_points() -> dict:
+    """The tasks' verified dismissal points on the 「恭喜获得」 layer, by task: the only places layertap --reward taps
+    (within DISMISS_POINT_TOLERANCE)."""
+    m = _android()
+    return {"redeem": tuple(m.redeem.DISMISS_POINT), "daily": tuple(m.daily.DISMISS_POINT),
+            "monthly": tuple(m.monthly.DISMISS_POINT)}
+
+
 def reward_point_problem(point) -> str | None:
-    """Why ``point`` may not take a layertap --reward tap whatever the frame shows: outside the 1280x720 frame, or
-    within pages.FORBIDDEN_MARGIN of a UID region (UID_REGIONS); None when it may."""
+    """Why ``point`` may not take a layertap --reward tap whatever the frame shows: not within
+    DISMISS_POINT_TOLERANCE px of one of the tasks' dismissal points (dismiss_points), outside the frame, or within
+    pages.FORBIDDEN_MARGIN of a UID region (UID_REGIONS); None when it may."""
     x, y = point
+    if not any(abs(x - px) <= DISMISS_POINT_TOLERANCE and abs(y - py) <= DISMISS_POINT_TOLERANCE
+               for px, py in dismiss_points().values()):
+        return "--point must be one of the tasks' dismissal points: " + ", ".join(
+            f"{x},{y} ({task})" for task, (x, y) in dismiss_points().items())
     if not (0 <= x < FRAME[0] and 0 <= y < FRAME[1]):
         return "--point must lie inside the 1280x720 frame"
     if any(_android().pages._within_margin(region, _point_box(point)) for region in UID_REGIONS):
         return "--point lies in or near a region that shows the UID (the HUD's corner, the menu's profile panel, " \
                "the top-right counter row)"
     return None
+
+
+def patch_plain(image, point) -> dict:
+    """The pixels around ``point`` (a square of 2 * PATCH_HALF + 1, clipped to the frame): ``plain`` when the grey
+    levels' standard deviation is at most PATCH_MAX_STD and at most PATCH_MAX_EDGES Canny edge pixels lie in it
+    (PATCH_CANNY): no icon, button or text drawn there. ``std``/``edges`` are recorded (numbers, no pixels)."""
+    import cv2
+    import numpy as np
+
+    if image is None or getattr(image, "ndim", 0) != 3:
+        return {"plain": False, "std": None, "edges": None}
+    x, y = point
+    h, w = image.shape[:2]
+    patch = image[max(0, y - PATCH_HALF):min(h, y + PATCH_HALF + 1), max(0, x - PATCH_HALF):min(w, x + PATCH_HALF + 1)]
+    grey = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    std = round(float(np.std(grey)), 2)
+    edges = int(np.count_nonzero(cv2.Canny(grey, *PATCH_CANNY)))
+    return {"plain": std <= PATCH_MAX_STD and edges <= PATCH_MAX_EDGES, "std": std, "edges": edges}
 
 
 def text_near(recognize, point) -> str | None:
@@ -1598,22 +1698,29 @@ def text_near(recognize, point) -> str | None:
     return None
 
 
-def reward_blank(screen, recognize, point) -> tuple[str | None, str | None]:
-    """``(refusal, guard)`` for a blank tap at ``point`` on the shared 「恭喜获得」 layer, on one frame: the layer as the
-    tasks recognise it (daily.is_reward_layer: no page, HUD, modal or quit dialog, the layer's title and hint read),
-    no OCR block within the margin of the point (text_near); the guard: no shared forbidden word and no dig.DIG_WORDS
-    row within pages.FORBIDDEN_MARGIN of it."""
+def reward_blank(screen, image, recognize, point) -> tuple[str | None, str | None, dict | None]:
+    """``(refusal, guard, patch)`` for a blank tap at ``point`` on the shared 「恭喜获得」 layer, on one frame: a bare
+    layer (foreign_layer), the layer as the tasks recognise it (daily.is_reward_layer: no page, HUD, modal or quit
+    dialog, the layer's title and hint read), the pixels around the point plain (patch_plain), no OCR block within
+    the margin of the point (text_near); the guard: no shared forbidden word and no dig.DIG_WORDS row within
+    pages.FORBIDDEN_MARGIN of it."""
     m = _android()
+    foreign = foreign_layer(screen, recognize)
+    if foreign:
+        return foreign, None, None
     if not m.daily.is_reward_layer(screen, recognize):
-        return "the shared reward layer is not recognised (its title and hint, nothing else)", None
+        return "the shared reward layer is not recognised (its title and hint, nothing else)", None, None
+    patch = patch_plain(image, point)
+    if not patch["plain"]:
+        return "the pixels around the point are not plain (something is drawn there, or no frame)", None, patch
     blank = text_near(recognize, point)
     if blank:
-        return blank, None
+        return blank, None, patch
     found = m.pages._forbidden_near(recognize, _point_box(point))
     if found:
-        return None, guard_label(found)
+        return None, guard_label(found), patch
     word = m.dig.dig_word_near(recognize, _point_box(point))
-    return None, ("unchecked" if word == GUARD_UNCHECKED else DIG_GUARD) if word else None
+    return None, ("unchecked" if word == GUARD_UNCHECKED else DIG_GUARD) if word else None, patch
 
 
 def touch_reading(device: Device):
@@ -1672,33 +1779,119 @@ def lift_confirmed(device: Device, baseline):
     return False, snapshot
 
 
+class Terminated(KeyboardInterrupt):
+    """SIGTERM (e.g. from `timeout`), raised where the probe is, and handled as an interrupt (KeyboardInterrupt)."""
+
+
+def _raise_terminated(_signum, _frame):
+    raise Terminated()
+
+
+@contextlib.contextmanager
+def terminate_as_interrupt():
+    """SIGTERM raises Terminated in the main thread while the block runs (the default would kill the process with a
+    contact possibly down and no recovery); the previous handler is restored afterwards."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.signal(signal.SIGTERM, _raise_terminated)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@contextlib.contextmanager
+def deferred_interrupts(pending: list):
+    """SIGINT and SIGTERM arriving while the block runs are only noted (as KeyboardInterrupt / Terminated appended to
+    ``pending``), so the recovery inside cannot be cut short; the caller raises the first one afterwards. Main
+    thread only (elsewhere signals do not reach Python code)."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    def note(signum, _frame):
+        pending.append(Terminated() if signum == signal.SIGTERM else KeyboardInterrupt())
+    for sig in previous:
+        signal.signal(sig, note)
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 def settle_contact(device: Device, baseline) -> dict:
     """After a tap that may have reached the device (also when it raised or was interrupted): every contact released
     (release_all), then the device must show this tap's lift (lift_confirmed); when it does not (a contact still down,
-    no new UP or no reading), one explicit UP and the reads again. When even that is not confirmed, the touch marker
-    (TOUCH_MARKER) is written so no later probe input runs until the device has been checked."""
-    failed = device.release_all()
-    lifted, after = lift_confirmed(device, baseline)
-    explicit = False
-    if not lifted:
-        explicit = True
-        device.up(PROBE_CONTACT)
-        lifted, after = lift_confirmed(device, baseline)
-    result = {"released_after": lifted, "after": after.state if after is not None else None,
-              "same_boot": after is not None and baseline.boot_id is not None and after.boot_id == baseline.boot_id,
-              "explicit_up": explicit, "release_failed": failed}
-    if not lifted:
-        result["marker"] = write_touch_marker(device)
+    no new UP or no reading), one explicit UP and the reads again. Only a confirmed lift removes the touch marker
+    (TOUCH_MARKER, written before the tap); otherwise it stays (written again if it went missing) so no later probe
+    input runs until the device has been checked.
+
+    The recovery is not cut short: SIGINT/SIGTERM during it are deferred (deferred_interrupts), and an interruption
+    or error raised by one of its steps (a read, the UP) is kept while the remaining steps still run. The first one
+    is returned as ``_interruption`` (the caller records the result, then raises it)."""
+    pending = []
+
+    def step(action, fallback):
+        try:
+            return action()
+        except BaseException as error:  # noqa: BLE001 - kept and raised by the caller once the recovery is done
+            pending.append(error)
+            return fallback
+
+    with deferred_interrupts(pending):
+        failed = step(device.release_all, sorted(device.held))
+        lifted, after = step(lambda: lift_confirmed(device, baseline), (False, None))
+        explicit = False
+        if not lifted:
+            explicit = True
+            step(lambda: device.up(PROBE_CONTACT), False)
+            lifted, after = step(lambda: lift_confirmed(device, baseline), (False, None))
+        result = {"released_after": lifted, "after": after.state if after is not None else None,
+                  "same_boot": after is not None and baseline.boot_id is not None
+                  and after.boot_id == baseline.boot_id, "explicit_up": explicit, "release_failed": failed,
+                  "interrupted": bool(pending)}
+        if lifted:
+            clear_touch_marker()
+        else:
+            result["marker"] = TOUCH_MARKER.exists() or write_touch_marker(device)
+    if pending:
+        result["_interruption"] = pending[0]
     return result
+
+
+def _marker_text(device: Device, reason: str) -> str:
+    return json.dumps({"serial": getattr(device, "serial", None),
+                       "time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "reason": reason}) + "\n"
+
+
+def reserve_touch_marker(device: Device) -> bool:
+    """Create TOUCH_MARKER exclusively right before a tap is sent (serial, time, reason only); False when it already
+    exists or cannot be written: then nothing may be sent."""
+    try:
+        TOUCH_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        with TOUCH_MARKER.open("x", encoding="utf-8") as handle:
+            handle.write(_marker_text(device, "a probe tap was sent and its lift is not confirmed yet"))
+        return True
+    except OSError:
+        return False
+
+
+def clear_touch_marker() -> None:
+    """Remove TOUCH_MARKER after the device showed this tap's lift (or when nothing was sent after all)."""
+    try:
+        TOUCH_MARKER.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def write_touch_marker(device: Device) -> bool:
     """Persist an unresolved touch (serial and time only); False when the file could not be written (reported)."""
     try:
         TOUCH_MARKER.parent.mkdir(parents=True, exist_ok=True)
-        TOUCH_MARKER.write_text(json.dumps({"serial": getattr(device, "serial", None),
-                                            "time": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                                            "reason": "a probe tap's lift was not confirmed by the device"}) + "\n",
+        TOUCH_MARKER.write_text(_marker_text(device, "a probe tap's lift was not confirmed by the device"),
                                 encoding="utf-8")
         return True
     except OSError:
@@ -1939,9 +2132,10 @@ class PageTap:
 class LayerTap:
     """layertap (--dig-confirm | --reward [--point X,Y]): one tap on a screen that is not a page, decided and
     confirmed on two fresh frames as pagetap's (the same rule on both, the target within actions.CONFIRM_TOLERANCE).
-    --dig-confirm: the dig choice modal's 「确认收获」 (dig_choice). --reward: blank space at ``point`` (default
-    redeem.DISMISS_POINT, the tasks' dismissal point on a plain layer) on the shared 「恭喜获得」 layer (reward_blank).
-    Survey only: never retried after a send. Only kinds, the target and fixed labels are recorded."""
+    --dig-confirm: the dig choice modal's 「确认收获」 (dig_choice). --reward: blank space at ``point`` (one of the
+    tasks' dismissal points, default redeem.DISMISS_POINT, the plain layer's) on the shared 「恭喜获得」 layer
+    (reward_blank, with the pixel check around the point on both frames). Survey only: never retried after a send.
+    Only kinds, the target, fixed labels and the pixel check's numbers are recorded."""
 
     command = "layertap"
     MODES = ("dig-confirm", "reward")
@@ -1961,12 +2155,14 @@ class LayerTap:
     def args(self) -> dict:
         return {"mode": self.mode, **({"point": self.point} if self.point is not None else {})}
 
-    def _judge(self, recognize, stage: str) -> dict:
+    def _judge(self, recognize, image, stage: str) -> dict:
         screen = _android().actions.read_screen(recognize)
         result = {"kind": screen.kind}
         if self.mode == "reward":
             target = list(self.point)
-            refusal, guard = reward_blank(screen, recognize, target)
+            refusal, guard, patch = reward_blank(screen, image, recognize, target)
+            if patch is not None:
+                result["patch"] = {"std": patch["std"], "edges": patch["edges"]}
         else:
             target, refusal, guard = dig_choice(screen, recognize)
         if refusal:
@@ -1974,11 +2170,11 @@ class LayerTap:
         return {**result, "target": target, "guard": guard}
 
     def decide(self, recognize, image=None) -> dict:
-        return self._judge(recognize, "deciding")
+        return self._judge(recognize, image, "deciding")
 
     def confirm(self, recognize, decided: dict, image=None) -> dict:
         m = _android()
-        result = self._judge(recognize, "confirming")
+        result = self._judge(recognize, image, "confirming")
         if not result.get("refused") and not m.actions._near(result["target"], decided["target"]):
             return {"kind": result["kind"],
                     "refused": f"the target moved more than {m.actions.CONFIRM_TOLERANCE} px between the frames"}
@@ -2025,7 +2221,8 @@ def guarded_attempt(device: Device, recognizer, spec, *, out: Path, after_ms: in
     clear, saved); a reading; focus; a fresh confirming frame (spec.confirm, guard clear, saved); a reading (the
     baseline). Every reading must show the first reading's boot id and latest event: no input reached the device while
     the frames were captured and decided on. Then one tap at touch_point(confirmed target) through Device.tap (focus
-    checked, intent logged, then CONFIRM_DEADLINE_S since the confirming capture checked right before post_click).
+    checked, intent logged, then CONFIRM_DEADLINE_S since the confirming capture was requested checked right before
+    post_click; TOUCH_MARKER created before the tap, removed only after the device showed its lift).
     Once the tap may have reached the device, settle_contact runs in ``finally`` (also on an exception or an
     interrupt): release_all, the device must show nothing held and an injected UP newer than the baseline, else one
     explicit UP and read again, else the touch marker. Only after a confirmed lift, after ``after_ms``, the after
@@ -2063,6 +2260,8 @@ def guarded_attempt(device: Device, recognizer, spec, *, out: Path, after_ms: in
             if name:
                 record["frames"][stage] = name
         record["screens"].append(result.get("kind"))
+        if "patch" in result:  # layertap --reward's pixel check: two numbers per frame
+            record.setdefault("patch", []).append(result["patch"])
         if "title_match" in result:
             record.setdefault("title_match", []).append(result["title_match"])
         if result.get("refused"):
@@ -2082,29 +2281,39 @@ def guarded_attempt(device: Device, recognizer, spec, *, out: Path, after_ms: in
         decided = frame("decide", spec.decide)
         record["target"] = decided["target"]
         free("before_confirm")
-        captured = []
-
-        def confirm(recognize, image):  # called right after the confirming capture, inside the probe action
-            captured.append(time.monotonic())
-            return spec.confirm(recognize, decided, image)
-        confirmed = frame("confirm", confirm)
+        # The decision's deadline runs from before the confirming capture is even requested (a capture delivered
+        # late cannot extend it) and goes with the tap to Device.tap, which refuses to post after it.
+        requested = time.monotonic()
+        not_after = requested + CONFIRM_DEADLINE_S
+        confirmed = frame("confirm", lambda recognize, image: spec.confirm(recognize, decided, image))
         baseline = free("before_tap")
         point = [int(v) for v in m.touch_point(list(confirmed["target"]))]
         record["point"] = point
-        dispatches, tapped = device.dispatches, False
+        dispatches, tapped, reserved = device.dispatches, False, False
         try:
-            tapped = device.tap(point[0], point[1], PROBE_CONTACT, not_after=captured[0] + CONFIRM_DEADLINE_S)
-        except ProbeError as error:  # the final focus query or the deadline, before anything was posted
+            # As the agent's touch marker: on disk before anything is sent, removed only once the device has shown
+            # this tap's lift (settle_contact); an interruption or a kill in between leaves it, and every later probe
+            # input refuses until the device is checked.
+            reserved = reserve_touch_marker(device)
+            if not reserved:
+                raise ProbeError("the touch marker could not be written before the tap")
+            tapped = device.tap(point[0], point[1], PROBE_CONTACT, not_after=not_after)
+        except ProbeError as error:  # the marker, the final focus query or the deadline, before anything was posted
             if device.dispatches != dispatches:
                 raise
-            record["confirm_to_send_ms"] = round((time.monotonic() - captured[0]) * 1000)
+            record["confirm_to_send_ms"] = round((time.monotonic() - requested) * 1000)
             raise TapRefused(str(error), "deadline" if isinstance(error, DeadlineExpired) else "tap") from None
         finally:
             sent = device.dispatches != dispatches
             if sent:
-                record["confirm_to_send_ms"] = round((device.dispatched_at - captured[0]) * 1000)
+                record["confirm_to_send_ms"] = round((device.dispatched_at - requested) * 1000)
                 settled = settle_contact(device, baseline)
+                interruption = settled.pop("_interruption", None)
                 record["touch"].update(settled)
+                if interruption is not None:  # the recovery is done; the stop goes on
+                    raise interruption
+            elif reserved:  # nothing reached the device
+                clear_touch_marker()
         if not tapped or not settled["released_after"]:
             status = STATUS_UNCONFIRMED
             record["outcome"] = "sent: " + ("the tap failed; " if not tapped else "") + \
@@ -2299,13 +2508,22 @@ def _bgcheck(args) -> int:
     return status
 
 
+UID_SHAPED = re.compile(r"\d{8,}")  # a run of 8 or more digits (any script's): possibly a game UID
+
+
+def uid_masked(text: str) -> str:
+    """``text`` with every run of 8 or more digits replaced by "#": what reco and reco-all print or write carries OCR
+    text (rejected candidates and raw details too), and a frame can show the UID."""
+    return UID_SHAPED.sub("#", text)
+
+
 def cmd_reco(args) -> int:
     if args.live:
         controller = connect(args).controller
     else:
         controller = frame_controller(Path(args.frame))
     for result in Recognizer(controller, android_layer=True).run_many(args.nodes, any_roi=args.any_roi):
-        print(json.dumps(result, ensure_ascii=False, default=_jsonable))
+        print(uid_masked(json.dumps(result, ensure_ascii=False, default=_jsonable)))
     return 0
 
 
@@ -2314,13 +2532,13 @@ def cmd_reco_all(args) -> int:
     results = recognizer.run_many(recognition_nodes(args.filter), any_roi=args.any_roi)
     for result in results:
         if result["hit"] or result.get("widened_hit"):
-            print(json.dumps(result, ensure_ascii=False, default=_jsonable), flush=True)
+            print(uid_masked(json.dumps(result, ensure_ascii=False, default=_jsonable)), flush=True)
     summary = {"frame": str(args.frame), "nodes": len(results), "hit": sum(r["hit"] for r in results),
                "widened_hit": sum(bool(r.get("widened_hit")) for r in results)}
-    print(json.dumps(summary, ensure_ascii=False))
+    print(uid_masked(json.dumps(summary, ensure_ascii=False)))
     if args.json:
-        Path(args.json).write_text(json.dumps({"summary": summary, "results": results}, ensure_ascii=False,
-                                              indent=1, default=_jsonable), encoding="utf-8")
+        Path(args.json).write_text(uid_masked(json.dumps({"summary": summary, "results": results}, ensure_ascii=False,
+                                                         indent=1, default=_jsonable)), encoding="utf-8")
     return 0
 
 
@@ -2471,8 +2689,8 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--reward", action="store_true",
                        help="blank space on the shared 恭喜获得 reward layer (its title and hint recognised, no text "
                             "near the point)")
-    p.add_argument("--point", type=parse_point, help="X,Y for --reward (default the tasks' dismissal point, "
-                                                     "redeem.DISMISS_POINT); never in or near a UID region")
+    p.add_argument("--point", type=parse_point, help="X,Y for --reward: one of the tasks' dismissal points, 600,705 "
+                                                     "(redeem, the default), 800,705 (daily), 480,660 (monthly)")
     p.set_defaults(func=cmd_layertap)
     p = sub.add_parser("shell")
     p.add_argument("name", choices=sorted(DIAGNOSTICS))
@@ -2524,10 +2742,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if hasattr(args, "purpose"):  # every command that sends input
-            _plain_argument("--purpose", args.purpose)
-            check_touch_marker(args)
-        return args.func(args)
+        # SIGTERM (`timeout` sends it) becomes an interrupt: every command's release and recovery path runs for it.
+        with terminate_as_interrupt():
+            if hasattr(args, "purpose"):  # every command that sends input
+                _plain_argument("--purpose", args.purpose)
+                check_touch_marker(args)
+            return args.func(args)
     except ProbeError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
