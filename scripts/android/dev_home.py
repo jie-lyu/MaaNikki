@@ -121,7 +121,7 @@ def main(argv=None) -> int:
     target = home / "interface.json"
     if target.is_symlink():
         target.unlink()
-    target.write_text(render(android_interface()), encoding="utf-8")
+    target.write_text(render(android_interface()), encoding="utf-8", newline="\n")
     for name in ("README.md", "CHANGELOG.md", "LICENSE"):
         if (ROOT / name).exists():
             link(home / name, ROOT / name)

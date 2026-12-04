@@ -204,7 +204,7 @@ def main(argv=None) -> int:
     if args.out is None:
         sys.stdout.buffer.write(text.encode("utf-8"))
     else:
-        args.out.write_text(text, encoding="utf-8")
+        args.out.write_text(text, encoding="utf-8", newline="\n")  # the same bytes on every host
     return 0
 
 

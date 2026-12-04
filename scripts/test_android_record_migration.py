@@ -58,7 +58,7 @@ class MigrationTests(unittest.TestCase):
         old_tree(self.old)
 
     def files(self, root: Path) -> dict:
-        return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+        return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
 
     def test_only_the_records_are_copied_byte_for_byte_under_the_destination_lock(self):
         before = self.files(self.old)
@@ -172,7 +172,7 @@ class MigrationTests(unittest.TestCase):
         found = {}
         for path in sorted(root.rglob("*")):
             info = path.lstat()
-            found[str(path.relative_to(root))] = (path.is_dir(), path.is_symlink(), info.st_mode, info.st_mtime_ns,
+            found[path.relative_to(root).as_posix()] = (path.is_dir(), path.is_symlink(), info.st_mode, info.st_mtime_ns,
                                                   None if path.is_dir() or path.is_symlink() else path.read_bytes())
         return found
 

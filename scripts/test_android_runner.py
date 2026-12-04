@@ -789,16 +789,16 @@ class RunnerTests(unittest.TestCase):
         # Windows has no flock: inject the owner lock there (the real lock is exercised on macOS).
         lock = patch.object(device, "take_owner_lock", return_value=SimpleNamespace(close=lambda: None)) \
             if runner.os.name == "nt" else contextlib.nullcontext()
-        device = {"serial": "127.0.0.1:5555", "boot_id": "992f1bef-d353-4a1b-b401-b9867f884164"}
+        identity = {"serial": "127.0.0.1:5555", "boot_id": "992f1bef-d353-4a1b-b401-b9867f884164"}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             marker = root / "config" / "android-input" / "touch.json"
             marker.parent.mkdir(parents=True)
-            marker.write_text(json.dumps({"pid": 1, "device": device}))
+            marker.write_text(json.dumps({"pid": 1, "device": identity}))
             (root / "logs").write_text("")  # a file where the log directory goes
-            reading = {"boot_id": device["boot_id"], "state": "none", "queued": False, "maatouch": False}
+            reading = {"boot_id": identity["boot_id"], "state": "none", "queued": False, "maatouch": False}
             with lock, self.assertRaises(runner.RunnerError):
-                runner.check_unconfirmed(root, None, lambda: reading, device["serial"])
+                runner.check_unconfirmed(root, None, lambda: reading, identity["serial"])
             self.assertTrue(marker.exists())
 
     def test_a_malformed_touch_line_is_flagged_not_hiding_later_rows(self):
