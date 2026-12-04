@@ -11,9 +11,11 @@ from pathlib import Path
 import sys
 
 # Modules whose import registers the Android custom actions (each with android.registration). Filled as the port
-# proceeds (docs/android-on-upstream-design.md, step P2 onwards); until then an Android run registers nothing and
-# every Android entry fails at its first node, sending no input.
-ACTION_MODULES: tuple[str, ...] = ()
+# proceeds (docs/android-on-upstream-design.md, step P2 onwards); an Android entry whose action is not registered
+# fails at its first node, sending no input.
+ACTION_MODULES: tuple[str, ...] = (
+    "android.check_action",  # nikki.android.check: the read-only check (step P2)
+)
 
 
 def register_actions(modules=ACTION_MODULES) -> list[str]:

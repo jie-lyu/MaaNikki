@@ -1,0 +1,443 @@
+"""The Android session: one per running task of a tasker, the Android paths of the old stack's
+task_control.ForegroundSession and its helpers (docs/android-on-upstream-design.md 3.1; method by method in
+docs/android-p2-method-map.md).
+
+- A loss of device focus pauses the task, says so once, waits until the game has focus on the device again (stable
+  for 0.15 s) and says so again; a user stop ends the wait as stopped. The lost-focus behaviour is always "pause":
+  nothing here ever brings an app forward on the device or sends a key (the old stack's Android target had no
+  "return to the game", no background mode and no startup Alt).
+- Stop polling: the tasker's stop answer, reused for a short interval, plus the two local stops (an unconfirmed
+  touch, a rejected frame).
+- The input gate (AndroidInput): what the old stack's navigation.controller.ForegroundInput was for an Android target
+  (check, foreground, release, stopped). Upstream's ForegroundInput, which binds a desktop window, is never built.
+- android_time: active time for an Android task (the old TaskTime, looking up this module's session).
+- Failure evidence (AndroidEvidence): upstream's FailureEvidence with every text redacted before it is kept or written.
+
+No HUD, no window, no background observation: those never applied to an Android target.
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import RLock
+import time as wall_time
+import traceback
+from weakref import WeakSet
+
+from diagnostics import FailureEvidence
+from game_view import GameFrameSizeError, require_game_frame
+from message_log import write_message
+from navigation.models import GameWindowClosed, NavigationError
+from performance import count
+
+
+def message_override(focus):
+    """The override that shows ``focus`` messages through MaaNikki_Daily_Message, with the node's recognition, action
+    and next pinned as well: an earlier override in the same task could otherwise give the message node an action
+    that reaches the device. (MaaFramework 5.16.1 rejects an "interrupt" field here, even empty.)"""
+    node = {"focus": focus}
+    node.update(recognition="DirectHit", action="DoNothing", next=[], on_error=[])
+    return {"MaaNikki_Daily_Message": node}
+
+
+class TaskStopped(NavigationError):
+    """The task was stopped (the Android package's own; upstream's task_control.TaskStopped is not used here)."""
+
+
+class ForegroundChanged(RuntimeError):
+    """A guarded input was cancelled before submission after a focus pause."""
+
+
+_ACTIVE = ContextVar("android_task", default=None)
+_SESSIONS_LOCK = RLock()
+_SESSIONS = OrderedDict()
+_RUNNING = {}
+
+
+def active_session():
+    """The Android session of the running task in this context, or None."""
+    return _ACTIVE.get()
+
+
+def _redact(value):
+    from android.account import scrub
+    return scrub(value)
+
+
+class AndroidEvidence(FailureEvidence):
+    """Upstream's failure evidence with UID-like text masked (android.account.scrub) in every observation as it is
+    kept and in a scene's reason and details before they are written (the old stack redacted inside
+    diagnostics.FailureEvidence.save; upstream's does not). Frames are masked by upstream's own image policy."""
+
+    def observe(self, kind, **detail):
+        try:
+            detail = _redact(detail)
+        except Exception:
+            return  # an observation is never worth failing for, and never kept unredacted
+        super().observe(kind, **detail)
+
+    def save(self, stage, reason, *, image=None, details=None, generation=None):
+        try:
+            reason, details = _redact(reason), _redact(details)
+        except Exception as error:
+            write_message(f"失败现场保存未完成：{type(error).__name__}", None)
+            return {"image_status": "save_failed"}
+        return super().save(stage, reason, image=image, details=details, generation=generation)
+
+
+class AndroidInput:
+    """The input gate of an Android task (the old stack's ForegroundInput bound to an AndroidTarget): it waits for
+    device focus through the session and holds nothing that would need releasing (an Android target has no key or
+    button that can be held: every input is a confirmed tap, swipe, gesture or text input sent by AndroidRuntime)."""
+
+    window_only = False
+    capture_requires_foreground = True
+
+    def __init__(self, controller, stopped):
+        from android.target import connect_target
+        self.controller = controller
+        self.stopped = stopped
+        # The target verifies the connected device and owns focus queries.
+        self.target = connect_target(controller)
+        self.hwnd = self.target.handle
+        self.capture_requires_foreground = self.target.capture_requires_foreground
+        session = active_session()
+        if session is not None:
+            session.register(self)
+
+    def foreground(self):
+        return self.target.foreground()
+
+    def capturable(self):
+        """Whether the game runs on the device, is not minimized and satisfies the capture requirement."""
+        return bool(
+            self.target.exists()
+            and not self.target.minimized()
+            and (not self.capture_requires_foreground or self.foreground())
+        )
+
+    def hung(self):
+        return self.target.hung()
+
+    def hung_details(self):
+        return self.target.hung_details()
+
+    def focus_details(self):
+        return self.target.focus_details()
+
+    def _wait_without_session(self, ready):
+        if not ready():
+            self.release()
+            while not ready():
+                if self.stopped():
+                    raise NavigationError("任务已停止。")
+                if not self.target.exists():
+                    raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
+                wall_time.sleep(.05)
+
+    def check(self, *, require_foreground=True):
+        if self.stopped():
+            from android.device import android_user_stop
+            if android_user_stop():  # ends as stopped, not as a navigation error
+                raise TaskStopped("任务已停止。")
+            raise NavigationError("已停止导航。")
+        session = active_session()
+        if session is not None:
+            session.wait(self, require_foreground=require_foreground)
+            return
+        ready = self.foreground if require_foreground else self.capturable
+        self._wait_without_session(ready)
+
+    @property
+    def generation(self):
+        session = active_session()
+        return session.generation if session else 0
+
+    @property
+    def pause_generation(self):
+        session = active_session()
+        return session.pause_generation if session else 0
+
+    def release(self):
+        """Nothing is ever held on an Android target (the old ForegroundInput released its held keys and buttons,
+        which on Android were always none)."""
+        return None
+
+
+class AndroidSession:
+    def __init__(self, context):
+        self.context = context
+        self._controller = None
+        self.adapter = None
+        self.inputs = WeakSet()
+        self.started = False
+        self.paused_seconds = 0.0
+        self.generation = 0
+        self.pause_generation = 0
+        self.waiting = False
+        self._stop_poll_interval = 0.03
+        self._stop_checked_at = None
+        self._cached_stopping = False
+        self._tasker_key = None
+        self.frame_validated = False
+        self._frame_failure = None
+        # Set when a touch on the device was not confirmed released: every Runtime of this run stops.
+        self.input_unconfirmed = False
+        self.evidence = AndroidEvidence()
+
+    def register(self, inputs):
+        self.inputs.add(inputs)
+
+    @property
+    def controller(self):
+        # Repeated Tasker.controller queries replace the Agent's native proxy,
+        # invalidating controllers already held by Runtime/input adapters.
+        # All nested callbacks must use one proxy for the active root scope.
+        if self._controller is None:
+            self._controller = self.context.tasker.controller
+        return self._controller
+
+    def notify(self, message):
+        self.context.run_task("MaaNikki_Daily_Message", message_override({"Node.Action.Starting": message}))
+
+    def validate_frame(self, frame):
+        """Reject incompatible coordinates once, before any recovery can click."""
+        if self._frame_failure:
+            raise TaskStopped(self._frame_failure)
+        try:
+            require_game_frame(frame)
+        except GameFrameSizeError as error:
+            self.evidence.save("frame_size", str(error), image=frame, generation=self.generation)
+            message = f"任务已停止：{error}"
+            self._frame_failure = message
+            write_message(message, message)
+            for inputs in list(self.inputs):
+                try:
+                    inputs.release()
+                except Exception:
+                    traceback.print_exc()
+            try:
+                self.notify(message)
+            except Exception:
+                traceback.print_exc()
+            finally:
+                try:
+                    self.context.tasker.post_stop()
+                except Exception:
+                    traceback.print_exc()
+            raise TaskStopped(message) from error
+        self.frame_validated = True
+
+    def ensure_adapter(self):
+        if self.adapter is None:
+            self.adapter = AndroidInput(self.controller, self.stopped)
+        return self.adapter
+
+    def window_closed(self):
+        """Stop the queue: every task after a closed game could only fail too."""
+        for inputs in list(self.inputs):
+            inputs.release()
+        try:
+            self.notify("游戏窗口已关闭，后续任务已停止。重新打开游戏后再运行。")
+        except Exception:
+            traceback.print_exc()
+        finally:
+            try:
+                self.context.tasker.post_stop()
+            except Exception:
+                traceback.print_exc()
+        raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
+
+    def stopped(self, *, fresh=False):
+        if self._frame_failure or self.input_unconfirmed:
+            return True
+        now = wall_time.monotonic()
+        if (not fresh and self._stop_poll_interval > 0 and self._stop_checked_at is not None
+                and (self._cached_stopping or now-self._stop_checked_at < self._stop_poll_interval)):
+            count("control.stop_reused")
+            return self._cached_stopping
+        stopping = bool(self.context.tasker.stopping)
+        # Timestamp after the IPC response so slow queries do not immediately repeat.
+        self._stop_checked_at = wall_time.monotonic()
+        self._cached_stopping = stopping
+        count("control.stop_queries")
+        return stopping
+
+    def bump_generation(self, *, paused=True):
+        self.generation += 1
+        if paused:
+            self.pause_generation += 1
+
+    def _wait_until(self, adapter, ready, pause_message, resume_message):
+        """Pause until ``ready()`` holds for 0.15 s: the old ForegroundSession._wait_until with check_hung and
+        bring_back both false (an Android target never hangs and nothing brings the game back)."""
+        from android.device import android_user_stop
+        # A user stop is no focus loss to pause for.
+        if self.stopped() or android_user_stop():
+            raise TaskStopped("任务已停止。")
+        begin = wall_time.monotonic()
+        self.waiting = True
+        try:
+            for inputs in list(self.inputs):
+                inputs.release()
+            if android_user_stop(ask_tasker=False):  # the stop may have been published meanwhile
+                raise TaskStopped("任务已停止。")
+            self.notify(pause_message)
+            stable_since = None
+            while True:
+                if self.stopped() or adapter.stopped() or android_user_stop(ask_tasker=False):
+                    raise TaskStopped("任务已停止。")
+                if not adapter.target.exists():
+                    self.window_closed()
+                now = wall_time.monotonic()
+                if ready():
+                    stable_since = now if stable_since is None else stable_since
+                    if now-stable_since >= .15:
+                        break
+                else:
+                    stable_since = None
+                wall_time.sleep(.05)
+            self.bump_generation(paused=True)
+            if android_user_stop(ask_tasker=False):  # no resume notice after a stop published meanwhile
+                raise TaskStopped("任务已停止。")
+            self.notify(resume_message)
+        finally:
+            self.paused_seconds += wall_time.monotonic()-begin
+            self.waiting = False
+
+    def wait(self, adapter=None, *, require_foreground=False, require_capturable=False):
+        """Return once the game has focus on the device (two positive readings in a row, as the old foreground path
+        read it), pausing while it has not. ``require_foreground`` and ``require_capturable`` are accepted for the
+        callers' sake: an Android task always needs device focus."""
+        if self.waiting:
+            return
+        if adapter is None:
+            adapter = self.ensure_adapter()
+        if not adapter.target.exists():
+            self.window_closed()
+        if not self.started:
+            if self.stopped():
+                raise TaskStopped("任务已停止。")
+            self.started = True
+        while True:
+            if self.stopped():
+                raise TaskStopped("任务已停止。")
+            if not adapter.target.exists():
+                self.window_closed()
+            if adapter.foreground():
+                if not adapter.foreground():
+                    continue
+                return
+            self._wait_until(
+                adapter,
+                adapter.foreground,
+                "游戏已离开前台，任务暂停；切回无限暖暖后自动继续。",
+                "游戏已回到前台，任务继续。",
+            )
+
+
+@contextmanager
+def android_session(context, task_id):
+    """The Android session of the task ``task_id`` of ``context``'s tasker, entered by android.registration around
+    every Android action (the old task_session without the HUD)."""
+    parent = active_session()
+    if parent is not None:
+        yield parent
+        return
+    tasker = getattr(context, "tasker", None)
+    if tasker is None:
+        yield None
+        return
+    handle = getattr(tasker, "_handle", None)
+    handle = getattr(handle, "value", handle)
+    tasker_key = handle if type(handle) is int else id(tasker)
+    with _SESSIONS_LOCK:
+        running = _RUNNING.get(tasker_key)
+    if running is not None:
+        # Native nested callbacks can arrive on another Python thread.
+        # They must share their waiting parent's input gate and active clock.
+        session = running
+        token = _ACTIVE.set(session)
+        try:
+            yield session
+        finally:
+            _ACTIVE.reset(token)
+        return
+    key = (tasker_key, task_id)
+    with _SESSIONS_LOCK:
+        session = _SESSIONS.get(key)
+        if session is None:
+            session = AndroidSession(context)
+            _SESSIONS[key] = session
+            while len(_SESSIONS) > 16:
+                _SESSIONS.popitem(last=False)
+        else:
+            _SESSIONS.move_to_end(key)
+            session.context = context
+        session._tasker_key = tasker_key
+        _RUNNING[tasker_key] = session
+    token = _ACTIVE.set(session)
+    try:
+        yield session
+    finally:
+        try:
+            for inputs in list(session.inputs):
+                inputs.release()
+            stopping = bool(session._frame_failure or context.tasker.stopping)
+            if stopping:
+                with _SESSIONS_LOCK:
+                    _SESSIONS.pop(key, None)
+        finally:
+            # Native proxy/context lifetimes end with the callback. Persist
+            # only pause accounting across successive pipeline nodes.
+            session.inputs.clear()
+            session.evidence.release_frame()
+            session.frame_validated = False
+            session._stop_checked_at = None
+            session._cached_stopping = False
+            session.adapter = session._controller = session.context = None
+            with _SESSIONS_LOCK:
+                _RUNNING.pop(tasker_key, None)
+            _ACTIVE.reset(token)
+
+
+class AndroidTime:
+    """Active time of the running Android task (the old task_control.TaskTime, on this module's session): paused
+    time does not count, and every tick waits for device focus."""
+
+    def monotonic(self):
+        session = active_session()
+        if session is not None:
+            session.wait()
+        return wall_time.monotonic()-(session.paused_seconds if session else 0)
+
+    def sleep_for(self, seconds, *, check=None, aborted=None):
+        """Sleep for `seconds` of active time, running `check` once per wakeup tick."""
+        session = active_session()
+        if session is None:
+            if seconds > 0 and not (aborted and aborted()):
+                wall_time.sleep(seconds)
+            return
+        gate = check or session.wait
+        gate()
+        deadline = wall_time.monotonic()-session.paused_seconds+seconds
+        while True:
+            if aborted and aborted():
+                return
+            if session.stopped():
+                raise TaskStopped("任务已停止。")
+            remaining = deadline-(wall_time.monotonic()-session.paused_seconds)
+            if remaining <= 0:
+                return
+            wall_time.sleep(min(.05, remaining))
+            gate()
+
+    def sleep(self, seconds):
+        self.sleep_for(seconds)
+
+    def __getattr__(self, name):
+        return getattr(wall_time, name)
+
+
+android_time = AndroidTime()
