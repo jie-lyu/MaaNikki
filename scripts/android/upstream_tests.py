@@ -1,7 +1,8 @@
 """Upstream's own tests give the same outcome with the Android work as without it.
 
     python scripts/android/upstream_tests.py run --root DIR --out FILE.json [--python PY]
-    python scripts/android/upstream_tests.py compare BASE.json HEAD.json
+    python scripts/android/upstream_tests.py rust-run --crate DIR/client/src-tauri --out FILE.json
+    python scripts/android/upstream_tests.py compare BASE.json HEAD.json [--require-ran FILE]
 
 ``run`` executes every upstream test file under DIR/scripts (test_*.py except test_android_*, and test_*.cjs with
 ``node --test``), each in its own process, and records one outcome per test id (ok, fail, error, skip,
@@ -23,13 +24,41 @@ import shutil
 import subprocess
 import sys
 
-# A TAP result line of node --test (any nesting): "ok 3 - name" / "not ok 4 - name # comment".
-TAP_LINE = re.compile(r"^\s*(not )?ok (\d+) - (.*?)(?: # .*)?$")
+# A TAP result line of node --test (any nesting): "ok 3 - name" / "not ok 4 - name # SKIP reason".
+TAP_LINE = re.compile(r"^(\s*)(not )?ok (\d+) - (.*?)(?: # (\w+).*)?$")
+
+
+def tap_outcomes(output: str, file_names):
+    """{test name: outcome} from node --test TAP output, and the number of test cases that actually ran (not
+    skipped, not TODO, not the file-level wrapper node reports when a file fails before registering tests). A name
+    that occurs more than once gets "#2", "#3"... appended; a nested test is named under its parents."""
+    results, seen, stack, ran = {}, {}, [], 0
+    for line in output.splitlines():
+        match = TAP_LINE.match(line)
+        if not match:
+            continue
+        indent, failed, _number, name, directive = match.groups()
+        depth = len(indent) // 4
+        if name in file_names or name.startswith(("tests ", "suites ")):
+            continue
+        del stack[depth:]
+        full = " > ".join([*stack, name])
+        stack.append(name)
+        seen[full] = seen.get(full, 0) + 1
+        key = full if seen[full] == 1 else f"{full} #{seen[full]}"
+        directive = (directive or "").upper()
+        if directive in ("SKIP", "TODO"):
+            results[key] = directive.lower()
+        else:
+            results[key] = "fail" if failed else "ok"
+            ran += 1
+    return results, ran
 
 HARNESS = r"""
-import importlib.util, json, re, sys, traceback, unittest
-path, out = sys.argv[1], sys.argv[2]
+import importlib.util, json, os, re, sys, traceback, unittest
+path, out, root = sys.argv[1], sys.argv[2], sys.argv[3]
 outcomes = {}
+subtest_counts = {}
 class Recorder(unittest.TextTestResult):
     def _put(self, test, value):
         outcomes[test.id()] = value
@@ -47,10 +76,13 @@ class Recorder(unittest.TextTestResult):
         super().addUnexpectedSuccess(test); self._put(test, "unexpected-success")
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
+        # Every subtest invocation (successes too) under its parent id and its ordinal within that test (its
+        # printed parameters can hold object addresses or temporary paths that differ between runs): moving a
+        # failure between two subtests that print alike still changes the record.
+        number = subtest_counts[test.id()] = subtest_counts.get(test.id(), 0) + 1
+        kind = "ok" if err is None else "fail" if issubclass(err[0], test.failureException) else "error"
+        outcomes["%s [subtest %d]" % (test.id(), number)] = kind
         if err is not None:
-            kind = "fail" if issubclass(err[0], test.failureException) else "error"
-            # each failing subtest under its own id (parameters included, object addresses removed)
-            outcomes[re.sub(r" at 0x[0-9A-Fa-f]+", "", subtest.id())] = kind
             self._put(test, kind)
 try:
     sys.argv = [path]
@@ -61,16 +93,20 @@ try:
     suite = unittest.defaultTestLoader.loadTestsFromModule(module)
 except BaseException as error:
     traceback.print_exc()
-    # The cause, without paths or line numbers that differ between checkouts.
-    detail = str(error).replace("\\", "/").split("\n")[0]
-    for root in sys.path[:3]:
-        detail = detail.replace(root.replace("\\", "/"), "<root>")
-    outcomes["<file>"] = "import-error:" + type(error).__name__ + ":" + detail[:200]
+    # The whole cause, with only this checkout's root replaced (it differs between the two checkouts).
+    detail = " ".join(str(error).replace("\\", "/").split())
+    clean_root = os.path.abspath(root).replace("\\", "/")
+    if clean_root:
+        detail = detail.replace(clean_root, "<root>")
+    outcomes["<file>"] = "import-error:" + type(error).__name__ + ":" + detail
+    status = 2
 else:
     result = unittest.TextTestRunner(resultclass=Recorder, verbosity=0, stream=sys.stderr).run(suite)
     outcomes["<file>"] = "ran:%d" % result.testsRun
+    status = 0 if result.wasSuccessful() else 1
 with open(out, "w", encoding="ascii") as handle:
     json.dump(outcomes, handle, sort_keys=True)
+sys.exit(status)
 """
 
 
@@ -93,7 +129,7 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
         name = path.relative_to(root).as_posix()
         scratch.unlink(missing_ok=True)
         try:
-            completed = subprocess.run([python, "-B", "-c", HARNESS, str(path), str(scratch)], cwd=root, env=env,
+            completed = subprocess.run([python, "-B", "-c", HARNESS, str(path), str(scratch), str(root)], cwd=root, env=env,
                                        capture_output=True, text=True, encoding="utf-8", errors="replace",
                                        timeout=timeout)
             code = completed.returncode
@@ -111,7 +147,8 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
     for path in node_files:
         name = path.relative_to(root).as_posix()
         if node is None:
-            results[f"{name}::<file>"] = "skip:no-node"
+            results[f"{name}::<file>"] = "ran:0"
+            results[f"{name}::<exit>"] = "no-node"
             continue
         try:
             completed = subprocess.run([node, "--test", "--test-reporter=tap", str(path)], cwd=root, env=env,
@@ -120,12 +157,9 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
             code, output = completed.returncode, completed.stdout
         except subprocess.TimeoutExpired:
             code, output = "timeout", ""
-        named = 0
-        for line in output.splitlines():
-            match = TAP_LINE.match(line)
-            if match and not match.group(3).startswith(("tests ", "suites ")):
-                results[f"{name}::{match.group(3)}"] = "ok" if not match.group(1) else "fail"
-                named += 1
+        cases, named = tap_outcomes(output, {str(path), path.as_posix(), name})
+        for case, outcome in cases.items():
+            results[f"{name}::{case}"] = outcome
         results[f"{name}::<file>"] = f"ran:{named}"
         results[f"{name}::<exit>"] = str(code)
         print(f"{name}: exit {code}, {named} named tests", flush=True)
@@ -137,15 +171,38 @@ def run(root: Path, out: Path, python: str, timeout: int) -> int:
     return 0
 
 
+RUST_LINE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b")
+
+
+def rust_run(crate: Path, out: Path, timeout: int) -> int:
+    """``cargo test --locked --lib`` in ``crate``: one outcome per test name, plus the exit status."""
+    try:
+        completed = subprocess.run(["cargo", "test", "--locked", "--lib"], cwd=crate, capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=timeout)
+        code, output = completed.returncode, completed.stdout
+    except subprocess.TimeoutExpired:
+        code, output = "timeout", ""
+    results = {}
+    for line in output.splitlines():
+        match = RUST_LINE.match(line)
+        if match:
+            results[f"rust::{match.group(1)}"] = {"ok": "ok", "FAILED": "fail", "ignored": "skip"}[match.group(2)]
+    results["rust::<file>"] = f"ran:{sum(1 for value in results.values() if value != 'skip')}"
+    results["rust::<exit>"] = str(code)
+    out.resolve().write_text(json.dumps(results, indent=1, sort_keys=True), encoding="ascii")
+    print(f"{len(results) - 2} Rust tests, exit {code} -> {out}")
+    return 0
+
+
 def compare(base: Path, head: Path, require_ran=()) -> int:
     before = json.loads(base.read_text(encoding="ascii"))
     after = json.loads(head.read_text(encoding="ascii"))
     differences = []
     for name in require_ran:
         for label, record in (("base", before), ("head", after)):
-            if record.get(f"{name}::<file>") in (None, "ran:0", "no-result") or \
-                    str(record.get(f"{name}::<file>", "")).startswith("import-error"):
-                differences.append(f"  {name}: ran no test at the {label} (missing dependency?)")
+            value = str(record.get(f"{name}::<file>", ""))
+            if not (value.startswith("ran:") and value[4:].isdigit() and int(value[4:]) > 0):
+                differences.append(f"  {name}: ran no test at the {label} ({value or 'absent'})")
     for test_id in sorted(set(before) | set(after)):
         if before.get(test_id) != after.get(test_id):
             differences.append(f"  {test_id}: {before.get(test_id, 'absent')} -> {after.get(test_id, 'absent')}")
@@ -162,6 +219,10 @@ def main(argv=None) -> int:
     run_parser.add_argument("--out", type=Path, required=True)
     run_parser.add_argument("--python", default=sys.executable)
     run_parser.add_argument("--timeout", type=int, default=600, help="seconds per test file")
+    rust_parser = sub.add_parser("rust-run")
+    rust_parser.add_argument("--crate", type=Path, required=True, help="client/src-tauri of the checkout")
+    rust_parser.add_argument("--out", type=Path, required=True)
+    rust_parser.add_argument("--timeout", type=int, default=3600)
     compare_parser = sub.add_parser("compare")
     compare_parser.add_argument("base", type=Path)
     compare_parser.add_argument("head", type=Path)
@@ -170,6 +231,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "run":
         return run(args.root, args.out, args.python, args.timeout)
+    if args.command == "rust-run":
+        return rust_run(args.crate, args.out, args.timeout)
     return compare(args.base, args.head, args.require_ran)
 
 

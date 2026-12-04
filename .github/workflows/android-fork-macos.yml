@@ -37,7 +37,9 @@ jobs:
       - name: Merge base with the PR's base branch
         run: |
           target="${{ github.event.pull_request.base.sha }}"
-          echo "BASE_SHA=$(git merge-base HEAD "${target:-origin/main}")" >> "$GITHUB_ENV"
+          base="$(git merge-base HEAD "${target:-origin/main}")"
+          echo "BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "ANDROID_BASE_SHA=$base" >> "$GITHUB_ENV"
       - name: Python environment, MaaFramework libraries, client dependencies, merge-base checkout
         run: |
           python -m venv .venv
@@ -51,6 +53,10 @@ jobs:
           mkdir -p .build/ci-results
       - name: Seam check
         run: .venv/bin/python -B scripts/android/check_seam.py --base "$BASE_SHA"
+      - name: No game UID in the tree or in the PR's commits
+        run: |
+          .venv/bin/python -B scripts/android/check_uid_literals.py
+          .venv/bin/python -B scripts/android/check_uid_literals.py --commits "$BASE_SHA..HEAD"
       - name: Upstream tests, merge base versus head
         run: |
           py="$PWD/.venv/bin/python"
@@ -69,11 +75,22 @@ jobs:
   client:
     if: github.repository == 'jie-lyu/MaaNikki'
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
+    env:
+      # One target directory for the merge base and the head, so the second build reuses the dependencies.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Merge base checkout
+        run: |
+          target="${{ github.event.pull_request.base.sha }}"
+          git worktree add --detach ../base "$(git merge-base HEAD "${target:-origin/main}")"
       - name: Install pinned Rust toolchain
         run: rustup show
       - name: Cache Cargo
@@ -82,11 +99,15 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            client/src-tauri/target
-          key: android-fork-cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'client/src-tauri/Cargo.lock') }}
-          restore-keys: android-fork-cargo-${{ runner.os }}-
-      - name: Rust unit tests and the linked client executable
-        working-directory: client/src-tauri
+            ${{ github.workspace }}/../cargo-target
+          key: android-fork-cargo2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: android-fork-cargo2-${{ runner.os }}-
+      - name: Rust unit test outcomes, merge base versus head
         run: |
-          cargo test --locked --lib
-          cargo build --locked --bin mxu
+          mkdir -p .build/ci-results
+          python -B scripts/android/upstream_tests.py rust-run --crate ../base/client/src-tauri --out .build/ci-results/rust-base.json
+          python -B scripts/android/upstream_tests.py rust-run --crate client/src-tauri --out .build/ci-results/rust-head.json
+          python -B scripts/android/upstream_tests.py compare .build/ci-results/rust-base.json .build/ci-results/rust-head.json --require-ran rust
+      - name: The linked client executable
+        working-directory: client/src-tauri
+        run: cargo build --locked --bin mxu

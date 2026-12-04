@@ -199,21 +199,24 @@ def scan_log(output: str, denylist=frozenset()):
 
 def scan_commits(revisions: str, denylist=frozenset()):
     """[(commit, line, rule)] over the commits in ``revisions`` (e.g. origin/android-on-upstream..HEAD): their
-    messages, and every line and file name each of them adds (``git show`` per commit), so a literal added in one
-    outgoing commit and removed by a later one is still found in the history a push would publish."""
+    messages, and for each commit every path it adds or changes (``git diff-tree``, renames as additions): the
+    path's name, and the file's content in that commit decoded like a tracked file (scan_file's rules, UTF-16
+    included). A literal added in one outgoing commit and removed by a later one is still found in the history a
+    push would publish."""
     found = scan_log(_git("log", "--format=%H%x00%B%x00", revisions).decode("utf-8", "replace"), denylist)
     for sha in _git("rev-list", revisions).decode("ascii").split():
-        patch = _git("show", "--format=", "--no-color", "--no-renames", "--unified=0", "--no-ext-diff", sha)
-        text, _warning = decode(patch)
-        if text is None:  # git prints "Binary files ... differ" for binaries; a NUL here means odd text
-            text = patch.decode("utf-8", "replace")
-        added = [line[1:] for line in text.splitlines() if line.startswith("+") and not line.startswith("+++")]
-        names = [line[6:] for line in text.splitlines() if line.startswith("+++ b/")]
-        for line, rule in scan_text("\n".join(added), denylist):
-            found.append((sha[:10], line, f"{rule} in an added line"))
-        for name in names:
+        listing = _git("diff-tree", "--root", "--no-commit-id", "-r", "--no-renames", "-z", "--name-status", sha)
+        fields = [field for field in listing.decode("utf-8", "surrogateescape").split("\0") if field]
+        for status, name in zip(fields[0::2], fields[1::2]):
+            if status.startswith("D"):
+                continue  # a deletion adds nothing (the commit that added the path is scanned)
             for _line, rule in scan_name(name, denylist):
-                found.append((sha[:10], 0, f"{rule} in an added file name"))
+                found.append((sha[:10], 0, f"{rule} in the name of {masked(name)}"))
+            text, _warning = decode(_git("cat-file", "blob", f"{sha}:{name}"))
+            if text is None:
+                continue  # binary
+            for line, rule in scan_text(text, denylist):
+                found.append((sha[:10], line, f"{rule} in {masked(name)}"))
     return found
 
 

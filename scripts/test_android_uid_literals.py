@@ -229,9 +229,34 @@ class HistoryTests(unittest.TestCase):
             with patch.object(guard, "ROOT", repo):
                 found = guard.scan_commits("HEAD~2..HEAD")
                 clean = guard.scan_commits("HEAD~1..HEAD")
-        self.assertTrue(len(found) == 1 and found[0][2] == "UID form in an added line",
+        self.assertTrue(len(found) == 1 and found[0][2] == "UID form in notes.txt",
                         "a UID added in an outgoing commit and removed later was missed")
-        self.assertTrue(clean == [], "a removed line was reported as added")
+        self.assertTrue(clean == [], "a commit that only removes the line was reported")
+
+    def test_utf16_files_and_file_names_in_outgoing_commits(self):
+        import codecs
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+            git("init", "-q")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "user.name", "test")
+            (repo / "a.txt").write_text("start\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "base")
+            (repo / "wide.txt").write_bytes(codecs.BOM_UTF16_LE + f"UID {OTHER}\n".encode("utf-16-le"))
+            (repo / f"UID_{OTHER}.txt").write_text("", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "add")
+            git("rm", "-q", "wide.txt", f"UID_{OTHER}.txt")
+            git("commit", "-q", "-m", "remove")
+            with patch.object(guard, "ROOT", repo):
+                found = guard.scan_commits("HEAD~2..HEAD")
+        rules = sorted(rule.split(" in ")[0] for _sha, _line, rule in found)
+        self.assertTrue(rules == ["UID form", "UID form"], "a UTF-16 file or a file name in history was missed")
 
     def test_an_unreadable_file_is_reported(self):
         from unittest.mock import patch
@@ -267,11 +292,11 @@ def _git_ok(*args) -> bool:
 def push_range() -> str:
     """The commits a push from this branch would add: origin/android-on-upstream..HEAD when that ref exists, else
     everything since upstream's main (upstream/main or origin/main), else the last commit (HEAD~1..HEAD, or HEAD alone
-    in a one-commit shallow clone)."""
+    in a one-commit shallow clone). CI passes its range to check_uid_literals.py --commits explicitly."""
     for ref in ("origin/android-on-upstream", "upstream/main", "origin/main"):
         if _git_ok("rev-parse", "--verify", "-q", ref) and _git_ok("merge-base", ref, "HEAD"):
             return f"{ref}..HEAD"
-    return "HEAD~1..HEAD" if _git_ok("rev-parse", "--verify", "-q", "HEAD~1") else "-1"
+    return "HEAD~1..HEAD" if _git_ok("rev-parse", "--verify", "-q", "HEAD~1") else "HEAD"
 
 
 @unittest.skipUnless((ROOT / ".git").exists() and shutil.which("git"), "needs a git checkout")

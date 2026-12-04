@@ -19,7 +19,7 @@
   5. zsh 里 `for i in $ids` 不按空白拆分；CI 的运行 id 要逐个写出来。
   6. `origin/android-emulator` 是 `5fee6e53`，工作区干净，没有未推送的提交。
 - **进度**：见设计文档第 5 节的步骤表；每一步落地后在这里加一行。
-  - P1（接缝）：`agent/main.py` 的分流、`agent/android_dispatch.py`（先查主机再解析，深嵌套的 JSON 按格式不对处理）、空壳 `agent/android/agent_main.py`（还不注册任何动作，`start_up` 失败就退出）、`maa_agent.rs` 在 macOS 上去掉继承来的 `PI_CONTROLLER`、检查工具和它们自己的测试（`scripts/test_android_check_tools.py`）、fork 工作流。Codex 第一轮 13 条：10 条立即修已修，R6（Windows 包多出不执行的安卓文件）和两条只涉及构造输入的扫描盲点记录（UID 扫描对不带标签、无 BOM 的 UTF-16 里的拒绝名单数字不查；已跟踪的符号链接按工作区读）。
+  - P1（接缝）：`agent/main.py` 的分流、`agent/android_dispatch.py`（先查主机再解析，深嵌套的 JSON 按格式不对处理）、空壳 `agent/android/agent_main.py`（还不注册任何动作，`start_up` 失败就退出）、检查工具和它们自己的测试（`scripts/test_android_check_tools.py`）、fork 工作流。Codex 第一轮 13 条：10 条立即修已修（其中第 1 条的 `env_remove` 在第二轮被证明会改变原生 Mac 的行为，已撤回，改记风险 R7），R6（Windows 包多出不执行的安卓文件）和两条只涉及构造输入的扫描盲点记录（UID 扫描对不带标签、无 BOM 的 UTF-16 里的拒绝名单数字不查；已跟踪的符号链接按工作区读）。
 
 ## 旧分支的工作记录（`android-emulator`，截至 2026-12-04）
 

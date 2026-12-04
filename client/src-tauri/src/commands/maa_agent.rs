@@ -485,11 +485,6 @@ async fn start_single_agent(
             cmd.env("MAANIKKI_MOUSE_GUARD_CHANNEL", guard_channel);
         }
 
-        // 安卓模拟器（agent/android_dispatch.py）：本次运行的控制器只能来自这次提交，客户端自身环境里继承来的
-        // PI_CONTROLLER 不传给 agent，否则一次没有提交控制器的运行会被当作安卓运行。
-        #[cfg(target_os = "macos")]
-        cmd.env_remove("PI_CONTROLLER");
-
         // PI v2.5.0: 仅允许注入 PI_* 环境变量，避免覆盖宿主进程关键环境。
         let mut injected_count = 0usize;
         for (key, value) in pi_envs.iter() {

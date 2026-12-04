@@ -58,7 +58,7 @@ client/src-tauri/src/commands/android_run.rs, android_run/, android_input.rs   �
 | 1 | `agent/main.py` | 紧跟 `sys.path` 和 `MAAFW_BINARY_PATH` 两行之后、任何上游导入之前：`if android_target(): main_android(); raise SystemExit` | +4 行 | 客户端只启动 interface 里唯一的 agent（`agent/main.py`）；动作集合只能在这里、在加载任何电脑端模块之前选定 |
 | 2 | `client/src-tauri/src/commands/mod.rs` | 声明 `android_input`、`android_run` 模块 | +3 行 | Rust 模块必须登记 |
 | 3 | `client/src-tauri/src/commands/types.rs` | `MaaState` 加安卓运行槽字段 | +3 行 | 槽要挂在 Tauri 管理的全局状态上 |
-| 4 | `client/src-tauri/src/commands/maa_agent.rs` | （P1 已做）`start_single_agent` 在 macOS 上 `env_remove("PI_CONTROLLER")`；（P5）`start_tasks_impl`：开头实例控制器是 Adb 就转 `android_run::start`；在绑定控制器、提交任务的那把锁里**再核对一次**控制器类型和开头判定的一致（两个方向都核对，不一致就拒绝）；`reset_state` 的「同时只跑一组」检查把安卓槽（含收尾）算作运行中；`start_single_agent` 在注入 `pi_envs` 之前 `env_remove("PI_CONTROLLER")`；`stop_agent_impl` 开头 `stop_if_busy`；`start_single_agent`、`emit_agent_output` 改成 `pub(super)` | 约 +30 行 | 所有开始路径（界面、定时、HTTP 接口）都经过 `start_tasks_impl`，这是唯一的总闸；开头的判定和绑定之间会释放锁、可能等待重连，期间别的连接可能换掉控制器 |
+| 4 | `client/src-tauri/src/commands/maa_agent.rs` | （P5）`start_tasks_impl`：开头实例控制器是 Adb 就转 `android_run::start`；在绑定控制器、提交任务的那把锁里**再核对一次**控制器类型和开头判定的一致（两个方向都核对，不一致就拒绝）；`reset_state` 的「同时只跑一组」检查把安卓槽（含收尾）算作运行中；`stop_agent_impl` 开头 `stop_if_busy`；`start_single_agent`、`emit_agent_output` 改成 `pub(super)` | 约 +30 行 | 所有开始路径（界面、定时、HTTP 接口）都经过 `start_tasks_impl`，这是唯一的总闸；开头的判定和绑定之间会释放锁、可能等待重连，期间别的连接可能换掉控制器 |
 | 5 | `client/src-tauri/src/commands/maa_core.rs` | 入口分支（都在它们拿实例锁、下发的那一段里判断）：`connect_controller_impl`（运行中拒绝；Adb 的输入固定 Maatouch、截图固定 RawWithGzip）、`stop_task_impl`、`disconnect_controller_impl`、`destroy_instance_impl`、`load_resource_impl`、`maa_destroy_resource`、`run_task_impl`（Adb 拒绝追加，HTTP `/tasks/run` 也走这里）、`override_pipeline_impl`、`post_click_impl`（Adb 一律拒绝）、`post_screencap_impl`（安卓运行中不发截图）、`maa_is_running`、`maa_get_task_status`（槽里的任务由槽回答） | 约 +65 行，12 处 | 这些命令会动实例的控制器或 Tasker，或直接往控制器发东西；安卓这一轮的 Tasker 和 agent 在槽里、不在实例上，运行中必须拒绝（旧栈 B5b-1 的教训） |
 | 6 | `client/src-tauri/src/commands/state.rs` | `get_all_states_impl` 和单实例快照：槽里在跑的实例报告「运行中」 | 约 +12 行 | 界面的运行状态来自这里 |
 | 7 | `client/src-tauri/src/lib.rs` | 启动时的恢复边界（清理本数据目录里的触摸标记，条件同旧栈）；窗口销毁和托盘退出时 `kill_on_exit` | 约 +10 行 | 生命周期事件只在这里 |
@@ -128,7 +128,7 @@ Rust 改动全部在 `#[cfg(target_os = "macos")]` 下，Windows 的二进制不
 | 有人把电脑端任务提交到 Adb 实例（绕过前端过滤，例如 HTTP 接口） | 电脑端流水线里的原生 `Click` 节点会在模拟器上点 | 总闸按精确入口清单整批拒绝；`run_task_impl` 对 Adb 拒绝追加（Rust 测试覆盖 Tauri 命令和 HTTP 两条路） |
 | 实例上预先加载了别的资源（HTTP 接口能给任意路径），重新定义了安卓入口或它的后继节点 | 安卓入口执行的不是我们的节点 | 槽每轮新建资源，只加载两个可信路径 |
 | 电脑端开始准入之后、绑定之前，别的连接把实例的控制器换成 Adb（或反过来） | 电脑端 Tasker 绑到模拟器上 | 绑定那把锁里再核对（表 1.3 第 4 行），不一致就拒绝 |
-| 客户端自己的环境里带着旧的 `PI_CONTROLLER`（Adb），而这次提交没注入 | 电脑端运行被分到安卓入口 | `start_single_agent` 先去掉继承来的值；即使漏过来，安卓动作第一次执行时核对 `Controller.info` 不是 Adb 就拒绝，电脑端动作在这个进程里没注册，以自定义动作开头的电脑端入口失败，不会往错的目标发东西 |
+| 客户端自己的环境里带着旧的 `PI_CONTROLLER`（Adb），而这次提交没注入 | 电脑端运行被分到安卓入口 | 风险 R7：安卓动作第一次执行时核对 `Controller.info` 不是 Adb 就拒绝，电脑端动作在这个进程里没注册，以自定义动作开头的电脑端入口失败，不会往错的目标发东西 |
 | 安卓代码以后有人导入了 `daily.runtime` 之类 | 重新引入平台分支 | `test_android_isolation.py`：以 `PI_CONTROLLER=Adb` 起子进程，用假控制器把每个任务的主路径和失败路径各走一遍（不只是注册），之后 `sys.modules` 里的上游模块必须是 2.2(b) 的子集（`macos_window`、`navigation.controller`、`daily.runtime`、`daily.redeem_codes`、`registration`、`tall_window`、`game_hud`、`mouse_guard` 一律不许出现）；再加一条 AST 检查：`agent/android/**` 只从白名单导入白名单里的名字 |
 | 上游以后改了白名单里的模块 | 同上 | 隔离测试会在模块列表变化时失败；每次同步上游时查这 18 个文件的 `git diff` |
 | `ForegroundInput` 被误构造 | 上游的绑定会因为 `Controller.info` 不是 `nikki-macos`/`win32` 而抛错，什么都不发（`navigation/controller.py:195`、`:216`） | 只是最后一道保险，不依赖它 |
@@ -203,7 +203,7 @@ agent 侧的分流是两个独立条件：控制器是 Adb（`controller_is_adb`
 | Adb 掩码覆盖（两条连接路径和 HTTP 接口） | **需要**，仍在 `connect_controller_impl` 一处 |
 | 停止的握手（停止请求文件 → agent 把用户停止当作停止，不当作失败） | **需要**，全部在安卓自己的文件里，布局按 3.2 |
 | App Nap | **需要**（运行期间 Mac 不因闲置睡眠，客户端进程里的 Tasker 不被节流） |
-| `PI_CONTROLLER` 只来自这次提交（`env_remove`） | **需要**（表 1.3 第 4 行） |
+| `PI_CONTROLLER` 只来自这次提交（`env_remove`） | **不要**：P1 审查第二轮证明它会改变原生 Mac 的行为（没提交控制器的 HTTP 开始，上游的 `foreground_inputs()` 读的就是继承来的值）。继承来的 Adb 值记为风险 R7 |
 | 遥测和诊断上传 | **不接**：旧槽在任务事件上同时调本地统计和遥测；上游遥测在开了诊断的构建里会在失败后收集证据、抽样上传截图包。安卓只调本地 `task_stats` |
 | `utils.rs` 的分档和按连接重新准入（+500 行）、`system.rs`/`web_server.rs` 的档位接口、`run_plan_with_entries`、`task_stats.rs` 的 `discard_posted_task` | **不要** |
 | 前端的停止握手 | **需要**（表 1.3 第 11–13 行），外加前置程序和定时目标的修正 |
@@ -335,6 +335,7 @@ agent 侧的分流是两个独立条件：控制器是 Adb（`controller_is_adb`
 - **R2**：一个实例的原生开始绑定了 Tasker、在等 agent（`running()` 还是假）时，另一个实例开始安卓运行，两个都会跑。前提：两个实例在约一秒内先后按开始。后果：原生的跑在 Mac 游戏上、安卓的跑在模拟器上，不会往错的目标发东西。
 - **R3**：连接面板在销毁失败（安卓运行中被拒绝）后仍显示新选的控制器。前提：安卓运行中切换控制器。后果：界面和后端不一致；之后按开始会被总闸拒绝或按后端的 Adb 走安卓路径，不会把电脑端任务发到模拟器。
 - **R4**：Mac 上客户端异常退出时，上游的父进程看门狗不工作，安卓 agent 要等 AgentServer 的连接断开才退出。前提：客户端崩溃或被强杀。后果待 P2 实测；触点都是有时限的原子手势，按住的时间有上限。
+- **R7**：客户端进程自己的环境里带着类型为 Adb 的 `PI_CONTROLLER`，而某次电脑端开始没有提交控制器（HTTP 接口可以不带 `pi_envs`）。前提：有人在导出了这个变量的终端里启动客户端。后果：这次运行的 agent 走安卓入口，电脑端任务在第一个自定义动作就失败，什么都不发。不修：去掉继承值会改变原生 Mac 的行为（P1 第二轮审查第 1 条）。
 - **R6**：从本分支打的 Windows 包会带上不会被执行的安卓文件（P1 审查第 3 条）。前提：有人从本分支打 Windows 包。后果：包的文件清单变了，行为不变。
 - **R5**：开发客户端和打包的客户端共用同一个 Application Support 数据目录和同一套触摸标记。前提：两个客户端同时开着。后果：恢复边界只在 `owner.lock` 能拿到时清理，第二个客户端的开始会因为 `owner.lock` 或主机唯一的设备锁被拒绝。
 

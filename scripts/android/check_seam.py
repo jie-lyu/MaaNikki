@@ -22,19 +22,24 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 
-ANDROID_ONLY = (
-    "agent/android_dispatch.py",
-    "agent/android/*",
-    "resource_android/*",
-    "build/android/*",
-    "scripts/android/*",
-    "scripts/test_android_*",
-    "scripts/fixtures/android/*",
-    "client/src-tauri/src/commands/android_run.rs",
-    "client/src-tauri/src/commands/android_run/*",
-    "client/src-tauri/src/commands/android_input.rs",
-    "docs/android-*.md",
-    ".github/workflows/android-fork-*.yml",
+# Whole directories of this work (any depth below them).
+ANDROID_TREES = (
+    "agent/android/",
+    "resource_android/",
+    "build/android/",
+    "scripts/android/",
+    "scripts/fixtures/android/",
+    "client/src-tauri/src/commands/android_run/",
+)
+# Single files: (directory, file-name pattern); the pattern never spans a "/".
+ANDROID_FILES = (
+    ("agent", "android_dispatch.py"),
+    ("scripts", "test_android_*.py"),
+    ("scripts", "test_android_*.cjs"),
+    ("client/src-tauri/src/commands", "android_run.rs"),
+    ("client/src-tauri/src/commands", "android_input.rs"),
+    ("docs", "android-*.md"),
+    (".github/workflows", "android-fork-*.yml"),
 )
 
 # docs/android-on-upstream-design.md, table 1.3 (14 files).
@@ -55,19 +60,23 @@ SHARED = (
     "client/src/components/AddTaskPanel.tsx",
 )
 
-UNCHANGED = ("interface.json", "resource/*", "tasks/*", "options/*")
+UNCHANGED_FILES = ("interface.json",)
+UNCHANGED_TREES = ("resource/", "tasks/", "options/")
 
 
-def matches(path: str, patterns) -> bool:
-    return any(path == pattern or fnmatchcase(path, pattern) for pattern in patterns)
+def android_only(path: str) -> bool:
+    if path.startswith(ANDROID_TREES):
+        return True
+    folder, _, name = path.rpartition("/")
+    return any(folder == directory and fnmatchcase(name, pattern) for directory, pattern in ANDROID_FILES)
 
 
 def classify(path: str) -> str:
-    if matches(path, UNCHANGED):
+    if path in UNCHANGED_FILES or path.startswith(UNCHANGED_TREES):
         return "protected"
-    if matches(path, SHARED):
+    if path in SHARED:
         return "shared"
-    if matches(path, ANDROID_ONLY):
+    if android_only(path):
         return "android"
     return "outside"
 

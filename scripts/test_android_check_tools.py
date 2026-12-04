@@ -31,6 +31,11 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(check_seam.classify("resource_android/pipeline/a.json"), "android")
         self.assertEqual(check_seam.classify("agent/task_control.py"), "outside")
         self.assertEqual(check_seam.classify("agent/main.py agent/android/x.py"), "outside")
+        self.assertEqual(check_seam.classify("scripts/test_android_cache/release.ps1"), "outside")
+        self.assertEqual(check_seam.classify("scripts/test_android_x.py"), "android")
+        self.assertEqual(check_seam.classify("scripts/sub/test_android_x.py"), "outside")
+        self.assertEqual(check_seam.classify("agent/android_dispatch.py"), "android")
+        self.assertEqual(check_seam.classify("agent/android_dispatch.py.bak"), "outside")
         self.assertEqual(len(check_seam.SHARED), 14)
 
 
@@ -110,9 +115,33 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(self.compare(record, dict(record)), 0)
         self.assertEqual(self.compare(record, dict(record), ["scripts/x.cjs"]), 1)
 
-    def test_tap_lines(self):
-        self.assertEqual(upstream_tests.TAP_LINE.match("ok 3 - a name").group(3), "a name")
-        self.assertEqual(upstream_tests.TAP_LINE.match("    not ok 4 - other # TODO").groups()[0], "not ")
+    def test_tap_outcomes(self):
+        output = "\n".join([
+            "TAP version 13",
+            "ok 1 - passes",
+            "not ok 2 - fails",
+            "ok 3 - skipped # SKIP not today",
+            "ok 4 - passes",
+            "    ok 1 - inner",
+            "not ok 5 - /abs/scripts/x.cjs",
+            "# tests 5",
+        ])
+        cases, ran = upstream_tests.tap_outcomes(output, {"/abs/scripts/x.cjs"})
+        self.assertEqual(cases["passes"], "ok")
+        self.assertEqual(cases["passes #2"], "ok")
+        self.assertEqual(cases["skipped"], "skip")
+        self.assertEqual(cases["fails"], "fail")
+        self.assertNotIn("/abs/scripts/x.cjs", cases)  # the file wrapper is no test case
+        self.assertEqual(ran, 4)  # passes, fails, passes #2, inner; not the skip, not the wrapper
+
+    def test_pass_to_skip_is_a_difference(self):
+        before, _ = upstream_tests.tap_outcomes("ok 1 - a\nok 2 - b", set())
+        after, _ = upstream_tests.tap_outcomes("ok 1 - a\nok 2 - b # SKIP", set())
+        self.assertNotEqual(before, after)
+
+    def test_a_wrapper_only_failure_ran_nothing(self):
+        _cases, ran = upstream_tests.tap_outcomes("not ok 1 - scripts/x.cjs", {"scripts/x.cjs"})
+        self.assertEqual(ran, 0)
 
 
 if __name__ == "__main__":

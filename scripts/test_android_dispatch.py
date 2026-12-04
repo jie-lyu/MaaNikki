@@ -175,9 +175,10 @@ class MainSeamTests(unittest.TestCase):
 
 
 SHELL_CHILD = r"""
-import json, sys, types
+import json, os, sys, types
 agent, started = sys.argv[1], sys.argv[2] == "1"
 sys.path.insert(0, agent)
+os.environ["MAAFW_BINARY_PATH"] = os.path.join(os.path.dirname(agent), "maafw")  # as agent/main.py sets it
 upstream = set(json.loads(sys.argv[3]))
 calls = []
 server = types.ModuleType("maa.agent.agent_server")
@@ -253,12 +254,35 @@ class AndroidMainTests(unittest.TestCase):
 
 
 
-class ClientEnvironmentTests(unittest.TestCase):
-    def test_the_agent_never_inherits_the_clients_own_pi_controller_on_macos(self):
-        source = (ROOT / "client/src-tauri/src/commands/maa_agent.rs").read_text(encoding="utf-8")
-        removal = source.index('#[cfg(target_os = "macos")]\n        cmd.env_remove("PI_CONTROLLER");')
-        injection = source.index("for (key, value) in pi_envs.iter()")
-        self.assertLess(removal, injection)
+DISPATCH_BLOCK = (
+    "\n"
+    "from android_dispatch import android_target  # an Android emulator run loads no desktop module (agent/android)\n"
+    "if __name__ == \"__main__\" and android_target():\n"
+    "    from android.agent_main import main as android_main\n"
+    "    raise SystemExit(android_main())\n"
+)
+
+
+def base_ref():
+    """The upstream commit to compare with: $ANDROID_BASE_SHA (CI), else upstream/main or origin/main."""
+    candidates = [os.environ.get("ANDROID_BASE_SHA"), "upstream/main", "origin/main"]
+    for ref in filter(None, candidates):
+        found = subprocess.run(["git", "merge-base", ref, "HEAD"], cwd=ROOT, capture_output=True, text=True)
+        if found.returncode == 0 and found.stdout.strip():
+            return found.stdout.strip()
+    return None
+
+
+class UpstreamMainTests(unittest.TestCase):
+    def test_main_py_is_upstreams_plus_the_dispatch_block_only(self):
+        base = base_ref()
+        if base is None:
+            self.skipTest("no upstream ref to compare with")
+        upstream = subprocess.run(["git", "show", f"{base}:agent/main.py"], cwd=ROOT, capture_output=True,
+                                  check=True).stdout.decode("utf-8")
+        current = (AGENT / "main.py").read_text(encoding="utf-8")
+        self.assertEqual(current.count(DISPATCH_BLOCK), 1)
+        self.assertEqual(current.replace(DISPATCH_BLOCK, "", 1), upstream)
 
 
 if __name__ == "__main__":

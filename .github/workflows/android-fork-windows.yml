@@ -42,6 +42,7 @@ jobs:
           $base = (git merge-base HEAD $target).Trim()
           if ($LASTEXITCODE -ne 0 -or -not $base) { throw 'no merge base' }
           "BASE_SHA=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "ANDROID_BASE_SHA=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
       - name: Cache pinned runtime downloads
         uses: actions/cache@v4
         with:
@@ -106,11 +107,26 @@ jobs:
   client:
     if: github.repository == 'jie-lyu/MaaNikki'
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 120
+    env:
+      # One target directory for the merge base and the head, so the second build reuses the dependencies.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Merge base checkout
+        shell: pwsh
+        run: |
+          $target = if ('${{ github.event.pull_request.base.sha }}') { '${{ github.event.pull_request.base.sha }}' } else { 'origin/main' }
+          $base = (git merge-base HEAD $target).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $base) { throw 'no merge base' }
+          git worktree add --detach ../base $base
+          if ($LASTEXITCODE -ne 0) { throw 'base checkout failed' }
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
@@ -123,16 +139,22 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            client/src-tauri/target
-          key: android-fork-cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'client/src-tauri/Cargo.lock') }}
-          restore-keys: android-fork-cargo-${{ runner.os }}-
-      - name: Rust unit tests and the linked client executable
+            ${{ github.workspace }}/../cargo-target
+          key: android-fork-cargo2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: android-fork-cargo2-${{ runner.os }}-
+      - name: Rust unit test outcomes, merge base versus head
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .build/ci-results | Out-Null
+          python -B scripts/android/upstream_tests.py rust-run --crate ../base/client/src-tauri --out .build/ci-results/rust-base.json
+          python -B scripts/android/upstream_tests.py rust-run --crate client/src-tauri --out .build/ci-results/rust-head.json
+          python -B scripts/android/upstream_tests.py compare .build/ci-results/rust-base.json .build/ci-results/rust-head.json --require-ran rust
+          if ($LASTEXITCODE -ne 0) { throw 'Rust test outcomes changed' }
+      - name: The linked client executable
         shell: pwsh
         run: |
           Push-Location client/src-tauri
           try {
-            cargo test --locked --lib
-            if ($LASTEXITCODE -ne 0) { throw 'cargo test failed' }
             cargo build --locked --bin mxu
             if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
           } finally { Pop-Location }
