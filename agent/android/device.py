@@ -69,10 +69,11 @@ class DeviceInputState:
     - halted: this process saw an unconfirmed touch; nothing more is sent by it at all.
     - inputs: Android inputs this process sent (taps, swipes, gestures, text), counted under the lock as each is
       sent; every frame's mark records the count read when its capture began, under the lock, so every input it
-      counts had been confirmed (or input halted) before that frame. A gesture is sent only on a frame that counts
-      every input sent so far, and any input only on a frame that counts the latest gesture: a frame captured before
-      an input that may have changed the screen authorises nothing after it, and the touch reading kept with the
-      frame (the lift baseline) postdates the previous input's lift.
+      counts had been confirmed (or input halted) before that frame. Any input is sent only on a frame that counts
+      every input sent so far (one input per deciding frame, deliberate difference 5; the old stack let a tap or a
+      text input reuse a frame after another tap): a frame captured before an input that may have changed the screen
+      authorises nothing after it, and the touch reading kept with the frame (the lift baseline) postdates the
+      previous input's lift.
     - captures: Android screencaps completed (counted under the lock as each completes); a gesture is sent only on
       the latest one, so a gesture delayed behind another Runtime's capture decides again on the newer pixels.
     - last_lift: the injected UP that confirmed the latest touch (boot id, event time). A touch is confirmed only by
@@ -274,13 +275,13 @@ class DeviceInputState:
             if gesture:
                 self.last_gesture = self.inputs
 
-    def predates_input(self, frame, *, gesture) -> bool:
-        """True when ``frame`` was captured before an input it must follow: for a gesture, any input sent so far;
-        for any other input, the latest gesture. Also True for a frame without a mark."""
+    def predates_input(self, frame) -> bool:
+        """True when ``frame`` was captured before any input sent so far (every input needs a frame captured after
+        the previous one, deliberate difference 5), or has no mark."""
         entry = self._marks.get(id(frame)) if frame is not None else None
         if entry is None or entry[0]() is not frame:
             return True
-        return entry[3] < (self.inputs if gesture else self.last_gesture)
+        return entry[3] < self.inputs
 
     def marks_of(self, frame):
         entry = self._marks.get(id(frame)) if frame is not None else None

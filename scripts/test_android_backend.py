@@ -20,6 +20,9 @@ from unittest.mock import Mock, call, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+# Whatever an Android test writes under the data root (logs/android/, logs/performance/) goes to a temporary
+# directory, never into the checkout or the developer's own data directory.
+os.environ["MAANIKKI_DATA_DIR"] = __import__("tempfile").mkdtemp(prefix="maanikki-android-tests-")
 
 from android import device  # noqa: E402
 from android.target import UnsupportedInput, connect_target  # noqa: E402
@@ -58,6 +61,9 @@ def android_run():
         yield
 
 
+# Every input carries its deciding frame's deadline (time.monotonic); a finite one far ahead where the test is about
+# something else.
+LATER = 1e12
 DEVICE = {"serial": "127.0.0.1:5555", "boot_id": "992f1bef-d353-4a1b-b401-b9867f884164"}
 # The touch reading kept with a frame: nothing held, last event at 900, and the guest's boot id.
 SETTLED = TouchSnapshot("none", 900, 900, DEVICE["boot_id"])
@@ -474,7 +480,7 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
                     patch("android.check.check", side_effect=body), \
                     patch("android.runtime.write_message",
                           side_effect=lambda text, display: (notices.append(text), True)[1]), \
-                    patch("diagnostics.FailureEvidence.save",
+                    patch("android.session.AndroidEvidence.save",
                           side_effect=lambda stage, reason, **kw: saved.append((stage, reason))), \
                     patch("android.session.wall_time.monotonic", side_effect=lambda: clock.now), \
                     patch("android.session.wall_time.sleep", side_effect=sleep):
@@ -697,7 +703,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         with android_run(), patch("android.runtime.active_session", return_value=None):
             for action, fields in (("ClickKey", {"key": 27}), ("KeyDown", {"key": 87}), ("LongPressKey", {"key": 70})):
                 with self.subTest(action=action), self.assertRaises(UnsupportedInput):
-                    rt.action(action, **fields)
+                    rt.action(action, **fields, _not_after=LATER)
         rt.context.run_action.assert_not_called()
 
     def test_only_taps_and_swipes_are_dispatched_in_any_spelling(self):
@@ -706,7 +712,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
             for action in ("Key", "clickkey", "KeyUp", "TouchDown", "TouchMove", "TouchUp", "Scroll", "InputText",
                            "StartApp", "click", "swipe"):
                 with self.subTest(action=action), self.assertRaises(UnsupportedInput):
-                    rt.action(action, key=27, target=[11, 21, 4, 4], contact=1)
+                    rt.action(action, key=27, target=[11, 21, 4, 4], contact=1, _not_after=LATER)
         rt.context.run_action.assert_not_called()
 
     def tap_runtime(self, *, focused=True, success=True):
@@ -722,10 +728,18 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                                             touch_snapshot=Mock(side_effect=advancing_snapshots()))
         return rt
 
+    def fresh(self):
+        """A new decision frame captured now (one input per deciding frame: the next input needs one)."""
+        import numpy as np
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        self.state.mark(frame, 0, SETTLED)
+        self.frames = getattr(self, "frames", []) + [frame]  # kept alive: marks are weak
+        return frame
+
     def test_a_tap_is_dispatched_with_device_focus_confirmed_right_before(self):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None):
-            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
         rt.context.run_action.assert_not_called()  # no pipeline node: nothing inherited
         action, param = rt.context.run_action_direct.call_args.args[:2]
         self.assertEqual(action, "Click")
@@ -735,7 +749,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
     def test_a_swipe_is_sent_fully_specified(self):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None):
-            self.assertTrue(rt.action("Swipe", begin=[100, 100], end=[300, 100], duration=300, source_frame=self.frame))
+            self.assertTrue(rt.action("Swipe", begin=[100, 100], end=[300, 100], duration=300, source_frame=self.frame, _not_after=LATER))
         action, param = rt.context.run_action_direct.call_args.args[:2]
         self.assertEqual(action, "Swipe")
         self.assertEqual((param.begin, param.end, param.duration, param.only_hover, param.contact,
@@ -746,7 +760,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None):
             self.assertTrue(rt.action("Swipe", begin=[1270, 10, 10, 10], end=[1279, 719, 1, 1], duration=300,
-                                      source_frame=self.frame))
+                                      source_frame=self.frame, _not_after=LATER))
         param = rt.context.run_action_direct.call_args.args[1]
         self.assertEqual((param.begin, param.end), ([1274, 14], [[1279, 719]]))
 
@@ -757,8 +771,8 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt.context.run_action_direct.side_effect = lambda *a: (seen.append(marker.is_file()),
                                                                SimpleNamespace(success=True))[1]
         with android_run(), patch("android.runtime.active_session", return_value=None):
-            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
-            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.fresh(), _not_after=LATER))
         self.assertEqual(seen, [True, True])
         self.assertFalse(marker.exists())
         self.assertEqual(marker.parent, self.data_root / "config" / "android-input")  # not under the clearable cache
@@ -766,9 +780,9 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
     def test_every_sent_touch_is_logged_with_its_outcome(self):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None):
-            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
             self.assertTrue(rt.action("Swipe", begin=[100, 100], end=[300, 100], duration=300,
-                                      source_frame=self.frame))
+                                      source_frame=self.fresh(), _not_after=LATER))
         log = self.data_root / "logs" / "android-input.jsonl"
         entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([(e["action"], e["outcome"]) for e in entries],
@@ -778,7 +792,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt.context.run_action_direct.return_value = SimpleNamespace(success=False)
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 self.assertRaises(device.InputUnconfirmed):
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.fresh(), _not_after=LATER)
         self.assertEqual(json.loads(log.read_text(encoding="utf-8").splitlines()[-1])["outcome"], "unconfirmed")
 
     def test_stop_or_focus_loss_during_the_intent_write_sends_nothing(self):
@@ -797,7 +811,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                 with patch.object(self.state, "record_touch", side_effect=record), android_run(), \
                         patch("android.runtime.active_session", return_value=None):
                     try:
-                        self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+                        self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
                     except Exception as error:  # focus loss raises ForegroundChanged
                         self.assertEqual(type(error).__name__, "ForegroundChanged")
                 rt.context.run_action_direct.assert_not_called()
@@ -828,7 +842,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                     request.write_text("stop")
                 with patch.object(state, "record_touch", side_effect=record), android_run(), \
                         patch("android.runtime.active_session", return_value=None):
-                    self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+                    self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
                 rt.context.run_action_direct.assert_not_called()
                 self.assertEqual(seen, [True])  # the check came with the reservation on disk
                 self.assertFalse(state.marker().exists())
@@ -856,13 +870,13 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         # A device that writes one byte at a time: the loop still puts the whole payload down.
         with patch("android.device.os.write", side_effect=lambda fd, data: real_write(fd, data[:1])), android_run(), \
                 patch("android.runtime.active_session", return_value=None):
-            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
-            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.fresh(), _not_after=LATER))
         first, second = (json.loads(raw) for raw in markers)
         self.assertNotEqual(first["nonce"], second["nonce"])  # never byte-identical
         with patch("android.device.os.write", return_value=0), android_run(), \
                 patch("android.runtime.active_session", return_value=None), self.assertRaises(UnsupportedInput):
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)  # a write that makes no progress
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.fresh(), _not_after=LATER)  # a write that makes no progress
         self.assertEqual(rt.context.run_action_direct.call_count, 2)
         self.assertFalse(self.state.marker().exists())
 
@@ -871,7 +885,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 self.assertRaises(UnsupportedInput):
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
         rt.context.run_action_direct.assert_not_called()
         self.assertFalse(self.state.halted)
         self.assertFalse(self.state.marker().exists())  # the reservation was released: nothing was sent
@@ -880,7 +894,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt = self.tap_runtime(success=False)
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 self.assertRaises(device.InputUnconfirmed):
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
         self.assertTrue(self.state.marker().is_file())
         self.state._owner.close()  # this process exits
         for serial in ("127.0.0.1:5555", "emulator-5554"):  # one BlueStacks instance under two serials
@@ -890,7 +904,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                 nxt._device_target.serial = serial
                 with android_run(), patch("android.runtime.active_session", return_value=None):
                     with self.assertRaises(device.InputUnconfirmed):
-                        nxt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                        nxt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
                     self.assertTrue(state.halted)
                     self.assertTrue(nxt.stopped)
                 nxt.context.run_action_direct.assert_not_called()
@@ -918,10 +932,10 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                 rt._device_target.touch_snapshot.side_effect = list(readings)
                 with android_run(), patch("android.runtime.active_session", return_value=None):
                     if outcome == "confirmed":
-                        self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+                        self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
                     else:
                         with self.assertRaises(device.InputUnconfirmed):
-                            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
                 self.assertEqual(rt._device_target.touch_snapshot.call_count, len(readings))
                 self.assertEqual(state.marker().exists(), outcome != "confirmed")
                 self.assertEqual(state.halted, outcome != "confirmed")
@@ -941,7 +955,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                 state.mark(self.frame, 0, before)
                 with android_run(), patch("android.runtime.active_session", return_value=None), \
                         self.assertRaises(device.InputUnconfirmed):
-                    rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                    rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
                 rt.context.run_action_direct.assert_not_called()
                 self.assertTrue(state.halted)
                 self.assertFalse(state.marker().exists())  # nothing was sent: the reservation is released
@@ -963,7 +977,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
             return original(action, fields, outcome)
         with patch.object(self.state, "record_touch", side_effect=record), android_run(), \
                 patch("android.runtime.active_session", return_value=None):
-            self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+            self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
         rt.context.run_action_direct.assert_not_called()
         self.assertFalse(self.state.halted)
         self.assertFalse(self.state.marker().exists())
@@ -993,7 +1007,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                 with patch.object(state, "record_touch", side_effect=record), android_run(), \
                         patch("android.runtime.active_session", return_value=None), \
                         self.assertRaises(device.InputUnconfirmed):
-                    rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                    rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
                 rt.context.run_action_direct.assert_not_called()
                 self.assertTrue(state.halted)
                 self.assertFalse(state.marker().exists())  # nothing was sent: the reservation is released
@@ -1012,7 +1026,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt._device_target.foreground.side_effect = lambda: (markers.append(self.state.marker().exists()), True)[1]
         with patch.object(self.state, "record_touch", side_effect=record), android_run(), \
                 patch("android.runtime.active_session", return_value=None):
-            self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+            self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
         self.assertEqual(markers, [])  # no focus query ran with the touch reserved
         rt.context.run_action_direct.assert_not_called()
         self.assertFalse(self.state.marker().exists())
@@ -1029,7 +1043,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt._device_target.touch_snapshot = Mock(return_value=None)  # the lift cannot be read
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 patch("android.runtime.wall_time.sleep"), self.assertRaises(device.InputUnconfirmed):
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
         self.assertTrue(self.state.halted)
         self.assertTrue(self.state.marker().exists())
 
@@ -1041,7 +1055,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt._device_target.foreground.side_effect = lambda: (order.append("focus"), True)[1]
         rt.context.run_action_direct.side_effect = lambda *a: (order.append("send"), SimpleNamespace(success=True))[1]
         with android_run(), patch("android.runtime.active_session", return_value=None):
-            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
         self.assertNotIn("touch", order[:order.index("send")])
         self.assertEqual(order[order.index("send") - 1], "focus")
         self.assertEqual(order[order.index("send") + 1], "touch")  # the lift is read after the send
@@ -1053,7 +1067,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
             self.state = state
             rt = self.tap_runtime()
             rt._device_target.touch_snapshot.side_effect = device.DeviceUnreachable("gone")
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
         self.assertIsInstance(caught.exception.__cause__, device.DeviceUnreachable)
         self.assertTrue(state.halted)
         self.assertTrue(state.marker().exists())
@@ -1075,7 +1089,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                     rt._device_target.touch_snapshot = Mock(side_effect=stop_then_fail)
                 with android_run(), patch("android.runtime.active_session", return_value=None), \
                         self.assertRaises(device.InputUnconfirmed) as caught:  # no RuntimeError a handler could swallow
-                    rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                    rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
                 self.assertIsInstance(caught.exception.__cause__, RuntimeError)
                 self.assertTrue(state.halted)
                 self.assertTrue(state.marker().exists())
@@ -1088,7 +1102,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 self.assertRaises(device.InputUnconfirmed):
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
         rt.context.run_action_direct.assert_not_called()
         self.assertTrue(self.state.halted)
         self.assertTrue(self.state.marker().exists())
@@ -1113,7 +1127,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None):
             with self.assertRaises(UnsupportedInput):
-                rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
             with self.assertRaises(UnsupportedInput):
                 self.state.claim()  # capture claims the same way
         rt.context.run_action_direct.assert_not_called()
@@ -1144,13 +1158,13 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                         if case == "write fails" else nullcontext()
                     with android_run(), patch("android.runtime.active_session", return_value=None), write, \
                             self.assertRaises(UnsupportedInput):
-                        rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                        rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
                     rt.context.run_action_direct.assert_not_called()
                     self.assertFalse(state.halted)
                     if case == "write fails":
                         self.assertFalse(state.marker().exists())  # the partial reservation was removed
                         with android_run(), patch("android.runtime.active_session", return_value=None):
-                            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+                            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
                 if state._owner is not None:
                     state._owner.close()
 
@@ -1187,7 +1201,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
             return True
         rt._device_target.foreground = focus_while_stop_is_pressed
         with android_run(), patch("android.runtime.active_session", return_value=None):
-            self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+            self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
         rt.context.run_action_direct.assert_not_called()
         self.assertFalse(self.state.marker().exists())
         session = Mock()
@@ -1215,9 +1229,9 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                         android_run(), patch("android.runtime.active_session", return_value=None):
                     if change == "focus":
                         with self.assertRaises(ForegroundChanged):
-                            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
                     else:
-                        self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame))
+                        self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
                 rt.context.run_action_direct.assert_not_called()
                 self.assertFalse(self.state.marker().exists())  # nothing was sent: the reservation is released
                 self.state.halted = False
@@ -1246,7 +1260,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         self.assertEqual(touch_point([5, 6]), [5, 6])
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None):
-            self.assertTrue(rt.action("Click", target=[1279, 719, 1, 1], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[1279, 719, 1, 1], source_frame=self.frame, _not_after=LATER))
         self.assertEqual(rt.context.run_action_direct.call_args.args[1].target, [1279, 719])
 
     def test_focus_is_read_inside_the_dispatch_lock(self):
@@ -1260,7 +1274,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt._device_target.foreground = foreground
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 self.assertRaises(ForegroundChanged):
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
         self.assertEqual(readings, [True])
         rt.context.run_action_direct.assert_not_called()
 
@@ -1268,7 +1282,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 self.assertRaises(UnsupportedInput):
-            rt.action("Click", target=[100, 200, 40, 20])
+            rt.action("Click", target=[100, 200, 40, 20], _not_after=LATER)
         rt.context.run_action_direct.assert_not_called()
 
     def test_a_fresh_capture_does_not_authorise_a_target_from_an_older_frame(self):
@@ -1281,8 +1295,8 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         self.state.mark(new, 0, SETTLED)                     # captured after focus came back
         with android_run(), patch("android.runtime.active_session", return_value=None):
             with self.assertRaises(ForegroundChanged):
-                rt.action("Click", target=[100, 200, 40, 20], source_frame=old)
-            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=new))
+                rt.action("Click", target=[100, 200, 40, 20], source_frame=old, _not_after=LATER)
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=new, _not_after=LATER))
         self.assertEqual(rt.context.run_action_direct.call_count, 1)
 
     def test_a_focus_loss_seen_by_another_runtime_makes_frames_stale(self):
@@ -1295,7 +1309,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         with android_run(), patch("android.runtime.active_session", return_value=None):
             self.assertFalse(other._device_focus_now())
             with self.assertRaises(ForegroundChanged):
-                rt.action("Click", target=[100, 200, 40, 20], source_frame=frame)
+                rt.action("Click", target=[100, 200, 40, 20], source_frame=frame, _not_after=LATER)
 
     def test_a_focus_loss_observed_after_the_capture_cancels_a_tap_without_a_token(self):
         from android.session import ForegroundChanged
@@ -1306,7 +1320,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                 patch("android.runtime.wall_time.sleep"):
             self.assertFalse(rt._device_focus_ready())
             with self.assertRaises(ForegroundChanged):
-                rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+                rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
         rt.context.run_action_direct.assert_not_called()
 
     def test_a_tap_without_device_focus_or_on_an_old_frame_is_cancelled(self):
@@ -1314,12 +1328,12 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt = self.tap_runtime(focused=False)
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 self.assertRaises(ForegroundChanged):
-            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
         rt = self.tap_runtime()
         rt._focus_generation = 8  # the decision was made on generation 7
         with android_run(), patch("android.runtime.active_session", return_value=None), \
                 self.assertRaises(ForegroundChanged):
-            rt.action("Click", target=[100, 200, 40, 20], focus_generation=7, source_frame=self.frame)
+            rt.action("Click", target=[100, 200, 40, 20], focus_generation=7, source_frame=self.frame, _not_after=LATER)
         rt.context.run_action_direct.assert_not_called()
 
     def test_an_unconfirmed_tap_halts_every_runtime_and_the_queue(self):
@@ -1333,11 +1347,11 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                 other = self.tap_runtime()
                 with android_run(), patch("android.runtime.active_session", return_value=None):
                     with self.assertRaises((device.InputUnconfirmed, RuntimeError)):
-                        rt.action("Swipe", begin=[100, 100], end=[300, 100], duration=300, source_frame=self.frame)
+                        rt.action("Swipe", begin=[100, 100], end=[300, 100], duration=300, source_frame=self.frame, _not_after=LATER)
                     self.assertTrue(state.halted)
                     self.assertTrue(rt.stopped)
                     self.assertTrue(other.stopped)  # another Runtime in the same process
-                    self.assertFalse(other.action("Click", target=[10, 10, 4, 4], source_frame=self.frame))
+                    self.assertFalse(other.action("Click", target=[10, 10, 4, 4], source_frame=self.frame, _not_after=LATER))
                 rt.context.tasker.post_stop.assert_called_once()  # later tasks of the batch do not start
                 other.context.run_action_direct.assert_not_called()
         session = SimpleNamespace(input_unconfirmed=False)
@@ -1361,7 +1375,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                                    ("Click", {}),
                                    ("Swipe", {"begin": [1, 1], "end": [5, 5], "duration": -1})):
                 with self.subTest(action=action, fields=fields), self.assertRaises(UnsupportedInput):
-                    rt.action(action, source_frame=self.frame, **fields)
+                    rt.action(action, source_frame=self.frame, **fields, _not_after=LATER)
         rt.context.run_action_direct.assert_not_called()
 
     def test_child_tasks_do_not_run(self):

@@ -23,6 +23,7 @@ from performance import count, measure
 from android import check_touch_fields, touch_point
 from android.device import InputUnconfirmed, android_user_stop, device_input
 from android.session import ForegroundChanged, active_session, android_time as time, message_override
+from android.gesture import DecisionExpired
 from android.target import UnsupportedInput, connect_target
 
 
@@ -52,17 +53,36 @@ def record(name, seconds):
         profile.record(name, seconds)
 
 
-def _android_dispatch(context, action, fields):
-    """Send a validated tap or swipe with every parameter spelled out, through run_action_direct: no pipeline node
-    is involved, so nothing an earlier override set on one can be inherited (offsets, contact, hover-only)."""
+def _android_parameters(action, fields):
+    """A validated tap or swipe as (action name, MaaFramework parameter) with every parameter spelled out: no
+    pipeline node is involved, so nothing an earlier override set on one can be inherited (offsets, contact,
+    hover-only). Prepared before the dispatch's last checks, so the deadline is checked after it (deliberate
+    difference 6)."""
     from maa.pipeline import JClick, JSwipe
     if action == "Click":
-        return context.run_action_direct("Click", JClick(
-            target=list(fields["target"]), target_offset=(0, 0, 0, 0), contact=0, pressure=1))
-    return context.run_action_direct("Swipe", JSwipe(
+        return "Click", JClick(target=list(fields["target"]), target_offset=(0, 0, 0, 0), contact=0, pressure=1)
+    return "Swipe", JSwipe(
         starting=0, begin=list(fields["begin"]), begin_offset=(0, 0, 0, 0), end=[list(fields["end"])],
         end_offset=[(0, 0, 0, 0)], end_hold=[0], duration=[fields.get("duration", 200)], only_hover=False,
-        contact=0, pressure=1))
+        contact=0, pressure=1)
+
+
+def _android_dispatch(context, prepared):
+    """Send a tap or swipe prepared by _android_parameters through run_action_direct."""
+    name, parameter = prepared
+    return context.run_action_direct(name, parameter)
+
+
+class FramePredatesInput(DecisionExpired):
+    """The deciding frame was captured before an input this process sent since (deliberate difference 5: one input
+    per deciding frame): nothing was sent or reserved, nothing is halted, and the caller decides again on a fresh
+    frame (every re-decide path that takes DecisionExpired takes this)."""
+
+
+def _require_deadline(not_after, what):
+    """Every input carries its deciding frame's deadline (deliberate difference 6): a finite time.monotonic value."""
+    if type(not_after) not in (int, float) or not math.isfinite(not_after):
+        raise UnsupportedInput(f"安卓模拟器上的{what}没有有效的截止时间，没有发送。")
 
 
 class AndroidRuntime:
@@ -231,11 +251,10 @@ class AndroidRuntime:
         # submitted, as a gesture's not_after: a movement input (android.teleport's map input) or a tap or swipe
         # confirmed on a fresh frame (actions.CONFIRM_DEADLINE_S: the named HUD actions, pages.py).
         not_after = fields.pop("_not_after", None)
-        if not_after is not None and (type(not_after) not in (int, float) or not math.isfinite(not_after)):
-            raise UnsupportedInput("安卓模拟器上的点击的截止时间无效，没有发送。")
         check_touch_fields(action, {k: v for k, v in fields.items() if k != "window_cursor_pos"})
         if source_frame is None:
             raise UnsupportedInput("安卓模拟器上的点击必须说明它依据的是哪一张截图，这一步暂不支持。")
+        _require_deadline(not_after, "点击")  # required (deliberate difference 6)
         fields = {**fields, **{name: touch_point(fields[name]) for name in ("target", "begin", "end")
                                if name in fields}}
         if self.stopped:
@@ -284,6 +303,8 @@ class AndroidRuntime:
         check before sending, android.gesture.DecisionExpired, nothing sent, nothing halted."""
         if send is not None:
             from android.gesture import ABORTED, DONE, EXPIRED, OVERRUN
+        _require_deadline(not_after, f"「{action}」")
+        prepared = _android_parameters(action, fields) if send is None else None
         self.check_focus()
         if focus_generation is not None and self._focus_generation != focus_generation:
             raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
@@ -295,12 +316,13 @@ class AndroidRuntime:
         with state.lock:
             if state.halted or self.stopped:
                 return False
-            # A frame captured before an earlier gesture (or, for a gesture, before any earlier input) shows a screen
-            # that input may have changed, and its touch reading predates that input's lift: nothing is sent.
+            # A frame captured before any earlier input shows a screen that input may have changed, and its touch
+            # reading predates that input's lift: nothing is sent, the caller decides again on a fresh frame (one
+            # input per deciding frame, deliberate difference 5; the old rule let a tap reuse a frame after a tap).
             fresh = send is not None or movement
-            if state.predates_input(source_frame, gesture=fresh):
-                raise UnsupportedInput(f"安卓模拟器上的「{action}」依据的截图是在上一次输入之前截的，画面可能已经变了，"
-                                       "没有发送；手势前后都要重新截图再判断。")
+            if state.predates_input(source_frame):
+                raise FramePredatesInput(f"安卓模拟器上的「{action}」依据的截图是在上一次输入之前截的，画面可能已经变了，"
+                                         "没有发送；要在新截图上重新判断。")
             # A gesture or camera drag delayed behind another capture (any Runtime) decides again on the newer pixels.
             if fresh and state.superseded(source_frame):
                 raise UnsupportedInput(f"安卓模拟器上的「{action}」依据的截图之后又截过新图，画面可能已经变了，没有发送；"
@@ -353,9 +375,8 @@ class AndroidRuntime:
                 # clock sample is the last thing before the send; confirm.elapsed is recorded from it only after the
                 # send (or the expiry), so the telemetry cannot delay a send past not_after.
                 checked = wall_time.monotonic()
-                if not_after is not None and checked > not_after:
+                if checked > not_after:
                     self._record_confirm_elapsed(not_after, checked, send, movement)
-                    from android.gesture import DecisionExpired
                     raise DecisionExpired(f"安卓模拟器上的「{action}」依据的截图已经超过了有效时间，没有发送；要在新截图上重新判断。")
                 sent = True
                 state.sent_input(gesture=fresh)
@@ -363,7 +384,7 @@ class AndroidRuntime:
                 try:
                     with measure("input.action"):
                         if send is None:
-                            result = _android_dispatch(self.context, action, fields)
+                            result = _android_dispatch(self.context, prepared)
                             succeeded = result is not None and bool(result.success)
                         else:
                             performed = send()  # every contact it put down is lifted before it returns or raises
@@ -407,7 +428,6 @@ class AndroidRuntime:
                         state.record_touch(action, fields, "cancelled")  # logged as not sent
                     self._release_touch(state)
             if expired:
-                from android.gesture import DecisionExpired
                 raise DecisionExpired(f"安卓模拟器上的「{action}」依据的截图在第一个触点按下之前超过了有效时间，没有发送；"
                                       "要在新截图上重新判断。")
             if succeeded:
@@ -416,8 +436,8 @@ class AndroidRuntime:
                 self._halt_unconfirmed()
                 raise InputUnconfirmed(f"安卓模拟器上的「{action}」没有确认完成（可能留下按住的触点），已停止所有输入；"
                                        "请检查模拟器后重新启动 MaaNikki。")
-        if not_after is not None:  # sent and confirmed (a refusal or an expiry returned or raised above)
-            self._record_confirm_elapsed(not_after, checked, send, movement)
+        # sent and confirmed (a refusal or an expiry returned or raised above)
+        self._record_confirm_elapsed(not_after, checked, send, movement)
         if cut_short:
             return False
         if action == "Click":
@@ -440,7 +460,7 @@ class AndroidRuntime:
         from android.actions import CONFIRM_DEADLINE_S
         record("confirm.elapsed", CONFIRM_DEADLINE_S - (not_after - checked))
 
-    def gesture(self, gesture, *, source_frame, not_after=None):
+    def gesture(self, gesture, *, source_frame, not_after):
         """Send a scripted multi-contact gesture (android.gesture: joystick steps, the bell press) decided on
         ``source_frame``, a current frame captured with device focus confirmed. The script is checked first (contacts
         0 and 1, points inside the frame, its time cap); then it takes the tap's path: refused on a stop, a halt or a
@@ -456,8 +476,7 @@ class AndroidRuntime:
         android.gesture.DecisionExpired and nothing sent (the caller decides again on a new frame)."""
         from android.gesture import check_gesture, perform
         check_gesture(gesture)
-        if not_after is not None and (type(not_after) not in (int, float) or not math.isfinite(not_after)):
-            raise UnsupportedInput("安卓模拟器上的手势的截止时间无效，没有发送。")
+        _require_deadline(not_after, "手势")
         if source_frame is None:
             raise UnsupportedInput("安卓模拟器上的手势必须说明它依据的是哪一张截图，这一步暂不支持。")
         if self.stopped:
@@ -534,9 +553,11 @@ class AndroidRuntime:
         confirm (it is a paste key, no contact): the reservation is removed once the framework reports it done. A
         failure or an exception halts all input and leaves the reservation (as an unconfirmed touch does): what reached
         the field is unknown. The caller refuses UID-shaped text before this (pages.send_text)."""
-        from android.gesture import DecisionExpired
-        if type(not_after) not in (int, float) or not math.isfinite(not_after):
-            raise UnsupportedInput("安卓模拟器上的文字输入的截止时间无效，没有输入。")
+        from android.account import uid_shaped
+        # Text that is or holds a UID is refused first: never reserved, journalled or typed (whoever calls this).
+        if uid_shaped(text):
+            raise UnsupportedInput("要输入的文字像游戏 UID，没有输入，也没有写进输入记录。")
+        _require_deadline(not_after, "文字输入")
         self.check_focus()
         state = device_input()
         if state.marks_of(source_frame) != (self._focus_generation, state.epoch):
@@ -545,8 +566,9 @@ class AndroidRuntime:
         with state.lock:
             if state.halted or self.stopped:
                 return False
-            if state.predates_input(source_frame, gesture=False):  # captured before a gesture (_dispatch_touch)
-                raise UnsupportedInput("依据的截图是在上一次手势之前截的，画面可能已经变了，这次文字输入没有发送。")
+            if state.predates_input(source_frame):  # captured before any input sent since (_dispatch_touch)
+                raise FramePredatesInput("依据的截图是在上一次输入之前截的，画面可能已经变了，这次文字输入没有发送；"
+                                         "要在新截图上重新判断。")
             target = self._sessionless_target()
             before = state.touch_of(source_frame)
             booted = getattr(before, "boot_id", None)

@@ -26,18 +26,23 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+# Whatever an Android test writes under the data root (logs/android/, logs/performance/) goes to a temporary
+# directory, never into the checkout or the developer's own data directory.
+os.environ["MAANIKKI_DATA_DIR"] = __import__("tempfile").mkdtemp(prefix="maanikki-android-tests-")
 
 import numpy as np  # noqa: E402
 
 import android  # noqa: E402
 from android import device  # noqa: E402
 from android import gesture as g  # noqa: E402
+from android.runtime import FramePredatesInput  # noqa: E402
 from android.target import TouchSnapshot, UnsupportedInput  # noqa: E402
 
 ADB_CONTROLLER = {"name": "nikki_android", "type": "Adb", "display_short_side": 720}
 BOOT_ID = "992f1bef-d353-4a1b-b401-b9867f884164"
 SETTLED = TouchSnapshot("none", 900, 900, BOOT_ID)  # the reading kept with the decision's frame: nothing held
 NEVER = float("inf")
+LATER = 1e12  # a finite deadline far ahead (every input carries one), on both the real and the fake clock
 OVERRAN = "unconfirmed: overran its time cap"
 
 
@@ -344,7 +349,7 @@ class CapTests(GestureTestCase):
                                          g.Step(2, "up", 0)))]
         for gesture in over:
             with self.subTest(gesture=gesture.log_fields()), android_run(), self.assertRaises(UnsupportedInput):
-                rt.gesture(gesture, source_frame=self.frame)
+                rt.gesture(gesture, source_frame=self.frame, not_after=LATER)
         with self.assertRaises(UnsupportedInput):
             g.joystick(270, 1, 1.0, jump_at_s=0.95)  # the jump tap must end before the joystick lifts
         self.assert_nothing_sent()
@@ -390,7 +395,7 @@ class CapTests(GestureTestCase):
         }
         for name, (kind, steps) in refused.items():
             with self.subTest(name=name), android_run(), self.assertRaises(UnsupportedInput):
-                rt.gesture(g.Gesture(kind, steps), source_frame=self.frame)
+                rt.gesture(g.Gesture(kind, steps), source_frame=self.frame, not_after=LATER)
         self.assert_nothing_sent()  # refused before the reservation, the intent log or any call
         g.check_gesture(g.joystick(270, 1, 1.0, jump_at_s=.5))
         g.check_gesture(g.joystick(270, 1, 1.0))
@@ -399,8 +404,8 @@ class CapTests(GestureTestCase):
     def test_the_caps_themselves_are_allowed(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(rt.gesture(g.joystick(270, 1, 1.5), source_frame=self.frame))
-            self.assertTrue(rt.gesture(g.bell_press((616, 612), 4.5), source_frame=self.fresh_frame()))
+            self.assertTrue(rt.gesture(g.joystick(270, 1, 1.5), source_frame=self.frame, not_after=LATER))
+            self.assertTrue(rt.gesture(g.bell_press((616, 612), 4.5), source_frame=self.fresh_frame(), not_after=LATER))
         times = [t for t, kind, args, _m, _l in self.controller.calls if args[-1] == 0 and kind != "move"]
         self.assertEqual([round(up - down, 3) for down, up in zip(times[::2], times[1::2])], [1.5, 4.5])
         self.assertEqual((g.GESTURE_MAX_S, g.BELL_PRESS_MAX_S), (1.5, 4.5))
@@ -411,7 +416,7 @@ class JoystickTests(GestureTestCase):
     def test_the_joystick_script_follows_the_layout(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, 0.6, jump_at_s=0.3))
+            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, 0.6, jump_at_s=0.3, not_after=LATER))
         timed = [(t, kind, args) for t, kind, args, _m, _l in self.controller.calls]
         self.assertEqual(timed[0], (0.0, "down", (212, 572, 0)))
         self.assertEqual([args for _t, kind, args in timed if kind == "move"],
@@ -425,7 +430,7 @@ class JoystickTests(GestureTestCase):
     def test_camera_drag_is_the_confirmed_swipe_capped_and_needs_a_frame(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(g.camera_drag(rt, self.frame, (640, 300), (840, 300), 0.4))
+            self.assertTrue(g.camera_drag(rt, self.frame, (640, 300), (840, 300), 0.4, not_after=LATER))
         action, param = rt.context.run_action_direct.call_args.args[:2]
         self.assertEqual((action, param.begin, param.end, param.duration, param.contact),
                          ("Swipe", [640, 300], [[840, 300]], [400], 0))
@@ -433,7 +438,7 @@ class JoystickTests(GestureTestCase):
         for frame, duration in ((self.frame, 1.6), (None, 0.4)):  # review finding 6: no source frame
             with self.subTest(frame=frame is not None, duration=duration), android_run(), \
                     self.assertRaises(UnsupportedInput):
-                g.camera_drag(rt, frame, (640, 300), (840, 300), duration)
+                g.camera_drag(rt, frame, (640, 300), (840, 300), duration, not_after=LATER)
         self.assertEqual(rt.context.run_action_direct.call_count, 1)
         self.assertEqual(self.controller.calls, [])
 
@@ -445,39 +450,41 @@ class FrameTests(GestureTestCase):
     def test_a_second_gesture_or_any_input_from_the_frame_before_a_gesture_is_refused(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, .5))
+            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, .5, not_after=LATER))
             calls, log = len(self.controller.calls), self.outcomes()
-            for name, send in (("gesture", lambda: rt.gesture(g.bell_press((616, 612), 1), source_frame=self.frame)),
-                               ("tap", lambda: rt.action("Click", target=[640, 360], source_frame=self.frame)),
+            for name, send in (("gesture", lambda: rt.gesture(g.bell_press((616, 612), 1), source_frame=self.frame, not_after=LATER)),
+                               ("tap", lambda: rt.action("Click", target=[640, 360], source_frame=self.frame, _not_after=LATER)),
                                ("swipe", lambda: rt.action("Swipe", begin=[640, 300], end=[840, 300], duration=200,
-                                                           source_frame=self.frame))):
-                with self.subTest(name=name), self.assertRaises(UnsupportedInput):
+                                                           source_frame=self.frame, _not_after=LATER))):
+                with self.subTest(name=name), self.assertRaises(FramePredatesInput):  # decide again
                     send()
             self.assert_nothing_sent(calls, log)
             rt.context.run_action_direct.assert_not_called()
             # A frame captured after the gesture was confirmed authorises the next input.
-            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.fresh_frame()))
-            self.assertTrue(rt.gesture(g.bell_press((616, 612), 1), source_frame=self.fresh_frame()))
+            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.fresh_frame(), _not_after=LATER))
+            self.assertTrue(rt.gesture(g.bell_press((616, 612), 1), source_frame=self.fresh_frame(), not_after=LATER))
         self.assertEqual(self.outcomes()[-2:], [("Gesture", "sending"), ("Gesture", "confirmed")])
 
     def test_a_gesture_needs_a_frame_captured_after_the_last_tap(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.frame, _not_after=LATER))
             log = self.outcomes()
-            with self.assertRaises(UnsupportedInput):
-                g.joystick_step(rt, self.frame, 270, 1, .5)
+            with self.assertRaises(FramePredatesInput):
+                g.joystick_step(rt, self.frame, 270, 1, .5, not_after=LATER)
             self.assert_nothing_sent(0, log)
-            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.frame))  # taps: as before
+            with self.assertRaises(FramePredatesInput):  # a tap too now (one input per deciding frame)
+                rt.action("Click", target=[640, 360], source_frame=self.frame, _not_after=LATER)
+            self.assert_nothing_sent(0, log)
 
     def test_an_earlier_lift_cannot_confirm_the_next_gesture(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, .5))
+            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, .5, not_after=LATER))
             frame = self.fresh_frame()  # its baseline is the first gesture's own UP
             self.controller.drop = lambda kind, args: True  # the second gesture never reaches the device
             with self.assertRaises(device.InputUnconfirmed):
-                g.joystick_step(rt, frame, 0, 1, .5)
+                g.joystick_step(rt, frame, 0, 1, .5, not_after=LATER)
         self.assert_halted_with_marker("unconfirmed: device reports no new lift")
 
 
@@ -485,7 +492,7 @@ class RuleTests(GestureTestCase):
     def test_the_marker_is_held_for_the_whole_gesture_and_cleared_after_the_device_confirms(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(g.joystick_step(rt, self.frame, 90, .8, 1.0, jump_at_s=.5))
+            self.assertTrue(g.joystick_step(rt, self.frame, 90, .8, 1.0, jump_at_s=.5, not_after=LATER))
         self.assertTrue(all(marker for _t, _k, _a, marker, _l in self.controller.calls))
         self.assertFalse(self.state.marker().exists())
         self.assertFalse(self.state.halted)
@@ -497,7 +504,7 @@ class RuleTests(GestureTestCase):
     def test_the_intent_is_logged_before_the_first_down_with_the_script(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(g.joystick_step(rt, self.frame, 0, 1, .5))
+            self.assertTrue(g.joystick_step(rt, self.frame, 0, 1, .5, not_after=LATER))
         self.assertEqual(self.controller.calls[0][4], "sending")
         self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "confirmed")])
         entry = self.log()[0]
@@ -520,7 +527,7 @@ class RuleTests(GestureTestCase):
                 if interrupt:
                     self.clock.at(.3, lambda: (_ for _ in ()).throw(interrupt()))
                 with android_run(), self.assertRaises(interrupt or device.InputUnconfirmed):
-                    g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4)
+                    g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4, not_after=LATER)
                 failed_at = min(raise_at) if raise_at else len(self.controller.calls) - len(lifts)
                 self.assertEqual(self.controller.touches()[failed_at + (1 if raise_at else 0):], lifts)
                 self.assert_halted_with_marker(outcome)
@@ -530,7 +537,7 @@ class RuleTests(GestureTestCase):
         rt = self.runtime()
         self.controller.fail = lambda kind, args: kind == "move"
         with android_run(), self.assertRaises(device.InputUnconfirmed):
-            g.joystick_step(rt, self.frame, 270, 1, 1.0)
+            g.joystick_step(rt, self.frame, 270, 1, 1.0, not_after=LATER)
         self.assertEqual(self.controller.touches()[-1], ("up", (0,)))
         self.assertEqual(sum(1 for kind, _a in self.controller.touches() if kind == "move"), 1)
         self.assertEqual(self.reads, [])  # nothing to confirm: the gesture itself failed
@@ -555,7 +562,7 @@ class RuleTests(GestureTestCase):
                 if "stop_at" in script:
                     self.clock.at(script["stop_at"], lambda: stop_requested(self.state))
                 with android_run(), self.assertRaises(device.InputUnconfirmed):
-                    rt.gesture(gesture, source_frame=self.frame)
+                    rt.gesture(gesture, source_frame=self.frame, not_after=LATER)
                 touches = self.controller.touches()
                 self.assertNotIn(("down", (965, 537, 1)), touches)  # no jump past the cap
                 late = [kind for t, kind, _a, _m, _l in self.controller.calls
@@ -568,7 +575,7 @@ class RuleTests(GestureTestCase):
     def test_a_lift_the_device_does_not_show_halts_and_keeps_the_marker(self):
         rt = self.runtime(readings=[TouchSnapshot("injected", 1000, None)] * 100)
         with android_run(), self.assertRaises(device.InputUnconfirmed):
-            g.joystick_step(rt, self.frame, 270, 1, .5)
+            g.joystick_step(rt, self.frame, 270, 1, .5, not_after=LATER)
         self.assert_halted_with_marker("unconfirmed: device reports injected")
         self.assertGreaterEqual(len(self.reads), 2)  # read until the confirmation deadline, not a fixed count
 
@@ -576,7 +583,7 @@ class RuleTests(GestureTestCase):
         rt = self.runtime()
         self.clock.at(.5, lambda: stop_requested(self.state))
         with android_run():
-            self.assertFalse(g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=1.0))
+            self.assertFalse(g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=1.0, not_after=LATER))
         last_t, kind, args, _m, _l = self.controller.calls[-1]
         self.assertEqual((kind, args), ("up", (0,)))
         self.assertLess(last_t, .5 + 2 * g.POLL_S)  # lifted within a poll, not at 1.5 s
@@ -591,7 +598,7 @@ class RuleTests(GestureTestCase):
         rt = self.runtime()
         self.clock.at(.5, self.state.mark_parent_exited)
         with android_run():
-            self.assertFalse(g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=1.0))
+            self.assertFalse(g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=1.0, not_after=LATER))
         last_t, kind, args, _m, _l = self.controller.calls[-1]
         self.assertEqual((kind, args), ("up", (0,)))
         self.assertLess(last_t, .5 + 2 * g.POLL_S)
@@ -612,10 +619,10 @@ class RuleTests(GestureTestCase):
                     self.controller.drop = lambda kind, args: kind == "up" and args == (1,)
                 with android_run():
                     if name == "both lifted":
-                        self.assertFalse(g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4))
+                        self.assertFalse(g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4, not_after=LATER))
                     else:
                         with self.assertRaises(device.InputUnconfirmed):
-                            g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4)
+                            g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4, not_after=LATER)
                 self.assertEqual(self.controller.touches()[-3:], [("down", (965, 537, 1)), ("up", (1,)), ("up", (0,))])
                 if name == "both lifted":
                     self.assertEqual(self.outcomes()[-1], ("Gesture", "stopped early: confirmed"))
@@ -633,7 +640,7 @@ class RuleTests(GestureTestCase):
                 self.controller.delay = {0: NEVER if name == "down's job wedged" else 1.0}
                 self.clock.at(.2, lambda: stop_requested(self.state))
                 with android_run(), self.assertRaises(device.InputUnconfirmed):
-                    g.joystick_step(rt, self.frame, 270, 1, 1.5)
+                    g.joystick_step(rt, self.frame, 270, 1, 1.5, not_after=LATER)
                 # The UP was posted behind the pending DOWN within a poll of the stop; nothing else was sent.
                 self.assertEqual(self.controller.touches(), [("down", (212, 572, 0)), ("up", (0,))])
                 self.assertLess(self.controller.calls[-1][0], .2 + 2 * g.POLL_S)
@@ -674,14 +681,14 @@ class RuleTests(GestureTestCase):
                 frame = None if name == "no frame" else self.frame
                 with android_run():
                     if expected is None:
-                        self.assertFalse(g.joystick_step(rt, frame, 270, 1, .5))
+                        self.assertFalse(g.joystick_step(rt, frame, 270, 1, .5, not_after=LATER))
                     elif isinstance(expected, str):
                         with self.assertRaises(Exception) as caught:
-                            g.joystick_step(rt, frame, 270, 1, .5)
+                            g.joystick_step(rt, frame, 270, 1, .5, not_after=LATER)
                         self.assertEqual(type(caught.exception).__name__, expected)
                     else:
                         with self.assertRaises(expected):
-                            g.joystick_step(rt, frame, 270, 1, .5)
+                            g.joystick_step(rt, frame, 270, 1, .5, not_after=LATER)
                 self.assertEqual(self.controller.calls, [])
                 self.assertFalse(self.state.marker().exists())
                 self.assertEqual(self.state.halted, name in ("halted", "held contact", "unreadable contact"))
@@ -695,7 +702,7 @@ class RuleTests(GestureTestCase):
         self.state.marker().parent.mkdir(parents=True, exist_ok=True)
         self.state.marker().write_text("{}")  # e.g. the agent died between a gesture's down and up
         with android_run(), self.assertRaises(device.InputUnconfirmed):
-            g.joystick_step(rt, self.frame, 270, 1, .5)
+            g.joystick_step(rt, self.frame, 270, 1, .5, not_after=LATER)
         self.assertEqual(self.controller.calls, [])
         self.assertTrue(self.state.halted)
 
@@ -729,7 +736,7 @@ class CaptureTests(GestureTestCase):
         with android_run():
             capture = self.run_thread(capturing.capture, results, "frame")
             self.assertTrue(read.wait(5))
-            gesture = self.run_thread(lambda: g.joystick_step(gesturing, self.frame, 270, 1, .5), results, "gesture")
+            gesture = self.run_thread(lambda: g.joystick_step(gesturing, self.frame, 270, 1, .5, not_after=LATER), results, "gesture")
             gesture.join(.3)
             self.assertTrue(gesture.is_alive())  # waiting for the input lock: nothing reserved or sent yet
             self.assertEqual(self.controller.calls, [])
@@ -744,14 +751,14 @@ class CaptureTests(GestureTestCase):
             frame = results["frame"]
             self.assertIsInstance(frame, np.ndarray)
             self.assertEqual(self.controller.screencaps, [(0, set(), False)])
-            self.assertTrue(g.joystick_step(gesturing, frame, 0, 1, .5))  # the newer frame is the latest
+            self.assertTrue(g.joystick_step(gesturing, frame, 0, 1, .5, not_after=LATER))  # the newer frame is the latest
 
     def test_a_capture_waits_until_the_gesture_is_lifted_and_confirmed(self):
         gesturing, capturing = self.runtime(), self.runtime()
         holding, proceed, results = threading.Event(), threading.Event(), {}
         self.clock.at(.3, lambda: (holding.set(), proceed.wait(5)))  # the gesture pauses mid-hold
         with android_run():
-            gesture = self.run_thread(lambda: g.joystick_step(gesturing, self.frame, 270, 1, .6), results, "gesture")
+            gesture = self.run_thread(lambda: g.joystick_step(gesturing, self.frame, 270, 1, .6, not_after=LATER), results, "gesture")
             self.assertTrue(holding.wait(5))
             self.assertEqual(self.controller.held(), {0})
             capture = self.run_thread(capturing.capture, results, "frame")
@@ -765,8 +772,8 @@ class CaptureTests(GestureTestCase):
             calls = len(self.controller.calls)
             self.assertEqual(self.controller.screencaps, [(calls, set(), False)])  # after the confirmed lift
             frame = results["frame"]
-            self.assertFalse(self.state.predates_input(frame, gesture=True))
-            self.assertTrue(g.joystick_step(capturing, frame, 0, 1, .5))
+            self.assertFalse(self.state.predates_input(frame))
+            self.assertTrue(g.joystick_step(capturing, frame, 0, 1, .5, not_after=LATER))
 
 
 class ReviewRound2Tests(GestureTestCase):
@@ -788,7 +795,7 @@ class ReviewRound2Tests(GestureTestCase):
         self.controller.delay = {0: 1.7}
         self.clock.at(.2, lambda: stop_requested(self.state))
         with android_run(), self.assertRaises(device.InputUnconfirmed):
-            g.joystick_step(rt, self.frame, 270, 1, 1.5)
+            g.joystick_step(rt, self.frame, 270, 1, 1.5, not_after=LATER)
         self.assert_halted_with_marker(OVERRAN)
         self.assertTrue(self.state.lifts_outstanding)
         rt.context.tasker.post_stop.assert_not_called()  # the queued UP survives
@@ -801,7 +808,7 @@ class ReviewRound2Tests(GestureTestCase):
         self.controller.delay = {4: 0.5}  # the jump DOWN is still pending at the stop
         self.clock.at(.45, lambda: stop_requested(self.state))
         with android_run(), self.assertRaises(device.InputUnconfirmed):
-            g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=.4)
+            g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=.4, not_after=LATER)
         events = self.controller.events
         first = events.index(("post", "up", 1, events[[i for i, e in enumerate(events)
                                                       if e[:3] == ("post", "up", 1)][0]][3]))
@@ -816,7 +823,7 @@ class ReviewRound2Tests(GestureTestCase):
         self.controller.drop = lambda kind, args: kind == "up"
         self.clock.at(.5, lambda: stop_requested(self.state))
         with android_run(), self.assertRaises(device.InputUnconfirmed):
-            g.joystick_step(rt, self.frame, 270, 1, 1.5)
+            g.joystick_step(rt, self.frame, 270, 1, 1.5, not_after=LATER)
         self.assertLess(self.clock.now, .5 + 3.0)
         self.assertTrue(all(timeout <= g.CONFIRM_S for timeout in self.read_timeouts))
         self.assert_halted_with_marker("unconfirmed: device reports injected")
@@ -846,7 +853,7 @@ class ReviewRound2Tests(GestureTestCase):
                         return False
                     self.controller.status_raise = status_raise
                 with android_run(), self.assertRaises(device.InputUnconfirmed):
-                    g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4)
+                    g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4, not_after=LATER)
                 ups = [args for kind, args in self.controller.touches() if kind == "up"]
                 self.assertEqual(ups, [(1,), (0,), (1,)])  # contact 0's up, then the jump's retried once
                 self.clock.sleep(.1)
@@ -876,7 +883,7 @@ class ReviewRound2Tests(GestureTestCase):
                     gesture = g.joystick(270, 1, 1.5, jump_at_s=1.3)
                     self.controller.block = {5: .296}  # the jump UP returns at 1.676: the final UP is due at 1.5
                 with android_run(), self.assertRaises(device.InputUnconfirmed):
-                    rt.gesture(gesture, source_frame=self.frame)
+                    rt.gesture(gesture, source_frame=self.frame, not_after=LATER)
                 late = [(kind, args) for t, kind, args, _m, _l in self.controller.calls
                         if kind != "up" and t > 1.5 + g.TIMER_SLACK_S]
                 self.assertEqual(late, [])  # after the cap, nothing but lifts
@@ -885,54 +892,66 @@ class ReviewRound2Tests(GestureTestCase):
                 self.assert_halted_with_marker(OVERRAN)
 
     def test_5_two_taps_from_one_frame_cannot_share_a_lift(self):
+        # Review round 1 of P2 (deliberate difference 5): the second tap from the same frame is refused before
+        # anything is reserved or sent (the first may have opened a dialog under it); the caller decides again.
         rt = self.runtime()
         with android_run():
-            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.frame))
-            self.controller.tap_delays = [NEVER]  # tap B has not reached the device: only A's UP is visible
+            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.frame, _not_after=LATER))
+            log = self.outcomes()
+            with self.assertRaises(FramePredatesInput):
+                rt.action("Click", target=[640, 360], source_frame=self.frame, _not_after=LATER)
+        self.assertEqual(len(rt.context.run_action_direct.call_args_list), 1)
+        self.assert_nothing_sent(len(self.controller.calls), log)  # no reservation left, not halted
+        # A tap from a frame captured after the first one whose own UP never shows is still unconfirmed (it cannot
+        # borrow the first tap's UP).
+        with android_run():
+            self.controller.tap_delays = [NEVER]
             with self.assertRaises(device.InputUnconfirmed):
-                rt.action("Click", target=[640, 360], source_frame=self.frame)
+                rt.action("Click", target=[640, 360], source_frame=self.fresh_frame(), _not_after=LATER)
         self.assertTrue(self.state.halted and self.state.marker().exists())
         self.assertEqual(self.outcomes()[-1], ("Click", "unconfirmed: device reports no new lift"))
-        # Same-frame taps stay legal, each confirmed by its own UP; and a frame captured before B reached the device
-        # (baseline A's UP) cannot borrow B's UP for a gesture whose events never arrive.
+        # Taps each on a fresh frame are each confirmed by their own UP; and a frame captured before B reached the
+        # device (baseline A's UP) cannot borrow B's UP for a gesture whose events never arrive.
         self.setUp()
         rt = self.runtime()
         with android_run():
-            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.frame, _not_after=LATER))
             a_up = self.controller.device()[2]
-            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.frame))
+            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=self.fresh_frame(), _not_after=LATER))
             self.assertGreater(self.controller.device()[2], a_up)
             frame = np.zeros((720, 1280, 3), np.uint8)
             self.state.mark(frame, 0, TouchSnapshot("none", a_up, a_up, BOOT_ID))
             self.controller.drop = lambda kind, args: True
             with self.assertRaises(device.InputUnconfirmed):
-                g.joystick_step(rt, frame, 0, 1, .5)
+                g.joystick_step(rt, frame, 0, 1, .5, not_after=LATER)
         self.assert_halted_with_marker("unconfirmed: device reports no new lift")
 
     def test_6_camera_drag_takes_the_gesture_freshness_rule_both_ways(self):
         rt = self.runtime()
         with android_run():
-            self.assertTrue(g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4))
+            self.assertTrue(g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4, not_after=LATER))
             self.assertEqual(self.state.last_gesture, self.state.inputs)
-            for send in (lambda: rt.action("Click", target=[640, 360], source_frame=self.frame),
-                         lambda: g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4)):
-                with self.assertRaises(UnsupportedInput):
+            for send in (lambda: rt.action("Click", target=[640, 360], source_frame=self.frame, _not_after=LATER),
+                         lambda: g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4, not_after=LATER)):
+                with self.assertRaises(FramePredatesInput):
                     send()
             frame = self.fresh_frame()
-            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=frame))
-            with self.assertRaises(UnsupportedInput):  # needs a frame captured after the last input
-                g.camera_drag(rt, frame, (640, 300), (840, 300), .4)
-            # Ordinary task swipes keep their rules: a tap may still follow one on the same frame.
+            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=frame, _not_after=LATER))
+            with self.assertRaises(FramePredatesInput):  # needs a frame captured after the last input
+                g.camera_drag(rt, frame, (640, 300), (840, 300), .4, not_after=LATER)
+            # Ordinary task swipes too now: no tap follows one on the same frame (one input per deciding frame).
             frame = self.fresh_frame()
-            self.assertTrue(rt.action("Swipe", begin=[640, 300], end=[840, 300], duration=200, source_frame=frame))
-            self.assertTrue(rt.action("Click", target=[640, 360], source_frame=frame))
-        self.assertEqual(rt.context.run_action_direct.call_count, 4)
+            self.assertTrue(rt.action("Swipe", begin=[640, 300], end=[840, 300], duration=200, source_frame=frame,
+                                      _not_after=LATER))
+            with self.assertRaises(FramePredatesInput):
+                rt.action("Click", target=[640, 360], source_frame=frame, _not_after=LATER)
+        self.assertEqual(rt.context.run_action_direct.call_count, 3)
 
     def test_7_a_gesture_on_a_frame_older_than_the_latest_capture_is_refused(self):
         rt = self.runtime()
         self.fresh_frame()  # another Runtime's capture completed after self.frame (same focus, same input count)
         with android_run(), self.assertRaises(UnsupportedInput):
-            g.joystick_step(rt, self.frame, 270, 1, .5)
+            g.joystick_step(rt, self.frame, 270, 1, .5, not_after=LATER)
         self.assert_nothing_sent()
 
 
@@ -943,7 +962,7 @@ class ReviewRound3Tests(GestureTestCase):
         rt = self.runtime()
         self.fresh_frame()  # a newer capture, same focus and input count (it might show a dialog over the HUD)
         with android_run(), self.assertRaises(UnsupportedInput):
-            g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4)
+            g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4, not_after=LATER)
         rt.context.run_action_direct.assert_not_called()
         self.assert_nothing_sent()
 
@@ -951,7 +970,7 @@ class ReviewRound3Tests(GestureTestCase):
         rt = self.runtime()
         self.read_latency = 5.0  # the first shell read would take five seconds
         with android_run():
-            self.assertTrue(g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4))
+            self.assertTrue(g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4, not_after=LATER))
         self.assertTrue(self.read_timeouts and all(t is not None and t <= g.CONFIRM_S for t in self.read_timeouts))
         self.assertLessEqual(self.clock.now, g.CONFIRM_S + 1e-9)  # answered well inside the stopper's 5 s
         self.assertEqual(self.outcomes()[-1], ("Swipe", "confirmed"))
@@ -984,7 +1003,7 @@ class ReviewRound3Tests(GestureTestCase):
                 else:
                     self.controller.block = {4: .17}  # the final UP's post call returns at 1.67 s
                 with android_run(), self.assertRaises(device.InputUnconfirmed):
-                    rt.gesture(gesture, source_frame=self.frame)
+                    rt.gesture(gesture, source_frame=self.frame, not_after=LATER)
                 late = [(t, kind, args) for t, kind, args, _m, _l in self.controller.calls if kind != "up" and t > 1.5]
                 self.assertEqual(late, [])  # no DOWN or MOVE past the cap, without slack
                 self.assert_halted_with_marker(OVERRAN)
@@ -995,7 +1014,7 @@ class ReviewRound3Tests(GestureTestCase):
         self.controller.fail = lambda kind, args: kind == "down" and args[-1] == 1  # ... and then reports failure
         self.clock.at(.41, lambda: stop_requested(self.state))
         with android_run(), self.assertRaises(device.InputUnconfirmed):
-            g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4)
+            g.joystick_step(rt, self.frame, 270, 1, 1.0, jump_at_s=.4, not_after=LATER)
         self.assert_halted_with_marker("unconfirmed")
         self.assertEqual(self.reads, [])  # FAILED: not confirmed by the device as an early stop
 
@@ -1155,12 +1174,12 @@ class MovementNotAfterTests(GestureTestCase):
         self.assertEqual(self.state.inputs, 0)
         stop_requested(self.state)  # a stop request seen before contact-down: False, nothing sent
         with android_run():
-            self.assertFalse(g.bell_step(rt, self.fresh_frame(), (616, 612), 4.0))
+            self.assertFalse(g.bell_step(rt, self.fresh_frame(), (616, 612), 4.0, not_after=LATER))
         self.assertEqual((self.state.inputs, self.controller.calls), (0, []))
         self.state.stop_request().unlink()
         rt = self.runtime()
         with android_run():
-            self.assertTrue(g.bell_step(rt, self.fresh_frame(), (616, 612), 4.0))
+            self.assertTrue(g.bell_step(rt, self.fresh_frame(), (616, 612), 4.0, not_after=LATER))
         self.assertEqual(self.state.inputs, 1)
 
 class DispatchTests(unittest.TestCase):

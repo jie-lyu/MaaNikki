@@ -437,19 +437,19 @@ class DecisionExpired(Exception):
 
 
 def joystick_step(rt, frame, angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = DEFAULT_LAYOUT, *,
-                  not_after=None):
+                  not_after):
     """One joystick movement step decided on ``frame`` (Runtime.gesture's rules); see joystick(). ``not_after``: the
     deciding frame's expiry (time.monotonic); past it, right before contact-down, DecisionExpired and nothing sent."""
     return rt.gesture(joystick(angle_deg, magnitude, duration_s, jump_at_s, layout), source_frame=frame,
                       not_after=not_after)
 
 
-def bell_step(rt, frame, point, duration_s, *, not_after=None):
+def bell_step(rt, frame, point, duration_s, *, not_after):
     """The bell long-press decided on ``frame`` (Runtime.gesture's rules, ``not_after`` as in joystick_step)."""
     return rt.gesture(bell_press(point, duration_s), source_frame=frame, not_after=not_after)
 
 
-def camera_drag(rt, frame, begin, end, duration_s):
+def camera_drag(rt, frame, begin, end, duration_s, *, not_after):
     """Turn the camera: a one-contact swipe from ``begin`` to ``end`` over ``duration_s`` (at most GESTURE_MAX_S),
     the ordinary confirmed swipe (Runtime.action) decided on ``frame``, with the gesture freshness rule. Android
     only, with a source frame: refused before Runtime.action otherwise (a desktop swipe must never come from
@@ -460,4 +460,4 @@ def camera_drag(rt, frame, begin, end, duration_s):
     # _movement: the gesture freshness rule (Runtime._dispatch_touch): decided on a frame captured after the last
     # input, and counted as a gesture, so no later input uses a frame from before the camera turned.
     return rt.action("Swipe", begin=list(begin), end=list(end), duration=max(1, round(duration_s * 1000)),
-                     source_frame=frame, _movement=True)
+                     source_frame=frame, _movement=True, _not_after=not_after)

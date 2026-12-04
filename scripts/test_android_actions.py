@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from android import actions, device, pages  # noqa: E402
 from android.target import TouchSnapshot, UnsupportedInput  # noqa: E402
-from test_android_backend import FreshAndroidState, advancing_snapshots, android_run  # noqa: E402
+from test_android_backend import LATER, FreshAndroidState, advancing_snapshots, android_run  # noqa: E402
 
 
 def hit(box, text=""):
@@ -1500,7 +1500,7 @@ class NoPointerAfterTapTests(FreshAndroidState):
                     return case == "right after it"
                 rt.pause = Mock(side_effect=settle)
                 with android_run(), patch("android.runtime.active_session", return_value=None):
-                    self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=frame))
+                    self.assertFalse(rt.action("Click", target=[100, 200, 40, 20], source_frame=frame, _not_after=LATER))
                 self.assertEqual(events[-1], ("pause", .1))
                 self.assertEqual(rt.controller.method_calls, [])
                 self.assertFalse(state.marker().exists())  # the tap itself was confirmed and released
