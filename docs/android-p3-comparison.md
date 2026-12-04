@@ -2,12 +2,12 @@
 
 [设计文档](android-on-upstream-design.md) · [计划文档](android-support-plan.md) · [P2 逐方法对照](android-p2-method-map.md)
 
-这是 P3（资源和工具）的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读；对照用的是 `git archive` 解出来的副本 `/tmp/p3-old`，旧工作目录前后 `git status --short --ignored` 完全相同）。按设计第 5 节，P3 只审机械证据：导入归一后的逐行对照、旧新离线回放结果相同、测试通过，加上真正新写的部分。
+这是 P3（资源和工具）的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读：逐行对照只经 Git 读它（`git ls-tree`、`git cat-file`），离线回放跑的是 `git archive` 解出来的副本 `/tmp/p3-old`；旧工作目录前后 `git status --short --ignored` 完全相同）。本文按 Codex 第一轮审查（`bcde2d4b..82988244`，七条立即修、四条记录）修过之后重新生成。按设计第 5 节，P3 只审机械证据：导入归一后的逐行对照、旧新离线回放结果相同、测试通过，加上真正新写的部分。
 
 ## 结论
 
 - **意料之外的不同：没有。** `scripts/android/compare_port.py --step P3` 报告的每一处剩余差异都属于下面第 2 节列出的有意改动。
-- **离线回放：88 张 3.0 帧，88 张相同，0 张不同，0 张跳过**；比较了每张帧的画面分类、每个目标框、分类理由（只在内存里比，不落盘）和 7 个命名动作的计划点击（共 616 个），旧栈和新分支完全一致。内存峰值：旧 989 MB、新 840 MB（上限 3 GB）。
+- **离线回放：88 张 3.0 帧，88 张相同，0 张不同，0 张跳过**；两边每张帧都是有效的分类（没有异常，画面、理由、标题、目标框齐全，7 个命名动作各有一个有效的计划点击或拒绝），画面分类、每个目标框、分类理由和页面标题（这两样只在内存里比，不落盘）、7 个命名动作的计划点击（共 616 个）旧栈和新分支完全一致。内存峰值：旧 991 MB、新 989 MB（上限 3 GB）。
 - **推迟到 P4 的工具**：`move_frames.py`、`teleport_frames.py`（它们读的 `android.move`、`android.minimap`、`android.teleport`、`android.crystal_route` 是 P4 的模块）。
 
 ## 1. 怎么对照
@@ -16,7 +16,8 @@
 
 `scripts/android/compare_port.py` 有两张表：
 
-- `RENAMES`：改名表，逐行作用在旧文件上。内容是 P2 方法对照第 1 节的改名（`host.android` → `android`，`from host import …` → `android.device`/`android.target`，`app_paths` → `android.paths`，`task_control` 的名字 → 安卓会话的名字，`performance.record`、`message_log.redact`、测试里的 `patch("daily.runtime.…")` 等），加上 P3 的：脚本搬家（`scripts/android_interface.py` → `scripts/android/interface.py`，`scripts/android_dev_home.py` → `scripts/android/dev_home.py`，`scripts/android/test_probe.py` → `scripts/test_android_probe.py`），`MAANIKKI_DATA_ROOT` → `MAANIKKI_DATA_DIR`（设计 3.2），`MaaNikki_AndroidCheck` → `MaaNikki_Android_Check`，`host.macos.quartz` → `mac_quartz`。
+- 旧的一边只经 Git 读（`--old-repo <orange-spider> --old-rev 5fee6e53`：`git ls-tree` 定清单、`git cat-file` 取内容），新的一边是本分支 `git ls-files` 列出的文件（读工作区）。所以清单两边都是跟踪的文件：没跟踪的、缓存文件进不来，跟踪的一个也不会漏。
+- 归一的范围（第一轮审查第 4 条之后）：**资源 JSON、Markdown、图片和其他非 Python 文件逐字节比，不做任何改名。** Python 文件里，`IMPORT_RENAMES` 只作用在导入行上（P2 方法对照第 1 节的改名：`host.android` → `android`，`from host import …` → `android.device`/`android.target`，`app_paths` → `android.paths`，`task_control` 的名字 → 安卓会话的名字，`performance.record`、`message_log.redact`，脚本搬家后的模块名）；`DOC_RENAMES` 只作用在注释和文档字符串里（用 `tokenize` 和 `ast` 找；同样的改名加上脚本路径、`MAANIKKI_DATA_ROOT` → `MAANIKKI_DATA_DIR`、`MaaNikki_AndroidCheck` → `MaaNikki_Android_Check`）；此外只有每个文件对自己列出的 `call_sites`，每条是一个明确的调用点或字段（例如测试里的 `patch("host.android.minimap.…")`、运行器测试里的入口名 `"MaaNikki_AndroidCheck"`、开发目录的 `parents[1]`）。代码里其余的字符串一律不改，所以代码里改了一个字符串一定会显示出来。报告里每个文件写明三类改名各改了多少行。
 - `PAIRS`：文件对（旧路径、新路径、属于哪一步、该对自己的改名）。目录对按相对路径逐个文件比，图片按字节比。P4 往里加页面模块即可复用。
 
 归一之后仍不同的行逐条列出（旧行号、新行号）。完整输出见附录；重写的三个文件（叠加文件、接口合成、叠加测试）不列逐行差异，按新代码审。
@@ -24,15 +25,18 @@
 复现：
 
 ```
-git -C <orange-spider> archive 5fee6e53 | tar -x -C /tmp/p3-old
-python3 -I scripts/android/compare_port.py --old-root /tmp/p3-old --step P3
+python3 -I scripts/android/compare_port.py --old-repo <orange-spider> --old-rev 5fee6e53 --step P3
 ```
 
-汇总：154 个文件里 137 个逐字节相同（`resource_android/` 41 个中 36 个，含全部 26 张图和 `catalog.json`；`scripts/fixtures/android/` 100 个全部；`replay.py`），2 个归一后相同（`fresh_check.py`、`account_frames.py`），13 个不同，1 个只在旧栈（`android_check.json`），1 个只在新分支（`android_entries.json`）。
+未知的 `--step`、选出来是空的、或者表里的某一对两边都没有跟踪的文件，都报错退出。
+
+汇总（和修之前相同）：154 个文件里 137 个逐字节相同（`resource_android/` 41 个中 36 个，含全部 26 张图和 `catalog.json`；`scripts/fixtures/android/` 100 个全部；`replay.py`），2 个归一后相同（`fresh_check.py`、`account_frames.py`），13 个不同，1 个只在旧栈（`android_check.json`），1 个只在新分支（`android_entries.json`）。
 
 ### 1.2 离线回放对照
 
-`scripts/android/replay_compare.py`：旧栈的代码（`/tmp/p3-old`，带 `maafw` 链接）和新分支各起一个子进程，**一个跑完再跑另一个**，前台，各自用自己的 `scripts/android/replay.py`（整个回放一个识别器，内存上限 3 GB，每边 360 秒的时限），对每张帧做和 `probe.py screen --frame` 一样的分类（`probe.android_screen`：画面、目标框，以及每个命名动作会点哪里或为什么拒绝）。两个子进程的输出只在父进程内存里比较；写到 `.build/p3/` 的只有帧的序号、画面类型、目标名和框、每个动作的点击点/键名/是否完成或「拒绝」，并先过安卓的 UID 打码（`android.account.scrub`）。分类理由、拒绝理由、页面标题可能引用识别出的文字，只比较、不写、不打印；帧按排序后的序号称呼，不写路径。
+`scripts/android/replay_compare.py`：旧栈的代码（`/tmp/p3-old`，带 `maafw` 链接）和新分支各起一个子进程，**一个跑完再跑另一个**，前台，各自用自己的 `scripts/android/replay.py`（整个回放一个识别器，内存上限 3 GB，每边 360 秒的时限），对每张帧做和 `probe.py screen --frame` 一样的分类（`probe.android_screen`：画面、目标框，以及每个命名动作会点哪里或为什么拒绝）。页面标题不在 `android_screen` 的输出里，子进程记下同一次 `read_screen` 的结果，把标题也拿出来比。两个子进程的输出只在父进程内存里比较；写到 `.build/p3/` 的只有帧的序号、画面类型、目标名和框、每个动作的点击点/键名/是否完成或「拒绝」，并先过安卓的 UID 打码（`android.account.scrub`）；差异报告里该是坐标的地方不是坐标就写占位符。分类理由、拒绝理由、页面标题可能引用识别出的文字，只比较、不写、不打印；帧按排序后的序号称呼，不写路径。
+
+判定规则（第一轮审查第 1、2 条之后）：两边都是有效分类（没有异常；画面、理由、标题是字符串；目标是框的映射；`android.actions.ACTIONS` 的每个命名动作恰好各有一个有效的计划点击或拒绝）而且各项都相等，才算相同；任何一张帧有异常、分类无效、只有一边分类了、或者有差异，退出码 1。帧的路径在起子进程之前解析成绝对路径；没有帧、某一边一张都没分类（全跳过）、子进程的记录对不上它的收尾计数（序号重复、越界、条数不对），退出码 2。「比较的计划点击」只数两边都有效、真的比较过的帧。
 
 帧：旧工作目录 `.build/android/account2/` 下 2026-12-01 的八个 3.0 会话（`s20261201`、`s2-20261201`、`s3-20261201`、`s3b`–`s3f`）里的全部 PNG，不含 `view/`（涂黑的副本）和 `uid/`（裁图），共 88 张。帧原地读，不复制、不入库。
 
@@ -46,7 +50,8 @@ python3 -I scripts/android/compare_port.py --old-root /tmp/p3-old --step P3
 | 跳过（不是 16:9） | 0 |
 | 画面分布（新） | 大世界 36、页面 44、认不出 7、重复登录提醒 1 |
 | 比较的计划点击 | 616（88 × 7 个命名动作） |
-| 内存峰值 | 旧 989 MB、新 840 MB |
+| 内存峰值 | 旧 991 MB、新 989 MB |
+| 退出码 | 0 |
 
 说明：旧栈这边用的是旧栈自己的 `resource/`（与上游 v0.9.38 同步时的），新分支用上游 main 的 `resource/`；安卓代码按名字识别的 `resource/` 节点在这 88 张帧上给出的结果没有任何不同。这次回放只覆盖 P2 已经搬来的画面分类和命名动作（`android.actions`）；各任务页面的逻辑（P4）在 P4 再按同样的办法回放。
 
@@ -89,6 +94,8 @@ python3 -I scripts/android/compare_port.py --old-root /tmp/p3-old --step P3
 1. 上游 `import` 的 27 个文件按客户端 `mergeImported` 的规则展开进一个文件（任务、设置、预设、前置任务按顺序追加，选项后导入的覆盖先导入的，全局选项和分组去重、先出现的留下），去掉 `import` 键；
 2. 每个没有 `controller` 字段的上游任务（以及前置任务，目前没有缺的）补上 `["nikki_windows", "nikki_macos"]`；
 3. 追加叠加文件的控制器和任务；名字和上游重复、或者任务不是只限 `nikki_android`，就拒绝。
+
+第一轮审查之后另加：显式写成空列表的 `controller: []`（客户端当作不限制）和没有这个字段一样补上电脑端限制，任务和前置任务都是；上游接口和导入文件按客户端的 JSONC 规则读（注释、尾逗号，`client/src/utils/jsonc.ts` 用的 `jsonc-parser` 加 `allowTrailingComma`），其余格式错误仍然报错；`--out` 指向上游接口、任何一个导入文件或叠加文件（按解析后的路径，含链接、相对路径、`..`）时在打开输出之前就拒绝。
 
 同样的输入得到同样的字节。测试（`scripts/test_android_overlay.py`）：上游 `interface.json` 和它导入的 27 个文件前后逐字节相同；合成结果没有 `import`；在 `nikki_android` 下客户端会列出的任务恰好是八个安卓任务；八个安卓任务在 `nikki_windows`/`nikki_macos` 下都不列；每个上游任务按原顺序、原字段都在，只多了缺的 `controller`；展开规则在合成的导入文件上逐条核对；叠加文件重名、放宽控制器都被拒绝。
 
@@ -145,14 +152,19 @@ python3 -I scripts/android/compare_port.py --old-root /tmp/p3-old --step P3
 
 ## 3. 旧运行器记录的迁移
 
-`scripts/android/migrate_runner_records.py --from <旧数据根> [--to <新数据根>] [--dry-run]`：把旧运行器数据根下的 `config/android/`（含 `accounts/`）逐字节复制到新运行器的数据根（默认 `.build/android/runner-data`）。只复制这一个目录：不碰 `config/android-input/`（停止请求、触摸标记、`owner.lock`）、日志、帧。写之前先全部检查：只接受普通文件和目录（有链接就整个拒绝）；目标已有同名文件且内容不同就整个拒绝（绝不覆盖，内容相同的不动）。复制时拿着目标的 `owner.lock`（有运行器或 agent 在用那个数据根就拒绝）；每个文件先写临时名再改名；源目录只读，不在那里建锁文件。只打印数字（记录的文件夹名是账号键，能反推 UID）。只在合成的目录树上测过；**没有对真正的旧目录运行**，由协调者决定什么时候跑（建议先 `--dry-run`）。
+`scripts/android/migrate_runner_records.py --from <旧数据根> [--to <新数据根>] [--dry-run]`：把旧运行器数据根下旧代码写的记录逐字节复制到新运行器的数据根（默认 `.build/android/runner-data`），格式不变。
+
+**只复制旧代码写的记录文件**（第一轮审查第 3 条之后；清单取自旧栈 `5fee6e53` 的 `agent/host/android/`）：`config/android/monthly_layer_tap.json`（`monthly.py` 的 `LAYER_TAP_FILE`），和 `config/android/accounts/<键>/` 下的 `daily_pending.json`、`monthly_pending.json`（`daily.py`、`monthly.py` 的 `PENDING_NAME`）、`redeem_codes.json`（`redeem.py`）、`bell_attempts.json`（`crystal_route.py`），键必须是 16 位小写十六进制（`account.KEY_FORM`）。不复制、只计数的：每个记录旁边的锁文件（`<记录名>.lock`）和分账号之前的两个旧记录（`config/android/redeem_codes.json`、`bell_attempts.json`，属于不知道哪个账号，旧代码已经不读）。`config/android/` 下其他任何东西（帧、日志、临时文件、不认识的名字、不是账号键的文件夹、更深的文件夹）都让整次复制拒绝。不看 `config/android/` 以外的任何东西。
+
+写之前先全部检查：两个数据根不能重叠（相同、或一个在另一个里面），这一条在拿锁之前查；数据根本身、`config/`、`config/android/` 和下面的一切都不能是链接；目标已有同名记录且内容不同就整个拒绝（绝不覆盖，内容相同的不动），目标那边有链接也拒绝。复制时拿着目标的 `owner.lock`（有运行器或 agent 在用那个数据根就拒绝），拿锁之后重新检查一遍；每个文件先写临时名再改名；源目录只读，不在那里建锁文件。只打印数字（记录的文件夹名是账号键，能反推 UID）。只在合成的目录树上测过；**没有对真正的旧目录运行**，由协调者决定什么时候跑（建议先 `--dry-run`）。
+
+另外按第一轮的记录项，协调者同意改两个 P2 文件里的文字：`agent/android/check.py` 文档字符串里的入口名、`scripts/test_android_backend.py` 里检查动作测试夹具的入口名和节点名，都改成 `MaaNikki_Android_Check`（只改文字）。
 
 ## 4. 留给 P4 的
 
 - 注册七个任务动作（名字见 2.1 的表）和两个开发动作；开发动作要有自己的固定清单，只认 `MAANIKKI_ANDROID_DEV_ENTRIES` 点名的那个。
 - 兑换码：旧安卓代码从 `MaaNikki_RedeemCodes_Online`/`MaaNikki_RedeemCodes_Extra` 节点读选项（电脑端任务的选项）。安卓任务没有选项、槽的覆盖一律 `{}`，所以安卓上恒用这两个节点的默认值（联网同步开、没有补充码）；要不要给安卓任务加自己的选项，P4 定。
 - `move_frames.py`、`teleport_frames.py` 搬过来，`compare_port.py` 的 `PAIRS` 加上它们和页面模块；`GuardedTapTests`、`fresh_check` 的判断测试、两个工具的测试在模块到位后自动不再跳过；probe 的 `_AndroidModules` 可以改回原来的立即导入。
-- `agent/android/check.py` 的文档字符串还写着旧入口名 `MaaNikki_AndroidCheck`（P2 文件，没改）。
 
 ## 附录：`compare_port.py --step P3` 的输出
 
@@ -223,18 +235,18 @@ old 8+1 / new 8+2
 ### build/android/interface-overlay.json
 Note: rewritten: the eight tasks, descriptions from agent/host/android/tasks.json
 
-### build/android/interface-overlay.json: different, 2 lines renamed
+#### build/android/interface-overlay.json: different
 
 （重写的文件，逐行差异不列，按新代码审，见正文。）
 ### scripts/android_interface.py -> scripts/android/interface.py
 Note: rewritten: the synthesis of design 3.4 replaces the Mac overlay
 
-### scripts/android/interface.py: different
+#### scripts/android/interface.py: different
 
 （重写的文件，逐行差异不列，按新代码审，见正文。）
 ### scripts/android_dev_home.py -> scripts/android/dev_home.py
 
-#### scripts/android/dev_home.py: different, 7 lines renamed
+#### scripts/android/dev_home.py: different, 1 import lines renamed, 2 doc lines renamed, 2 call site lines renamed
 
 old 6+7 / new 6+8
 ```diff
@@ -263,9 +275,21 @@ old 14+2 / new 15+2
 +for that work and for the device acceptance in P7 (docs/android-on-upstream-design.md section 5).
 ```
 
+old 75+1 / new 76+1
+```diff
+-    (target / RUNTIME_MARKER).write_text("written by scripts/android_dev_home.py\n", encoding="utf-8")
++    (target / RUNTIME_MARKER).write_text("written by scripts/android/dev_home.py\n", encoding="utf-8")
+```
+
+old 115+1 / new 116+1
+```diff
+-    (home / MARKER).write_text("written by scripts/android_dev_home.py\n", encoding="utf-8")
++    (home / MARKER).write_text("written by scripts/android/dev_home.py\n", encoding="utf-8")
+```
+
 ### scripts/android/probe.py
 
-#### scripts/android/probe.py: different, 10 lines renamed
+#### scripts/android/probe.py: different, 6 import lines renamed, 3 doc lines renamed
 
 old 986+0 / new 986+10
 ```diff
@@ -294,6 +318,12 @@ old 1033+1 / new 1040+1
 ```diff
 -    import mac_quartz as q  # noqa: F401  (sys.path is set by _window_rows)
 +    q = _quartz()
+```
+
+old 1038+1 / new 1045+1
+```diff
+-    front = q.front_pid() if "host.macos.quartz" in sys.modules else -1
++    front = q.front_pid() if "mac_quartz" in sys.modules else -1
 ```
 
 old 1317+0 / new 1324+14
@@ -334,7 +364,7 @@ old 1323+3 / new 1343+2
 
 ### scripts/android/runner.py
 
-#### scripts/android/runner.py: different, 10 lines renamed
+#### scripts/android/runner.py: different, 4 import lines renamed, 5 doc lines renamed
 
 old 4+2 / new 4+2
 ```diff
@@ -398,7 +428,7 @@ old 146+2 / new 158+2
 
 old 240+1 / new 252+1
 ```diff
--                "MAANIKKI_DATA_DIR": str(data_root), "MAANIKKI_RESOURCE_ROOT": str(ROOT), "PYTHONUTF8": "1"})
+-                "MAANIKKI_DATA_ROOT": str(data_root), "MAANIKKI_RESOURCE_ROOT": str(ROOT), "PYTHONUTF8": "1"})
 +                "MAANIKKI_DATA_DIR": str(data_root), "PYTHONUTF8": "1"})
 ```
 
@@ -529,11 +559,11 @@ old 793+1 / new 786+1
 
 ### scripts/android/fresh_check.py
 
-#### scripts/android/fresh_check.py: identical after normalisation, 10 lines renamed
+#### scripts/android/fresh_check.py: identical after normalisation, 8 import lines renamed, 2 doc lines renamed
 
 ### scripts/android/account_frames.py
 
-#### scripts/android/account_frames.py: identical after normalisation, 4 lines renamed
+#### scripts/android/account_frames.py: identical after normalisation, 2 import lines renamed, 2 doc lines renamed
 
 ### agent/host/macos/quartz.py -> scripts/android/mac_quartz.py
 Note: the read-only subset the probe's host window report uses
@@ -690,7 +720,7 @@ old 181+49 / new 126+0
 
 ### scripts/android/test_probe.py -> scripts/test_android_probe.py
 
-#### scripts/test_android_probe.py: different, 4 lines renamed
+#### scripts/test_android_probe.py: different, 2 doc lines renamed, 2 call site lines renamed
 
 old 1+1 / new 1+1
 ```diff
@@ -721,12 +751,12 @@ old 680+0 / new 681+7
 ### scripts/test_android_overlay.py
 Note: largely rewritten: the synthesis tests replace the Mac overlay tests
 
-### scripts/test_android_overlay.py: different, 17 lines renamed
+#### scripts/test_android_overlay.py: different, 8 import lines renamed, 2 doc lines renamed, 1 call site lines renamed
 
 （重写的文件，逐行差异不列，按新代码审，见正文。）
 ### scripts/test_android_runner.py
 
-#### scripts/test_android_runner.py: different, 12 lines renamed
+#### scripts/test_android_runner.py: different, 2 import lines renamed, 9 call site lines renamed
 
 old 3+2 / new 3+3
 ```diff
@@ -749,7 +779,7 @@ old 22+0 / new 24+1
 
 old 82+2 / new 85+2
 ```diff
--        self.assertEqual((env["MAANIKKI_DATA_DIR"], env["MAANIKKI_RESOURCE_ROOT"]),
+-        self.assertEqual((env["MAANIKKI_DATA_ROOT"], env["MAANIKKI_RESOURCE_ROOT"]),
 -                         (str(Path("/tmp/runner-data")), str(ROOT)))
 +        self.assertEqual(env["MAANIKKI_DATA_DIR"], str(Path("/tmp/runner-data")))
 +        self.assertNotIn("MAANIKKI_RESOURCE_ROOT", env)  # the old stack's app_paths variable; nothing reads it
@@ -901,7 +931,7 @@ old 718+2 / new 789+0
 
 ### scripts/test_android_replay.py
 
-#### scripts/test_android_replay.py: different, 6 lines renamed
+#### scripts/test_android_replay.py: different, 1 import lines renamed, 5 call site lines renamed
 
 old 26+0 / new 26+10
 ```diff
