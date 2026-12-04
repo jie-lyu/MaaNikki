@@ -44,12 +44,13 @@ def offered(task: dict, controller: str) -> bool:
     return not allowed or controller in allowed
 
 
-def upstream_tasks() -> list[dict]:
-    """Every task of upstream's interface.json and its imports, read straight from the files."""
-    interface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
+def upstream_tasks(root: Path = ROOT) -> list[dict]:
+    """Every task of upstream's interface.json and its imports, read straight from the files (as JSONC, like the
+    client)."""
+    interface = android_interface.read_json(root / "interface.json")
     tasks = list(interface.get("task", []))
     for name in interface.get("import", []):
-        tasks.extend(json.loads((ROOT / name).read_text(encoding="utf-8")).get("task", []))
+        tasks.extend(android_interface.read_json(root / name).get("task", []))
     return tasks
 
 
@@ -81,9 +82,33 @@ class InterfaceTests(unittest.TestCase):
                 self.assertNotIn("pipeline_override", task)
 
     def test_no_upstream_task_is_offered_under_the_android_controller(self):
-        result = android_interface.android_interface()
-        upstream = upstream_tasks()
-        self.assertGreater(sum("controller" not in task for task in upstream), 0)  # what the synthesis restricts
+        self.check_no_upstream_task_offered(android_interface.android_interface(), upstream_tasks())
+
+    def test_a_comment_and_an_empty_controller_in_an_import_keep_the_android_tasks_alone(self):
+        # Codex P3 narrow review 7: a valid comment, and controller: [] on an upstream task, in an import.
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            interface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
+            shutil.copy(ROOT / "interface.json", root / "interface.json")
+            for name in interface["import"]:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(ROOT / name, root / name)
+            target = next(name for name in interface["import"]
+                          if any("controller" not in task for task in json.loads(
+                              (ROOT / name).read_text(encoding="utf-8")).get("task", [])))
+            data = json.loads((root / target).read_text(encoding="utf-8"))
+            next(task for task in data["task"] if "controller" not in task)["controller"] = []
+            (root / target).write_text("// an upstream comment\n" + json.dumps(data, ensure_ascii=False, indent=2),
+                                       encoding="utf-8")
+            overlay = android_interface.read_json(ROOT / "build/android/interface-overlay.json")
+            result = android_interface.synthesise(android_interface.read_json(root / "interface.json"), overlay, root)
+            upstream = upstream_tasks(root)
+            self.assertIn([], [task.get("controller") for task in upstream])
+            self.check_no_upstream_task_offered(result, upstream)
+
+    def check_no_upstream_task_offered(self, result, upstream):
+        self.assertGreater(sum(not task.get("controller") for task in upstream), 0)  # what the synthesis restricts
         android_tasks = [task for task in result["task"] if offered(task, ANDROID)]
         self.assertEqual({task["entry"] for task in android_tasks}, PUBLIC_ENTRIES)
         self.assertEqual(len(android_tasks), 8)
@@ -96,7 +121,7 @@ class InterfaceTests(unittest.TestCase):
         synthesised = [task for task in result["task"] if task["entry"] not in PUBLIC_ENTRIES]
         self.assertEqual(len(synthesised), len(upstream))
         for original, task in zip(upstream, synthesised):
-            expected = {**original, "controller": original.get("controller", ["nikki_windows", "nikki_macos"])}
+            expected = {**original, "controller": original.get("controller") or ["nikki_windows", "nikki_macos"]}
             self.assertEqual(task, expected)
         for pretask in result.get("pretask", []):
             self.assertNotIn(ANDROID, pretask["controller"])
@@ -165,7 +190,7 @@ class InterfaceTests(unittest.TestCase):
             (Path(tmp) / "a.json").write_text(text, encoding="utf-8")
             expanded = android_interface.expand_imports({"controller": [], "import": ["a.json"]}, Path(tmp))
         self.assertEqual([task["entry"] for task in expanded["task"]], ["E"])
-        for bad in ('{"a": 1 /* open', '{"a": }'):
+        for bad in ('{"a": 1 /* open', '{"a": }', '{,}', '[,]', '[1,,]', '{"a": 1,,}', '[ /* c */ , ]'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 json.loads(android_interface.strip_jsonc(bad))
 
