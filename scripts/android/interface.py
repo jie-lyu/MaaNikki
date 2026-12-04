@@ -1,0 +1,135 @@
+"""The interface.json of the Android development home and package, synthesised from upstream's without changing it.
+
+    python3 -I scripts/android/interface.py [--out FILE]      (prints the synthesised interface without --out)
+
+    interface.json                         upstream's, read only (byte for byte unchanged before a release)
+    build/android/interface-overlay.json   the nikki_android controller and the eight Android preview tasks
+
+docs/android-on-upstream-design.md 3.4. The synthesis:
+1. upstream's ``import`` list is expanded into the one document, the way the client merges it
+   (client/src/services/interfaceLoader.ts mergeImported: tasks, settings, presets and pretasks appended, options
+   merged with the later import winning, global options and groups deduplicated keeping the first), and the
+   ``import`` key is dropped: the client would otherwise append the imported tasks again, unrestricted;
+2. every upstream task (and pretask) without a ``controller`` field gets ``["nikki_windows", "nikki_macos"]``, so no
+   desktop task is offered under nikki_android;
+3. the overlay's controller and tasks are appended (a name that clashes with upstream's is refused).
+
+The same inputs give the same bytes (render()). No Android task reads a desktop option: each is limited to
+nikki_android and has no option of its own.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+INTERFACE = ROOT / "interface.json"
+ANDROID_OVERLAY = ROOT / "build" / "android" / "interface-overlay.json"
+ANDROID_CONTROLLER = "nikki_android"
+DESKTOP_CONTROLLERS = ["nikki_windows", "nikki_macos"]
+
+
+def read_json(path: Path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def render(interface: dict) -> str:
+    return json.dumps(interface, ensure_ascii=False, indent=2) + "\n"
+
+
+def _pretasks(value) -> list:
+    """The client's normalizePretaskConfigs: one object is one pretask, a list is kept, anything else is none."""
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list):
+        return list(value)
+    return []
+
+
+def merge_imported(interface: dict, imported: dict) -> None:
+    """``imported`` merged into ``interface`` in place, field by field as the client's mergeImported does."""
+    if imported.get("task"):
+        interface["task"] = [*interface.get("task", []), *imported["task"]]
+    if imported.get("global_option"):
+        existing = list(interface.get("global_option", []))
+        seen = set(existing)
+        added = [key for key in imported["global_option"] if not (key in seen or seen.add(key))]
+        if added:
+            interface["global_option"] = [*existing, *added]
+    if imported.get("option"):
+        interface["option"] = {**interface.get("option", {}), **imported["option"]}
+    if imported.get("setting"):
+        interface["setting"] = [*interface.get("setting", []), *imported["setting"]]
+    if imported.get("preset"):
+        interface["preset"] = [*interface.get("preset", []), *imported["preset"]]
+    if imported.get("group"):
+        existing = list(interface.get("group", []))
+        names = {group["name"] for group in existing}
+        added = [group for group in imported["group"] if not (group["name"] in names or names.add(group["name"]))]
+        if added:
+            interface["group"] = [*existing, *added]
+    pretasks = _pretasks(imported.get("pretask"))
+    if pretasks:
+        interface["pretask"] = [*_pretasks(interface.get("pretask")), *pretasks]
+
+
+def expand_imports(interface: dict, root: Path = ROOT) -> dict:
+    """``interface`` with every file of its ``import`` list (paths relative to ``root``) merged in, in order, and the
+    ``import`` key removed."""
+    result = copy.deepcopy(interface)
+    for name in result.pop("import", []):
+        merge_imported(result, read_json(Path(root) / name))
+    return result
+
+
+def restrict_upstream_tasks(interface: dict) -> dict:
+    """Every task and pretask without a ``controller`` field limited to the desktop controllers."""
+    result = copy.deepcopy(interface)
+    for item in [*result.get("task", []), *_pretasks(result.get("pretask"))]:
+        if "controller" not in item:
+            item["controller"] = list(DESKTOP_CONTROLLERS)
+    return result
+
+
+def apply_android_overlay(interface: dict, overlay: dict) -> dict:
+    """The overlay's controllers and tasks appended; a controller or task name upstream already uses is refused, and
+    every overlay task must be limited to nikki_android alone."""
+    result = copy.deepcopy(interface)
+    for key in ("controller", "task"):
+        taken = {item["name"] for item in result.get(key, [])}
+        clashes = sorted(item["name"] for item in overlay[key] if item["name"] in taken)
+        if clashes:
+            raise ValueError(f"overlay {key} names already in interface.json: {clashes}")
+    for task in overlay["task"]:
+        if task.get("controller") != [ANDROID_CONTROLLER]:
+            raise ValueError(f"overlay task {task['name']} must be limited to [{ANDROID_CONTROLLER!r}]")
+    result["controller"] = [*result["controller"], *copy.deepcopy(overlay["controller"])]
+    result["task"] = [*result.get("task", []), *copy.deepcopy(overlay["task"])]
+    return result
+
+
+def synthesise(interface: dict, overlay: dict, root: Path = ROOT) -> dict:
+    return apply_android_overlay(restrict_upstream_tasks(expand_imports(interface, root)), overlay)
+
+
+def android_interface() -> dict:
+    return synthesise(read_json(INTERFACE), read_json(ANDROID_OVERLAY))
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", type=Path, help="write the synthesised interface here instead of stdout")
+    args = parser.parse_args(argv)
+    text = render(android_interface())
+    if args.out is None:
+        sys.stdout.buffer.write(text.encode("utf-8"))
+    else:
+        args.out.write_text(text, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
