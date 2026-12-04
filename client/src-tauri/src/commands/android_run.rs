@@ -29,13 +29,13 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use maa_framework::agent_client::AgentClient;
 use maa_framework::common::{AdbInputMethod, AdbScreencapMethod};
-use maa_framework::controller::Controller;
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 use tauri::{Emitter, Manager};
@@ -103,12 +103,26 @@ pub const APPEND_REFUSED: &str = "安卓模拟器上暂不在运行中追加任�
 pub const LIVE_OVERRIDE_REFUSED: &str = "安卓模拟器上运行中不能修改任务选项。";
 /// The controller changed between a start's decision and its bind (both directions).
 pub const CONNECTION_CHANGED: &str = "开始之前当前连接的控制器发生了变化，请重新开始。";
+/// This client process has upstream's telemetry (and with it the diagnostic upload) active: an Android run is not
+/// started (its frames and the framework's log hold the game UID; docs/android-p5-hooks.md 6.2).
+pub const SCREENCAP_IN_FLIGHT: &str = "客户端还在给安卓模拟器截图，请稍后再开始。";
+pub const TELEMETRY_ACTIVE: &str = "此版本会上传诊断信息，安卓运行在此版本中不可用。";
+
+/// The agent's stop pipe (agent/android/agent_main.py STOP_PIPE_ENV): the slot owns the child's stdin and writes
+/// STOP_LINE to stop a run without the data directory.
+pub const STOP_PIPE_ENV: &str = "MAANIKKI_ANDROID_STOP_PIPE";
+pub const STOP_PIPE_STDIN: &str = "stdin";
+pub const STOP_LINE: &str = "stop";
+/// PI_* keys the slot sets itself; a request's pi_envs never overrides them.
+pub const RESERVED_PI_KEYS: [&str; 1] = ["PI_MAANIKKI_DATA_OVERLAY"];
 
 fn entry_refused(entry: &str) -> String {
     format!("{} 不是安卓模拟器上的任务，这一批没有开始。", entry)
 }
 
-fn busy_refusal(op: Op, finishing: bool) -> String {
+/// `own`: the run is this instance's; otherwise another Adb instance's run holds the slot (which may drive the same
+/// emulator under another serial).
+fn busy_refusal_for(op: Op, finishing: bool, own: bool) -> String {
     let action = match op {
         Op::Connect => "重新连接或更换控制器",
         Op::Disconnect => "断开控制器",
@@ -116,6 +130,9 @@ fn busy_refusal(op: Op, finishing: bool) -> String {
         Op::LoadResource | Op::DestroyResource => "重新加载或更换资源",
         Op::Screencap => return SCREENCAP_HELD.to_string(),
     };
+    if !own {
+        return format!("安卓模拟器预览版：另一个安卓实例的任务正在运行或收尾，这期间不能{}，请等它结束后再试。", action);
+    }
     if finishing {
         format!("安卓模拟器预览版：上一轮安卓任务还在收尾（等待 agent 退出），这期间不能{}，请稍后再试。", action)
     } else {
@@ -183,8 +200,13 @@ pub(crate) struct Timing {
     pub child_exit: Duration,
     pub lock_wait: Duration,
     pub poll: Duration,
-    /// How long quitting the client waits for a finishing run to reach the point where no touch can be cut.
+    /// How long quitting the client waits for a finishing run to reach the point where no touch can be cut: at least
+    /// the longest gesture cap (the bell, 4.5 s) plus its confirmation (1.5 s) and cleanup.
     pub exit_wait: Duration,
+    /// How long a start waits for the agent's handshake (or until the agent process exits, whichever comes first).
+    pub handshake: Duration,
+    /// How long a claim waits for screencaps already allowed to go out (screencap_hold).
+    pub screencap_drain: Duration,
 }
 
 impl Default for Timing {
@@ -197,6 +219,8 @@ impl Default for Timing {
             lock_wait: Duration::from_secs(10),
             poll: Duration::from_millis(100),
             exit_wait: Duration::from_secs(10),
+            handshake: Duration::from_secs(120),
+            screencap_drain: Duration::from_secs(2),
         }
     }
 }
@@ -341,6 +365,9 @@ struct SlotInner {
     /// The macOS process activity (App Nap off, see activity.rs) of the run, begun at the claim and ended when the slot
     /// is Idle again or the finishing worker has released the run's handles, whichever comes first.
     activity: Option<activity::Activity>,
+    /// The instance and task ids of the last committed Android batch: maa_get_task_status answers them from the
+    /// instance's task states until the next batch replaces them (the run's Tasker never was on the instance).
+    last_batch: Option<(String, HashSet<i64>)>,
 }
 
 impl SlotInner {
@@ -366,6 +393,10 @@ pub struct AndroidRunSlot {
     connection_check: fn(&InstanceRuntime) -> Result<(), String>,
     /// Begins the run's process activity at the claim (the unit tests count begins and ends instead).
     begin_activity: activity::BeginActivity,
+    /// Whether upstream's telemetry is active in this process (telemetry::is_active, read-only; a fake in the tests).
+    telemetry_active: fn() -> bool,
+    /// Screencap passes out (screencap_hold); a claim waits for none.
+    screencaps_in_flight: Arc<AtomicUsize>,
 }
 
 impl Default for AndroidRunSlot {
@@ -378,6 +409,8 @@ impl Default for AndroidRunSlot {
             timing: Timing::default(),
             connection_check: connected_adb,
             begin_activity: activity::process_activity(),
+            telemetry_active: super::telemetry::is_active,
+            screencaps_in_flight: Arc::default(),
         }
     }
 }
@@ -403,7 +436,15 @@ impl AndroidRunSlot {
             timing,
             connection_check,
             begin_activity: Arc::new(|| Box::new(()) as activity::Activity),
+            telemetry_active: || false,
+            screencaps_in_flight: Arc::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_telemetry(mut self, telemetry_active: fn() -> bool) -> Self {
+        self.telemetry_active = telemetry_active;
+        self
     }
 
     #[cfg(test)]
@@ -451,6 +492,31 @@ impl AndroidRunSlot {
     fn busy_for(&self, inner: &mut SlotInner, instance_id: &str) -> Option<Phase> {
         self.heal(inner);
         (inner.phase.instance_id() == Some(instance_id)).then(|| inner.phase.clone())
+    }
+
+    /// The slot's phase when it blocks a dispatch to this instance: the run is this instance's, or the slot is busy
+    /// and the instance's bound controller (or `connecting_to`, a configuration being connected) is Adb: another Adb
+    /// instance may address the same emulator under another serial. Returns the phase and whether the run is this
+    /// instance's. Win32 and MacOS instances are never blocked by another instance's run. Slot lock → instances lock.
+    fn blocks(
+        &self,
+        state: &MaaState,
+        inner: &mut SlotInner,
+        instance_id: &str,
+        connecting_to: Option<&ControllerConfig>,
+    ) -> Option<(Phase, bool)> {
+        self.heal(inner);
+        match inner.phase.instance_id() {
+            None => None,
+            Some(owner) if owner == instance_id => Some((inner.phase.clone(), true)),
+            Some(_) => {
+                let adb = |config: Option<&ControllerConfig>| matches!(config, Some(ControllerConfig::Adb { .. }));
+                let bound_adb = state.instances.lock().map_or(true, |instances| {
+                    adb(instances.get(instance_id).and_then(|instance| instance.controller_config.as_ref()))
+                });
+                (bound_adb || adb(connecting_to)).then(|| (inner.phase.clone(), false))
+            }
+        }
     }
 
     fn heal(&self, inner: &mut SlotInner) {
@@ -505,9 +571,9 @@ pub struct Hold<'a> {
 pub fn hold<'a>(state: &'a MaaState, instance_id: &str, op: Op) -> Result<Hold<'a>, String> {
     let slot = &state.android_run;
     let mut inner = lock(&slot.inner);
-    match slot.busy_for(&mut inner, instance_id) {
+    match slot.blocks(state, &mut inner, instance_id, None) {
         None => Ok(Hold { _inner: inner }),
-        Some(phase) => Err(busy_refusal(op, matches!(phase, Phase::Finishing { .. }))),
+        Some((phase, own)) => Err(busy_refusal_for(op, matches!(phase, Phase::Finishing { .. }), own)),
     }
 }
 
@@ -532,13 +598,35 @@ pub fn refuse_on(instance: &InstanceRuntime, op: AdbOp) -> Result<(), String> {
     .to_string())
 }
 
-/// The screenshot subscription: true while the slot is busy for this instance (nobody sends it a screencap then; the
-/// agent captures only while no contact is held, under its own input lock, which a client screencap would bypass).
-/// Read right before the subscription dispatches, outside the instances lock.
-pub fn screencap_held(state: &MaaState, instance_id: &str) -> bool {
+/// The screenshot subscription: None while an Android run blocks this instance (its own run, or any run when the
+/// instance is Adb): nobody sends it a screencap then (the agent captures only while no contact is held, under its own
+/// input lock, which a client screencap would bypass). Otherwise a pass, kept through the subscription's synchronous
+/// post_screencap and dropped before its next `.await`. A pass is not the slot's MutexGuard (the subscription's future
+/// must stay Send) but has the same effect: it is taken under the slot lock only while nothing blocks the instance,
+/// and a claim waits, under the slot lock, until every pass is dropped before the run's Starting begins, so a
+/// screencap that passed the check is sent before the run exists. Taken before the instances lock.
+pub fn screencap_hold(state: &MaaState, instance_id: &str) -> Option<ScreencapPass> {
     let slot = &state.android_run;
     let mut inner = lock(&slot.inner);
-    slot.busy_for(&mut inner, instance_id).is_some()
+    if slot.blocks(state, &mut inner, instance_id, None).is_some() {
+        return None;
+    }
+    slot.screencaps_in_flight.fetch_add(1, Ordering::SeqCst);
+    Some(ScreencapPass(Arc::clone(&slot.screencaps_in_flight)))
+}
+
+/// One screencap allowed to go out (screencap_hold); dropping it ends it.
+pub struct ScreencapPass(Arc<AtomicUsize>);
+
+impl Drop for ScreencapPass {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn screencap_held(state: &MaaState, instance_id: &str) -> bool {
+    screencap_hold(state, instance_id).is_none()
 }
 
 /// Stop: handled here (Some) when the slot is busy for this instance, else None (the caller goes on as upstream).
@@ -575,9 +663,8 @@ pub fn stop_if_busy(state: &MaaState, instance_id: &str) -> Option<Result<(), St
         }
     };
     if let Some(job) = job {
-        // A stop request that could not be written does not keep the agent from reserving another touch: the agent
-        // child is killed here, before Stop returns and before any statistics I/O (outside the slot lock).
-        job.kill_agent_if_unrequested();
+        // The agent is never killed here: begin_finishing wrote the stop request and the stop pipe line; a touch in
+        // progress is finished and confirmed by the agent before the worker stops the tasker (FinishJob::run).
         job.spawn();
     }
     Some(Ok(()))
@@ -603,10 +690,18 @@ pub fn running_instance(state: &MaaState) -> Option<String> {
 pub fn task_status(state: &MaaState, instance_id: &str, task_id: i64) -> Option<TaskStatus> {
     let slot = &state.android_run;
     let mut inner = lock(&slot.inner);
-    slot.busy_for(&mut inner, instance_id)?;
+    let busy = slot.busy_for(&mut inner, instance_id).is_some();
+    // After the run: the last batch's ids keep their answer until the next batch replaces it.
+    let last = inner.last_batch.as_ref().is_some_and(|(owner, ids)| owner == instance_id && ids.contains(&task_id));
+    if !busy && !last {
+        return None;
+    }
     let instances = state.instances.lock().ok()?;
     let run = &instances.get(instance_id)?.task_run_state;
     let status = run.mappings.get(&task_id).and_then(|selected| run.statuses.get(selected));
+    if !busy && status.is_none() {
+        return None;
+    }
     Some(match status.map(String::as_str) {
         Some("pending") => TaskStatus::Pending,
         Some("running") => TaskStatus::Running,
@@ -626,8 +721,8 @@ pub fn enter_connect(
 ) -> Result<(ControllerConfig, ConnectGuard), String> {
     let slot = &state.android_run;
     let mut inner = lock(&slot.inner);
-    if let Some(phase) = slot.busy_for(&mut inner, instance_id) {
-        return Err(busy_refusal(Op::Connect, matches!(phase, Phase::Finishing { .. })));
+    if let Some((phase, own)) = slot.blocks(state, &mut inner, instance_id, Some(&config)) {
+        return Err(busy_refusal_for(Op::Connect, matches!(phase, Phase::Finishing { .. }), own));
     }
     *inner.connecting.entry(instance_id.to_string()).or_insert(0) += 1;
     Ok((pin_adb_methods(config), ConnectGuard { inner: Arc::clone(&slot.inner), instance_id: instance_id.to_string() }))
@@ -856,12 +951,27 @@ async fn start_owned(
     let launch = agent_launch(&install_dir);
     let (client, child) = {
         let (resource, controller, tasker) = (resource.clone(), controller.clone(), tasker.clone());
+        let state = Arc::clone(&state);
         tauri::async_runtime::spawn_blocking(move || {
-            start_agent(&launch, &data_dir, tcp_compat_mode, resource, controller, tasker, &pi_envs)
+            let (client, mut child) = spawn_agent(&launch, &data_dir, tcp_compat_mode, &resource, &pi_envs)
+                .map_err(|e| format!("Agent start failed: {}", e))?;
+            let handshake = state.android_run.timing.handshake;
+            let connect = move || -> Result<AgentClient, String> {
+                // Bounded handshake; then upstream's long action timeout (a custom action call can last a whole task).
+                let bound = i64::try_from(handshake.as_millis()).unwrap_or(i64::MAX);
+                client.set_timeout(bound).map_err(|e| e.to_string())?;
+                client.connect().map_err(|e| e.to_string())?;
+                if let Err(e) = client.set_timeout(-1) {
+                    warn!("[android_run] failed to restore the agent timeout: {}", e);
+                }
+                let mut client = client;
+                client.register_sinks(resource, controller, tasker).map_err(|e| e.to_string())?;
+                Ok(client)
+            };
+            connect_agent(&state, token, &mut child, connect).map(|client| (client, child))
         })
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("Agent start failed: {}", e))?
+        .map_err(|e| e.to_string())??
     };
 
     let handles = RunHandles { tasker: Some(Box::new(tasker.clone())), client: Some(client), child: Some(child), events };
@@ -930,20 +1040,18 @@ fn post_tasks(instance: &mut InstanceRuntime, tasker: &Tasker, tasks: &[TaskConf
     posted
 }
 
-/// Starts the agent child and connects to it, like upstream's start_single_agent (maa_agent.rs) except where its
+/// Starts the agent child, like upstream's start_single_agent (maa_agent.rs) up to the handshake, except where its
 /// output goes: `<data>/logs/android/agent/agent-<pid>.log` only. Not upstream's `debug/mxu-agent-*.log`, not the
 /// client log through `info!`/`warn!` (`debug/mxu-tauri.log`), not the UI or the WebSocket: the desktop diagnostic
 /// collector walks `debug/`, and an Android agent's output can hold game text the agent did not print itself (the
 /// framework's own console lines). What the user sees of a run comes through the Tasker's focus callbacks, which the
-/// agent redacts.
-#[allow(clippy::too_many_arguments)]
-fn start_agent(
+/// agent redacts. The child's stdin is the slot's stop pipe (agent_main.py STOP_PIPE_ENV). Returns the client (not
+/// yet connected) and the child; connect_agent does the handshake.
+fn spawn_agent(
     launch: &AgentLaunch,
     data_dir: &Path,
     tcp_compat_mode: bool,
-    resource: Resource,
-    controller: Controller,
-    tasker: Tasker,
+    resource: &Resource,
     pi_envs: &HashMap<String, String>,
 ) -> Result<(AgentClient, Child), String> {
     let mut client = if tcp_compat_mode {
@@ -973,17 +1081,19 @@ fn start_agent(
         .env("NUMEXPR_NUM_THREADS", "2")
         .env("MAANIKKI_DATA_DIR", data_dir)
         .env("MAANIKKI_CONFIG_DIR", data_dir.join("config"))
+        .env(STOP_PIPE_ENV, STOP_PIPE_STDIN)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // PI v2.5.0, as upstream: only PI_* keys are injected; never one the slot sets itself.
+    for (key, value) in request_pi_envs(pi_envs) {
+        cmd.env(key, value);
+    }
     if let Some(overlay_dir) = super::data_update::active_slot_dir() {
         cmd.env("PI_MAANIKKI_DATA_OVERLAY", overlay_dir);
     }
     if let Some(guard_channel) = crate::mouse_guard::ensure_server_channel() {
         cmd.env("MAANIKKI_MOUSE_GUARD_CHANNEL", guard_channel);
-    }
-    // PI v2.5.0, as upstream: only PI_* keys are injected.
-    for (key, value) in pi_envs.iter().filter(|(key, _)| key.starts_with("PI_")) {
-        cmd.env(key, value);
     }
     let mut child = cmd.spawn().map_err(|e| format!("Failed to spawn the agent: {} (path: {:?})", e, launch.exec))?;
 
@@ -995,22 +1105,75 @@ fn start_agent(
     if let Some(stderr) = child.stderr.take() {
         spawn_output_reader(stderr, "stderr", Arc::clone(&log_path), Arc::clone(&log_file));
     }
-
-    // Upstream's default: no connection timeout (a custom action call can last a whole task).
-    if let Err(e) = client.set_timeout(-1) {
-        warn!("[android_run] failed to set the agent timeout: {}", e);
-    }
-    if let Err(e) = client.connect() {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(e.to_string());
-    }
-    if let Err(e) = client.register_sinks(resource, controller, tasker) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(e.to_string());
-    }
     Ok((client, child))
+}
+
+/// The request's PI_* environment the agent gets: PI_* keys only (as upstream), without the slot's own keys.
+pub(crate) fn request_pi_envs(pi_envs: &HashMap<String, String>) -> Vec<(&String, &String)> {
+    let mut envs: Vec<_> = pi_envs
+        .iter()
+        .filter(|(key, _)| key.starts_with("PI_") && !RESERVED_PI_KEYS.contains(&key.as_str()))
+        .collect();
+    envs.sort();
+    envs
+}
+
+/// The handshake of a start's agent, bounded (Timing::handshake) and watched: `connect` runs on its own thread
+/// (MaaFramework's connect cannot be interrupted), while this waits for it, for the child to exit, for a Stop (or
+/// Quit) of this start, or for the bound. Anything but a connection ends the start with the child killed and reaped
+/// (it never connected, so it never touched the device); the caller's claim then gives the slot, the device lock and
+/// the App Nap guard back. An abandoned connect thread ends within the bound and drops its client.
+pub(crate) fn connect_agent<T: Send + 'static>(
+    state: &MaaState,
+    token: u64,
+    child: &mut Child,
+    connect: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let timing = state.android_run.timing;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("android-agent-handshake".into()).spawn(move || {
+        let _ = sender.send(connect());
+    });
+    let outcome = match spawned {
+        Err(e) => Err(format!("安卓 agent 未能启动：无法开始握手（{}）。", e)),
+        Ok(_) => {
+            let deadline = Instant::now() + timing.handshake;
+            loop {
+                match receiver.recv_timeout(timing.poll) {
+                    Ok(Ok(connected)) => break Ok(connected),
+                    Ok(Err(e)) => break Err(format!("安卓 agent 未能启动：{}，详情见 logs/android/agent/。", e)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        break Err("安卓 agent 未能启动：握手意外中断，详情见 logs/android/agent/。".to_string())
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if start_cancelled(state, token) {
+                    break Err(CANCELLED.to_string());
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        break Err(format!(
+                            "安卓 agent 未能启动：进程在连上之前退出了（{}），详情见 logs/android/agent/。",
+                            status
+                        ))
+                    }
+                    Ok(None) => {}
+                    Err(e) => break Err(format!("安卓 agent 未能启动：无法查看 agent 进程（{}）。", e)),
+                }
+                if Instant::now() >= deadline {
+                    break Err(format!(
+                        "安卓 agent 未能启动：{} 秒内没有连上，详情见 logs/android/agent/。",
+                        timing.handshake.as_secs()
+                    ));
+                }
+            }
+        }
+    };
+    if outcome.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    outcome
 }
 
 /// Copies one output stream of the agent into its log file (created on the first line), and nowhere else.
@@ -1057,6 +1220,9 @@ fn claim(state: &Arc<MaaState>, instance_id: &str) -> Result<StartClaim, String>
     if inner.closed {
         return Err(QUITTING.to_string());
     }
+    if (slot.telemetry_active)() {
+        return Err(TELEMETRY_ACTIVE.to_string());
+    }
     slot.heal(&mut inner);
     match &inner.phase {
         Phase::Idle => {}
@@ -1089,6 +1255,15 @@ fn claim(state: &Arc<MaaState>, instance_id: &str) -> Result<StartClaim, String>
         Ok(None) => return Err(DEVICE_BUSY.to_string()),
         Err(e) => return Err(format!("无法独占安卓模拟器：{}", e)),
     };
+    // A screencap that passed its check before this claim is sent before the run begins (screencap_hold): passes are
+    // only handed out under the slot lock, held here, and their holders need no slot lock to finish.
+    let deadline = Instant::now() + slot.timing.screencap_drain;
+    while slot.screencaps_in_flight.load(Ordering::SeqCst) > 0 {
+        if Instant::now() >= deadline {
+            return Err(SCREENCAP_IN_FLIGHT.to_string());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     super::android_input::clear_stop_request(&dir)?;
     inner.device_lock = Some(device_lock);
     // From here to the run's retirement the process is not napped (activity.rs): the swipes' 10 ms steps run in it.
@@ -1122,10 +1297,17 @@ struct StartClaim {
     token: u64,
 }
 
+/// Whether the start holding `token` was stopped (or the client is quitting): its Starting phase is cancelled, or
+/// the slot is no longer this start's.
+fn start_cancelled(state: &MaaState, token: u64) -> bool {
+    let inner = lock(&state.android_run.inner);
+    inner.closed
+        || !matches!(&inner.phase, Phase::Starting { token: current, cancelled: false, .. } if *current == token)
+}
+
 impl StartClaim {
     fn cancelled(&self) -> bool {
-        let inner = lock(&self.state.android_run.inner);
-        inner.closed || matches!(inner.phase, Phase::Starting { cancelled: true, .. })
+        start_cancelled(&self.state, self.token)
     }
 
     /// The last step before posting: in the slot lock, this start must still own the slot and not be stopped; then
@@ -1160,6 +1342,7 @@ impl StartClaim {
                 inner.run = Some(handles);
                 inner.progress =
                     RunProgress { posted: ids.clone(), names: posted.into_iter().collect(), ..RunProgress::default() };
+                inner.last_batch = Some((self.instance_id.clone(), ids.iter().copied().collect()));
                 (Ok(ids), None)
             }
             // Every post was refused (e.g. the emulator went away): an error, so the start is not reported as a success.
@@ -1350,7 +1533,26 @@ fn begin_finishing(slot: &AndroidRunSlot, inner: &mut SlotInner, token: u64, kin
         .unwrap_or_else(|| RunHandles { tasker: None, client: None, child: None, events: Arc::new(NoEvents) });
     let request = publish_stop_request(&slot.lock_dir());
     let unfinished = inner.progress.take_unfinished();
-    FinishJob::new(slot, inner, token, instance_id, handles, kind, unfinished, Some(request))
+    let job = FinishJob::new(slot, inner, token, instance_id, handles, kind, unfinished, Some(request));
+    // The same stop through the agent's stdin, which needs no data directory: a request that could not be written
+    // still reaches the running action (P5 review round 1, finding 1). Before Stop returns and before any
+    // statistics I/O; a pipe write does not block on the agent.
+    signal_agent_stop(&job.agent);
+    job
+}
+
+/// Writes the stop line to the agent's stdin (the slot's stop pipe). False when there is no child, no pipe, or the
+/// write failed (e.g. the agent is gone).
+fn signal_agent_stop(agent: &Mutex<Option<Child>>) -> bool {
+    let mut guard = lock_child(agent);
+    let Some(stdin) = guard.as_mut().and_then(|child| child.stdin.as_mut()) else { return false };
+    match stdin.write_all(format!("{}\n", STOP_LINE).as_bytes()).and_then(|()| stdin.flush()) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!("[android_run] could not write the stop line to the agent: {}", e);
+            false
+        }
+    }
 }
 
 fn publish_stop_request(lock_dir: &Result<PathBuf, String>) -> Result<(), String> {
@@ -1364,22 +1566,69 @@ fn publish_stop_request(lock_dir: &Result<PathBuf, String>) -> Result<(), String
     result
 }
 
-pub const AGENT_TERMINATED_AT_STOP: &str = "停止时 agent 还有一次触摸没有确认完成（或者停止请求写不进去）：为了不切断正在进行的点击，\
-没有调用框架的停止，改为结束 agent 子进程、等任务自己停下。留下的触摸标记会挡住之后的触摸，请检查模拟器。";
-pub const TASKER_STILL_RUNNING_AT_STOP: &str = "结束 agent 之后任务没有在 10 秒内自己停下：仍然没有调用框架的停止，这一轮停在收尾，\
-任务停下之前不能再开始（一直停不下来就重启 MaaNikki）。请检查模拟器上是否留下按住的触点。";
+pub const TOUCH_STILL_RESERVED: &str = "停止时安卓 agent 还有一次触摸没有确认完成：等它确认抬起（或这一步自己结束）之后再收尾，\
+这期间不能再开始。一直等不到的话，请检查模拟器，然后重新启动 MaaNikki。";
+pub const AGENT_ALIVE_WITH_MARKER: &str = "安卓任务已经结束，但 agent 没有退出，而触摸标记还在：为了不切断可能还没确认的触摸，\
+没有结束 agent，这一轮停在收尾。请检查模拟器，然后重新启动 MaaNikki。";
 
-/// Waits (bounded) for a reserved touch to finish (`touch.json` gone). True when the marker is gone.
-fn wait_for_touch_release(dir: &Path, timing: Timing) -> bool {
-    let deadline = Instant::now() + timing.touch_wait;
+/// How a finishing run reached the point where no touch can be cut.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    /// No touch is reserved (touch.json gone, or never there) while the tasker still runs: post_stop is safe.
+    Released,
+    /// The run's action returned (the tasker stopped): nothing of this agent is in flight, whatever the marker says.
+    ActionReturned,
+}
+
+/// Waits until no touch can be cut: the reservation is gone, or the run's action returned. Never bounded and never
+/// kills the agent: between a gesture's DOWN and its UP only the agent can finish it, and it was told to stop (stop
+/// request, stop pipe). An agent that died cannot finish its action: the client is disconnected once (bounded) so
+/// the call the tasker waits in returns. After `touch_wait` the user is told why the run is still finishing.
+#[allow(clippy::too_many_arguments)]
+fn wait_until_settled(
+    lock_dir: &Result<PathBuf, String>,
+    tasker: &dyn RunTasker,
+    agent: &Mutex<Option<Child>>,
+    client: Option<&AgentClient>,
+    timing: Timing,
+    events: &dyn RunEvents,
+    instance_id: &str,
+    token: u64,
+) -> Settled {
+    let started = Instant::now();
+    let (mut told, mut disconnected) = (false, false);
     loop {
-        if !super::android_input::touch_reserved(dir) {
-            return true;
+        let reserved = match lock_dir {
+            Ok(dir) => super::android_input::touch_reserved(dir),
+            Err(_) => true,
+        };
+        if !reserved {
+            return Settled::Released;
         }
-        if Instant::now() >= deadline {
-            return false;
+        if !tasker.running() {
+            return Settled::ActionReturned;
+        }
+        if !disconnected && child_exited(agent) {
+            warn!("[android_run] run {}: the agent exited with a touch reserved; disconnecting so the task can end", token);
+            if let Some(client) = client {
+                disconnect_agent(client);
+            }
+            disconnected = true;
+        }
+        if !told && started.elapsed() >= timing.touch_wait {
+            warn!("[android_run] run {}: a touch is still reserved; waiting for the agent to confirm it", token);
+            events.message(instance_id, TOUCH_STILL_RESERVED);
+            told = true;
         }
         std::thread::sleep(timing.touch_poll);
+    }
+}
+
+/// Whether the agent child has exited (or was already reaped).
+fn child_exited(agent: &Mutex<Option<Child>>) -> bool {
+    match lock_child(agent).as_mut() {
+        None => true,
+        Some(child) => !matches!(child.try_wait(), Ok(None)),
     }
 }
 
@@ -1391,19 +1640,19 @@ impl RunEvents for NoEvents {
     fn retire(&self, _: &str, _: i64) {}
 }
 
-/// Finishing a run: stop the Tasker without cutting a touch, disconnect the agent, wait for its process to exit (killed
-/// after a bound), wait (bounded) until `owner.lock` is free, and only then return the slot to Idle. A lock that stays
-/// held leaves the slot Finishing (later starts keep being refused, the safe outcome).
+/// Finishing a run: stop the Tasker without cutting a touch, disconnect the agent, wait for its process to exit, wait
+/// (bounded) until `owner.lock` is free, and only then return the slot to Idle. A lock that stays held leaves the slot
+/// Finishing (later starts keep being refused, the safe outcome).
 ///
-/// The two ways the Tasker is stopped (the handshake of android_input::write_stop_request):
-/// - The stop request was written and a reserved touch finished within the bound (`touch.json` gone): the agent sends
-///   nothing once it sees the request after reserving, so `post_stop` cannot cut a touch.
-/// - The marker outlived the bound, or the request was not written: `post_stop` is never called (the framework's stop
-///   sends UP first and the in-flight click then sends its DOWN, leaving a contact held). The agent child is killed
-///   instead: touches run in this process's controller (the agent calls run_action_direct through the AgentClient),
-///   so a click already handed over finishes whole here and none can start once the agent is gone; disconnecting the
-///   client lets the pending custom action return and the task (an entry node without next nodes) ends by itself. If
-///   it is still running after the bound the slot stays Finishing and keeps waiting, still without `post_stop`.
+/// The stop (the handshake of android_input::write_stop_request, plus the agent's stop pipe, agent_main.py):
+/// - stop.request is written and the stop line sent on the agent's stdin; the agent sends nothing new once it sees
+///   either after reserving, and a gesture in progress lifts early and is confirmed by the agent itself.
+/// - The worker then waits, unbounded, until no touch can be cut: touch.json is gone (then `post_stop`, which can no
+///   longer clear a queued lift), or the run's action returned (the tasker stopped by itself). The agent is never
+///   killed while a touch is reserved: only it can send the UP and confirm it. An agent that died is disconnected so
+///   the task can end.
+/// - The agent is killed after `child_exit` only when no touch is reserved; otherwise the slot stays Finishing and
+///   says why (a restart's recovery boundary handles the marker).
 pub(crate) struct FinishJob {
     slot: Arc<Mutex<SlotInner>>,
     lock_dir: Result<PathBuf, String>,
@@ -1453,15 +1702,6 @@ impl FinishJob {
         }
     }
 
-    /// When stop.request could not be written, kills the agent child now (the worker would otherwise do it only after
-    /// retiring the statistics). A no-op when the request was written or not attempted yet.
-    fn kill_agent_if_unrequested(&self) {
-        if matches!(self.stop_request, Some(Err(_))) {
-            warn!("[android_run] run {}: the stop request was not written; killing the agent now", self.token);
-            kill_agent(&self.agent);
-        }
-    }
-
     fn spawn(self) {
         let name = format!("android-finish-{}", self.token);
         if let Err(e) = std::thread::Builder::new().name(name).spawn(move || self.run()) {
@@ -1490,25 +1730,25 @@ impl FinishJob {
             unfinished,
             stop_request,
         } = self;
-        // The stop request goes out before any statistics I/O (begin_finishing has already written it for a run that
-        // was running).
-        let request = match tasker.as_deref() {
-            Some(t) if t.running() => Some(stop_request.unwrap_or_else(|| publish_stop_request(&lock_dir))),
-            _ => None,
-        };
+        // The stop request and the stop pipe line go out before any statistics I/O (begin_finishing has already sent
+        // both for a run that was running).
+        let tasker_running = tasker.as_deref().is_some_and(|t| t.running());
+        if tasker_running && stop_request.is_none() {
+            let _ = publish_stop_request(&lock_dir);
+            signal_agent_stop(&agent);
+        }
         for task_id in unfinished {
             events.retire(&instance_id, task_id);
         }
-        let mut agent_terminated = false;
-        match (tasker.as_deref(), request) {
-            (Some(tasker), Some(request)) => {
-                let released = match (&request, &lock_dir) {
-                    (Ok(()), Ok(dir)) => wait_for_touch_release(dir, timing),
-                    _ => false,
-                };
-                if released {
-                    info!("[android_run] run {}: stop path post_stop (no touch reserved after the stop request)", token);
-                    Self::mark_settled(&slot, token);
+        match tasker.as_deref() {
+            Some(tasker) if tasker_running => {
+                let settled =
+                    wait_until_settled(&lock_dir, tasker, &agent, client.as_ref(), timing, &*events, &instance_id, token);
+                Self::mark_settled(&slot, token);
+                if settled == Settled::Released && tasker.running() {
+                    // The agent sends nothing once it saw the request or the pipe after reserving, and nothing is
+                    // reserved now: post_stop cannot cut a touch.
+                    info!("[android_run] run {}: stop path post_stop (no touch reserved after the stop)", token);
                     tasker.post_stop();
                     let deadline = Instant::now() + timing.tasker_stop;
                     while tasker.running() && Instant::now() < deadline {
@@ -1518,46 +1758,16 @@ impl FinishJob {
                         warn!("[android_run] the tasker of run {} did not stop in time", token);
                     }
                 } else {
-                    warn!(
-                        "[android_run] run {}: stop path agent-terminated, no post_stop ({})",
-                        token,
-                        if request.is_ok() { "a touch was still reserved" } else { "the stop request was not written" }
-                    );
-                    events.message(&instance_id, AGENT_TERMINATED_AT_STOP);
-                    agent_terminated = true;
-                    kill_agent(&agent);
-                    if let Some(client) = &client {
-                        // Bounds the custom action call the tasker may be waiting in, so the task can end.
-                        disconnect_agent(client);
-                    }
-                    let deadline = Instant::now() + timing.tasker_stop;
-                    while tasker.running() && Instant::now() < deadline {
-                        std::thread::sleep(timing.poll);
-                    }
-                    if tasker.running() {
-                        warn!(
-                            "[android_run] run {}: the tasker is still running after the agent was killed; \
-                             staying in Finishing without post_stop",
-                            token
-                        );
-                        events.message(&instance_id, TASKER_STILL_RUNNING_AT_STOP);
-                        while tasker.running() {
-                            std::thread::sleep(timing.poll);
-                        }
-                    }
-                    info!("[android_run] run {}: the tasker stopped on its own after the agent was killed", token);
-                    Self::mark_settled(&slot, token);
+                    info!("[android_run] run {}: stop path {:?}", token, settled);
                 }
             }
             _ => Self::mark_settled(&slot, token),
         }
         if let Some(client) = client {
-            if !agent_terminated {
-                disconnect_agent(&client);
-            }
+            disconnect_agent(&client);
             drop(client);
         }
-        reap_child(&agent, timing);
+        reap_child(&agent, &lock_dir, timing, &*events, &instance_id);
         drop(tasker);
 
         let deadline = Instant::now() + timing.lock_wait;
@@ -1603,9 +1813,18 @@ impl FinishJob {
     }
 }
 
-/// Waits (bounded) for the agent to exit by itself, then kills and reaps it.
-fn reap_child(agent: &Mutex<Option<Child>>, timing: Timing) {
+/// Waits (bounded) for the agent to exit by itself, then kills and reaps it, but only while no touch is reserved: with
+/// the marker still there it is never killed (the slot stays finishing and the user is told; a restart's recovery
+/// boundary handles the marker). Quitting the client may still kill it (kill_on_exit), after the run settled.
+fn reap_child(
+    agent: &Mutex<Option<Child>>,
+    lock_dir: &Result<PathBuf, String>,
+    timing: Timing,
+    events: &dyn RunEvents,
+    instance_id: &str,
+) {
     let deadline = Instant::now() + timing.child_exit;
+    let mut told = false;
     loop {
         {
             let mut guard = lock_child(agent);
@@ -1616,7 +1835,20 @@ fn reap_child(agent: &Mutex<Option<Child>>, timing: Timing) {
                     return;
                 }
                 Ok(None) if Instant::now() < deadline => {}
-                Ok(None) => break,
+                Ok(None) => {
+                    let reserved = match lock_dir {
+                        Ok(dir) => super::android_input::touch_reserved(dir),
+                        Err(_) => true,
+                    };
+                    if !reserved {
+                        break;
+                    }
+                    if !told {
+                        warn!("[android_run] the agent did not exit and a touch marker remains; not killing it");
+                        events.message(instance_id, AGENT_ALIVE_WITH_MARKER);
+                        told = true;
+                    }
+                }
                 Err(e) => {
                     warn!("[android_run] error waiting for the agent: {}", e);
                     break;
@@ -1659,7 +1891,6 @@ pub fn kill_on_exit(state: &MaaState) {
         }
     };
     if let Some(job) = job {
-        job.kill_agent_if_unrequested();
         job.spawn();
     }
     let deadline = Instant::now() + slot.timing.exit_wait;

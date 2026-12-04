@@ -25,6 +25,8 @@ fn timing() -> Timing {
         lock_wait: Duration::from_millis(400),
         poll: Duration::from_millis(10),
         exit_wait: Duration::from_secs(3),
+        handshake: Duration::from_secs(3),
+        screencap_drain: Duration::from_millis(500),
     }
 }
 
@@ -348,8 +350,10 @@ fn the_slot_reports_to_the_local_statistics_only() {
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
             .join("\n");
+        // The one read of telemetry state is the start gate (telemetry::is_active), which reports nothing.
+        let code = code.replace("super::telemetry::is_active", "");
         for forbidden in [
-            "telemetry",
+            "telemetry::",
             "task_diagnostics",
             "diagnostic_upload",
             "diagnostic_images",
@@ -641,14 +645,21 @@ fn every_operation_on_a_busy_instance_is_refused_with_a_reason() {
             } else if finishing {
                 assert!(reason.contains("收尾"), "{}", reason);
             }
-            // Other instances are not affected.
-            for other in [B, W, M] {
+            // Win32 and MacOS instances are not affected; another Adb instance is (it may address the same emulator
+            // under another serial).
+            for other in [W, M] {
                 assert_eq!(refuse_while_busy(&state, other, op), Ok(()));
             }
+            let reason = refuse_while_busy(&state, B, op).unwrap_err();
+            assert!(op == Op::Screencap && reason == SCREENCAP_HELD || reason.contains("另一个安卓实例"), "{}", reason);
         }
         assert!(enter_connect(&state, A, adb()).is_err());
         assert!(enter_connect(&state, A, macos()).is_err()); // a controller switch too
+        assert!(enter_connect(&state, B, adb()).is_err());
+        assert!(enter_connect(&state, "new", adb()).is_err()); // a new Adb connection while a run holds the slot
+        assert!(enter_connect(&state, "new", macos()).is_ok());
         assert_eq!(state.android_run.connecting(A), 0);
+        assert_eq!(state.android_run.connecting(B), 0);
         assert!(group_running(&state));
     }
     set_phase(&state, Phase::Idle);
@@ -696,9 +707,13 @@ fn no_screencap_is_posted_to_an_instance_while_its_android_run_holds_the_slot() 
         Phase::Finishing { token: 1, instance_id: A.into(), released: false },
     ] {
         set_phase(&state, phase);
-        assert!(screencap_held(&state, A));
-        assert_eq!(post_screencap_impl(&state, A).err().as_deref(), Some(SCREENCAP_HELD));
-        for other in [B, W, M] {
+        // The run's instance and every other Adb instance (it may address the same emulator under another serial).
+        for adb_instance in [A, B] {
+            assert!(screencap_held(&state, adb_instance));
+            assert_eq!(post_screencap_impl(&state, adb_instance).err().as_deref(), Some(SCREENCAP_HELD));
+        }
+        // Native Mac and Win32 capture keep upstream's path and answers.
+        for other in [W, M] {
             assert!(!screencap_held(&state, other));
             assert_eq!(post_screencap_impl(&state, other).err().as_deref(), Some("Controller not connected"));
         }
@@ -1169,7 +1184,7 @@ fn a_touch_released_after_the_stop_request_is_followed_by_post_stop() {
     agent.join().unwrap();
     assert_eq!(order.lock().unwrap().as_slice(), ["request seen", "touch released"]);
     assert_eq!(tasker.post_stops(), [false], "post_stop once, after the marker was gone");
-    assert!(!has_message(&events, AGENT_TERMINATED_AT_STOP));
+    assert!(!has_message(&events, TOUCH_STILL_RESERVED));
     assert_eq!(state.android_run.phase(), Phase::Idle);
     assert!(request(&dir).exists(), "the request stays for the agent until the next start removes it");
     let staged = std::fs::read_dir(input(&dir))
@@ -1179,102 +1194,156 @@ fn a_touch_released_after_the_stop_request_is_followed_by_post_stop() {
     assert_eq!(staged, 0);
 }
 
+/// A stand-in agent that owns a stop pipe like the real one: it records the first line it reads on stdin into
+/// `record` (UTF-8, `\n`), then stays alive for `linger` (an agent that keeps running until it is disconnected).
+fn pipe_agent(record: &Path, linger: &str) -> Child {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg("read line; printf '%s\n' \"$line\" > \"$0\"; sleep \"$1\"")
+        .arg(record)
+        .arg(linger)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn wait_for(what: &str, condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {}", what);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn read_record(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
 #[test]
-fn a_touch_still_reserved_kills_the_agent_and_never_calls_post_stop() {
+fn a_stop_with_down_acknowledged_and_up_pending_waits_for_the_agent_and_never_kills_it() {
     let _serial = serial();
     let (state, dir) = state();
     let events = Arc::new(Recorded::default());
     let tasker = FakeTasker::new(true, marker(&dir));
-    let child = sleeper("30");
+    let record = dir.join("pipe.txt");
+    let child = pipe_agent(&record, "30");
     let pid = child.id();
     running_with(&state, 4, Some(child), &events, &tasker);
-    write(&marker(&dir), "{}\n"); // never released
-    let job = finishing_job(&state, 4);
-    let worker = std::thread::spawn(move || job.run());
-    // touch_wait (0.3 s) runs out, the agent is killed, and the tasker keeps running past tasker_stop (0.2 s).
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !has_message(&events, TASKER_STILL_RUNNING_AT_STOP) {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!alive(pid), "the agent is killed (and reaped) instead of stopping the tasker");
-    assert_eq!(state.android_run.phase(), Phase::Finishing { token: 4, instance_id: A.into(), released: false });
-    assert_eq!(claim(&state, A).err().as_deref(), Some(STILL_FINISHING));
+    write(&marker(&dir), "{}\n"); // DOWN sent and acknowledged; its UP not yet confirmed
+    assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
+    // The stop reached the agent both ways before Stop returned (the pipe line is read asynchronously).
+    assert!(request(&dir).exists());
+    wait_for("the stop line", || read_record(&record).as_deref() == Some("stop\n"));
+    // Well past touch_wait (0.3 s), tasker_stop (0.2 s) and child_exit (1.5 s): still finishing, agent alive, no
+    // post_stop, the user told why.
+    wait_for("the notice", || has_message(&events, TOUCH_STILL_RESERVED));
+    std::thread::sleep(Duration::from_millis(1700));
+    assert!(alive(pid), "the agent is never killed while a touch is reserved");
+    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 4, released: false, .. }));
+    assert!(claim(&state, A).is_err());
     assert!(tasker.post_stops().is_empty());
-    assert!(has_message(&events, AGENT_TERMINATED_AT_STOP));
-    tasker.stop(); // the task ends by itself
-    worker.join().unwrap();
-    assert_eq!(state.android_run.phase(), Phase::Idle);
-    assert!(tasker.post_stops().is_empty());
-    assert!(marker(&dir).exists(), "the marker stays and blocks later touches");
+    // The agent confirms the UP and removes the marker: only now post_stop, then the agent is reaped.
+    std::fs::remove_file(marker(&dir)).unwrap();
+    wait_for_idle(&state);
+    assert_eq!(tasker.post_stops(), [false], "post_stop once, after the marker was gone");
+    assert!(!alive(pid));
 }
 
 #[test]
-fn a_stop_request_that_cannot_be_written_kills_the_agent_and_never_calls_post_stop() {
+fn an_unconfirmed_touch_whose_action_returned_keeps_its_marker_and_its_agent() {
+    let _serial = serial();
+    let (state, dir) = state();
+    let events = Arc::new(Recorded::default());
+    let tasker = FakeTasker::new(true, marker(&dir));
+    let record = dir.join("pipe.txt");
+    let child = pipe_agent(&record, "30");
+    let pid = child.id();
+    running_with(&state, 4, Some(child), &events, &tasker);
+    write(&marker(&dir), "{}\n");
+    let job = finishing_job(&state, 4);
+    let worker = std::thread::spawn(move || job.run());
+    wait_for("the stop line", || read_record(&record).is_some());
+    // The agent's action returns without confirming the lift (it halted and kept the marker): the run settles, but
+    // the agent, which does not exit, is not killed while the marker is there.
+    tasker.stop();
+    wait_for("the notice", || has_message(&events, AGENT_ALIVE_WITH_MARKER));
+    assert!(alive(pid));
+    assert!(tasker.post_stops().is_empty());
+    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 4, .. }));
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) }; // the user restarts; here the stand-in just ends
+    worker.join().unwrap();
+    assert!(marker(&dir).exists(), "the marker stays for the next start's recovery boundary");
+}
+
+#[test]
+fn a_stop_request_that_cannot_be_written_stops_the_agent_through_its_pipe() {
     let _serial = serial();
     let parent = temp_dir();
     write(&parent.join("file"), "");
     let (state, _) = state_in(parent.join("file")); // the input directory is not creatable: its parent is a file
     let events = Arc::new(Recorded::default());
     let tasker = FakeTasker::new(true, parent.join("touch.json"));
-    let child = sleeper("30");
-    let pid = child.id();
+    let record = parent.join("pipe.txt");
+    let child = pipe_agent(&record, "0");
     running_with(&state, 4, Some(child), &events, &tasker);
-    let job = finishing_job(&state, 4);
-    let stopper = {
-        let tasker = tasker.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            tasker.stop();
-        })
-    };
-    job.run();
-    stopper.join().unwrap();
-    assert!(!alive(pid));
-    assert!(tasker.post_stops().is_empty());
-    assert!(has_message(&events, AGENT_TERMINATED_AT_STOP));
+    apply_task_event(&state, 4, "Tasker.Task.Starting", r#"{"task_id":11}"#);
+    let seen = Arc::new(RetireSeesRequest { request: parent.join("stop.request"), seen: Mutex::default() });
+    lock(&state.android_run.inner).run.as_mut().unwrap().events = Arc::clone(&seen) as Arc<dyn RunEvents>;
+    tasker.gate.store(false, Ordering::SeqCst); // the worker is held at its first step
+    assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
+    assert!(seen.seen.lock().unwrap().is_empty(), "no statistics I/O before Stop returned");
+    // The pipe line was written inside Stop; the stand-in reads it, records it and exits by itself (not killed).
+    wait_for("the stop line", || read_record(&record).as_deref() == Some("stop\n"));
+    tasker.gate.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    tasker.stop(); // the action returns once it saw the stop
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lock(&state.android_run.inner).worker.is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(tasker.post_stops().is_empty(), "never post_stop while the reservation cannot be read");
     // owner.lock cannot be checked there either: the slot stays finishing (safe).
     assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 4, .. }));
 }
 
 #[test]
-fn a_stop_whose_request_cannot_be_written_kills_the_agent_before_it_returns() {
+fn quitting_with_down_acknowledged_and_up_pending_waits_for_the_lift_and_keeps_an_unconfirmed_marker() {
     let _serial = serial();
+    // The UP is confirmed 0.3 s after the stop: the exit waits for it, then post_stop, then the agent goes.
     let (state, dir) = state();
     let events = Arc::new(Recorded::default());
     let tasker = FakeTasker::new(true, marker(&dir));
-    tasker.gate.store(false, Ordering::SeqCst); // the worker is held at its first step
-    let child = sleeper("30");
-    let pid = child.id();
-    running_with(&state, 7, Some(child), &events, &tasker);
-    apply_task_event(&state, 7, "Tasker.Task.Starting", r#"{"task_id":11}"#);
-    apply_task_event(&state, 7, "Tasker.Task.Starting", r#"{"task_id":12}"#);
-    let seen = Arc::new(RetireSeesRequest { request: request(&dir), seen: Mutex::default() });
-    lock(&state.android_run.inner).run.as_mut().unwrap().events = Arc::clone(&seen) as Arc<dyn RunEvents>;
-    // The staging file cannot be written (a directory has its name) while the input directory stays writable.
-    std::fs::create_dir_all(input(&dir).join(format!("stop.request.{}.tmp", std::process::id()))).unwrap();
-    assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
-    assert!(!alive(pid), "the agent is killed (and reaped) inside Stop");
-    assert!(!request(&dir).exists());
-    assert!(seen.seen.lock().unwrap().is_empty(), "no statistics I/O before Stop returned");
-    tasker.gate.store(true, Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(100));
-    tasker.stop(); // the task ends by itself once the agent is gone
-    wait_for_idle(&state);
-    assert_eq!(*seen.seen.lock().unwrap(), [false, false]);
-    assert!(tasker.post_stops().is_empty(), "never post_stop without the handshake");
-}
-
-#[test]
-fn quitting_while_running_takes_the_safe_stop_and_waits_until_no_touch_can_be_cut() {
-    let _serial = serial();
-    // A touch stays reserved; the task ends by itself 0.6 s after the agent is gone.
-    let (state, dir) = state();
-    let events = Arc::new(Recorded::default());
-    let tasker = FakeTasker::new(true, marker(&dir));
-    let child = sleeper("30");
+    let record = dir.join("pipe.txt");
+    let child = pipe_agent(&record, "30");
     let pid = child.id();
     running_with(&state, 4, Some(child), &events, &tasker);
+    write(&marker(&dir), "{}\n");
+    let releaser = {
+        let (marker, record) = (marker(&dir), record.clone());
+        std::thread::spawn(move || {
+            wait_for("the stop line", || read_record(&record).is_some());
+            assert!(alive(pid), "the agent is alive while its touch is reserved");
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(&marker).unwrap();
+        })
+    };
+    let started = Instant::now();
+    kill_on_exit(&state);
+    let waited = started.elapsed();
+    releaser.join().unwrap();
+    assert!(waited >= Duration::from_millis(300), "returned after {:?}, before the lift was confirmed", waited);
+    assert!(waited < timing().exit_wait, "{:?}", waited);
+    wait_for_idle(&state);
+    assert_eq!(tasker.post_stops(), [false]);
+    assert!(!alive(pid));
+
+    // The action returns 0.6 s after the stop with the lift unconfirmed: the exit waits for that, then ends the
+    // agent; the marker stays for the next start.
+    let (state, dir) = self::state();
+    let tasker = FakeTasker::new(true, marker(&dir));
+    let child = pipe_agent(&dir.join("pipe.txt"), "30");
+    let pid = child.id();
+    running_with(&state, 5, Some(child), &events, &tasker);
     write(&marker(&dir), "{}\n");
     let stopper = {
         let tasker = tasker.clone();
@@ -1287,40 +1356,44 @@ fn quitting_while_running_takes_the_safe_stop_and_waits_until_no_touch_can_be_cu
     kill_on_exit(&state);
     let waited = started.elapsed();
     stopper.join().unwrap();
-    assert!(waited >= Duration::from_millis(550), "returned after {:?}, before the tasker stopped", waited);
+    assert!(waited >= Duration::from_millis(550), "{:?}", waited);
     assert!(waited < timing().exit_wait, "{:?}", waited);
     assert!(tasker.post_stops().is_empty());
-    assert!(!alive(pid));
-    assert!(request(&dir).exists());
-    wait_for_idle(&state);
+    assert!(!alive(pid), "the exit ends the agent once its action returned");
+    assert!(marker(&dir).exists());
 
-    // No touch reserved: the cooperative stop, and the exit then kills the agent rather than leaving it behind.
-    let (state, dir) = self::state();
-    let tasker = FakeTasker::new(false, marker(&dir)); // keeps "running" after post_stop
-    let child = sleeper("30");
-    let pid = child.id();
-    running_with(&state, 5, Some(child), &events, &tasker);
-    let started = Instant::now();
-    kill_on_exit(&state);
-    assert!(started.elapsed() < timing().exit_wait);
-    assert!(!alive(pid));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while tasker.post_stops().is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(tasker.post_stops(), [false]);
-    tasker.stop();
-    wait_for_idle(&state);
-
-    // The tasker never stops: the exit proceeds after exit_wait, still without post_stop.
+    // Neither happens within exit_wait (the longest gesture cap plus its confirmation): the exit proceeds and ends
+    // the agent; the marker stays; never post_stop.
     let (state, dir) = self::state();
     let tasker = FakeTasker::new(true, marker(&dir));
-    running_with(&state, 6, Some(sleeper("30")), &events, &tasker);
+    let child = pipe_agent(&dir.join("pipe.txt"), "30");
+    let pid = child.id();
+    running_with(&state, 6, Some(child), &events, &tasker);
     write(&marker(&dir), "{}\n");
     let started = Instant::now();
     kill_on_exit(&state);
     assert!(started.elapsed() >= timing().exit_wait);
+    assert!(!alive(pid));
     assert!(tasker.post_stops().is_empty());
+    assert!(marker(&dir).exists());
+    tasker.stop();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lock(&state.android_run.inner).worker.is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // No touch reserved: the cooperative stop, and the exit then ends the agent rather than leaving it behind.
+    let (state, dir) = self::state();
+    let tasker = FakeTasker::new(false, marker(&dir)); // keeps "running" after post_stop
+    let child = sleeper("30");
+    let pid = child.id();
+    running_with(&state, 7, Some(child), &events, &tasker);
+    let started = Instant::now();
+    kill_on_exit(&state);
+    assert!(started.elapsed() < timing().exit_wait);
+    assert!(!alive(pid));
+    wait_for("post_stop", || !tasker.post_stops().is_empty());
+    assert_eq!(tasker.post_stops(), [false]);
     tasker.stop();
     wait_for_idle(&state);
 }
@@ -1699,7 +1772,9 @@ fn every_hook_is_macos_only_and_sits_where_it_dispatches() {
     assert_hook(function_body(state_rs, "pub fn get_all_states_impl("), "let android_running = super::android_run::running_instance(", None, Some("state.instances.lock()"));
     assert_hook(lib_rs, "commands::android_input::clear_at_startup(&data_dir);", Some("app_config.load_config(&data_dir);"), None);
     assert_eq!(lib_rs.matches("commands::android_run::kill_on_exit(&state);").count(), 2);
-    assert_hook(screenshot, "let should_screencap = should_screencap\n                && !crate::commands::android_run::screencap_held(", Some("if should_exit {"), Some("if should_screencap {"));
+    assert_hook(screenshot, "let android_hold = crate::commands::android_run::screencap_hold(", Some("if should_exit {"), Some("if should_screencap {"));
+    assert_hook(screenshot, "let should_screencap = should_screencap && android_hold.is_some();", Some("let android_hold"), Some("if should_screencap {"));
+    assert_hook(screenshot, "drop(android_hold);", Some("ctrl.post_screencap()"), Some("tokio::time::sleep(tokio::time::Duration::from_millis(min_interval_ms)).await"));
 
     // The HTTP interface reaches the same functions: /tasks/run → run_task_impl, /tasks/start → start_tasks_impl, and
     // its stop, connect, resource, click and screenshot routes the hooked *_impl functions.
@@ -1720,6 +1795,185 @@ fn every_hook_is_macos_only_and_sits_where_it_dispatches() {
     ] {
         assert!(web.contains(call), "{}", call);
     }
+}
+
+// ----------------------------------------------------------------------------
+// Review round 1: telemetry gate, agent handshake, last batch status, screencap passes, reserved env keys
+// ----------------------------------------------------------------------------
+
+#[test]
+fn no_android_run_starts_while_upstream_telemetry_is_active() {
+    let _serial = serial();
+    let (state, dir) = state_with(temp_dir(), |slot| slot.with_telemetry(|| true));
+    assert_eq!(claim(&state, A).err().as_deref(), Some(TELEMETRY_ACTIVE));
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    // Nothing was taken: the device lock is free.
+    assert!(crate::commands::android_input::take_device_lock(&dir.join("maanikki-android.lock")).unwrap().is_some());
+    // The production gate is telemetry::is_active (not initialised in unit tests).
+    assert!(!(AndroidRunSlot::default().telemetry_active)());
+    let source = include_str!("../android_run.rs");
+    assert!(source.contains("telemetry_active: super::telemetry::is_active,"));
+}
+
+/// A connect that blocks until the test ends (a handshake that never comes).
+fn never_connects() -> impl FnOnce() -> Result<(), String> + Send + 'static {
+    || {
+        std::thread::sleep(Duration::from_secs(5));
+        Err("closed".to_string())
+    }
+}
+
+#[test]
+fn an_agent_that_exits_before_connecting_ends_the_start_and_frees_the_slot() {
+    let _serial = serial();
+    let (state, dir, counts) = counted_state();
+    let claimed = claim(&state, A).unwrap();
+    let mut child = std::process::Command::new("sh").arg("-c").arg("exit 3").spawn().unwrap();
+    let started = Instant::now();
+    let error = connect_agent(&state, claimed.token, &mut child, never_connects()).unwrap_err();
+    assert!(started.elapsed() < timing().handshake, "ended by the child's exit, not the bound");
+    assert!(error.starts_with("安卓 agent 未能启动："), "{}", error);
+    assert!(error.contains('3'), "{}", error);
+    drop(claimed); // what start_owned's error return does
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    assert_eq!(counts(), (1, 1), "the App Nap guard ended");
+    assert!(crate::commands::android_input::take_device_lock(&dir.join("maanikki-android.lock")).unwrap().is_some());
+    drop(claim(&state, A).unwrap()); // a second start can claim
+}
+
+#[test]
+fn a_stop_during_the_handshake_ends_the_start_at_once_and_a_second_start_claims() {
+    let _serial = serial();
+    let (state, _dir) = state();
+    let claimed = claim(&state, A).unwrap();
+    let token = claimed.token;
+    let mut child = sleeper("30"); // alive, never connects
+    let pid = child.id();
+    let stopper = {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
+        })
+    };
+    let started = Instant::now();
+    let error = connect_agent(&state, token, &mut child, never_connects()).unwrap_err();
+    stopper.join().unwrap();
+    assert_eq!(error, CANCELLED);
+    assert!(started.elapsed() < timing().handshake);
+    assert!(!alive(pid), "the agent that never connected is ended");
+    drop(claimed);
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    drop(claim(&state, A).unwrap());
+}
+
+#[test]
+fn a_handshake_that_never_comes_is_bounded() {
+    let _serial = serial();
+    let (state, _dir) = state();
+    let claimed = claim(&state, A).unwrap();
+    let mut child = sleeper("30");
+    let pid = child.id();
+    let started = Instant::now();
+    let error = connect_agent(&state, claimed.token, &mut child, never_connects()).unwrap_err();
+    assert!(started.elapsed() >= timing().handshake);
+    assert!(error.contains("3 秒内没有连上"), "{}", error);
+    assert!(!alive(pid));
+    drop(claimed);
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    // A connection is passed through, and a failed connect ends the start with its reason.
+    let claimed = claim(&state, A).unwrap();
+    let mut child = sleeper("30");
+    assert_eq!(connect_agent(&state, claimed.token, &mut child, || Ok(7)), Ok(7));
+    let _ = child.kill();
+    let _ = child.wait();
+    let mut child = sleeper("30");
+    let error = connect_agent(&state, claimed.token, &mut child, || Err::<(), _>("refused".to_string())).unwrap_err();
+    assert!(error.contains("refused"), "{}", error);
+}
+
+#[test]
+fn the_last_batch_keeps_its_task_status_after_the_run_until_the_next_batch() {
+    let _serial = serial();
+    let (state, _dir) = state();
+    let events = Arc::new(Recorded::default());
+    let (result, _) = claim(&state, A).unwrap().commit(handles(None, &events), |instance| {
+        let run = &mut instance.task_run_state;
+        run.pending_task_ids = vec![11, 12];
+        run.mappings.insert(11, "x".into());
+        run.mappings.insert(12, "y".into());
+        run.statuses.insert("x".into(), "pending".into());
+        run.statuses.insert("y".into(), "pending".into());
+        Ok(vec![(11, "a".into()), (12, "b".into())])
+    });
+    assert_eq!(result, Ok(vec![11, 12]));
+    let token = match state.android_run.phase() {
+        Phase::Running { token, .. } => token,
+        other => panic!("{:?}", other),
+    };
+    apply_task_event(&state, token, "Tasker.Task.Succeeded", r#"{"task_id":11}"#);
+    let (_, job) = apply_task_event(&state, token, "Tasker.Task.Failed", r#"{"task_id":12}"#);
+    job.unwrap().run();
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    // The worker retired the run; its ids still answer, others go on to upstream's lookup.
+    assert!(matches!(task_status(&state, A, 11), Some(TaskStatus::Succeeded)));
+    assert!(matches!(task_status(&state, A, 12), Some(TaskStatus::Failed)));
+    assert!(task_status(&state, A, 99).is_none());
+    assert!(task_status(&state, B, 11).is_none());
+    assert!(task_status(&state, W, 11).is_none());
+    // The next batch replaces it.
+    let (result, _) = claim(&state, A).unwrap().commit(handles(None, &events), |_| Ok(vec![(21, "c".into())]));
+    assert!(result.is_ok());
+    stop_if_busy(&state, A);
+    wait_for_idle(&state);
+    assert!(task_status(&state, A, 11).is_none());
+}
+
+#[test]
+fn a_claim_waits_for_a_screencap_already_allowed_and_refuses_when_one_never_ends() {
+    let _serial = serial();
+    let (state, _dir) = state();
+    let pass = screencap_hold(&state, A).expect("idle: allowed");
+    let dropper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(pass);
+    });
+    let started = Instant::now();
+    let claimed = claim(&state, A).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(90), "the claim waited for the screencap");
+    dropper.join().unwrap();
+    // While the run holds the slot, no pass for any Adb instance; desktop instances still get theirs.
+    assert!(screencap_hold(&state, A).is_none());
+    assert!(screencap_hold(&state, B).is_none());
+    assert!(screencap_hold(&state, M).is_some());
+    drop(claimed);
+    // A pass that is never dropped: the claim gives up after the bound, takes nothing, and says why.
+    let stuck = screencap_hold(&state, A).unwrap();
+    assert_eq!(claim(&state, A).err().as_deref(), Some(SCREENCAP_IN_FLIGHT));
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    drop(stuck);
+    drop(claim(&state, A).unwrap());
+}
+
+#[test]
+fn a_request_cannot_set_the_slots_own_environment() {
+    let envs = HashMap::from([
+        ("PI_CONTROLLER".to_string(), "{}".to_string()),
+        ("PI_MAANIKKI_DATA_OVERLAY".to_string(), "/elsewhere".to_string()),
+        ("MAANIKKI_DATA_DIR".to_string(), "/elsewhere".to_string()),
+        (STOP_PIPE_ENV.to_string(), "no".to_string()),
+        ("PI_MAANIKKI_RUN_PLAN".to_string(), "[]".to_string()),
+    ]);
+    let passed: Vec<&str> = request_pi_envs(&envs).into_iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(passed, ["PI_CONTROLLER", "PI_MAANIKKI_RUN_PLAN"]);
+    let source = include_str!("../android_run.rs");
+    assert!(source.contains(".env(STOP_PIPE_ENV, STOP_PIPE_STDIN)"));
+    assert!(source.contains(".stdin(Stdio::piped())"));
+    // The agent's side of the pipe uses the same names.
+    let agent_main = read_repo(&["agent", "android", "agent_main.py"]);
+    assert_eq!(python_strings(&agent_main, "STOP_PIPE_ENV"), [STOP_PIPE_ENV]);
+    assert_eq!(python_strings(&agent_main, "STOP_PIPE_STDIN"), [STOP_PIPE_STDIN]);
+    assert_eq!(python_strings(&agent_main, "STOP_LINE"), [STOP_LINE]);
 }
 
 // ----------------------------------------------------------------------------
