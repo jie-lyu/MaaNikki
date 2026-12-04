@@ -21,6 +21,20 @@
 - **进度**：见设计文档第 5 节的步骤表；每一步落地后在这里加一行。
   - P1（接缝）：`agent/main.py` 的分流、`agent/android_dispatch.py`（先查主机再解析，深嵌套的 JSON 按格式不对处理）、空壳 `agent/android/agent_main.py`（还不注册任何动作，`start_up` 失败就退出）、检查工具和它们自己的测试（`scripts/test_android_check_tools.py`）、fork 工作流。Codex 第一轮 13 条：10 条立即修已修（其中第 1 条的 `env_remove` 在第二轮被证明会改变原生 Mac 的行为，已撤回，改记风险 R7），R6（Windows 包多出不执行的安卓文件）和两条只涉及构造输入的扫描盲点记录（UID 扫描对不带标签、无 BOM 的 UTF-16 里的拒绝名单数字不查；已跟踪的符号链接按工作区读）。
 
+### 接手 P2 的人先看（第十二任，2026-12-04）
+
+P2 是整个移植里唯一会改变触摸怎么发出去的一步（协调者：「这里是要小心的地方」），正常审查，三轮加一次窄审。下面是第十二任读旧代码时整理的，省得重新摸。
+
+- **要搬的东西在哪**（旧分支 `android-emulator`，只读，用 `git show android-emulator:<路径>` 或 `orange-spider` 工作目录）：
+  - `agent/host/__init__.py` 第 90–390 行：`UnsupportedInput`、`DeviceUnreachable`、`InputUnconfirmed`、`DeviceInputState`（整个类）、`take_owner_lock`、`android_user_stop`、`device_input()` → `agent/android/device.py`。`device_input()` 只在客户端给了数据目录时才有根（旧代码看 `app_paths.DATA_ROOT_ENV`；上游对应的是 `MAANIKKI_DATA_DIR`，见 `client_config.data_dir`），没有就是 `None`，不能回落到安装目录。
+  - `agent/daily/runtime.py` 的 `Runtime` 类：安卓走的路径是 `stopped`、`_stopped_now`、`check_focus`、`pause`、`invalidate_frame`、`observe`/`frame`、`log`、`evidence`、`diagnostic`、`action`（安卓分支：`_movement`、`_not_after`、`check_touch_fields`、`source_frame` 必须有、`touch_point`）、`_dispatch_touch`、`_record_confirm_elapsed`、`gesture`、`_device_touch_released`、`escape`、`leave_page`、`_touch_key`、`_fresh_device_frame`、`_recognizer_on`、`_frame_still_valid`、`_release_touch`、`_report_held_contact`、`_halt_unconfirmed`、`key`（字符串 → `_touch_key`）、`hold`（安卓上拒绝）、`capture`/`_capture`（安卓分支：`device_input().claim()`、焦点纪元、触摸快照、`completed_capture`、`mark_if_unchanged`）、`_sessionless_target`、`_device_focus_now`、`_device_focus_ready`、`validate_frame`、`ensure_frame`、`input_text`（安卓上拒绝）、`run`（安卓上拒绝子任务）。常量 `GESTURE_ACTION`、`TOUCH_KEY_ATTEMPTS`、`RELEASE_READS`、`MIN_READ_S`，模块级 `_android_dispatch`。安卓上恒为假的分支（窗口输入、悬停、16:9 修正、后台模式）在 `AndroidRuntime` 里直接去掉，逐条写进对照。
+  - `agent/task_control.py` 的 `ForegroundSession`：安卓用到的是 `stopped`（`input_unconfirmed`、`_frame_failure`、轮询缓存）、`notify`（`message_override`）、`validate_frame`、`bump_generation`、`_wait_until`（焦点丢失时暂停、恢复，安卓的三处 `android_user_stop`）、`wait` 的前台路径（安卓的失去焦点模式恒为「暂停」，不拉回游戏、不发 Alt）、`window_closed`。还有 `message_override` 和 `TaskTime.sleep_for`（上游的 `task_time` 找的是上游的会话，安卓会话里要自己的暂停感知睡眠）。
+  - `agent/registration.py` 的安卓部分：`_print_exc`/`_android_redacted`（UID 打码）、`_android_stopped`（用户停止不算失败，除非有未确认的触摸）、开始提示。
+  - 旧栈里安卓的「输入对象」是旧 `ForegroundInput` 包着 `connect_target()` 给的 `AndroidTarget`；上游的 `ForegroundInput` 会去绑 macOS 窗口，不能用，安卓会话要自己的输入门（`check(require_foreground)`、`foreground()`、`release()`、`stopped`）。
+- **测试**：旧测试的骨架在 `scripts/test_android_backend.py` 开头（`FakeShellController`、`android_run()`、`FreshAndroidState`、`SETTLED` 等）。它们 patch 的是 `host.*` 和 `daily.runtime`，要改成 `android.device`、`android.runtime`。`test_android_isolation.py`（设计 2.3）在 P2 写：子进程、假控制器把每条路径走一遍，再看 `sys.modules`。
+- **P2 不做的**：页面和任务模块（`mailbox` 等，P4）、资源和工具（P3）、客户端（P5）。`agent/android/agent_main.py` 的 `ACTION_MODULES` 在 P2 只加只读检查需要的（如果 P2 搬了 `check.py`），否则留空。
+- **对照的写法**：设计第 5 节要求 `AndroidRuntime` 的每个方法和旧 `Runtime` 走安卓的那条路逐行对照，两处有意的不同（点击后不再 `unhover`，文字输入加截止时间——后者属于 P4 的 `pages.py`，P2 只要 `AndroidRuntime` 能接受截止时间）单列。
+
 ## 旧分支的工作记录（`android-emulator`，截至 2026-12-04）
 
 **2026-12-01：已与上游 v0.9.38（游戏 3.0）同步；HUD 上鸭子和四个快捷入口的点击已有正面检查（审过），设备会话 2 的普查可以开始；各任务的页面按 3.0 重新拟合并审过之前，设备上仍不跑安卓任务，用到小地图的点击仍不放开。见交接的第一条更新和「点 HUD 之前的正面检查」。**

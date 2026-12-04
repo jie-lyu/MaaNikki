@@ -65,7 +65,11 @@ import importlib.util, json, os, re, sys, traceback, unittest
 path, out, root = sys.argv[1], sys.argv[2], sys.argv[3]
 outcomes = {}
 subtest_counts = {}
+started = set()
 class Recorder(unittest.TextTestResult):
+    def startTest(self, test):
+        super().startTest(test)
+        started.add(test.id())
     def _put(self, test, value):
         outcomes[test.id()] = value
     def addSuccess(self, test):
@@ -110,7 +114,10 @@ except BaseException as error:
     while current is not None and id(current) not in seen_errors:
         seen_errors.add(id(current))
         chain.append(type(current).__name__ + ": " + str(current))
-        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+        if current.__cause__ is not None:
+            current = current.__cause__
+        else:
+            current = None if current.__suppress_context__ else current.__context__
     detail = " ".join(" <- ".join(chain).replace("\\", "/").split())
     clean_root = os.path.abspath(root).replace("\\", "/")
     if clean_root:
@@ -119,7 +126,9 @@ except BaseException as error:
     status = 2
 else:
     result = unittest.TextTestRunner(resultclass=Recorder, verbosity=0, stream=sys.stderr).run(suite)
-    executed = result.testsRun - sum(1 for test, _ in result.skipped if getattr(test, "test_case", None) is None)
+    # Cases that started and were not skipped as a whole (a skipped class fixture is no case that started).
+    whole_skips = {test.id() for test, _ in result.skipped if getattr(test, "test_case", None) is None}
+    executed = len(started - whole_skips)
     outcomes["<file>"] = "ran:%d" % executed
     status = 0 if result.wasSuccessful() else 1
 with open(out, "w", encoding="ascii") as handle:
