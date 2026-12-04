@@ -376,6 +376,9 @@ struct SlotInner {
     /// The instance and task ids of the last committed Android batch: maa_get_task_status answers them from the
     /// instance's task states until the next batch replaces them (the run's Tasker never was on the instance).
     last_batch: Option<(String, HashSet<i64>)>,
+    /// The token and task ids a user stop cancelled (posted, no end callback yet): their terminal task callbacks are
+    /// not forwarded to the UI (no 未完成 for work the user cancelled). Replaced by the next committed batch.
+    cancelled: Option<(u64, HashSet<i64>)>,
 }
 
 impl SlotInner {
@@ -541,13 +544,13 @@ impl AndroidRunSlot {
 // The hooks in the shared functions
 // ============================================================================
 
-/// start_tasks_impl's entry branch: whether this start belongs to the slot (the instance's bound controller is Adb).
-pub fn diverts(state: &MaaState, instance_id: &str) -> bool {
-    state.instances.lock().is_ok_and(|instances| {
-        instances
-            .get(instance_id)
-            .is_some_and(|instance| matches!(instance.controller_config, Some(ControllerConfig::Adb { .. })))
-    })
+/// start_tasks_impl's entry branch: Some(the instance's start generation) when this start belongs to the slot (the
+/// instance's bound controller is Adb). The claim compares the generation: a Stop (or anything else that moves the
+/// generation, as upstream's stop does) between this selection and the claim refuses the start, nothing posted.
+pub fn divert(state: &MaaState, instance_id: &str) -> Option<u64> {
+    let instances = state.instances.lock().ok()?;
+    let instance = instances.get(instance_id)?;
+    matches!(instance.controller_config, Some(ControllerConfig::Adb { .. })).then_some(instance.start_generation)
 }
 
 /// start_tasks_impl's one-task-group-at-a-time rule counts the slot as a running group while it is busy for any
@@ -760,6 +763,8 @@ pub fn task_status(state: &MaaState, instance_id: &str, task_id: i64) -> Option<
         return None;
     }
     Some(match status.map(String::as_str) {
+        // Left idle by a user stop (stop_unfinished): cancelled, not failed.
+        Some("idle") => TaskStatus::Cancelled,
         Some("pending") => TaskStatus::Pending,
         Some("running") => TaskStatus::Running,
         Some("succeeded") => TaskStatus::Succeeded,
@@ -912,6 +917,7 @@ pub async fn start(
     app: tauri::AppHandle,
     maa_state: &Arc<MaaState>,
     instance_id: String,
+    generation: u64,
     tasks: Vec<TaskConfig>,
     tcp_compat_mode: bool,
     pi_envs: Option<HashMap<String, String>>,
@@ -919,7 +925,7 @@ pub async fn start(
 ) -> Result<Vec<i64>, String> {
     let claimed = match batch_refusal(&tasks, pi_envs.as_ref(), reset_state) {
         Some(reason) => Err(reason),
-        None => claim(maa_state, &instance_id),
+        None => claim_at(maa_state, &instance_id, Some(generation)),
     };
     let app_for_output = app.clone();
     let result = match claimed {
@@ -993,8 +999,11 @@ async fn start_owned(
         let sink_id = instance_id.clone();
         tasker
             .add_sink(move |msg, detail| {
+                let forward = !cancelled_task_end(&sink_state, token, msg, detail);
                 on_tasker_event(&sink_state, &sink_app, &sink_id, token, msg, detail);
-                super::utils::emit_callback_event(&sink_app, msg, detail);
+                if forward {
+                    super::utils::emit_callback_event(&sink_app, msg, detail);
+                }
             })
             .map_err(|e| e.to_string())?;
         let ctx_app = app.clone();
@@ -1055,6 +1064,7 @@ async fn start_owned(
         job.spawn();
     }
     if result.is_ok() {
+        spawn_run_watch(Arc::clone(&state), token);
         super::utils::emit_state_changed(&app, &instance_id, "task-started");
     }
     // The run's resource stays alive with the Tasker bound to it (the slot holds the Tasker); this handle can go.
@@ -1131,7 +1141,6 @@ fn spawn_agent(
 
     let mut args = launch.args.clone();
     args.push(socket_id);
-    info!("[android_run] spawning the agent: {:?} {:?} in {}", launch.exec, args, launch.cwd.display());
     let mut cmd = Command::new(&launch.exec);
     cmd.args(&args)
         .current_dir(&launch.cwd)
@@ -1162,6 +1171,15 @@ fn spawn_agent(
 
     let log_path = Arc::new(super::android_input::agent_log_dir(data_dir).join(format!("agent-{}.log", child.id())));
     let log_file: Arc<Mutex<Option<std::fs::File>>> = Arc::new(Mutex::new(None));
+    // The launch itself (executable, arguments with the socket identifier, directory) is logged with the agent's own
+    // output, never through info! into the client log under debug/ (P5 review round 3, finding 8).
+    info!("[android_run] agent started (pid {})", child.id());
+    append_agent_log(
+        &log_path,
+        &log_file,
+        "launch",
+        &format!("{:?} {:?} in {}", launch.exec, args, launch.cwd.display()),
+    );
     if let Some(stdout) = child.stdout.take() {
         spawn_output_reader(stdout, "stdout", Arc::clone(&log_path), Arc::clone(&log_file));
     }
@@ -1239,6 +1257,21 @@ pub(crate) fn connect_agent<T: Send + 'static>(
     outcome
 }
 
+/// Appends one line to the agent's log file (created with its directory on the first line).
+fn append_agent_log(path: &Path, file: &Mutex<Option<std::fs::File>>, stream: &str, line: &str) {
+    let Ok(mut guard) = file.lock() else { return };
+    if guard.is_none() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        *guard = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
+    }
+    if let Some(file) = guard.as_mut() {
+        let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let _ = writeln!(file, "{} [{}] {}", timestamp, stream, line.trim_end());
+    }
+}
+
 /// Copies one output stream of the agent into its log file (created on the first line), and nowhere else.
 fn spawn_output_reader(
     stream: impl std::io::Read + Send + 'static,
@@ -1253,20 +1286,7 @@ fn spawn_output_reader(
             buffer.clear();
             match reader.read_until(b'\n', &mut buffer) {
                 Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    let line = String::from_utf8_lossy(&buffer);
-                    let Ok(mut guard) = file.lock() else { break };
-                    if guard.is_none() {
-                        if let Some(dir) = path.parent() {
-                            let _ = std::fs::create_dir_all(dir);
-                        }
-                        *guard = std::fs::OpenOptions::new().create(true).append(true).open(path.as_ref()).ok();
-                    }
-                    if let Some(file) = guard.as_mut() {
-                        let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-                        let _ = writeln!(file, "{} [{}] {}", timestamp, name, line.trim_end());
-                    }
-                }
+                Ok(_) => append_agent_log(&path, &file, name, &String::from_utf8_lossy(&buffer)),
             }
         }
     });
@@ -1277,49 +1297,73 @@ fn spawn_output_reader(
 /// owner.lock can be taken right now (and is released at once), and the host-unique device lock can be taken (it is
 /// kept until the slot is Idle again). Then a stale stop request is removed (no agent of this data directory runs:
 /// the slot is idle and the lock free). Synchronous; the start calls it before any wait.
+#[cfg(test)]
 fn claim(state: &Arc<MaaState>, instance_id: &str) -> Result<StartClaim, String> {
+    claim_at(state, instance_id, None)
+}
+
+/// `generation`: the instance's start generation when start_tasks_impl selected this start (divert); a different one
+/// now means a Stop came in between, and the start is refused as cancelled.
+fn claim_at(state: &Arc<MaaState>, instance_id: &str, generation: Option<u64>) -> Result<StartClaim, String> {
     let slot = &state.android_run;
-    let mut inner = lock(&slot.inner);
-    if inner.closed {
-        return Err(QUITTING.to_string());
-    }
-    if (slot.telemetry_active)() {
-        return Err(TELEMETRY_ACTIVE.to_string());
-    }
-    slot.heal(&mut inner);
-    match &inner.phase {
-        Phase::Idle => {}
-        phase if phase.instance_id() != Some(instance_id) => return Err(BUSY_OTHER_INSTANCE.to_string()),
-        Phase::Finishing { .. } => return Err(STILL_FINISHING.to_string()),
-        _ => return Err(ALREADY_RUNNING.to_string()),
-    }
-    if inner.connecting.get(instance_id).is_some_and(|count| *count > 0) {
-        return Err(STILL_CONNECTING.to_string());
-    }
-    // Slot lock → instances lock: a connection stays counted until it published its controller (enter_connect), so
-    // this sees the connection the run will use.
-    {
-        let instances = state.instances.lock().map_err(|e| e.to_string())?;
-        let instance = instances.get(instance_id).ok_or("Instance not found")?;
-        (slot.connection_check)(instance)?;
-        // Upstream's rule, which the diverted start skips: one task group at a time, whichever instance runs it.
-        if instances.values().any(|other| other.tasker.as_ref().is_some_and(|t| t.running())) {
-            return Err(OTHER_GROUP_RUNNING.to_string());
+    let claim = {
+        let mut inner = lock(&slot.inner);
+        if inner.closed {
+            return Err(QUITTING.to_string());
         }
-    }
-    let dir = slot.lock_dir()?;
-    match super::android_input::owner_lock_free(&dir) {
-        Ok(true) => {}
-        Ok(false) => return Err(OWNER_LOCK_BUSY.to_string()),
-        Err(e) => return Err(format!("无法检查安卓模拟器的输入锁：{}", e)),
-    }
-    let device_lock = match super::android_input::take_device_lock(&slot.device_lock_path) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Err(DEVICE_BUSY.to_string()),
-        Err(e) => return Err(format!("无法独占安卓模拟器：{}", e)),
+        if (slot.telemetry_active)() {
+            return Err(TELEMETRY_ACTIVE.to_string());
+        }
+        slot.heal(&mut inner);
+        match &inner.phase {
+            Phase::Idle => {}
+            phase if phase.instance_id() != Some(instance_id) => return Err(BUSY_OTHER_INSTANCE.to_string()),
+            Phase::Finishing { .. } => return Err(STILL_FINISHING.to_string()),
+            _ => return Err(ALREADY_RUNNING.to_string()),
+        }
+        if inner.connecting.get(instance_id).is_some_and(|count| *count > 0) {
+            return Err(STILL_CONNECTING.to_string());
+        }
+        // Slot lock → instances lock: a connection stays counted until it published its controller (enter_connect),
+        // so this sees the connection the run will use.
+        {
+            let instances = state.instances.lock().map_err(|e| e.to_string())?;
+            let instance = instances.get(instance_id).ok_or("Instance not found")?;
+            if generation.is_some_and(|selected| selected != instance.start_generation) {
+                info!("[android_run] the start on {} was stopped before its claim", instance_id);
+                return Err(CANCELLED.to_string());
+            }
+            (slot.connection_check)(instance)?;
+            // Upstream's rule, which the diverted start skips: one task group at a time, whichever instance runs it.
+            if instances.values().any(|other| other.tasker.as_ref().is_some_and(|t| t.running())) {
+                return Err(OTHER_GROUP_RUNNING.to_string());
+            }
+        }
+        let dir = slot.lock_dir()?;
+        match super::android_input::owner_lock_free(&dir) {
+            Ok(true) => {}
+            Ok(false) => return Err(OWNER_LOCK_BUSY.to_string()),
+            Err(e) => return Err(format!("无法检查安卓模拟器的输入锁：{}", e)),
+        }
+        let device_lock = match super::android_input::take_device_lock(&slot.device_lock_path) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Err(DEVICE_BUSY.to_string()),
+            Err(e) => return Err(format!("无法独占安卓模拟器：{}", e)),
+        };
+        super::android_input::clear_stop_request(&dir)?;
+        inner.device_lock = Some(device_lock);
+        // From here to the run's retirement the process is not napped (activity.rs): the swipes' 10 ms steps run in it.
+        inner.activity = Some((slot.begin_activity)());
+        inner.next_token += 1;
+        let token = inner.next_token;
+        // Starting from here: every Adb dispatch hook (screencap passes included) refuses this and every other Adb
+        // instance, a Stop cancels this start, and another start is refused.
+        inner.phase = Phase::Starting { token, instance_id: instance_id.to_string(), cancelled: false };
+        StartClaim { state: Arc::clone(state), instance_id: instance_id.to_string(), token }
     };
-    // A screencap that passed its check before this claim is sent before the run begins (screencap_hold): passes are
-    // only handed out under the slot lock, held here, and their holders need no slot lock to finish.
+    // An Adb screencap that passed its check before Starting is posted before the run goes on (screencap_gate). Waited
+    // for without the slot lock (P5 review round 3, finding 7): native Mac and Win32 status and Stop never wait here.
+    // Dropping the claim on refusal returns the slot to Idle and releases the device lock and the App Nap guard.
     let deadline = Instant::now() + slot.timing.screencap_drain;
     while slot.screencaps_in_flight.load(Ordering::SeqCst) > 0 {
         if Instant::now() >= deadline {
@@ -1327,14 +1371,10 @@ fn claim(state: &Arc<MaaState>, instance_id: &str) -> Result<StartClaim, String>
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    super::android_input::clear_stop_request(&dir)?;
-    inner.device_lock = Some(device_lock);
-    // From here to the run's retirement the process is not napped (activity.rs): the swipes' 10 ms steps run in it.
-    inner.activity = Some((slot.begin_activity)());
-    inner.next_token += 1;
-    let token = inner.next_token;
-    inner.phase = Phase::Starting { token, instance_id: instance_id.to_string(), cancelled: false };
-    Ok(StartClaim { state: Arc::clone(state), instance_id: instance_id.to_string(), token })
+    if claim.cancelled() {
+        return Err(CANCELLED.to_string());
+    }
+    Ok(claim)
 }
 
 /// The production connection check: the bound controller is Adb, does not wait for a reconnect after a stop (no
@@ -1406,6 +1446,7 @@ impl StartClaim {
                 inner.progress =
                     RunProgress { posted: ids.clone(), names: posted.into_iter().collect(), ..RunProgress::default() };
                 inner.last_batch = Some((self.instance_id.clone(), ids.iter().copied().collect()));
+                inner.cancelled = None;
                 (Ok(ids), None)
             }
             // Every post was refused (e.g. the emulator went away): an error, so the start is not reported as a success.
@@ -1435,6 +1476,58 @@ impl Drop for StartClaim {
     }
 }
 
+pub const AGENT_DIED: &str = "安卓 agent 意外退出";
+
+/// Watches the agent child for the whole Running phase of run `token` (P5 review round 3, finding 4): an agent that
+/// dies mid-run may leave the tasker waiting forever for a custom action's reply, with no terminal callback. When the
+/// child has exited while the run is still Running under this token, the run is failed and finished as the run's own
+/// end (not a user stop): the finishing worker disconnects the client so the pending call returns, keeps the touch
+/// marker rule (an outstanding marker stays for the next recovery boundary), and frees the slot, the device lock and
+/// the App Nap guard. Ends by itself once the run is no longer Running under this token.
+pub(crate) fn spawn_run_watch(state: Arc<MaaState>, token: u64) {
+    let spawned = std::thread::Builder::new().name(format!("android-run-watch-{}", token)).spawn(move || loop {
+        std::thread::sleep(state.android_run.timing.poll);
+        if !watch_run_once(&state, token) {
+            return;
+        }
+    });
+    if let Err(e) = spawned {
+        warn!("[android_run] could not start the agent watch of run {}: {}", token, e);
+    }
+}
+
+/// One look at run `token`'s agent: false when there is nothing more to watch (the run is not Running under this token,
+/// or its agent died and the run is now finishing).
+fn watch_run_once(state: &MaaState, token: u64) -> bool {
+    let slot = &state.android_run;
+    let (job, events, instance_id, status) = {
+        let mut inner = lock(&slot.inner);
+        let instance_id = match &inner.phase {
+            Phase::Running { token: current, instance_id } if *current == token => instance_id.clone(),
+            _ => return false,
+        };
+        let status = match inner.run.as_mut().and_then(|run| run.child.as_mut()).map(|child| child.try_wait()) {
+            Some(Ok(Some(status))) => status.to_string(),
+            Some(Err(e)) => format!("无法查看 agent 进程（{}）", e),
+            Some(Ok(None)) | None => return true,
+        };
+        let events = inner.run.as_ref().map(|run| Arc::clone(&run.events));
+        let job = begin_finishing(slot, &mut inner, token, "tasks-completed", false);
+        if let Ok(mut instances) = state.instances.lock() {
+            if let Some(instance) = instances.get_mut(&instance_id) {
+                fail_unfinished(instance);
+            }
+        }
+        (job, events, instance_id, status)
+    };
+    warn!("[android_run] run {}: the agent exited while running ({})", token, status);
+    if let Some(events) = events {
+        events.message(&instance_id, &format!("{}：{}，这一轮已结束。详情见 logs/android/agent/。", AGENT_DIED, status));
+    }
+    job.spawn();
+    false
+}
+
 // ============================================================================
 // Callbacks
 // ============================================================================
@@ -1449,6 +1542,22 @@ pub(crate) enum Applied {
     Finished { task_id: i64, succeeded: bool, all_done: bool },
     /// The internal post_stop (MaaTaskerPostStop) ended: the rest fail, the run finishes.
     Aborted,
+}
+
+/// Whether a callback is the end (Tasker.Task.Succeeded/Failed) of a task this run's user stop cancelled: not
+/// forwarded to the UI. Tasks that ended before the stop were never in the set, so their callbacks went out.
+pub(crate) fn cancelled_task_end(state: &MaaState, token: u64, message: &str, details: &str) -> bool {
+    if message != "Tasker.Task.Succeeded" && message != "Tasker.Task.Failed" {
+        return false;
+    }
+    let Some(task_id) = serde_json::from_str::<serde_json::Value>(details)
+        .ok()
+        .and_then(|parsed| parsed.get("task_id").and_then(|id| id.as_i64()))
+    else {
+        return false;
+    };
+    let inner = lock(&state.android_run.inner);
+    inner.cancelled.as_ref().is_some_and(|(owner, ids)| *owner == token && ids.contains(&task_id))
 }
 
 fn on_tasker_event(
@@ -1634,6 +1743,11 @@ fn begin_finishing(
         .take()
         .unwrap_or_else(|| RunHandles { tasker: None, client: None, child: None, events: Arc::new(NoEvents) });
     let request = publish_stop_request(&slot.lock_dir());
+    if user_stop {
+        let progress = &inner.progress;
+        let cancelled = progress.posted.iter().copied().filter(|id| !progress.finished.contains(id)).collect();
+        inner.cancelled = Some((token, cancelled));
+    }
     let unfinished = inner.progress.take_unfinished();
     let mut job = FinishJob::new(slot, inner, token, instance_id, handles, kind, unfinished, Some(request));
     job.user_stop = user_stop;
@@ -1705,19 +1819,19 @@ fn wait_until_settled(
     let started = Instant::now();
     let (mut told, mut disconnected) = (false, false);
     loop {
+        if !disconnected && child_exited(agent) {
+            warn!("[android_run] run {}: the agent has exited; disconnecting so the task can end", token);
+            if let Some(client) = client {
+                disconnect_agent(client);
+            }
+            disconnected = true;
+        }
         let reserved = touch_reserved_or_unknown(lock_dir);
         if may_release && !reserved {
             return Settled::Released;
         }
         if !tasker.running() {
             return Settled::ActionReturned;
-        }
-        if !disconnected && child_exited(agent) {
-            warn!("[android_run] run {}: the agent exited with a touch reserved; disconnecting so the task can end", token);
-            if let Some(client) = client {
-                disconnect_agent(client);
-            }
-            disconnected = true;
         }
         if !told && started.elapsed() >= timing.touch_wait {
             warn!("[android_run] run {}: waiting for the agent (touch reserved: {})", token, reserved);

@@ -661,11 +661,12 @@ pub async fn start_tasks_impl(
     // Android emulator (macOS only): an Adb instance's start belongs to the Android run slot, which admits it and
     // builds its own resource and agent launch (android_run.rs); nothing below runs for it.
     #[cfg(target_os = "macos")]
-    if super::android_run::diverts(maa_state, &instance_id) {
+    if let Some(generation) = super::android_run::divert(maa_state, &instance_id) {
         return super::android_run::start(
             app,
             maa_state,
             instance_id,
+            generation,
             tasks,
             tcp_compat_mode,
             pi_envs,

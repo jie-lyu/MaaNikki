@@ -164,6 +164,9 @@ pub enum TaskStatus {
     Running,
     Succeeded,
     Failed,
+    /// Android emulator (macOS only): a task the user stopped before it ended (android_run.rs)
+    #[cfg(target_os = "macos")]
+    Cancelled,
 }
 
 /// 任务运行状态（后端管理，作为单一真相来源）

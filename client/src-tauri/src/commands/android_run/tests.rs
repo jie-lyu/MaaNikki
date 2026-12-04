@@ -201,6 +201,7 @@ fn running(state: &Arc<MaaState>, token: u64, child: Option<Child>, events: &Arc
         names: HashMap::from([(11, "邮箱领取".to_string()), (12, "安卓检查".to_string())]),
         ..RunProgress::default()
     };
+    inner.last_batch = Some((A.to_string(), HashSet::from([11, 12]))); // as commit records it
 }
 
 fn status(state: &MaaState, selected: &str) -> String {
@@ -216,6 +217,17 @@ fn wait_for_idle(state: &MaaState) {
     while state.android_run.phase() != Phase::Idle {
         assert!(Instant::now() < deadline, "still {:?}", state.android_run.phase());
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Idle, and the worker's last event recorded: the worker publishes Idle, releases the slot, then emits its
+/// state change, so a list read right after Idle could miss it.
+fn wait_for_idle_and(state: &MaaState, events: &Recorded, last: &str) {
+    wait_for_idle(state);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while events.kinds().last().map(String::as_str) != Some(last) {
+        assert!(Instant::now() < deadline, "no {} event: {:?}", last, events.kinds());
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -935,17 +947,21 @@ fn a_user_stop_while_running_leaves_the_unfinished_tasks_idle_and_finishes() {
     let _serial = serial();
     let (state, _dir) = state();
     let events = Arc::new(Recorded::default());
-    running(&state, 9, Some(sleeper("0.3")), &events);
+    let dir = state.android_run.data_dir().unwrap();
+    let tasker = FakeTasker::new(true, marker(&dir));
+    tasker.gate.store(false, Ordering::SeqCst); // the worker is held in Finishing until the gate opens
+    running_with(&state, 9, None, &events, &tasker);
     apply_task_event(&state, 9, "Tasker.Task.Succeeded", r#"{"task_id":11}"#);
     apply_task_event(&state, 9, "Tasker.Task.Starting", r#"{"task_id":12}"#);
     assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
     // A user stop is no failure (P5 review round 2, finding 6): the stopped task is idle and the run has no result.
     assert_eq!((status(&state, "x"), status(&state, "y")), ("succeeded".to_string(), "idle".to_string()));
     assert_eq!(overall(&state), None);
-    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 9, .. } | Phase::Idle));
+    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 9, .. }));
     assert_eq!(stop_if_busy(&state, A), Some(Ok(()))); // idempotent while finishing
-    assert!(claim(&state, A).is_err());
-    wait_for_idle(&state);
+    assert_eq!(claim(&state, A).err().as_deref(), Some(STILL_FINISHING));
+    tasker.gate.store(true, Ordering::SeqCst);
+    wait_for_idle_and(&state, &events, "task-stopped");
     // Task 11 ended through its own callback; task 12 was running and is retired from the statistics once.
     assert_eq!(events.kinds(), ["retire 12", "task-stopped"]);
     // Nothing of the slot's for another instance, or once idle: the shared code handles it.
@@ -962,7 +978,7 @@ fn a_task_that_never_started_is_never_in_the_statistics() {
     running(&state, 3, None, &events);
     apply_task_event(&state, 3, "Tasker.Task.Starting", r#"{"task_id":11}"#);
     assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
-    wait_for_idle(&state);
+    wait_for_idle_and(&state, &events, "task-stopped");
     assert_eq!(stop_if_busy(&state, A), None);
     assert_eq!(apply_task_event(&state, 3, "Tasker.Task.Failed", r#"{"task_id":11}"#).0, Applied::Ignored);
     assert_eq!(events.kinds(), ["retire 11", "task-stopped"]);
@@ -972,7 +988,7 @@ fn a_task_that_never_started_is_never_in_the_statistics() {
     let events = Arc::new(Recorded::default());
     running(&state, 4, None, &events);
     assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
-    wait_for_idle(&state);
+    wait_for_idle_and(&state, &events, "task-stopped");
     assert_eq!(events.kinds(), ["task-stopped"]);
 
     // A run whose tasks all end through their callbacks retires nothing extra.
@@ -985,28 +1001,44 @@ fn a_task_that_never_started_is_never_in_the_statistics() {
     assert_eq!(events.kinds(), ["tasks-completed"]);
 }
 
+/// A stand-in agent that exits once `release` exists (the test decides when, no timing involved).
+fn released_agent(release: &Path) -> Child {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg("while [ ! -e \"$0\" ]; do sleep 0.01; done")
+        .arg(release)
+        .spawn()
+        .unwrap()
+}
+
 #[test]
 fn finishing_ends_only_after_the_agent_exited_and_owner_lock_is_free() {
     let _serial = serial();
-    let (state, dir) = state();
+    let (state, dir) = state_with(temp_dir(), |mut slot| {
+        slot.timing.child_exit = Duration::from_secs(30); // the agent is never killed here: it exits when released
+        slot.timing.lock_wait = Duration::from_secs(30);
+        slot
+    });
     let events = Arc::new(Recorded::default());
     let holder = hold_lock(&dir);
-    running(&state, 4, Some(sleeper("0.3")), &events);
+    let release = dir.join("release");
+    let child = released_agent(&release);
+    let pid = child.id();
+    running(&state, 4, Some(child), &events);
     let job = finishing_job(&state, 4);
-    let started = Instant::now();
     let worker = std::thread::spawn(move || job.run());
-    // The agent (sleeper) lives ~0.3 s and the lock stays held: Finishing throughout.
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 4, .. }));
-    assert!(group_running(&state));
+    // The agent is alive and owner.lock held: Finishing, however long this takes.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(alive(pid));
+    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 4, released: false, .. }));
+    // The agent exits; the lock is still held: still Finishing.
+    write(&release, "");
+    wait_for("the agent's exit", || !alive(pid));
+    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 4, released: false, .. }));
+    assert!(!worker.is_finished());
+    // owner.lock is released: Idle.
     drop(holder);
     worker.join().unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(300), "the agent's exit was awaited");
-    // The worker saw the lock free within its bound (Idle), or, on a slow host, the next check heals the slot.
-    if state.android_run.phase() != Phase::Idle {
-        assert!(matches!(state.android_run.phase(), Phase::Finishing { released: true, .. }));
-        assert!(!group_running(&state));
-    }
     assert_eq!(state.android_run.phase(), Phase::Idle);
 }
 
@@ -1503,7 +1535,7 @@ fn a_start_is_refused_while_any_task_group_runs() {
     // The diverted start keeps upstream's one-group-at-a-time rule (checked in the claim, under the slot lock). No
     // native tasker in unit tests, so this checks the rule's text and its place in the claim.
     let source = include_str!("../android_run.rs");
-    let claim_fn = &source[source.find("fn claim(").unwrap()..];
+    let claim_fn = &source[source.find("fn claim_at(").unwrap()..];
     let claim_fn = &claim_fn[..claim_fn.find("\n}\n").unwrap()];
     assert!(claim_fn.contains("other.tasker.as_ref().is_some_and(|t| t.running())"));
     assert!(claim_fn.contains("OTHER_GROUP_RUNNING"));
@@ -1609,9 +1641,9 @@ fn start_hooks_never_divert_or_refuse_a_desktop_start() {
     let (state, _dir) = state();
     assert!(!group_running(&state));
     for id in [W, M, "missing"] {
-        assert!(!diverts(&state, id), "{}", id);
+        assert!(divert(&state, id).is_none(), "{}", id);
     }
-    assert!(diverts(&state, A));
+    assert!(divert(&state, A).is_some());
     {
         let instances = state.instances.lock().unwrap();
         for id in [W, M] {
@@ -1623,7 +1655,7 @@ fn start_hooks_never_divert_or_refuse_a_desktop_start() {
     }
     with_and_without_an_android_run(|state| {
         for id in [W, M] {
-            assert!(!diverts(state, id));
+            assert!(divert(state, id).is_none());
         }
     });
 }
@@ -1755,7 +1787,7 @@ fn every_hook_is_macos_only_and_sits_where_it_dispatches() {
     let screenshot = include_str!("../../screenshot_service.rs");
 
     let start = function_body(maa_agent, "pub async fn start_tasks_impl(");
-    assert_hook(start, "if super::android_run::diverts(", None, Some("let reconnect_config"));
+    assert_hook(start, "if let Some(generation) = super::android_run::divert(", None, Some("let reconnect_config"));
     assert_hook(start, "super::android_run::refuse_desktop_bind(instance)?;", Some("debug!(\"[start_tasks] Instance found"), Some("instance.stop_in_progress = false;"));
     assert_eq!(start.matches("super::android_run::group_running(maa_state)").count(), 2);
     assert_hook(function_body(maa_agent, "pub fn stop_agent_impl("), "if let Some(result) = super::android_run::stop_if_busy(", None, Some("let (clients, children)"));
@@ -1946,67 +1978,99 @@ fn in_flight(state: &MaaState) -> usize {
     state.android_run.screencaps_in_flight.load(Ordering::SeqCst)
 }
 
+/// A state whose claims wait long for screencap passes (no drain bound is reached in these tests).
+fn long_drain_state() -> (Arc<MaaState>, PathBuf) {
+    state_with(temp_dir(), |mut slot| {
+        slot.timing.screencap_drain = Duration::from_secs(30);
+        slot
+    })
+}
+
+/// Starts a claim of A on its own thread and returns once it is draining (its Starting is published while it waits
+/// for the passes, without the slot lock).
+fn claim_in_background(state: &Arc<MaaState>) -> std::thread::JoinHandle<Result<u64, String>> {
+    let claimer = {
+        let state = Arc::clone(state);
+        std::thread::spawn(move || claim(&state, A).map(|claimed| {
+            let token = claimed.token;
+            std::mem::forget(claimed); // keep the slot Starting for the test
+            token
+        }))
+    };
+    wait_for("the claim's drain", || matches!(state.android_run.phase(), Phase::Starting { .. }));
+    claimer
+}
+
 #[test]
 fn a_claim_waits_for_a_screencap_already_allowed_and_refuses_when_one_never_ends() {
     let _serial = serial();
-    let (state, _dir) = state();
+    let (state, _dir) = long_drain_state();
     let adb_pass = pass(screencap_gate(&state, A, true));
-    let dropper = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        drop(adb_pass);
-    });
-    let started = Instant::now();
-    let claimed = claim(&state, A).unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(90), "the claim waited for the screencap");
-    dropper.join().unwrap();
-    // While the run holds the slot, no Adb instance gets a screencap; desktop instances are free, without a pass.
+    let claimer = claim_in_background(&state);
+    // While it drains: Starting, no new Adb pass for any Adb instance, desktop instances free without a pass.
     assert!(matches!(screencap_gate(&state, A, true), ScreencapGate::Held));
     assert!(matches!(screencap_gate(&state, B, true), ScreencapGate::Held));
     assert!(matches!(screencap_gate(&state, M, true), ScreencapGate::Free));
-    assert_eq!(in_flight(&state), 0);
-    drop(claimed);
-    // An Adb pass that is never dropped: the claim gives up after the bound, takes nothing, and says why.
+    assert_eq!(in_flight(&state), 1);
+    assert!(!claimer.is_finished(), "the claim waits for the screencap");
+    drop(adb_pass);
+    let token = claimer.join().unwrap().unwrap();
+    assert_eq!(state.android_run.phase(), Phase::Starting { token, instance_id: A.into(), cancelled: false });
+    set_phase(&state, Phase::Idle);
+    lock(&state.android_run.inner).to_idle();
+
+    // An Adb pass that is never dropped: the claim gives up after the bound, keeps nothing, and says why.
+    let (state, dir) = self::state(); // the default test bound (500 ms)
     let stuck = pass(screencap_gate(&state, A, true));
     assert_eq!(claim(&state, A).err().as_deref(), Some(SCREENCAP_IN_FLIGHT));
     assert_eq!(state.android_run.phase(), Phase::Idle);
+    assert!(crate::commands::android_input::take_device_lock(&dir.join("maanikki-android.lock")).unwrap().is_some());
     drop(stuck);
     drop(claim(&state, A).unwrap());
 }
 
 #[test]
-fn native_capture_never_waits_on_or_delays_an_android_claim() {
+fn native_capture_status_and_stop_never_wait_on_an_android_claims_drain() {
     let _serial = serial();
-    use crate::commands::maa_core::post_screencap_impl;
-    let (state, _dir) = state();
+    use crate::commands::maa_core::{post_screencap_impl, stop_task_impl};
+    let (state, _dir) = long_drain_state();
     // A round that sends nothing takes no pass, even for an Adb instance.
     assert!(matches!(screencap_gate(&state, A, false), ScreencapGate::Free));
     assert_eq!(in_flight(&state), 0);
-    // An Adb screencap is in flight; a claim drains it (holding the slot lock) until the pass is dropped at 300 ms.
+    // An Adb screencap is in flight; a claim drains it.
     let adb_pass = pass(screencap_gate(&state, B, true));
-    let claimer = {
-        let state = Arc::clone(&state);
-        std::thread::spawn(move || {
-            let started = Instant::now();
-            let claimed = claim(&state, A);
-            (claimed.map(|c| c.token).map_err(|e| e), started.elapsed())
-        })
-    };
-    std::thread::sleep(Duration::from_millis(100)); // the claim is draining now
+    let claimer = claim_in_background(&state);
+    // Every native call returns while the claim is still draining (the pass is still held, so it cannot have ended).
     for desktop in [W, M] {
-        let started = Instant::now();
         assert!(matches!(screencap_gate(&state, desktop, true), ScreencapGate::Free));
         assert_eq!(post_screencap_impl(&state, desktop).err().as_deref(), Some("Controller not connected"));
         assert!(refuse_while_busy(&state, desktop, Op::LoadResource).is_ok());
-        assert!(started.elapsed() < Duration::from_millis(100), "{} waited {:?}", desktop, started.elapsed());
+        assert!(!reports_running(&state, desktop));
+        assert_eq!(stop_if_busy(&state, desktop), None);
+        assert_eq!(stop_task_impl(&state, desktop), Ok(())); // upstream's stop, reached without waiting
     }
+    assert!(!claimer.is_finished(), "the native calls returned during the drain");
     assert_eq!(in_flight(&state), 1, "only the Adb screencap holds a pass");
-    std::thread::sleep(Duration::from_millis(200));
     drop(adb_pass);
-    let (claimed, waited) = claimer.join().unwrap();
-    assert!(claimed.is_ok(), "{:?}", claimed);
-    assert!(waited >= Duration::from_millis(250));
-    stop_if_busy(&state, A);
-    wait_for_idle(&state);
+    assert!(claimer.join().unwrap().is_ok());
+    lock(&state.android_run.inner).to_idle();
+}
+
+#[test]
+fn a_stop_during_the_claims_drain_cancels_the_start() {
+    let _serial = serial();
+    let (state, dir) = long_drain_state();
+    let adb_pass = pass(screencap_gate(&state, B, true));
+    let claimer = {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || claim(&state, A).map(|claimed| claimed.token))
+    };
+    wait_for("the claim's drain", || matches!(state.android_run.phase(), Phase::Starting { .. }));
+    assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
+    drop(adb_pass);
+    assert_eq!(claimer.join().unwrap().err().as_deref(), Some(CANCELLED));
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    assert!(crate::commands::android_input::take_device_lock(&dir.join("maanikki-android.lock")).unwrap().is_some());
 }
 
 #[test]
@@ -2106,6 +2170,143 @@ fn a_request_cannot_set_the_slots_own_environment() {
     assert_eq!(python_strings(&agent_main, "STOP_PIPE_ENV"), [STOP_PIPE_ENV]);
     assert_eq!(python_strings(&agent_main, "STOP_PIPE_STDIN"), [STOP_PIPE_STDIN]);
     assert_eq!(python_strings(&agent_main, "STOP_LINE"), [STOP_LINE]);
+}
+
+// ----------------------------------------------------------------------------
+// Review round 3: stop before the claim, cancelled results, launch log, the agent watch
+// ----------------------------------------------------------------------------
+
+#[test]
+fn a_stop_between_the_divert_and_the_claim_refuses_the_start() {
+    let _serial = serial();
+    use crate::commands::maa_core::stop_task_impl;
+    let (state, _dir) = state();
+    // start_tasks_impl selected the Adb start; the slot is still idle when the user stops (upstream's stop path).
+    let generation = divert(&state, A).unwrap();
+    assert_eq!(stop_task_impl(&state, A), Ok(()));
+    assert_eq!(claim_at(&state, A, Some(generation)).err().as_deref(), Some(CANCELLED));
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    // Without a stop in between the claim goes ahead; a new selection after the stop does too.
+    let generation = divert(&state, A).unwrap();
+    drop(claim_at(&state, A, Some(generation)).unwrap());
+    // The hook hands the selection's generation to the slot.
+    let maa_agent = include_str!("../maa_agent.rs");
+    let call = &maa_agent[maa_agent.find("return super::android_run::start(").unwrap()..];
+    assert!(call[..call.find(".await").unwrap()].contains("generation,"));
+    assert!(include_str!("../android_run.rs").contains("None => claim_at(maa_state, &instance_id, Some(generation)),"));
+}
+
+#[test]
+fn cancelled_tasks_answer_cancelled_and_their_end_callbacks_stay_out_of_the_ui() {
+    let _serial = serial();
+    let (state, dir) = state();
+    let events = Arc::new(Recorded::default());
+    let tasker = FakeTasker::new(true, marker(&dir));
+    tasker.gate.store(false, Ordering::SeqCst); // keep the run finishing while the late callbacks arrive
+    running_with(&state, 7, None, &events, &tasker);
+    let end = |task: i64, message: &str| cancelled_task_end(&state, 7, message, &format!(r#"{{"task_id":{}}}"#, task));
+    apply_task_event(&state, 7, "Tasker.Task.Succeeded", r#"{"task_id":11}"#);
+    assert!(!end(11, "Tasker.Task.Succeeded"), "a task that ended before the stop is forwarded");
+    apply_task_event(&state, 7, "Tasker.Task.Starting", r#"{"task_id":12}"#);
+    assert_eq!(stop_if_busy(&state, A), Some(Ok(())));
+    // The cancelled task's end is not forwarded; the one that completed before the stop still is; other messages too.
+    assert!(end(12, "Tasker.Task.Failed"));
+    assert!(end(12, "Tasker.Task.Succeeded"));
+    assert!(!end(11, "Tasker.Task.Succeeded"));
+    assert!(!end(12, "Node.Action.Failed"));
+    assert!(!cancelled_task_end(&state, 6, "Tasker.Task.Failed", r#"{"task_id":12}"#), "another token's");
+    // maa_get_task_status: explicit results, not Failed for the cancelled one.
+    assert!(matches!(task_status(&state, A, 11), Some(TaskStatus::Succeeded)));
+    assert!(matches!(task_status(&state, A, 12), Some(TaskStatus::Cancelled)));
+    tasker.gate.store(true, Ordering::SeqCst);
+    wait_for_idle_and(&state, &events, "task-stopped");
+    assert!(matches!(task_status(&state, A, 12), Some(TaskStatus::Cancelled)));
+    // The next batch replaces the cancellation.
+    let (result, _) = claim(&state, A).unwrap().commit(handles(None, &events), |_| Ok(vec![(31, "c".into())]));
+    assert!(result.is_ok());
+    assert!(!cancelled_task_end(&state, 7, "Tasker.Task.Failed", r#"{"task_id":12}"#));
+    stop_if_busy(&state, A);
+    wait_for_idle(&state);
+    // The forwarding check sits in the tasker sink in front of the UI event.
+    let source = include_str!("../android_run.rs");
+    assert!(source.contains("let forward = !cancelled_task_end(&sink_state, token, msg, detail);"));
+}
+
+#[test]
+fn the_slots_launch_details_go_to_the_agent_log_not_the_client_log() {
+    let source = include_str!("../android_run.rs");
+    let spawn = &source[source.find("fn spawn_agent(").unwrap()..];
+    let spawn = &spawn[..spawn.find("\n}\n").unwrap()];
+    // The client log (info!/warn! → debug/mxu-tauri.log) gets the pid only; the arguments go to the agent log.
+    for line in spawn.lines().filter(|line| line.contains("info!(") || line.contains("warn!(")) {
+        assert!(!line.contains("args") && !line.contains("launch."), "{}", line);
+    }
+    assert!(spawn.contains("append_agent_log(\n        &log_path,\n        &log_file,\n        \"launch\","));
+    // append_agent_log writes UTF-8 lines under the agent log directory.
+    let dir = temp_dir();
+    let path = crate::commands::android_input::agent_log_dir(&dir).join("agent-1.log");
+    let file = Mutex::new(None);
+    append_agent_log(&path, &file, "launch", "python [\"./agent/main.py\", \"socket\"] in /x\n");
+    drop(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.ends_with("[launch] python [\"./agent/main.py\", \"socket\"] in /x\n"), "{}", text);
+}
+
+#[test]
+fn an_agent_that_exits_mid_run_ends_the_run_failed_and_frees_the_slot() {
+    let _serial = serial();
+    let (state, dir, counts) = counted_state();
+    let events = Arc::new(Recorded::default());
+    let claimed = claim(&state, A).unwrap();
+    let token = claimed.token;
+    let release = dir.join("release");
+    let child = released_agent(&release);
+    let (result, _) = claimed.commit(handles(Some(child), &events), |instance| {
+        let run = &mut instance.task_run_state;
+        run.pending_task_ids = vec![11];
+        run.mappings.insert(11, "x".into());
+        run.statuses.insert("x".into(), "pending".into());
+        Ok(vec![(11, "a".into())])
+    });
+    assert_eq!(result, Ok(vec![11]));
+    spawn_run_watch(Arc::clone(&state), token);
+    apply_task_event(&state, token, "Tasker.Task.Starting", r#"{"task_id":11}"#);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(state.android_run.phase(), Phase::Running { token, instance_id: A.into() });
+    write(&release, ""); // the agent dies with the task's reply outstanding
+    wait_for_idle_and(&state, &events, "tasks-completed");
+    assert_eq!(status(&state, "x"), "failed");
+    assert_eq!(overall(&state).as_deref(), Some("Failed"));
+    assert!(events.kinds().iter().any(|kind| kind.starts_with(&format!("message: {}：", AGENT_DIED))));
+    assert!(events.kinds().contains(&"retire 11".to_string()));
+    // The slot, the device lock and the App Nap guard are free: a second start claims.
+    assert_eq!(counts(), (1, 1));
+    drop(claim(&state, A).unwrap());
+
+    // A marker left by the dead agent stays for the next recovery boundary.
+    let (state, dir) = self::state();
+    let events = Arc::new(Recorded::default());
+    let claimed = claim(&state, A).unwrap();
+    let token = claimed.token;
+    let child = std::process::Command::new("sh").arg("-c").arg("exit 9").spawn().unwrap();
+    let (result, _) = claimed.commit(handles(Some(child), &events), |_| Ok(vec![(11, "a".into())]));
+    assert!(result.is_ok());
+    write(&marker(&dir), "{}\n");
+    spawn_run_watch(Arc::clone(&state), token);
+    wait_for_idle_and(&state, &events, "tasks-completed");
+    assert!(events.kinds().iter().any(|kind| kind.contains(AGENT_DIED) && kind.contains('9')), "{:?}", events.kinds());
+    assert!(marker(&dir).exists());
+
+    // A run that ends normally stops its watch (nothing happens after it).
+    let (state, _dir) = self::state();
+    let events = Arc::new(Recorded::default());
+    running(&state, 3, Some(sleeper("30")), &events);
+    spawn_run_watch(Arc::clone(&state), 3);
+    apply_task_event(&state, 3, "Tasker.Task.Succeeded", r#"{"task_id":11}"#);
+    let (_, job) = apply_task_event(&state, 3, "Tasker.Task.Succeeded", r#"{"task_id":12}"#);
+    job.unwrap().run();
+    assert_eq!(overall(&state).as_deref(), Some("Succeeded"));
+    assert!(!events.kinds().iter().any(|kind| kind.contains(AGENT_DIED)));
 }
 
 // ----------------------------------------------------------------------------
