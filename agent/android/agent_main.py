@@ -2,8 +2,8 @@
 
 It mirrors upstream's ``main()`` for what is host-level (worker thread caps, the framework log directory, the
 parent-exit watchdog, the AgentServer lifecycle) and leaves out what belongs to the desktop game window (16:9
-window handoff and restore, task HUDs). Only the actions in ``ACTION_MODULES`` are registered. At exit (also after a
-refused socket or the parent's exit) one line of android.isolation's check goes to stderr, the agent log.
+window handoff and restore, task HUDs). Only the actions in ``ACTION_MODULES`` are registered. However it ends, one
+line of android.isolation's check goes to stderr, the agent log (main; the parent watchdog before its teardown).
 """
 from __future__ import annotations
 
@@ -73,12 +73,15 @@ def parent_exited(shut_down, *, grace=PARENT_EXIT_GRACE_S, exit_process=os._exit
     forced.daemon = True
     forced.start()
     try:
+        from android.isolation import report_isolation
+        report_isolation()  # the exit's isolation line, before the teardown (bounded; main's own then writes nothing)
+    except Exception:
+        pass
+    try:
         shut_down()
     except Exception:
         pass
     finally:
-        from android.isolation import log_isolation
-        log_isolation()  # the exit's isolation check, in the agent log (never raises)
         try:
             sys.stdout.flush()
             sys.stderr.flush()
@@ -142,6 +145,20 @@ def start_stop_pipe_watch(environ=None, stream=None, watch=watch_stop_pipe, on_s
 
 
 def main(argv=None) -> int:
+    """The Android agent: _main, with the process's isolation line (android.isolation.report_isolation, at most once
+    per process) written however it ends: a return (a missing socket, a refused one, a normal end), an exception at
+    startup or a raising shut-down. The parent watchdog writes it before its own teardown instead."""
+    try:
+        return _main(argv)
+    finally:
+        try:
+            from android.isolation import report_isolation
+            report_isolation()
+        except Exception:
+            pass
+
+
+def _main(argv=None) -> int:
     argv = sys.argv if argv is None else argv
     if len(argv) < 2:
         print("Usage: python main.py <socket_id>")
@@ -176,15 +193,12 @@ def main(argv=None) -> int:
     start_parent_watch(AgentServer.shut_down)
     # The client's stop pipe (only when the client's run slot started this process).
     start_stop_pipe_watch()
-    from android.isolation import log_isolation
     if not AgentServer.start_up(socket_id):
         print("AgentServer failed to start.")
-        log_isolation()
         return 1
     cap_loaded_maafw_opencv(2)
     try:
         AgentServer.join()
     finally:
         AgentServer.shut_down()
-        log_isolation()  # at exit: whether a forbidden upstream module was loaded (android.isolation)
     return 0

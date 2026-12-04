@@ -385,7 +385,7 @@ class ChildRunTests(unittest.TestCase):
 
 
 class ExitLineTests(unittest.TestCase):
-    """android.isolation's line, which android.agent_main writes to the agent log at exit."""
+    """android.isolation's line, which android.agent_main writes to the agent log once, however the agent ends."""
 
     def test_the_line_names_the_forbidden_modules_loaded(self):
         import io
@@ -398,15 +398,62 @@ class ExitLineTests(unittest.TestCase):
         out = io.StringIO()
         from unittest.mock import patch
         with patch.dict(sys.modules, {"tall_window": object()}):
-            isolation.log_isolation(out)
+            self.assertTrue(isolation.Reporter().report(out))
         self.assertEqual(out.getvalue(), "android isolation: upstream platform module loaded: tall_window\n")
         self.assertTrue(out.getvalue().isascii())
-        isolation.log_isolation(_Broken())  # a broken stream: nothing raised
+
+    def test_the_line_is_written_once_per_reporter(self):
+        import io
+        from android import isolation
+        reporter, out = isolation.Reporter(), io.StringIO()
+        self.assertEqual([reporter.report(out), reporter.report(out), reporter.report(out)], [True, False, False])
+        self.assertEqual(out.getvalue().count("android isolation: "), 1)
+
+    def test_a_file_descriptor_gets_the_line_directly(self):
+        from android import isolation
+        read_end, write_end = os.pipe()
+        try:
+            with os.fdopen(write_end, "w", closefd=False) as stream:
+                isolation.Reporter().report(stream, modules=["android", "game_hud"])
+            self.assertEqual(os.read(read_end, 200), b"android isolation: upstream platform module loaded: game_hud\n")
+        finally:
+            os.close(read_end)
+            os.close(write_end)
+
+    def test_a_broken_or_stalled_stream_neither_raises_nor_blocks(self):
+        import threading
+        import time
+        from android import isolation
+        self.assertTrue(isolation.Reporter().report(_Broken()))
+        released = threading.Event()
+        stalled = _Stalled(released)
+        started = time.monotonic()
+        try:
+            self.assertTrue(isolation.Reporter(timeout=0.2).report(stalled))
+            self.assertLess(time.monotonic() - started, 5)  # bounded by the timeout, not by the stream
+        finally:
+            released.set()
+        self.assertTrue(stalled.entered.is_set())
 
 
 class _Broken:
     def write(self, text):
         raise OSError("closed")
+
+
+class _Stalled:
+    """A stream whose write waits until released (a client that stopped reading stderr)."""
+
+    def __init__(self, released):
+        import threading
+        self.released, self.entered = released, threading.Event()
+
+    def write(self, text):
+        self.entered.set()
+        self.released.wait(30)
+
+    def flush(self):
+        pass
 
 
 def imports(path):

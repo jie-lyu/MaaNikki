@@ -45,16 +45,20 @@ class Row:
 
 
 class Ocr:
-    def __init__(self, rows, all_rows=None):
-        self.hit, self.box = bool(rows), (rows[0].box if rows else None)
+    """A recognition result: ``rows`` filtered, ``all_rows`` raw (default: the same rows, as separate objects, as
+    the binding builds them)."""
+
+    def __init__(self, rows, all_rows=None, hit=None):
+        self.hit, self.box = bool(rows) if hit is None else hit, (rows[0].box if rows else None)
         self.filtered_results, self.best_result = rows, (rows[0] if rows else None)
-        if all_rows is not None:
-            self.all_results = all_rows
+        self.all_results = [Row(r.text, r.box, r.score) for r in rows] if all_rows is None else all_rows
 
 
-def ocr(labels=True):
-    """A full-frame OCR result: the HUD's label row (unless not ``labels``) and its other text."""
-    return Ocr([Row(*row) for row in (LABEL_ROW if labels else ()) + OTHER_HUD])
+def ocr(labels=True, corner=(), raw_only=()):
+    """A full-frame OCR result: the HUD's label row (unless not ``labels``), its other text and ``corner`` rows
+    ((text, box[, score])); ``raw_only`` rows only among the raw rows (under the node's threshold)."""
+    rows = [Row(*row) for row in (LABEL_ROW if labels else ()) + OTHER_HUD + tuple(corner)]
+    return Ocr(rows, [Row(r.text, r.box, r.score) for r in rows] + [Row(*row) for row in raw_only])
 
 
 def slot(*rows, scale=3):
@@ -164,6 +168,69 @@ class ReadTests(unittest.TestCase):
                 self.assertEqual((digits, reason), (None, "左下角的 UID 读得不完整或不清楚"))
                 self.assertNotIn(UID_A[:3], reason)
                 self.assertIsNone(read((f"UID {UID_A}",), rows2=((text,),))[0])
+
+    def test_a_uid_row_reaching_the_slots_edge_refuses(self):
+        # Review round 1: ten digits rendered up to the crop's edge read as the nine-digit prefix at both scales, the
+        # boxes ending at 328 of 330 and 219 of 220.
+        edge = "左下角的 UID 一直读到了截取范围的右边（UID 可能更长），认不出是哪个账号"
+        for scale, box in ((3, [0, 27, 328, 44]), (2, [0, 21, 219, 27]), (3, [0, 33, 313, 37]), (2, [0, 22, 209, 24])):
+            with self.subTest(scale=scale, right=box[0] + box[2]):
+                rows = {3: ((f"UID {UID_A}",),), 2: ((f"UID {UID_A}",),)}
+                rows[scale] = ((f"UID {UID_A}", box),)
+                self.assertEqual(read(*rows[3], rows2=rows[2]), (None, edge))
+        # ending EDGE_PX slot pixels before the edge or earlier is a full read (saved reads end by x 89)
+        self.assertEqual(read((f"UID {UID_A}", [0, 33, 312, 37]), rows2=((f"UID {UID_A}", [0, 22, 208, 24]),)),
+                         (UID_A, ""))
+
+    def test_the_full_frame_pass_vetoes_a_longer_uid_row(self):
+        def veto(*corner, raw_only=()):
+            recognize = recognizer(ocr(corner=corner, raw_only=raw_only),
+                                   {s: slot((f"UID {UID_A}",), scale=s) for s in (3, 2)})
+            return account.read_uid(HUD, recognize, frame())
+        for name, corner in (("ten digits past the edge", (("UID " + UID_A + "0", [0, 697, 120, 17]),)),
+                             ("ten digits inside", (("UID " + UID_A + "0", [0, 698, 97, 19]),)),
+                             ("a digit run apart", ((UID_A + "0", [20, 698, 90, 19], 0.6),)),
+                             ("a digit at the edge", ((f"UID {UID_A}", UID_BOX), ("0", [110, 700, 8, 16], 0.3))),
+                             ("a digit across the edge", (("90", [104, 700, 12, 16], 0.5),)),
+                             ("a digit just right of it", (("7", [118, 702, 8, 12], 0.5),)),
+                             ("a misread ping", (("23Gms", [120, 700, 56, 17]),)),
+                             ("a full-width digit", (("０", [111, 701, 8, 16], 0.99),))):
+            with self.subTest(name):
+                digits, reason = veto(*corner)
+                self.assertIsNone(digits)
+                self.assertTrue(reason.startswith("全画面文字里左下角 UID 那一行"), reason)
+                self.assertNotIn(UID_A[:3], reason)
+        digits, _reason = veto(raw_only=(("0", [110, 700, 8, 16], 0.1),))  # under the node's threshold
+        self.assertIsNone(digits)
+        # not a continuation: the UID itself, the ping at its place, a digit further right, above or below the row
+        for name, corner in (("the uid", ((f"UID {UID_A}", UID_BOX),)),
+                             ("the ping", ((f"UID {UID_A}", UID_BOX), ("46ms", [138, 700, 34, 17]))),
+                             ("the ping at its left", (("46ms", [118, 702, 30, 12]),)),
+                             ("a digit 20 px right", (("7", [130, 702, 8, 12], 0.5),)),
+                             ("a digit above the row", (("7", [100, 670, 8, 10], 0.5),)),
+                             ("an icon glyph at the edge", (("口", [110, 701, 8, 16], 0.4),))):
+            with self.subTest(name):
+                self.assertEqual(veto(*corner), (UID_A, ""))
+
+    def test_a_failed_or_incomplete_recognition_is_never_clean(self):
+        # Review round 1: hit=False with one raw candidate and no filtered one was accepted; an empty raw list fell
+        # back to the filtered rows.
+        uid = Row(f"UID {UID_A}", SLOT_BOX[3])
+        cases = {"no hit, a raw candidate": Ocr([], [uid], hit=False),
+                 "no hit, a filtered candidate": Ocr([uid], hit=False),
+                 "no raw rows": Ocr([uid], []),
+                 "raw rows missing": SimpleNamespace(hit=True, filtered_results=[uid], best_result=uid, box=uid.box),
+                 "the candidate only raw": Ocr([Row("UID", [0, 33, 80, 37])],
+                                               [Row("UID", [0, 33, 80, 37]), Row(f"UID {UID_A}", [90, 33, 170, 37])]),
+                 "a filtered row not among the raw ones": Ocr([uid], [Row(f"UID {UID_A}", [0, 30, 265, 37])])}
+        for name, result in cases.items():
+            with self.subTest(name):
+                recognize = recognizer(ocr(), {3: result, 2: slot((f"UID {UID_A}",), scale=2)})
+                digits, reason = account.read_uid(HUD, recognize, frame())
+                self.assertIsNone(digits)
+                self.assertTrue(reason)
+        self.assertEqual(account.slot_read(Ocr([uid], []), 3)[1], "左下角没有读到 UID")
+        self.assertEqual(account.slot_read(Ocr([uid], [Row("x", [0, 0, 5, 5])]), 3)[1], "左下角 UID 的文字识别结果不完整")
 
     def test_a_score_under_the_floor_refuses(self):
         self.assertEqual(read((f"UID {UID_A}", 0.79)), (None, "左下角的 UID 读得不完整或不清楚"))
@@ -722,7 +789,7 @@ class UidShapedTests(unittest.TestCase):
 class FramesToolTests(unittest.TestCase):
     def test_the_summary_names_accounts_without_their_uid_or_key(self):
         from account_frames import summarise, unmasked
-        summary = summarise([None, (UID_A, ""), (UID_A, ""), (UID_B, ""), (None, "左下角没有读到 UID")])
+        summary = summarise([None, (KEY_A, ""), (KEY_A, ""), (KEY_B, ""), (None, "左下角没有读到 UID")])
         self.assertEqual(summary, {"hud": 4, "read": 3, "refused": {"左下角没有读到 UID": 1},
                                    "accounts": {"account 1": 2, "account 2": 1}})
         text = json.dumps(summary, ensure_ascii=False)
@@ -754,7 +821,9 @@ class FramesToolTests(unittest.TestCase):
             return ocr() if image is None else slot((f"UID {UID_A}",), scale={330: 3, 220: 2}[image.shape[1]])
         recognizer_stub = SimpleNamespace(last_frame=shot, on_one_frame=lambda function: function(recognize))
         with patch("android.actions.read_screen", return_value=HUD):
-            self.assertEqual(judge_frame(recognizer_stub, None, None), (UID_A, ""))
+            verdict = judge_frame(recognizer_stub, None, None)
+        self.assertEqual(verdict, (account.account_key(UID_A), ""))  # the salted key, never the digits
+        self.assertNotIn(UID_A, json.dumps(verdict))
         self.assertEqual(seen, [False, True, True])
         with patch("android.actions.read_screen", return_value=PAGE):
             self.assertIsNone(judge_frame(recognizer_stub, None, None))
@@ -794,16 +863,24 @@ from maa.tasker import Tasker
 
 repo = Path(sys.argv[1])
 sys.path.insert(0, str(repo / "agent"))
-from android import account
+from android import account, actions, move
+duck = cv2.imread(str(repo / "resource_android/image/android/menu_duck.png"))
+row = cv2.imread(str(repo / "scripts/fixtures/android/hud_label_row.png"))
 
-def slot_frame(text, background, ink):
-    # the made-up UID where the device frames show the UID row (y 703-714, x 1-88), at a bright scene's contrast
-    frame = np.full((720, 1280, 3), background, np.uint8)
-    cv2.putText(frame, text, (1, 713), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (ink, ink, ink), 1, cv2.LINE_AA)
+def hud(text, scale=0.35, background=187, ink=211):
+    # the HUD (duck, label row) with a made-up UID where the device frames show the UID row, at a bright scene's
+    # contrast by default
+    frame = np.full((720, 1280, 3), 90, np.uint8)
+    frame[18:72, 30:84], frame[50:100, 600:1280] = duck, row
+    frame[680:720, 0:240] = background
+    cv2.putText(frame, text, (1, 713), cv2.FONT_HERSHEY_SIMPLEX, scale, (ink, ink, ink), 1, cv2.LINE_AA)
     return frame
 
-frames = {"bright": slot_frame("UID 123456789", 187, 211), "dark": slot_frame("UID 123456789", 90, 230),
-          "ten digits": slot_frame("UID 123456789" + "0", 187, 211), "blank": slot_frame("", 187, 211)}
+frames = {"bright": hud("UID 123456789"), "dark": hud("UID 123456789", background=90, ink=230),
+          "ten digits": hud("UID 123456789" + "0"), "ten at the edge": hud("UID 123456789" + "0", 0.44),
+          "blank": hud(""), "with the ping": hud("UID 123456789")}
+cv2.putText(frames["with the ping"], "46ms", (140, 713), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (211, 211, 211), 1,
+            cv2.LINE_AA)
 current, results = {}, {}
 
 class Frame(CustomController):
@@ -820,8 +897,12 @@ class Judge(CustomAction):
         def recognize(node, override=None, image=None):
             return context.run_recognition(node, shot if image is None else image,
                                            {node: override} if override else None)
-        results[current["name"]] = {str(scale): account.read_slot(shot, recognize, scale)[0]
-                                    for scale in account.SCALES}
+        out = {"uid": account.read_uid(actions.read_screen(recognize), recognize, shot)[0],
+               "veto": bool(account.full_frame_veto(recognize(move.SCREEN_TEXT)))}
+        for scale in account.SCALES:
+            digits, reason = account.read_slot(shot, recognize, scale)
+            out[str(scale)], out["edge " + str(scale)] = digits, "UID" in reason and "右边" in reason
+        results[current["name"]] = out
         return CustomAction.RunResult(success=True)
 
 resource = Resource()
@@ -847,8 +928,10 @@ class FrameworkTests(unittest.TestCase):
 
     def test_the_enlarged_slot_reads_the_uid_at_both_scales(self):
         if not (ROOT / "resource_android").is_dir():
+            # as the other real-framework tests: a Git checkout must have it (fail); an extracted tree without the
+            # Android layer skips, saying so, instead of passing without OCR
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
-            return
+            self.skipTest("resource_android/ is not in this tree: the Android OCR layer cannot be loaded")
         env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
         import framework_state  # noqa: E402
         result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
@@ -858,11 +941,19 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         outcome = json.loads(result.stdout.strip().splitlines()[-1])
         state = framework_state.describe(result.stderr)
-        self.assertEqual(outcome["bright"], {"3": UID_A, "2": UID_A}, state)
-        self.assertEqual(outcome["dark"], {"3": UID_A, "2": UID_A}, state)
-        self.assertEqual(outcome["ten digits"], {"3": None, "2": None}, state)
-        self.assertEqual(outcome["blank"], {"3": None, "2": None}, state)
-
+        read = {"uid": UID_A, "veto": False, "3": UID_A, "2": UID_A, "edge 3": False, "edge 2": False}
+        self.assertEqual(outcome["bright"], read, state)
+        self.assertEqual(outcome["dark"], read, state)
+        self.assertEqual(outcome["with the ping"], read, state)  # the ping at its place is no continuation
+        # ten digits: the crop reads all ten (not UID_DIGITS), the full-frame pass sees the longer row
+        self.assertEqual(outcome["ten digits"], {"uid": None, "veto": True, "3": None, "2": None, "edge 3": False,
+                                                 "edge 2": False}, state)
+        # review round 1: ten digits reaching the crop's edge read as nine at both scales; the edge refuses each
+        # scale and the full-frame pass vetoes the frame
+        self.assertEqual(outcome["ten at the edge"], {"uid": None, "veto": True, "3": None, "2": None,
+                                                      "edge 3": True, "edge 2": True}, state)
+        self.assertEqual(outcome["blank"], {"uid": None, "veto": False, "3": None, "2": None, "edge 3": False,
+                                            "edge 2": False}, state)
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "agent"
@@ -181,18 +182,24 @@ agent, started = sys.argv[1], sys.argv[2] == "1"
 sys.path.insert(0, agent)
 os.environ["MAAFW_BINARY_PATH"] = os.path.join(os.path.dirname(agent), "maafw")  # as agent/main.py sets it
 upstream = set(json.loads(sys.argv[3]))
+mode = sys.argv[4] if len(sys.argv) > 4 else ""  # "raise_shutdown", "raise_startup": the agent's end goes wrong
 calls, log_dirs = [], []
 server = types.ModuleType("maa.agent.agent_server")
 class AgentServer:
     @staticmethod
     def start_up(socket_id):
-        calls.append(["start_up", socket_id]); return started
+        calls.append(["start_up", socket_id])
+        if mode == "raise_startup":
+            raise RuntimeError("start_up failed")
+        return started
     @staticmethod
     def join():
         calls.append(["join"])
     @staticmethod
     def shut_down():
         calls.append(["shut_down"])
+        if mode == "raise_shutdown":
+            raise RuntimeError("shut_down failed")
     @staticmethod
     def custom_action(name):
         calls.append(["custom_action", name]); return lambda cls: cls
@@ -218,12 +225,12 @@ print(json.dumps({"code": code, "calls": calls, "upstream_loaded": loaded,
 """
 
 
-def run_shell(started, data_dir=None):
+def run_shell(started, data_dir=None, mode=""):
     env = {key: value for key, value in os.environ.items() if key not in ("PI_CONTROLLER", "MAANIKKI_CONFIG_DIR")}
     data_dir = data_dir or tempfile.mkdtemp(prefix="maanikki-dispatch-")
     env["MAANIKKI_DATA_DIR"] = data_dir  # the framework log directory is made there, never in the checkout
     result = subprocess.run([sys.executable, "-B", "-c", SHELL_CHILD, str(AGENT), "1" if started else "0",
-                             json.dumps(sorted(upstream_modules()))], cwd=ROOT, env=env, capture_output=True,
+                             json.dumps(sorted(upstream_modules())), mode], cwd=ROOT, env=env, capture_output=True,
                             text=True, encoding="utf-8", errors="replace", timeout=180)
     lines = [line for line in result.stdout.splitlines() if line.startswith("{")]
     return result, json.loads(lines[-1]) if lines else None
@@ -271,14 +278,69 @@ class AndroidMainTests(unittest.TestCase):
         self.assertEqual(record["calls"], REGISTERED + [["set_log_dir"], ["start_up", "sock"]])
         self.assertIn("android isolation: no upstream platform module loaded\n", result.stderr)
 
-    def test_the_isolation_check_is_logged_at_exit(self):
-        # android.isolation's line on stderr (the runner's agent.log, the client's logs/android/agent/), once, after
-        # the server's shut-down
-        result, record = run_shell(started=True)
-        self.assertIsNotNone(record, result.stderr[-2000:])
-        self.assertEqual(record["code"], 0)
-        self.assertEqual(result.stderr.count("android isolation: "), 1, result.stderr[-2000:])
-        self.assertIn("android isolation: no upstream platform module loaded\n", result.stderr)
+    def test_the_isolation_check_is_logged_once_however_the_agent_ends(self):
+        # android.isolation's line on stderr (the runner's agent.log, the client's logs/android/agent/), exactly once:
+        # a normal end, a refused socket, an exception at startup and a raising shut-down
+        for started, mode, code in ((True, "", 0), (False, "", 1), (True, "raise_startup", None),
+                                    (True, "raise_shutdown", None)):
+            with self.subTest(started=started, mode=mode):
+                result, record = run_shell(started=started, mode=mode)
+                if code is None:  # the exception ends the child before its record
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("RuntimeError", result.stderr)
+                else:
+                    self.assertIsNotNone(record, result.stderr[-2000:])
+                    self.assertEqual(record["code"], code)
+                self.assertEqual(result.stderr.count("android isolation: "), 1, result.stderr[-2000:])
+                self.assertIn("android isolation: no upstream platform module loaded\n", result.stderr)
+
+
+class ExitLineInProcessTests(unittest.TestCase):
+    """agent_main writes the isolation line once on each way out (a fresh reporter per test)."""
+
+    def setUp(self):
+        import io
+        from android import isolation
+        self.out, reporter = io.StringIO(), isolation.Reporter()
+        patcher = patch("android.isolation.report_isolation", side_effect=lambda stream=None: reporter.report(self.out))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def lines(self):
+        return self.out.getvalue().count("android isolation: ")
+
+    def test_a_missing_socket(self):
+        from android import agent_main
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(agent_main.main(["main.py"]), 1)
+        self.assertEqual(self.lines(), 1)
+
+    def test_an_exception_at_startup(self):
+        from android import agent_main
+        with patch.object(agent_main, "_main", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            agent_main.main(["main.py", "sock"])
+        self.assertEqual(self.lines(), 1)
+
+    def test_the_watchdog_writes_before_its_teardown_and_main_then_writes_nothing(self):
+        from android import agent_main
+        order = []
+
+        class Timer:
+            def __init__(self, *args):
+                self.daemon = False
+
+            def start(self):
+                pass
+        with patch("android.registration.running_actions", return_value=0), \
+                patch("android.device.device_input"):
+            agent_main.parent_exited(lambda: order.append(self.lines()), exit_process=lambda code: order.append("exit"),
+                                     timer=Timer)
+        self.assertEqual(order, [1, "exit"])  # written before the shut-down
+        with patch.object(agent_main, "_main", return_value=0):
+            self.assertEqual(agent_main.main(["main.py", "sock"]), 0)
+        self.assertEqual(self.lines(), 1)
 
     def test_missing_socket_is_refused_before_any_framework_import(self):
         from android import agent_main

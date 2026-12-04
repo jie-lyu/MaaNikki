@@ -7,13 +7,18 @@ fixed text. Frames handed to diagnostics are masked there (diagnostics.diagnosti
 
 Reading (read_uid, one frame): the frame must be a positively recognised HUD (android.actions.read_screen "hud", and
 the full-frame OCR pass, move.SCREEN_TEXT, itself positively reading at least move.MIN_LABELS distinct shortcut labels
-in place: a label merely covered by a misread block does not count). The UID itself is read from its slot alone
-(SLOT: x 0-110, y 692-720 of the 1280x720 frame; the ping starts at x >= 118), enlarged 3x and 2x (cv2.resize, bicubic,
-in colour; no threshold, no padding) and OCR'd with the same node on each enlarged image, normal detection (the
-runtime's recognize(node, override, image=...): MaaFramework's run_recognition on a supplied image). A scale's read is
-clean only when exactly one row with score >= SLOT_SCORE that passes move.counts_as_text fullmatches UID_TEXT (UID_PREFIX:
-「UID」, misread 「LID」 or 「D」, then a space, a hyphen or nothing; then exactly UID_DIGITS digits) and no other row of
-the crop holds a digit at any score; both scales must be clean and give the same digits. Anything else refuses with a
+in place: a label merely covered by a misread block does not count), and that pass must not show the UID row longer
+than the slot holds (full_frame_veto: on the UID row, a run of more than UID_DIGITS digits, or a digit-bearing row
+reaching past the slot's right edge and starting at most ADJACENT_PX right of it; the ping at its place is allowed).
+The UID itself is read from its slot alone (SLOT: x 0-110, y 692-720 of the 1280x720 frame; the ping starts at x >=
+118), enlarged 3x and 2x (cv2.resize, bicubic, in colour; no threshold, no padding) and OCR'd with the same node on
+each enlarged image, normal detection (the runtime's recognize(node, override, image=...): MaaFramework's
+run_recognition on a supplied image). A scale's read is clean only when the recognition hit, lists its raw rows
+(all_results, every filtered row among them; never a fallback to the filtered or best row), exactly one raw row holds
+a digit (at any score) and that row is a filtered one with score >= SLOT_SCORE that passes move.counts_as_text,
+fullmatches UID_TEXT (UID_PREFIX: 「UID」, misread 「LID」 or 「D」, then a space, a hyphen or nothing; then exactly
+UID_DIGITS digits) and ends more than EDGE_PX slot pixels before the slot's right edge (ten digits rendered up to the
+edge read as nine at both scales); both scales must be clean and give the same digits. Anything else refuses with a
 fixed reason: no letter is mapped to a digit and nothing is voted. Thresholding the crop (Otsu, adaptive) or reading it
 recognition-only (with or without padding) produced reads of nine digits naming neither account on the saved frames,
 at scores 0.83-0.98; neither is used.
@@ -21,8 +26,9 @@ at scores 0.83-0.98; neither is used.
 The full-frame pass alone misread the low-contrast UID row on bright scenes (text-band background ~187, text ~211: an
 extra letter and one digit fewer). On the saved HUD frames (scripts/android/account_frames.py; counts in
 scripts/fixtures/android/uid_reader_counts.json) the crop reader gives clean / refused / wrong: 2026-12-05's frames
-8/0/0 (before 4/4/0), the second account's 2026-12-01 frames 38/0/0 (38/0/0), the first account's 493/7/0 (476/24/0;
-4 with no UID read in the slot, 3 stopped by the label gate). 2x, 3x and 4x read the same on these frames.
+8/0/0 (before 4/4/0), the second account's 2026-12-01 frames 38/0/0 (38/0/0), the first account's 491/9/0 (476/24/0;
+4 with no UID read in the slot, 3 stopped by the label gate, 2 by the full-frame veto). 2x, 3x and 4x read the same on
+these frames.
 
 Telling the account (identify): separate fresh frames (nothing sent, READ_GAP_S apart), at most CAPTURES of them,
 must give READS clean reads that agree; a frame that refuses is skipped, two clean reads that differ refuse at once,
@@ -63,6 +69,12 @@ FRAME_HW = (720, 1280)
 SLOT = (0, 692, 110, 720)
 SCALES = (3, 2)
 SLOT_SCORE = 0.8
+# A UID row ending within this many slot pixels of the slot's right edge may continue past it (ten digits rendered
+# there read as nine at both scales: the box ended at 109 of 110): refused. Saved full reads end by x 89.
+EDGE_PX = 6
+# On the full-frame pass, a digit-bearing row reaching past the slot's right edge and starting at most this far right
+# of it continues the UID row (a longer UID, or its tail read apart); the ping's own form at its place is allowed.
+ADJACENT_PX = 12
 READS = 2  # clean reads on separate frames that must agree
 CAPTURES = 3  # separate frames at most for them (a frame that refuses is skipped)
 READ_GAP_S = 0.3  # between two captures (no input in between)
@@ -119,32 +131,48 @@ def in_footer(box) -> bool:
     return in_slot(box) and UID_BOX_X1[0] <= box[0] + box[2]
 
 
-def _slot_rows(result):
-    """Every OCR row of one slot read: all_results (rows under the node's threshold included) when the result has
-    them, else its filtered rows."""
-    from android import pages
-    if result is None:
-        return []
-    rows = list(getattr(result, "all_results", None) or []) or pages._rows(result)
-    return [row for row in rows if row is not None]
+def _signature(row):
+    """A row's text, box and score: the same row as listed in all_results and in filtered_results (the binding builds
+    each list's objects separately)."""
+    box = getattr(row, "box", None)
+    try:
+        box = tuple(int(v) for v in box) if box is not None else None
+    except (TypeError, ValueError):
+        box = None
+    return str(getattr(row, "text", "") or ""), box, round(float(getattr(row, "score", 0) or 0), 6)
 
 
-def slot_read(result):
-    """``(digits, reason)`` from the OCR of one upscaled slot crop (slot_image): digits when exactly one row with
-    score >= SLOT_SCORE that passes move.counts_as_text fullmatches UID_TEXT with UID_DIGITS digits and no other row
-    holds a digit (at any score, full-width digits included); else (None, a fixed reason)."""
+def slot_read(result, scale):
+    """``(digits, reason)`` from the OCR of the slot enlarged ``scale`` times (slot_image). The recognition must have
+    hit, with its raw rows (all_results, rows under the node's threshold included) listed and holding every filtered
+    row; no fallback to the filtered or best row. Digits when exactly one raw row holds a digit (at any score,
+    full-width digits included) and it is a filtered row with score >= SLOT_SCORE that passes move.counts_as_text,
+    fullmatches UID_TEXT with UID_DIGITS digits and ends more than EDGE_PX (slot pixels) before the slot's right edge
+    (a longer UID cut by the crop reads short there); else (None, a fixed reason)."""
     from android.move import counts_as_text
     import unicodedata
+    raw = getattr(result, "all_results", None) if result is not None else None
+    filtered = getattr(result, "filtered_results", None) if result is not None else None
+    if result is None or getattr(result, "hit", False) is not True or not isinstance(raw, list) or not raw \
+            or not isinstance(filtered, list) or not filtered or any(row is None for row in raw + filtered):
+        return None, "左下角没有读到 UID"
+    raw_rows = {_signature(row) for row in raw}
+    kept = {_signature(row) for row in filtered}
+    if not kept <= raw_rows:
+        return None, "左下角 UID 的文字识别结果不完整"
     clean, digit_rows = [], 0
-    for row in _slot_rows(result):
-        text = str(getattr(row, "text", "") or "")
-        score = float(getattr(row, "score", 0) or 0)
-        has_digit = any(ch.isdigit() for ch in unicodedata.normalize("NFKC", text))
-        digit_rows += has_digit
-        if has_digit and score >= SLOT_SCORE and counts_as_text(text):
-            digits = _uid_text(text)
-            if digits is not None:
-                clean.append(digits)
+    for row in raw:
+        text, box, score = _signature(row)
+        if not any(ch.isdigit() for ch in unicodedata.normalize("NFKC", text)):
+            continue
+        digit_rows += 1
+        digits = _uid_text(text)
+        if digits is None or score < SLOT_SCORE or not counts_as_text(text) or box is None \
+                or _signature(row) not in kept:
+            continue
+        if (box[0] + box[2]) / scale > SLOT[2] - SLOT[0] - EDGE_PX:
+            return None, "左下角的 UID 一直读到了截取范围的右边（UID 可能更长），认不出是哪个账号"
+        clean.append(digits)
     if not digit_rows:
         return None, "左下角没有读到 UID"
     if len(clean) == 1 and digit_rows == 1:
@@ -152,6 +180,36 @@ def slot_read(result):
     if digit_rows > 1:
         return None, "左下角 UID 的位置读到了不止一行数字"
     return None, "左下角的 UID 读得不完整或不清楚"
+
+
+def full_frame_veto(result):
+    """A fixed reason when the full-frame pass (move.SCREEN_TEXT) shows the UID row longer than the slot can hold,
+    else "": on the UID row (box centre within SLOT's rows) in move's UID region (or starting by the slot's edge), a
+    row with a run of more than UID_DIGITS digits, or a row holding a digit that reaches past the slot's right edge
+    and starts at most ADJACENT_PX right of it (a longer UID, or its tail read apart). The ping at its place
+    (move.PING_FORM at PING_PLACE) is allowed. Every row counts, raw ones under the node's threshold included."""
+    from android.move import HUD_REGIONS, PING_FORM, PING_PLACE, _inside
+    import unicodedata
+    region, edge = dict(HUD_REGIONS)["uid"], SLOT[2]
+    rows = list(getattr(result, "filtered_results", None) or []) + list(getattr(result, "all_results", None) or [])
+    for row in rows:
+        if row is None:
+            continue
+        text, box, _score = _signature(row)
+        if box is None or not (_inside(list(box), region) or box[0] <= edge + ADJACENT_PX):
+            continue  # (a long row starting by the slot's edge counts wherever its centre lies)
+        normal = unicodedata.normalize("NFKC", text).strip()
+        x0, x1, cy = box[0], box[0] + box[2], box[1] + box[3] / 2
+        if not SLOT[1] <= cy <= SLOT[3] or not any(ch.isdigit() for ch in normal):
+            continue
+        if PING_FORM.fullmatch(normal) and x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] \
+                and PING_PLACE[2] <= cy <= PING_PLACE[3]:
+            continue
+        if max(len(run) for run in re.findall(r"[0-9]+", normal) or [""]) > UID_DIGITS[1]:
+            return "全画面文字里左下角 UID 那一行的数字比 UID 长，认不出是哪个账号"
+        if x1 > edge and x0 <= edge + ADJACENT_PX:
+            return "全画面文字里左下角 UID 那一行越过了截取范围还有数字（UID 可能更长），认不出是哪个账号"
+    return ""
 
 
 def slot_image(frame, scale):
@@ -175,7 +233,7 @@ def read_slot(frame, recognize, scale):
     result = recognize(SCREEN_TEXT, {"roi": [0, 0, int(image.shape[1]), int(image.shape[0])]}, image=image)
     if result is None:
         return None, "左下角 UID 的文字识别没能完成"
-    return slot_read(result)
+    return slot_read(result, scale)
 
 
 def read_uid(screen, recognize, frame):
@@ -193,6 +251,9 @@ def read_uid(screen, recognize, frame):
         return None, "全画面文字识别没能完成"
     if len(read_rows(result).read_labels) < MIN_LABELS:
         return None, "全画面文字里没有在原位读到大世界的快捷栏"
+    veto = full_frame_veto(result)
+    if veto:
+        return None, veto
     reads = []
     for scale in SCALES:
         digits, reason = read_slot(frame, recognize, scale)

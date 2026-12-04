@@ -11,7 +11,8 @@ classified with android.actions.read_screen; on each HUD frame account.read_uid 
 Printed: the frames seen, the HUD frames, how many gave a UID, the refusal reasons with their counts, and how many
 distinct accounts the readable frames name (as "account 1", "account 2", ... with frame counts): never a path, a UID
 or an account key. One recognizer through scripts/android/replay.py (its frame, wall-time and memory limits); run it
-in the foreground and never two at once. read_frames is the same pass for a local wrapper that groups frames itself.
+in the foreground and never two at once. read_frames is the same pass for a local wrapper that groups frames itself
+(it yields account keys, never digits).
 """
 from __future__ import annotations
 
@@ -41,36 +42,39 @@ def frame_paths(build, exclude=()) -> list:
 
 
 def summarise(readings) -> dict:
-    """The printed summary of ``readings``: None for a frame that is not the HUD, else (digits or None, reason)."""
-    from android.account import account_key
+    """The printed summary of ``readings``: None for a frame that is not the HUD, else (account key or None, reason)."""
     hud, reasons, accounts = 0, {}, {}
     for reading in readings:
         if reading is None:
             continue
         hud += 1
-        digits, reason = reading
-        if digits is None:
+        key, reason = reading
+        if key is None:
             reasons[reason] = reasons.get(reason, 0) + 1
         else:
-            key = account_key(digits)
             accounts[key] = accounts.get(key, 0) + 1
     named = {f"account {index + 1}": count for index, count in enumerate(sorted(accounts.values(), reverse=True))}
     return {"hud": hud, "read": sum(accounts.values()), "refused": reasons, "accounts": named}
 
 
 def judge_frame(recognizer, _path, _image):
-    """None when the frame is not the HUD, else account.read_uid's (digits or None, reason) on it."""
+    """None when the frame is not the HUD, else account.read_uid's verdict on it as (the account key or None,
+    reason): the digits are turned into the salted key here and never returned."""
     from android import account, actions
 
     def judge(recognize):
         screen = actions.read_screen(recognize)
-        return None if screen.kind != "hud" else account.read_uid(screen, recognize, recognizer.last_frame)
+        if screen.kind != "hud":
+            return None
+        digits, reason = account.read_uid(screen, recognize, recognizer.last_frame)
+        return (None, reason) if digits is None else (account.account_key(digits), "")
     return recognizer.on_one_frame(judge)
 
 
 def read_frames(paths, limits, stats=None):
-    """Yield (path, reading) for each unmasked frame of ``paths`` (judge_frame), in one replay session with
-    ``limits``; ``stats`` (a dict) gets the session's frames and peak RSS in MB at the end."""
+    """Yield (path, verdict) for each unmasked frame of ``paths`` (judge_frame: None or (account key or None,
+    reason), never the digits), in one replay session with ``limits``; ``stats`` (a dict) gets the session's frames
+    and peak RSS in MB at the end."""
     import replay
     with replay.Replay(limits=limits) as session:
         yield from session.run(paths, judge_frame, accept=unmasked)
