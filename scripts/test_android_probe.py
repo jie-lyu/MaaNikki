@@ -628,6 +628,14 @@ class FakeFrame:
     def __call__(self, node, override=None):
         from types import SimpleNamespace
         a = probe._android().actions
+        # The probe-only survey recognitions are no pipeline nodes: read by name they would fail on the device.
+        if node in probe.SURVEY_OCR:
+            raise AssertionError(f"{node} is no pipeline node")
+        # SURVEY_OCR_BASE with a SURVEY_OCR entry's roi and expected answers as that entry's name.
+        survey = next((name for name, entry in probe.SURVEY_OCR.items()
+                       if node == probe.SURVEY_OCR_BASE and override == entry), None)
+        if survey is not None:
+            node, override = survey, None
         if node in self.failed:
             return None
         if node in self.rows:
@@ -654,7 +662,8 @@ def task_nodes():
     """The nodes the survey targets' task checks read besides the targets (probe.survey_check)."""
     m = probe._android()
     return (m.redeem.ROW_LABEL, m.redeem.IMAGE_CONTENT, m.dig.DIG_WORDS, m.dig.LAYER_TITLE, m.dig.LAYER_HINT,
-            m.dig.QUEUE_HEADER, m.dig.QUEUE_COUNT, m.actions.BACK_ARROW)
+            m.dig.QUEUE_HEADER, m.dig.QUEUE_COUNT, m.actions.BACK_ARROW, m.dig.HARVEST_LIKE, probe.DIG_GATHER_CONFIRM,
+            probe.DIG_AGAIN)
 
 
 class FakeRecognizer:
@@ -678,6 +687,10 @@ TASK_TAB = [20, 310, 100, 30]  # 旅行任务 on the 奇迹之旅 page
 GEAR, OTHER_TAB = [610, 645, 46, 46], [82, 600, 55, 32]
 ROW_LABEL, ROW_USE, ROW_HEADER = [289, 571, 77, 33], [949, 569, 79, 34], [289, 513, 77, 33]
 MODAL_X, DIG_ENTRY = [929, 177, 36, 36], [326, 347, 108, 25]
+# The dig page with finished digs (p7 survey frames): 「一键收获」's label as OCR reads it (「键收获」), the 挖掘 button's
+# label. The choice modal (never seen on Android): 确认收获 left of 再次挖掘 on one row, as on PC.
+HARVEST_LABEL, DIG_BUTTON = [1166, 661, 83, 35], [797, 639, 73, 39]
+CHOICE_CONFIRM, CHOICE_AGAIN = [420, 500, 160, 40], [700, 500, 160, 40]
 
 
 class _FrozenDatetime(dt.datetime):
@@ -1065,7 +1078,8 @@ class GuardedTapTests(unittest.TestCase):
         redeem, dig = m.redeem, m.dig
         self.assertEqual(probe.SURVEY_NODES, {
             "MaaNikki_Android_MenuMail": "美鸭梨", redeem.MENU_SETTINGS: redeem.MENU, redeem.OTHER_TAB: redeem.SETTINGS,
-            redeem.ROW_USE: redeem.SETTINGS, m.actions.MODAL_CLOSE: redeem.MODAL, dig.MENU_DIG: dig.MENU})
+            redeem.ROW_USE: redeem.SETTINGS, m.actions.MODAL_CLOSE: redeem.MODAL, dig.MENU_DIG: dig.MENU,
+            probe.DIG_HARVEST_ALL: dig.DIG})
         self.assertEqual(probe.SURVEY_MODALS, {m.actions.MODAL_CLOSE})
         titles = ("美鸭梨", "设置", "兑换奖励", "美鸭梨挖掘", "设置 其他", "奇迹之旅")
         for node, title in probe.SURVEY_NODES.items():
@@ -1076,7 +1090,7 @@ class GuardedTapTests(unittest.TestCase):
                         probe.PageTap(other, False, None, node=node)
         never = (redeem.USE, redeem.FIELD, redeem.CLEAR, redeem.PLACEHOLDER, redeem.BANNER, redeem.ROW_LABEL,
                  redeem.IMAGE_CONTENT, dig.QUEUE_HEADER, dig.QUEUE_COUNT, dig.DIG_WORDS, dig.HARVEST_LIKE,
-                 m.actions.BACK_ARROW, m.actions.QUIT_CANCEL)
+                 m.actions.BACK_ARROW, m.actions.QUIT_CANCEL, probe.DIG_GATHER_CONFIRM, probe.DIG_AGAIN)
         for node in never:
             for title in titles:
                 with self.subTest(node=node, title=title), self.assertRaises(probe.ProbeError):
@@ -1182,6 +1196,242 @@ class GuardedTapTests(unittest.TestCase):
         words = {dig.DIG_WORDS: [("领取", near_back)]}
         frames = [self.page(rows=words), self.page(rows=words)]
         self.assertEqual(self.pagetap(frames, ["--back"]), 0, self.stderr)
+
+    # -- the dig harvest survey: 一键收获, the 确认收获 choice, the reward layer's blank tap
+
+    def harvest_page(self, count="(4/4)", label=HARVEST_LABEL, **kw):
+        """The dig page with finished digs as on the saved frames (p7): the 一键收获 label, the queue header and
+        counter, the harvest-like text being that label only, the dig words of the page (the 挖掘 button's row far)."""
+        dig = probe._android().dig
+        rows = {dig.QUEUE_HEADER: [("挖掘队列", [1153, 88, 80, 19])], dig.QUEUE_COUNT: [(count, [1162, 107, 61, 23])],
+                dig.HARVEST_LIKE: [("键收获", label)],
+                dig.DIG_WORDS: [("！选择物资", [780, 406, 109, 32]), ("挖掘", DIG_BUTTON), ("消耗", [813, 537, 47, 20]),
+                                ("小时", [1053, 427, 28, 16]), ("键收获", [label[0], label[1] + 2, label[2], label[3] - 2])]}
+        for node, extra in kw.pop("more", {}).items():
+            rows[node] = rows.get(node, []) + extra
+        rows.update(kw.pop("rows", {}))
+        nodes = {probe.DIG_HARVEST_ALL: list(label), **kw.pop("nodes", {})}
+        return self.page(title=kw.pop("title", "美鸭梨挖掘"), rows=rows, nodes=nodes, **kw)
+
+    def harvest(self, frames, name):
+        self.out = self.root / name
+        return self.pagetap(frames, ["--node", probe.DIG_HARVEST_ALL], title="美鸭梨挖掘")
+
+    def test_harvest_all_taps_the_icon_above_its_label(self):
+        status = self.harvest([self.harvest_page(), self.harvest_page(label=[1166, 663, 83, 33])], "ok")
+        self.assertEqual(status, 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 1197, 636, 0)])  # the round icon's centre on the saved frames
+        self.assertEqual((self.record["target"], self.record["point"], self.record["guard"]),
+                         ([1197, 636, 1, 1], [1197, 636], [None, None]))
+        self.assert_no_ocr_text("键收获", "选择物资")
+        self.assertEqual(probe.harvest_aim([1146, 661, 103, 35])[0], [1197, 636, 1, 1])  # 「一键收获」 read whole
+        for count in ("(1/4)", "（2／4）", "3/4"):
+            with self.subTest(count=count):
+                self.assertEqual(self.harvest([self.harvest_page(count), self.harvest_page(count)], count), 0)
+
+    def run_refusals(self, make, run, cases, words):
+        """Each case (name: (make's kwargs, the refusal's fixed reason, or a dict of it by stage, or ("guard", the
+        guard label))) refused on the deciding frame and, the other frame plain, on the confirming one: nothing sent,
+        no OCR text (``words``) in the output, the input log or the records."""
+        for name, (kw, expected) in cases.items():
+            for stage in ("decide", "confirm"):
+                bad = make(**kw)
+                frames = [bad, make()] if stage == "decide" else [make(), bad]
+                with self.subTest(case=name, stage=stage):
+                    status = run(frames, f"{name}-{stage}")
+                    guard = expected[1] if isinstance(expected, tuple) else None
+                    self.assert_refused(status, stage, guard)
+                    if guard is None:
+                        self.assertIn(expected[stage] if isinstance(expected, dict) else expected,
+                                      self.record["outcome"])
+                    self.assert_no_ocr_text(*words)
+
+    def test_harvest_all_refused_on_either_frame(self):
+        dig = probe._android().dig
+        near = [1100, 650, 40, 30]  # 26 px left of the label: inside the margin
+        modal = "harvest-like text besides"
+        counter = "does not read a finished or running dig"
+        landmarks = "queue header and counter are not read"
+        self.run_refusals(self.harvest_page, self.harvest, {
+            "再次挖掘 anywhere": (dict(more={dig.HARVEST_LIKE: [("再次挖掘", [700, 500, 120, 40])]}), modal),
+            "确认收获 anywhere": (dict(more={dig.HARVEST_LIKE: [("确认收获", [460, 500, 120, 40])]}), modal),
+            "领取 anywhere": (dict(more={dig.HARVEST_LIKE: [("领取", [100, 100, 60, 30])]}), modal),
+            "counter 0/4": (dict(count="(0/4)"), counter),
+            "counter of another queue": (dict(count="(2/3)"), counter),
+            "counter unreadable": (dict(count="(4/"), landmarks),
+            "no counter": (dict(rows={dig.QUEUE_COUNT: []}), landmarks),
+            "no header": (dict(rows={dig.QUEUE_HEADER: []}), landmarks),
+            "label twice": (dict(rows={probe.DIG_HARVEST_ALL: [("键收获", HARVEST_LABEL), ("一键收获", [400, 300, 90, 30])]}),
+                            "not read exactly once"),
+            # on the confirming frame a label outside the region has also moved from the deciding frame's
+            "outside the region": (dict(label=[1000, 661, 83, 35]), {"decide": "not where", "confirm": "moved"}),
+            "harvest check failed": (dict(failed={dig.HARVEST_LIKE}), "check could not run"),
+            "reward layer": (dict(nodes={dig.LAYER_HINT: [569, 640, 140, 19]}), "reward layer"),
+            "layer check failed": (dict(failed={dig.LAYER_TITLE}), "reward layer"),
+            "another title": (dict(title="美鸭梨挖掘 2"), {"decide": "not the page", "confirm": "not the same page"}),
+            "挖掘 within the margin": (dict(rows={dig.DIG_WORDS: [("键收获", HARVEST_LABEL), ("挖掘", near)]}),
+                                    ("guard", probe.DIG_GUARD)),
+            "加速 over the icon": (dict(more={dig.DIG_WORDS: [("加速", [1180, 600, 40, 20])]}), ("guard", probe.DIG_GUARD)),
+            "dig words unchecked": (dict(failed={dig.DIG_WORDS}), ("guard", "unchecked")),
+            "forbidden word": (dict(word=f"{SECRET}购买"), ("guard", "购买")),
+        }, ("再次挖掘", "确认收获", "领取", "键收获"))
+        self.assert_refused(self.harvest([self.harvest_page(), self.harvest_page(label=[1180, 661, 83, 35])], "moved"),
+                            "confirm")
+        self.assertIn("moved", self.record["outcome"])
+
+    def choice(self, confirm=CHOICE_CONFIRM, again=CHOICE_AGAIN, kind="unknown", **kw):
+        """The PC flow's choice modal as it might read on Android: 确认收获 left of 再次挖掘 on one row."""
+        dig = probe._android().dig
+        rows = {probe.DIG_GATHER_CONFIRM: [("确认收获", confirm)] if confirm else [],
+                probe.DIG_AGAIN: [("再次挖掘", again)] if again else [],
+                dig.DIG_WORDS: [(t, b) for t, b in (("确认收获", confirm), ("再次挖掘", again)) if b]}
+        for node, extra in kw.pop("more", {}).items():
+            rows[node] = rows.get(node, []) + extra
+        rows.update(kw.pop("rows", {}))
+        return FakeFrame(self.actions.Screen(kind, {}), rows=rows, **kw)
+
+    def layertap(self, frames, extra, name, readings=READINGS):
+        self.out = self.root / name
+        argv = ["layertap", *extra]
+        args = probe.build_parser().parse_args(argv + ["--purpose", "t", "--out", "x"])
+        spec = probe.LayerTap("dig-confirm" if args.dig_confirm else "reward", args.point)
+        return self.run_tap(argv, spec, frames, readings)
+
+    def test_dig_confirm_taps_the_confirm_button_of_the_choice_modal(self):
+        for kind in probe.CHOICE_KINDS:
+            with self.subTest(kind=kind):
+                status = self.layertap([self.choice(kind=kind), self.choice(kind=kind)], ["--dig-confirm"], kind)
+                self.assertEqual(status, 0, self.stderr)
+                self.assertEqual(self.clicks(), [("click", 420 + 79, 500 + 19, 0)])
+                self.assertEqual((self.record["command"], self.record["args"], self.record["guard"]),
+                                 ("layertap", {"mode": "dig-confirm"}, [None, None]))
+                self.assert_no_ocr_text("确认收获", "再次挖掘")
+
+    def test_dig_confirm_refused_on_either_frame(self):
+        dig = probe._android().dig
+        near = [CHOICE_CONFIRM[0], CHOICE_CONFIRM[1] + 60, 80, 24]  # 20 px below 确认收获: inside the margin
+        kind = "not a modal or page"
+        self.run_refusals(self.choice, lambda frames, name: self.layertap(frames, ["--dig-confirm"], name), {
+            "only 确认收获": (dict(again=None), "again button is read 0 times"),
+            "only 再次挖掘": (dict(confirm=None), "confirm button is read 0 times"),
+            "neither": (dict(confirm=None, again=None), "read 0 times"),
+            "确认收获 twice": (dict(more={probe.DIG_GATHER_CONFIRM: [("确认收获", [420, 300, 160, 40])]}),
+                           "confirm button is read 2 times"),
+            "再次挖掘 twice": (dict(more={probe.DIG_AGAIN: [("再次挖掘", [700, 300, 160, 40])]}), "again button is read 2 times"),
+            "not on one row": (dict(again=[700, 560, 160, 40]), "not on one row"),
+            "再次挖掘 under it": (dict(again=[420, 545, 160, 40]), "not on one row"),
+            "再次挖掘 within 100 px": (dict(again=[580, 500, 160, 40]), "within 100 px"),
+            "reward layer": (dict(nodes={dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "the HUD": (dict(kind="hud"), kind),
+            "the quit dialog": (dict(kind="quit_dialog"), kind),
+            "the duplicate-login stop screen": (dict(kind="duplicate_login"), kind),
+            "confirm check failed": (dict(failed={probe.DIG_GATHER_CONFIRM}), "confirm button's check could not run"),
+            "again check failed": (dict(failed={probe.DIG_AGAIN}), "again button's check could not run"),
+            "消耗 near": (dict(more={dig.DIG_WORDS: [("消耗", near)]}), ("guard", probe.DIG_GUARD)),
+            "开始挖掘 near": (dict(more={dig.DIG_WORDS: [("开始挖掘", near)]}), ("guard", probe.DIG_GUARD)),
+            "dig words unchecked": (dict(failed={dig.DIG_WORDS}), ("guard", "unchecked")),
+            "forbidden word": (dict(word=f"{SECRET}充值"), ("guard", "充值")),
+        }, ("确认收获", "再次挖掘", "消耗"))
+        status = self.layertap([self.choice(), self.choice(confirm=[432, 500, 160, 40], again=[712, 500, 160, 40])],
+                               ["--dig-confirm"], "moved")
+        self.assert_refused(status, "confirm")
+        self.assertIn("moved", self.record["outcome"])
+
+    def reward_layer(self, kind="unknown", layer=True, blocks=(), **kw):
+        """The shared 「恭喜获得」 layer (its title and hint, as daily.is_reward_layer reads them; boxes as monthly's)."""
+        dig = probe._android().dig
+        nodes = {dig.LAYER_TITLE: [560, 160, 160, 40], dig.LAYER_HINT: [569, 640, 140, 19]} if layer else {}
+        nodes.update(kw.pop("nodes", {}))
+        texts = [("恭喜获得", [560, 160, 160, 40]), ("点击空白区域继续", [569, 640, 140, 19]), (SECRET, [300, 400, 100, 30])]
+        return FakeFrame(self.actions.Screen(kind, {}), nodes=nodes, blocks=[*texts, *blocks], **kw)
+
+    def test_reward_layer_tap_on_blank_space(self):
+        for extra, point in (([], [600, 705]), (["--point", "800,705"], [800, 705])):
+            with self.subTest(extra=extra):
+                frames = [self.reward_layer(), self.reward_layer()]
+                status = self.layertap(frames, ["--reward", *extra], str(point))
+                self.assertEqual(status, 0, self.stderr)
+                self.assertEqual(self.clicks(), [("click", *point, 0)])
+                self.assertEqual(self.record["args"], {"mode": "reward", "point": point})
+                self.assert_no_ocr_text("恭喜获得", "点击空白区域继续")
+                for frame in frames:  # the blank check reads the whole frame but never the UID corner
+                    self.assertEqual(frame.rois, probe.ocr_rects())
+        self.assertEqual(list(probe._android().redeem.DISMISS_POINT), [600, 705])
+
+    def test_reward_layer_tap_refused_on_either_frame(self):
+        dig = probe._android().dig
+        layer, text = "reward layer is not recognised", "text is read within the guard margin"
+        self.run_refusals(self.reward_layer, lambda frames, name: self.layertap(frames, ["--reward"], name), {
+            "no layer": (dict(layer=False), layer),
+            "only the title": (dict(layer=False, nodes={dig.LAYER_TITLE: [560, 160, 160, 40]}), layer),
+            "a page": (dict(kind="page"), layer),
+            "a modal": (dict(kind="modal"), layer),
+            "a quit dialog check that hits": (dict(nodes={self.actions.QUIT_TITLE: [500, 300, 200, 40]}), layer),
+            "text at the point": (dict(blocks=[("确定", [570, 690, 60, 30])]), text),
+            "one character within the margin": (dict(blocks=[("1", [620, 670, 12, 20])]), text),
+            "text check failed": (dict(failed={self.actions.EXPOSED_TEXT}), "text check could not run"),
+            "forbidden word": (dict(word=f"{SECRET}获取"), ("guard", "获取")),
+            "dig word near": (dict(rows={dig.DIG_WORDS: [("领取", [630, 690, 40, 25])]}), ("guard", probe.DIG_GUARD)),
+        }, ("确定", "领取"))
+        # Text farther than the margin does not matter (the hint 46 px above the default point).
+        self.assertEqual(self.layertap([self.reward_layer(blocks=[("1", [700, 690, 12, 20])])] * 2, ["--reward"], "far"),
+                         0, self.stderr)
+
+    def test_survey_recognitions_read_the_generic_ocr_node_with_their_roi_and_expected(self):
+        self.assertEqual(probe.SURVEY_OCR_BASE, self.actions.EXPOSED_TEXT)
+        self.assertEqual(set(probe.SURVEY_OCR), {probe.DIG_HARVEST_ALL, probe.DIG_GATHER_CONFIRM, probe.DIG_AGAIN})
+        for name, entry in probe.SURVEY_OCR.items():
+            with self.subTest(name):
+                self.assertEqual(set(entry), {"roi", "expected"})
+                calls = []
+                probe.survey_recognize(lambda node, override=None: calls.append((node, override)), name)
+                self.assertEqual(calls, [(probe.SURVEY_OCR_BASE, entry)])
+        harvest_all = re.compile(probe.SURVEY_OCR[probe.DIG_HARVEST_ALL]["expected"])
+        for text, hit in (("一键收获", True), ("键收获", True), ("确认收获", False), ("一键收获！", False)):
+            self.assertEqual(bool(harvest_all.search(text)), hit, text)
+        self.assertTrue(re.search(probe.SURVEY_OCR[probe.DIG_GATHER_CONFIRM]["expected"], "确认收获"))
+        self.assertFalse(re.search(probe.SURVEY_OCR[probe.DIG_GATHER_CONFIRM]["expected"], "一键收获"))
+        self.assertTrue(re.search(probe.SURVEY_OCR[probe.DIG_AGAIN]["expected"], "再次挖掘"))
+        self.assertFalse(re.search(probe.SURVEY_OCR[probe.DIG_AGAIN]["expected"], "挖掘"))
+        calls = []
+        probe.survey_recognize(lambda node, override=None: calls.append((node, override)), "MaaNikki_Android_MenuDig")
+        self.assertEqual(calls, [("MaaNikki_Android_MenuDig", None)])
+
+    def test_reco_loads_the_android_layer(self):
+        with mock.patch.object(probe, "frame_controller") as controller, \
+                mock.patch.object(probe, "Recognizer") as recognizer, contextlib.redirect_stdout(io.StringIO()):
+            recognizer.return_value.run_many.return_value = []
+            args = probe.build_parser().parse_args(["reco", "MaaNikki_Android_DigQueueHeader", "--frame", "f.png"])
+            self.assertEqual(args.func(args), 0)
+        recognizer.assert_called_once_with(controller.return_value, android_layer=True)
+        recognizer.return_value.run_many.assert_called_once_with(["MaaNikki_Android_DigQueueHeader"], any_roi=False)
+
+    def test_layertap_points_and_modes_checked_before_connecting(self):
+        for point in ([100, 700], [250, 650], [1000, 300], [1190, 330], [1200, 30], [1280, 10], [-1, 300], [600, 720]):
+            with self.subTest(point=point), self.assertRaises(probe.ProbeError):
+                probe.LayerTap("reward", point)
+        for mode, point in (("dig-confirm", [600, 705]), ("claim", None)):
+            with self.subTest(mode=mode), self.assertRaises(probe.ProbeError):
+                probe.LayerTap(mode, point)
+        parse = probe.build_parser().parse_args
+        for argv in (["layertap", "--purpose", "p", "--out", "d"],
+                     ["layertap", "--dig-confirm", "--reward", "--purpose", "p", "--out", "d"],
+                     ["layertap", "--reward", "--point", "1,2,3", "--purpose", "p", "--out", "d"],
+                     ["layertap", "--reward", "--point", "a,b", "--purpose", "p", "--out", "d"]):
+            with self.subTest(argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse(argv)
+        for argv in (["layertap", "--reward", "--point", "100,700"], ["layertap", "--dig-confirm", "--point", "600,705"],
+                     ["layertap", "--reward", "--point", "1200,40"]):
+            with self.subTest(argv), mock.patch.object(probe, "_runner_module") as runner, \
+                    mock.patch.object(probe, "connect") as connect, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(probe.main(argv + ["--purpose", "survey", "--out", str(self.out)]), 2)
+            connect.assert_not_called()
+            runner.return_value.take_device_lock.assert_not_called()
+        args = parse(["layertap", "--reward", "--purpose", "p", "--out", "d"])
+        self.assertEqual((args.func, args.point, args.after_ms), (probe.cmd_layertap, None, 600))
+        help_text = re.sub(r"\s", "", probe.build_parser()._subparsers._group_actions[0].choices["layertap"].format_help())
+        for word in ("--dig-confirm", "--reward", "--point", "确认收获", "恭喜获得"):
+            self.assertIn(word, help_text)
 
     def test_settings_back_arrow_only_from_the_other_tab(self):
         redeem = probe._android().redeem

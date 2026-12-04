@@ -17,6 +17,8 @@ the check and the dispatch, and a touchable overlay can take a tap while the gam
     python -I scripts/android/probe.py hudtap menu|shop|monthly|calendar|dress --purpose TEXT --out DIR [--after-ms MS]
     python -I scripts/android/probe.py pagetap --title TITLE (--back | --text LABEL [--roi x,y,w,h] | --node NODE)
                                                --purpose TEXT --out DIR [--after-ms MS]
+    python -I scripts/android/probe.py layertap (--dig-confirm | --reward [--point X,Y]) --purpose TEXT --out DIR
+                                                [--after-ms MS]
     python -I scripts/android/probe.py shell NAME [--grep REGEX]   (fixed read-only diagnostics)
     python -I scripts/android/probe.py reco NODE [NODE ...] (--frame PNG | --live) [--any-roi]
     python -I scripts/android/probe.py reco-all --frame PNG [--filter REGEX] [--any-roi] [--json OUT]
@@ -25,13 +27,14 @@ the check and the dispatch, and a touchable overlay can take a tap while the gam
     python -I scripts/android/probe.py fix --map ID --hint X Y (--frame PNG ... | --live)   (no input)
 
 `tap`, `swipe`, `key`, `text` and `steps`/`gesture` send what the caller gives at the caller's coordinates, with no
-frame decision; they are not used in surveys. `hudtap` and `pagetap` send one tap only under the agent's rules (guarded_tap): decided on a
-current frame and confirmed on a fresh one (the agent's screen reading, exposed-control check and target tolerance),
-no forbidden word within the guard's margin on either, focus checked, nothing held on the device before, every contact
-released in a finally, and the lift confirmed by the device (`dumpsys input`: nothing held and this tap's own injected
-UP), sent no later than CONFIRM_DEADLINE_S after the confirming capture; they hold the emulator's device lock (the
-runner's and the client's) and save the frames they decided on. `bgcheck` opens and closes 奇想日历 through the same
-guarded taps (hudtap calendar, then pagetap on the 奇想日历 back arrow) and stops at the first refusal.
+frame decision; they are not used in surveys. `hudtap`, `pagetap` and `layertap` send one tap only under the agent's
+rules (guarded_tap): decided on a current frame and confirmed on a fresh one (the agent's screen reading,
+exposed-control check and target tolerance), no forbidden word within the guard's margin on either, focus checked,
+nothing held on the device before, every contact released in a finally, and the lift confirmed by the device
+(`dumpsys input`: nothing held and this tap's own injected UP), sent no later than CONFIRM_DEADLINE_S after the
+confirming capture; they hold the emulator's device lock (the runner's and the client's) and save the frames they
+decided on. `bgcheck` opens and closes 奇想日历 through the same guarded taps (hudtap calendar, then pagetap on the
+奇想日历 back arrow) and stops at the first refusal.
 
 Coordinates are in the agent's frame, whose short side is 720 (1280x720 on a 16:9 device; the controller scales
 them to the device) unless
@@ -55,7 +58,8 @@ A gesture or steps file is a JSON list of steps, run in order on one connection:
     {"reco": ["NODE", ...]}             recognize on a fresh frame, printed and kept in the report
 
 Contacts still held when the file ends, or when any step fails or raises, are lifted. `reco`
-loads resource/ as the agent does (pipeline, images, OCR model) and registers the agent's custom
+loads resource/ and resource_android/ as the Android client does (a steps file's `reco` and `reco-all`: resource/
+only; pipeline, images, OCR model) and registers the agent's custom
 recognitions (nikki.ui_template, nikki.crown_ready) with their analyze unwrapped from the agent's task-session
 guard. A result describes the node's own definition on these pixels; it skips what the agent adds around it
 (pause and recapture, frame-size checks, runtime pipeline overrides some tasks apply, and the Python-side
@@ -1292,8 +1296,39 @@ SURVEY_NODES = {
     "MaaNikki_Android_RedeemRowUse": "设置",  # redeem.ROW_USE: only on 其他 with the 兑换码 row whole (redeem.row_use)
     "MaaNikki_Android_ModalClose": "兑换奖励",  # actions.MODAL_CLOSE on the 兑换奖励 modal, no banner (redeem.quiet)
     "MaaNikki_Android_MenuDig": "美鸭梨",  # dig.MENU_DIG (page 1 only): dig's words clear, no reward layer (dig.guarded)
+    "MaaNikki_Android_DigHarvestAll": "美鸭梨挖掘",  # the dig page's 一键收获 button: harvest_check (survey only)
 }
 SURVEY_MODALS = frozenset({"MaaNikki_Android_ModalClose"})
+# The dig harvest survey (no task code taps these yet): the dig page's 「一键收获」 button (its label, OCR'd 「键收获」
+# under the round check icon on the saved frames), and the PC flow's choice modal (Gameplay.dig): its 「确认收获」
+# (tapped) and 「再次挖掘」 (never tapped; required on the same frame as the proof it is that modal). They are no
+# pipeline nodes: each name stands for SURVEY_OCR_BASE (actions.EXPOSED_TEXT, a generic OCR node) recognised with
+# the roi and expected of SURVEY_OCR (survey_recognize), as find_label and the tasks' blank_at_dismiss read text; a
+# later product step can lift each entry into a real node of that name.
+DIG_HARVEST_ALL = "MaaNikki_Android_DigHarvestAll"
+DIG_GATHER_CONFIRM, DIG_AGAIN = "MaaNikki_Android_DigGatherConfirm", "MaaNikki_Android_DigAgain"
+SURVEY_OCR_BASE = "MaaNikki_Android_ExposedText"  # actions.EXPOSED_TEXT (resource_android/pipeline/android.json)
+SURVEY_OCR = {
+    DIG_HARVEST_ALL: {"roi": [1120, 590, 160, 120], "expected": "^一?键收获$"},
+    DIG_GATHER_CONFIRM: {"roi": [0, 0, 1280, 720], "expected": "^确认收获$"},
+    DIG_AGAIN: {"roi": [0, 0, 1280, 720], "expected": "^再次挖掘$"},
+}
+# 一键收获 is tapped on its round icon, not on the label: the label is a caption under the icon (the masked view of
+# p7/s4-0104/03-dig), the icon is the button for certain. On both saved frames the label's OCR box ends at x 1249 and
+# y 696 (its top and left vary with whether 「一」 is read: [1166,661,83,35], [1166,663,83,33]) and the icon's centre
+# is (1197,636), ~33 px in radius: the tap point is that offset from the label box's bottom-right corner.
+HARVEST_ICON_FROM_LABEL = (52, 60)  # px left of the label box's right edge, px above its bottom edge
+HARVEST_ICON_HALF = 33  # the icon's half size: the guard box is the icon's square joined with the label box
+HARVEST_POINT_REGION = (1150, 590, 1245, 700)  # x0, y0, x1, y1 (inclusive): where the tap point must fall
+# The choice modal's two buttons are side by side on PC (确认收获 left of 再次挖掘, ~200 px apart).
+CHOICE_ROW_DY = 40  # the two buttons' centres differ by less than this vertically
+CHOICE_AGAIN_CLEAR = 100  # 再次挖掘's box at least this far from the tap point
+# The screens a choice modal can be read as (read_screen): over the dig page its title may still read (page), a
+# close mark may match (modal); never the HUD, the quit dialog or the 重复登录提醒.
+CHOICE_KINDS = ("page", "modal", "unknown")
+# Where the game shows the UID or something as sensitive (1280x720): the HUD's bottom-left corner, the 美鸭梨 menu's
+# profile panel, the top-right counter row. A layertap point within pages.FORBIDDEN_MARGIN of one is refused.
+UID_REGIONS = ([0, 661, 260, 59], [900, 290, 280, 45], [1150, 15, 110, 35])
 # The labels the tasks' own guards get in the records (never the OCR'd line): dig.DIG_WORDS near the target, and the
 # shop's price zones over a 商城-like page's back arrow (pages.shop_arrow_clear).
 DIG_GUARD, SHOP_GUARD = "dig.DIG_WORDS", "shop.arrow_clear"
@@ -1330,8 +1365,8 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from android import actions, dig, pages, redeem, target, touch_point
-    return SimpleNamespace(actions=actions, dig=dig, pages=pages, redeem=redeem, target=target,
+    from android import actions, daily, dig, pages, redeem, target, touch_point
+    return SimpleNamespace(actions=actions, daily=daily, dig=dig, pages=pages, redeem=redeem, target=target,
                            touch_point=touch_point)
 
 
@@ -1359,8 +1394,8 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     redeem.ROW_USE only on 其他 with the 兑换码 row whole, its 使用 lined up with its label (redeem.other_view,
     redeem.row_use: a row cut by the list's fade is refused, never swiped here); the 兑换奖励 modal's ✕ only where that
     modal's ✕ matches (redeem.MODAL_CLOSE_BOX, as redeem.foreign tells another popup's close mark) and with no result
-    banner (redeem.quiet, as to_hud closes it); dig.MENU_DIG as dig.guarded taps it (dig_guard). A back arrow:
-    back_check."""
+    banner (redeem.quiet, as to_hud closes it); dig.MENU_DIG as dig.guarded taps it (dig_guard); DIG_HARVEST_ALL
+    by harvest_check (``target``: its label box). A back arrow: back_check."""
     m = _android()
     redeem, dig = m.redeem, m.dig
     if back:
@@ -1376,6 +1411,8 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
             return "a result banner shows over the modal (or the frame is missing)", None
     if node == dig.MENU_DIG:
         return dig_guard(recognize, target)
+    if node == DIG_HARVEST_ALL:
+        return harvest_check(recognize, target)
     return None, None
 
 
@@ -1414,6 +1451,169 @@ def back_check(screen, image, recognize, target) -> tuple[str | None, str | None
     if pages.is_exactly(screen, dig.MENU):
         return dig_guard(recognize, target)
     return None, None
+
+
+# ---- the dig harvest survey targets (pagetap --node DIG_HARVEST_ALL, layertap --dig-confirm, layertap --reward)
+
+def survey_recognize(recognize, node):
+    """``node`` recognised on this frame: a SURVEY_OCR name as SURVEY_OCR_BASE with that entry's roi and expected,
+    any other name as the pipeline node it is."""
+    if node in SURVEY_OCR:
+        return recognize(SURVEY_OCR_BASE, dict(SURVEY_OCR[node]))
+    return recognize(node)
+
+
+def _ocr_boxes(result) -> list | None:
+    """The boxes of every row an OCR node read (its filtered results, else its one hit), never their text; None when
+    the recognition could not run."""
+    if result is None:
+        return None
+    rows = list(getattr(result, "filtered_results", None) or [])
+    if rows:
+        return [[int(v) for v in row.box] for row in rows if getattr(row, "box", None) is not None]
+    return [[int(v) for v in result.box]] if _android().actions._hit(result) else []
+
+
+def _point_box(point) -> list[int]:
+    return [int(point[0]), int(point[1]), 1, 1]
+
+
+def _box_distance(point, box) -> float:
+    """The distance from ``point`` to the nearest pixel of ``box`` (0 inside it)."""
+    x, y, w, h = box
+    dx = max(x - point[0], 0, point[0] - (x + w - 1))
+    dy = max(y - point[1], 0, point[1] - (y + h - 1))
+    return math.hypot(dx, dy)
+
+
+def _union(a, b) -> list[int]:
+    x0, y0 = min(a[0], b[0]), min(a[1], b[1])
+    return [x0, y0, max(a[0] + a[2], b[0] + b[2]) - x0, max(a[1] + a[3], b[1] + b[3]) - y0]
+
+
+def harvest_aim(label) -> tuple[list[int], list[int]]:
+    """``(tap box, guard box)`` for the 一键收获 label box: a one-pixel box on the round icon above the label
+    (HARVEST_ICON_FROM_LABEL from the label box's bottom-right corner), and the icon's square joined with the label
+    box, around which no forbidden or dig word may lie."""
+    x, y, w, h = label
+    px, py = x + w - HARVEST_ICON_FROM_LABEL[0], y + h - HARVEST_ICON_FROM_LABEL[1]
+    half = HARVEST_ICON_HALF
+    return _point_box((px, py)), _union(label, [px - half, py - half, 2 * half + 1, 2 * half + 1])
+
+
+def _other_word_near(recognize, node, own, around) -> str | None:
+    """``node`` (an OCR word list, read on the whole frame) as a guard label: DIG_GUARD for a row within
+    pages.FORBIDDEN_MARGIN of ``around`` that is not the target's own block ``own`` (_same_block), "unchecked" when
+    the recognition could not run; None when clear."""
+    pages = _android().pages
+    boxes = _ocr_boxes(recognize(node))
+    if boxes is None:
+        return "unchecked"
+    return DIG_GUARD if any(not _same_block(box, own) and pages._within_margin(box, around) for box in boxes) else None
+
+
+def harvest_check(recognize, label) -> tuple[str | None, str | None]:
+    """The 一键收获 button on one frame (``label``: DIG_HARVEST_ALL's box; the caller has checked the page's whole
+    title, 美鸭梨挖掘): that label read exactly once; the tap point (harvest_aim) within HARVEST_POINT_REGION; no reward
+    layer read (dig.layer_evidence); the queue header read and the counter reading n of 4 with n > 0 (dig.read_count,
+    the surveyed four-slot layout); no harvest-like text (dig.HARVEST_LIKE: 确认收获, 再次挖掘, 领取, ...) anywhere but
+    the label's own block (else a modal or another layer is up); and, as the guard, no dig.DIG_WORDS row within
+    pages.FORBIDDEN_MARGIN of the button (icon and label) but the label's own block."""
+    dig = _android().dig
+    boxes = _ocr_boxes(survey_recognize(recognize, DIG_HARVEST_ALL))
+    if not boxes or len(boxes) != 1:
+        return "the harvest button's label is not read exactly once", None
+    tap, around = harvest_aim(label)
+    x0, y0, x1, y1 = HARVEST_POINT_REGION
+    if not (x0 <= tap[0] <= x1 and y0 <= tap[1] <= y1):
+        return "the harvest button is not where the dig page's is", None
+    if dig.layer_evidence(recognize):
+        return "a reward layer is read on the frame (or its check could not run)", None
+    counted = dig.read_count(recognize) if _android().actions._hit(recognize(dig.QUEUE_HEADER)) else None
+    if counted is None:
+        return "the dig page's queue header and counter are not read", None
+    if counted[1] != len(dig.SLOTS) or counted[0] == 0:
+        return "the queue counter does not read a finished or running dig of the four-slot queue", None
+    harvest = _ocr_boxes(recognize(dig.HARVEST_LIKE))
+    if harvest is None:
+        return "the harvest-like text check could not run", None
+    if any(not _same_block(box, label) for box in harvest):
+        return "harvest-like text besides the button's label is read (a modal or another layer?)", None
+    return None, _other_word_near(recognize, dig.DIG_WORDS, label, around)
+
+
+def dig_choice(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
+    """``(target, refusal, guard)`` for the choice modal's 确认收获 on one frame: a screen of CHOICE_KINDS; no reward
+    layer read; 「确认收获」 and 「再次挖掘」 each read exactly once on the whole frame, their centres less than
+    CHOICE_ROW_DY apart vertically (one row, as on PC), 再次挖掘's box at least CHOICE_AGAIN_CLEAR from the tap point
+    (确认收获's centre); the guard: no shared forbidden word (pages._forbidden_near) and no dig.DIG_WORDS row other than
+    确认收获's own block within pages.FORBIDDEN_MARGIN of 确认收获's box."""
+    m = _android()
+    if screen.kind not in CHOICE_KINDS:
+        return None, f"the frame is not a modal or page ({screen.kind})", None
+    if m.dig.layer_evidence(recognize):
+        return None, "a reward layer is read on the frame (or its check could not run)", None
+    found = {}
+    for name, node in (("confirm", DIG_GATHER_CONFIRM), ("again", DIG_AGAIN)):
+        boxes = _ocr_boxes(survey_recognize(recognize, node))
+        if boxes is None:
+            return None, f"the {name} button's check could not run", None
+        if len(boxes) != 1:
+            return None, f"the {name} button is read {len(boxes)} times (the choice modal shows each once)", None
+        found[name] = boxes[0]
+    confirm, again = found["confirm"], found["again"]
+    point = m.touch_point(confirm)
+    if abs(point[1] - m.touch_point(again)[1]) >= CHOICE_ROW_DY:
+        return None, "the confirm and again buttons are not on one row", None
+    if _box_distance(point, again) < CHOICE_AGAIN_CLEAR:
+        return None, f"the again button lies within {CHOICE_AGAIN_CLEAR} px of the tap point", None
+    guard = guard_label(m.pages._forbidden_near(recognize, confirm)) \
+        or _other_word_near(recognize, m.dig.DIG_WORDS, confirm, confirm)
+    return confirm, None, guard
+
+
+def reward_point_problem(point) -> str | None:
+    """Why ``point`` may not take a layertap --reward tap whatever the frame shows: outside the 1280x720 frame, or
+    within pages.FORBIDDEN_MARGIN of a UID region (UID_REGIONS); None when it may."""
+    x, y = point
+    if not (0 <= x < FRAME[0] and 0 <= y < FRAME[1]):
+        return "--point must lie inside the 1280x720 frame"
+    if any(_android().pages._within_margin(region, _point_box(point)) for region in UID_REGIONS):
+        return "--point lies in or near a region that shows the UID (the HUD's corner, the menu's profile panel, " \
+               "the top-right counter row)"
+    return None
+
+
+def text_near(recognize, point) -> str | None:
+    """Why ``point`` is not blank on this frame: an OCR block (any text, a single character too; read on the whole
+    frame minus the UID corner, ocr_rects) within pages.FORBIDDEN_MARGIN of it, or the text check not running. Every
+    block's text is dropped, never kept or shown."""
+    m = _android()
+    for rect in ocr_rects():
+        result = recognize(m.actions.EXPOSED_TEXT, {"roi": list(rect)})
+        if result is None:
+            return "the text check could not run"
+        if any(m.pages._within_margin(box, _point_box(point)) for _text, box in m.actions._blocks(result)):
+            return "text is read within the guard margin of the point (not blank space)"
+    return None
+
+
+def reward_blank(screen, recognize, point) -> tuple[str | None, str | None]:
+    """``(refusal, guard)`` for a blank tap at ``point`` on the shared 「恭喜获得」 layer, on one frame: the layer as the
+    tasks recognise it (daily.is_reward_layer: no page, HUD, modal or quit dialog, the layer's title and hint read),
+    no OCR block within the margin of the point (text_near); the guard: no shared forbidden word and no dig.DIG_WORDS
+    row within pages.FORBIDDEN_MARGIN of it."""
+    m = _android()
+    if not m.daily.is_reward_layer(screen, recognize):
+        return "the shared reward layer is not recognised (its title and hint, nothing else)", None
+    blank = text_near(recognize, point)
+    if blank:
+        return blank, None
+    found = m.pages._forbidden_near(recognize, _point_box(point))
+    if found:
+        return None, guard_label(found)
+    word = m.dig.dig_word_near(recognize, _point_box(point))
+    return None, ("unchecked" if word == GUARD_UNCHECKED else DIG_GUARD) if word else None
 
 
 def touch_reading(device: Device):
@@ -1691,8 +1891,14 @@ class PageTap:
         refusal, task_guard = survey_check(self.node, screen, image, recognize, target, back=self.back)
         if refusal:
             return {**result, "refused": f"on the {stage} frame: {refusal}"}
-        return {**result, "target": target,
-                "guard": guard_label(m.pages._forbidden_near(recognize, target)) or task_guard}
+        tap, around = self._aim(target)
+        return {**result, "target": tap,
+                "guard": guard_label(m.pages._forbidden_near(recognize, around)) or task_guard}
+
+    def _aim(self, target):
+        """``(tap box, guard box)`` for the recognised ``target``: the target itself, except 一键收获, tapped on its
+        icon above the label and guarded around both (harvest_aim)."""
+        return harvest_aim(target) if self.node == DIG_HARVEST_ALL else (target, target)
 
     def _target(self, screen, recognize):
         actions = _android().actions
@@ -1700,7 +1906,7 @@ class PageTap:
             box = screen.targets.get("back")
             return (list(box), None) if box else (None, "no back arrow")
         if self.node:
-            result = recognize(self.node)
+            result = survey_recognize(recognize, self.node)
             return (actions._box(result), None) if actions._hit(result) else (None, "the control is not recognised")
         return find_label(recognize, self.label, self.roi)
 
@@ -1725,9 +1931,58 @@ class PageTap:
         target, why = self._target(fresh, recognize)
         if why:
             return {**result, "refused": f"on the confirming frame: {why}"}
-        if not m.actions._near(target, decided["target"]):
+        if not m.actions._near(self._aim(target)[0], decided["target"]):
             return {**result, "refused": f"the target moved more than {m.actions.CONFIRM_TOLERANCE} px between the frames"}
         return self._checked(result, fresh, image, recognize, target, "confirming")
+
+
+class LayerTap:
+    """layertap (--dig-confirm | --reward [--point X,Y]): one tap on a screen that is not a page, decided and
+    confirmed on two fresh frames as pagetap's (the same rule on both, the target within actions.CONFIRM_TOLERANCE).
+    --dig-confirm: the dig choice modal's 「确认收获」 (dig_choice). --reward: blank space at ``point`` (default
+    redeem.DISMISS_POINT, the tasks' dismissal point on a plain layer) on the shared 「恭喜获得」 layer (reward_blank).
+    Survey only: never retried after a send. Only kinds, the target and fixed labels are recorded."""
+
+    command = "layertap"
+    MODES = ("dig-confirm", "reward")
+
+    def __init__(self, mode: str, point=None):
+        if mode not in self.MODES:
+            raise ProbeError(f"layertap takes only {' or '.join('--' + m for m in self.MODES)}")
+        if point is not None and mode != "reward":
+            raise ProbeError("--point goes with --reward")
+        if mode == "reward":
+            point = list(point) if point is not None else list(_android().redeem.DISMISS_POINT)
+            problem = reward_point_problem(point)
+            if problem:
+                raise ProbeError(problem)
+        self.mode, self.point = mode, point
+
+    def args(self) -> dict:
+        return {"mode": self.mode, **({"point": self.point} if self.point is not None else {})}
+
+    def _judge(self, recognize, stage: str) -> dict:
+        screen = _android().actions.read_screen(recognize)
+        result = {"kind": screen.kind}
+        if self.mode == "reward":
+            target = list(self.point)
+            refusal, guard = reward_blank(screen, recognize, target)
+        else:
+            target, refusal, guard = dig_choice(screen, recognize)
+        if refusal:
+            return {**result, "refused": f"on the {stage} frame: {refusal}"}
+        return {**result, "target": target, "guard": guard}
+
+    def decide(self, recognize, image=None) -> dict:
+        return self._judge(recognize, "deciding")
+
+    def confirm(self, recognize, decided: dict, image=None) -> dict:
+        m = _android()
+        result = self._judge(recognize, "confirming")
+        if not result.get("refused") and not m.actions._near(result["target"], decided["target"]):
+            return {"kind": result["kind"],
+                    "refused": f"the target moved more than {m.actions.CONFIRM_TOLERANCE} px between the frames"}
+        return result
 
 
 def write_image(path: Path, frame) -> bool:
@@ -1953,6 +2208,21 @@ def cmd_pagetap(args) -> int:
     return _guarded_command(args, PageTap(args.title, args.back, args.text, args.roi, args.node))
 
 
+def cmd_layertap(args) -> int:
+    return _guarded_command(args, LayerTap("dig-confirm" if args.dig_confirm else "reward", args.point))
+
+
+def parse_point(text: str) -> list[int]:
+    """X,Y on the 1280x720 frame (integers)."""
+    try:
+        values = [int(part) for part in text.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("--point wants X,Y integers") from None
+    if len(values) != 2:
+        raise argparse.ArgumentTypeError("--point wants two integers X,Y")
+    return values
+
+
 def cmd_shell(args) -> int:
     """One of the fixed read-only DIAGNOSTICS; --grep filters its lines here, not on the device."""
     command = DIAGNOSTICS[args.name]
@@ -2034,7 +2304,7 @@ def cmd_reco(args) -> int:
         controller = connect(args).controller
     else:
         controller = frame_controller(Path(args.frame))
-    for result in Recognizer(controller).run_many(args.nodes, any_roi=args.any_roi):
+    for result in Recognizer(controller, android_layer=True).run_many(args.nodes, any_roi=args.any_roi):
         print(json.dumps(result, ensure_ascii=False, default=_jsonable))
     return 0
 
@@ -2192,6 +2462,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--roi", type=parse_roi, help="x,y,w,h where the --text block must lie (it must still be the only "
                                                  "one on the whole frame); the bottom-left UID corner is never read")
     p.set_defaults(func=cmd_pagetap)
+    p = guarded(sub.add_parser("layertap", help="one tap on a screen that is not a page, under the agent's rules "
+                                                "(two frames, guard, device lift); survey only, never retried"))
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--dig-confirm", action="store_true",
+                       help="the dig choice modal's 确认收获: 确认收获 and 再次挖掘 each read once on one row, 再次挖掘 "
+                            f"at least {CHOICE_AGAIN_CLEAR} px from the tap, no dig or forbidden word near it")
+    group.add_argument("--reward", action="store_true",
+                       help="blank space on the shared 恭喜获得 reward layer (its title and hint recognised, no text "
+                            "near the point)")
+    p.add_argument("--point", type=parse_point, help="X,Y for --reward (default the tasks' dismissal point, "
+                                                     "redeem.DISMISS_POINT); never in or near a UID region")
+    p.set_defaults(func=cmd_layertap)
     p = sub.add_parser("shell")
     p.add_argument("name", choices=sorted(DIAGNOSTICS))
     p.add_argument("--grep", help="keep only lines matching this regular expression")
