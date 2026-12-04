@@ -1,0 +1,91 @@
+name: Android fork checks (macOS)
+
+# Fork-only safety net for the Android-emulator work (docs/android-on-upstream-design.md, section 4.3), on the host
+# the Android agent runs on: upstream's own tests give the same per-test outcomes at the PR's base and head, the
+# Android suites pass (including the agent dispatch, which diverts only on macOS) and the client builds and passes
+# its unit tests. Never publishes anything, never touches a game or a device. Removed before any pull request to
+# upstream.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-fork-macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent:
+    if: github.repository == 'jie-lyu/MaaNikki'
+    runs-on: macos-14
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: Python environment and MaaFramework libraries
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --quiet -r requirements.txt
+          ln -s "$PWD/$(.venv/bin/python -c 'import maa, os; print(os.path.relpath(os.path.join(os.path.dirname(maa.__file__), "bin")))')" maafw
+          git worktree add --detach ../base "$BASE_SHA"
+          ln -s "$PWD/maafw" ../base/maafw
+          mkdir -p .build/ci-results
+      - name: Seam check
+        run: .venv/bin/python -B scripts/android/check_seam.py --base "$BASE_SHA"
+      - name: Upstream tests, base versus head
+        run: |
+          py="$PWD/.venv/bin/python"
+          "$py" -B scripts/android/upstream_tests.py run --root ../base --out .build/ci-results/upstream-base.json --python "$py"
+          "$py" -B scripts/android/upstream_tests.py run --root . --out .build/ci-results/upstream-head.json --python "$py"
+          "$py" -B scripts/android/upstream_tests.py compare .build/ci-results/upstream-base.json .build/ci-results/upstream-head.json
+      - name: Android suites
+        run: |
+          failed=""
+          for test in scripts/test_android_*.py; do
+            echo "== $test"
+            .venv/bin/python -B "$test" || failed="$failed $test"
+          done
+          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
+      - name: Upload outcomes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-fork-macos-results
+          path: .build/ci-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  client:
+    if: github.repository == 'jie-lyu/MaaNikki'
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            client/src-tauri/target
+          key: android-fork-cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'client/src-tauri/Cargo.lock') }}
+          restore-keys: android-fork-cargo-${{ runner.os }}-
+      - name: Rust build and unit tests
+        working-directory: client/src-tauri
+        run: |
+          cargo check --locked
+          cargo test --locked --lib

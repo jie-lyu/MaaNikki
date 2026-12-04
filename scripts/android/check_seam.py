@@ -1,0 +1,122 @@
+"""The Android work stays inside its seam: python scripts/android/check_seam.py [--base REF] [--head REF]
+
+Compares HEAD (default; --head WORKTREE includes uncommitted and untracked changes) with its merge base with
+upstream's main (default ``upstream/main``, else ``origin/main``) and reports every changed path:
+
+- Android-only paths (new files of this work) are allowed;
+- the shared files listed in docs/android-on-upstream-design.md, table 1.3, are allowed and listed separately, so a
+  reviewer sees exactly which upstream files changed;
+- interface.json, resource/, tasks/ and options/ must be byte-identical to upstream (the Android controller and
+  tasks live in build/android/interface-overlay.json until release);
+- anything else is a violation: the design changed, tell the orchestrator before going on.
+
+Exit status 1 on a violation. Prints paths only.
+"""
+from __future__ import annotations
+
+import argparse
+from fnmatch import fnmatchcase
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+
+ANDROID_ONLY = (
+    "agent/android_dispatch.py",
+    "agent/android/*",
+    "resource_android/*",
+    "build/android/*",
+    "scripts/android/*",
+    "scripts/test_android_*",
+    "scripts/fixtures/android/*",
+    "client/src-tauri/src/commands/android_run.rs",
+    "client/src-tauri/src/commands/android_run/*",
+    "client/src-tauri/src/commands/android_input.rs",
+    "docs/android-*.md",
+    ".github/workflows/android-fork-*.yml",
+)
+
+# docs/android-on-upstream-design.md, table 1.3 (14 files).
+SHARED = (
+    "agent/main.py",
+    "client/src-tauri/src/commands/mod.rs",
+    "client/src-tauri/src/commands/types.rs",
+    "client/src-tauri/src/commands/maa_agent.rs",
+    "client/src-tauri/src/commands/maa_core.rs",
+    "client/src-tauri/src/commands/state.rs",
+    "client/src-tauri/src/lib.rs",
+    "client/src-tauri/src/screenshot_service.rs",
+    "client/src-tauri/Cargo.toml",
+    "client/src-tauri/Cargo.lock",
+    "client/src/components/Toolbar.tsx",
+    "client/src/services/taskStopService.ts",
+    "client/src/services/maaService.ts",
+    "client/src/components/AddTaskPanel.tsx",
+)
+
+UNCHANGED = ("interface.json", "resource/*", "tasks/*", "options/*")
+
+
+def matches(path: str, patterns) -> bool:
+    return any(path == pattern or fnmatchcase(path, pattern) for pattern in patterns)
+
+
+def classify(path: str) -> str:
+    if matches(path, UNCHANGED):
+        return "protected"
+    if matches(path, SHARED):
+        return "shared"
+    if matches(path, ANDROID_ONLY):
+        return "android"
+    return "outside"
+
+
+def git(*args) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def default_base() -> str:
+    for ref in ("upstream/main", "origin/main"):
+        if subprocess.run(["git", "rev-parse", "--verify", "-q", ref], cwd=ROOT, capture_output=True).returncode == 0:
+            return ref
+    raise SystemExit("no upstream/main or origin/main ref; pass --base")
+
+
+def changed_paths(base: str, head: str) -> list[str]:
+    merge_base = git("merge-base", base, "HEAD").strip()
+    if head == "WORKTREE":
+        paths = set(git("diff", "--name-only", merge_base).split())
+        paths |= set(git("ls-files", "--others", "--exclude-standard").split())
+    else:
+        paths = set(git("diff", "--name-only", merge_base, head).split())
+    return sorted(paths)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base", help="upstream ref (default upstream/main, else origin/main)")
+    parser.add_argument("--head", default="HEAD", help="commit to check, or WORKTREE for the working tree")
+    args = parser.parse_args(argv)
+    base = args.base or default_base()
+    groups = {"android": [], "shared": [], "protected": [], "outside": []}
+    for path in changed_paths(base, args.head):
+        groups[classify(path)].append(path)
+    print(f"base {base} (merge base {git('merge-base', base, 'HEAD').strip()[:10]}), head {args.head}")
+    print(f"Android-only paths changed: {len(groups['android'])}")
+    print(f"shared files changed: {len(groups['shared'])} of {len(SHARED)} allowed")
+    for path in groups["shared"]:
+        print(f"  shared  {path}")
+    failed = False
+    for path in groups["protected"]:
+        print(f"  VIOLATION (must equal upstream)  {path}")
+        failed = True
+    for path in groups["outside"]:
+        print(f"  VIOLATION (outside the seam)  {path}")
+        failed = True
+    print("seam check failed" if failed else "seam check passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
