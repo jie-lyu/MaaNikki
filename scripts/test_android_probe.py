@@ -928,7 +928,9 @@ class GuardedTapTests(unittest.TestCase):
                                   recognizer=Late)
         self.assertEqual((status, self.record["refused_at"]), (probe.STATUS_REFUSED, "deadline"))
         self.assertEqual(self.clicks(), [])
-        self.assertGreaterEqual(self.record["confirm_to_send_ms"], 300)
+        # past the 200 ms deadline (not ">= 300": Windows' monotonic clock ticks every ~15.6 ms, so the 300 ms sleep
+        # can read as a little less)
+        self.assertGreater(self.record["confirm_to_send_ms"], 200)
         self.assertFalse(self.marker.exists())  # nothing was sent: the marker reserved for the tap is gone
 
     def test_the_marker_is_on_disk_from_before_the_tap_until_the_lift_is_confirmed(self):

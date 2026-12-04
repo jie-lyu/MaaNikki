@@ -434,7 +434,7 @@ class ExitLineTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 5)  # bounded by the timeout, not by the stream
         finally:
             released.set()
-        self.assertTrue(stalled.entered.is_set())
+        self.assertTrue(stalled.entered.wait(5))  # the worker may reach write() only after the 0.2 s join expired
 
 
 class _Broken:
