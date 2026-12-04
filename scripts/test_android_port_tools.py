@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -130,41 +131,136 @@ class ComparePortTests(unittest.TestCase):
             self.assertRegex(pair.step, r"^P\d$")
 
 
+ACTIONS = ["calendar", "dress", "leave", "map", "menu", "monthly", "shop"]
+
+
+def classification(**changes):
+    result = {"screen": "hud", "reason": "大世界", "title": "", "targets": {"duck": [30, 18, 54, 54]},
+              "plans": {action: {"tap": [10, 20], "key": "label", "completes": True} for action in ACTIONS}}
+    result["plans"]["menu"] = {"refused": "认不出"}
+    result.update(changes)
+    return result
+
+
 class ReplayCompareTests(unittest.TestCase):
     RESULT = {"screen": "page", "targets": {"back": [10, 20, 30, 40], "设置": [1, 2, 3, 4]},
               "reason": "页面（设置）", "title": "设置",
               "plans": {"menu": {"refused": "认不出：设置"}, "leave": {"tap": [5, 6], "key": "back", "completes": True},
                         "shop": {"tap": None, "key": "", "completes": False}}}
 
-    def test_only_kinds_names_and_coordinates_are_written(self):
+    def scrub(self, value):
         from android.account import scrub
-        written = replay_compare.writable(self.RESULT, scrub)
+        return scrub(value)
+
+    def test_only_kinds_names_and_coordinates_are_written(self):
+        written = replay_compare.writable(self.RESULT, self.scrub)
         self.assertEqual(written, {"screen": "page", "targets": {"<text>": [1, 2, 3, 4], "back": [10, 20, 30, 40]},
                                    "plans": {"leave": {"tap": [5, 6], "key": "back", "completes": True},
                                              "menu": {"refused": True},
                                              "shop": {"tap": None, "key": "<text>", "completes": False}}})
         self.assertNotIn("设置", str(written))
-        self.assertEqual(replay_compare.writable({"error": "ProbeError"}, scrub), {"error": "ProbeError"})
+        self.assertEqual(replay_compare.writable({"error": "ProbeError"}, self.scrub), {"error": "ProbeError"})
 
     def test_differences_flag_texts_without_quoting_them(self):
-        from android.account import scrub
-        other = {**self.RESULT, "reason": "页面（别的）",
+        other = {**self.RESULT, "reason": "页面（别的）", "title": "别的",
                  "plans": {**self.RESULT["plans"], "menu": {"refused": "认不出：别的"},
                            "leave": {"tap": [7, 8], "key": "back", "completes": True}}}
-        found = replay_compare.differences(self.RESULT, other, scrub)
-        self.assertEqual([item["field"] for item in found], ["reason", "plan leave", "plan menu refusal"])
+        found = replay_compare.differences(self.RESULT, other, self.scrub)
+        self.assertEqual([item["field"] for item in found], ["reason", "title", "plan leave", "plan menu refusal"])
         self.assertNotIn("设置", str(found))
         self.assertNotIn("别的", str(found))
-        self.assertEqual(replay_compare.differences(self.RESULT, dict(self.RESULT), scrub), [])
+        self.assertEqual(replay_compare.differences(self.RESULT, dict(self.RESULT), self.scrub), [])
 
-    def test_masked_copies_and_crops_are_not_frames(self):
+    def test_a_text_where_a_point_belongs_is_never_written_in_a_difference(self):
+        # Codex P3 round 1 record: a classifier regression returning text in tap.
+        broken = {**self.RESULT, "plans": {**self.RESULT["plans"], "leave": {"tap": "设置 UID 123456789", "key": "back",
+                                                                              "completes": True}}}
+        found = replay_compare.differences(self.RESULT, broken, self.scrub)
+        self.assertEqual(found, [{"field": "plan leave", "old": {"tap": [5, 6], "completes": True},
+                                  "new": {"tap": "<not a point>", "completes": True}}])
+
+    def test_an_exception_or_an_empty_result_on_both_sides_is_never_a_match(self):
+        # Codex P3 round 1, finding 1: both classifiers raised JudgeFailed, or both returned {}.
+        for old, new in (({"error": "JudgeFailed"}, {"error": "JudgeFailed"}), ({}, {}),
+                         ({"error": "JudgeFailed"}, classification()), (classification(), {"error": "X"})):
+            with self.subTest(old=old, new=new):
+                summary = replay_compare.compare({1: old}, {1: new}, 1, ACTIONS, self.scrub)
+                self.assertEqual((summary["identical"], summary["different"], summary["planned_taps_compared"]),
+                                 (0, 1, 0))
+                self.assertEqual(summary["differences"][0]["differences"][0]["field"], "invalid classification")
+
+    def test_a_match_needs_every_field_and_a_valid_plan_for_each_named_action(self):
+        good = classification()
+        self.assertEqual(replay_compare.problems(good, ACTIONS), [])
+        summary = replay_compare.compare({1: good}, {1: classification()}, 1, ACTIONS, self.scrub)
+        self.assertEqual((summary["identical"], summary["planned_taps_compared"]), (1, 7))
+        missing_plan = classification()
+        del missing_plan["plans"]["shop"]
+        bad_plan = classification()
+        bad_plan["plans"]["shop"] = {"tap": "x", "key": "label", "completes": True}
+        for broken in (classification(screen=""), classification(reason=None), classification(title=None),
+                       classification(targets={"duck": "text"}), classification(targets=None), missing_plan, bad_plan,
+                       classification(plans={**good["plans"], "shop": {"refused": None}})):
+            with self.subTest(broken=broken):
+                self.assertTrue(replay_compare.problems(broken, ACTIONS))
+                summary = replay_compare.compare({1: broken}, {1: broken}, 1, ACTIONS, self.scrub)
+                self.assertEqual((summary["identical"], summary["different"]), (0, 1))
+        self.assertEqual(replay_compare.problems(classification(), ["calendar"]), ["plans not exactly the named actions"])
+
+    def test_disjoint_frames_differ_and_only_compared_plans_count(self):
+        summary = replay_compare.compare({1: classification()}, {2: classification()}, 3, ACTIONS, self.scrub)
+        self.assertEqual((summary["identical"], summary["different"], summary["skipped"],
+                          summary["planned_taps_compared"]), (0, 2, 1, 0))
+
+    def test_a_childs_records_must_add_up(self):
+        import json
+        def out(*records):
+            return "".join(json.dumps(record) + "\n" for record in records)
+        closing = {"done": True, "frames": 2, "shown": 1, "peak_rss": 1}
+        results, close = replay_compare.parse_side(out({"frame": 1, "result": {}}, closing), 2, "t")
+        self.assertEqual((list(results), close["shown"]), ([1], 1))
+        for bad in (out({"frame": 1, "result": {}}, {"frame": 1, "result": {}}, {**closing, "shown": 2}),  # twice
+                    out({"frame": 3, "result": {}}, closing),                                              # out of range
+                    out({"frame": True, "result": {}}, closing),
+                    out({"frame": 1, "result": {}}, {**closing, "shown": 2}),                              # count
+                    out({"frame": 1, "result": {}}, {**closing, "frames": 3}),
+                    out({"frame": 1, "result": {}}),                                                       # no closing
+                    out({**closing, "shown": 0})):                                                         # all skipped
+            with self.subTest(bad=bad), self.assertRaises(replay_compare.ReplayCompareError):
+                replay_compare.parse_side(bad, 2, "t")
+
+    def test_no_frame_is_an_error_and_a_mismatch_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(replay_compare, "run_side") as run, \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            args = ["--old-root", tmp, "--frames", tmp, "--out-dir", str(Path(tmp) / "out")]
+            self.assertEqual(replay_compare.main(args), 2)
+            run.assert_not_called()
+            (Path(tmp) / "f.png").write_bytes(b"")
+            sides = {"same": ({1: classification()}, {"shown": 1, "peak_rss": 1}),
+                     "other": ({1: classification(screen="page")}, {"shown": 1, "peak_rss": 1})}
+            run.side_effect = [sides["same"], sides["same"]]
+            self.assertEqual(replay_compare.main(args), 0)
+            run.side_effect = [sides["same"], sides["other"]]
+            self.assertEqual(replay_compare.main(args), 1)
+            run.side_effect = replay_compare.ReplayCompareError("the old side classified no frame")
+            self.assertEqual(replay_compare.main(args), 2)
+
+    def test_frames_are_resolved_and_masked_copies_and_crops_are_not_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ("a/1.png", "a/view/1.png", "uid/2.png", "b/3.png", "b/3.jpg"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_bytes(b"")
-            self.assertEqual([p.relative_to(root).as_posix() for p in replay_compare.frame_paths([root])],
+            self.assertEqual([p.relative_to(root.resolve()).as_posix() for p in replay_compare.frame_paths([root])],
                              ["a/1.png", "b/3.png"])
+            cwd = os.getcwd()
+            try:
+                os.chdir(root)
+                paths = replay_compare.frame_paths([Path("a")])  # a relative folder: absolute frame paths
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(paths, [(root / "a/1.png").resolve()])
+            self.assertTrue(all(path.is_absolute() for path in paths))
 
 
 if __name__ == "__main__":

@@ -8,14 +8,22 @@ DIR (--old-root) is an extracted copy of the old stack with a maafw link (the ol
 Each side runs in its own child interpreter, one after the other, in the foreground: its own scripts/android/replay.py
 (one recognizer for the whole run, the memory, frame and wall-time limits) over every frame, each classified the way
 ``probe.py screen --frame`` does (probe.android_screen: the screen, its targets and, per named action, the planned tap
-or the refusal). The children's output stays in this process's memory; it is compared per frame (the screen kind,
-every target box, the reason, and per action the tap point, its key, whether it completes the action, and the
-refusal) and only what holds no game text is written, after the Android UID scrub (android.account.scrub):
+or the refusal), plus the screen's title (taken from the same android.actions.read_screen call). The children's output
+stays in this process's memory; it is compared per frame (the screen kind, the reason, the title, every target box,
+and per action the tap point, its key, whether it completes the action, and the refusal) and only what holds no game
+text is written, after the Android UID scrub (android.account.scrub):
 
     OUT/replay-old.jsonl, OUT/replay-new.jsonl   per frame: its ordinal, the screen kind, target names and boxes,
                                                  per action the tap point, key and completes flag, or "refused"
     OUT/replay-compare.json                      counts, the differing frames (ordinal, field, old and new kind or
-                                                 point; a differing reason or refusal is only flagged), peak RSS
+                                                 point; a differing reason, title or refusal is only flagged), peak RSS
+
+A frame counts as identical only when both sides classified it validly (no exception; a screen kind, a reason and a
+title that are strings; a target map of boxes; for every named action of android.actions.ACTIONS a plan with a point
+or none, a key and a completes flag, or a refusal) and every field is equal. A per-frame exception, an invalid
+classification, a frame classified on one side only, any difference: the run exits 1. No frame, a side that
+classified none, or a child whose records do not add up (an ordinal twice or out of range, a count that differs from
+its closing record): exit 2.
 
 Frames are named by their ordinal in sorted path order (a path may hold a UID); a reason, a refusal or a page title
 is never written or printed (they can quote OCR text). Frames: every *.png under the given folders except under a
@@ -38,12 +46,18 @@ IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 EXCLUDED_FOLDERS = ("view", "uid")
 
 
+class ReplayCompareError(Exception):
+    pass
+
+
 def frame_paths(folders) -> list[Path]:
+    """Every frame under ``folders``, resolved (the children run in a temporary working directory)."""
     paths = []
     for folder in folders:
-        for path in sorted(Path(folder).rglob("*.png")):
+        folder = Path(folder).resolve()
+        for path in sorted(folder.rglob("*.png")):
             if not any(part in EXCLUDED_FOLDERS for part in path.relative_to(folder).parts[:-1]):
-                paths.append(path)
+                paths.append(path.resolve())
     return sorted(set(paths))
 
 
@@ -55,16 +69,33 @@ def child(root: Path, max_seconds: float, max_rss_mb: int) -> int:
     import probe
     import replay
 
+    import importlib
+
     paths = [Path(line) for line in sys.stdin.read().splitlines() if line]
     index = {path: number for number, path in enumerate(paths, 1)}
     limits = replay.Limits(max_frames=max(len(paths), 1), max_seconds=max_seconds,
                            max_rss_bytes=max_rss_mb * 1024 * 1024)
+    # probe.android_screen leaves out the screen's title; the first read_screen of each frame (android_screen's own)
+    # is remembered so its title can be compared too. The old stack's package is host.android.
+    actions = importlib.import_module("android.actions" if (root / "agent" / "android" / "actions.py").is_file()
+                                      else "host.android.actions")
+    original, seen = actions.read_screen, []
+
+    def remembering(recognize):
+        screen = original(recognize)
+        seen.append(screen)
+        return screen
+    actions.read_screen = remembering
 
     def judge(recognizer, _path, _image):
+        seen.clear()
         try:
-            return recognizer.on_one_frame(probe.android_screen)
+            result = recognizer.on_one_frame(probe.android_screen)
         except Exception as error:  # noqa: BLE001 - only its type leaves this process (the message may quote OCR)
             return {"error": type(error).__name__}
+        if isinstance(result, dict):
+            result["title"] = seen[0].title if seen else None
+        return result
 
     def sixteen_nine(image):
         if image is None:
@@ -96,16 +127,35 @@ def run_side(root: Path, paths: list[Path], max_seconds: float, max_rss_mb: int)
     if done.returncode != 0:
         last = (done.stderr.strip().splitlines() or [""])[-1]
         kind = re.match(r"^([A-Za-z_][\w.]*(?:Error|Exception|Limit|Interrupt))\b", last)
-        raise SystemExit(f"the {root} side failed (exit {done.returncode}, {kind.group(1) if kind else 'see stderr'})")
-    results, closing = {}, {}
-    for line in done.stdout.splitlines():
+        raise ReplayCompareError(f"the {root} side failed (exit {done.returncode}, "
+                                 f"{kind.group(1) if kind else 'see stderr'})")
+    return parse_side(done.stdout, len(paths), str(root))
+
+
+def parse_side(stdout: str, frames: int, name: str) -> tuple[dict, dict]:
+    """({ordinal: result}, closing record) of one child's output; ReplayCompareError unless its records add up: each
+    ordinal once and within 1..frames, as many results as the closing record says it showed, the closing record's
+    frame count equal to ``frames``, and at least one frame classified."""
+    results, closing = {}, None
+    for line in stdout.splitlines():
         record = json.loads(line)
         if record.get("done"):
+            if closing is not None:
+                raise ReplayCompareError(f"the {name} side wrote two closing records")
             closing = record
-        else:
-            results[record["frame"]] = record["result"]
-    if not closing:
-        raise SystemExit(f"the {root} side ended without its closing record")
+            continue
+        ordinal = record.get("frame")
+        if not isinstance(ordinal, int) or isinstance(ordinal, bool) or not 1 <= ordinal <= frames:
+            raise ReplayCompareError(f"the {name} side named a frame outside 1..{frames}")
+        if ordinal in results:
+            raise ReplayCompareError(f"the {name} side classified frame {ordinal} twice")
+        results[ordinal] = record.get("result")
+    if closing is None:
+        raise ReplayCompareError(f"the {name} side ended without its closing record")
+    if closing.get("frames") != frames or closing.get("shown") != len(results):
+        raise ReplayCompareError(f"the {name} side's records do not add up to its closing counts")
+    if not results:
+        raise ReplayCompareError(f"the {name} side classified no frame (all skipped)")
     return results, closing
 
 
@@ -113,8 +163,42 @@ def is_box(value) -> bool:
     return isinstance(value, list) and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
 
 
+def point(value):
+    """``value`` when it is None or a box of numbers, else a placeholder (never a text)."""
+    return value if value is None or is_box(value) else "<not a point>"
+
+
+def problems(result, expected_actions) -> list[str]:
+    """Why one frame's classification is not a valid one to compare (fixed labels); [] when it is."""
+    if not isinstance(result, dict):
+        return ["not a classification"]
+    if "error" in result:
+        return ["exception"]
+    found = [f"{field} missing" for field in ("screen", "reason", "title")
+             if not isinstance(result.get(field), str)]
+    if not result.get("screen"):
+        found.append("screen empty")
+    targets = result.get("targets")
+    if not isinstance(targets, dict) or not all(isinstance(k, str) and is_box(v) for k, v in targets.items()):
+        found.append("targets not a map of boxes")
+    plans = result.get("plans")
+    if not isinstance(plans, dict) or set(plans) != set(expected_actions):
+        found.append("plans not exactly the named actions")
+    else:
+        for action, plan in plans.items():
+            refused = isinstance(plan, dict) and set(plan) == {"refused"} and isinstance(plan["refused"], str)
+            planned = isinstance(plan, dict) and set(plan) == {"tap", "key", "completes"} \
+                and (plan["tap"] is None or is_box(plan["tap"])) and isinstance(plan["key"], str) \
+                and isinstance(plan["completes"], bool)
+            if not (refused or planned):
+                found.append(f"plan {action} invalid" if IDENTIFIER.fullmatch(str(action)) else "a plan invalid")
+    return found
+
+
 def writable(result: dict, scrub) -> dict:
     """What may be written of one frame's classification: kinds, identifier names and coordinates only."""
+    if not isinstance(result, dict):
+        return {"error": "not a classification"}
     if "error" in result:
         return {"error": scrub(str(result["error"]))}
     targets = {}
@@ -123,12 +207,13 @@ def writable(result: dict, scrub) -> dict:
         targets[key] = box if is_box(box) else "<not a box>"
     plans = {}
     for action, plan in sorted((result.get("plans") or {}).items()):
-        if "refused" in plan:
+        if not isinstance(plan, dict):
+            plans[scrub(action)] = "<not a plan>"
+        elif "refused" in plan:
             plans[scrub(action)] = {"refused": True}
         else:
             key = plan.get("key")
-            plans[scrub(action)] = {"tap": plan.get("tap") if plan.get("tap") is None or is_box(plan.get("tap"))
-                                    else "<not a point>",
+            plans[scrub(action)] = {"tap": point(plan.get("tap")),
                                     "key": scrub(key) if isinstance(key, str) and IDENTIFIER.fullmatch(key) else
                                     ("<text>" if key is not None else None),
                                     "completes": bool(plan.get("completes"))}
@@ -144,8 +229,9 @@ def differences(old: dict, new: dict, scrub) -> list[dict]:
         return found
     if old.get("screen") != new.get("screen"):
         found.append({"field": "screen", "old": scrub(str(old.get("screen"))), "new": scrub(str(new.get("screen")))})
-    if old.get("reason") != new.get("reason"):
-        found.append({"field": "reason", "old": "<text>", "new": "<text>"})
+    for field in ("reason", "title"):
+        if old.get(field) != new.get(field):
+            found.append({"field": field, "old": "<text>", "new": "<text>"})
     old_targets, new_targets = old.get("targets") or {}, new.get("targets") or {}
     for name in sorted(set(old_targets) | set(new_targets), key=str):
         if old_targets.get(name) != new_targets.get(name):
@@ -162,9 +248,36 @@ def differences(old: dict, new: dict, scrub) -> list[dict]:
             found.append({"field": f"plan {scrub(action)} refusal", "old": "<text>", "new": "<text>"})
             continue
         found.append({"field": f"plan {scrub(action)}",
-                      "old": {"refused": True} if "refused" in a else {"tap": a.get("tap"), "completes": a.get("completes")},
-                      "new": {"refused": True} if "refused" in b else {"tap": b.get("tap"), "completes": b.get("completes")}})
+                      "old": {"refused": True} if "refused" in a else {"tap": point(a.get("tap")),
+                                                                     "completes": a.get("completes") is True},
+                      "new": {"refused": True} if "refused" in b else {"tap": point(b.get("tap")),
+                                                                     "completes": b.get("completes") is True}})
     return found
+
+
+def compare(old: dict, new: dict, frames: int, expected_actions, scrub) -> dict:
+    """The per-frame comparison of two sides' results: counts and the differing frames (no text)."""
+    differing, identical, compared_plans, skipped = [], 0, 0, 0
+    for ordinal in range(1, frames + 1):
+        if ordinal not in old and ordinal not in new:
+            skipped += 1
+            continue
+        if ordinal not in old or ordinal not in new:
+            differing.append({"frame": ordinal, "differences": [{"field": "classified on one side only"}]})
+            continue
+        invalid = {side: problems(result, expected_actions) for side, result in (("old", old[ordinal]),
+                                                                                  ("new", new[ordinal]))}
+        if invalid["old"] or invalid["new"]:
+            differing.append({"frame": ordinal, "differences": [{"field": "invalid classification", **invalid}]})
+            continue
+        found = differences(old[ordinal], new[ordinal], scrub)
+        compared_plans += len(expected_actions)
+        if found:
+            differing.append({"frame": ordinal, "differences": found})
+        else:
+            identical += 1
+    return {"frames": frames, "identical": identical, "different": len(differing), "skipped": skipped,
+            "planned_taps_compared": compared_plans, "differences": differing}
 
 
 def main(argv=None) -> int:
@@ -188,44 +301,40 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(args.new_root / "agent"))
     from android.account import scrub
 
-    paths = frame_paths(args.frames)
-    print(f"frames: {len(paths)}", flush=True)
-    sides = {}
-    for side, root in (("old", args.old_root), ("new", args.new_root)):  # one after the other, never at once
-        sides[side] = run_side(root, paths, args.max_seconds, args.max_rss_mb)
-        print(f"{side}: {sides[side][1]['shown']} frames classified, peak RSS "
-              f"{sides[side][1]['peak_rss'] / 1024 ** 2:.0f} MB", flush=True)
+    from android.actions import ACTIONS
+    expected_actions = sorted(ACTIONS)
+
+    try:
+        paths = frame_paths(args.frames)
+        if not paths:
+            raise ReplayCompareError("no frame to compare")
+        print(f"frames: {len(paths)}", flush=True)
+        sides = {}
+        for side, root in (("old", args.old_root.resolve()), ("new", args.new_root.resolve())):  # one after the other
+            sides[side] = run_side(root, paths, args.max_seconds, args.max_rss_mb)
+            print(f"{side}: {sides[side][1]['shown']} frames classified, peak RSS "
+                  f"{sides[side][1]['peak_rss'] / 1024 ** 2:.0f} MB", flush=True)
+    except ReplayCompareError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     (old, old_close), (new, new_close) = sides["old"], sides["new"]
     args.out_dir.mkdir(parents=True, exist_ok=True)
     for side, results in (("old", old), ("new", new)):
         with (args.out_dir / f"replay-{side}.jsonl").open("w", encoding="utf-8") as stream:
             for ordinal in sorted(results):
                 stream.write(json.dumps({"frame": ordinal, **writable(results[ordinal], scrub)}) + "\n")
-    differing, identical = [], 0
-    for ordinal in range(1, len(paths) + 1):
-        if ordinal not in old and ordinal not in new:
-            continue
-        if ordinal not in old or ordinal not in new:
-            differing.append({"frame": ordinal, "differences": [{"field": "classified on one side only"}]})
-            continue
-        found = differences(old[ordinal], new[ordinal], scrub)
-        if found:
-            differing.append({"frame": ordinal, "differences": found})
-        else:
-            identical += 1
-    skipped = sum(1 for ordinal in range(1, len(paths) + 1) if ordinal not in old and ordinal not in new)
-    summary = {"frames": len(paths), "identical": identical, "different": len(differing), "skipped": skipped,
-               "screens": {scrub(kind): sum(1 for r in new.values() if str(r.get("screen")) == kind)
-                           for kind in sorted({str(r.get("screen")) for r in new.values()})},
-               "planned_taps_compared": sum(len(r.get("plans") or {}) for r in new.values()),
-               "peak_rss_mb": {"old": round(old_close["peak_rss"] / 1024 ** 2),
-                               "new": round(new_close["peak_rss"] / 1024 ** 2)},
-               "differences": differing}
+    summary = compare(old, new, len(paths), expected_actions, scrub)
+    kinds = sorted({str(r.get("screen")) for r in new.values() if isinstance(r, dict)})
+    summary["screens"] = {scrub(kind) if IDENTIFIER.fullmatch(kind) else "<text>":
+                          sum(1 for r in new.values() if isinstance(r, dict) and str(r.get("screen")) == kind)
+                          for kind in kinds}
+    summary["peak_rss_mb"] = {"old": round(old_close["peak_rss"] / 1024 ** 2),
+                              "new": round(new_close["peak_rss"] / 1024 ** 2)}
     (args.out_dir / "replay-compare.json").write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
     print(json.dumps({key: value for key, value in summary.items() if key != "differences"}))
-    for entry in differing:
+    for entry in summary["differences"]:
         print(f"frame {entry['frame']}: " + ", ".join(item["field"] for item in entry["differences"]))
-    return 0
+    return 1 if summary["differences"] else 0
 
 
 if __name__ == "__main__":
