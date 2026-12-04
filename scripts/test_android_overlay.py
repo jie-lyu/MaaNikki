@@ -176,11 +176,13 @@ class InterfaceTests(unittest.TestCase):
         watched = [ROOT / "interface.json", ROOT / repository["import"][0], ROOT / "build/android/interface-overlay.json"]
         before = {path: path.read_bytes() for path in watched}
         with tempfile.TemporaryDirectory() as tmp:
-            link = Path(tmp) / "link.json"
-            link.symlink_to(ROOT / "interface.json")
-            relative = os.path.relpath(ROOT / "interface.json")
-            for out in (ROOT / "interface.json", ROOT / repository["import"][0], ROOT / "tasks" / ".." / "interface.json",
-                        ROOT / "build/android/interface-overlay.json", link, Path(relative)):
+            outs = [ROOT / "interface.json", ROOT / repository["import"][0], ROOT / "tasks" / ".." / "interface.json",
+                    ROOT / "build/android/interface-overlay.json", Path(os.path.relpath(ROOT / "interface.json"))]
+            if os.name != "nt":  # creating a link needs a privilege on Windows
+                link = Path(tmp) / "link.json"
+                link.symlink_to(ROOT / "interface.json")
+                outs.append(link)
+            for out in outs:
                 with self.subTest(out=str(out)), contextlib.redirect_stderr(io.StringIO()), \
                         patch.object(Path, "write_text", side_effect=AssertionError("written")):
                     self.assertEqual(android_interface.main(["--out", str(out)]), 2)
