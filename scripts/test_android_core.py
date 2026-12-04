@@ -833,10 +833,48 @@ class ParentExitTests(FreshAndroidState):
         self.assertIsNone(agent_main.start_stop_pipe_watch({"MAANIKKI_ANDROID_STOP_PIPE": "1"}, io.StringIO("stop\n"),
                                                            on_stop=Mock()))
         self.assertFalse(device_input().parent_exited)
+        from android.device import android_user_stop
+        self.assertFalse(android_user_stop(ask_tasker=False))
         thread = agent_main.start_stop_pipe_watch({"MAANIKKI_ANDROID_STOP_PIPE": "stdin"}, io.StringIO("stop\n"))
         thread.join(2)
         self.assertTrue(thread.daemon)
-        self.assertTrue(device_input().parent_exited)
+        self.assertTrue(device_input().parent_exited)  # every stop check honours it
+        # P5 round 2, finding 6: a user stop (no 任务未完成 for it), unlike a real parent exit.
+        self.assertTrue(device_input().client_stopped)
+        self.assertTrue(android_user_stop(ask_tasker=False))
+        self.assertTrue(device_input().stop_requested())
+
+    def test_a_parent_exit_is_no_user_stop_but_the_pipe_stop_is(self):
+        from android.device import android_user_stop, device_input
+        device_input().mark_parent_exited()
+        self.assertFalse(device_input().client_stopped)
+        self.assertFalse(android_user_stop(ask_tasker=False))
+
+    def test_a_closed_or_missing_stdin_ends_the_reader_quietly(self):
+        import io
+        from android import agent_main
+        on_stop = Mock()
+        closed = io.StringIO("stop\n")
+        closed.close()
+        self.assertFalse(agent_main.watch_stop_pipe(on_stop, closed))
+        with patch.object(agent_main.sys, "stdin", None):
+            self.assertFalse(agent_main.watch_stop_pipe(on_stop))
+        on_stop.assert_not_called()
+
+    def test_a_user_cancellation_through_the_pipe_ends_an_action_without_a_failure_message(self):
+        from android import task_actions
+        from android.device import device_input
+        logged = []
+
+        class Runtime:
+            stopped = False
+
+            def log(self, text):
+                logged.append(text)
+        device_input().mark_client_stop()
+        with patch.object(task_actions, "_runtime", return_value=Runtime()):
+            self.assertFalse(task_actions._gameplay(object(), Mock(side_effect=RuntimeError("cut"))))
+        self.assertEqual(logged, [])
 
     def test_running_actions_are_counted_also_when_they_raise(self):
         from android import registration

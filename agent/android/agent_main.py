@@ -104,22 +104,27 @@ STOP_LINE = "stop"
 
 
 def client_stop() -> None:
-    """The Android stop every running action honours, without any file: the same flag as a vanished parent
-    (device_input().parent_exited: stop checks answer "stopped", a gesture lifts early and is confirmed, nothing is
+    """A user stop without any file (device_input().mark_client_stop: android_user_stop answers True, so the run ends
+    quietly as stopped; every stop check answers "stopped", a gesture lifts early and is confirmed, nothing is
     written to or removed from the data directory, an unconfirmed touch keeps its marker). The process is not shut
     down here: the run ends when its action returns, and the client then disconnects and reaps it."""
     from android.device import device_input
-    device_input().mark_parent_exited()
+    device_input().mark_client_stop()
 
 
 def watch_stop_pipe(on_stop, stream=None) -> bool:
     """Read lines until the first "stop" (then call ``on_stop()`` once and return True) or the end of the stream
     (return False; the client closing its end is not a stop: the parent watchdog handles a vanished client)."""
     stream = sys.stdin if stream is None else stream
-    for line in stream:
-        if line.strip() == STOP_LINE:
-            on_stop()
-            return True
+    if stream is None:  # no stdin at all: nothing to read
+        return False
+    try:
+        for line in stream:
+            if line.strip() == STOP_LINE:
+                on_stop()
+                return True
+    except (ValueError, OSError):  # a closed or unreadable stream counts as its end
+        return False
     return False
 
 

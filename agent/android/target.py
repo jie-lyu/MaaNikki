@@ -308,7 +308,11 @@ def user_stop(*, ask_tasker: bool = True) -> bool:
 
 
 def _stop_request_on_disk() -> bool:
+    """stop.request on disk, or the client's stop pipe line (DeviceInputState.client_stopped), the same user stop
+    carried without the data directory."""
     from android.device import device_input
+    if device_input().client_stopped:
+        return True
     path = device_input().stop_request()
     try:
         return path is not None and bool(os.stat(path))

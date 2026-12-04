@@ -98,6 +98,10 @@ class DeviceInputState:
       watchdog). Every stop check of this process then answers "stopped" and a gesture in progress lifts early, so
       a running action ends through its normal path before the process exits. It is no user stop (android_user_stop
       stays False) and changes nothing on disk: no stop request, no touch marker is written or removed.
+    - client_stopped: the client's run slot asked this run to stop through the stop pipe (android.agent_main's
+      client_stop; P5 review round 2, finding 6). A user stop like stop.request (android_user_stop answers True,
+      stop_requested too), carried without the data directory; it also sets parent_exited, whose checks are the ones
+      every running action honours (a gesture lifts early), while a real parent exit leaves client_stopped False.
     """
 
     def __init__(self, root=None):
@@ -112,6 +116,7 @@ class DeviceInputState:
         self.last_lift = None
         self.lifts_outstanding = False
         self.parent_exited = False
+        self.client_stopped = False
         self.game_instance = None  # the game process instance last read (android.target.game_instance)
         self._marks = {}
         self._owner = None
@@ -134,6 +139,8 @@ class DeviceInputState:
         """True when a stop was requested, or when that cannot be checked (nothing is sent then). Checked after the
         touch is reserved: a stopper that wrote the request before the reservation is seen here, and one that wrote
         it after finds touch.json and waits for this touch to finish before it stops the tasker."""
+        if self.client_stopped:
+            return True
         path = self.stop_request()
         if path is None:
             return True
@@ -231,6 +238,12 @@ class DeviceInputState:
     def mark_parent_exited(self):
         """The agent's parent is gone (deliberate difference 3, docs/android-p2-method-map.md): see parent_exited.
         Not under the input lock: a touch in its last checks holds it, and this flag must reach it."""
+        self.parent_exited = True
+
+    def mark_client_stop(self):
+        """The client's stop pipe (see client_stopped): a user stop that every stop check of this process honours.
+        Not under the input lock, like mark_parent_exited."""
+        self.client_stopped = True
         self.parent_exited = True
 
     def observed_loss(self):
