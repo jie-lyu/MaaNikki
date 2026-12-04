@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -139,6 +140,8 @@ def parse_side(stdout: str, frames: int, name: str) -> tuple[dict, dict]:
     results, closing = {}, None
     for line in stdout.splitlines():
         record = json.loads(line)
+        if closing is not None:
+            raise ReplayCompareError(f"the {name} side wrote a record after its closing record")
         if record.get("done"):
             if closing is not None:
                 raise ReplayCompareError(f"the {name} side wrote two closing records")
@@ -152,20 +155,33 @@ def parse_side(stdout: str, frames: int, name: str) -> tuple[dict, dict]:
         results[ordinal] = record.get("result")
     if closing is None:
         raise ReplayCompareError(f"the {name} side ended without its closing record")
-    if closing.get("frames") != frames or closing.get("shown") != len(results):
+    counts = (closing.get("frames"), closing.get("shown"))
+    if not all(isinstance(count, int) and not isinstance(count, bool) for count in counts) \
+            or counts != (frames, len(results)):
         raise ReplayCompareError(f"the {name} side's records do not add up to its closing counts")
     if not results:
         raise ReplayCompareError(f"the {name} side classified no frame (all skipped)")
     return results, closing
 
 
+def _numbers(value, sizes) -> bool:
+    return isinstance(value, list) and len(value) in sizes and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value)
+
+
 def is_box(value) -> bool:
-    return isinstance(value, list) and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
+    """A target box: four finite numbers (x, y, w, h)."""
+    return _numbers(value, (4,))
+
+
+def is_tap(value) -> bool:
+    """A planned tap: a point (two finite numbers) or, for the minimap, the region tapped (four)."""
+    return _numbers(value, (2, 4))
 
 
 def point(value):
-    """``value`` when it is None or a box of numbers, else a placeholder (never a text)."""
-    return value if value is None or is_box(value) else "<not a point>"
+    """``value`` when it is None or a valid tap, else a placeholder (never a text)."""
+    return value if value is None or is_tap(value) else "<not a point>"
 
 
 def problems(result, expected_actions) -> list[str]:
@@ -188,7 +204,7 @@ def problems(result, expected_actions) -> list[str]:
         for action, plan in plans.items():
             refused = isinstance(plan, dict) and set(plan) == {"refused"} and isinstance(plan["refused"], str)
             planned = isinstance(plan, dict) and set(plan) == {"tap", "key", "completes"} \
-                and (plan["tap"] is None or is_box(plan["tap"])) and isinstance(plan["key"], str) \
+                and (plan["tap"] is None or is_tap(plan["tap"])) and isinstance(plan["key"], str) \
                 and isinstance(plan["completes"], bool)
             if not (refused or planned):
                 found.append(f"plan {action} invalid" if IDENTIFIER.fullmatch(str(action)) else "a plan invalid")

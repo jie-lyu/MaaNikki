@@ -200,7 +200,14 @@ class ReplayCompareTests(unittest.TestCase):
         bad_plan["plans"]["shop"] = {"tap": "x", "key": "label", "completes": True}
         for broken in (classification(screen=""), classification(reason=None), classification(title=None),
                        classification(targets={"duck": "text"}), classification(targets=None), missing_plan, bad_plan,
-                       classification(plans={**good["plans"], "shop": {"refused": None}})):
+                       classification(plans={**good["plans"], "shop": {"refused": None}}),
+                       # Codex P3 narrow review 2: an empty box, a one-number tap, a box with a NaN or two numbers.
+                       classification(targets={"duck": []}), classification(targets={"duck": [1, 2]}),
+                       classification(targets={"duck": [1, 2, 3, float("nan")]}),
+                       classification(plans={**good["plans"], "shop": {"tap": [10], "key": "label", "completes": True}}),
+                       classification(plans={**good["plans"], "shop": {"tap": [1, 2, 3], "key": "l", "completes": True}}),
+                       classification(plans={**good["plans"], "shop": {"tap": [float("inf"), 2], "key": "l",
+                                                                       "completes": True}})):
             with self.subTest(broken=broken):
                 self.assertTrue(replay_compare.problems(broken, ACTIONS))
                 summary = replay_compare.compare({1: broken}, {1: broken}, 1, ACTIONS, self.scrub)
@@ -225,9 +232,20 @@ class ReplayCompareTests(unittest.TestCase):
                     out({"frame": 1, "result": {}}, {**closing, "shown": 2}),                              # count
                     out({"frame": 1, "result": {}}, {**closing, "frames": 3}),
                     out({"frame": 1, "result": {}}),                                                       # no closing
-                    out({**closing, "shown": 0})):                                                         # all skipped
+                    out({**closing, "shown": 0}),                                                          # all skipped
+                    # Codex P3 narrow review 3: boolean counts, a record after the closing record.
+                    out({"frame": 1, "result": {}}, {**closing, "frames": True, "shown": True}).replace(
+                        '"frames": true', '"frames": true'),
+                    out({"frame": 1, "result": {}}, closing, {"frame": 2, "result": {}}),
+                    out({"frame": 1, "result": {}}, {**closing, "shown": 1.0})):
             with self.subTest(bad=bad), self.assertRaises(replay_compare.ReplayCompareError):
                 replay_compare.parse_side(bad, 2, "t")
+        # One frame: frames true and shown true equal 1 in Python, and must still be refused.
+        with self.assertRaises(replay_compare.ReplayCompareError):
+            replay_compare.parse_side(out({"frame": 1, "result": {}}, {"done": True, "frames": True, "shown": True,
+                                                                       "peak_rss": 1}), 1, "t")
+        replay_compare.parse_side(out({"frame": 1, "result": {}}, {"done": True, "frames": 1, "shown": 1,
+                                                                   "peak_rss": 1}), 1, "t")
 
     def test_no_frame_is_an_error_and_a_mismatch_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(replay_compare, "run_side") as run, \
