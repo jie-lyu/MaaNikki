@@ -4,6 +4,18 @@
 
 **2026-12-04 起，安卓的工作在分支 `android-on-upstream` 上、直接基于上游 `main` 重建（上游合并了它自己的 Mac 支持，我们的 Mac 栈不再用）。先读下面「交接：在上游 main 上重建」和 [设计文档](android-on-upstream-design.md)。** 这一节以下是旧分支 `android-emulator`（`5fee6e53`）的工作记录，原样保留：里面的路径、分档、叠加文件和客户端接线说的是旧栈；新分支上的对应位置以设计文档第 3、4 节为准（例如 `agent/host/android/` → `agent/android/`，`app_paths` → `agent/android/paths.py`，任务分档 → 叠加文件里任务的 `controller` 限制）。风险编号沿用，新的从 177 起。
 
+## 交接：截至 P5（第十三任，2026-12-04 22:55）
+
+写给接手的人（第十三任接着做 P6；如果中途换人，从这里接）。先读本节，再读下面「交接：在上游 main 上重建」和设计文档，再读记忆目录。
+
+- **已推送**：`origin android-on-upstream` = `d6e51ea0`（草稿 PR #5）。P1 `342103e4`、CI 修 `d7fb0f3a`、P2 `bcde2d4b`、P3 `238cad32`/`227cd5ff`、P4 `ce34a36a`、P5 `d6e51ea0`。每个都过了范围检查、UID 检查、全部安卓测试、上游测试对照，两个 fork 工作流全绿（macOS 跑在 `macos-15-intel`）。协调者已接受 P1–P5。
+- **证据文件**（都在仓库里）：P2 逐方法对照 `docs/android-p2-method-map.md`（六处有意的不同）；P3 对照 `docs/android-p3-comparison.md`（152 个双边文件，回放 88 帧、616 个计划点击相同）；P4 对照 `docs/android-p4-comparison.md`（25 个文件对，回放 88 帧、616 个具名点击、1672 个守卫决定、297 个守卫确认相同；设备上焦点/进程实例查询的真实输出 `scripts/fixtures/android/focus_reading_device.txt`）；P5 钩子 `docs/android-p5-hooks.md`（每个钩子的条件、为什么不改 Windows/原生 Mac、反面测试；§10–§13 是三轮审查后的改动）。Codex 的审查提示和结果在本工作目录的 `.build/reviews/`（`p2-*`、`p3-*`、`p4-*`、`p5-*`，本地，不入库）。
+- **工具**：`scripts/android/check_seam.py`（14 个共用文件）、`check_rust_cfg.py`（共用 Rust 只许新增 `cfg(target_os = "macos")` 条目）、`check_uid_literals.py`、`upstream_tests.py`（`compare --allow-added rust::commands::android_` 放过安卓新增的 Rust 测试，`--clean-when-empty rust` 用于 Windows）、`compare_port.py`、`replay_compare.py`、`migrate_runner_records.py`（只复制，P7 前先 `--dry-run`）。
+- **P6 要做的**（进行中）：设计表 1.3 第 11–14 行（`Toolbar.tsx`、`taskStopService.ts`、`maaService.ts`、`AddTaskPanel.tsx`）、`scripts/android/package_macos_android.sh`（协调者决定：包的版本标成非正式版本，如 `v0.9.44-android.1`，让上游 `telemetry.rs` 的构建闸门不初始化遥测；要说清前端 `isDebugVersion` 对用户的影响）、前端停止计数（关掉 P5 留下的「开始后马上停止」窗口）。**未决的一条**：停止一个部分完成的安卓批次会发出「MaaNikki：任务已完成」通知（通知只在 `instanceTaskStatus[id] === null` 时跳过，`appStore.ts` 的快照映射把非 Succeeded/Failed 变成没有这个键，本地停止先把 `isRunning` 置假再置 `null`），要在允许的 4 个前端文件里修，修不了就先问协调者。审查：一轮（包装脚本不止包装就两轮）加一次「测试的 Windows 假设」专项审查。
+- **CI 偶发**：2026-12-04 macOS 运行 47341845328（`d6e51ea0`）第一次尝试里，用真实框架识别的测试（兑换码、回放、传送、每周礼包）每帧都返回 "unknown"，重跑全过、之前也都过。按偶发记录。再出现时：看识别器的资源/OCR 模型是否加载成功（协调者要求让这些测试失败时在消息里带上识别器的加载/初始化状态，P6 里加），查 Intel 机器上 OCR 的初始化。
+- **P5 的风险（一条一行，详见下文风险表）**：190 agent 连接无超时（已修：握手 120 秒）；191 客户端进程自己的 `debug/maafw.log` 和 `save_on_error` 截图（只有全局选项；靠非正式版本关遥测 + 遥测开着时拒绝开始）；192 `logs/android/agent/` 不受存储配额管理、会被「清理日志」删掉；193 槽的 agent 启动复制了上游的 `start_single_agent`；194 `check_rust_cfg.py` 按行核对；195 收尾线程建不出来；196 统计登记和注销的先后；197 等触摸确认的收尾没有上限（agent 卡住就要重启）；198 动作返回时标记还在；199 另一个 Adb 句柄排队中的截图；200 槽取得之前已放行的另一个 Adb 连接；201 全部提交失败的替换批次让上一批状态查询落空；202 原生截图的放行用在刚换成 Adb 的同一实例；203 HTTP 连接能指定 `adb_path`（上游对任何 Adb 都这样，HTTP 只在本机）；204 agent 死在图像头和数据之间、客户端卡在框架里；205 两处测试靠 30 秒期限；206 重叠的停止在认领比较之后才推进代数；207 取消后的终止回调时序；208 排空超时先于取消检查；209 截图准入先看标记后拿锁、准入后控制器还能换。
+- **P7（设备）需要的**：等协调者的话（维护者先处理「重复登录提醒」并登录；告诉我们期间别处会不会登录这个号）。顺序：先 `migrate_runner_records.py --dry-run --from <orange-spider>/.build/android/runner-data` 看计数再复制；看设备上焦点/进程实例读取有 `__game` 行且实例稳定；运行器依次跑 只读检查 → 邮件 → 奇迹之旅 → 朝夕心愿 → 星海拾光 → 每周免费礼包（只报告）；再经开发客户端（调试构建，不初始化遥测）的 HTTP 接口跑一次邮件；每个任务的结果和旧栈在 3.0 上同类，所有触摸确认抬起。消耗或提交类子步骤和清理 fork 推送历史里的旧 UID 仍等维护者。
+
 ## 交接：在上游 main 上重建（2026-12-04 起）
 
 写给接手的人。先读这一节，再读设计文档，再读记忆目录里的全部文件。
