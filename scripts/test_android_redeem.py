@@ -682,7 +682,7 @@ class ResourceTests(unittest.TestCase):
         note = task["description"]
         # The task has no options on Android (an Android start submits none): the note says so first.
         self.assertTrue(note.startswith("安卓上这个任务还没有选项：总是联网同步公开的兑换码，不会加入手动填写的兑换码。"), note)
-        for words in ("不碰电脑的剪贴板", "本次运行每个码最多提交一次", "停下并保存截图"):
+        for words in ("不碰电脑的剪贴板", "本次运行每个码最多提交一次", "停下并尝试保存截图"):
             self.assertIn(words, note)
         if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
