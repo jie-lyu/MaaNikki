@@ -181,7 +181,7 @@ def valid(self, rt) -> bool:
 | `test_android_account.py` | 同上 | 41 → 40 | 打码边界的测试改走安卓的那套（`AndroidEvidence.save`、`AndroidRuntime.diagnostic`/`log`、`android.registration.write_message`/`_android_redacted`/`_print_exc`/包装器），每组文字都保留；去掉「桌面原样写」那一条和各处的 win32 子测试（安卓包从来不是桌面的）；实时消息不再写 HUD 步骤文字（P2 去掉了），断言改为步骤文字为空；所有写入都在 `logs/android/` 下 |
 | `test_android_move.py` | 同上 | 150 → 150 | 开发入口的测试改查 `android.dev_actions`（开关、入口绑定）；「不在安卓上就拒绝」改成「没有运行器的开关就在加载地图之前拒绝」；走路记录要在 `logs/android/android_walk/` 下、帧上两处 UID 都涂黑；数据根用 `MAANIKKI_DATA_DIR` |
 | `test_android_teleport.py` | 同上 | 82 → 82 | 同上（`android.dev_actions`）；运行器读消息的测试按 P3 的格式（`logs/android/messages/`、报告在 `[[REPORT]]` 之后）；消息记录的 `report` 测试改查 `android.registration.write_message`；假设备加上 `stop_request`（`android_user_stop` 现在总会读它；旧的在测试进程里不在安卓后端上，直接答假） |
-| `test_android_tasks.py` | 新 | 22 | 动作映射和异常处理、入口和注册、开发动作的门、`redeem_source` 的复制、停止后不报失败（旧 `test_android_backend.py` 的三条）、每周礼包留帧的位置和打码、重复登录提醒（旧 `test_android_actions.py` 的一条）、绑定和输入（第 2.4 节：输入之后仍有效、焦点或纪元变了无效、真实运行时上两个领取走到点击） |
+| `test_android_tasks.py` | 新 | 26 | 动作映射和异常处理、入口和注册、开发动作的门、`redeem_source` 的复制、停止后不报失败（旧 `test_android_backend.py` 的三条）、每周礼包留帧的位置和打码、重复登录提醒（旧 `test_android_actions.py` 的一条）、绑定和输入（第 2.4 节：输入之后仍有效、焦点或纪元变了无效、真实运行时上两个领取走到点击） |
 | `test_android_isolation.py` | P2 | 9 → 10 | 子进程里每个注册的任务动作（九个）各走主路径和失败路径（见下）；名字白名单加三个名字（结论第 4 条）；`agent/android` 里每一条导入语句（含函数里的）都执行一遍再查模块集合 |
 | `test_android_dispatch.py` | P1 | 15 → 15 | 注册的动作名改成十个 |
 | `test_android_probe.py` | P3 | 81（原来 41 跑、40 跳过） | 去掉跳过的条件；锁的测试改查主机唯一的锁（结论第 5 条） |
@@ -190,7 +190,7 @@ def valid(self, rt) -> bool:
 
 隔离测试子进程里任务动作的两条路径：**主路径**是经包装器的真实动作，流程函数换成一个替身，替身拿到的是动作自己建的 `AndroidRuntime`、经它点一下鸭子（一次 `Click` 到假控制器），核对动作返回真、运行时的类型、发了恰好一次；**失败路径**是真实的流程，画面是「重复登录提醒」（每个流程最先认出的停止画面），核对返回假、什么都没发、至少存了一张现场；两个开发动作在运行器的开关打开时走真实流程（路线在同一画面上停下；走路探针的参数超出范围被拒），开关关着时流程不被调用。之后照旧核对：加载的上游模块是设计 2.2(b) 的子集、禁止的模块一个都没有、数据目录里没有 `debug/`、上游的写入器一次都没被调。
 
-全部安卓测试（第一轮修过之后）：account 40、actions 71、backend 91、check_tools 13、core 58、daily 47、dig 29、dispatch 15、gesture 49、isolation 10、mailbox 36、monthly 48、move 150、overlay 18、port_tools 23、probe 81、record_migration 15、redeem 34、replay 52、resources 6、runner 32、tasks 22、teleport 82、uid_literals 21、weekly 85，共 1128 条，全部通过。
+全部安卓测试（第一轮修过之后）：account 40、actions 71、backend 91、check_tools 13、core 58、daily 47、dig 29、dispatch 15、gesture 49、isolation 10、mailbox 36、monthly 48、move 150、overlay 18、port_tools 23、probe 81、record_migration 15、redeem 34、replay 52、resources 6、runner 32、tasks 26、teleport 82、uid_literals 21、weekly 85，共 1132 条，全部通过。
 
 ## 附录：`compare_port.py --step P4` 的输出
 
@@ -244,6 +244,8 @@ Files compared on both sides: 25
 五条立即修都修了，每条有复现 Codex 场景的测试：
 
 1. **游戏重启必须作废绑定**（协调者授权的一处 P2 核心改动）。`target.py`：焦点读取的同一次 shell 调用里再读出游戏进程（`FOCUS_READING` = `dumpsys window | grep mCurrentFocus; echo __game=$(for p in $(pidof <包名>); do echo $p:$(cut -d' ' -f22 /proc/$p/stat); done)`，每个 pid 带它的启动时间），`game_instance` 解析成 `((pid, 启动时间), …)`、没有进程是 `()`、读不出是 `None`；`_read_focus` 在原来那把锁里读完焦点之后调 `state.observed_instance(...)`。`device.py`：`DeviceInputState.game_instance` 记上一次读到的进程，`observed_instance` 在读出的进程和上一次不同（包括第一次看到运行中的游戏）时推进纪元，读不出时什么都不改。没有加 shell 往返（每次焦点读取仍是一次调用）。效果：旧进程的帧和绑定全部作废，重启之后的截图是新的决定，别的都不变。读取纪元的地方（只多了「游戏进程变了也推进纪元」这一个来源，读法都没变）：`AndroidRuntime._dispatch_touch`（点击、滑动、手势：预留前和发送锁里的最后检查）、`input_text`（第一次和最后一次检查）、`_frame_still_valid`（`pages` 的两帧决策、`_touch_key`、`check.py`、各任务模块、`account.identify`/`confirm_frame`）、`_capture`（开头读纪元、两次复查、`mark_if_unchanged` 只在纪元没变时打标记）、`DeviceInputState.mark`/`mark_if_unchanged`/`marks_of`、`account.Binding.valid`。测试（`test_android_tasks.py` 的 `GameInstanceTests`）：解析；同一进程、读不出都不推进，pid 不同或同一 pid 换了启动时间都推进，每次读取仍只有一次 shell 调用；同一包名、换了 pid 之后旧绑定无效，朝夕心愿和奇迹之旅在领取点击之前停下，旧账号的记录目录里一个文件都没写。测试替身 `FakeShellController` 对合并后的命令先给焦点的回答（没有进程行：读不出，不推进）。
+
+   **窄审（`.build/reviews/p4-n.out.md`）之后的命令和解析**（三条立即修）：`dumpsys window | grep mCurrentFocus || exit $?; p=$(pidof com.papegames.infinitynikki); echo "__pidof=$?:$p"; for i in $p; do echo "__stat=$i:$(cat /proc/$i/stat)"; done`。(1) 不完整的读数不算进程：`pidof` 的退出码原样带出，只有 `pidof` 跑了、退出码 1、没有 pid 时才是 `()`（确认没有进程）；任何一个 pid 没有恰好一行可读的 stat、或启动时间不是数，整个读数就是 `None`（什么都不改，保留上一次完整的读数）。(2) 启动时间从 stat 行最后一个 `)` 之后数第 20 个字段（第 22 个字段），进程名里的空格和括号不影响，在 Python 里解析、校验是数。(3) 焦点那一段失败（没有 `mCurrentFocus` 行，`grep` 退出 1）时整个调用照旧失败、不打印进程行，连续三次照旧 `DeviceUnreachable`。仍是每次读取一次 shell 调用，普通 POSIX sh 语法（mksh/toybox）。测试：`GameInstanceTests`（好 → 不完整 → 好、进程不变时纪元不动；好和不完整交替时 `_capture` 第一次看到进程丢一张帧、第二张留下；名字 `(Game Worker)` 等、两个不同的启动时间是两个进程；各种不完整读数都是 `None`）和 `FocusReadingShellTests`（用本机的 sh 和替身 `dumpsys`/`pidof`/`cat` 真的执行这条命令：读出进程、换启动时间、stat 读不到、`pidof` 确认没有、没有 `pidof`；焦点查询失败时 P4 之前的命令和现在的命令都是第三次 `DeviceUnreachable`；Windows 上跳过）。
 2. **兑换码**：`submit(rt, code, binding)`，`使用` 那一下的 `accept` 在两张点击帧上都查 `binding.valid(rt)`（和朝夕心愿、奇迹之旅一样），记结果之前的检查保留。测试：输入兑换码期间绑定失效，`使用` 一次都没点、什么都没记。
 3. **回放对照里不完整的受控点击结果**：见第 4 节的规则；测试：只有画面类型的决定、少了守卫字段的目标、该确认却没确认、拒绝之后还有确认、守卫拦下之后还有确认都无效；守卫拦下、没有确认的决定有效。
 4. **受控点击的键**：两边的完整参数表先比；测试：一边改了某个文字目标的页面（键全都一样），参数表不同，退出码 2；没有参数表也是 2。
