@@ -34,6 +34,7 @@ ANDROID_OUTPUT_DIR = ("logs", "android")
 FRAMEWORK_LOG_DIR = "framework"  # Tasker.set_log_dir of the Android agent (maafw.log)
 MESSAGES_DIR = "messages"  # android.messages.write_message
 EVIDENCE_DIR = "on_error"  # android.session.AndroidEvidence
+AGENT_LOG_DIR = "agent"  # the client's run slot writes the agent process's stdout and stderr here (android_run.rs)
 
 # The host-unique Android device lock (design 3.2): one fixed path, independent of the data directory and of the
 # ADB serial (one emulator answers to several serials, e.g. 127.0.0.1:5555 and emulator-5554), so the client's run
