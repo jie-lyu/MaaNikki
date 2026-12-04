@@ -8,7 +8,7 @@
 - 「逐行搬」指方法体逐行相同，只有下面第 1 节的导入/名字替换。凡不是逐行相同的地方，都在该行的「改动」一栏写明，并在第 4 节或第 5 节单列。
 - 「去掉」指旧代码里在安卓目标上恒为假（或恒为真）的分支：写明它为什么在安卓上恒假，审查时可以对着旧代码核对条件。
 
-两处**有意的不同**只在第 4 节；第 5 节是其余所有不是逐行搬的地方（都不改变安卓上的行为，或是设计文档要求的新增）。
+四处**有意的不同**只在第 4 节（第 1、2 处是设计 3.1 定的，第 3、4 处是 P2 审查后协调者加的：父进程看门狗、菜单上的第二处 UID）；第 5 节是其余所有不是逐行搬的地方（都不改变安卓上的行为，或是设计文档要求的新增）。
 
 ## 1. 改名的导入和名字（全部）
 
@@ -43,8 +43,8 @@
 | `_android_dispatch` 55–65 | 模块级 `_android_dispatch` 40–50 | 逐行搬 |
 | `record` 47–52、`profiled` 35–44 | `performance.record`（旧 `agent/performance.py` 79–83） | 不是逐行：上游 `performance` 没有 `record`，它的 `_ACTIVE` 是私有的。改为安卓包装器把上游 `action_profile` 给出的 profile 放进 `_PROFILE`（`profiled`），`record` 写进它。嵌套动作 `action_profile` 给 `None`、`_PROFILE` 保持外层的，和旧的 `_ACTIVE` 一样 |
 | `__init__` 76–85 | `__init__` 56–81 | 去掉：`navigation_inputs`、`_bg_adapter`（后台输入，安卓无）、`game_keys = GameKeys(context)`（电脑键位，安卓上只被 `key`/`hold` 的电脑分支用）、`_stale_images`、`_capture_size`、`_account_*`、`_frame_incomplete`、`_work_area_warned`、`_pending_route_telemetry`（安卓路径不读）、`session.ensure_hud()`（安卓上 `hwnd` 为 0，`ensure_hud` 恒返回 `None`）、`self.ui = GameUI(...)`（见第 4 节第 1 条）。`controller` 的取法逐行相同 |
-| `stopped` 88–94 | `stopped` 83–90 | 去掉 `capabilities(game_backend()).touch_actions_only and` 这个恒真条件，其余逐行 |
-| `_stopped_now` 96–101 | `_stopped_now` 92–97 | 逐行搬 |
+| `stopped` 88–94 | `stopped` 83–90 | 去掉 `capabilities(game_backend()).touch_actions_only and` 这个恒真条件，其余逐行；另加 `device_input().parent_exited`（第 4 节第 3 条） |
+| `_stopped_now` 96–101 | `_stopped_now` 92–97 | 逐行搬，另加 `device_input().parent_exited`（第 4 节第 3 条） |
 | `_active_inputs` 103–107 | `_active_inputs` 109–122 | 去掉 `navigation_inputs`（只由 `input_guard` 设置，`input_guard` 只在 `key`/`hold` 的电脑分支里用，安卓上 `hold` 先拒绝、`key` 的字符串走触摸）和后台模式分支（`background_mode()` 在安卓上恒假：`focus_lost_mode` 把 `background` 和 `return` 都变成 `pause`，因为安卓的能力表没有 `background_input`/`refocus_game`，旧 `task_control.py` 22–39） |
 | `observation_generation` 109–110 | `observation_generation` 170–171 | 恒返回 `_focus_generation`：旧代码在 `_seamless_background()` 为真时返回 `_pause_generation`，而 `_seamless_background`（161–168）要求 `session._background_active()`，安卓上恒假（同上，加上安卓从不进入 `background_observation`） |
 | `check_focus` 112–124 | `check_focus` 173–185 | `session.wait(self.navigation_inputs)` → `session.wait(None)`（`navigation_inputs` 恒为 `None`，同上），其余逐行 |
@@ -59,7 +59,7 @@
 | `action` 225–269 | `action` 423–535 | 见下面的「`action` 逐段」 |
 | `_dispatch_touch` 271–430 | `_dispatch_touch` 537–698 | 逐行搬，只有末尾 `return self.pause(.1) and self.ui.unhover()` 换掉（第 4 节第 1 条） |
 | `_record_confirm_elapsed` 433–441 | `_record_confirm_elapsed` 700–710 | 逐行搬（`record` 见上） |
-| `gesture` 443–484 | `gesture` 712–757 | 去掉开头 `if not capabilities(game_backend()).touch_actions_only: raise UnsupportedInput(...)`（安卓上恒不成立），其余逐行 |
+| `gesture` 443–484 | `gesture` 712–757 | 去掉开头 `if not capabilities(game_backend()).touch_actions_only: raise UnsupportedInput(...)`（安卓上恒不成立），其余逐行；`abort()` 另加 `state.parent_exited`（第 4 节第 3 条） |
 | 常量 `GESTURE_ACTION`、`TOUCH_KEY_ATTEMPTS`、`RELEASE_READS`、`MIN_READ_S` 71–75 | 759–762 | 逐行搬；另有 `OBSERVATION_MAX_AGE`（旧 54）和新加的 `TEXT_ACTION`（旧 `pages.TEXT_ACTION`，值相同） |
 | `_device_touch_released` 486–519 | `_device_touch_released` 764–797 | 逐行搬 |
 | `input_text` 521–609 | 旧 `Runtime.input_text` 1279–1299 在安卓上第一行就拒绝；方法体来自旧 `pages.send_text` 810–893 | 第 4 节第 2 条 |
@@ -124,7 +124,7 @@
 | `validate_frame` 204–230 | 130–162 | 去掉 `connection_geometry_problem`（旧 `host/__init__.py` 589–609：`game_backend() != "macos"` 时恒返回 `None`），其余逐行 |
 | `ensure_adapter` 232–235 | 290–298 | 后台模式分支去掉（安卓上 `_background_mode()` 恒假，见第 2 节 `_active_inputs`）；`ForegroundInput(...)` → `AndroidInput(...)` |
 | `window_closed` 237–250 | 300–317 | 去掉 `if not self._background_observation:` 这一层（安卓从不进入后台观察），内容逐行 |
-| `stopped` 252–265 | 370–383 | 逐行（含 `input_unconfirmed`、`_frame_failure`、轮询缓存） |
+| `stopped` 252–265 | 370–383 | 逐行（含 `input_unconfirmed`、`_frame_failure`、轮询缓存），另加 `device_input().parent_exited`（第 4 节第 3 条） |
 | `bump_generation` 267–270 | 385–388 | 逐行 |
 | `_wait_until` 272–307 | 536–602 | 参数 `check_hung`、`bring_back` 去掉：`wait` 在安卓上恒以 `check_hung=False, bring_back=False` 调它（见下一行）。于是去掉：`is_iconic`（`AndroidTarget.minimized()` 恒 `False`，不读设备）、整个卡死计时块（`check_hung` 为假）、`bring_back` 拉回（为假）、`if self._background_active(): self._observed_foreground = …`（恒假）、`finally` 里的 HUD（`_hud` 恒 `None`）。三处 `android_user_stop` 和其余逐行 |
 | `wait` 309–337 | 604–753 | 安卓上：`bg_mode` 恒假（`focus_lost_mode` 把 `background` 变成 `pause`）、`bg_active` 恒假（不进入后台观察）、`return_fg` 恒假（`return` 也变成 `pause`）、`bring_back` 恒假、`startup_focus_key` 恒假（不发 Alt）、`hud` 恒 `None`、`adapter.hung()` 恒 `False`。剩下的路径逐行：`waiting` 时返回；`exists` 检查；`started`；循环里停止检查、`exists` 检查、`if adapter.foreground(): if not adapter.foreground(): continue; return`（旧 692–715 的两次读取原样保留），否则 `_wait_until(adapter, adapter.foreground, "游戏已离开前台，任务暂停；切回无限暖暖后自动继续。", "游戏已回到前台，任务继续。")`（旧 716–746 在这些条件下选出的就是这两句），`bring_back` 为假所以不 `return`、继续循环。**不再读 `MaaNikki_FocusLost`**：旧代码每次 `wait` 经 `_focus_lost_mode()` 读一次节点参数（0.25 s 缓存），结果在安卓上恒为 `pause`；去掉这次读取不改变任何决定 |
@@ -133,11 +133,14 @@
 
 旧 `ForegroundSession` 里没有搬的：`_cached_context_setting`、`_focus_lost_mode`、`_hud_mode_setting`、`_exclude_from_capture_setting`、`_background_mode`、`_background_active`、`_returns_to_game`、`_control_mode`、`_resolve_hwnd`、`hud`/`ensure_hud`、`set_task_label`/`set_stage_label`/`set_step_text`、`_stop_queue_with_failure`/`window_hung`/`game_disconnected`、`coalesce_stop_queries`、`background_observation`/`suspend_background_observation`/`foreground_required`、`_bring_to_foreground`、`_hung_evidence_details`、`_wait_for_hung_recovery`。旧 `host/android/*.py` 都不调用它们；只经安卓上恒假的分支到达。
 
-## 4. 两处有意的不同
+## 4. 四处有意的不同
 
 1. **点击成功之后不再 `unhover`。** 旧 `_dispatch_touch` 698：`return self.pause(.1) and self.ui.unhover()`。旧栈的 `GameUI.unhover`（旧 `daily/ui.py` 475–494）在安卓上第一步 `if self.rt.stopped: return False`，然后因为 `pointer_hover` 为假直接 `return True`，不发任何东西；上游的 `unhover` 会移动窗口里的指针。新 `_dispatch_touch` 423–429（`if action == "Click":` 之后）：`if not self.pause(.1): return False` 然后 `return not self.stopped`，结果与旧的在安卓上的结果相同，且没有任何指针事件。`AndroidRuntime` 没有 `ui` 属性，不导入 `daily.ui`。测试：`test_android_actions.py` 的 `NoPointerAfterTapTests`（菜单点击成功后，事件序列在发送之后只有抬起确认的设备读取、`pause(.1)`、动作自己的延时；控制器（`maa.controller.Controller` 的完整 spec）没有任何调用；停在 0.1 s 期间或刚结束时返回 `False`）。
 2. **文字输入加上决策帧的截止时间，`AndroidRuntime.input_text` 是唯一调用 `post_input_text` 的地方。** 新方法签名 `input_text(text, *, source_frame, not_after)`，`not_after` 必填且必须是有限数（否则 `UnsupportedInput`，什么都不做）。方法体是旧 `pages.send_text` 810–893 去掉第一行的 UID 检查（留在 `pages.send_text`），`rt.` → `self.`，`held_contact(rt)` → `self._report_held_contact_text()`，`TEXT_ACTION` → `self.TEXT_ACTION`，再加一处：在 `if self._stopped_now() or state.stop_requested(): return False` 之后、`sent = True` 之前，`if wall_time.monotonic() > not_after: raise DecisionExpired(...)`——和点击（`_dispatch_touch` 的 `checked > not_after`）同一个位置、同一个规则。过期时 `sent` 仍为假，`finally` 记 `cancelled` 并放开预留，不停止输入、不计入 `inputs`；调用方重新判断。没有为文字输入记 `confirm.elapsed`（那个统计只给点击和滑动）。
    **pages.py 的改动（单独报告）**：`input_text_on_screen` 在第二张（确认）帧截图之前取 `not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S`（和 `tap_on_layer` 等点击一样，从确认帧的截图请求起算），传给 `send_text(rt, text, confirming, not_after=not_after)`，并把 `DecisionExpired` 和 `ForegroundChanged` 一样当作「在新帧上重新判断」（最多 `TOUCH_KEY_ATTEMPTS` 次，之后 `PageMismatch`，文案从「（焦点在变）」改为「（焦点在变或确认超时）」，与 `tap_on_layer` 一致）。`send_text(rt, text, source_frame, *, not_after)` 只剩 UID 检查和 `return rt.input_text(...)`；`held_contact` 随方法体搬进运行时，从 pages.py 删掉。测试：`test_android_core.py` 的 `TextInputTests`（旧 `test_android_redeem.py` `TextInputTests` 的全部检查，加上：过期不发、放开预留、不停止；截止时间在最后一次焦点读取之后检查；截止时间必填；`input_text_on_screen` 带的是确认帧的截止时间；过期后在新帧上重新判断；真实运行时上整条路径只发一次）。
+
+3. **父进程看门狗（风险 177，原 R4）。** 旧栈没有：上游的 `start_parent_exit_watchdog` 只在 Windows 上工作，Mac 上客户端被强杀后 agent 一直活着（实测 30 秒以上，停在 `AgentServer.join()`），持有 `owner.lock`。`agent_main.py`：`parent_watch_host()`（单独、可去掉的主机条件：Windows 以外都要，Windows 上是上游的看门狗）为真时，`start_parent_watch(AgentServer.shut_down)` 起一个守护线程 `watch_parent`：开始时记下 `os.getppid()`，约每秒查一次，变了（被重新收养）或一开始就是 1 时调 `parent_exited`：(a) `device_input().mark_parent_exited()`，此后 `AndroidRuntime.stopped`/`_stopped_now`、`AndroidSession.stopped` 都答「已停止」，`AndroidInput.check` 以 `TaskStopped` 结束（不是「已停止导航」），`gesture` 的 `abort()` 看到它就提前抬起（抬起照常要设备确认）；不写也不删停止请求和触摸标记，`android_user_stop()` 仍为假（不是用户停止），确认不了的触摸照旧停止输入、留下标记；(b) 最多等 5 秒（`PARENT_EXIT_GRACE_S`），直到 `registration.running_actions()` 为 0（包装器给正在执行的安卓动作计数）；(c) `AgentServer.shut_down()`（失败也继续），然后 `os._exit(0)`，`owner.lock` 随进程释放。测试：`test_android_core.py` `ParentExitTests`、`test_android_gesture.py` 的父进程退出提前抬起。实测（`parent_exit_probe.py`，2026-12-04）：客户端一侧被 `SIGKILL` 后 agent 1.06 秒退出（没有正在执行的动作，不用等宽限）。
+4. **菜单上的第二处 UID。** 旧栈和上游的图片策略都只涂黑大世界左下角的 UID（`uid_roi`）；美鸭梨菜单右侧的资料面板也显示 UID（约 x 940–1135、y 300–325）。`session.py`：`masked_frame(frame)` 在副本上涂黑 `MENU_UID_ROI` = x 900–1180、y 290–335（1280×720 坐标，按较短的参考轴缩放，和上游的角落掩码一样），`AndroidEvidence.save` 对提供的帧和最后观察的帧都先这样处理再交给上游（上游再涂左下角），不论是哪个页面；每帧只做一份副本，上游的去重和 `frame_source` 记录照旧。`AndroidRuntime.diagnostic` 经它保存。P4 里直接调 `diagnostics.save_image` 的地方（旧 `shop.keep_frame` 等）也要先过 `masked_frame`。测试：`test_android_core.py` `MenuUidMaskTests`（合成帧）。
 
 ## 5. 其余不是逐行搬的地方
 
@@ -170,11 +173,11 @@
 | --- | --- | --- |
 | `scripts/test_android_backend.py` | 旧同名文件，去掉任务分档、能力表、电脑后端、旧任务（月卡、商城、邮件）的测试 | 90 |
 | `scripts/test_android_actions.py` | 旧同名文件，去掉 `resource_android/` 和框架的测试（P3）、电脑分支的测试；加 `NoPointerAfterTapTests` | 70 |
-| `scripts/test_android_gesture.py` | 旧同名文件，去掉电脑后端的子进程检查 | 46 |
-| `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径 | 32 |
+| `scripts/test_android_gesture.py` | 旧同名文件，去掉电脑后端的子进程检查；加父进程退出时提前抬起 | 47 |
+| `scripts/test_android_core.py` | 新：文字输入（含旧 `TextInputTests`）、打码、包装器、会话、布局和锁、资源路径、父进程看门狗、菜单 UID 掩码 | 41 |
 | `scripts/test_android_isolation.py` | 新（设计 2.3）：子进程走核心路径、模块集合、AST 白名单、只有运行时发输入、不接遥测 | 8 |
 | `scripts/test_android_dispatch.py` | P1，`agent_main` 现在登记了只读检查 | 14 |
 
 ## 9. R4：Mac 上客户端被强杀时 agent 会不会退出
 
-`scripts/android/parent_exit_probe.py`（离线、不连设备）：一个小父进程用 MaaFramework 的 `AgentClient` 起 `agent/main.py`（`PI_CONTROLLER` 为 Adb，走安卓入口），连接成功后被 `SIGKILL`，然后看 agent 30 秒。2026-12-04 在本机跑一次的结果：连接成功；父进程被杀后 **agent 30 秒内没有退出**（状态 `S`，停在 `AgentServer.join()`），最后由探针杀掉。上游的父进程看门狗在非 Windows 上直接返回，AgentServer 也没有因为连接断开而结束。后果见计划文档的风险条目（待记）：孤儿 agent 会一直持有 `owner.lock`（如果它已经截过图或读过焦点），客户端重启后的恢复边界拿不到锁、不会清理触摸标记，新一轮会被 `owner.lock` 拒绝，直到孤儿进程被结束；正在执行的手势有时限，抬起在 `finally` 里发出。P2 不修。
+`scripts/android/parent_exit_probe.py`（离线、不连设备）：一个小父进程用 MaaFramework 的 `AgentClient` 起 `agent/main.py`（`PI_CONTROLLER` 为 Adb，走安卓入口），连接成功后被 `SIGKILL`，然后看 agent 30 秒。2026-12-04 在本机：修之前 agent 30 秒内没有退出（状态 `S`，停在 `AgentServer.join()`），由探针杀掉；加了父进程看门狗（第 4 节第 3 条）之后 1.06 秒退出。记为风险 177。
