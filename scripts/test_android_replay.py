@@ -1102,7 +1102,7 @@ bind = Tasker.bind
 Tasker.bind = lambda self, resource, controller: bind(self, resource, controller) and False
 controller = probe.frame_controller()
 try:
-    probe.Recognizer(controller)
+    probe.Recognizer(controller, cpu=True)
     partial_error = None
 except probe.ProbeError as error:
     partial_error = str(error)
@@ -1133,7 +1133,7 @@ def callback(recognizer, path, image):
     kind = recognizer.on_one_frame(lambda recognize: actions.read_screen(recognize).kind)
     return [kind, bool(np.array_equal(recognizer.last_frame, image))]
 
-with replay.Replay() as session:
+with replay.Replay(cpu=True) as session:
     recognizer, controller = session.recognizer, session.controller
     tasker, resource = recognizer.tasker, recognizer.resource
     results = [[path.name] + result for path, result in session.run(

@@ -35,6 +35,7 @@ from maa.agent_client import AgentClient
 from maa.resource import Resource
 client = AgentClient()
 resource = Resource()
+resource.use_cpu()
 client.bind(resource)
 client.set_timeout(20000)
 env = {k: v for k, v in os.environ.items() if k not in ("PI_CONTROLLER", "MAANIKKI_CONFIG_DIR")}

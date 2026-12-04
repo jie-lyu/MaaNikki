@@ -434,21 +434,30 @@ class Recognizer:
     ENTRY = "AndroidProbe_Recognize"
     ACTION = "android_probe.recognize"
 
-    def __init__(self, controller, *, android_layer: bool = False):
+    CPU_ENV = "MAANIKKI_PROBE_CPU"  # "1": CPU inference for a recognizer built without cpu= (tools started by tests)
+
+    def __init__(self, controller, *, android_layer: bool = False, cpu: bool | None = None):
+        # cpu: run recognition on the CPU (resource.use_cpu(), upstream's choice for its offline checks); the tests ask
+        # for it so a CI runner's virtual GPU is never used. None: the MAANIKKI_PROBE_CPU environment variable, else
+        # MaaFramework's default device, which device surveys and the saved old-versus-new evidence were taken on.
+        if cpu is None:
+            cpu = os.environ.get(self.CPU_ENV) == "1"
         self.tasker = self.resource = self._action = None
         try:
-            self._build(controller, android_layer)
+            self._build(controller, android_layer, cpu)
         except BaseException:
             self.release()  # a half-built recognizer: the tasker, then the resource (the controller is the caller's)
             raise
 
-    def _build(self, controller, android_layer: bool) -> None:
+    def _build(self, controller, android_layer: bool, cpu: bool = False) -> None:
         from maa.custom_action import CustomAction
         from maa.resource import Resource
         from maa.tasker import Tasker
 
         native_log_off(Tasker)  # every recognizer: probe on the device, replay and the tools over saved frames
         self.resource = Resource()
+        if cpu:
+            self.resource.use_cpu()  # before the bundles load their OCR models
         # Both layers are loaded before the first recognition, as the client does for nikki_android.
         for bundle in (RESOURCE, ANDROID_RESOURCE) if android_layer else (RESOURCE,):
             if not self.resource.post_bundle(bundle).wait().succeeded:

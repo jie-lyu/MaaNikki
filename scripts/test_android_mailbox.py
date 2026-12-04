@@ -646,6 +646,7 @@ class Classify(CustomAction):
         return CustomAction.RunResult(success=True)
 
 resource = Resource()
+resource.use_cpu()
 for bundle in (repo / "resource", repo / "resource_android"):
     assert resource.post_bundle(bundle).wait().succeeded, bundle
 action = Classify()

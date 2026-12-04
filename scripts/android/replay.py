@@ -233,8 +233,10 @@ class Replay:
     """One recognizer and one frame controller for a whole replay; see the module docstring."""
 
     def __init__(self, *, android_layer: bool = True, limits: Limits = Limits(),
-                 rss: Callable[[], int] | None = None, peak: Callable[[], int] | None = None):
+                 rss: Callable[[], int] | None = None, peak: Callable[[], int] | None = None,
+                 cpu: bool | None = None):
         self.android_layer = android_layer
+        self.cpu = cpu  # passed to probe.Recognizer (None: its default)
         self.limits = limits
         self._rss, self._peak = rss, peak
         self.guard = Guard(limits, rss=rss, peak=peak)
@@ -261,7 +263,9 @@ class Replay:
         try:
             self.guard.start()  # setup counts toward the wall time
             self.controller = probe.frame_controller()
-            self.recognizer = probe.Recognizer(self.controller, android_layer=self.android_layer)
+            # cpu only when asked for: a default replay builds its recognizer exactly as before
+            device = {} if self.cpu is None else {"cpu": self.cpu}
+            self.recognizer = probe.Recognizer(self.controller, android_layer=self.android_layer, **device)
             self.guard.check_time()
             self.guard.check_memory()
         except BaseException:

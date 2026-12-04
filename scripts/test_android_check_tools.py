@@ -1,12 +1,14 @@
-"""The check tools themselves (scripts/android/check_seam.py, check_rust_cfg.py, upstream_tests.py, framework_state.py):
-python -B scripts/test_android_check_tools.py
+"""The check tools themselves (scripts/android/check_seam.py, check_rust_cfg.py, upstream_tests.py, framework_state.py,
+check_cpu_inference.py, ci_suites.py): python -B scripts/test_android_check_tools.py
 
 A check tool that passes when it should fail is worse than none: renames out of protected paths, paths with spaces,
 an explicit head, and comparisons where a test file ran nothing.
 """
 from __future__ import annotations
 
+import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,6 +20,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "android"))
 
+import check_cpu_inference  # noqa: E402
+import ci_suites  # noqa: E402
 import check_rust_cfg  # noqa: E402
 import check_seam  # noqa: E402
 import framework_state  # noqa: E402
@@ -308,6 +312,100 @@ class FrameworkStateTests(unittest.TestCase):
                                        text=True, encoding="utf-8", timeout=120, cwd=folder)
         self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
         self.assertEqual(completed.stdout.strip(), "ok")
+
+
+class CpuInferenceTests(unittest.TestCase):
+    """check_cpu_inference: the tests' real-framework children run recognition on the CPU (a CI runner's virtual GPU
+    once hung macOS CI unkillably, a hypothesis); device tools keep MaaFramework's default device."""
+
+    CHILD_OK = ('CHECK = r"""\nfrom maa.resource import Resource\nimport probe, replay\nresource = Resource()\n'
+                'resource.use_cpu()\nprobe.Recognizer(c, cpu=True)\nwith replay.Replay(cpu=True) as s:\n    pass\n"""\n')
+
+    def problems(self, source: str, name: str = "test_android_x.py") -> list:
+        return check_cpu_inference.test_file_problems(Path(name), source)
+
+    def test_this_tree_passes(self):
+        self.assertEqual(check_cpu_inference.problems(), [])
+
+    def test_a_child_that_asks_for_the_cpu_passes(self):
+        self.assertEqual(self.problems(self.CHILD_OK), [])
+
+    def test_a_resource_without_use_cpu_fails(self):
+        for broken in (self.CHILD_OK.replace("resource.use_cpu()\n", ""),
+                       self.CHILD_OK.replace("resource.use_cpu()", "other.use_cpu()"),
+                       self.CHILD_OK.replace("resource = Resource()\nresource.use_cpu()", "bind(Resource())"),
+                       self.CHILD_OK.replace("resource.use_cpu()\n", "x = 1\nresource.use_cpu()\n")):
+            with self.subTest(broken=broken):
+                self.assertEqual(len(self.problems(broken)), 1, broken)
+        # in the test file's own code too, not only in its child scripts
+        self.assertEqual(len(self.problems("from maa.resource import Resource\nr = Resource()\n")), 1)
+
+    def test_a_recognizer_or_replay_in_a_child_without_cpu_true_fails(self):
+        for old, new in (("probe.Recognizer(c, cpu=True)", "probe.Recognizer(c)"),
+                         ("probe.Recognizer(c, cpu=True)", "probe.Recognizer(c, cpu=False)"),
+                         ("replay.Replay(cpu=True)", "replay.Replay()")):
+            with self.subTest(new=new):
+                self.assertEqual(len(self.problems(self.CHILD_OK.replace(old, new))), 1)
+
+    def test_tools_are_classified_by_name(self):
+        builds = "from maa.resource import Resource\nresource = Resource()\n"
+        self.assertEqual(check_cpu_inference.tool_problems(Path("probe.py"), builds), [])  # a device tool
+        self.assertEqual(len(check_cpu_inference.tool_problems(Path("new_tool.py"), builds)), 1)  # unclassified
+        self.assertEqual(len(check_cpu_inference.tool_problems(Path("parent_exit_probe.py"), builds)), 1)
+        self.assertEqual(check_cpu_inference.tool_problems(Path("parent_exit_probe.py"),
+                                                           builds + "resource.use_cpu()\n"), [])
+        self.assertEqual(check_cpu_inference.tool_problems(Path("new_tool.py"), "x = 1\n"), [])  # builds nothing
+        for name in check_cpu_inference.DEVICE_TOOLS | check_cpu_inference.TEST_HELPERS:
+            self.assertTrue((ROOT / "scripts" / "android" / name).is_file(), name)
+
+    def test_the_probe_recognizer_keeps_its_default_device(self):
+        sys.path.insert(0, str(ROOT / "agent"))
+        import probe  # noqa: E402
+        seen = []
+        with patch.object(probe.Recognizer, "_build", lambda self, controller, layer, cpu=False: seen.append(cpu)):
+            with patch.dict("os.environ", {}, clear=False) as environ:
+                environ.pop(probe.Recognizer.CPU_ENV, None)
+                probe.Recognizer(None)
+                probe.Recognizer(None, cpu=True)
+                environ[probe.Recognizer.CPU_ENV] = "1"
+                probe.Recognizer(None)
+                probe.Recognizer(None, cpu=False)
+                environ[probe.Recognizer.CPU_ENV] = "0"
+                probe.Recognizer(None)
+        self.assertEqual(seen, [False, True, True, False, False])
+
+
+@unittest.skipUnless(os.name == "posix", "ci_suites runs the macOS workflow's suites (process groups, ps)")
+class CiSuitesTests(unittest.TestCase):
+    """ci_suites: a file over its limit is stopped with its whole process group, a grandchild left behind by a passing
+    file is killed, and each file's status lands in the summary."""
+
+    def test_a_hang_and_a_leftover_grandchild(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            marker = f"ci-suites-test-{os.getpid()}"
+            (folder / "test_leaves.py").write_text(
+                "import subprocess, sys, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_a(self):\n"
+                f"        subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', '{marker}'])\n"
+                "unittest.main()\n", encoding="utf-8")
+            (folder / "test_hangs.py").write_text(
+                "import subprocess, sys, time, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_a(self):\n"
+                f"        subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', '{marker}'])\n"
+                "        time.sleep(120)\n"
+                "unittest.main()\n", encoding="utf-8")
+            with patch("sys.stdout", new_callable=io.StringIO):
+                code = ci_suites.main(["--log-dir", str(folder / "logs"), "--timeout", "4", "--snapshot-after", "100",
+                                       str(folder / "test_leaves.py"), str(folder / "test_hangs.py")])
+            summary = (folder / "logs" / "summary.txt").read_text(encoding="utf-8")
+            left = [row for row in ci_suites.processes() if marker in row[5]]
+        self.assertEqual(code, 1)
+        self.assertRegex(summary, r"ok \(1 leftover process\(es\)\)\s+\S*test_leaves.py")
+        self.assertRegex(summary, r"timed out after 4s\s+\S*test_hangs.py")
+        self.assertEqual(left, [])
 
 
 if __name__ == "__main__":
