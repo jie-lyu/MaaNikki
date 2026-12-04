@@ -230,21 +230,25 @@ class AndroidMainTests(unittest.TestCase):
         from android import agent_main
         self.assertTrue(all(name.startswith("android.") for name in agent_main.ACTION_MODULES))
 
-    def test_the_real_shell_registers_nothing_yet_and_runs_the_server(self):
+    def test_the_real_shell_registers_the_android_actions_and_runs_the_server(self):
         result, record = run_shell(started=True)
         self.assertIsNotNone(record, result.stderr[-2000:])
         self.assertEqual(record["code"], 0)
-        self.assertEqual(record["modules"], [])  # P1: no Android action yet
-        self.assertEqual(record["calls"], [["set_log_dir"], ["start_up", "sock"], ["join"], ["shut_down"]])
-        # Host-level helpers only: no desktop task, input, window or overlay module.
-        self.assertTrue(set(record["upstream_loaded"]) <= {"runtime_threads", "client_config"},
-                        record["upstream_loaded"])
+        self.assertEqual(record["modules"], ["android.check_action"])  # P2: the read-only check
+        self.assertEqual(record["calls"], [["custom_action", "nikki.android.check"], ["set_log_dir"],
+                                           ["start_up", "sock"], ["join"], ["shut_down"]])
+        # Host-level helpers and what the Android core uses (design 2.2(b); scripts/test_android_isolation.py drives
+        # the core paths): no desktop task, input, window or overlay module.
+        self.assertTrue(set(record["upstream_loaded"]) <= {
+            "runtime_threads", "client_config", "message_log", "performance", "diagnostics", "file_io", "game_view",
+            "navigation", "navigation.models"}, record["upstream_loaded"])
 
     def test_a_refused_socket_ends_the_process(self):
         result, record = run_shell(started=False)
         self.assertIsNotNone(record, result.stderr[-2000:])
         self.assertEqual(record["code"], 1)
-        self.assertEqual(record["calls"], [["set_log_dir"], ["start_up", "sock"]])
+        self.assertEqual(record["calls"], [["custom_action", "nikki.android.check"], ["set_log_dir"],
+                                           ["start_up", "sock"]])
 
     def test_missing_socket_is_refused_before_any_framework_import(self):
         from android import agent_main
