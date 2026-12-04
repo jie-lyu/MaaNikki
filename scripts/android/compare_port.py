@@ -1,62 +1,68 @@
 """Normalised line-for-line comparison of the old stack's Android files with their ports on this branch
 (docs/android-on-upstream-design.md section 5, «页面逻辑没变怎么便宜地证明»).
 
-    python3 -I scripts/android/compare_port.py --old-root DIR [--step P3] [--out FILE] [--context N]
+    python3 -I scripts/android/compare_port.py --old-repo OLD_WORKTREE --old-rev REV --step P3 [--out FILE]
 
-DIR is an extracted copy of the old stack (git -C <old worktree> archive 5fee6e53 | tar -x -C DIR); the old worktree
-itself is never read or written. Each old file of PAIRS is normalised line by line by RENAMES (the import and name
-moves of the port: host.android -> android, host -> android.device / android.target, app_paths -> android.paths,
-task_control names -> the Android session's, the script moves, ...) and by the pair's own renames, then compared with
-the new file; every remaining differing line is reported, with its line numbers on both sides. A directory pair
-compares every file under it by relative path (binary files byte for byte) and lists files on one side only.
+The old side is read from Git only (``git ls-tree`` and ``git cat-file`` at REV in OLD_WORKTREE: read-only, nothing
+there is run or written); the new side is this branch's tracked files (``git ls-files``) as they are in the working
+tree. A file pair's inventory is therefore the tracked one on both sides: an untracked or cache file never enters
+it, and a tracked file is never left out.
 
-The tables are meant to grow with the port: step P4 adds its page modules to PAIRS (and any rename it needs to
-RENAMES). The report is Markdown; it quotes code only (old and new source lines), never data.
+Normalisation is scoped (review P3 round 1, finding 4):
+- resource JSON, Markdown, images and every other non-Python file: compared literally, byte for byte;
+- Python: IMPORT_RENAMES only on import lines (``from X import`` / ``import X``); DOC_RENAMES only inside comments and
+  docstrings (found with tokenize and ast); and the pair's own CALL_SITES, each an explicit pattern for one listed
+  call site or field. Nothing else in a Python file is renamed, so a changed string in code always shows.
+Every remaining differing line is reported with its line numbers on both sides; the counts of renamed lines per kind
+are reported too.
+
+The tables are meant to grow with the port: step P4 adds its page modules to PAIRS (and any rename it needs). An
+unknown step, an empty selection or a declared pair with no tracked file on either side is an error. The report is
+Markdown; it quotes code only (old and new source lines), never data.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 from dataclasses import dataclass, field
 import difflib
-from pathlib import Path
+import io
+from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import sys
+import tokenize
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# (pattern, replacement) applied in order to every old line; regular expressions.
-RENAMES: tuple[tuple[str, str], ...] = (
-    # agent/host -> agent/android (docs/android-p2-method-map.md section 1)
+# Import lines only (docs/android-p2-method-map.md section 1, and the script moves of design 4.1/4.2).
+IMPORT_RENAMES: tuple[tuple[str, str], ...] = (
     (r"^(\s*)from host import connect_target\b", r"\1from android.target import connect_target"),
     (r"^(\s*)from host import UnsupportedInput$", r"\1from android.target import UnsupportedInput"),
     (r"^(\s*)from host import ", r"\1from android.device import "),
-    (r"\bhost\.android\b", "android"),
+    (r"^(\s*)from host\.android import ", r"\1from android import "),
+    (r"^(\s*)from host\.android\.(\w+) import ", r"\1from android.\2 import "),
     (r"^(\s*)import host$", r"\1from android import device"),
-    (r"patch\.object\(host, ", "patch.object(device, "),
     (r"^(\s*)from host\.macos import quartz as q\b", r"\1import mac_quartz as q"),
-    (r"\"host\.macos\.quartz\"", "\"mac_quartz\""),
     (r"^(\s*)from app_paths import ", r"\1from android.paths import "),
     (r"^(\s*)from task_control import task_time as time$", r"\1from android.session import android_time as time"),
     (r"^(\s*)from task_control import (ForegroundChanged|TaskStopped|active_session|message_override)\b",
      r"\1from android.session import \2"),
-    (r"\btask_control\.task_session\b", "android.session.android_session"),
-    (r"\btask_control\.ForegroundSession\b", "android.session.AndroidSession"),
     (r"^(\s*)from performance import record$", r"\1from android.runtime import record"),
     (r"^(\s*)from message_log import redact$", r"\1from android.account import scrub as redact"),
-    (r"\bdaily\.runtime\.Runtime\b", "android.runtime.AndroidRuntime"),
-    (r"patch\(\"daily\.runtime\.", "patch(\"android.runtime."),
-    (r"patch\(\"task_control\.", "patch(\"android.session."),
-    # the script moves (design 4.1, 4.2)
+    (r"^(\s*)from android_interface import ", r"\1from interface import "),
+    (r"^(\s*)import android_dev_home$", r"\1import dev_home as android_dev_home"),
+)
+# Comments and docstrings only: the same moves as they are named in prose.
+DOC_RENAMES: tuple[tuple[str, str], ...] = (
+    (r"\bhost\.android\b", "android"),
     (r"scripts/android_interface\.py", "scripts/android/interface.py"),
     (r"scripts/android_dev_home\.py", "scripts/android/dev_home.py"),
     (r"scripts/android/test_probe\.py", "scripts/test_android_probe.py"),
-    (r"^(\s*)from android_interface import ", r"\1from interface import "),
-    (r"^(\s*)import android_dev_home$", r"\1import dev_home as android_dev_home"),
-    # the data directory the client and the runner give the agent (design 3.2)
     (r"\bMAANIKKI_DATA_ROOT\b", "MAANIKKI_DATA_DIR"),
-    # the read-only check's entry (design 2.2(d): the public MaaNikki_Android_* entries)
     (r"\bMaaNikki_AndroidCheck\b", "MaaNikki_Android_Check"),
 )
+IMPORT_LINE = re.compile(r"^\s*(from\s+[\w.]+\s+import\s|import\s+[\w.]+)")
 
 
 @dataclass(frozen=True)
@@ -64,11 +70,12 @@ class Pair:
     old: str
     new: str
     step: str
-    renames: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+    call_sites: tuple[tuple[str, str], ...] = field(default_factory=tuple)  # explicit, listed code renames
     note: str = ""
 
 
-MOVED_SCRIPT = ((r"Path\(__file__\)\.resolve\(\)\.parents\[1\]", "Path(__file__).resolve().parents[2]"),)
+MOVED_SCRIPT = ((r"^ROOT = Path\(__file__\)\.resolve\(\)\.parents\[1\]$", "ROOT = Path(__file__).resolve().parents[2]"),)
+CHECK_ENTRY = ((r"\"MaaNikki_AndroidCheck\"", "\"MaaNikki_Android_Check\""),)  # the check entry's name in test code
 
 PAIRS: tuple[Pair, ...] = (
     Pair("resource_android", "resource_android", "P3"),
@@ -78,8 +85,8 @@ PAIRS: tuple[Pair, ...] = (
     Pair("scripts/android_interface.py", "scripts/android/interface.py", "P3",
          note="rewritten: the synthesis of design 3.4 replaces the Mac overlay"),
     Pair("scripts/android_dev_home.py", "scripts/android/dev_home.py", "P3",
-         renames=MOVED_SCRIPT + ((r"sys\.path\.insert\(0, str\(ROOT / \"scripts\"\)\)",
-                                  "sys.path.insert(0, str(ROOT / \"scripts\" / \"android\"))"),)),
+         call_sites=MOVED_SCRIPT + ((r"^sys\.path\.insert\(0, str\(ROOT / \"scripts\"\)\)",
+                                     "sys.path.insert(0, str(ROOT / \"scripts\" / \"android\"))"),)),
     Pair("scripts/android/probe.py", "scripts/android/probe.py", "P3"),
     Pair("scripts/android/replay.py", "scripts/android/replay.py", "P3"),
     Pair("scripts/android/runner.py", "scripts/android/runner.py", "P3"),
@@ -88,12 +95,20 @@ PAIRS: tuple[Pair, ...] = (
     Pair("agent/host/macos/quartz.py", "scripts/android/mac_quartz.py", "P3",
          note="the read-only subset the probe's host window report uses"),
     Pair("scripts/android/test_probe.py", "scripts/test_android_probe.py", "P3",
-         renames=((r"HERE / \"probe\.py\"", "HERE / \"android\" / \"probe.py\""),)),
+         call_sites=((r"HERE / \"probe\.py\"", "HERE / \"android\" / \"probe.py\""),
+                     (r"__import__\(\"host\.android\.shop\", ", "__import__(\"android.shop\", "))),
     Pair("scripts/test_android_overlay.py", "scripts/test_android_overlay.py", "P3",
+         call_sites=((r"patch\(\"host\.android\.check\.check\", ", "patch(\"android.check.check\", "),),
          note="largely rewritten: the synthesis tests replace the Mac overlay tests"),
-    Pair("scripts/test_android_runner.py", "scripts/test_android_runner.py", "P3"),
-    Pair("scripts/test_android_replay.py", "scripts/test_android_replay.py", "P3"),
+    Pair("scripts/test_android_runner.py", "scripts/test_android_runner.py", "P3",
+         call_sites=CHECK_ENTRY + ((r"patch\.object\(host, ", "patch.object(device, "),)),
+    Pair("scripts/test_android_replay.py", "scripts/test_android_replay.py", "P3",
+         call_sites=((r"patch\(\"host\.android\.(minimap|teleport)\.", r'patch("android.\1.'),)),
 )
+
+
+class CompareError(Exception):
+    pass
 
 
 def is_text(data: bytes) -> bool:
@@ -104,14 +119,59 @@ def is_text(data: bytes) -> bool:
     return b"\0" not in data
 
 
-def normalise(lines: list[str], renames) -> list[str]:
-    compiled = [(re.compile(pattern), replacement) for pattern, replacement in (*RENAMES, *renames)]
+def _apply(rules, text: str) -> str:
+    for pattern, replacement in rules:
+        text = re.sub(pattern, replacement, text)
+    return text
+
+
+def doc_lines(source: str) -> tuple[set[int], dict[int, int]]:
+    """(1-based lines inside a docstring, {line: column where its comment starts}) of Python ``source``; empty when
+    it does not parse (then only import lines and listed call sites are renamed)."""
+    docs, comments = set(), {}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return docs, comments
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) \
+                    and isinstance(first.value.value, str):
+                docs.update(range(first.lineno, first.end_lineno + 1))
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type == tokenize.COMMENT:
+                comments[token.start[0]] = token.start[1]
+    except (tokenize.TokenError, IndentationError):
+        pass
+    return docs, comments
+
+
+def normalise(lines: list[str], call_sites=(), *, python: bool = True) -> tuple[list[str], dict[str, int]]:
+    """The old ``lines`` with the scoped renames applied, and how many lines each kind of rename changed."""
+    counts = {"import": 0, "doc": 0, "call site": 0}
+    if not python:
+        return list(lines), counts
+    docs, comments = doc_lines("\n".join(lines) + "\n")
     result = []
-    for line in lines:
-        for pattern, replacement in compiled:
-            line = pattern.sub(replacement, line)
-        result.append(line)
-    return result
+    for number, line in enumerate(lines, 1):
+        renamed = line
+        if IMPORT_LINE.match(line) and number not in docs:
+            renamed = _apply(IMPORT_RENAMES, renamed)
+            counts["import"] += renamed != line
+        if number in docs:
+            before, renamed = renamed, _apply(DOC_RENAMES, renamed)
+            counts["doc"] += renamed != before
+        elif number in comments:
+            column = comments[number]
+            before = renamed
+            renamed = renamed[:column] + _apply(DOC_RENAMES, renamed[column:])
+            counts["doc"] += renamed != before
+        before, renamed = renamed, _apply(call_sites, renamed)
+        counts["call site"] += renamed != before
+        result.append(renamed)
+    return result, counts
 
 
 @dataclass
@@ -120,25 +180,25 @@ class FileResult:
     new: str | None
     status: str  # identical, identical after normalisation, different, only in old, only in new, binary different
     hunks: list = field(default_factory=list)  # (old_start, old_lines, new_start, new_lines)
-    renamed_lines: int = 0
+    renamed: dict = field(default_factory=dict)
 
 
-def compare_files(old_path: Path | None, new_path: Path | None, renames, old_name, new_name) -> FileResult:
-    if old_path is None:
+def compare_bytes(old_bytes: bytes | None, new_bytes: bytes | None, call_sites, old_name, new_name) -> FileResult:
+    if old_bytes is None:
         return FileResult(old_name, new_name, "only in new")
-    if new_path is None:
+    if new_bytes is None:
         return FileResult(old_name, new_name, "only in old")
-    old_bytes, new_bytes = old_path.read_bytes(), new_path.read_bytes()
     if old_bytes == new_bytes:
         return FileResult(old_name, new_name, "identical")
     if not (is_text(old_bytes) and is_text(new_bytes)):
         return FileResult(old_name, new_name, "binary different")
     old_lines = old_bytes.decode("utf-8").splitlines()
     new_lines = new_bytes.decode("utf-8").splitlines()
-    normalised = normalise(old_lines, renames)
-    renamed = sum(a != b for a, b in zip(old_lines, normalised))
+    python = (new_name or old_name or "").endswith(".py")
+    normalised, renamed = normalise(old_lines, call_sites, python=python)
+    renamed = {kind: count for kind, count in renamed.items() if count}
     if normalised == new_lines:
-        return FileResult(old_name, new_name, "identical after normalisation", renamed_lines=renamed)
+        return FileResult(old_name, new_name, "identical after normalisation", renamed=renamed)
     hunks = []
     matcher = difflib.SequenceMatcher(None, normalised, new_lines, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
@@ -147,20 +207,73 @@ def compare_files(old_path: Path | None, new_path: Path | None, renames, old_nam
     return FileResult(old_name, new_name, "different", hunks, renamed)
 
 
-def compare_pair(pair: Pair, old_root: Path, new_root: Path) -> list[FileResult]:
-    old, new = old_root / pair.old, new_root / pair.new
-    if old.is_dir() or new.is_dir():
-        old_files = {p.relative_to(old).as_posix(): p for p in sorted(old.rglob("*")) if p.is_file()} \
-            if old.is_dir() else {}
-        new_files = {p.relative_to(new).as_posix(): p for p in sorted(new.rglob("*")) if p.is_file()} \
-            if new.is_dir() else {}
-        return [compare_files(old_files.get(name), new_files.get(name), pair.renames,
-                              f"{pair.old}/{name}" if name in old_files else None,
-                              f"{pair.new}/{name}" if name in new_files else None)
-                for name in sorted(set(old_files) | set(new_files))
-                if "__pycache__" not in name]
-    return [compare_files(old if old.is_file() else None, new if new.is_file() else None, pair.renames,
-                          pair.old, pair.new)]
+class OldTree:
+    """The old stack at one revision, read through Git only."""
+
+    def __init__(self, repo: Path, rev: str):
+        self.repo, self.rev = Path(repo), rev
+
+    def _git(self, *args) -> bytes:
+        done = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True)
+        if done.returncode != 0:
+            raise CompareError(f"git {' '.join(args[:2])} failed in the old worktree")
+        return done.stdout
+
+    def files(self, path: str) -> list[str]:
+        out = self._git("ls-tree", "-r", "-z", "--name-only", self.rev, "--", path)
+        return sorted(name for name in out.decode("utf-8").split("\0") if name)
+
+    def read(self, path: str) -> bytes:
+        return self._git("cat-file", "blob", f"{self.rev}:{path}")
+
+
+class NewTree:
+    """This branch's tracked files, read from the working tree."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+
+    def files(self, path: str) -> list[str]:
+        done = subprocess.run(["git", "-C", str(self.root), "ls-files", "-z", "--", path], capture_output=True)
+        if done.returncode != 0:
+            raise CompareError("git ls-files failed in the new tree")
+        return sorted(name for name in done.stdout.decode("utf-8").split("\0") if name)
+
+    def read(self, path: str) -> bytes:
+        return (self.root / path).read_bytes()
+
+
+def _under(names: list[str], base: str) -> dict[str, str]:
+    """{path relative to ``base``: full path} for the tracked ``names`` at or under ``base``."""
+    result = {}
+    for name in names:
+        if name == base:
+            result[""] = name
+        elif PurePosixPath(name).is_relative_to(base):
+            result[PurePosixPath(name).relative_to(base).as_posix()] = name
+    return result
+
+
+def compare_pair(pair: Pair, old: OldTree, new: NewTree) -> list[FileResult]:
+    old_files, new_files = _under(old.files(pair.old), pair.old), _under(new.files(pair.new), pair.new)
+    if not old_files and not new_files:
+        raise CompareError(f"declared pair {pair.old} -> {pair.new} has no tracked file on either side")
+    results = []
+    for relative in sorted(set(old_files) | set(new_files)):
+        old_name, new_name = old_files.get(relative), new_files.get(relative)
+        results.append(compare_bytes(old.read(old_name) if old_name else None,
+                                     new.read(new_name) if new_name else None, pair.call_sites, old_name, new_name))
+    return results
+
+
+def select(step: str | None) -> list[Pair]:
+    steps = {pair.step for pair in PAIRS}
+    if step is not None and step not in steps:
+        raise CompareError(f"unknown step {step!r}; the table has {sorted(steps)}")
+    pairs = [pair for pair in PAIRS if step is None or pair.step == step]
+    if not pairs:
+        raise CompareError("no file pair selected")
+    return pairs
 
 
 def render(results: list[tuple[Pair, list[FileResult]]], step: str | None) -> str:
@@ -185,7 +298,7 @@ def render(results: list[tuple[Pair, list[FileResult]]], step: str | None) -> st
             if len(files) > 1 and result in quiet:
                 continue
             name = result.new or result.old
-            extra = f", {result.renamed_lines} lines renamed" if result.renamed_lines else ""
+            extra = "".join(f", {count} {kind} lines renamed" for kind, count in result.renamed.items())
             out.append(f"### {name}: {result.status}{extra}")
             for old_start, old_lines, new_start, new_lines in result.hunks:
                 out.append("")
@@ -200,16 +313,19 @@ def render(results: list[tuple[Pair, list[FileResult]]], step: str | None) -> st
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--old-root", type=Path, required=True, help="an extracted copy of the old stack")
+    parser.add_argument("--old-repo", type=Path, required=True, help="the old stack's worktree (only read through Git)")
+    parser.add_argument("--old-rev", required=True, help="the old stack's revision, e.g. 5fee6e53")
     parser.add_argument("--new-root", type=Path, default=ROOT)
     parser.add_argument("--step", help="only the pairs of this step (P3, P4, ...)")
     parser.add_argument("--out", type=Path, help="write the report here instead of stdout")
     args = parser.parse_args(argv)
-    if not (args.old_root / "agent").is_dir():
-        print(f"error: {args.old_root} is not an extracted copy of the old stack", file=sys.stderr)
+    try:
+        pairs = select(args.step)
+        old, new = OldTree(args.old_repo, args.old_rev), NewTree(args.new_root)
+        results = [(pair, compare_pair(pair, old, new)) for pair in pairs]
+    except CompareError as error:
+        print(f"error: {error}", file=sys.stderr)
         return 2
-    pairs = [pair for pair in PAIRS if args.step is None or pair.step == args.step]
-    results = [(pair, compare_pair(pair, args.old_root, args.new_root)) for pair in pairs]
     text = render(results, args.step)
     if args.out is None:
         sys.stdout.buffer.write(text.encode("utf-8"))
