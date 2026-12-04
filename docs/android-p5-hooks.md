@@ -2,12 +2,12 @@
 
 [设计文档](android-on-upstream-design.md) · [计划文档](android-support-plan.md) · [P4 对照](android-p4-comparison.md)
 
-这是 P5 的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读，只读了已跟踪的文件）。P5 在 `android-on-upstream` 上的提交从 `ce34a36a` 之后开始（`git log ce34a36a..HEAD`）。**本文已按 Codex 第一轮、第二轮（`.build/reviews/p5-r1.out.md`、`p5-r2.out.md`）和协调者的决定更新**：两轮的改动分别在第 10、11 节；第 1–9 节的表格以第 11 节为准（第 11 节和前面冲突的地方，第 11 节是现在的行为）。
+这是 P5 的审查输入。旧栈指 `android-emulator` 分支 `5fee6e53`（工作目录 `orange-spider`，只读，只读了已跟踪的文件）。P5 在 `android-on-upstream` 上的提交从 `ce34a36a` 之后开始（`git log ce34a36a..HEAD`）。**本文已按 Codex 第一、二、三轮（`.build/reviews/p5-r1.out.md`、`p5-r2.out.md`、`p5-r3.out.md`，以及 Windows 假设审查 `p5-win.out.md`）和协调者的决定更新**：各轮的改动分别在第 10、11、12 节；和前面冲突的地方，以编号大的一节为准。
 
 ## 结论
 
 - **安卓运行槽**（`client/src-tauri/src/commands/android_run.rs`、`android_run/activity.rs`、`android_run/tests.rs`）和**数据根上的文件握手**（`android_input.rs`）从旧栈搬来，按设计 2.1、3.2、3.5 改了接口（第 2 节列出所有不是逐行搬的地方）。
-- **共用文件只多了 141 行，没有删改任何一行**（第二轮后）：`maa_agent.rs` +35、`maa_core.rs` +48、`state.rs` +19、`lib.rs` +14、`screenshot_service.rs` +12、`mod.rs` +4、`types.rs` +3、`Cargo.toml` +4、`Cargo.lock` +2。每一处 Rust 新增都是一个以 `#[cfg(target_os = "macos")]` 开头的语句或条目，只在「实例绑定的控制器是 Adb」或「槽在忙」时起作用，Win32 和 MacOS 实例上从不成立（第 3 节逐条列出）。`scripts/android/check_rust_cfg.py`（新）机械地核对这一点。
+- **共用文件只多了 145 行，没有删改任何一行**（第三轮后）：`maa_agent.rs` +36、`maa_core.rs` +48、`state.rs` +19、`lib.rs` +14、`screenshot_service.rs` +12、`mod.rs` +4、`types.rs` +6（`MaaState` 的字段和 `TaskStatus::Cancelled`，都在 `cfg(macos)` 下）、`Cargo.toml` +4、`Cargo.lock` +2。每一处 Rust 新增都是一个以 `#[cfg(target_os = "macos")]` 开头的语句或条目，只在「实例绑定的控制器是 Adb」或「槽在忙」时起作用，Win32 和 MacOS 实例上从不成立（第 3 节逐条列出）。`scripts/android/check_rust_cfg.py`（新）机械地核对这一点。
 - **Windows 编译的是上游的原文**：共用 Rust 文件的差异只有新增、每个新增都在 `cfg(macos)` 下，新文件只经 `cfg(macos)` 的 `mod` 声明引入；本机没有 Windows 目标，没有交叉编译（第 4 节）。
 - **上游自己的测试结果相同**：macOS 上上游列出 9 条（8 条运行、1 条忽略），两边逐条相同（本分支另有 74 条安卓测试，用新加的 `compare --allow-added rust::commands::android_` 排除在比较之外，第 5 节）；Windows 上上游没有库测试（9 条都按平台选在 Unix/macOS），安卓测试也不编译；Python/Node 396 条结果 0 条不同。`cargo build --locked --bin mxu` 在 macOS 上通过，编译警告和上游完全相同（6 行）。
 - **`debug/` 遗留**：(a) 安卓 agent 的标准输出和标准错误由槽自己的启动代码写到 `<数据目录>/logs/android/agent/agent-<pid>.log`，不进 `debug/mxu-agent-*.log`、不经 `info!`/`warn!` 进 `debug/mxu-tauri.log`、不发给界面和 WebSocket。(b) **客户端进程里 MaaFramework 的 `maafw.log` 和 `save_on_error` 截图**：MaaFramework 5.16.1 只有全局选项能管它们；协调者定：**不切全局选项**，P6 的打包包装脚本给包标上非发布版本号，让上游的遥测闸门不初始化；P5 只加一道闸：这个客户端进程里上游遥测处于激活状态（`telemetry::is_active()`，已有的公开函数，只读）时不开始安卓运行（第 6.2 节）。
@@ -172,3 +172,15 @@ Rust 测试里的写法：路径都用 `Path::join`，写文件用 UTF-8 和 `\n
 3. **停止请求写不进去时从不 `post_stop`（第 1 条）。** 工作线程只在 `stop.request` 确实写在磁盘上时，才把「没有触摸预留」当作可以 `post_stop`；写不进去时只等这一步自己结束（和标记规则），提示「停止请求写不进数据目录……」。没有应答协议。测试：`a_stop_whose_request_file_cannot_be_written_never_posts_the_framework_stop`（输入目录可写、`stop.request` 被同名目录占着：没有预留也不 `post_stop`，动作返回后结束，从头到尾没有 `post_stop`）。
 4. 记录项里修的：agent 的读取线程把关闭的流（`ValueError`/`OSError`）和没有标准输入（`None`）当作结束（`test_a_closed_or_missing_stdin_ends_the_reader_quietly`）。
 5. 只记录（计划文档风险 198–201）：第 2 条（动作返回时标记还在：退出提前结束 agent、收尾后槽回到空闲时 Adb 预览又能截图）、第 3 条（另一个 Adb 句柄排队中的截图）、第 4 条（槽取得之前已经放行的另一个 Adb 连接）、全部提交失败的替换批次让上一批的状态查询落空。
+
+## 12. Codex 第三轮（`.build/reviews/p5-r3.out.md`）和 Windows 假设审查（`p5-win.out.md`）之后改的
+
+协调者只让修下面这些（第三轮的第 1、2 条记为风险 202、203；第 6 条见下）。
+
+1. **开始进 Rust 之后、取得槽之前按的停止（第 3 条）。** `start_tasks_impl` 的钩子改成 `divert`，在选定安卓开始的那一刻取实例的 `start_generation` 交给槽；`claim_at` 在实例锁里比较，变了（上游的停止、`stop_agent_impl` 都会推进它）就按取消拒绝，什么都不提交（`a_stop_between_the_divert_and_the_claim_refuses_the_start`）。
+2. **取消的任务有明确的结果（第 5 条）。** `TaskStatus` 加了只在 macOS 编译的 `Cancelled`（`types.rs` 新增三行，`cfg(macos)`）；用户停止留下 `idle` 的任务，`maa_get_task_status` 答 `Cancelled`。用户停止时记下这一轮被取消的任务（已提交、还没有结束回调），它们之后的 `Tasker.Task.Succeeded/Failed` 回调**不转给界面**（不会出现「未完成」）；停止之前已经结束的任务照常转发；下一批提交时清掉（`cancelled_tasks_answer_cancelled_and_their_end_callbacks_stay_out_of_the_ui`）。
+3. **「任务已完成」推送（第 6 条）：P5 修不了，要前端。** 推送（`useRunResultNotifier.ts`）只在 `instanceTaskStatus[id] === null` 时不发；`appStore.ts` 从后端快照只认 `Succeeded`/`Failed`，其余（包括槽给的空值）在映射里根本不出现，是 `undefined` 不是 `null`，所以后端给什么都改变不了这个判断；本地停止又是先把 `isRunning` 置假、后设 `null`。要改的是前端（推送要求明确的 `Succeeded`/`Failed` 才发，或者停止时先设状态），属于 P6。
+4. **启动参数的日志（第 8 条，槽自己的部分）。** 槽的可执行文件、参数（含 socket 标识）、目录写进 `logs/android/agent/agent-<pid>.log` 的第一行（`[launch]`），`info!` 只记 pid（`the_slots_launch_details_go_to_the_agent_log_not_the_client_log`）。上游 `start_tasks_impl` 开头的请求转储（`tasks`、`agent_configs`、`cwd`）没动：里面是入口名、管线覆盖（安卓任务没有选项，前端给的是 `{}` 之类）、任务列表条目的 ID、任务名、前端已脱敏的选项摘要、agent 的可执行文件和参数、安装目录的路径（含 macOS 用户名，电脑端开始同样会记）；**没有游戏 UID 或别的游戏账号信息**，和电脑端开始记下的是同一种东西。
+5. **排空时放开槽锁（第 7 条，协调者批准）。** `claim_at` 做完所有检查、拿到设备锁之后先发布「启动中」，再放开槽锁等 Adb 截图的通行证放掉：「启动中」本身就挡住所有 Adb 实例的新通行证和其他 Adb 钩子，按停止会取消这次开始，另一个开始被拒绝；原生 Mac 的 `maa_is_running`、`stop_if_busy`、上游的停止都不再等排空。超时（2 秒）或排空期间被停止时放掉 `StartClaim`，槽、设备锁、App Nap 守卫随之释放。测试：`native_capture_status_and_stop_never_wait_on_an_android_claims_drain`（排空期间原生的截图、单次截图、资源钩子、`maa_is_running`、`stop_if_busy` 和上游的 `stop_task_impl` 都在排空结束前返回）、`a_stop_during_the_claims_drain_cancels_the_start`、`a_claim_waits_for_a_screencap_already_allowed_and_refuses_when_one_never_ends`。
+6. **运行中 agent 意外退出（第 4 条，协调者批准）。** 提交成功后起一个看门线程（`spawn_run_watch`），在这一轮「运行中」期间每 `poll` 看一次子进程；退出了就按这一轮自己的结束收尾：未完成的任务和整轮失败，提示「安卓 agent 意外退出：<退出状态>，这一轮已结束。」，收尾线程断开客户端（等着的那次调用随之返回）、照旧遵守标记规则（标记还在就留给下一次的恢复边界），然后放掉槽、设备锁和 App Nap 守卫，不用重启客户端。阶段不再是这一轮的「运行中」时线程自己结束。收尾的等待里「agent 已退出就断开」挪到最前面，免得先 `post_stop` 再干等 10 秒。测试：`an_agent_that_exits_mid_run_ends_the_run_failed_and_frees_the_slot`（运行中放掉替身 agent：任务和整轮失败、有提示、统计注销一次、守卫结束、第二次取得槽成功；带标记的情形标记留着；正常结束的一轮不会被看门线程误判）。
+7. **Windows 假设审查的四条（都是 macOS 上的时序测试）。** `finishing_ends_only_after_the_agent_exited_and_owner_lock_is_free` 改用「看到文件才退出」的替身 agent，不再用秒表；`a_user_stop_while_running_leaves_the_unfinished_tasks_idle_and_finishes` 用闸住的假 Tasker 把收尾停在「收尾中」做完两次断言再放行；断言事件列表之前先等收尾线程的最后一个事件（`wait_for_idle_and`，收尾线程是先发布空闲、放锁、再发事件的）；排空的测试改为等「启动中」出现（排空开始）再做断言，排空上限放到 30 秒，只有专门测超时的那一段用 500 毫秒。`cargo test --lib` 连续三次全部通过（90 条通过、1 条忽略）。
