@@ -212,15 +212,30 @@ def dig_page(screen) -> bool:
     return pages.is_exactly(screen, DIG)
 
 
-def read_count(recognize):
+def read_counts(recognize) -> list:
+    """Every row QUEUE_COUNT read, each as ``(count, total)`` or None when it is no plausible counter; [] on a miss
+    or a recognition that could not run."""
     result = recognize(QUEUE_COUNT)
     if not actions._hit(result):
-        return None
-    match = COUNT_TEXT.match(actions._text(result).strip())
-    if match is None:
-        return None
-    count, total = int(match.group(1)), int(match.group(2))
-    return (count, total) if 0 <= count <= total <= 8 and total > 0 else None
+        return []
+    counts = []
+    for text, _box in _box_rows(result):
+        match = COUNT_TEXT.match(text.strip())
+        value = None if match is None else (int(match.group(1)), int(match.group(2)))
+        counts.append(value if value is not None and 0 <= value[0] <= value[1] <= 8 and value[1] > 0 else None)
+    return counts
+
+
+def read_count(recognize):
+    """The queue counter ``(count, total)`` when every row QUEUE_COUNT read is that same plausible counter; None when
+    nothing reads, a row is no counter or two rows disagree (counter_conflict)."""
+    counts = read_counts(recognize)
+    return counts[0] if counts and None not in counts and len(set(counts)) == 1 else None
+
+
+def counter_conflict(recognize) -> bool:
+    """Two different plausible counters read in the counter's place: positive evidence against any read outcome."""
+    return len({value for value in read_counts(recognize) if value is not None}) > 1
 
 
 def _box_rows(result) -> list:
@@ -367,13 +382,16 @@ def contradicts(settled, view, timers, captioned) -> bool:
         or timers is None or len(timers) > settled.count
 
 
-def contradiction(settled, frame, recognize) -> View | None:
-    """The queue on a dig-page frame (counter possibly unread) when it contradicts ``settled`` (contradicts), else
-    None; a recognition that could not run is no evidence here (the callers' own checks refuse such frames)."""
+def contradiction(settled, frame, recognize, slots=True) -> View | None:
+    """The queue on a frame (counter possibly unread) when it contradicts ``settled`` (contradicts, or two different
+    counters read: counter_conflict), else None; ``slots``: the slots' brightness counts too (only on frames titled
+    exactly as the dig page: a frame on which nothing is recognised may be bright anywhere). A recognition that could
+    not run is no evidence here (the callers' own checks refuse such frames)."""
     counted = read_count(recognize)
-    view = View(*(counted or (None, None)), _texts(recognize(HARVEST_LIKE)), busy_slots(frame))
+    view = View(*(counted or (None, None)), _texts(recognize(HARVEST_LIKE)), busy_slots(frame) if slots else ())
     timers = recognize(COUNTDOWN)
-    if contradicts(settled, view, [] if timers is None else countdowns(timers), bool(_box_rows(recognize(HARVEST_ALL)))):
+    if counter_conflict(recognize) or contradicts(settled, view, [] if timers is None else countdowns(timers),
+                                                  bool(_box_rows(recognize(HARVEST_ALL)))):
         return view
     return None
 
@@ -382,15 +400,16 @@ class Later:
     """Queue evidence on dig-page frames seen on the way back, after two reads agreed on ``settled`` (a View, EMPTY
     or RUNNING): the first frame that contradicts it (contradicts) gives ``view`` and ``frame``, saved at once
     (``saved``: the save succeeded), so that a way back that fails afterwards keeps it too. Called with ``(frame,
-    recognize)`` of frames already known to be the dig page; a recognition that could not run is no evidence."""
+    recognize)`` of frames known to be the dig page, and with ``slots=False`` of frames on which nothing is recognised
+    while the dig page is being left; a recognition that could not run is no evidence."""
 
     def __init__(self, rt, settled):
         self.rt, self.settled, self.view, self.frame, self.saved = rt, settled, None, None, False
 
-    def __call__(self, frame, recognize):
+    def __call__(self, frame, recognize, slots=True):
         if self.frame is not None:
             return
-        view = contradiction(self.settled, frame, recognize)
+        view = contradiction(self.settled, frame, recognize, slots)
         if view is not None:
             self.view, self.frame = view, frame
             self.saved = save_queue(self.rt, view, frame)
@@ -437,32 +456,35 @@ def harvest_choice(recognize) -> bool:
 
 def evidence(recognize, *, caption=False) -> bool:
     """Something positive on a frame that is therefore no mere transition: the reward layer (layer_evidence) or
-    harvest-like text (确认收获, 再次挖掘, ...); with ``caption`` (only while the dig page is being opened: a page still
-    settling may show it before its counter reads) the dig page's own 一键收获 caption in its place (own_row of
-    harvest_button) is no evidence. A check that could not run counts as evidence. Without ``caption`` (the second
+    harvest-like text (确认收获, 再次挖掘, ...) on the whole frame or anything read in the 一键收获 caption's place;
+    with ``caption`` (only while the dig page is being opened: a page still settling may show it before its counter
+    reads) the dig page's own caption, read once in its place (harvest_button) and on the whole frame as nothing but
+    its own row (own_row), is no evidence. A check that could not run counts as evidence. Without ``caption`` (the second
     read, the way back) the caption counts: an unsettled frame between two digging reads that shows it contradicts
     them."""
     if layer_evidence(recognize):
         return True
-    harvest = recognize(HARVEST_LIKE)
-    if harvest is None:
+    harvest, buttons = recognize(HARVEST_LIKE), recognize(HARVEST_ALL)
+    if harvest is None or buttons is None:
         return True
-    rows = _box_rows(harvest)
-    if not rows or not caption:
-        return bool(rows)
-    buttons = recognize(HARVEST_ALL)
-    button = None if buttons is None else harvest_button(buttons)
+    rows, captions = _box_rows(harvest), _box_rows(buttons)
+    if not caption or not (rows or captions):
+        return bool(rows or captions)
+    button = harvest_button(buttons)  # the caption once, in its place
     return button is None or not all(own_row(text, box, button) for text, box in rows)
 
 
 def wait_until(rt, what, done, source=lambda s, f, r: False, transitional=lambda s, f, r: False,
-               seconds=OPEN_WAIT, caption=False):
+               seconds=OPEN_WAIT, caption=False, veto=None, observe=None):
     """Poll fresh frames until ``done(screen, frame, recognize)`` returns something other than None/False and return
     ``(value, screen, frame, recognize)``. Frames for which ``source`` holds (the state being left) are waited through
     up to ``seconds``; a frame on which nothing at all is recognised (pages.nothing_recognised), or that
     ``transitional`` takes, only within TRANSITION_ALLOWANCE and only without positive evidence on it (``evidence``:
     a reward layer, harvest-like text); any other frame, or the time running out, saves that frame and stops. None
-    when the run stopped. Stricter than pages.wait_screen (kept for that): a transition is forgiven only briefly, not for the whole wait, and ``transitional`` names the unsettled dig page."""
+    when the run stopped. Stricter than pages.wait_screen (kept for that): a transition is forgiven only briefly, not
+    for the whole wait, and ``transitional`` names the unsettled dig page. ``observe(screen, frame, recognize)``, when
+    given, sees every current frame first; ``veto(screen, frame, recognize)``, when given, stops on any current frame
+    that is not ``done`` and for which it holds, whatever the frame is classified as (with that frame)."""
     start = time.monotonic()
     while not stopped(rt):
         screen, frame, recognize = pages.screen_now(rt)
@@ -473,9 +495,13 @@ def wait_until(rt, what, done, source=lambda s, f, r: False, transitional=lambda
                 raise Stop(f"{what}时出现了奖励层", [frame])
             if harvest_choice(recognize):  # what may follow a harvest tap: never waited through
                 raise Stop(f"{what}时出现了「确认收获」或「再次挖掘」", [frame])
+            if observe is not None:
+                observe(screen, frame, recognize)
             value = done(screen, frame, recognize)
             if value is not None and value is not False:
                 return value, screen, frame, recognize
+            if veto is not None and veto(screen, frame, recognize):
+                raise Stop(f"{what}时挖掘队列和刚才读到的不一致", [frame])
             elapsed = time.monotonic() - start
             transition = elapsed <= TRANSITION_ALLOWANCE and (
                 pages.nothing_recognised(screen, recognize) or transitional(screen, frame, recognize)) \
@@ -562,16 +588,16 @@ def to_hud(rt, what, *, any_page=False, watch=None) -> bool:
                                  accept=guarded(actions.BACK_ARROW, on_dig if known == DIG else None)):
             return False
 
-        def staying(s, f, r, t=title, dig=known == DIG):
-            if not pages.is_exactly(s, t):
-                return False
-            if dig and watch is not None:
-                watch(f, r)
-            return True
+        def staying(s, f, r, t=title):
+            return pages.is_exactly(s, t)
+
+        def seen(s, f, r, dig=known == DIG):  # the dig page still shown, or nothing recognised yet: Later sees it
+            if dig and watch is not None and (dig_page(s) or pages.nothing_recognised(s, r)):
+                watch(f, r, slots=dig_page(s))
         left = wait_until(rt, f"{what}：点了返回箭头之后等{place}离开",
                           lambda s, f, r, t=title: s.kind == "hud" or (
                               s.kind == "page" and not pages.same_title(s.title, t)),
-                          staying)
+                          staying, observe=seen)
         if left is None:
             return False
         carried, left_known = left[1:], known
@@ -600,11 +626,11 @@ def inspect(rt, first):
         return first
     if not rt.pause(SETTLE_SECONDS):
         return None
-    # An unsettled dig-page frame between the two reads is waited through only when nothing on it contradicts the
-    # first read (contradiction: a counter, a countdown, a caption, harvest-like text that read empty or digging
-    # would not show); one that does stops with that frame.
-    found = wait_until(rt, "再读一次挖掘队列", read_view, transitional=lambda s, f, r: _unsettled_dig(s, f, r) and
-                       contradiction(first[0], f, r) is None)
+    # A frame between the two reads (an unsettled dig page or one on which nothing is recognised) is waited through
+    # only when nothing on it contradicts the first read (contradiction: a counter, a countdown, a caption,
+    # harvest-like text that empty or digging would not show); one that does stops with that frame.
+    found = wait_until(rt, "再读一次挖掘队列", read_view, transitional=_unsettled_dig,
+                       veto=lambda s, f, r: contradiction(first[0], f, r, slots=dig_page(s)) is not None)
     if found is None:
         return None
     view = found[0]

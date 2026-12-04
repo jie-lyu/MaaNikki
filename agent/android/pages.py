@@ -668,7 +668,8 @@ def tap_duck(rt, *, words=None, check=None) -> bool:
     frame stops with that frame (FrameMismatch); there is no second attempt. False when the run stopped.
     ``words(recognize, box)``, when given, is a task's own danger-word check, run around the whole duck on both
     frames after the shared one; the label it returns refuses the tap (GuardRefusal) as a forbidden one does.
-    ``check(screen, recognize)``, when given, must also hold on both frames (else LayerMismatch with that frame)."""
+    ``check(screen, recognize)``, when given, must also hold on the first look and on both tap frames (else
+    LayerMismatch with that frame)."""
     screen, frame, recognize = screen_now(rt)
     if frame is None:
         return False
@@ -677,6 +678,8 @@ def tap_duck(rt, *, words=None, check=None) -> bool:
     point, reason = actions.duck_exposed(recognize, screen.targets["duck"])
     if point is None:
         raise FrameMismatch(reason, screen, frame, recognize)
+    if check is not None and not check(screen, recognize):  # the first look too, not only the two tap frames
+        raise LayerMismatch("要打开美鸭梨菜单时大世界上有不该有的东西", screen, frame, recognize)
 
     def locate(screen_, recognize_):  # the duck exposed on that frame too: its verified tap point (plan risk 158)
         if screen_.kind != "hud" or "duck" not in screen_.targets:

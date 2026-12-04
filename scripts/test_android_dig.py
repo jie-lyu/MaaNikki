@@ -139,6 +139,8 @@ class Game:
         if node == dig.QUEUE_HEADER:
             return result([row("挖掘队列", HEADER)]) if on_dig else MISS
         if node == dig.QUEUE_COUNT:
+            if on_dig and state.get("counts"):  # several rows read in the counter's place
+                return result([row(text, COUNT) for text in state["counts"]])
             return result([row(state["count"], COUNT)]) if on_dig and state["count"] is not None else MISS
         caption = [row(CAPTION_FULL[0], CAPTION_FULL[1])] if on_dig and state["button"] and state["caption_full"] else []
         if state["choice"]:  # the harvest choice read over any screen (what may follow a harvest tap)
@@ -1019,6 +1021,95 @@ class ReviewRound2Tests(unittest.TestCase):
                 self.assertFalse(outcome)
                 self.assertEqual(game.touches, ["duck"] if at == 1 else [])
                 self.assertIs(stops(rt)[0].kwargs["image"], odd[1])
+
+
+
+
+def bare(shown):
+    """``shown`` (a dig-page snapshot) as a frame on which nothing is recognised (no title, no back arrow) while its
+    queue evidence still reads."""
+    _screen, frame, recognize = shown
+    return UNKNOWN, frame, lambda node, override=None: MISS if node == actions.BACK_ARROW else recognize(node)
+
+
+class ReviewRound3Tests(unittest.TestCase):
+    """Codex p7-dig round 3."""
+
+    def record(self, game):
+        path = pending_file(game)
+        path.parent.mkdir(parents=True)
+        text = json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                           "pending": {dig.HARVEST_KEY: {"sent_at": "x"}}})
+        path.write_text(text, encoding="utf-8")
+        return path, text
+
+    def test_two_different_counters_are_no_counter_and_contradict(self):
+        for order in (["(4/4)", "(0/4)"], ["(0/4)", "(4/4)"]):
+            with self.subTest(order=order):
+                game = Game(**FINISHED)  # a clean first read, then tap frames with both counters: no harvest
+                odd = game.snapshot("dig", counts=order)
+                game.screens = {2: [game.snapshot("dig"), odd, odd]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, INTO)
+                self.assertIs(stops(rt)[0].kwargs["image"], odd[1])
+                game = Game()  # an empty first read, then such a frame between the reads: stops, the record stays
+                path, text = self.record(game)
+                odd = game.snapshot("dig", counts=order)
+                game.screens = {2: [game.snapshot("dig"), odd, game.snapshot("dig")]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertIs(stops(rt)[0].kwargs["image"], odd[1])
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+    def test_queue_evidence_on_a_frame_with_nothing_recognised_is_not_waited_past(self):
+        cases = (("caption in its roi", RUNNING, {"count": None, "button": CAPTION, "caption_full": False}),
+                 ("a countdown on empty", {}, {"count": None, "timers": TIMERS[:1]}),
+                 ("a countdown out of place", RUNNING, {"count": None, "timers": [("19:10:52", [1159, 251, 76, 21])]}),
+                 ("another counter", RUNNING, {"count": "(2/4)", "timers": TIMERS[:2]}))
+        for name, start, changes in cases:
+            for where in ("between the reads", "after the back arrow"):
+                with self.subTest(name=name, where=where):
+                    game = Game(**start)
+                    path, text = self.record(game)
+                    odd = bare(game.snapshot("dig", **changes))
+                    if where == "between the reads":
+                        game.screens = {2: [game.snapshot("dig"), odd, game.snapshot("dig")]}
+                    else:
+                        game.screens = {3: [odd]}  # right after the dig page's back arrow
+                    outcome, rt = play(game)
+                    self.assertFalse(outcome)
+                    images = [c.kwargs["image"] for c in rt.diagnostic.call_args_list]
+                    self.assertTrue(any(image is odd[1] for image in images))
+                    self.assertEqual(path.read_text(encoding="utf-8"), text)
+        # A bare frame without queue evidence is a transition as before, also for an empty result (no slot check).
+        game = Game(**RUNNING)
+        game.screens = {3: [bare(game.snapshot("dig", count=None, timers=()))]}
+        self.assertTrue(play(game)[0])
+
+    def test_the_duck_first_look_is_checked_too(self):
+        for name, changes in (("harvest choice", {"choice": True}), ("reward layer", {"layer": True})):
+            with self.subTest(name):
+                game = Game()
+                odd = game.snapshot("hud", **changes)
+                game.screens = {0: [game.snapshot("hud"), odd]}  # the start look, then tap_duck's own look
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, [])
+                self.assertIs(stops(rt)[0].kwargs["image"], odd[1])
+
+    def test_a_displaced_or_doubled_caption_is_evidence_even_while_opening(self):
+        game = Game(**FINISHED)
+        for name, rows in (("doubled", [CAPTION, ("一键收获", [1168, 630, 81, 30])]),
+                           ("displaced", [("键收获", [1100, 664, 81, 30])])):
+            with self.subTest(name):
+                _screen, _frame, recognize = game.snapshot("dig", caption_full=False)
+                fake = lambda node, override=None, r=recognize, rows=rows: (  # noqa: E731
+                    result([row(*item) for item in rows]) if node == dig.HARVEST_ALL else r(node))
+                self.assertTrue(dig.evidence(fake, caption=True))
+        _screen, _frame, recognize = game.snapshot("dig", caption_full=False)
+        self.assertFalse(dig.evidence(recognize, caption=True))  # once, in its place: the page's own
+        self.assertTrue(dig.evidence(recognize))
 
 
 
