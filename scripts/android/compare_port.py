@@ -192,12 +192,15 @@ def compare_bytes(old_bytes: bytes | None, new_bytes: bytes | None, call_sites, 
         return FileResult(old_name, new_name, "identical")
     if not (is_text(old_bytes) and is_text(new_bytes)):
         return FileResult(old_name, new_name, "binary different")
-    old_lines = old_bytes.decode("utf-8").splitlines()
-    new_lines = new_bytes.decode("utf-8").splitlines()
+    old_raw = old_bytes.decode("utf-8").splitlines(keepends=True)
+    new_raw = new_bytes.decode("utf-8").splitlines(keepends=True)
     python = (new_name or old_name or "").endswith(".py")
-    normalised, renamed = normalise(old_lines, call_sites, python=python)
+    # Line endings are kept: a file that differs only in them (or in a final newline) is different, and shows so.
+    normalised, renamed = normalise([line.rstrip("\r\n") for line in old_raw], call_sites, python=python)
+    normalised = [body + raw[len(raw.rstrip("\r\n")):] for body, raw in zip(normalised, old_raw)]
+    new_lines = new_raw
     renamed = {kind: count for kind, count in renamed.items() if count}
-    if normalised == new_lines:
+    if python and normalised == new_lines:  # non-Python files are compared literally: unequal bytes are different
         return FileResult(old_name, new_name, "identical after normalisation", renamed=renamed)
     hunks = []
     matcher = difflib.SequenceMatcher(None, normalised, new_lines, autojunk=False)
@@ -276,6 +279,15 @@ def select(step: str | None) -> list[Pair]:
     return pairs
 
 
+def shown(line: str) -> str:
+    """A diff line without its "\\n", any other ending made visible."""
+    if line.endswith("\r\n"):
+        return line[:-2] + " [CRLF]"
+    if line.endswith("\n"):
+        return line[:-1]
+    return line + " [no newline at end]"
+
+
 def render(results: list[tuple[Pair, list[FileResult]]], step: str | None) -> str:
     out = [f"# compare_port report{f' ({step})' if step else ''}", ""]
     counts: dict[str, int] = {}
@@ -283,6 +295,7 @@ def render(results: list[tuple[Pair, list[FileResult]]], step: str | None) -> st
         for result in files:
             counts[result.status] = counts.get(result.status, 0) + 1
     out.append("Summary: " + ", ".join(f"{status}: {count}" for status, count in sorted(counts.items())))
+    out.append(f"Files compared on both sides: {sum(1 for _p, files in results for r in files if r.old and r.new)}")
     out.append("")
     for pair, files in results:
         title = pair.old if pair.old == pair.new else f"{pair.old} -> {pair.new}"
@@ -304,8 +317,8 @@ def render(results: list[tuple[Pair, list[FileResult]]], step: str | None) -> st
                 out.append("")
                 out.append(f"old {old_start}+{len(old_lines)} / new {new_start}+{len(new_lines)}")
                 out.append("```diff")
-                out.extend(f"-{line}" for line in old_lines)
-                out.extend(f"+{line}" for line in new_lines)
+                out.extend(f"-{shown(line)}" for line in old_lines)
+                out.extend(f"+{shown(line)}" for line in new_lines)
                 out.append("```")
             out.append("")
     return "\n".join(out).rstrip() + "\n"
@@ -323,6 +336,8 @@ def main(argv=None) -> int:
         pairs = select(args.step)
         old, new = OldTree(args.old_repo, args.old_rev), NewTree(args.new_root)
         results = [(pair, compare_pair(pair, old, new)) for pair in pairs]
+        if not any(r.old and r.new for _pair, files in results for r in files):
+            raise CompareError("the selection has no file on both sides: nothing was compared")
     except CompareError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

@@ -95,7 +95,7 @@ class ComparePortTests(unittest.TestCase):
         self.assertEqual((result.status, result.renamed), ("identical after normalisation", {"import": 1}))
         result = compare_port.compare_bytes(old, b"from android import actions\nx = 3\ny = 2\n", (), "a.py", "a.py")
         self.assertEqual(result.status, "different")
-        self.assertEqual(result.hunks, [(2, ["x = 1"], 2, ["x = 3"])])
+        self.assertEqual(result.hunks, [(2, ["x = 1\n"], 2, ["x = 3\n"])])  # line endings kept
         self.assertEqual(compare_port.compare_bytes(None, b"", (), None, "n.py").status, "only in new")
         self.assertEqual(compare_port.compare_bytes(b"\x89PNG\0\1", b"\x89PNG\0\2", (), "a", "b").status,
                          "binary different")
@@ -116,6 +116,35 @@ class ComparePortTests(unittest.TestCase):
             with self.assertRaises(compare_port.CompareError):  # declared, but on neither side
                 compare_port.compare_pair(compare_port.Pair("missing", "missing", "P3"),
                                           compare_port.OldTree(old_root, "HEAD"), compare_port.NewTree(new_root))
+
+    def test_unequal_non_python_bytes_are_always_different(self):
+        # Codex P3 narrow review 4: {}\n against {}\r\n and {}.
+        for new in (b"{}\r\n", b"{}"):
+            with self.subTest(new=new):
+                result = compare_port.compare_bytes(b"{}\n", new, (), "a.json", "a.json")
+                self.assertEqual(result.status, "different")
+                self.assertTrue(result.hunks)
+        result = compare_port.compare_bytes(b"x = 1\n", b"x = 1\r\n", (), "a.py", "a.py")
+        self.assertEqual(result.status, "different")  # line endings count in Python files too
+        self.assertIn("[CRLF]", compare_port.shown("x\r\n"))
+        self.assertIn("[no newline at end]", compare_port.shown("x"))
+
+    def test_a_wholly_one_sided_selection_compares_nothing_and_fails(self):
+        # Codex P3 narrow review 6: one pair whose only file is new.
+        with tempfile.TemporaryDirectory() as tmp:
+            old_root, new_root = Path(tmp) / "old", Path(tmp) / "new"
+            repository(old_root, {"other.txt": b"1"})
+            repository(new_root, {"d/new.json": b"2", "other.txt": b"1"})
+            args = ["--old-repo", str(old_root), "--old-rev", "HEAD", "--new-root", str(new_root), "--step", "P3"]
+            with patch.object(compare_port, "PAIRS", (compare_port.Pair("d", "d", "P3"),)), \
+                    contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(compare_port.main(args), 2)
+            self.assertIn("nothing was compared", err.getvalue())
+            report = Path(tmp) / "report.md"
+            with patch.object(compare_port, "PAIRS", (compare_port.Pair("d", "d", "P3"),
+                                                      compare_port.Pair("other.txt", "other.txt", "P3"))):
+                self.assertEqual(compare_port.main(args + ["--out", str(report)]), 0)
+            self.assertIn("Files compared on both sides: 1", report.read_text(encoding="utf-8"))
 
     def test_an_unknown_step_or_an_empty_selection_is_an_error(self):
         with self.assertRaises(compare_port.CompareError):
