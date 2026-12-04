@@ -68,6 +68,20 @@ def guarded_specs(probe) -> list:
     return specs
 
 
+def guarded_table(specs) -> list:
+    """Each guarded tap's full arguments as the probe takes them (``[key, command, args]``): compared between the two
+    sides in memory before any frame (P4 review round 1, finding 4: the ordinal keys alone would let two different
+    taps that refuse on every frame compare equal). Holds code constants only (titles, labels, node names); never
+    written."""
+    return [[key, spec.command, spec.args()] for key, spec in specs]
+
+
+def proceeds(decision) -> bool:
+    """Whether the live probe goes on from this decision to the confirming frame (probe.guarded_attempt): no refusal
+    and no guard."""
+    return isinstance(decision, dict) and not decision.get("refused") and not decision.get("guard")
+
+
 class ReplayCompareError(Exception):
     pass
 
@@ -138,7 +152,7 @@ def child(root: Path, max_seconds: float, max_rss_mb: int) -> int:
                 try:
                     decided = spec.decide(cached, image)
                     confirmed = None
-                    if decided.get("target") is not None and not decided.get("refused"):
+                    if proceeds(decided):  # as probe.guarded_attempt: no refusal and no guard
                         confirmed = plain(spec.confirm(cached, decided, image))  # the same frame confirms
                     guarded[key] = {"decide": plain(decided), "confirm": confirmed}
                 except Exception as error:  # noqa: BLE001 - only its type (the message may quote OCR)
@@ -167,8 +181,8 @@ def child(root: Path, max_seconds: float, max_rss_mb: int) -> int:
     with session:
         for path, result in session.run(paths, judge, accept=sixteen_nine):
             print(json.dumps({"frame": index[path], "result": result}, default=str), flush=True)
-    print(json.dumps({"done": True, "frames": len(paths), "shown": session.frames, "peak_rss": session.peak_rss}),
-          flush=True)
+    print(json.dumps({"done": True, "frames": len(paths), "shown": session.frames, "peak_rss": session.peak_rss,
+                      "table": guarded_table(specs)}, default=str), flush=True)
     return 0
 
 
@@ -273,20 +287,27 @@ def problems(result, expected_actions, expected_guarded=None) -> list[str]:
             found.append("guarded taps not exactly the probe's")
         else:
             for key, entry in guarded.items():
-                if not (isinstance(entry, dict) and set(entry) == {"decide", "confirm"}
-                        and _decision(entry["decide"]) and (entry["confirm"] is None or _decision(entry["confirm"]))):
+                # A decision proceeds exactly when the live probe would: then a valid confirmation is required, else
+                # there is none (P4 review round 1, finding 3).
+                if not (isinstance(entry, dict) and set(entry) == {"decide", "confirm"} and _decision(entry["decide"])
+                        and ((entry["confirm"] is not None and _decision(entry["confirm"])) if proceeds(entry["decide"])
+                             else entry["confirm"] is None)):
                     found.append(f"guarded {key} invalid" if key.isascii() else "a guarded tap invalid")
     return found
 
 
 def _decision(value) -> bool:
-    """A guarded tap's decision or confirmation as the child writes it: a screen kind, a target (a box, or the point a
-    HUD control's plan taps) or none, the other fields of their types."""
+    """A guarded tap's decision or confirmation as the child writes it: a screen kind and either a refusal (a non-empty
+    text) or a target (a box, or the point a HUD control's plan taps) with its guard given explicitly (None when
+    clear: the live probe reads that field); the other fields of their types."""
     if not isinstance(value, dict) or not set(value) <= set(GUARDED_FIELDS) or not isinstance(value.get("kind"), str):
         return False
-    return (value.get("target") is None or is_tap(value["target"])) \
-        and all(value.get(field) is None or isinstance(value[field], str) for field in ("guard", "refused", "detail")) \
-        and value.get("title_match") in (None, True, False)
+    if not (all(value.get(field) is None or isinstance(value[field], str) for field in ("guard", "refused", "detail"))
+            and value.get("title_match") in (None, True, False)):
+        return False
+    if value.get("refused"):
+        return value.get("target") is None or is_tap(value["target"])
+    return "refused" not in value and is_tap(value.get("target")) and "guard" in value
 
 
 def writable(result: dict, scrub) -> dict:
@@ -399,7 +420,7 @@ def differences(old: dict, new: dict, scrub) -> list[dict]:
 def compare(old: dict, new: dict, frames: int, expected_actions, scrub, expected_guarded=None) -> dict:
     """The per-frame comparison of two sides' results: counts and the differing frames (no text). With
     ``expected_guarded`` (the guarded taps' keys, step P4) each frame must carry exactly those, validly."""
-    differing, identical, compared_plans, skipped, compared_guarded = [], 0, 0, 0, 0
+    differing, identical, compared_plans, skipped, compared_guarded, compared_confirmations = [], 0, 0, 0, 0, 0
     for ordinal in range(1, frames + 1):
         if ordinal not in old and ordinal not in new:
             skipped += 1
@@ -415,13 +436,15 @@ def compare(old: dict, new: dict, frames: int, expected_actions, scrub, expected
         found = differences(old[ordinal], new[ordinal], scrub)
         compared_plans += len(expected_actions)
         compared_guarded += len(expected_guarded or ())
+        if expected_guarded:
+            compared_confirmations += sum(1 for entry in new[ordinal]["guarded"].values() if entry["confirm"] is not None)
         if found:
             differing.append({"frame": ordinal, "differences": found})
         else:
             identical += 1
     return {"frames": frames, "identical": identical, "different": len(differing), "skipped": skipped,
-            "planned_taps_compared": compared_plans, "guarded_taps_compared": compared_guarded,
-            "differences": differing}
+            "planned_taps_compared": compared_plans, "guarded_decisions_compared": compared_guarded,
+            "guarded_confirmations_compared": compared_confirmations, "differences": differing}
 
 
 def main(argv=None) -> int:
@@ -465,6 +488,12 @@ def main(argv=None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 2
     (old, old_close), (new, new_close) = sides["old"], sides["new"]
+    # The two sides' guarded taps must be the same taps, argument for argument, and keyed as this branch keys them.
+    old_table, new_table = old_close.get("table"), new_close.get("table")
+    if not isinstance(new_table, list) or old_table != new_table \
+            or [row[0] if isinstance(row, list) and row else None for row in new_table] != expected_guarded:
+        print("error: the two sides' guarded tap tables differ (or are missing)", file=sys.stderr)
+        return 2
     args.out_dir.mkdir(parents=True, exist_ok=True)
     for side, results in (("old", old), ("new", new)):
         with (args.out_dir / f"replay-{side}.jsonl").open("w", encoding="utf-8") as stream:

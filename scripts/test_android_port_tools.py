@@ -193,6 +193,7 @@ ACTIONS = ["calendar", "dress", "leave", "map", "menu", "monthly", "shop"]
 
 # The guarded taps the probe plans (step P4), keyed as replay_compare.guarded_specs keys them.
 GUARDED = [key for key, _spec in replay_compare.guarded_specs(probe)]
+TABLE = replay_compare.guarded_table(replay_compare.guarded_specs(probe))
 
 
 def classification(**changes):
@@ -243,18 +244,36 @@ class ReplayCompareTests(unittest.TestCase):
         good = classification()
         self.assertEqual(replay_compare.problems(good, ACTIONS, GUARDED), [])
         summary = replay_compare.compare({1: good}, {1: classification()}, 1, ACTIONS, self.scrub, GUARDED)
-        self.assertEqual((summary["identical"], summary["guarded_taps_compared"]), (1, len(GUARDED)))
+        self.assertEqual((summary["identical"], summary["guarded_decisions_compared"],
+                          summary["guarded_confirmations_compared"]), (1, len(GUARDED), 1))
         missing = classification()
         del missing["guarded"]["back:any"]
         raised = classification()
         raised["guarded"]["back:any"] = {"error": "GuardRefusal"}
         texty = classification()
         texty["guarded"]["hudtap:menu"]["decide"]["target"] = "UID 123456789"
+        guarded = classification()  # a decision stopped by its guard has no confirmation, like the live probe's
+        guarded["guarded"]["hudtap:menu"] = {"decide": {"kind": "hud", "target": [1, 2], "guard": "dig.DIG_WORDS"},
+                                             "confirm": None}
+        self.assertEqual(replay_compare.problems(guarded, ACTIONS, GUARDED), [])
         point = classification()
         point["guarded"]["hudtap:shop"] = {"decide": {"kind": "hud", "target": [656, 40], "guard": None},
                                           "confirm": {"kind": "hud", "target": [656, 40], "guard": None}}
         self.assertEqual(replay_compare.problems(point, ACTIONS, GUARDED), [])  # a HUD control's plan: a point
-        for broken in (missing, raised, texty, classification(guarded=None)):
+        # P4 review round 1, finding 3: a decision with neither a refusal nor a target, a target without its guard,
+        # a proceeding decision without a confirmation, and a confirmation after a refusal or a guard are invalid.
+        bare = classification()
+        bare["guarded"] = {key: {"decide": {"kind": "hud"}, "confirm": None} for key in GUARDED}
+        unguarded = classification()
+        del unguarded["guarded"]["hudtap:menu"]["decide"]["guard"]
+        unconfirmed = classification()
+        unconfirmed["guarded"]["hudtap:menu"]["confirm"] = None
+        confirmed_refusal = classification()
+        confirmed_refusal["guarded"]["back:any"]["confirm"] = {"kind": "page", "target": [1, 2, 3, 4], "guard": None}
+        guarded_confirm = classification()
+        guarded_confirm["guarded"]["hudtap:menu"]["decide"]["guard"] = "dig.DIG_WORDS"
+        for broken in (missing, raised, texty, classification(guarded=None), bare, unguarded, unconfirmed,
+                       confirmed_refusal, guarded_confirm):
             with self.subTest(broken=str(broken.get("guarded"))[:40]):
                 self.assertTrue(replay_compare.problems(broken, ACTIONS, GUARDED))
                 summary = replay_compare.compare({1: broken}, {1: broken}, 1, ACTIONS, self.scrub, GUARDED)
@@ -372,13 +391,23 @@ class ReplayCompareTests(unittest.TestCase):
             self.assertEqual(replay_compare.main(args), 2)
             run.assert_not_called()
             (Path(tmp) / "f.png").write_bytes(b"")
-            sides = {"same": ({1: classification()}, {"shown": 1, "peak_rss": 1}),
-                     "other": ({1: classification(screen="page")}, {"shown": 1, "peak_rss": 1})}
+            closing = {"shown": 1, "peak_rss": 1, "table": TABLE}
+            sides = {"same": ({1: classification()}, closing),
+                     "other": ({1: classification(screen="page")}, closing)}
             run.side_effect = [sides["same"], sides["same"]]
             self.assertEqual(replay_compare.main(args), 0)
             run.side_effect = [sides["same"], sides["other"]]
             self.assertEqual(replay_compare.main(args), 1)
             run.side_effect = replay_compare.ReplayCompareError("the old side classified no frame")
+            self.assertEqual(replay_compare.main(args), 2)
+            # P4 review round 1, finding 4: a survey label's page changed on one side keeps every key; the tables
+            # (full arguments) differ, and that fails before any frame is compared.
+            changed = [list(row) for row in TABLE]
+            label = next(row for row in changed if row[0].startswith("label"))
+            label[2] = {**label[2], "title": label[2]["title"] + "x"}
+            run.side_effect = [sides["same"], ({1: classification()}, {**closing, "table": changed})]
+            self.assertEqual(replay_compare.main(args), 2)
+            run.side_effect = [sides["same"], ({1: classification()}, {"shown": 1, "peak_rss": 1})]  # no table
             self.assertEqual(replay_compare.main(args), 2)
 
     def test_frames_are_resolved_and_masked_copies_and_crops_are_not_frames(self):
