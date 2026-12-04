@@ -295,6 +295,14 @@ class FrameworkStateTests(unittest.TestCase):
         self.assertEqual(state["ocr"]["resource"]["det.onnx"][1], True)  # a Git LFS pointer, not a model
         self.assertEqual(state["ocr"]["resource"]["keys.txt"], [4, False])
 
+    def test_a_closed_stderr_does_not_change_the_childs_exit(self):
+        code = 'import sys; print("ok"); sys.stderr.close()' + framework_state.CHILD
+        with tempfile.TemporaryDirectory() as folder:
+            completed = subprocess.run([sys.executable, "-I", "-B", "-c", code, folder], capture_output=True,
+                                       text=True, encoding="utf-8", timeout=120, cwd=folder)
+        self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
+        self.assertEqual(completed.stdout.strip(), "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

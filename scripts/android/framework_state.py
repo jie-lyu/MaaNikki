@@ -60,9 +60,12 @@ def _flag(value):
 try:
     _framework_state()
 except Exception as _error:  # never changes the child's outcome
-    import json as _json
-    import sys as _sys
-    _sys.stderr.write("FRAMEWORK_STATE " + _json.dumps({"error": repr(_error)}) + "\n")
+    try:  # best effort: stderr itself may be what failed
+        import json as _json
+        import sys as _sys
+        _sys.stderr.write("FRAMEWORK_STATE " + _json.dumps({"error": repr(_error)}) + "\n")
+    except Exception:
+        pass
 '''
 
 
