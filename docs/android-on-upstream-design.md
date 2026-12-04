@@ -72,7 +72,7 @@ client/src-tauri/src/commands/android_run.rs, android_run/, android_input.rs   �
 
 另有 **`agent/android_dispatch.py`**（新文件，约 25 行）：电脑端每次启动 agent 都会执行它的判断。
 
-Rust 改动全部在 `#[cfg(target_os = "macos")]` 下，Windows 的二进制不编译它们；macOS 上它们只在「实例的控制器是 Adb」或「安卓槽在忙」时生效（第 4 行的 `env_remove` 例外：它对 macOS 上每次运行都生效，只在客户端自己的环境里带着 `PI_CONTROLLER` 时才有区别）。前端四处只在控制器类型是 Adb、或任务只属于 `nikki_android` 时生效。
+Rust 改动全部在 `#[cfg(target_os = "macos")]` 下，Windows 的二进制不编译它们；macOS 上它们只在「实例的控制器是 Adb」或「安卓槽在忙」时生效。前端四处只在控制器类型是 Adb、或任务只属于 `nikki_android` 时生效。
 
 **审查后去掉的**：`task_stats.rs`（槽在任务真正开始时才登记统计，没开始的不用注销）；`run_plan_with_entries`（整批准入，不再有部分拒绝）。
 
@@ -318,7 +318,7 @@ agent 侧的分流是两个独立条件：控制器是 Adb（`controller_is_adb`
 | 3 | 入口前缀会放进识别节点；失败的自定义动作走 `on_error`；三个旧入口节点调电脑端的 `nikki.gameplay`；公开任务是 8 个不是 9 个 | 立即修 | 精确清单、`on_error` 为空、静态检查节点、入口换动作名、`selected_task_id` 检查；数目改为 8 |
 | 4 | 前端在开始请求之前就执行前置程序、停掉原生探索辅助；定时运行有两处取当前标签页的控制器 | 立即修 | 表 1.3 第 11 行 |
 | 5 | 添加任务面板把不兼容任务显示为灰色、特殊任务不看控制器；合成接口留着 `import` 会带回原任务；运行器直接读 `ROOT/tasks` | 立即修 | 表 1.3 第 14 行；3.4 展开导入、运行器读合成接口 |
-| 6 | `PI_CONTROLLER` 可能缺失或从客户端环境继承；Windows 包带着整个 `agent/` | 立即修 | `env_remove` 恢复；`android_target()` 要求 darwin；安卓动作核对 `Controller.info`（2.1、2.3） |
+| 6 | `PI_CONTROLLER` 可能缺失或从客户端环境继承；Windows 包带着整个 `agent/` | 立即修 | `android_target()` 要求 darwin（`env_remove` 试过，P1 第二轮证明它改变原生 Mac 的行为，撤回，记为 R7）；安卓动作核对 `Controller.info`（2.1、2.3） |
 | 7 | 原生开始在等 agent 时 `running()` 还是假，安卓槽的收尾不算运行中；连接面板销毁失败仍提交新选择 | 立即修（Codex） / **记录**（我） | `reset_state` 检查把槽的收尾算进去（表 1.3 第 4 行）。剩下的窗口要两个实例在约一秒内先后开始才碰得到，后果是两个目标各跑各的、不会往错的目标发东西；面板的问题之后开始会被总闸拒绝。记为 R2、R3 |
 | 8 | 逐行搬会把点击后的 `unhover()` 带过来 | 立即修 | 3.1 |
 | 9 | 兑换码的文字输入没有截止时间 | 立即修 | 3.1；P4 单独审 |
