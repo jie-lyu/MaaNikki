@@ -71,7 +71,7 @@ PAGES = {
     "xinghai 500": ("daily_tabs_xinghai.jpg", "daily_column_xinghai_2nd.png", "daily_left_xinghai.jpg",
                     "daily_right_xinghai.jpg"),
     # Codex p7-fit review round 1, finding 1: 朝夕心愿's tab and panel over 星海拾光's 500 column (a switch half drawn):
-    # 星海拾光's pointer in the column reads as no 朝夕心愿 pointer, score 0, which its claimed circles contradict
+    # 星海拾光's pointer in the column: no score and no view for 朝夕心愿 (classify: "mixed")
     "zhaoxi over xinghai 500": ("daily_tabs_zhaoxi.jpg", "daily_column_xinghai_2nd.png", "daily_left_zhaoxi.jpg",
                                 "daily_right_zhaoxi_go.jpg"),
     # 朝夕心愿 at 0 (composed: 朝夕心愿's tabs and panel, 星海拾光's 3.0 column at 0, no pointer): nothing reached
@@ -143,7 +143,7 @@ HUD_SCREEN = (HUD, np.zeros((720, 1280, 3), np.uint8), lambda node, override=Non
 UNKNOWN = Screen("unknown", reason="认不出当前画面")
 
 
-def page_recognizer(name, score, *, words=(), lit=None, pointer=None):
+def page_recognizer(name, score, *, words=(), lit=None, pointer=None, refresh=True):
     """``recognize`` for the composed page ``name``: the OCR nodes as the real framework reads them there. The score
     as game 3.0 shows it: no pointer at 0; else the pointer beside the circle the score names (beside the 100 circle
     for a text that is no score, e.g. 「1OO」) and ``score`` read as its digits. The pointer is the page's own tab's
@@ -151,8 +151,9 @@ def page_recognizer(name, score, *, words=(), lit=None, pointer=None):
     tab = daily.XINGHAI if name in ("xinghai", "xinghai 500") else daily.ZHAOXI
     lit = (name.startswith("zhaoxi lit")) if lit is None else lit
     row = daily.CIRCLE_YS[score // 100 - 1] if isinstance(score, int) and 100 <= score <= 500 else daily.CIRCLE_YS[0]
-    nodes = {actions.BACK_ARROW: hit(BACK), daily.REFRESH: hit([1115, 55, 103, 23], "每日4点刷新"),
-             **{node: hit(TAB_BOXES[mode]) for mode, node in daily.TAB_NODES.items()}}
+    nodes = {actions.BACK_ARROW: hit(BACK), **{node: hit(TAB_BOXES[mode]) for mode, node in daily.TAB_NODES.items()}}
+    if refresh:
+        nodes[daily.REFRESH] = hit([1115, 55, 103, 23], "每日4点刷新")
     if score != 0:
         nodes[daily.POINTERS[pointer or tab]] = hit([1138, row - 15, 32, 32])
         nodes[daily.SCORE] = hit([1094, row - 14, 42, 28], str(score))
@@ -175,6 +176,11 @@ def daily_page(name, score, **kwargs):
 PREVIEW_PAGE = daily_page("zhaoxi claimed preview", 0)  # no pointer found (under the preview)
 # 朝夕心愿's tab and panel over 星海拾光's 500 column, its sparkle found (Codex p7-fit review rounds 1 and 2)
 MIXED = daily_page("zhaoxi over xinghai 500", 500, pointer=daily.XINGHAI)
+# Review round 3: 星海拾光's tab over navy circles with 朝夕心愿's pointer; the claimed 100 circle's preview over the
+# pointer place with 星海拾光's pointer at 500; the mixed frame with its refresh label not read.
+MIXED_PAGES = (MIXED, daily_page("xinghai", 100, pointer=daily.ZHAOXI),
+               daily_page("zhaoxi claimed preview", 500, pointer=daily.XINGHAI),
+               daily_page("zhaoxi over xinghai 500", 500, pointer=daily.XINGHAI, refresh=False))
 CLAIMED_PAGE = daily_page("zhaoxi claimed", 100)
 
 
@@ -431,13 +437,13 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(daily.read_score(recognize, daily.XINGHAI), 500)
         self.assertIn((daily.SCORE, {"roi": [1086, 135, 54, 32]}), calls)
 
-    def test_the_other_tabs_pointer_is_no_pointer_of_this_tab(self):
-        # Codex p7-fit review rounds 1 and 2: a column showing the other tab's pointer is not this tab's: score 0 (the
-        # reached circles of that column disagree), never the other tab's score; and no back arrow on that frame.
+    def test_the_other_tabs_pointer_is_no_score(self):
+        # Codex p7-fit review rounds 1-3: a column showing the other tab's pointer is not this tab's: no score at all
+        # (not 0, which navy circles or an open preview could explain), and no back arrow on that frame.
         for mode, node in ((daily.ZHAOXI, daily.SCORE_POINTER_XINGHAI), (daily.XINGHAI, daily.SCORE_POINTER)):
             with self.subTest(mode=mode):
                 recognize, _calls = self.recognize([1136, 135, 32, 32], "500", node)
-                self.assertEqual(daily.read_score(recognize, mode), 0)
+                self.assertIsNone(daily.read_score(recognize, mode))
                 self.assertTrue(daily.other_pointer(recognize, mode))
                 own, _calls = self.recognize([1136, 135, 32, 32], "500", daily.POINTERS[mode])
                 self.assertFalse(daily.other_pointer(own, mode))
@@ -446,7 +452,7 @@ class ScoreTests(unittest.TestCase):
         both = {node: hit([1136, 135, 32, 32]) for node in daily.POINTERS.values()}
         both[daily.SCORE] = hit([1094, 135, 42, 28], "500")
         for mode in daily.MODES:
-            self.assertEqual(daily.read_score(lambda node, override=None: both.get(node, MISS), mode), 0)
+            self.assertIsNone(daily.read_score(lambda node, override=None: both.get(node, MISS), mode))
         # Either pointer check that could not run is no score either.
         for missing in daily.POINTERS.values():
             with self.subTest(missing=missing):
@@ -637,38 +643,84 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
         self.assertIs(saved(rt)[-1], MIXED[1])
-        # Review round 2 (record): the confirming frame alone. A settled 朝夕心愿 source decides the tab tap; the
-        # tap's accept refuses the mixed frame and takes the real source.
-        source = daily.View(daily.ZHAOXI, 0, (daily.LOCKED,) * 5)
-        rt = SimpleNamespace(stopped=False)
-        with patch.object(daily, "wait_state", return_value=source), \
-                patch.object(pages, "tap_on_page", return_value=False) as tap:
-            self.assertFalse(daily.open_tab(rt, daily.XINGHAI))
-        accept = tap.call_args.kwargs["accept"]
-        self.assertFalse(accept(MIXED[1], MIXED[2]))
+        # Review rounds 2-3 (record): through the real helpers, a settled 朝夕心愿 page decides the tab tap and the
+        # mixed frame is its deciding (2 clean frames first) or its confirming frame (3): no tab tap, that frame saved.
+        # One mixed frame while the page is confirmed before the switch is waited through (1): the tab tap goes out
+        # on clean frames.
         none = daily_page("zhaoxi none", 0)
-        self.assertTrue(accept(none[1], none[2]))
+        for clean, taps in ((1, ["tab xinghai", "back", "back"]), (2, []), (3, [])):
+            with self.subTest(clean=clean):
+                game = Game(daily.XINGHAI, page=daily_page("xinghai 500", 500), opens_on=daily.ZHAOXI,
+                            after_card=[none] * clean + [MIXED])
+                result, rt = play(game)
+                self.assertEqual(result, bool(taps))
+                self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", *taps])
+                self.assertEqual([frame is MIXED[1] for frame in saved(rt)], [] if taps else [True])
+
+    def test_mixed_columns_are_their_own_kind(self):
+        # Codex p7-fit review round 3, findings 1-3: the other tab's pointer in the column makes a "mixed" frame
+        # whatever the circles (navy), a preview over this tab's pointer place or a missing refresh label show.
+        rt = SimpleNamespace(_frame_still_valid=Mock(return_value=True))
+        for at, page_ in enumerate(MIXED_PAGES):
+            with self.subTest(frame=at):
+                self.assertEqual(daily.classify(rt, *page_), ("mixed", None))
+                self.assertTrue(daily.mixed_column(page_[1], page_[2]))
+        for name, score in (("zhaoxi lit", 100), ("xinghai 500", 500), ("xinghai", 0), ("zhaoxi claimed preview", 0)):
+            with self.subTest(name=name):
+                self.assertEqual(daily.classify(rt, *daily_page(name, score))[0], "view")
 
     def test_a_column_showing_the_other_tabs_pointer_stops_where_no_transition_is_expected(self):
-        # Codex p7-fit review round 2, findings 2 and 3: after the claim tap (before the layer) and while 奇想日历
-        # should open, the mixed frame stops with that frame saved; no dismissal, no card tap.
-        game = Game(after_claim=[MIXED, "layer"])
-        result, rt = play(game)
-        self.assertFalse(result)
-        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim"])
-        self.assertIs(saved(rt)[0], MIXED[1])
-        game = Game()
-        shortcut = game.shortcut
+        # Codex p7-fit review rounds 2 and 3: after the claim tap (before the layer, or as the claimed page with the
+        # preview open) and while 奇想日历 should open, a mixed frame stops with that frame saved; no dismissal, no
+        # card tap, the claim's record kept.
+        for at, page_ in enumerate(MIXED_PAGES):
+            for claimed in (False, True):
+                with self.subTest(frame=at, claimed=claimed):
+                    game = Game(claimed=page_) if claimed else Game(after_claim=[page_, "layer"])
+                    result, rt = play(game)
+                    self.assertFalse(result)
+                    self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim"])
+                    self.assertIs(saved(rt)[0], page_[1])
+                    self.assertFalse(any("已领取。" in text for text in rt.logs), rt.logs)
+                    self.assertEqual(self.pending(), {"zhaoxi:0"})  # the claim is still pending
+            with self.subTest(frame=at, calendar=True):
+                game = Game()
+                shortcut = game.shortcut
 
-        def opened_on_mixed(rt_, action, words=None):
-            done = shortcut(rt_, action, words)
-            game.queue = [MIXED]
-            return done
-        game.shortcut = opened_on_mixed
+                def opened_on_mixed(rt_, action, words=None, game=game, shortcut=shortcut, page_=page_):
+                    done = shortcut(rt_, action, words)
+                    game.queue = [page_]
+                    return done
+                game.shortcut = opened_on_mixed
+                result, rt = play(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, ["calendar"])
+                self.assertIs(saved(rt)[0], page_[1])
+
+    def test_mixed_frames_while_the_page_opens_are_waited_through(self):
+        # Codex p7-fit review round 3, finding 5: two mixed frames after the 星海拾光 card, then its clean page: done.
+        game = Game(daily.XINGHAI, page=daily_page("xinghai 500", 500), after_card=[MIXED, MIXED])
         result, rt = play(game)
-        self.assertFalse(result)
-        self.assertEqual(game.taps, ["calendar"])
-        self.assertIs(saved(rt)[0], MIXED[1])
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "back", "back"])
+
+    def test_a_mixed_frame_while_the_back_arrow_takes_effect_stops(self):
+        # Codex p7-fit review round 3, finding 4: 每日灵感's arrow sent, then the mixed frame: no 奇想日历 arrow.
+        none = daily_page("zhaoxi none", 0)
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
+                             TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
+        with patch.object(pages, "screen_now", side_effect=[none] * 3 + [MIXED] + [CALENDAR] * 5), \
+                self.assertRaises(daily.Stop) as caught:
+            daily.back_home(rt, daily.ZHAOXI)
+        self.assertIs(caught.exception.frames[0], MIXED[1])
+        self.assertEqual(rt.action.call_count, 1)
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
+                             TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
+        rejected = []
+        with patch.object(pages, "screen_now", side_effect=[none] * 3 + [MIXED] + [CALENDAR] * 5):
+            self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
+        self.assertIs(rejected[0][0], MIXED[1])
+        self.assertEqual(rt.action.call_count, 1)
 
     def test_no_back_arrow_on_a_column_showing_the_other_tabs_pointer(self):
         # Codex p7-fit review round 2, finding 1: the way back (deciding frame, either tap frame) and the start's way
@@ -1421,7 +1473,7 @@ class FrameworkTests(unittest.TestCase):
                           "zhaoxi claimed preview": ["zhaoxi", None, [C, N, N, N, N], 0],
                           "xinghai": ["xinghai", 0, [N] * 5, None], "zhaoxi none": ["zhaoxi", 0, [N] * 5, None],
                           "xinghai 500": ["xinghai", 500, [C] * 5, None],
-                          "zhaoxi over xinghai 500": ["zhaoxi", 0, [C] * 5, None],  # never consistent
+                          "zhaoxi over xinghai 500": None,
                           "mixed": None}, state)
         for name in PAGES:
             with self.subTest(name=name):
@@ -1451,7 +1503,7 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual({name: out[name]["score"] for name in PAGES},
                          {"zhaoxi lit": 100, "zhaoxi lit go": 100, "zhaoxi claimed": 100, "xinghai": 0,
                           "zhaoxi none": 0, "mixed": 0, "zhaoxi claimed preview": 0, "xinghai 500": 500,
-                          "zhaoxi over xinghai 500": 0})
+                          "zhaoxi over xinghai 500": None})
         # Each tab's pointer is found only on its own column: the gold star on 朝夕心愿's, the sparkle on 星海拾光's.
         self.assertEqual({name: out[name]["pointers"] for name in PAGES},
                          {name: ["zhaoxi"] if name.startswith("zhaoxi lit") or name == "zhaoxi claimed" else

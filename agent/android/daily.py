@@ -108,9 +108,11 @@ CIRCLE_HALF = 26  # CIRCLE_LIT's region around a circle's centre
 # 2026-12-05: 星海拾光 at 500, the sparkle's box [1136,135,32,32] beside the 500 circle; the gold star's template scores
 # 0.43-0.44 on it). Each has its own node (POINTERS) at the same region and threshold, and a tab's score is read only
 # with its own pointer: the other tab's pointer found in the column means the column is not this tab's (a tab switch
-# half drawn: Codex p7-fit review round 1, finding 1) and reads as no pointer of this tab, score 0, as before the
-# sparkle was known (the reached circles of that column then disagree with it: View.consistent; review round 2), and
-# no back arrow is tapped on such a frame (on_own_column). In the region, on the 1,124 saved frames,
+# half drawn: Codex p7-fit review round 1, finding 1): such a frame has no score and no view, whatever its circles
+# or a preview show; classify calls it "mixed", which only the waits for a page opening or a tab switch take as a
+# transition (wait_state's ``mixed``; settle starts over after it), everything else stops on it (the claim, the
+# dismissal, the calendar wait, left_page), and no back arrow is tapped on it (on_own_column; review rounds 2-3).
+# In the region, on the 1,124 saved frames,
 # the sparkle's template scores at most 0.69 where no sparkle is (0.69 on the gold star), the star's at most 0.47 where
 # no star is. Only the 500 place has shown the sparkle so far.
 SCORE_DIGITS_LEFT = 1086
@@ -305,17 +307,23 @@ def on_own_column(frame, recognize, mode) -> bool:
     return shown_tab(frame, recognize) == mode and other_pointer(recognize, mode) is False
 
 
+def mixed_column(frame, recognize) -> bool:
+    """A frame of 每日灵感 showing one tab (shown_tab) with the other tab's pointer positively in the reward column."""
+    mode = shown_tab(frame, recognize)
+    return mode is not None and other_pointer(recognize, mode) is True
+
+
 def read_score(recognize, mode):
-    """The score of ``mode``'s tab as game 3.0 shows it: 0 when its own pointer is positively not in the reward column
-    (3.0 draws nothing at 0) or the other tab's pointer is there (the column is not this tab's: read as before the
-    second pointer was known, so its reached circles disagree with 0); else the digits read just left of ``mode``'s
-    own pointer, which must be 100-500 and name the circle the pointer sits beside. None when a check could not run or
-    the digits do not fit (unreadable, or beside another circle). A pointer missed while circles are reached reads 0
-    and View.consistent refuses it."""
+    """The score of ``mode``'s tab as game 3.0 shows it: 0 when neither tab's pointer is in the reward column (both
+    checks ran and found none: 3.0 draws nothing at 0); else the digits read just left of ``mode``'s own pointer, which
+    must be 100-500 and name the circle the pointer sits beside. None when a check could not run, the other tab's
+    pointer is in the column (not this tab's column: Codex p7-fit review rounds 1-3) or the digits do not fit
+    (unreadable, or beside another circle). A pointer missed while circles are reached reads 0 and View.consistent
+    refuses it."""
     pointer, other = recognize(POINTERS[mode]), other_pointer(recognize, mode)
-    if pointer is None or other is None:
+    if pointer is None or other is None or other:
         return None
-    if other or not actions._hit(pointer):
+    if not actions._hit(pointer):
         return 0
     x, y, _w, h = actions._box(pointer)
     centre = y + h / 2
@@ -345,8 +353,8 @@ def shown_tab(frame, recognize) -> str | None:
 
 def read_view(frame, recognize) -> View | None:
     """The page's state on a frame already recognised as 每日灵感, or None when it is not settled on exactly one tab
-    with that tab's content, the reward column's label and a score showing (or, with a preview open, no pointer found:
-    score None, View has the rule)."""
+    with that tab's content, the reward column's label and a score showing (or, with a preview open, neither pointer
+    found: score None, View has the rule)."""
     mode = shown_tab(frame, recognize)
     if mode is None or not actions._hit(recognize(REFRESH)):
         return None
@@ -415,13 +423,16 @@ def titled(screen, title) -> bool:
 
 
 def classify(rt, screen, frame, recognize):
-    """``(kind, view)`` for one frame: "view" (每日灵感 settled on a tab), "unsettled" (每日灵感 otherwise), "calendar"
-    (奇想日历), "layer" (the reward layer), "invalid" (voided by a focus change) or "other"."""
+    """``(kind, view)`` for one frame: "view" (每日灵感 settled on a tab), "mixed" (每日灵感 on one tab with the other
+    tab's pointer in its reward column: mixed_column), "unsettled" (每日灵感 otherwise), "calendar" (奇想日历), "layer"
+    (the reward layer), "invalid" (voided by a focus change) or "other"."""
     if not rt._frame_still_valid(frame):
         return "invalid", None
     if titled(screen, TITLE):
         view = read_view(frame, recognize)
-        return ("view", view) if view is not None else ("unsettled", None)
+        if view is not None:
+            return "view", view
+        return ("mixed" if mixed_column(frame, recognize) else "unsettled"), None
     if titled(screen, CALENDAR):
         return "calendar", None
     return ("layer" if is_reward_layer(screen, recognize) else "other"), None
@@ -470,12 +481,12 @@ class Stop(Exception):
         self.frames = [frame for frame in frames if frame is not None]
 
 
-def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False):
+def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False, mixed=False):
     """Poll fresh frames until ``done(kind, view)`` holds; returns that view (or True when it has none). Frames for
     which ``source(screen, kind, view)`` holds are waited through up to ``seconds``; a frame on which nothing is
     recognised yet or 每日灵感 not settled only within TRANSITION_ALLOWANCE; with ``fade``, so is a page fading in
-    (pages.fading); any other frame, or the time running out, saves that frame and stops. None when the run
-    stopped."""
+    (pages.fading), and with ``mixed`` a "mixed" frame (classify: waits for a page opening or a tab switch); any other
+    frame, or the time running out, saves that frame and stops. None when the run stopped."""
     start = time.monotonic()
     while not rt.stopped:
         kind, view, frame, screen, recognize = look(rt)
@@ -485,8 +496,8 @@ def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False):
             if done(kind, view):
                 return view if view is not None else True
             elapsed = time.monotonic() - start
-            transition = kind == "unsettled" or (kind == "other" and (pages.nothing_recognised(screen, recognize) or (
-                fade and pages.fading(screen, recognize))))
+            transition = kind == "unsettled" or (mixed and kind == "mixed") or (kind == "other" and (
+                pages.nothing_recognised(screen, recognize) or (fade and pages.fading(screen, recognize))))
             if not (source(screen, kind, view) or (transition and elapsed <= TRANSITION_ALLOWANCE)):
                 raise Stop(f"{what}时出现了不该出现的画面", [frame])
             if elapsed >= seconds:
@@ -515,14 +526,14 @@ def open_page(rt, mode) -> bool:
         return False
     # Game 3.0: ~0.6 s after the card tap 每日灵感 may still be fading in (its arrow dimmed; device session 2).
     return wait_state(rt, f"打开{NAMES[mode]}", lambda kind, v: kind == "view",
-                      lambda screen, kind, v: kind == "calendar", fade=True) is not None and not rt.stopped
+                      lambda screen, kind, v: kind == "calendar", fade=True, mixed=True) is not None and not rt.stopped
 
 
 def open_tab(rt, mode) -> bool:
     """Select ``mode``'s tab: unless it is already selected, one guarded tap on its label (both tap frames the
     settled page on the other tab), then wait for it to settle."""
     view = wait_state(rt, f"切换到「{NAMES[mode]}」之前确认页面", lambda kind, v: kind == "view",
-                      lambda screen, kind, v: False)
+                      lambda screen, kind, v: False, mixed=True)
     if view is None or rt.stopped:
         return False
     if view.tab == mode:
@@ -536,7 +547,8 @@ def open_tab(rt, mode) -> bool:
                              retry=False, exact=True):
         return False
     return wait_state(rt, f"切换到「{NAMES[mode]}」", lambda kind, v: kind == "view" and v.tab == mode,
-                      lambda screen, kind, v: kind == "view" and v.tab == source) is not None and not rt.stopped
+                      lambda screen, kind, v: kind == "view" and v.tab == source, mixed=True) is not None \
+        and not rt.stopped
 
 
 def settle(rt, mode):
@@ -561,6 +573,8 @@ def settle(rt, mode):
                 stable, since, count = view, time.monotonic(), 1
         elif kind == "unsettled" and shown_tab(frame, recognize) not in (None, mode):
             raise Stop(f"读取{NAMES[mode]}的奖励时每日灵感显示的是另一个页签（积分读不出）", [frame])
+        elif kind == "mixed":
+            stable, since, count = None, None, 0  # the other tab's column: the reading starts over
         elif kind not in ("invalid", "unsettled"):
             raise Stop(f"读取{NAMES[mode]}的奖励时出现了不该出现的画面", [frame])
         if time.monotonic() - start >= OPEN_WAIT:
@@ -680,6 +694,7 @@ def claim(rt, mode, index, before, pending):
             pass
         else:
             shown = (f"积分 {view.score_text()}；{view.describe()}" if kind == "view" else
+                     "每日灵感的积分列是另一个页签的" if kind == "mixed" else
                      "不是每日灵感，也不是奖励层" if kind != "unsettled" else "每日灵感没有停稳")
             raise Stop(f"领取{what}之后出现了不该出现的画面（{shown}）", [frame])
         rt.pause(.4)
@@ -693,8 +708,9 @@ def claim(rt, mode, index, before, pending):
 
 
 def left_page(rt, mode, title, seconds: float = pages.LEAVE_PAGE_WAIT, step: float = .3):
-    """pages.left_page for this task's back arrows, with two more positive mismatches: a frame of 每日灵感 showing
-    another tab than ``mode``'s, and the 「恭喜获得」 layer's texts (over any page), are ``("other", frame, screen)``
+    """pages.left_page for this task's back arrows, with more positive mismatches: a frame of 每日灵感 showing another
+    tab than ``mode``'s or the other tab's pointer in its column (mixed_column), and the 「恭喜获得」 layer's texts (over
+    any page), are ``("other", frame, screen)``
     at once instead of frames waited through. ``("left", frame, screen)`` on the first valid frame that shows the HUD
     or a page with another title; frames of the page still showing (每日灵感 on ``mode``'s tab or not settled on a
     tab) and frames on which nothing at all is recognised are waited through; ``("timeout", frame, screen)`` with
@@ -709,7 +725,8 @@ def left_page(rt, mode, title, seconds: float = pages.LEAVE_PAGE_WAIT, step: flo
             if screen.kind == "hud" or (screen.kind == "page" and not actions.same_title(screen.title, title)):
                 return "left", frame, screen
             if screen.kind == "page":
-                if actions.same_title(title, TITLE) and shown_tab(frame, recognize) not in (None, mode):
+                if actions.same_title(title, TITLE) and (shown_tab(frame, recognize) not in (None, mode)
+                                                         or mixed_column(frame, recognize)):
                     return "other", frame, screen
             elif is_reward_layer(screen, recognize) or not pages.nothing_recognised(screen, recognize):
                 return "other", frame, screen
