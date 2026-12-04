@@ -13,12 +13,29 @@ from __future__ import annotations
 
 from functools import wraps
 import sys
+import threading
 import traceback
 
 from message_log import message_scope, write_message as _upstream_write_message
 from performance import action_profile
 
 from android.session import TaskStopped, android_session, message_override
+
+
+_RUNNING_LOCK = threading.Lock()
+_RUNNING_ACTIONS = 0
+
+
+def running_actions() -> int:
+    """How many Android actions are running in this process (android.agent_main's parent-exit grace waits for 0)."""
+    with _RUNNING_LOCK:
+        return _RUNNING_ACTIONS
+
+
+def _count_running(delta):
+    global _RUNNING_ACTIONS
+    with _RUNNING_LOCK:
+        _RUNNING_ACTIONS += delta
 
 
 def redact(value):
@@ -80,6 +97,13 @@ def android_action(name):
         def guarded(self, context, argv):
             from android.runtime import profiled
             task_id = getattr(getattr(argv, "task_detail", None), "task_id", 0)
+            _count_running(1)
+            try:
+                return _guarded(self, context, argv, task_id, profiled)
+            finally:
+                _count_running(-1)
+
+        def _guarded(self, context, argv, task_id, profiled):
             succeeded = False
             with action_profile(argv.node_name) as profile, message_scope(argv.node_name), profiled(profile):
                 try:

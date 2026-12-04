@@ -83,6 +83,10 @@ class DeviceInputState:
     - lock: one touch at a time; reservation, halt, focus and marks are checked inside it right before dispatch.
       Android capture holds it from the touch reading until the frame is complete, so no frame is captured while
       a touch, a gesture's contact in particular, is down.
+    - parent_exited: the agent's parent (the client side, or the runner) is gone (android.agent_main's parent
+      watchdog). Every stop check of this process then answers "stopped" and a gesture in progress lifts early, so
+      a running action ends through its normal path before the process exits. It is no user stop (android_user_stop
+      stays False) and changes nothing on disk: no stop request, no touch marker is written or removed.
     """
 
     def __init__(self, root=None):
@@ -96,6 +100,7 @@ class DeviceInputState:
         self.captures = 0
         self.last_lift = None
         self.lifts_outstanding = False
+        self.parent_exited = False
         self._marks = {}
         self._owner = None
 
@@ -210,6 +215,11 @@ class DeviceInputState:
     def halt(self):
         with self.lock:
             self.halted = True
+
+    def mark_parent_exited(self):
+        """The agent's parent is gone (deliberate difference 3, docs/android-p2-method-map.md): see parent_exited.
+        Not under the input lock: a touch in its last checks holds it, and this flag must reach it."""
+        self.parent_exited = True
 
     def observed_loss(self):
         with self.lock:

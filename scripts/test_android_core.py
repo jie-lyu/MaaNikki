@@ -371,6 +371,111 @@ class WrapperTests(FreshAndroidState):
         runtime.record("confirm.elapsed", .25)  # outside an action: nowhere, no error
 
 
+class ParentExitTests(FreshAndroidState):
+    """Deliberate difference 3 (risk 177): when the agent's parent is gone, an Android stop, a bounded grace for the
+    running actions, then the AgentServer shut down and the process ended (fakes only: nothing is killed here)."""
+
+    def test_the_watchdog_fires_once_when_the_process_is_reparented(self):
+        from android import agent_main
+        on_exit, sleep = Mock(), Mock()
+        agent_main.watch_parent(on_exit, getppid=Mock(side_effect=[500, 500, 500, 1]), sleep=sleep, poll=1.0)
+        on_exit.assert_called_once_with()
+        self.assertEqual(sleep.call_args_list, [unittest.mock.call(1.0)] * 3)
+        on_exit.reset_mock()
+        sleep.reset_mock()
+        agent_main.watch_parent(on_exit, getppid=Mock(return_value=1), sleep=sleep)  # orphaned before it started
+        on_exit.assert_called_once_with()
+        sleep.assert_not_called()
+
+    def test_the_stop_is_honoured_and_nothing_on_disk_changes(self):
+        from android import agent_main
+        from android.session import AndroidInput, AndroidSession, TaskStopped, _ACTIVE
+        marker = self.state.marker()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('{"unconfirmed": true}')  # a touch left unconfirmed: its marker stays as it is
+        order = []
+        with patch("android.registration.running_actions", side_effect=[1, 1, 0]), \
+                patch("time.sleep"):
+            agent_main.parent_exited(lambda: order.append("shut_down"), exit_process=lambda code: order.append(code))
+        self.assertEqual(order, ["shut_down", 0])
+        self.assertTrue(self.state.parent_exited)
+        self.assertEqual(marker.read_text(), '{"unconfirmed": true}')
+        self.assertFalse(self.state.stop_request().exists())  # no stop request written
+        self.assertFalse(self.state.halted)
+        self.assertFalse(device.android_user_stop(ask_tasker=False))  # not a user stop
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        rt.navigation_halted, rt.context = False, SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        with patch("android.runtime.active_session", return_value=None):
+            self.assertTrue(rt.stopped)
+            self.assertTrue(rt._stopped_now())
+        session = AndroidSession(SimpleNamespace(tasker=SimpleNamespace(stopping=False)))
+        self.assertTrue(session.stopped(fresh=True))
+        token = _ACTIVE.set(session)
+        try:
+            gate = AndroidInput.__new__(AndroidInput)
+            gate.stopped = session.stopped
+            with self.assertRaises(TaskStopped):  # ends as stopped, not as 已停止导航
+                gate.check()
+        finally:
+            _ACTIVE.reset(token)
+
+    def test_a_tap_after_the_parent_exit_is_not_sent_or_reserved(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        self.state.mark(frame, 0, SimpleNamespace(state="none", boot_id="boot", latest=1))
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        rt.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_action_direct=Mock())
+        rt.navigation_halted, rt._focus_generation, rt._evidence = False, 0, SimpleNamespace(observe=Mock())
+        rt.check_focus, rt.ensure_frame, rt.invalidate_frame = Mock(), Mock(return_value=True), Mock()
+        self.state.mark_parent_exited()
+        with patch("android.runtime.active_session", return_value=None):
+            self.assertFalse(rt.action("Click", target=[10, 10], source_frame=frame))
+        rt.context.run_action_direct.assert_not_called()
+        self.assertFalse(self.state.marker().exists())
+        self.assertFalse(self.state.halted)
+
+    def test_the_grace_is_bounded_and_a_failed_shut_down_still_exits(self):
+        from android import agent_main
+        clock = SimpleNamespace(now=0.0)
+        exits = []
+
+        def sleep(seconds):
+            clock.now += seconds
+        with patch("android.registration.running_actions", return_value=1):  # an action that never returns
+            agent_main.parent_exited(Mock(side_effect=RuntimeError("gone")), exit_process=exits.append,
+                                     monotonic=lambda: clock.now, sleep=sleep)
+        self.assertEqual(exits, [0])
+        self.assertGreaterEqual(clock.now, agent_main.PARENT_EXIT_GRACE_S)
+        self.assertLess(clock.now, agent_main.PARENT_EXIT_GRACE_S + 0.1)
+
+    def test_the_watchdog_runs_everywhere_but_windows(self):
+        from android import agent_main
+        self.assertFalse(agent_main.parent_watch_host("win32"))
+        self.assertTrue(agent_main.parent_watch_host("darwin"))
+        watch = Mock()
+        self.assertIsNone(agent_main.start_parent_watch(Mock(), platform="win32", watch=watch))
+        watch.assert_not_called()
+        exited, shut_down = Mock(), Mock()
+        thread = agent_main.start_parent_watch(shut_down, platform="darwin",
+                                               watch=lambda on_exit: on_exit(), exited=exited)
+        thread.join(2)
+        self.assertTrue(thread.daemon)
+        exited.assert_called_once_with(shut_down)
+
+    def test_running_actions_are_counted_also_when_they_raise(self):
+        from android import registration
+        seen = []
+
+        class Probe:
+            def run(self, context, argv):
+                seen.append(registration.running_actions())
+                raise RuntimeError("x")
+        Probe = register_probe("test.android_core.counted", Probe)
+        context = SimpleNamespace(run_task=Mock(), tasker=None)
+        with patch("android.registration._print_exc"):
+            self.assertFalse(Probe().run(context, SimpleNamespace(node_name="n")))
+        self.assertEqual((seen, registration.running_actions()), ([1], 0))
+
+
 class AndroidSessionTests(FreshAndroidState):
     def device(self, focus):
         state = SimpleNamespace(focus=focus)

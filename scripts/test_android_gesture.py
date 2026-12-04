@@ -60,7 +60,7 @@ def stop_requested(state):
 
 
 class Clock:
-    """Fake time for device.android.gesture: sleep advances it; ``at`` runs a hook once the clock reaches a time."""
+    """Fake time for android.gesture: sleep advances it; ``at`` runs a hook once the clock reaches a time."""
 
     def __init__(self):
         self.now, self.hooks = 0.0, []
@@ -585,6 +585,21 @@ class RuleTests(GestureTestCase):
         self.assertFalse(self.state.halted)  # a stop is no unconfirmed touch
         self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "stopped early: confirmed")])
 
+    def test_the_parent_s_exit_during_the_hold_lifts_early_like_a_stop_and_writes_nothing(self):
+        # Deliberate difference 3 of P2 (risk 177): android.agent_main's parent watchdog marks the exit; the gesture's
+        # local abort check sees it within a poll, lifts, and the lift is confirmed as for a stop.
+        rt = self.runtime()
+        self.clock.at(.5, self.state.mark_parent_exited)
+        with android_run():
+            self.assertFalse(g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=1.0))
+        last_t, kind, args, _m, _l = self.controller.calls[-1]
+        self.assertEqual((kind, args), ("up", (0,)))
+        self.assertLess(last_t, .5 + 2 * g.POLL_S)
+        self.assertFalse(self.state.marker().exists())  # confirmed: released as after any confirmed touch
+        self.assertFalse(self.state.halted)
+        self.assertFalse(self.state.stop_request().exists())  # no stop request written
+        self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "stopped early: confirmed")])
+
     def test_a_stop_while_the_jump_is_held_lifts_contact_1_first_and_the_final_up_covers_both(self):
         # Review finding 2, cleanup path: contact 1's lift is posted before contact 0's, so the final ACTION_UP is
         # contact 0's; if contact 1 stayed down, contact 0's lift is a POINTER_UP and the device shows the contact.
@@ -1069,7 +1084,7 @@ class NotAfterTests(GestureTestCase):
 
 
 class MovementNotAfterTests(GestureTestCase):
-    """Runtime.action's Android-only _not_after on a _movement tap or swipe (device.android.teleport's map input; route
+    """Runtime.action's Android-only _not_after on a _movement tap or swipe (android.teleport's map input; route
     review round 2, finding 3), and DeviceInputState.inputs as the "sent" signal the bell record relies on (finding
     1): it changes only once a touch is past every refusal and about to go down."""
 

@@ -138,8 +138,9 @@ class AndroidInput:
 
     def check(self, *, require_foreground=True):
         if self.stopped():
-            from android.device import android_user_stop
-            if android_user_stop():  # ends as stopped, not as a navigation error
+            from android.device import android_user_stop, device_input
+            # A user stop or the parent's exit ends as stopped, not as a navigation error.
+            if android_user_stop() or device_input().parent_exited:
                 raise TaskStopped("任务已停止。")
             raise NavigationError("已停止导航。")
         session = active_session()
@@ -250,7 +251,8 @@ class AndroidSession:
         raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
 
     def stopped(self, *, fresh=False):
-        if self._frame_failure or self.input_unconfirmed:
+        from android.device import device_input
+        if self._frame_failure or self.input_unconfirmed or device_input().parent_exited:
             return True
         now = wall_time.monotonic()
         if (not fresh and self._stop_poll_interval > 0 and self._stop_checked_at is not None

@@ -88,14 +88,14 @@ class AndroidRuntime:
     def stopped(self):
         if self.navigation_halted:
             return True
-        if device_input().halted:
+        if device_input().halted or device_input().parent_exited:
             return True
         session = active_session()
         return session.stopped() if session else self.context.tasker.stopping
 
     def _stopped_now(self):
         """Like ``stopped`` but asks the tasker afresh instead of reusing a recent answer."""
-        if self.navigation_halted or device_input().halted:
+        if self.navigation_halted or device_input().halted or device_input().parent_exited:
             return True
         session = active_session()
         return session.stopped(fresh=True) if session else bool(self.context.tasker.stopping)
@@ -473,8 +473,9 @@ class AndroidRuntime:
             inputs.check()
         state = device_input()
 
-        def abort():  # local checks only (no IPC or device read while a contact is held): a halt, the stop request
-            return state.halted or self.navigation_halted or state.stop_requested()
+        def abort():  # local checks only (no IPC or device read while a contact is held): a halt, the stop request,
+            # the parent's exit (deliberate difference 3)
+            return state.halted or self.navigation_halted or state.stop_requested() or state.parent_exited
 
         def keep_queue():  # a lift is still queued behind a pending job: the tasker must not be stopped (it clears it)
             state.lifts_outstanding = True
