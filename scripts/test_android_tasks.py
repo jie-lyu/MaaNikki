@@ -622,6 +622,21 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
             self.assertEqual([p for p in Path(root).rglob("*") if p.is_file()], [])  # A's records untouched
 
 
+class DeviceFocusReadingTests(unittest.TestCase):
+    """The focus reading's real output, read once from the emulator (2026-12-04, BlueStacks Air, the game in front,
+    one process; the only command run on the device: android.target.FOCUS_READING)."""
+
+    def test_the_real_output_parses_to_the_game_and_one_instance(self):
+        from android.target import focused_package, game_instance
+        output = (ROOT / "scripts" / "fixtures" / "android" / "focus_reading_device.txt").read_text(encoding="utf-8")
+        self.assertEqual(focused_package(output), "com.papegames.infinitynikki")
+        self.assertEqual(game_instance(output), ((5809, 305887),))
+        # The same process read again (other counters move, the start time does not) is the same instance.
+        later = output.replace(" 10793413 ", " 10797474 ").replace(" 825577 ", " 825934 ")
+        self.assertNotEqual(later, output)
+        self.assertEqual(game_instance(later), game_instance(output))
+
+
 class FocusReadingShellTests(BindingHelpers, FreshAndroidState):
     """FOCUS_READING run by a POSIX shell (mksh-compatible syntax) with stand-in dumpsys, pidof and cat: the exit
     status, the pidof status and the stat lines reach the parser as the device's shell would give them."""
