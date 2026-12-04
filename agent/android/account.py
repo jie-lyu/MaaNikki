@@ -26,9 +26,9 @@ at scores 0.83-0.98; neither is used.
 The full-frame pass alone misread the low-contrast UID row on bright scenes (text-band background ~187, text ~211: an
 extra letter and one digit fewer). On the saved HUD frames (scripts/android/account_frames.py; counts in
 scripts/fixtures/android/uid_reader_counts.json) the crop reader gives clean / refused / wrong: 2026-12-05's frames
-8/0/0 (before 4/4/0), the second account's 2026-12-01 frames 38/0/0 (38/0/0), the first account's 491/9/0 (476/24/0;
-4 with no UID read in the slot, 3 stopped by the label gate, 2 by the full-frame veto). 2x, 3x and 4x read the same on
-these frames.
+14/0/0 (of the first 8, before: 4/4/0), the second account's 2026-12-01 frames 38/0/0 (38/0/0), the first account's
+491/9/0 (476/24/0; 4 with no UID read in the slot, 3 stopped by the label gate, 2 by the full-frame veto). 2x, 3x and
+4x read the same on these frames.
 
 Telling the account (identify): separate fresh frames (nothing sent, READ_GAP_S apart), at most CAPTURES of them,
 must give READS clean reads that agree; a frame that refuses is skipped, two clean reads that differ refuse at once,
@@ -132,14 +132,22 @@ def in_footer(box) -> bool:
 
 
 def _signature(row):
-    """A row's text, box and score: the same row as listed in all_results and in filtered_results (the binding builds
-    each list's objects separately)."""
+    """A row's text (stripped: a raw row's text may keep a trailing space that its filtered twin drops, seen on the
+    ping on 3 saved frames), box and score: the same row as listed in all_results and in filtered_results (the binding
+    builds each list's objects separately)."""
     box = getattr(row, "box", None)
     try:
         box = tuple(int(v) for v in box) if box is not None else None
     except (TypeError, ValueError):
         box = None
-    return str(getattr(row, "text", "") or ""), box, round(float(getattr(row, "score", 0) or 0), 6)
+    return str(getattr(row, "text", "") or "").strip(), box, round(float(getattr(row, "score", 0) or 0), 6)
+
+
+def _complete(raw, filtered) -> bool:
+    """Whether a recognition's raw rows (all_results) are listed and hold every filtered row."""
+    return isinstance(raw, list) and bool(raw) and isinstance(filtered, list) \
+        and not any(row is None for row in raw + filtered) \
+        and {_signature(row) for row in filtered} <= {_signature(row) for row in raw}
 
 
 def slot_read(result, scale):
@@ -156,13 +164,13 @@ def slot_read(result, scale):
     if result is None or getattr(result, "hit", False) is not True or not isinstance(raw, list) or not raw \
             or not isinstance(filtered, list) or not filtered or any(row is None for row in raw + filtered):
         return None, "左下角没有读到 UID"
-    raw_rows = {_signature(row) for row in raw}
-    kept = {_signature(row) for row in filtered}
-    if not kept <= raw_rows:
+    if not _complete(raw, filtered):
         return None, "左下角 UID 的文字识别结果不完整"
+    kept = {_signature(row) for row in filtered}
     clean, digit_rows = [], 0
     for row in raw:
-        text, box, score = _signature(row)
+        text, box, _rounded = _signature(row)
+        score = float(getattr(row, "score", 0) or 0)  # as returned: the floor is not met by rounding
         if not any(ch.isdigit() for ch in unicodedata.normalize("NFKC", text)):
             continue
         digit_rows += 1
@@ -187,14 +195,15 @@ def full_frame_veto(result):
     else "": on the UID row (box centre within SLOT's rows) in move's UID region (or starting by the slot's edge), a
     row with a run of more than UID_DIGITS digits, or a row holding a digit that reaches past the slot's right edge
     and starts at most ADJACENT_PX right of it (a longer UID, or its tail read apart). The ping at its place
-    (move.PING_FORM at PING_PLACE) is allowed. Every row counts, raw ones under the node's threshold included."""
+    (move.PING_FORM at PING_PLACE) is allowed. Every raw row counts (all_results, under the node's threshold too);
+    without a complete raw list (non-empty, holding every filtered row) the pass cannot show this: refused too."""
     from android.move import HUD_REGIONS, PING_FORM, PING_PLACE, _inside
     import unicodedata
     region, edge = dict(HUD_REGIONS)["uid"], SLOT[2]
-    rows = list(getattr(result, "filtered_results", None) or []) + list(getattr(result, "all_results", None) or [])
-    for row in rows:
-        if row is None:
-            continue
+    raw, filtered = getattr(result, "all_results", None), getattr(result, "filtered_results", None)
+    if not _complete(raw, filtered) or not filtered:
+        return "全画面文字识别的结果不完整，看不出左下角 UID 那一行有多长"
+    for row in raw:
         text, box, _score = _signature(row)
         if box is None or not (_inside(list(box), region) or box[0] <= edge + ADJACENT_PX):
             continue  # (a long row starting by the slot's edge counts wherever its centre lies)

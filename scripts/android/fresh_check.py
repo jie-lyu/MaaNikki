@@ -92,7 +92,8 @@ def uid_slot(raw):
 
 def judge(recognize, image, extra_labels=()):
     """(report, reading) for one frame: the printed report and, for the account summary, None (not the HUD) or
-    account.read_uid's (digits or None, reason). The digits never enter the report."""
+    account.read_uid's verdict as (the account key or None, reason): the digits are turned into the salted key here
+    and never returned, nor do they enter the report."""
     from android import account, actions, move, pages, teleport
     from android.crystal_route import BELL_POINT
     from android.minimap import MinimapReader
@@ -166,7 +167,7 @@ def judge(recognize, image, extra_labels=()):
     bell_box = actions._box(bell) if actions._hit(bell) else None
     report["bell"] = {"box": bell_box, "at_bell_point": actions._near(bell_box, BELL_POINT)}
     report["duck"] = screen.targets.get("duck")
-    return report, (digits, reason)
+    return report, (None if digits is None else account.account_key(digits), reason)
 
 
 def ordered(counter) -> dict:
@@ -177,7 +178,7 @@ def ordered(counter) -> dict:
 class Tally:
     """The run's counts, updated as each frame's (report, reading) arrives: no report and no reading is kept, only
     the previous frame's account key (for the consecutive-pair check); the account part counts per account key
-    (account.account_key), never the digits, and is printed as "account 1", ... (counts only, as
+    (judge's verdict carries account.account_key, never the digits), and is printed as "account 1", ... (counts only, as
     account_frames.summarise)."""
 
     def __init__(self):
@@ -191,7 +192,6 @@ class Tally:
         self.previous_key, self.pairs = None, 0
 
     def add(self, report, reading) -> None:
-        from android.account import account_key
         self.frames += 1
         self.screens[report["screen"]] += 1
         if "walker" in report:
@@ -209,11 +209,10 @@ class Tally:
         key = None
         if reading is not None:
             self.hud += 1
-            digits, reason = reading
-            if digits is None:
+            key, reason = reading  # judge's verdict: the account key, never the digits
+            if key is None:
                 self.refused[reason] += 1
             else:
-                key = account_key(digits)
                 self.accounts[key] += 1
         if key is not None and key == self.previous_key:
             self.pairs += 1

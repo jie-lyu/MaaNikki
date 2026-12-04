@@ -892,9 +892,11 @@ class FreshCheckTests(unittest.TestCase):
 
     def test_counters_update_per_frame_and_the_summary_is_built_inside_the_guarded_replay(self):
         import fresh_check
-        readings = iter([(fresh_report(), (FAKE_UID, "ok")), (fresh_report(), (FAKE_UID, "ok")),
+        from android.account import account_key
+        key = account_key(FAKE_UID)  # judge's verdict carries the key, never the digits
+        readings = iter([(fresh_report(), (key, "")), (fresh_report(), (key, "")),
                          (fresh_report(screen="page"), None), (fresh_report(), (None, "no UID row")),
-                         (fresh_report(), (FAKE_UID, "ok"))])
+                         (fresh_report(), (key, ""))])
         order, kept = [], []
         summary = fresh_check.Tally.summary
         add = fresh_check.Tally.add

@@ -413,12 +413,13 @@ class ExitLineTests(unittest.TestCase):
         from android import isolation
         read_end, write_end = os.pipe()
         try:
-            with os.fdopen(write_end, "w", closefd=False) as stream:
+            with os.fdopen(write_end, "w") as stream:  # closed before the read: a failed write gives EOF, no hang
                 isolation.Reporter().report(stream, modules=["android", "game_hud"])
-            self.assertEqual(os.read(read_end, 200), b"android isolation: upstream platform module loaded: game_hud\n")
+            with os.fdopen(read_end, "rb", closefd=False) as reader:
+                written = reader.read()
+            self.assertEqual(written, b"android isolation: upstream platform module loaded: game_hud\n")
         finally:
             os.close(read_end)
-            os.close(write_end)
 
     def test_a_broken_or_stalled_stream_neither_raises_nor_blocks(self):
         import threading

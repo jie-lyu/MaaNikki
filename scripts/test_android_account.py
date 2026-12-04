@@ -202,6 +202,23 @@ class ReadTests(unittest.TestCase):
                 self.assertNotIn(UID_A[:3], reason)
         digits, _reason = veto(raw_only=(("0", [110, 700, 8, 16], 0.1),))  # under the node's threshold
         self.assertIsNone(digits)
+        # review round 2: without complete raw rows the pass cannot show the row's length (filtered labels, empty or
+        # missing all_results, a filtered row not among the raw ones)
+        slots = {s: slot((f"UID {UID_A}",), scale=s) for s in (3, 2)}
+        labels = [Row(*row) for row in LABEL_ROW + OTHER_HUD]
+        incomplete = {"empty raw rows": Ocr(labels, []),
+                      "no raw rows": SimpleNamespace(hit=True, filtered_results=labels, best_result=labels[0],
+                                                     box=labels[0].box),
+                      "a filtered row missing": Ocr(labels, [Row(r.text, r.box, r.score) for r in labels[1:]])}
+        for name, result in incomplete.items():
+            with self.subTest(name):
+                self.assertEqual(account.read_uid(HUD, recognizer(result, slots), frame()),
+                                 (None, "全画面文字识别的结果不完整，看不出左下角 UID 那一行有多长"))
+        # a raw row's text with a trailing space its filtered twin dropped (the ping on 3 saved frames) is that row
+        ping = ("46ms", [120, 698, 34, 17])
+        rows = [Row(*row) for row in LABEL_ROW + OTHER_HUD + (ping,)]
+        raw = [Row(r.text + (" " if r.text == "46ms" else ""), r.box, r.score) for r in rows]
+        self.assertEqual(account.read_uid(HUD, recognizer(Ocr(rows, raw), slots), frame()), (UID_A, ""))
         # not a continuation: the UID itself, the ping at its place, a digit further right, above or below the row
         for name, corner in (("the uid", ((f"UID {UID_A}", UID_BOX),)),
                              ("the ping", ((f"UID {UID_A}", UID_BOX), ("46ms", [138, 700, 34, 17]))),
@@ -234,6 +251,9 @@ class ReadTests(unittest.TestCase):
 
     def test_a_score_under_the_floor_refuses(self):
         self.assertEqual(read((f"UID {UID_A}", 0.79)), (None, "左下角的 UID 读得不完整或不清楚"))
+        # review round 2: the score as returned, not rounded (0.7999998 passed after rounding to six places)
+        self.assertEqual(read((f"UID {UID_A}", 0.7999998)), (None, "左下角的 UID 读得不完整或不清楚"))
+        self.assertIsNone(read((f"UID {UID_A}",), rows2=((f"UID {UID_A}", 0.7999998),))[0])
         self.assertIsNone(read((f"UID {UID_A}",), rows2=((f"UID {UID_A}", 0.6),))[0])
         self.assertEqual(read((f"UID {UID_A}", 0.8)), (UID_A, ""))
 
@@ -842,7 +862,7 @@ class UidReaderCountsTests(unittest.TestCase):
             with self.subTest(group=name):
                 self.assertEqual(counts["wrong"], 0)
                 self.assertEqual(counts["clean"] + counts["refused"], counts["hud"])
-                self.assertEqual(counts["hud"], baseline[name]["hud"])
+                self.assertGreaterEqual(counts["hud"], baseline[name]["hud"])  # (today's run kept saving frames)
                 self.assertGreaterEqual(counts["clean"], baseline[name]["clean"])
                 if "refusals" in counts:
                     self.assertEqual(sum(counts["refusals"].values()), counts["refused"])
@@ -864,8 +884,9 @@ from maa.tasker import Tasker
 repo = Path(sys.argv[1])
 sys.path.insert(0, str(repo / "agent"))
 from android import account, actions, move
-duck = cv2.imread(str(repo / "resource_android/image/android/menu_duck.png"))
-row = cv2.imread(str(repo / "scripts/fixtures/android/hud_label_row.png"))
+read = lambda path: cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)  # any path's characters
+duck = read(repo / "resource_android/image/android/menu_duck.png")
+row = read(repo / "scripts/fixtures/android/hud_label_row.png")
 
 def hud(text, scale=0.35, background=187, ink=211):
     # the HUD (duck, label row) with a made-up UID where the device frames show the UID row, at a bright scene's
