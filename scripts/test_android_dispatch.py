@@ -229,6 +229,12 @@ def run_shell(started, data_dir=None):
     return result, json.loads(lines[-1]) if lines else None
 
 
+# The custom actions agent_main registers, in order (android.check_action, task_actions, dev_actions).
+REGISTERED = [["custom_action", f"nikki.android.{name}"] for name in (
+    "check", "mailbox", "monthly_pass", "weekly_free_gifts", "redeem_codes", "dig", "zhaoxi", "xinghai", "walk_probe",
+    "crystal_route")]
+
+
 class AndroidMainTests(unittest.TestCase):
     def test_registers_only_android_modules(self):
         from android import agent_main
@@ -238,9 +244,10 @@ class AndroidMainTests(unittest.TestCase):
         result, record = run_shell(started=True)
         self.assertIsNotNone(record, result.stderr[-2000:])
         self.assertEqual(record["code"], 0)
-        self.assertEqual(record["modules"], ["android.check_action"])  # P2: the read-only check
-        self.assertEqual(record["calls"], [["custom_action", "nikki.android.check"], ["set_log_dir"],
-                                           ["start_up", "sock"], ["join"], ["shut_down"]])
+        # P2: the read-only check; P4: the seven task actions and the two runner-only ones
+        self.assertEqual(record["modules"], ["android.check_action", "android.task_actions", "android.dev_actions"])
+        self.assertEqual(record["calls"], REGISTERED + [["set_log_dir"], ["start_up", "sock"], ["join"],
+                                                        ["shut_down"]])
         # Host-level helpers and what the Android core uses (design 2.2(b); scripts/test_android_isolation.py drives
         # the core paths): no desktop task, input, window or overlay module.
         self.assertTrue(set(record["upstream_loaded"]) <= {
@@ -261,8 +268,7 @@ class AndroidMainTests(unittest.TestCase):
         result, record = run_shell(started=False)
         self.assertIsNotNone(record, result.stderr[-2000:])
         self.assertEqual(record["code"], 1)
-        self.assertEqual(record["calls"], [["custom_action", "nikki.android.check"], ["set_log_dir"],
-                                           ["start_up", "sock"]])
+        self.assertEqual(record["calls"], REGISTERED + [["set_log_dir"], ["start_up", "sock"]])
 
     def test_missing_socket_is_refused_before_any_framework_import(self):
         from android import agent_main
