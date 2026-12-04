@@ -7,7 +7,7 @@
 ## 结论
 
 - **安卓运行槽**（`client/src-tauri/src/commands/android_run.rs`、`android_run/activity.rs`、`android_run/tests.rs`）和**数据根上的文件握手**（`android_input.rs`）从旧栈搬来，按设计 2.1、3.2、3.5 改了接口（第 2 节列出所有不是逐行搬的地方）。
-- **共用文件只多了 140 行，没有删改任何一行**（第二轮后）：`maa_agent.rs` +35、`maa_core.rs` +47、`state.rs` +19、`lib.rs` +14、`screenshot_service.rs` +11、`maa_core.rs` 的截图钩子改成两行（共 +48）、`mod.rs` +4、`types.rs` +3、`Cargo.toml` +4、`Cargo.lock` +2。每一处 Rust 新增都是一个以 `#[cfg(target_os = "macos")]` 开头的语句或条目，只在「实例绑定的控制器是 Adb」或「槽在忙」时起作用，Win32 和 MacOS 实例上从不成立（第 3 节逐条列出）。`scripts/android/check_rust_cfg.py`（新）机械地核对这一点。
+- **共用文件只多了 141 行，没有删改任何一行**（第二轮后）：`maa_agent.rs` +35、`maa_core.rs` +48、`state.rs` +19、`lib.rs` +14、`screenshot_service.rs` +12、`mod.rs` +4、`types.rs` +3、`Cargo.toml` +4、`Cargo.lock` +2。每一处 Rust 新增都是一个以 `#[cfg(target_os = "macos")]` 开头的语句或条目，只在「实例绑定的控制器是 Adb」或「槽在忙」时起作用，Win32 和 MacOS 实例上从不成立（第 3 节逐条列出）。`scripts/android/check_rust_cfg.py`（新）机械地核对这一点。
 - **Windows 编译的是上游的原文**：共用 Rust 文件的差异只有新增、每个新增都在 `cfg(macos)` 下，新文件只经 `cfg(macos)` 的 `mod` 声明引入；本机没有 Windows 目标，没有交叉编译（第 4 节）。
 - **上游自己的测试结果相同**：macOS 上上游列出 9 条（8 条运行、1 条忽略），两边逐条相同（本分支另有 74 条安卓测试，用新加的 `compare --allow-added rust::commands::android_` 排除在比较之外，第 5 节）；Windows 上上游没有库测试（9 条都按平台选在 Unix/macOS），安卓测试也不编译；Python/Node 396 条结果 0 条不同。`cargo build --locked --bin mxu` 在 macOS 上通过，编译警告和上游完全相同（6 行）。
 - **`debug/` 遗留**：(a) 安卓 agent 的标准输出和标准错误由槽自己的启动代码写到 `<数据目录>/logs/android/agent/agent-<pid>.log`，不进 `debug/mxu-agent-*.log`、不经 `info!`/`warn!` 进 `debug/mxu-tauri.log`、不发给界面和 WebSocket。(b) **客户端进程里 MaaFramework 的 `maafw.log` 和 `save_on_error` 截图**：MaaFramework 5.16.1 只有全局选项能管它们；协调者定：**不切全局选项**，P6 的打包包装脚本给包标上非发布版本号，让上游的遥测闸门不初始化；P5 只加一道闸：这个客户端进程里上游遥测处于激活状态（`telemetry::is_active()`，已有的公开函数，只读）时不开始安卓运行（第 6.2 节）。
