@@ -1,0 +1,384 @@
+"""Process-wide state of input to the Android device, the owner lock, the stop request, the record file lock and the
+host-unique device lock (moved from the old stack's agent/host/__init__.py lines 96-388 and file_io.exclusive_file_lock;
+docs/android-on-upstream-design.md 3.1 and 3.2).
+
+The data root layout below is shared by the client (client/src-tauri/src/commands/android_input.rs), this agent and
+the headless runner (scripts/android/runner.py): the client takes "the stop request is gone" as its signal that it may
+stop the tasker, so the three must agree on every path. Only the relative paths are named here; the root is the data
+directory the client (or the runner) gave this process (MAANIKKI_DATA_DIR), never the install directory.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import threading
+
+from android.target import UnsupportedInput
+
+# The data root layout (relative to the data directory; unchanged from the old stack).
+ANDROID_INPUT_DIR = ("config", "android-input")  # stop requests, the owner lock, touch reservations
+OWNER_LOCK = "owner.lock"
+TOUCH_MARKER = "touch.json"
+STOP_REQUEST = "stop.request"
+ACCOUNTS_DIR = ("config", "android", "accounts")  # per-account records (android.account.record_path)
+ANDROID_CONFIG_DIR = ("config", "android")  # other Android records (e.g. the monthly pass's closed levels)
+INPUT_LOG = ("logs", "android-input.jsonl")  # one line per Android input: its intent, then its outcome
+
+# The host-unique Android device lock (design 3.2): one fixed path, independent of the data directory and of the
+# ADB serial (one emulator answers to several serials, e.g. 127.0.0.1:5555 and emulator-5554), so the client's run
+# slot and the developer runner can never drive the emulator at the same time however each was launched. Whoever
+# starts an Android run (the client, the runner) takes it before it spawns the agent and holds it for the whole run;
+# the agent process never takes it (it would find it held by its own parent). Never under TMPDIR, which differs per
+# process environment. A later multi-emulator version names it by device identity instead.
+DEVICE_LOCK_PATH = Path("/tmp/maanikki-android.lock")
+
+
+class DeviceUnreachable(Exception):
+    """The ADB device stopped answering: several shell reads in a row failed (each has its own timeout). The run
+    stops with advice instead of waiting on an unreadable focus forever."""
+
+
+class InputUnconfirmed(Exception):
+    """A touch the device may not have completed (its release was not confirmed). Like UnsupportedInput it is no
+    OSError/RuntimeError/ValueError, so no fallback catches it: the run stops before any further input."""
+
+
+class DeviceInputState:
+    """Process-wide state of input to Android devices; only Android code paths create or change it.
+
+    Android input on this host has one owner and is scoped to the host, not to an ADB serial (one emulator is
+    reachable under several serials, e.g. 127.0.0.1:5555 and emulator-5554):
+
+    - owner: the first Android focus read, capture or touch takes an exclusive lock
+      (config/android-input/owner.lock, held until the agent process exits). Another agent process gets nothing,
+      so capture, decision and dispatch, and the focus epoch below, all belong to one process.
+    - touch marker: before every touch config/android-input/touch.json is created exclusively (outside the cache
+      the client can clear) and removed only after the touch is confirmed released: the framework reported it
+      done and the device then showed this gesture's injected UP and no contact held (`dumpsys input`). A marker
+      already present means an earlier touch was never confirmed: nothing is sent. The marker names the device
+      the touch was meant for (serial and boot id), so the headless runner can clear it by reading that device
+      before it connects (scripts/android/runner.py). When MaaNikki starts
+      (phase B5) it takes the same owner lock and only then removes touch.json, never the lock file: the
+      recovery boundary. Any storage error refuses the touch.
+    - epoch: advanced by every observed loss of device focus (AndroidTarget records its own negative readings,
+      under this lock); a frame captured before it is stale.
+    - marks: (focus generation, epoch) per captured frame, recorded only if the epoch the capture started with is
+      still current.
+    - halted: this process saw an unconfirmed touch; nothing more is sent by it at all.
+    - inputs: Android inputs this process sent (taps, swipes, gestures, text), counted under the lock as each is
+      sent; every frame's mark records the count read when its capture began, under the lock, so every input it
+      counts had been confirmed (or input halted) before that frame. A gesture is sent only on a frame that counts
+      every input sent so far, and any input only on a frame that counts the latest gesture: a frame captured before
+      an input that may have changed the screen authorises nothing after it, and the touch reading kept with the
+      frame (the lift baseline) postdates the previous input's lift.
+    - captures: Android screencaps completed (counted under the lock as each completes); a gesture is sent only on
+      the latest one, so a gesture delayed behind another Runtime's capture decides again on the newer pixels.
+    - last_lift: the injected UP that confirmed the latest touch (boot id, event time). A touch is confirmed only by
+      an UP newer than both its frame's baseline and this one, so two taps decided on one frame cannot share a lift.
+    - lifts_outstanding: a gesture ended with a lift posted but not reported done (a slow or wedged controller).
+      Then nothing may stop the tasker: MaaFramework's Tasker::post_stop clears the controller's queued jobs, the
+      queued UP included, while the running DOWN (posted without auto-up) still completes (Runtime._halt_unconfirmed).
+    - lock: one touch at a time; reservation, halt, focus and marks are checked inside it right before dispatch.
+      Android capture holds it from the touch reading until the frame is complete, so no frame is captured while
+      a touch, a gesture's contact in particular, is down.
+    """
+
+    def __init__(self, root=None):
+        import threading
+        self.lock = threading.RLock()
+        self.root = root
+        self.halted = False
+        self.epoch = 0
+        self.inputs = 0
+        self.last_gesture = 0  # ``inputs`` right after the latest gesture was sent
+        self.captures = 0
+        self.last_lift = None
+        self.lifts_outstanding = False
+        self._marks = {}
+        self._owner = None
+
+    def directory(self):
+        return None if self.root is None else self.root.joinpath(*ANDROID_INPUT_DIR)
+
+    def marker(self):
+        directory = self.directory()
+        return None if directory is None else directory / TOUCH_MARKER
+
+    def stop_request(self):
+        """config/android-input/stop.request: written by whoever stops a run (the client's Android finishing, the
+        headless runner) before it waits for touch.json to go and then stops the tasker. Whoever starts a run
+        removes a stale one before it spawns the agent."""
+        directory = self.directory()
+        return None if directory is None else directory / STOP_REQUEST
+
+    def stop_requested(self) -> bool:
+        """True when a stop was requested, or when that cannot be checked (nothing is sent then). Checked after the
+        touch is reserved: a stopper that wrote the request before the reservation is seen here, and one that wrote
+        it after finds touch.json and waits for this touch to finish before it stops the tasker."""
+        path = self.stop_request()
+        if path is None:
+            return True
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return True
+
+    def claim(self):
+        """Make this process the only one using Android input on this host; raises UnsupportedInput otherwise."""
+        with self.lock:
+            if self._owner is not None:
+                return
+            directory = self.directory()
+            if directory is None:
+                raise UnsupportedInput("没有 MaaNikki 的数据目录，无法记录安卓模拟器上的输入，暂不操作模拟器。")
+            self._owner = take_owner_lock(directory / OWNER_LOCK)  # kept open: held as long as this process
+
+    def begin_touch(self, device=None):
+        """Reserve the next touch on disk, naming the device (serial and boot id) it is meant for; raises unless the
+        reservation is there and this process owns it. A marker already present halts this process."""
+        with self.lock:
+            self.claim()
+            path = self.marker()
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            except FileExistsError:
+                self.halted = True
+                raise InputUnconfirmed("安卓模拟器上一次的触摸没有确认抬起，设备也没有报告触点已经全部抬起，已停止所有输入；"
+                                       "请检查模拟器后重新启动 MaaNikki。")
+            except OSError:
+                raise UnsupportedInput("无法记录安卓模拟器上的触摸（数据目录不可写），这一步暂不发送。") from None
+            try:
+                import datetime as _dt
+                import uuid as _uuid
+                # A nonce per reservation: no two markers are byte-identical, so a fingerprint taken from one can
+                # never clear another. The whole payload must be on disk before the touch is sent.
+                payload = json.dumps({"pid": os.getpid(), "since": _dt.datetime.now().astimezone().isoformat(),
+                                      "nonce": _uuid.uuid4().hex, "device": device}).encode()
+                written = 0
+                while written < len(payload):
+                    count = os.write(fd, payload[written:])
+                    if count <= 0:
+                        raise OSError("short write")
+                    written += count
+                os.fsync(fd)
+                os.close(fd)
+            except OSError:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                self.release_touch()  # nothing was sent: the half-written reservation is ours to remove
+                raise UnsupportedInput("无法记录安卓模拟器上的触摸（数据目录不可写），这一步暂不发送。") from None
+
+    def record_touch(self, action, fields, outcome) -> bool:
+        """Append one touch to logs/android-input.jsonl under the data root (the rule: every input is logged): its
+        intent ("sending") before it is dispatched, which must succeed or the touch is not sent, then its outcome.
+        False when the line could not be written."""
+        if self.root is None:
+            return False
+        import datetime as _dt
+        logged = ("target", "begin", "end", "duration", "text", "gesture", "steps")  # gesture, steps: Runtime.gesture
+        entry = {"time": _dt.datetime.now().astimezone().isoformat(timespec="milliseconds"), "pid": os.getpid(),
+                 "action": action, **{key: fields[key] for key in logged if key in fields},
+                 "outcome": outcome}
+        try:
+            path = self.root.joinpath(*INPUT_LOG)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            return True
+        except OSError:
+            return False
+
+    def release_touch(self):
+        """Remove this process's reservation: the touch was confirmed, or never sent. A reservation that cannot be
+        removed halts this process (the next one will see it and refuse as well)."""
+        with self.lock:
+            try:
+                self.marker().unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self.halted = True
+                raise UnsupportedInput("无法清除安卓模拟器的触摸记录，已停止所有输入；请重新启动 MaaNikki。") from None
+
+    def halt(self):
+        with self.lock:
+            self.halted = True
+
+    def observed_loss(self):
+        with self.lock:
+            self.epoch += 1
+
+    def mark_if_unchanged(self, frame, generation, epoch, touch=None, inputs=None, capture=None) -> bool:
+        """Record the frame's (focus generation, epoch), the device's touch reading taken right before it was
+        captured (``touch``: a TouchSnapshot, or None), the input count read then (``inputs``; None: the count now)
+        and its capture number (``capture``, from completed_capture; None: counted as completed now), if ``epoch``
+        is still current."""
+        import weakref
+        with self.lock:
+            if self.epoch != epoch:
+                return False
+            self._marks = {key: value for key, value in self._marks.items() if value[0]() is not None}
+            self._marks[id(frame)] = (weakref.ref(frame), (generation, epoch), touch,
+                                      self.inputs if inputs is None else inputs,
+                                      self.completed_capture() if capture is None else capture)
+            return True
+
+    def completed_capture(self) -> int:
+        """Count a completed Android screencap (inside the capture's locked section); its number."""
+        with self.lock:
+            self.captures += 1
+            return self.captures
+
+    def superseded(self, frame) -> bool:
+        """True when another screencap completed after ``frame`` (in any Runtime), or ``frame`` has no mark."""
+        entry = self._marks.get(id(frame)) if frame is not None else None
+        return entry is None or entry[0]() is not frame or entry[4] < self.captures
+
+    def lift_floor(self, boot_id):
+        """The event time of the UP that confirmed the latest touch on this guest (None: none, or another boot)."""
+        if self.last_lift is None:
+            return None
+        seen, when = self.last_lift
+        return None if seen is not None and boot_id is not None and seen != boot_id else when
+
+    def consumed_lift(self, snapshot):
+        """Record the UP that just confirmed a touch: a later touch needs a newer one."""
+        with self.lock:
+            self.last_lift = (snapshot.boot_id, snapshot.injected_up)
+
+    def mark(self, frame, generation, touch=None):
+        with self.lock:
+            return self.mark_if_unchanged(frame, generation, self.epoch, touch)
+
+    def sent_input(self, *, gesture=False):
+        """Count an Android input as it is sent (under the lock, inside the dispatch)."""
+        with self.lock:
+            self.inputs += 1
+            if gesture:
+                self.last_gesture = self.inputs
+
+    def predates_input(self, frame, *, gesture) -> bool:
+        """True when ``frame`` was captured before an input it must follow: for a gesture, any input sent so far;
+        for any other input, the latest gesture. Also True for a frame without a mark."""
+        entry = self._marks.get(id(frame)) if frame is not None else None
+        if entry is None or entry[0]() is not frame:
+            return True
+        return entry[3] < (self.inputs if gesture else self.last_gesture)
+
+    def marks_of(self, frame):
+        entry = self._marks.get(id(frame)) if frame is not None else None
+        return entry[1] if entry is not None and entry[0]() is frame else None
+
+    def touch_of(self, frame):
+        """The device's touch reading taken right before ``frame`` was captured, or None."""
+        entry = self._marks.get(id(frame)) if frame is not None else None
+        return entry[2] if entry is not None and entry[0]() is frame else None
+
+
+def take_owner_lock(path):
+    """An open handle holding an exclusive, non-blocking flock on ``path``; UnsupportedInput if another process
+    holds it or it cannot be taken. Released when the handle is closed or the process exits. The lock file itself
+    is never removed (MaaNikki's startup cleanup takes this same lock before clearing a touch marker)."""
+    try:
+        import fcntl
+    except ImportError:
+        raise UnsupportedInput("这台电脑上无法独占安卓模拟器的输入，暂不操作模拟器。") from None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a+b")
+    except OSError:
+        raise UnsupportedInput("无法在数据目录里独占安卓模拟器的输入，暂不操作模拟器。") from None
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise UnsupportedInput("另一个 MaaNikki 任务正在操作安卓模拟器，这里不再操作。") from None
+    except OSError:
+        handle.close()
+        raise UnsupportedInput("无法在数据目录里独占安卓模拟器的输入，暂不操作模拟器。") from None
+    return handle
+
+
+def take_device_lock(path=None):
+    """An open handle holding an exclusive, non-blocking flock on the host-unique Android device lock
+    (DEVICE_LOCK_PATH; ``path`` only in tests), held as long as the handle is open; UnsupportedInput when another
+    process (the client's run slot, another runner) holds it or it cannot be taken. For whoever starts an Android
+    run (scripts/android/runner.py; the client takes the same file in Rust), never for the agent process. The lock
+    file is never removed."""
+    try:
+        import fcntl
+    except ImportError:
+        raise UnsupportedInput("这台电脑上无法独占安卓模拟器，暂不操作模拟器。") from None
+    path = DEVICE_LOCK_PATH if path is None else Path(path)
+    try:
+        handle = open(path, "a+b")
+    except OSError:
+        raise UnsupportedInput(f"无法打开安卓模拟器的设备锁 {path}，暂不操作模拟器。") from None
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise UnsupportedInput("另一个 MaaNikki 进程正在驱动安卓模拟器（MaaNikki 客户端，或另一个运行器），"
+                               "请等它结束后再运行。") from None
+    except OSError:
+        handle.close()
+        raise UnsupportedInput(f"无法锁定安卓模拟器的设备锁 {path}，暂不操作模拟器。") from None
+    return handle
+
+
+@contextmanager
+def exclusive_file_lock(path):
+    """Hold an exclusive lock on path across processes (byte 0 via msvcrt on Windows, flock elsewhere): the per-record
+    lock of the Android records (claim records, the 兑换码 record, the bell attempts). The old stack's
+    file_io.exclusive_file_lock, which upstream does not have."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        handle.seek(0, 2)
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+_DEVICE_INPUT = None
+_DEVICE_INPUT_INIT = threading.Lock()
+
+
+def android_user_stop(*, ask_tasker: bool = True) -> bool:
+    """Whether the user stopped this Android run (android.target.user_stop): consulted to end such a run quietly as
+    stopped, without a failure scene, an error message or a pause notice. (The old stack's version returned False
+    off the Android backend; this package runs only on it.)"""
+    from android.target import user_stop
+    return user_stop(ask_tasker=ask_tasker)
+
+
+def device_input() -> DeviceInputState:
+    global _DEVICE_INPUT
+    with _DEVICE_INPUT_INIT:
+        if _DEVICE_INPUT is None:
+            # Only a data directory MaaNikki chose: never the install directory a bare run would fall back to.
+            from android.paths import chosen_data_root
+            _DEVICE_INPUT = DeviceInputState(chosen_data_root())
+        return _DEVICE_INPUT
