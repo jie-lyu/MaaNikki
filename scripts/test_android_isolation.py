@@ -1,0 +1,379 @@
+"""An Android run stays inside agent/android and the upstream modules it explicitly allows (docs/android-on-upstream-
+design.md 2.2 and 2.3): python/python.exe -B scripts/test_android_isolation.py.
+
+- A child interpreter started the way agent/main.py hands an Adb run over (PI_CONTROLLER of type Adb) registers the
+  Android actions and drives the core paths with a fake controller: the read-only check (its main path and its
+  duplicate-login failure path), a refused desktop connection (risk R7), a named tap after a focus pause, a gesture
+  and a text input. Afterwards the upstream modules in sys.modules must be a subset of design 2.2(b)'s 18, and the
+  forbidden ones (desktop input, windows, HUDs, tasks, upstream's action wrapper, telemetry and statistics upload)
+  never appear.
+- AST checks over agent/android/**: upstream modules are imported only from the whitelist and only the whitelisted
+  names (design 2.2(c)); only runtime.py (and gesture.py's perform/lift, which AndroidRuntime.gesture calls) call a
+  controller's input methods; target.py's shell reads are the only other controller call; pipeline actions are run
+  only by AndroidRuntime's tap and swipe dispatch; the only task run is the message node.
+- No Android code touches upstream's telemetry or diagnostic upload.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENT = ROOT / "agent"
+ANDROID = AGENT / "android"
+
+# Design 2.2(b): the upstream modules an Android run may load (the closure of the allowed top-level imports).
+ALLOWED_MODULES = frozenset({
+    "account_state", "client_config", "diagnostics", "file_io", "game_view", "message_log", "navigation",
+    "navigation.camera", "navigation.frames", "navigation.geometry", "navigation.heading", "navigation.matching",
+    "navigation.models", "navigation.vision", "performance", "runtime_threads", "task_control", "vision",
+})
+# Upstream modules that must never be loaded by an Android run (design 2.2 and 2.3), telemetry and upload included.
+FORBIDDEN_MODULES = frozenset({
+    "macos_window", "navigation.controller", "navigation.session", "daily", "daily.runtime", "daily.redeem_codes",
+    "registration", "tall_window", "game_hud", "mouse_guard", "game_keys", "game_keys_reader", "overlay_style",
+    "start_game", "start_game_macos", "game_close", "game_close_macos", "action", "collection",
+    "collection.statistics", "navigation.telemetry", "navigation.gingerbread_pickup", "map_mask", "wardrobe",
+    "recognition", "adventure_report", "scheduling", "data_paths",
+})
+# Upstream's telemetry and diagnostic upload (agent side): never imported by Android code.
+TELEMETRY_MODULES = frozenset({"navigation.telemetry", "collection.statistics", "collection",
+                               "navigation.gingerbread_pickup"})
+# Design 2.2(c), the upstream names Android code may import, with what the port needed besides (game_view's frame
+# check and navigation.models' exceptions, both reached by the old Android code through task_control; listed in
+# docs/android-p2-method-map.md).
+ALLOWED_NAMES = {
+    "client_config": {"data_dir", "debug_dir", "parse_custom_param", "node_action_params"},
+    "diagnostics": {"save_image", "FailureEvidence"},
+    "message_log": {"write_message", "message_scope"},
+    "performance": {"action_profile", "measure", "count"},
+    "file_io": {"write_json"},
+    "account_state": {"game_day"},
+    "navigation.models": {"NavigationError", "GameWindowClosed", "maps", "load_route"},
+    "navigation.vision": {"Locator"},
+    "navigation.camera": {"camera_heading"},
+    "navigation.geometry": {"segment_distance"},
+    "task_control": {"task_time"},
+    "runtime_threads": {"configure_worker_threads", "cap_loaded_maafw_opencv", "start_parent_exit_watchdog"},
+    "game_view": {"require_game_frame", "GameFrameSizeError"},
+}
+
+
+def upstream_tops() -> set[str]:
+    """Top-level names of upstream's agent modules and packages (everything in agent/ but this work's)."""
+    names = {path.stem for path in AGENT.glob("*.py")}
+    names |= {path.name for path in AGENT.iterdir() if (path / "__init__.py").is_file()}
+    return names - {"android", "android_dispatch", "main"}
+
+
+def android_files():
+    return sorted(ANDROID.rglob("*.py"))
+
+
+CHILD = r"""
+import json, os, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+root, data = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(root / "agent"))
+sys.path.insert(0, str(root / "scripts"))
+os.environ["MAAFW_BINARY_PATH"] = str(root / "maafw")
+os.environ["MAANIKKI_DATA_DIR"] = str(data)
+os.environ["PI_CONTROLLER"] = json.dumps({"name": "nikki_android", "type": "Adb"})
+
+from android_dispatch import android_target
+assert android_target()
+import android.agent_main as agent_main
+with patch("maa.agent.agent_server.AgentServer.register_custom_action", return_value=True):
+    registered = agent_main.register_actions()
+    from android.registration import android_action
+
+import numpy as np
+from test_android_actions import Scripted  # a scripted recogniser (test helper; agent/android modules only)
+from test_android_backend import FOCUS_GAME, FOCUS_LAUNCHER, INFO, advancing_snapshots
+from android.target import AndroidTarget
+
+state = SimpleNamespace(screen=None, lost=0, sent=[], texts=[], messages=[], touches=[])
+
+
+class Job:
+    job_id = 1
+    status = SimpleNamespace(succeeded=True, pending=False, running=False)
+
+    def wait(self):
+        return SimpleNamespace(succeeded=True)
+
+
+class Controller:
+    def __init__(self, info):
+        self.info = info
+
+    def post_shell(self, command, timeout):
+        if "mCurrentFocus" in command:
+            focus = FOCUS_LAUNCHER if state.lost > 0 else FOCUS_GAME
+            state.lost -= 1
+            output = focus
+        elif "pidof" in command:
+            output = "4242\n__exit=0\n"
+        else:
+            output = None
+        return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=output is not None, get=lambda: output))
+
+    def post_screencap(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        return SimpleNamespace(wait=lambda: None, succeeded=True, get=lambda: frame)
+
+    def post_touch_down(self, x, y, contact, pressure):
+        state.touches.append("down")
+        return Job()
+
+    def post_touch_move(self, x, y, contact, pressure):
+        state.touches.append("move")
+        return Job()
+
+    def post_touch_up(self, contact):
+        state.touches.append("up")
+        return Job()
+
+    def post_input_text(self, text):
+        state.texts.append(text)
+        return Job()
+
+
+def context_for(info):
+    tasker = SimpleNamespace(controller=Controller(info), stopping=False, post_stop=Mock())
+    return SimpleNamespace(
+        tasker=tasker,
+        run_recognition=lambda node, image, override=None: state.screen(node, (override or {}).get(node)),
+        run_action_direct=lambda action, param: (state.sent.append(action), SimpleNamespace(success=True))[1],
+        run_task=lambda entry, override: state.messages.append(
+            (entry, override["MaaNikki_Daily_Message"]["focus"]["Node.Action.Starting"])))
+
+
+snapshots = advancing_snapshots()
+results = {"registered": registered}
+argv = SimpleNamespace(node_name="MaaNikki_Android_Check", task_detail=SimpleNamespace(task_id=1),
+                       custom_action_param="{}")
+with patch.object(AndroidTarget, "touch_snapshot", side_effect=lambda timeout_s=None: next(snapshots)), \
+        patch("time.sleep"):
+    check = sys.modules["android.check_action"].AndroidCheckAction
+    state.screen = Scripted(duck=True)
+    results["check"] = check().run(context_for(INFO), argv)
+    state.screen = Scripted(duplicate=True, duck=True)
+    results["check on the duplicate login"] = check().run(context_for(INFO), argv)
+    state.screen = Scripted(duck=True)
+    results["check on a desktop connection"] = check().run(context_for({"type": "win32", "hwnd": 1}), argv)
+
+    with patch("maa.agent.agent_server.AgentServer.register_custom_action", return_value=True):
+        @android_action("test.android_isolation.paths")
+        class Paths:
+            def run(self, context, argv):
+                from android import gesture, pages
+                from android.runtime import AndroidRuntime
+                rt = AndroidRuntime(context)
+                state.lost = 2  # the first capture finds the launcher in front: the session pauses
+                state.screen = Scripted(duck=True)
+                out = {"menu": rt.key("menu", 0)}
+                out["gesture"] = gesture.joystick_step(rt, rt.capture(), 270, 1, .2,
+                                                       not_after=time.monotonic() + 60)
+                out["text"] = pages.input_text_on_screen(rt, "ABC123", "a screen", lambda s, f, r: True)
+                return all(out.values()) and out
+    results["paths"] = Paths().run(context_for(INFO), SimpleNamespace(node_name="MaaNikki_Android_Paths",
+                                                                      task_detail=SimpleNamespace(task_id=2)))
+
+results["sent"] = state.sent
+results["touches"] = state.touches
+results["texts"] = state.texts
+results["messages"] = state.messages
+tops = set(json.loads(sys.argv[3]))
+results["upstream modules"] = sorted(name for name in sys.modules if name.split(".")[0] in tops)
+print(json.dumps(results))
+"""
+
+
+class ChildRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        data = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(data.cleanup)
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("PI_CONTROLLER", "MAANIKKI_DATA_DIR", "MAANIKKI_CONFIG_DIR")}
+        env["MAAFW_BINARY_PATH"] = str(ROOT / "maafw")
+        # -X utf8: -I ignores PYTHONUTF8, and Windows consoles default to cp1252 (the child prints ASCII JSON anyway).
+        result = subprocess.run(
+            [sys.executable, "-I", "-X", "utf8", "-B", "-c", CHILD, str(ROOT), data.name,
+             json.dumps(sorted(upstream_tops()))],
+            capture_output=True, text=True, encoding="utf-8", timeout=180, env=env, cwd=tempfile.gettempdir())
+        cls.result = result
+        lines = result.stdout.strip().splitlines()
+        cls.outcome = json.loads(lines[-1]) if result.returncode == 0 and lines else None
+
+    def setUp(self):
+        self.assertIsNotNone(self.outcome, self.result.stderr[-3000:])
+
+    def test_the_core_paths_ran(self):
+        self.assertEqual(self.outcome["registered"], ["android.check_action"])
+        self.assertIs(self.outcome["check"], True)
+        self.assertIs(self.outcome["check on the duplicate login"], False)
+        self.assertIs(self.outcome["check on a desktop connection"], False)
+        self.assertEqual(self.outcome["paths"], {"menu": True, "gesture": True, "text": True})
+        self.assertEqual(self.outcome["sent"], ["Click"])  # the duck: one tap, nothing from the checks
+        self.assertEqual(self.outcome["touches"], ["down", "move", "move", "move", "up"])  # the joystick
+        self.assertEqual(self.outcome["texts"], ["ABC123"])
+        notices = [text for _entry, text in self.outcome["messages"]]
+        # The first capture of the paths found the launcher in front: the session paused and resumed.
+        self.assertIn("游戏已离开前台，任务暂停；切回无限暖暖后自动继续。", notices)
+        self.assertIn("游戏已回到前台，任务继续。", notices)
+        self.assertTrue(any("当前连接不是安卓模拟器" in text for text in notices))  # the refused connection
+        self.assertEqual({entry for entry, _text in self.outcome["messages"]}, {"MaaNikki_Daily_Message"})
+
+    def test_only_the_allowed_upstream_modules_were_loaded(self):
+        loaded = set(self.outcome["upstream modules"])
+        self.assertTrue(loaded)  # the check did load some (it would be suspicious otherwise)
+        self.assertLessEqual(loaded, ALLOWED_MODULES, sorted(loaded - ALLOWED_MODULES))
+        self.assertEqual(loaded & FORBIDDEN_MODULES, set())
+        self.assertEqual({name for name in loaded if name.split(".")[0] in ("daily", "action", "collection")}, set())
+
+    def test_no_telemetry_or_upload_module_was_loaded(self):
+        self.assertEqual(set(self.outcome["upstream modules"]) & TELEMETRY_MODULES, set())
+
+
+def imports(path):
+    """(module, names or None for a plain import, line) of every import in ``path``, nested ones included."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name, None, node.lineno
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                yield "." * node.level + (node.module or ""), [a.name for a in node.names], node.lineno
+            else:
+                yield node.module, [alias.name for alias in node.names], node.lineno
+
+
+def calls(path):
+    """(attribute name, enclosing function name, first argument node, line) of every ``x.attr(...)`` call."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = []
+
+    def visit(node, function):
+        for child in ast.iter_child_nodes(node):
+            name = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else function
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute):
+                found.append((child.func.attr, function, child.args[0] if child.args else None, child.lineno))
+            visit(child, name)
+    visit(tree, None)
+    return found
+
+
+class StaticTests(unittest.TestCase):
+    def test_android_code_imports_only_whitelisted_upstream_modules_and_names(self):
+        tops = upstream_tops()
+        problems = []
+        for path in android_files():
+            for module, names, line in imports(path):
+                where = f"{path.relative_to(ROOT)}:{line}"
+                if module.startswith("."):
+                    problems.append(f"{where}: relative import {module}")
+                    continue
+                if module.split(".")[0] not in tops:
+                    continue  # this package, the standard library, maa, cv2, numpy
+                if names is None:
+                    problems.append(f"{where}: import {module} (only from-imports of whitelisted names)")
+                elif module not in ALLOWED_MODULES or module not in ALLOWED_NAMES:
+                    problems.append(f"{where}: from {module} import {names}")
+                else:
+                    extra = set(names) - ALLOWED_NAMES[module]
+                    if extra:
+                        problems.append(f"{where}: from {module} import {sorted(extra)}")
+        self.assertEqual(problems, [])
+
+    def test_no_android_code_imports_telemetry_or_upload(self):
+        problems = []
+        for path in android_files():
+            for module, names, line in imports(path):
+                if module in TELEMETRY_MODULES or module.split(".")[0] == "collection" or \
+                        any(module == m.rsplit(".", 1)[0] and n == m.rsplit(".", 1)[1] for n in names or ()
+                            for m in TELEMETRY_MODULES if "." in m):
+                    problems.append(f"{path.relative_to(ROOT)}:{line}: {module} {names}")
+            for attr, _function, _arg, line in calls(path):
+                if attr in ("upload", "record_route_telemetry", "summarize_route_telemetry", "flush_route_telemetry"):
+                    problems.append(f"{path.relative_to(ROOT)}:{line}: .{attr}(")
+        self.assertEqual(problems, [])
+
+    def test_only_the_runtime_sends_input_to_the_controller(self):
+        # Every post_* call in agent/android, by file and function. Input: only runtime.py (taps and swipes go through
+        # run_action_direct there; post_input_text in input_text; post_screencap in _capture) and gesture.py's perform
+        # (its step sender _send_steps) and lift, which AndroidRuntime.gesture calls. target.py's post_shell is the
+        # device read (focus, process, touch state), not input; post_stop is the tasker's (stopping the queue).
+        allowed = {
+            ("runtime.py", "post_input_text"): {"input_text"},
+            ("runtime.py", "post_screencap"): {"_capture"},
+            ("runtime.py", "post_stop"): {"_halt_unconfirmed"},
+            ("session.py", "post_stop"): {"validate_frame", "window_closed"},
+            ("gesture.py", "post_touch_down"): {"_send_steps"},
+            ("gesture.py", "post_touch_move"): {"_send_steps"},
+            ("gesture.py", "post_touch_up"): {"_send_steps", "post"},  # lift's inner post()
+            ("target.py", "post_shell"): {"_shell"},
+        }
+        seen = {}
+        for path in android_files():
+            for attr, function, _arg, line in calls(path):
+                if attr.startswith("post_"):
+                    seen.setdefault((path.name, attr), set()).add(function)
+        self.assertEqual(seen, allowed)
+        # gesture.py's senders are reached only from perform and lift.
+        source = (ANDROID / "gesture.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        self.assertIn("_send_steps", {n.func.id for n in ast.walk(functions["perform"])
+                                      if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)})
+        self.assertIn("post", {n.name for n in ast.walk(functions["lift"]) if isinstance(n, ast.FunctionDef)})
+        callers = {name for name, node in functions.items()
+                   if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_send_steps"
+                          for n in ast.walk(node))}
+        self.assertEqual(callers, {"perform"})
+        # perform and lift are reached from AndroidRuntime only: no other module imports them or calls
+        # gesture.perform / gesture.lift (gesture.py itself calls lift from perform).
+        importers = {path.name for path in android_files() for module, names, _l in imports(path)
+                     if module == "android.gesture" and set(names or ()) & {"perform", "lift", "_send_steps"}}
+        self.assertEqual(importers, {"runtime.py"})
+        attribute_users = {path.name for path in android_files() for attr, _f, _a, _l in calls(path)
+                           if attr in ("perform", "lift", "_send_steps")}
+        self.assertEqual(attribute_users, set())
+
+    def test_pipeline_actions_run_only_in_the_tap_dispatch_and_only_the_message_node_runs(self):
+        problems = []
+        for path in android_files():
+            for attr, function, arg, line in calls(path):
+                where = f"{path.relative_to(ROOT)}:{line}"
+                if attr in ("run_action", "run_action_direct") and not (
+                        path.name == "runtime.py" and function == "_android_dispatch" and attr == "run_action_direct"):
+                    problems.append(f"{where}: {attr} in {function}")
+                if attr == "run_task" and not (isinstance(arg, ast.Constant) and arg.value == "MaaNikki_Daily_Message"):
+                    problems.append(f"{where}: run_task in {function}")
+                if attr in ("clone",):
+                    problems.append(f"{where}: {attr}")
+        self.assertEqual(problems, [])
+
+    def test_upstreams_foreground_input_and_task_session_are_never_named(self):
+        for path in android_files():
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} | \
+                {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+            with self.subTest(path=path.name):
+                self.assertFalse(names & {"ForegroundInput", "BackgroundInput", "task_session", "agent_action",
+                                          "unhover", "ensure_hud"})
+
+
+if __name__ == "__main__":
+    unittest.main()
