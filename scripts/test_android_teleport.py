@@ -82,6 +82,10 @@ def rows(*items):
 MISS = SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[])
 
 
+def Row(text, box, score=0.99):
+    return SimpleNamespace(text=text, box=box, score=score)
+
+
 def card_of(*texts):
     return teleport.card_state(lambda node, override=None: rows(*[(t, [1030, 130 + 30 * i, 120, 24])
                                                                   for i, t in enumerate(texts)])
@@ -398,6 +402,12 @@ class Game:
         if where == "wrong panel":
             where, self.shown_title = "panel", "星梦群屿·海滩"
         frame = Frame(view=self.view, zoom=None if where == "panel" else self.zoom, where=where)
+        if where == "banner":  # 3.0's arrival banner (the destination's name, top centre) over the HUD
+            banner = Row(MAIN["name"], [556, 141, 168, 28])
+            result = SimpleNamespace(hit=True, box=banner.box, best_result=banner, filtered_results=[banner],
+                                     all_results=[banner])
+            # (stub_classify refuses it as text beyond the HUD, as the real classify does)
+            return PROMPT_HUD, frame, lambda node, override=None: result if node == move.SCREEN_TEXT else MISS
         if where in ("hud", "prompt", "tracker prompt"):
             return {"hud": HUD, "prompt": PROMPT_HUD, "tracker prompt": TRACKER_PROMPT_HUD}[where], frame, \
                 lambda node, override=None: MISS
@@ -563,6 +573,32 @@ class LoadingScreenTests(unittest.TestCase):
         for label, rows in cases.items():
             with self.subTest(label):
                 self.assertEqual(self.text(*rows), "prompt")
+
+
+class ArrivalBannerTests(unittest.TestCase):
+    def banner(self, *rows, destination="星梦群屿·主岛"):
+        result = SimpleNamespace(hit=True, box=rows[0][1], best_result=None,
+                                 filtered_results=[Row(t, b) for t, b in rows], all_results=[Row(t, b) for t, b in rows])
+        return teleport.arrival_banner(lambda node, override=None: result, destination)
+
+    def test_the_destinations_name_centred_at_the_top_is_the_arrival_banner(self):
+        # 12-06 00:02, the arrival on 星梦群屿·主岛 (with 大喵's bell remark under it)
+        remark = (("大喵", [609, 504, 60, 36]), ("暖暖，星之铃似乎在闪烁呢！摇动它试试吧？", [398, 555, 468, 31]))
+        self.assertTrue(self.banner(("星梦群屿·主岛", [556, 141, 168, 28]), *remark))
+        self.assertTrue(self.banner(("无界枢纽", [590, 141, 100, 28]), destination="无界枢纽"))
+        for rows in ((("无界枢纽", [590, 141, 100, 28]),),  # another point's name
+                     (("星梦群屿·主岛", [200, 141, 168, 28]),),  # out of the zone
+                     (("星梦群屿·主岛", [450, 141, 168, 28]),),  # in the zone, off centre
+                     (("星梦群屿·主岛", [556, 300, 168, 28]),),  # too low
+                     (("前往星梦群屿·主岛", [540, 141, 200, 28]),)):  # not exactly the name
+            with self.subTest(rows=rows):
+                self.assertFalse(self.banner(*rows))
+
+    def test_the_arrival_wait_waits_through_it(self):
+        game = Game(zoom="max", view=(1394.5, 1010.4), after_teleport=("loading", "banner", "hud"))
+        result, _rt, error = transport(game)
+        self.assertIsNone(error)
+        self.assertEqual(result, (MAIN["x"], MAIN["y"]))
 
 
 class ConfirmMinimapTests(unittest.TestCase):

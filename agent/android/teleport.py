@@ -1308,7 +1308,9 @@ class Teleport:
             if look is None:
                 return None
             elapsed = time.monotonic() - start
-            if look.state == "hud":
+            if look.state == "hud" and destination is not None and arrival_banner(look.recognize, destination):
+                pass  # the arrival's place-name banner over the HUD: waited through, nothing decided on this frame
+            elif look.state == "hud":
                 if self.hud_verdict(look, what) == "ok":
                     return look
             elif look.state in ("map", "panel") and destination is not None and elapsed <= MAP_LINGER:
@@ -1456,6 +1458,28 @@ LOADING_PERCENT_ZONE = (1150, 600, 1275, 670)
 LOADING_PERCENT = re.compile(r"\d{1,3}\s*[%％]")
 LOADING_GLYPH_ZONE = (1150, 520, 1275, 625)
 LOADING_GLYPH = re.compile(r"[0-9A-Za-z]{1,2}")
+
+
+# Game 3.0's place-name banner on arriving by 传送 (12-06 00:02, 星梦群屿·主岛: 「星梦群屿·主岛」 [556,141,168,28] over the
+# HUD, with 大喵's bell remark under it; gone a few seconds later).
+ARRIVAL_BANNER_ZONE = (440, 110, 840, 200)  # x0, y0, x1, y1: the banner row inside, its centre within 40 px of x 640
+
+
+def arrival_banner(recognize, destination) -> bool:
+    """A HUD frame showing the arrival's place-name banner: a full-OCR row outside the HUD's text regions reading
+    exactly ``destination`` (point_name), inside ARRIVAL_BANNER_ZONE and centred on the screen. Such a frame is waited
+    through (Teleport.await_hud), never decided on; what else it shows is judged on the next frames."""
+    from android.move import SCREEN_TEXT, read_rows
+    result = recognize(SCREEN_TEXT)
+    if result is None:
+        return False
+    x0, y0, x1, y1 = ARRIVAL_BANNER_ZONE
+    for text, box in read_rows(result).outside:
+        x, y, w, h = box
+        if point_name(text) == point_name(destination) and x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1 \
+                and abs(x + w / 2 - 640) <= 40:
+            return True
+    return False
 
 
 def loading_screen(rows) -> bool:
