@@ -1556,6 +1556,9 @@ class GuardedTapTests(unittest.TestCase):
                                     ("guard", probe.REALM_GUARD)),
             "the cost line with more": (dict(change={"cost": ("消耗40活跃能量，领取奖励1次钻石", [496, 422, 293, 28])}),
                                         ("guard", probe.REALM_GUARD)),
+            # Codex p8-unit1-r1, 7: a second, different cost line by the first: neither is skipped
+            "two cost lines": (dict(blocks=[("消耗80活跃能量，领取奖励2次", [496, 440, 293, 28])]),
+                               ("guard", probe.REALM_GUARD)),
             "开始挑战 near": (dict(blocks=[("开始挑战", near)]), ("guard", probe.REALM_GUARD)),
             "补充能量 near": (dict(blocks=[("补充活跃能量", near)]), ("guard", probe.REALM_GUARD)),
         }, ("取消", "试炼奖励", "注入", "开始挑战", "消耗", "购买", "补充", "提示"))

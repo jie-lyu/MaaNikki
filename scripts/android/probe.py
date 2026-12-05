@@ -1351,12 +1351,13 @@ DIALOG_BUTTON = re.compile("^(取消|确认|确定)$")
 # 「试炼奖励」, the line 「注入活跃能量换取试炼奖励」 under it, 「换取次数」 with a |< - 1 + >| stepper, the cost line
 # 「消耗40活跃能量，领取奖励1次」, then 「取消」 at the lower left and the commit button 「注入活跃能量」 (a 「2倍」 badge
 # above its right end) on one row; the 祝福闪光幻境 page beneath, dimmed, still reads. The commit button is not 确认.
-# --realm-cancel takes it only when it identifies itself (orchestrator 12-06 00:4x): each TRIAL_ROWS text read exactly
+# --realm-cancel takes it only when it identifies itself (orchestrator, 12-06 after the first attempt): each TRIAL_ROWS text read exactly
 # once, every box of it within TRIAL_TOLERANCE of its place; no other row anywhere holding a dialog's title or button
 # wording (TRIAL_OTHER: a second dialog or button row); the tap point (取消's centre) at least REALM_CONFIRM_CLEAR from
 # the commit button's every box and from any 「N倍」 badge; the buttons on one row. The quit dialog counts only by its
 # own title here (foreign_layer's quit_by_title): its 取消 node alone matched this dialog's 取消 and refused the first
-# attempt. The guard around 取消 ignores the cost line only as exactly TRIAL_COST at its place (33 px above 取消).
+# attempt. The guard around 取消 ignores the cost line only as exactly TRIAL_COST at its place (33 px above 取消), and only when no second
+# line reads as TRIAL_COST (Codex p8-unit1-r1, 7).
 TRIAL_TITLE, TRIAL_LINE, TRIAL_CANCEL, TRIAL_COMMIT = "试炼奖励", "注入活跃能量换取试炼奖励", "取消", "注入活跃能量"
 TRIAL_ROWS = {TRIAL_TITLE: (581, 163, 116, 35), TRIAL_LINE: (482, 225, 304, 28), TRIAL_CANCEL: (446, 483, 72, 41),
               TRIAL_COMMIT: (697, 483, 188, 37)}
@@ -1918,8 +1919,9 @@ def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str |
     for row in rows:
         if TRIAL_BADGE.match(row[0]) and any(_box_distance(point, box) < REALM_CONFIRM_CLEAR for box in row[2]):
             return None, f"a badge lies within {REALM_CONFIRM_CLEAR} px of the tap point", None
-    guarded = [row for row in rows if not (TRIAL_COST.match(row[0])
-                                           and all(_trial_at(box, TRIAL_COST_PLACE) for box in row[2]))]
+    costs = [row for row in rows if TRIAL_COST.match(row[0])]  # skipped only when it is the one cost line, in place
+    skip = costs[0] if len(costs) == 1 and all(_trial_at(box, TRIAL_COST_PLACE) for box in costs[0][2]) else None
+    guarded = [row for row in rows if row is not skip]
     guard = None
     for box in found[TRIAL_CANCEL][2]:
         guard = guard or guard_label(m.pages._forbidden_near(recognize, box))
@@ -3046,8 +3048,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="blank space on the shared 恭喜获得 reward layer (its title and hint recognised, no text "
                             "near the point)")
     group.add_argument("--realm-cancel", action="store_true",
-                       help="the quick challenge dialog's 取消: 取消 and 确认/确定 each read once on one row, 确认 at "
-                            f"least {REALM_CONFIRM_CLEAR} px from the tap, no realm or forbidden word near it")
+                       help="the 试炼奖励 dialog's 取消 (what 快速挑战 opens): its title, line, 取消 and 注入活跃能量 each "
+                            f"read once at their places, no other dialog wording, 注入活跃能量 and any badge at least "
+                            f"{REALM_CONFIRM_CLEAR} px from the tap, no realm or forbidden word near it")
     p.add_argument("--point", type=parse_point, help="X,Y for --reward: one of the tasks' dismissal points, 600,705 "
                                                      "(redeem, the default), 800,705 (daily), 480,660 (monthly)")
     p.set_defaults(func=cmd_layertap)
