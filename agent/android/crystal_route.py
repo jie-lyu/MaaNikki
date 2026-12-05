@@ -325,6 +325,9 @@ class Run:
         route = load_route(RESOURCE_ROOT / "resource", ROUTE)
         if route is None or route.map_id != MAP_ID:
             raise NavigationError("读不出 3 号星光结晶路线，没有开始。")
+        from android.move import FLOAT_REFUSAL, float_jumps, route_goals
+        if float_jumps(route_goals(route)):  # the walk would refuse them: no map, bell or teleport before that
+            raise NavigationError(FLOAT_REFUSAL)
         island = checkpoint((route.document.get("teleport") or {}).get("name", ""))
         hub = checkpoint(HUB)
         if not self.identify_account():

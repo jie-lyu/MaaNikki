@@ -1350,6 +1350,7 @@ class Game30HudTests(unittest.TestCase):
             "distance far below": (name, wrap, ("8940米", [129, 290, 81, 24])),
             "distance shifted right": (name, wrap, ("8940米", [160, 275, 81, 24])),
             "first line short of the wrap width": (("·前往银岸沙滩了解", [132, 228, 160, 26]), wrap, distance),
+            "first line past the wrap width": (("·前往银岸沙滩了解大喵的神秘", [132, 228, 300, 26]), wrap, distance),
             "second line indented": (name, ("计划", [170, 251, 52, 25]), distance),
             "second line apart": (name, ("计划", [130, 262, 52, 25]), distance),
             "three name lines": (name, wrap, ("银岸", [130, 262, 52, 13]), ("8940米", [129, 286, 81, 13])),
@@ -1371,8 +1372,11 @@ class Game30HudTests(unittest.TestCase):
                              ("·点击前往银岸沙滩了解大喵神秘", 8940)):
             with self.subTest(name=name, metres=metres):
                 self.assertEqual(start_rule(verdict_with(*HUD_30, *bar(name, metres)))[0], "stop")
-        # the word anywhere else on the frame: not the HUD
+        # the word anywhere else on the frame: not the HUD, also as a known companion's remark (round 1, finding 5)
         self.assertEqual(verdict_with(*HUD_30, *BAR_30, ("前往银岸沙滩", [520, 560, 200, 28])).kind, "other")
+        self.assertEqual(verdict_with(*HUD_30, *BAR_30, *WIND).kind, "narration")  # the same remark without the word
+        remark = (WIND[0], ("我们前往银岸沙滩吧", [446, 557, 374, 30]))
+        self.assertEqual(verdict_with(*HUD_30, *BAR_30, *remark).kind, "other")
         # the 12-01 bar: 「与梅琳和爱斯黛拉对话」 alone (no distance) stays refused off 星海 and for its word on 星海
         v = verdict_with(*HUD_30, ("与梅琳和爱斯黛拉对话", [144, 232, 177, 19]))
         self.assertEqual((start_rule(v)[0], start_rule(v, "starsea")[0]), ("stop", "stop"))
@@ -1413,6 +1417,19 @@ class Game30WalkTests(unittest.TestCase):
         walk, io = self._walker([8943 - 20 * n for n in range(10)])
         self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
 
+    def test_narration_and_misread_frames_keep_the_distance_for_the_checks(self):
+        # Round 1, finding 1: a distance read on a narration or misread frame counts.
+        v = verdict_with(*HUD_30, *BAR_30, *WIND)
+        self.assertEqual((v.kind, v.quest_distance), ("narration", 8940))
+        self.assertEqual(start_rule(v)[0], "wait")  # an ambient remark over a far bar is waited through
+        v = verdict_with(*HUD_30, ("限时", [657, 47, 27, 13]), *BAR_30)
+        self.assertEqual((v.kind, v.quest_distance), ("misread", 8940))
+        walk, io = self._walker([8943, 199, 8943], kinds=["hud", "narration", "hud"])
+        result = walk.walk([Goal(0, -30)], (0, 0), 60)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
+        walk, io = self._walker([8943, 8900, 8943], kinds=["hud", "narration", "hud"])
+        self.assertEqual(walk.walk([Goal(0, -30)], (0, 0), 60).outcome, "screen")
+
     def test_a_touch_pair_on_the_open_world_stops_without_the_distance(self):
         shape = move.Shape(BAR_NAME_30, (), False, 8943)
         obs = Observation(Frame(2, (0, 0)), "hud", 0.0, regions=(BAR_NAME_30, "#"), quest_distance=None)
@@ -1449,6 +1466,7 @@ class JumpModeTests(unittest.TestCase):
                     self.assertTrue(all(step["jump_at"] is None for step in io.steps))
         walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
         self.assertTrue(walk.walk([Goal(0, -3, jump=True, jump_mode="single"), Goal(0, -6)], (0, 0), 60).ok)
+        self.assertEqual(io.steps[0]["jump_at"], move.JUMP_AT_S)  # the single hop goes out (round 1, finding 8)
 
 
 def _frame(name):

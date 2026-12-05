@@ -382,8 +382,9 @@ class HudIo:
     """move.RuntimeIo stand-in: each observation a HUD frame of ``kinds`` (then clean HUD frames), stamped with the
     (patched) clock; ``regions``: the tracker each shows."""
 
-    def __init__(self, kinds=(), regions=None, prompts=None, name_only=None, fragments=None):
+    def __init__(self, kinds=(), regions=None, prompts=None, name_only=None, fragments=None, distances=None):
         self.kinds, self.regions, self.prompts = list(kinds), list(regions or []), list(prompts or [])
+        self.distances = list(distances or [])  # Verdict.quest_distance per frame (default None)
         self.fragments = list(fragments or [])
         self.name_only = list(name_only or [])  # per frame; default: a name-only tracker shows its evidence
         self.frames = []
@@ -394,13 +395,14 @@ class HudIo:
         region = self.regions.pop(0) if self.regions else ("登上鸣鸣列车", "#")
         prompts = self.prompts.pop(0) if self.prompts else ()
         fragments = self.fragments.pop(0) if self.fragments else ()
+        distance = self.distances.pop(0) if self.distances else None
         evidence = self.name_only.pop(0) if self.name_only else region == ("登上鸣鸣列车",)
         frame = Frame(view=None, zoom=None, where="hud", index=len(self.frames))
         self.frames.append(frame)
         return move.Observation(frame, kind, time.monotonic(), "提示" if kind != "hud" else "", regions=region,
                                 blocks=(("labels", 600, 1270, 75, False),),
                                 name_only=kind in move.MOVE_KINDS and evidence, prompts=prompts,
-                                fragments=fragments)
+                                fragments=fragments, quest_distance=distance)
 
 
 READER = SimpleNamespace(present=lambda frame: True)
@@ -583,6 +585,29 @@ class TeleportFlowTests(unittest.TestCase):
         result, _rt, error = transport(game, io=HudIo(kinds=["narration", "narration"]))
         self.assertIsNone(error)  # an ambient remark is waited through
         self.assertEqual(game.taps[0], "minimap")
+
+    def test_a_far_quest_bar_pair_keeps_its_distance_across_a_restart(self):
+        # P7 walk review round 1, finding 2: the far bar's distance (move.Shape.distance) is read on both frames and
+        # never jumps, also across a pair restarted by a blank confirmation.
+        bar = ("前往银岸沙滩了解大喵的神秘计划", "#")
+        cases = (
+            (["hud", "blank", "hud", "hud"], [8943, None, 8791, 8791], False),  # a jump across the restart
+            (["hud", "hud"], [8943, None], False),  # no distance on the confirming frame
+            (["hud", "hud"], [8943, 8800], False),  # a jump between the two frames
+            (["hud", "blank", "hud", "hud"], [8943, None, 8942, 8942], True),
+            (["hud", "hud"], [8943, 8943], True),
+        )
+        for kinds, distances, taps in cases:
+            with self.subTest(kinds=kinds, distances=distances):
+                game = Game()
+                io = HudIo(kinds=kinds, regions=[bar] * len(kinds), distances=distances)
+                _result, _rt, error = transport(game, io=io)
+                if taps:
+                    self.assertIsNone(error)
+                    self.assertEqual(game.taps[0], "minimap")
+                else:
+                    self.assertIsInstance(error, Stop)
+                    self.assertEqual(game.taps, [])
 
     def test_the_confirmations_expiry_reaches_the_dispatch(self):
         # Review round 2, finding 3: every map input carries its confirming frame's expiry (_not_after); one that
@@ -875,7 +900,9 @@ SAFE_NOON = __import__("datetime").datetime(2026, 11, 26, 4, 0, tzinfo=__import_
 
 
 def route_run(cards, *, outcome="arrived", ring=True, record=None, leave=True, user_stop=False,
-              stop_after_walk=False, clock=None, identify=None):
+              stop_after_walk=False, clock=None, identify=None, floats=False):
+    """crystal_route.run on route 3 with the map, the bell and the walk faked. Route 3's jump points are float jumps
+    (upstream ed0bb0b2), which the run refuses up front; ``floats`` False counts none, to test the flow after that."""
     rt = SimpleNamespace(stopped=False, logs=[], _frame_still_valid=Mock(return_value=True),
                          pause=Mock(return_value=True), diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3)
     rt.log = lambda text, detail=False: rt.logs.append(text)
@@ -901,7 +928,8 @@ def route_run(cards, *, outcome="arrived", ring=True, record=None, leave=True, u
     with patch.object(crystal_route.Run, "ring", fake_ring), patch.object(crystal_route.Run, "walk", fake_walk), \
             patch("android.device.android_user_stop", side_effect=lambda *a, **k: published()), \
             patch.object(crystal_route, "now_utc", side_effect=lambda: next(times) if times else SAFE_NOON), \
-            patch.object(crystal_route, "Run", side_effect=lambda rt_: run), reports(rt):
+            patch.object(crystal_route, "Run", side_effect=lambda rt_: run), reports(rt), \
+            (contextlib.nullcontext() if floats else patch("android.move.float_jumps", return_value=0)):
         result = crystal_route.run(rt, {"kind": "android_crystal_route"})
     return result, rt, run.map.calls, [name for name, _day in rings]
 
@@ -921,6 +949,13 @@ RUNG9 = Card("rung", 9, ((3, 1), (30, 9), (100, 3)))
 
 
 class RouteTests(unittest.TestCase):
+    def test_route_3s_float_jumps_refuse_before_the_account_the_map_or_the_bell(self):
+        # P7 walk review round 1, finding 3: the walk would refuse them, so nothing is sent before that.
+        result, rt, calls, rings = route_run([Card("not_rung"), RUNG4, RUNG9], floats=True)
+        self.assertFalse(result)
+        self.assertEqual((calls, rings), ([], []))
+        self.assertTrue(any("漂浮跳" in text for text in rt.logs), rt.logs)
+
     def test_not_rung_hub_bell_then_the_route(self):
         result, rt, calls, rings = route_run([Card("not_rung"), RUNG4, RUNG9])
         self.assertTrue(result, rt.logs)

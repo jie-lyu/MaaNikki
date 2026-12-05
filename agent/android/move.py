@@ -296,9 +296,8 @@ class Walker:
             raise Halt(WalkResult("refused", "起点或目标的坐标无效，没有开始移动。"))
         if not self.reader.within(*hint) or not all(self.reader.within(g.x, g.y) for g in goals):
             raise Halt(WalkResult("refused", "起点或目标的坐标在地图之外，没有开始移动。"))
-        if self.allow_jump and any(goal.jump and goal.jump_mode == "float" for goal in goals):
-            raise Halt(WalkResult("refused", "路线上有要「漂浮跳」的点（上游 3.0 的连按跳跃），安卓模拟器上只能单跳一次，"
-                                             "还没有验证单跳能不能过去，没有开始移动。"))
+        if self.allow_jump and float_jumps(goals):
+            raise Halt(WalkResult("refused", FLOAT_REFUSAL))
         if any(goal.action == "bell" for goal in goals) and not self.allow_bell:
             raise Halt(WalkResult("refused", "路线上有按铃的点，按铃在安卓模拟器上还没有开放，没有开始移动。"))
         if self.leash is not None and any(_distance((g.x, g.y), self.leash[:2]) > self.leash[2] for g in goals):
@@ -850,7 +849,7 @@ TRACKER_DISTANCE = "#"  # how a distance row appears in Verdict.regions
 # 2.11 (one line): name x0 ~140, y0 ~231; distance x0 129-146, its top ~1 px below the name's bottom.
 BAR_NAME_X0 = (120, 152)
 BAR_NAME_Y0 = (222, 242)
-BAR_WRAP_RIGHT = 360  # a first line ends at least here when the name wraps (seen 373-376)
+BAR_WRAP_RIGHT = (360, 392)  # a wrapped name's first line ends within this (seen 373-376)
 BAR_WRAP_X0 = 14  # the second line's left edge within this of the first's
 BAR_LINE_GAP = (-8, 6)  # a line's top minus the line above's bottom (seen: wrap -4..-1, distance -1..+1)
 BAR_DISTANCE_X0 = (-18, 14)  # the distance line's left edge minus the first name line's (seen -14..+6)
@@ -1298,7 +1297,8 @@ def quest_bar(tracker):
     first, last, distance = names[0][3], names[-1][3], distances[0][3]
     if not (BAR_NAME_X0[0] <= first[0] <= BAR_NAME_X0[1] and BAR_NAME_Y0[0] <= first[1] <= BAR_NAME_Y0[1]):
         return None
-    if len(names) == 2 and not (first[0] + first[2] >= BAR_WRAP_RIGHT and abs(last[0] - first[0]) <= BAR_WRAP_X0
+    if len(names) == 2 and not (BAR_WRAP_RIGHT[0] <= first[0] + first[2] <= BAR_WRAP_RIGHT[1]
+                                and abs(last[0] - first[0]) <= BAR_WRAP_X0
                                 and BAR_LINE_GAP[0] <= last[1] - (first[1] + first[3]) <= BAR_LINE_GAP[1]):
         return None
     if not (BAR_DISTANCE_X0[0] <= distance[0] - first[0] <= BAR_DISTANCE_X0[1]
@@ -1559,9 +1559,11 @@ def classify(screen, recognize, frame=None) -> Verdict:
             return Verdict("other", "交互提示之外还有别的文字（可能是旁白、提示、横幅或按钮）", regions, blocks)
     if rows.outside:
         why = narration_verdict(rows.outside) if not rows.misread else "大世界的界面文字读错了，同时还有别的文字"
-        return Verdict("narration", "", regions, blocks) if not why else Verdict("other", why, regions, blocks)
-    if rows.misread:
-        return Verdict("misread", "大世界常驻界面的文字没有按原样读出", regions, blocks)
+        return Verdict("narration", "", regions, blocks, quest_distance=rows.quest_distance) if not why \
+            else Verdict("other", why, regions, blocks)
+    if rows.misread:  # the distance read on it still counts for the far-bar checks (later_frame_rule)
+        return Verdict("misread", "大世界常驻界面的文字没有按原样读出", regions, blocks,
+                       quest_distance=rows.quest_distance)
     return Verdict("hud_prompt" if prompts else "hud", "", regions, blocks, name_only_tracker(rows, frame), prompts,
                    rows.fragments, rows.quest_distance)
 
@@ -1640,6 +1642,15 @@ def walk_to(rt, map_id: str, target, hint, *, radius: float = ARRIVAL_U, timeout
     from android.minimap import MinimapReader
     walker = Walker(RuntimeIo(rt), MinimapReader(map_id), map_id=map_id, **options)
     return walker.walk([Goal(float(target[0]), float(target[1]), float(radius))], hint, timeout)
+
+
+FLOAT_REFUSAL = ("路线上有要「漂浮跳」的点（上游 3.0 的连按跳跃），安卓模拟器上只能单跳一次，还没有验证单跳能不能过去，"
+                 "没有开始移动。")
+
+
+def float_jumps(goals) -> int:
+    """How many of ``goals`` are jump points asking for a float jump (Goal.jump_mode), which the phone cannot do."""
+    return sum(1 for goal in goals if goal.jump and goal.jump_mode == "float")
 
 
 def route_goals(route) -> list[Goal]:

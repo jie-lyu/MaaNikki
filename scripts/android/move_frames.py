@@ -151,10 +151,11 @@ def shown(path: Path) -> str:
 
 
 def given_frames(paths):
-    """The PNG files among ``paths`` and every PNG under its directories (not in a view/ folder), sorted per entry."""
+    """The PNG files among ``paths`` and every PNG under its directories (not in a view/ folder), unsorted: the
+    replay guard's collect bounds and sorts them."""
     for path in paths:
         if path.is_dir():
-            yield from sorted(p for p in path.rglob("*.png") if "view" not in p.relative_to(path).parts)
+            yield from (p for p in path.rglob("*.png") if "view" not in p.relative_to(path).parts)  # collect sorts
         else:
             yield path
 

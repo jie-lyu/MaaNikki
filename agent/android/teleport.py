@@ -749,13 +749,18 @@ class Teleport:
         misread included: a touch is never decided on its recapture). ``locate(obs)`` returns the target box (raising
         Stop or GuardRefusal itself). Returns ``(first, second, target)``, the target as found on the second. None
         when the run stopped."""
-        from android.move import MOVE_KINDS, NARRATION_MAX_S, later_frame_rule
-        start = time.monotonic()
+        from android.move import MOVE_KINDS, NARRATION_MAX_S, QUEST_DISTANCE_STEP_M, later_frame_rule
+        start, last_distance = time.monotonic(), None  # a far quest bar's distance, kept across restarts of the pair
         while not self.rt.stopped:
             found = self.clean_hud(what, map_id, disc, map_unknown_ok=map_unknown_ok, contact=contact)
             if found is None:
                 return None
             first, shape = found
+            if shape.distance is not None and last_distance is not None \
+                    and abs(shape.distance - last_distance) > QUEST_DISTANCE_STEP_M:
+                raise Stop(f"要{what}时任务栏的距离跳变了（可能换了任务，或读错了），没有点", [first.frame])
+            if shape.distance is not None:
+                last_distance = shape.distance
             target = locate(first)
             second = self.io.observe()
             if second is None:
@@ -763,6 +768,8 @@ class Teleport:
             verdict, reason = later_frame_rule(second, self.reader, shape)
             if verdict == "stop":
                 raise Stop(f"确认{what}时画面变了（{reason}）", [second.frame])
+            if shape.distance is not None and getattr(second, "quest_distance", None) is not None:
+                last_distance = second.quest_distance
             if second.kind in ("narration", "blank"):
                 if time.monotonic() - start >= NARRATION_MAX_S:
                     raise Stop(f"确认{what}时旁白一直没有消失，没有点", [second.frame])
