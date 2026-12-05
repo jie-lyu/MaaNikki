@@ -227,7 +227,7 @@ class MailboxTests(unittest.TestCase):
     def menu(self):
         return page("美鸭梨"), self.MENU_NODES
 
-    def play(self, frames, told="binding", on_click=None):
+    def play(self, frames, told="binding", on_click=None, user_stop=lambda: False):
         """mailbox.run on ``frames``; ``told``: what the account check at the start gives (a Binding by default);
         the data folder is a fresh temporary one (self.root), kept across plays of one test."""
         from android import account
@@ -245,7 +245,7 @@ class MailboxTests(unittest.TestCase):
                 on_click(target)
                 return original(name, target, source_frame, **fields)
             rt.action = action
-        with scripted(rt), patch("android.device.android_user_stop", return_value=False), \
+        with scripted(rt), patch("android.device.android_user_stop", side_effect=lambda **_: user_stop()), \
                 patch.object(mailbox, "tell_account", return_value=told), \
                 patch.object(mailbox, "data_root", return_value=self.root), \
                 patch.object(mailbox, "sent_inputs", side_effect=lambda: len(rt.clicks)):
@@ -322,9 +322,54 @@ class MailboxTests(unittest.TestCase):
                 self.assertEqual(len(rt.clicks), taps)  # the duck and the envelope: no back arrow, no claim
                 self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
 
+    def test_a_contradiction_on_the_way_back_keeps_the_record(self):
+        # Codex p7-mail r2, findings 1 and 4: a lit first look on the way back, a mail frame without the label, or a
+        # page that is not exactly 美鸭梨 stops with that frame; the record stays.
+        grey, lit = self.mail("disabled"), self.mail("enabled")
+        unlabelled = (grey[0], dict(ARROW), grey[2])
+        dig_page = (page("美鸭梨挖掘"), ARROW)
+        for name, back in (("lit look", [lit, grey, grey]), ("no label", [grey, unlabelled, grey]),
+                           ("dig page", [grey, grey, grey, dig_page])):
+            with self.subTest(name):
+                self.lit_run([lit] * 7)
+                result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey] + back
+                                       + [self.menu(), (HUD, {})])
+                self.assertFalse(result)
+                self.assertNotIn(self.CLAIM, self.taps(rt))
+                self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+                self.assertFalse(any("没有可领取" in line for line in rt.logs), rt.logs)
+
+    def test_a_reward_layer_on_the_duck_or_envelope_tap_frames_sends_nothing(self):
+        # Codex p7-mail r2, finding 2: the layer over a HUD or menu that still reads, on the confirming frame only.
+        layer = {mailbox.LAYER_TITLE: hit([560, 160, 160, 40], "恭喜获得")}
+        hud_layer = (HUD, layer)
+        result, rt = self.play([(HUD, {}), (HUD, {}), (HUD, {}), hud_layer, (HUD, {})])
+        self.assertFalse(result)
+        self.assertEqual(rt.clicks, [])
+        menu_layer = (page("美鸭梨"), {**self.MENU_NODES, **layer})
+        result, rt = self.play(DUCK + [self.menu(), self.menu(), menu_layer, self.menu()])
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58)])
+
+    def test_a_stop_published_on_the_grey_path_neither_clears_nor_reports(self):
+        # Codex p7-mail r2, finding 3: no "nothing to claim" and no clearing after a published stop.
+        self.lit_run([self.mail("enabled")] * 7)
+        grey = self.mail("disabled")
+        published = []  # the stop is published with the mail page's back arrow, before the HUD is reached
+
+        def publish(target):
+            if tuple(target) == (37, 22, 40, 40):
+                published.append(True)
+        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey, grey, grey, grey,
+                                       self.menu(), self.menu(), self.menu(), (HUD, {})],
+                               on_click=publish, user_stop=lambda: bool(published))
+        self.assertFalse(result)
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+        self.assertFalse(any("没有可领取" in line for line in rt.logs), rt.logs)
+
     def test_a_reward_layer_at_the_start_or_over_the_mail_page_stops_with_nothing_tapped(self):
         # Codex p7-mail r1, finding 1: after a claim tap the layer may sit over a page that still reads.
-        layer = {mailbox.LAYER_TITLE: hit([560, 80, 160, 40], "恭喜获得"), **self.MAIL_NODES}
+        layer = {mailbox.LAYER_TITLE: hit([560, 160, 160, 40], "恭喜获得"), **self.MAIL_NODES}
         over_mail = (page("邮件7/300 i"), layer, self.frame_with_button("disabled"))
         result, rt = self.play([over_mail] * 3)
         self.assertFalse(result)
@@ -362,7 +407,7 @@ class MailboxTests(unittest.TestCase):
         # whole-face guard refuses it. Each veto on the deciding frame and on the confirming frame alone.
         lit = self.mail("enabled")
         near = (lit[0], {**self.MAIL_NODES, pages.FORBIDDEN: hit([247, 655, 20, 30], "删除已读")}, lit[2])
-        layer = (lit[0], {**self.MAIL_NODES, mailbox.LAYER_TITLE: hit([560, 80, 160, 40], "恭喜获得")}, lit[2])
+        layer = (lit[0], {**self.MAIL_NODES, mailbox.LAYER_TITLE: hit([560, 160, 160, 40], "恭喜获得")}, lit[2])
         for frames, words in (([lit, lit, near, lit], "危险按钮"), ([lit, lit, lit, near], "危险按钮"),
                               ([lit, lit, layer, lit], "状态不对"), ([lit, lit, lit, layer], "状态不对")):
             with self.subTest(words=words):
@@ -383,13 +428,11 @@ class MailboxTests(unittest.TestCase):
     def test_a_stop_published_before_the_tasker_stops_reports_nothing_more(self):
         # Codex p7-mail r1, finding 3: stop.request published (android_user_stop) while rt.stopped is still False.
         published = []
-        result, rt = None, None
 
         def publish(target):
             if tuple(target) == self.CLAIM:
                 published.append(True)
-        with patch.object(mailbox, "is_stopped", side_effect=lambda rt_: bool(published)):
-            result, rt = self.lit_run([self.mail("enabled")] * 7, on_click=publish)
+        result, rt = self.lit_run([self.mail("enabled")] * 7, on_click=publish, user_stop=lambda: bool(published))
         self.assertFalse(result)
         self.assertFalse(any("已点了一次" in line for line in rt.logs), rt.logs)
         saved = [c for c in rt.diagnostic.call_args_list if c.args[0].startswith("android_mailbox_after_claim")]
@@ -508,8 +551,8 @@ class MailboxTests(unittest.TestCase):
 
     def test_the_way_back_only_leaves_mail_and_menu_pages(self):
         rt = Rt([(page("商城"), ARROW)])
-        with scripted(rt):
-            self.assertFalse(mailbox.back_from_mail(rt))
+        with scripted(rt), self.assertRaises(mailbox.Stop):  # stops with that frame (Codex p7-mail r2, finding 4)
+            mailbox.back_from_mail(rt)
         self.assertEqual(rt.clicks, [])
 
 
