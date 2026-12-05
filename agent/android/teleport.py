@@ -1396,15 +1396,43 @@ class Teleport:
         return None
 
 
+# Game 3.0's loading screen after 传送 (12-05 23:23, the arrival on 星海): a gameplay tip of one or two lines at the
+# bottom left (「牵手后，双方可以共同移动、共享收获的采集物，还可以一起收集未」 [34,608,530,23] over 「收集过的奇想星、宝箱和露珠。」
+# [37,632,236,19]), the progress 「16%」 [1189,627,48,26] at the bottom right and a large glyph above it (「2」
+# [1190,549,43,61]). The tip's words are not instructions (it holds 采集); recognised by place: every row in one of
+# these zones, the percentage present.
+LOADING_TIP_ZONE = (20, 590, 660, 670)  # x0, y0, x1, y1: a tip row lies inside entirely
+LOADING_PERCENT_ZONE = (1150, 600, 1275, 670)
+LOADING_PERCENT = re.compile(r"\d{1,3}\s*[%％]")
+LOADING_GLYPH_ZONE = (1150, 520, 1275, 625)
+LOADING_GLYPH = re.compile(r"[0-9A-Za-z]{1,2}")
+
+
+def loading_screen(rows) -> bool:
+    """``rows`` ((text, box) of a frame with nothing recognised) are 3.0's loading screen: its percentage in place,
+    every other row a tip line in the tip zone or a short glyph above the percentage (LOADING_TIP_ZONE's note)."""
+    def inside(box, zone):
+        return len(box) == 4 and zone[0] <= box[0] and zone[1] <= box[1] and box[0] + box[2] <= zone[2] \
+            and box[1] + box[3] <= zone[3]
+    percent = [box for text, box in rows if LOADING_PERCENT.fullmatch(text.strip()) and inside(box, LOADING_PERCENT_ZONE)]
+    if not percent:
+        return False  # (a second percentage is no tip line nor glyph: refused by the rule below)
+    return all(inside(box, LOADING_TIP_ZONE) or box is percent[0]
+               or (LOADING_GLYPH.fullmatch(text.strip()) and inside(box, LOADING_GLYPH_ZONE)) for text, box in rows)
+
+
 def transition_text(recognize) -> str:
     """What a frame with nothing recognised reads (full-frame OCR): "prompt" (a NARRATION_DENY word or an overlay
     glyph: an instruction or a tap marker), "text" (other text of two or more CJK characters) or "none" (a loading
-    frame, loading_frame)."""
+    frame, loading_frame; 3.0's loading screen with its tip and percentage, loading_screen)."""
     from android.move import NARRATION_DENY, SCREEN_TEXT, _glyph
     result = recognize(SCREEN_TEXT)
     if result is None:
         return "text"
-    texts = [text for text, _box in _rows(result)]
+    rows = _rows(result)
+    if rows and loading_screen(rows):
+        return "none"
+    texts = [text for text, _box in rows]
     if any(_glyph(text) or any(word in text for word in NARRATION_DENY) for text in texts):
         return "prompt"
     return "text" if any(_cjk(text) >= 2 for text in texts) else "none"

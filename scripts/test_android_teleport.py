@@ -514,6 +514,37 @@ def transport(game, checkpoint=MAIN, world_=None, io=None, reader=READER, step=.
             return None, rt, error
 
 
+class LoadingScreenTests(unittest.TestCase):
+    TIP = (("牵手后，双方可以共同移动、共享收获的采集物，还可以一起收集未", [34, 608, 530, 23]),
+           ("收集过的奇想星、宝箱和露珠。", [37, 632, 236, 19]))
+    PERCENT = ("16%", [1189, 627, 48, 26])
+    GLYPH = ("2", [1190, 549, 43, 61])
+
+    def text(self, *rows):
+        result = SimpleNamespace(hit=True, box=rows[0][1], best_result=None,
+                                 filtered_results=[SimpleNamespace(text=t, box=b, score=.9) for t, b in rows],
+                                 all_results=[SimpleNamespace(text=t, box=b, score=.9) for t, b in rows])
+        return teleport.transition_text(lambda node, override=None: result)
+
+    def test_3_0s_loading_screen_is_loading_whatever_its_tip_says(self):
+        # 12-05 23:23, the arrival on 星海 (the tip holds 采集)
+        self.assertEqual(self.text(*self.TIP, self.PERCENT, self.GLYPH), "none")
+        self.assertEqual(self.text(*self.TIP, ("100％", [1185, 627, 60, 26])), "none")
+
+    def test_anything_else_on_it_is_judged_as_before(self):
+        cases = {
+            "no percentage": (*self.TIP, self.GLYPH),
+            "the percentage elsewhere": (*self.TIP, ("16%", [600, 300, 48, 26])),
+            "a prompt in the middle": (*self.TIP, self.PERCENT, ("点击继续", [560, 400, 120, 30])),
+            "a tip line out of its zone": (("共享收获的采集物", [34, 520, 300, 23]), self.PERCENT),
+            "a word glyph above the percentage": (*self.TIP, self.PERCENT, ("跳过", [1190, 549, 43, 40])),
+            "two percentages": (*self.TIP, self.PERCENT, ("17%", [1189, 600, 48, 20])),
+        }
+        for label, rows in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.text(*rows), "prompt")
+
+
 class ConfirmMinimapTests(unittest.TestCase):
     """The minimap tap's confirming frame, read only for what the tap needs (orchestrator 2026-12-05 23:10)."""
 
