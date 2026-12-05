@@ -1253,10 +1253,13 @@ def claim_gift(rt, frame, name, told):
     pending.mark(key)  # before the tap: a record that cannot be written sends nothing
     before = sent_inputs()
     try:
-        # The guard around the whole 确认 box as read on each tap frame, not around the first point (review
-        # p8-unit3-r1, finding 7: the tap goes to the point located on the confirming frame).
-        sent = pages.tap_on_layer(rt, f"「{name}」的商品详情", accept, point, locate=locate, guard=lambda s, r: (
-            pages._forbidden_near(r, detail_confirm(s, r, name) or [point[0], point[1], 1, 1])))
+        # The guard around the first point and around the whole 确认 box as read on each tap frame (review
+        # p8-unit3-r1, finding 7: the tap goes to the point located on the confirming frame; fix check: keep both).
+        def guard(screen, recognize):
+            box = detail_confirm(screen, recognize, name)
+            return pages._forbidden_near(recognize, [point[0], point[1], 1, 1]) or (
+                pages._forbidden_near(recognize, box) if box is not None else "检查不了要点的地方附近有没有危险按钮")
+        sent = pages.tap_on_layer(rt, f"「{name}」的商品详情", accept, point, locate=locate, guard=guard)
     except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
         claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(key))
         raise

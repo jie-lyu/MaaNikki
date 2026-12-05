@@ -817,6 +817,17 @@ class ClaimTests(unittest.TestCase):
         self.assertNotIn("confirm", game.touches)
         self.assertEqual(left, set())
 
+    def test_the_confirm_guard_keeps_the_first_point_too(self):
+        # a 14 px high 确认 that moves 8 px down: the first point is outside the moved box, a word 40 px above it
+        flat = lambda y: detail_rows("芳馨赠礼", lambda rows: [("确认", [610, y, 60, 14]) if t == "确认" else (t, b)  # noqa: E731
+                                                               for t, b in rows])
+        game = ClaimGame(claimable_week(), "芳馨赠礼", rows=[flat(515)] * 2 + [flat(523)],
+                         forbidden_detail=[row("删除", [620, 470, 40, 13])])
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("confirm", game.touches)
+        self.assertEqual(left, set())
+
     def test_a_stop_while_waiting_after_the_confirm_reports_nothing_and_keeps_the_record(self):
         game = ClaimGame(claimable_week(), "芳馨赠礼")
         shown = game.screen_now
