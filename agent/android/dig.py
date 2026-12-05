@@ -673,10 +673,11 @@ def data_root():
 
 class PendingHarvest(claim_records.PendingRecord):
     """The harvest tap sent for one game account (``binding``: android.account.Binding) and not yet seen to have
-    landed (PENDING_NAME, the one key HARVEST_KEY; claim_records.PendingRecord)."""
+    landed (PENDING_NAME, the key HARVEST_KEY; AGAIN_KEY for a 再次挖掘 sent once the choice is fitted;
+    claim_records.PendingRecord)."""
 
     def __init__(self, root, binding):
-        super().__init__(root, binding, PENDING_NAME, (HARVEST_KEY,), PENDING_BROKEN)
+        super().__init__(root, binding, PENDING_NAME, (HARVEST_KEY, AGAIN_KEY), PENDING_BROKEN)
 
 
 def tell_account(rt):
@@ -695,16 +696,18 @@ def sent_inputs():
     return claim_records.sent_inputs()
 
 
-def clear_landed(rt, told) -> None:
+def clear_landed(rt, told, running=False) -> None:
     """After a run that read the queue empty or digging again on two frames: a harvest recorded for the account told
-    at the start has landed (or was done by hand), so its record is cleared. Kept (the safe side: it only refuses a
-    harvest) when the account was not told or the focus changed since; RecordError when the record cannot be read or
-    written."""
+    at the start has landed (or was done by hand), so its record is cleared; a 再次挖掘 recorded (AGAIN_KEY) only when
+    the queue reads digging (``running``). Kept (the safe side: it only refuses) when the account was not told or the
+    focus changed since; RecordError when the record cannot be read or written."""
     from android import account
     if isinstance(told, account.Binding) and told.valid(rt):
         pending = PendingHarvest(data_root(), told)
         if pending.path.exists():  # no record yet: nothing is written (not even its lock file)
             pending.clear(HARVEST_KEY)
+            if running:
+                pending.clear(AGAIN_KEY)
 
 
 # ---- 一键收获 ----
@@ -777,8 +780,211 @@ def keep_after(rt) -> int:
     return saved
 
 
-def harvest(rt, frame, told) -> bool:
-    """The queue read HARVEST on ``frame``: one 一键收获 tap for the account ``told`` at the start, then stop.
+# ---- after 一键收获: the choice, 确认收获 or 再次挖掘, the reward layer, the queue read again ----
+#
+# Written from upstream's Gameplay.dig (agent/daily/gameplay.py): after the gather tap a modal offers 确认收获 and
+# 再次挖掘 side by side (PC: 确认收获 left of 再次挖掘); with DigRepeat 再次挖掘 is clicked and the dig page follows at
+# once; without it 确认收获 is clicked, a reward layer is skipped, and the dig page follows. None of these screens has
+# been seen on the phone yet: the dig finished at ~21:40 on 12-05 and device slot 1 (12-06) captures them. Until they
+# are fitted on those frames CHOICE_FITTED stays False and harvest() stops right after 一键收获 as before (the frames
+# after it saved). Fitted, the task reads the choice on two fresh frames (choice_buttons), taps 确认收获 (the default)
+# or, with the AndroidDigRepeat switch on (options.DIG_REPEAT), 再次挖掘 (it spends the dig's materials: a record
+# AGAIN_KEY is written first, as for the harvest), closes the 「恭喜获得」 layer as the mail claim does, and reads the
+# dig page again on two frames; the first screen that does not read so stops with its frame saved.
+CHOICE_FITTED = False
+GATHER_CONFIRM, DIG_AGAIN = "确认收获", "再次挖掘"
+CHOICE_ROW_DY = 40  # the two buttons' centres differ by less than this vertically (one row)
+CHOICE_CLEAR = 100  # the other button's box at least this far from the tap point
+CHOICE_WAIT = 5.0  # seconds after 一键收获 for the choice
+AFTER_CHOICE_WAIT = 8.0  # seconds after the choice for the reward layer or the dig page
+AFTER_LAYER_WAIT = 5.0  # seconds after closing the layer for the dig page
+AGAIN_KEY = "dig_again"  # PendingHarvest's key for a 再次挖掘 sent and not yet seen to land (the queue digging)
+
+
+def _squashed_rows(result) -> list:
+    return [(re.sub(r"\s", "", text), box) for text, box in _box_rows(result)]
+
+
+def _distance(point, box) -> float:
+    x, y = point
+    bx, by, bw, bh = box
+    dx = max(bx - x, 0, x - (bx + bw - 1))
+    dy = max(by - y, 0, y - (by + bh - 1))
+    return (dx * dx + dy * dy) ** .5
+
+
+def choice_buttons(screen, recognize):
+    """``(confirm box, again box)`` of the harvest choice read on this frame, else None: not the HUD or the quit
+    dialog, no reward layer, and among the whole frame's harvest-like rows (HARVEST_LIKE) exactly one 「确认收获」 and
+    exactly one 「再次挖掘」, no other row holding either, their centres on one row (CHOICE_ROW_DY), each box at least
+    CHOICE_CLEAR from the other's tap point."""
+    from android import touch_point
+    if screen is None or screen.kind in ("hud", "quit_dialog") or layer_evidence(recognize):
+        return None
+    harvest = recognize(HARVEST_LIKE)
+    if harvest is None:
+        return None
+    rows = _squashed_rows(harvest)
+    confirms = [box for text, box in rows if text == GATHER_CONFIRM]
+    agains = [box for text, box in rows if text == DIG_AGAIN]
+    holding = [text for text, _box in rows if GATHER_CONFIRM in text or DIG_AGAIN in text]
+    if len(confirms) != 1 or len(agains) != 1 or len(holding) != 2:
+        return None
+    confirm, again = confirms[0], agains[0]
+    (cx, cy), (ax, ay) = touch_point(confirm), touch_point(again)
+    if abs(cy - ay) >= CHOICE_ROW_DY or _distance((cx, cy), again) < CHOICE_CLEAR \
+            or _distance((ax, ay), confirm) < CHOICE_CLEAR:
+        return None
+    return confirm, again
+
+
+def choice_guard(index):
+    """tap_on_layer's ``guard`` for the choice button ``index`` (0: 确认收获, 1: 再次挖掘): a shared forbidden word, or a
+    DIG_WORDS row (消耗, 小时, 选择物资, the other button, ...) within pages.FORBIDDEN_MARGIN of the button's box, the
+    button's own row excepted (the same text, every edge within OWN_ROW_EDGE). A check that could not run refuses."""
+    label = (GATHER_CONFIRM, DIG_AGAIN)[index]
+
+    def guard(screen, recognize):
+        buttons = choice_buttons(screen, recognize)
+        if buttons is None:
+            return "检查不了要点的地方附近有没有危险按钮"
+        box = buttons[index]
+        word = pages._forbidden_near(recognize, box)
+        if word:
+            return word
+        words = recognize(DIG_WORDS)
+        if words is None:
+            return "检查不了要点的地方附近有没有危险按钮"
+        for text, found in _squashed_rows(words):
+            own = text == label and all(abs(a - b) <= OWN_ROW_EDGE for a, b in zip(found, box))
+            if pages._within_margin(found, box) and not own:
+                return text or "危险按钮"
+        return None
+    return guard
+
+
+def wait_choice(rt):
+    """After 一键收获: fresh frames until one reads the choice (choice_buttons). The dig page (the state being left)
+    and frames on which nothing is recognised are waited through within CHOICE_WAIT; a reward layer or anything else
+    stops at once with that frame, and so does the time running out."""
+    start = time.monotonic()
+    while not stopped(rt):
+        requested = time.monotonic()
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return None
+        if requested - start >= CHOICE_WAIT:
+            raise Stop("点了「一键收获」之后没有出现「确认收获」和「再次挖掘」的选择（超时）", [frame])
+        if rt._frame_still_valid(frame):
+            if choice_buttons(screen, recognize) is not None:
+                return frame
+            if layer_evidence(recognize):
+                raise Stop("点了「一键收获」之后直接出现了奖励层（手机上还没见过）", [frame])
+            if not (dig_page(screen) or pages.nothing_recognised(screen, recognize)):
+                raise Stop("点了「一键收获」之后出现了不该出现的画面（手机上还没见过）", [frame])
+        rt.pause(.3)
+    return None
+
+
+def tap_choice(rt, told, index) -> bool:
+    """One tap on the choice button ``index`` through pages.tap_on_layer: decided and confirmed on two fresh frames
+    that both read the choice (choice_buttons) with the account told at the start still holding, the point taken
+    from each frame within actions.CONFIRM_TOLERANCE, choice_guard on each; no second attempt."""
+    from android import touch_point
+
+    def locate(screen, recognize):
+        buttons = choice_buttons(screen, recognize)
+        return touch_point(buttons[index]) if buttons is not None and told.valid(rt) else None
+    screen, frame, recognize = pages.screen_now(rt)
+    if frame is None:
+        return False
+    point = locate(screen, recognize)
+    if point is None:
+        raise Stop("挖掘收获的选择没有停稳，没有点", [frame])
+    label = (GATHER_CONFIRM, DIG_AGAIN)[index]
+    return pages.tap_on_layer(rt, f"挖掘收获的选择（「{label}」）", lambda s, r: locate(s, r) is not None, point,
+                              guard=choice_guard(index), locate=locate)
+
+
+def settle_dig(rt, what, *, layer_ok=False, seconds=AFTER_CHOICE_WAIT):
+    """Fresh frames until the dig page reads a queue (read_view), then that queue read again (inspect): ``(view,
+    frame)``, or ``("layer", frame)`` with ``layer_ok`` when the 「恭喜获得」 layer shows first (mailbox.is_claim_layer).
+    The choice and frames with nothing recognised are waited through; anything else stops with that frame."""
+    from android import mailbox
+    start = time.monotonic()
+    while not stopped(rt):
+        requested = time.monotonic()
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return None
+        if requested - start >= seconds:
+            raise Stop(f"{what}之后画面没有停在预期的地方（超时）", [frame])
+        if rt._frame_still_valid(frame):
+            if layer_ok and mailbox.is_claim_layer(screen, recognize):
+                return "layer", frame
+            view = read_view(screen, frame, recognize) if not layer_evidence(recognize) else None
+            if view is not None:
+                return inspect(rt, (view, frame))
+            waited = choice_buttons(screen, recognize) is not None or pages.nothing_recognised(screen, recognize) \
+                or _unsettled_dig(screen, frame, recognize) or (not layer_ok and mailbox.is_claim_layer(screen, recognize))
+            if not waited:
+                raise Stop(f"{what}之后出现了不该出现的画面（手机上还没见过）", [frame])
+        rt.pause(.3)
+    return None
+
+
+def close_layer(rt, told) -> bool:
+    """The 「恭喜获得」 layer after 确认收获, closed with one tap at redeem.DISMISS_POINT as the mail claim closes it
+    (two tap frames showing the layer, nothing read around the point, its pixels plain, no input strip, the account
+    still holding; no second attempt)."""
+    from android import mailbox, redeem
+
+    def accept(screen, recognize):
+        return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and told.valid(rt)
+    return pages.tap_on_layer(rt, "挖掘收获后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+                              verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame))
+
+
+def finish_harvest(rt, told, repeat):
+    """After 一键收获 was sent: the choice, the chosen tap, the layer (确认收获 only), the dig page read again on two
+    frames. ``(view, frame)`` of that read, or None when the run stopped; Stop on the first screen that does not read
+    as expected. With ``repeat`` (the switch on) 再次挖掘 is tapped once, its record (AGAIN_KEY) written before the tap
+    and taken back only when the input count proves nothing went down; never tried again."""
+    if wait_choice(rt) is None or stopped(rt):
+        return None
+    if not repeat:
+        if not tap_choice(rt, told, 0) or stopped(rt):
+            return None
+        first = settle_dig(rt, "点了「确认收获」", layer_ok=True)
+        if first is None or stopped(rt):
+            return None
+        if first[0] != "layer":
+            return first
+        if not close_layer(rt, told) or stopped(rt):
+            return None
+        return settle_dig(rt, "关掉奖励层", seconds=AFTER_LAYER_WAIT)
+    pending = PendingHarvest(data_root(), told)
+    if AGAIN_KEY in pending.keys():
+        raise Stop("之前点过一次「再次挖掘」，之后没有看到挖掘队列重新开始；为免重复，这次没有再点", [])
+    pending.mark(AGAIN_KEY)  # before the tap: a record that cannot be written sends nothing
+    before = sent_inputs()
+    try:
+        sent = tap_choice(rt, told, 1)
+    except BaseException:
+        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(AGAIN_KEY))
+        raise
+    if not sent:
+        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(AGAIN_KEY))
+        return None
+    if stopped(rt):
+        return None
+    return settle_dig(rt, "点了「再次挖掘」")
+
+
+def harvest(rt, frame, told):
+    """The queue read HARVEST on ``frame``: one 一键收获 tap for the account ``told`` at the start, then stop (False);
+    once the choice is fitted (CHOICE_FITTED), finish_harvest after it: ``(how, (view, frame))`` with ``how``
+    "confirm" or "again" and the dig page's queue read again, or False.
 
     Refused, with nothing sent (the frame saved, the way back, the reason reported): an account that could not be
     told (its frames saved too), a focus change since it was told, a record that cannot be read, or a harvest already
@@ -816,6 +1022,13 @@ def harvest(rt, frame, told) -> bool:
         return sent
     if not attempt(rt, tap) or stopped(rt):
         return False
+    if CHOICE_FITTED:
+        from android import options
+        repeat = options.switch_on(rt, options.DIG_REPEAT)
+        after = attempt(rt, lambda: finish_harvest(rt, told, repeat))
+        if not after or stopped(rt):
+            return False
+        return ("again" if repeat else "confirm"), after
     saved = attempt(rt, lambda: keep_after(rt))
     if stopped(rt):
         return False
@@ -855,8 +1068,14 @@ def run(rt) -> bool:
     if not seen or stopped(rt):
         return False
     view, frame = seen
+    harvested = None
     if view.kind == HARVEST:
-        return harvest(rt, frame, told[0])
+        result = harvest(rt, frame, told[0])
+        if not result or stopped(rt):
+            return False
+        harvested, (view, frame) = result
+        if view.kind == HARVEST:  # still harvestable after the harvest: never tapped again
+            view = replace(view, kind=UNKNOWN)
     # Saved before anything else is sent: a queue neither empty nor digging, never seen yet, for the survey.
     saved = False if view.kind in SETTLED else save_queue(rt, view, frame)
     later = Later(rt, view) if view.kind in SETTLED else None
@@ -872,16 +1091,20 @@ def run(rt) -> bool:
         return False
     if view.kind in SETTLED:
         try:
-            clear_landed(rt, told[0])
+            clear_landed(rt, told[0], running=view.kind == RUNNING)
         except RecordError as error:
             return fail(rt, str(error))
         if stopped(rt):  # a stop requested meanwhile reports nothing
             return False
+    done = {"confirm": "收获了挖掘（点了「一键收获」和「确认收获」）。", "again": "收获并再次挖掘了（点了「一键收获」和「再次挖掘」）。",
+            None: ""}[harvested]
     if view.kind == EMPTY:
-        rt.log("美鸭梨挖掘：没有可收获的挖掘。")
+        if harvested == "again":  # 再次挖掘 that left the queue empty did not land (its record is kept)
+            return fail(rt, "点了「再次挖掘」之后挖掘队列是空的，没有看到重新开始挖掘")
+        rt.log(f"美鸭梨挖掘：{done}挖掘队列现在是空的。" if harvested else "美鸭梨挖掘：没有可收获的挖掘。")
         return True
     if view.kind == RUNNING:
-        rt.log(f"美鸭梨挖掘：挖掘队列还在进行（队列 {view.count}/{view.total}），约 {clock(view.left)} 后挖完。")
+        rt.log(f"美鸭梨挖掘：{done}挖掘队列还在进行（队列 {view.count}/{view.total}），约 {clock(view.left)} 后挖完。")
         return True
     rt.log(f"美鸭梨挖掘：认不出挖掘队列的状态（{view.summary()}）。这一版只认得空的、正在挖的和挖完待收获的队列，"
            f"没有点队列里的任何按钮，请在游戏里看一下；{'画面已保存' if saved else '画面没能保存'}。本项未完成。")

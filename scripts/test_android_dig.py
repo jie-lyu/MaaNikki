@@ -893,6 +893,160 @@ class HarvestTests(unittest.TestCase):
         self.assertIn("之后的画面没能保存", rt.logs[0])
 
 
+# The harvest choice as upstream's PC flow shows it (made up: no phone frame of it yet): 确认收获 left of 再次挖掘.
+CONFIRM_BOX, AGAIN_BOX = [460, 500, 120, 36], [700, 500, 120, 36]
+CONFIRM_TAP, AGAIN_TAP = [519, 517], [759, 517]  # touch_point of each box
+
+
+class ChoiceGame(Game):
+    """Game whose 一键收获 opens the choice (``choice_rows``: the harvest-like rows read on it, replacing the default
+    pair), whose 确认收获 brings the reward layer (closed at redeem.DISMISS_POINT: the dig page with the queue empty)
+    and whose 再次挖掘 brings the dig page back with the queue digging. ``layer``: False, 确认收获 goes straight back."""
+
+    def __init__(self, *, choice_rows=None, choice_words=(), layer=True, again_lands=True, **kwargs):
+        super().__init__(**{**FINISHED, **kwargs})
+        self.choice_rows = list(choice_rows) if choice_rows is not None else [("确认收获", CONFIRM_BOX),
+                                                                             ("再次挖掘", AGAIN_BOX)]
+        self.choice_words, self.layer, self.again_lands = list(choice_words), layer, again_lands
+        self.recorded = []
+
+    def recognize(self, where, state, node):
+        if where == "choice":
+            if node == dig.HARVEST_LIKE:
+                return result([row(*item) for item in self.choice_rows])
+            if node == dig.DIG_WORDS:
+                return result([row(*item) for item in self.choice_rows + self.choice_words])
+            if node in (dig.LAYER_TITLE, dig.LAYER_HINT, dig.HARVEST_ALL, dig.COUNTDOWN):
+                return MISS
+        return super().recognize(where, state, node)
+
+    def action(self, name, target=None, source_frame=None, **fields):
+        target = list(target)
+        if self.where == "dig" and target == HARVEST_TAP and self.button:
+            self.where, what = "choice", "harvest"
+        elif self.where == "choice" and target in (CONFIRM_TAP, AGAIN_TAP):
+            what = "confirm" if target == CONFIRM_TAP else "again"
+            if what == "again":
+                self.where, self.button = "dig", None
+                self.count, self.timers = ("(4/4)", TIMERS) if self.again_lands else ("(0/4)", ())
+                self.busy_slots = (1, 2, 4) if self.again_lands else ()
+            else:
+                self.where = "layer" if self.layer else "dig"
+                self.count, self.button, self.busy_slots = "(0/4)", None, ()
+        elif self.where == "layer":
+            from android import redeem
+            assert target == list(redeem.DISMISS_POINT), target
+            self.where, what = "dig", "dismiss"
+        else:
+            return super().action(name, target=target, source_frame=source_frame, **fields)
+        assert name == "Click" and source_frame is not None and type(fields.get("_not_after")) is float
+        self.sends.append((target, source_frame is self.last_frame, fields.get("_not_after")))
+        self.recorded.append((what, sorted(json.loads(pending_file(self).read_text(encoding="utf-8"))["pending"])
+                              if pending_file(self).exists() else []))
+        self.touches.append(what)
+        self.sent += 1
+        return True
+
+
+def play_fitted(game, repeat=False):
+    with patch.object(dig, "CHOICE_FITTED", True), \
+            patch("android.options.switch_on", side_effect=lambda rt, node: repeat):
+        return play(game)
+
+
+class ChoiceTests(unittest.TestCase):
+    def test_until_fitted_the_task_still_stops_right_after_the_harvest_tap(self):
+        self.assertFalse(dig.CHOICE_FITTED)  # device slot 1 captures the choice first
+        game = ChoiceGame()
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, INTO + ["harvest"])
+
+    def test_the_default_confirms_closes_the_layer_reads_the_empty_queue_and_clears_the_record(self):
+        game = ChoiceGame()
+        outcome, rt = play_fitted(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, INTO + ["harvest", "confirm", "dismiss"] + WAY[2:])
+        self.assertIn("美鸭梨挖掘：收获了挖掘（点了「一键收获」和「确认收获」）。挖掘队列现在是空的。", rt.logs)
+        self.assertEqual(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"], {})
+        self.assertEqual(stops(rt), [])
+
+    def test_without_a_layer_the_dig_page_after_the_confirm_is_read_too(self):
+        game = ChoiceGame(layer=False)
+        outcome, rt = play_fitted(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, INTO + ["harvest", "confirm"] + WAY[2:])
+
+    def test_the_switch_on_taps_again_once_recorded_first_and_reads_the_queue_digging(self):
+        game = ChoiceGame()
+        outcome, rt = play_fitted(game, repeat=True)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, INTO + ["harvest", "again"] + WAY[2:])
+        self.assertEqual(dict(game.recorded)["again"], [dig.AGAIN_KEY, dig.HARVEST_KEY])  # written before the tap
+        self.assertTrue(any("收获并再次挖掘了" in line and "19:10:52" in line for line in rt.logs), rt.logs)
+        self.assertEqual(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"], {})
+
+    def test_an_again_that_leaves_the_queue_empty_keeps_its_record_and_fails(self):
+        game = ChoiceGame(again_lands=False)
+        outcome, rt = play_fitted(game, repeat=True)
+        self.assertFalse(outcome)
+        self.assertEqual(list(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"]), [dig.AGAIN_KEY])
+
+    def test_a_choice_that_does_not_read_whole_is_never_tapped(self):
+        cases = {
+            "only 确认收获": [("确认收获", CONFIRM_BOX)],
+            "only 再次挖掘": [("再次挖掘", AGAIN_BOX)],
+            "确认收获 twice": [("确认收获", CONFIRM_BOX), ("确认收获", [460, 600, 120, 36]), ("再次挖掘", AGAIN_BOX)],
+            "a merged row": [("确认收获", CONFIRM_BOX), ("再次挖掘", AGAIN_BOX), ("确认收获再次挖掘", [460, 560, 360, 36])],
+            "not on one row": [("确认收获", CONFIRM_BOX), ("再次挖掘", [700, 560, 120, 36])],
+            "too close": [("确认收获", CONFIRM_BOX), ("再次挖掘", [600, 500, 120, 36])],
+            # beyond the danger-word margin of each other's box, yet within CHOICE_CLEAR of the tap point
+            "a merged row far below": [("确认收获", CONFIRM_BOX), ("再次挖掘", AGAIN_BOX),
+                                       ("确认收获再次挖掘", [460, 650, 360, 36])],
+            "too close to a narrow 确认收获": [("确认收获", [500, 500, 40, 36]), ("再次挖掘", [590, 500, 120, 36])],
+        }
+        for what, rows in cases.items():
+            for repeat in (False, True):
+                with self.subTest(what, repeat=repeat):
+                    game = ChoiceGame(choice_rows=rows)
+                    outcome, rt = play_fitted(game, repeat=repeat)
+                    self.assertFalse(outcome)
+                    self.assertEqual(game.touches, INTO + ["harvest"])
+                    self.assertEqual(len(stops(rt)), 1)
+                    if pending_file(game).exists():  # the again record never written
+                        self.assertNotIn(dig.AGAIN_KEY,
+                                         json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
+
+    def test_a_cost_or_danger_word_by_the_button_refuses_it(self):
+        for words, repeat in (([("消耗", [700, 545, 60, 24])], True), ([("消耗", [460, 545, 60, 24])], False),
+                              ([("小时", [830, 505, 30, 20])], True)):
+            with self.subTest(words=words, repeat=repeat):
+                game = ChoiceGame(choice_words=words)
+                outcome, rt = play_fitted(game, repeat=repeat)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, INTO + ["harvest"])
+                pending = json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"]
+                self.assertNotIn(dig.AGAIN_KEY, pending)  # taken back: nothing went down
+
+    def test_an_again_recorded_and_not_seen_to_land_is_never_sent_again(self):
+        game = ChoiceGame()
+        pending = dig.PendingHarvest(game.root, account.Binding(KEY, None))
+        pending.mark(dig.AGAIN_KEY)
+        outcome, rt = play_fitted(game, repeat=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, INTO + ["harvest"])
+
+    def test_an_unexpected_screen_after_the_harvest_stops_there(self):
+        for shown in ("popup", "layer", "quit"):
+            with self.subTest(shown):
+                game = ChoiceGame()
+                game.screens = {3: [game.snapshot(shown)]}
+                outcome, rt = play_fitted(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, INTO + ["harvest"])
+                self.assertEqual(len(stops(rt)), 1)
+
+
 class ReviewRound1Tests(unittest.TestCase):
     """Codex p7-dig round 1."""
 
