@@ -726,13 +726,14 @@ class Teleport:
         without input up to move.STARTUP_WAIT_S; a frame it refuses, or a prompt near the target, stops with that
         frame. ``map_unknown_ok``: move.first_frame_rule's (open_map only); ``contact``: the target is a gesture's
         control ("bell"): no dropped text near it either beyond its own icon's reading (prompt_clear). None when the run stopped."""
-        from android.move import STARTUP_WAIT_S, first_frame_rule
+        from android.move import STARTUP_WAIT_S, first_frame_rule, linked_bar
         start = time.monotonic()
         while not self.rt.stopped:
             obs = self.io.observe()
             if obs is None:
                 return None
-            verdict, reason, shape = first_frame_rule(obs, self.reader, map_id, map_unknown_ok=map_unknown_ok)
+            verdict, reason, shape = first_frame_rule(obs, self.reader, map_id, map_unknown_ok=map_unknown_ok,
+                                                      linked=linked_bar(self.rt, map_id))
             if verdict == "ok" and not prompt_clear(obs, *disc, contact=contact):
                 raise Stop(f"要{what}时要点的地方旁边有交互提示，没有点", [obs.frame])
             if verdict == "ok":
@@ -1034,10 +1035,11 @@ class Teleport:
         """A HUD Look on 星海 judged by the walker: ``"ok"`` when it passes the walker's first-frame rule (classify with
         the frame, then move.first_frame_rule on 星海), ``"wait"`` for what the walker waits through; anything it refuses stops here with
         that frame (a prompt, a tracker with 点击继续, a misread before a clean frame, ...)."""
-        from android.move import bar_ledger, classify, first_frame_rule
+        from android.move import bar_ledger, classify, confirm_link, first_frame_rule, linked_bar
+        confirm_link(self.rt, map_id, look.frame, self.reader)  # the run's own teleport to map_id, its arrival
         verdict, reason, _shape = first_frame_rule(
             bar_ledger(self.rt, observation(look, classify(look.screen, look.recognize, look.frame))), self.reader,
-            map_id, map_unknown_ok=map_unknown_ok)
+            map_id, map_unknown_ok=map_unknown_ok, linked=linked_bar(self.rt, map_id))
         if verdict == "stop":
             raise Stop(f"{what}大世界上{reason}", [look.frame])
         return verdict
@@ -1102,6 +1104,8 @@ class Teleport:
                     return None
         if entry.state not in ("map", "menu"):
             raise Stop(f"要传送到「{name}」时画面不是大地图", [entry.frame])
+        # the region the map showed before any switch: the run's far quest bar links to 星海 only from another map
+        start_region = region_card(entry.recognize) if entry.state == "map" else None
         if not (self.region(STARSEA, entry) and self.zoom()):
             return None
         pose = self.center(name, x, y)
@@ -1110,6 +1114,8 @@ class Teleport:
         panel = self.select(name, x, y, pose)
         if panel is None or not self.confirm(name, panel):
             return None
+        from android.move import note_teleport
+        note_teleport(self.rt, STARSEA_MAP, (x, y), start_region, STARSEA)  # 传送 went out: the linkage, unconfirmed
         if self.await_hud(f"传送到「{name}」时", ARRIVE_WAIT, destination=name) is None:
             return None
         say(self.rt, f"已传送到「{name}」。")

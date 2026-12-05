@@ -611,6 +611,35 @@ class TeleportFlowTests(unittest.TestCase):
                     self.assertIsInstance(error, Stop)
                     self.assertEqual(game.taps, [])
 
+    def test_the_teleport_records_the_region_it_left_and_the_arrival_confirms_the_linkage(self):
+        # The same-run linkage: note_teleport gets the card's region from before any switch, once 传送 went out.
+        for region, start in (("纪念山地", "纪念山地"), ("星海", "星海")):
+            game = Game(region=region)
+            with patch("android.move.note_teleport", wraps=move.note_teleport) as noted:
+                _result, rt, error = transport(game)
+            with self.subTest(region=region):
+                self.assertIsNone(error)
+                noted.assert_called_once()
+                self.assertEqual(noted.call_args.args[1:], ("starsea", (MAIN["x"], MAIN["y"]), start, "星海"))
+                self.assertIsNone(getattr(rt, "android_bar_link"))  # no far bar kept in this run: no linkage
+        # hud_verdict on 星海: the name-only 「前往」 bar of the kept far bar passes once the fix confirms the arrival
+        from android.minimap import Fix
+        bar = ("前往银岸沙滩了解大喵的神秘计划",)
+        for fix, expected in ((Fix(MAIN["x"] + 1, MAIN["y"], 0.8, 0.0, 1.0, True), "ok"),
+                              (Fix(MAIN["x"] + 20, MAIN["y"], 0.8, 0.0, 1.0, True), Stop)):
+            rt = SimpleNamespace(stopped=False, logs=[], android_quest_bar=(bar[0], 8944))
+            move.note_teleport(rt, "starsea", (MAIN["x"], MAIN["y"]), "心愿原野", "星海")
+            reader = SimpleNamespace(map_id="starsea", present=lambda frame: True, fix=lambda *a: fix)
+            tp = teleport.Teleport(rt, FakeWorld(), io=HudIo(), reader=reader)
+            look = SimpleNamespace(screen=None, recognize=None, frame=None, at=0.0)
+            with patch("android.move.classify", return_value=move.Verdict("hud", "", bar, (), True)):
+                with self.subTest(fix=fix.x):
+                    if expected == "ok":
+                        self.assertEqual(tp.hud_verdict(look, "传送之后"), "ok")
+                    else:
+                        with self.assertRaises(Stop):
+                            tp.hud_verdict(look, "传送之后")
+
     def test_hud_verdict_frames_go_through_the_runs_ledger(self):
         # Walk review round 2: frames the map flow classifies itself (after 传送, after the bell) count too.
         bar = ("前往银岸沙滩了解大喵的神秘计划", "#")

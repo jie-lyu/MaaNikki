@@ -514,7 +514,8 @@ class Walker:
                     self._fail("refused", "连续两次没有拿到可用的截图，没有开始移动", obs)
                 self._pause(POLL_S, obs)
                 continue
-            verdict, reason, shape = first_frame_rule(obs, self.reader, self.map_id)
+            verdict, reason, shape = first_frame_rule(obs, self.reader, self.map_id,
+                                                      linked=linked_bar(getattr(self.io, "rt", None), self.map_id))
             if verdict == "stop":
                 self._fail("refused", reason, obs)
             if verdict == "ok":
@@ -1221,6 +1222,7 @@ class Rows:
     read_labels: frozenset = frozenset()  # indices into LABEL_CENTRES of the labels positively read in place
     foreign_uid: int = 0  # UID-shaped blocks in the UID region outside the UID slot, or after the first one in it
     quest_distance: int | None = None  # the metres of the quest bar's distance line (quest_bar), when it is one
+    bar_last: list | None = None  # a name-only bar's wrapped name (wrapped_name): its last line's box
 
 
 def read_rows(result) -> Rows:
@@ -1289,9 +1291,33 @@ def read_rows(result) -> Rows:
                     covered += sum(1 for _label, x in LABEL_CENTRES if box[0] <= x <= box[0] + box[2])
     tracker.sort(key=lambda row: (row[0], row[1]))
     bar = quest_bar(tracker)
-    regions = (bar[0], TRACKER_DISTANCE) if bar else tuple(row[2] for row in tracker)
+    wrapped = None if bar else wrapped_name(tracker)
+    regions = (bar[0], TRACKER_DISTANCE) if bar else (wrapped[0],) if wrapped else tuple(row[2] for row in tracker)
     return Rows(outside, regions, labels + covered, tuple(sorted(blocks)), misread, tuple(raw), tuple(column),
-                merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None)
+                merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None,
+                wrapped[1] if wrapped else None)
+
+
+def _bar_names_fit(names) -> bool:
+    """The quest bar's name lines (rows as in quest_bar): one at the bar's place, or two when the first reaches the
+    wrap width and the second starts right under it; no line wider than the bar."""
+    first, last = names[0][3], names[-1][3]
+    if not (BAR_NAME_X0[0] <= first[0] <= BAR_NAME_X0[1] and BAR_NAME_Y0[0] <= first[1] <= BAR_NAME_Y0[1]):
+        return False
+    if any(row[3][0] + row[3][2] > BAR_WRAP_RIGHT[1] for row in names):
+        return False
+    return len(names) == 1 or (BAR_WRAP_RIGHT[0] <= first[0] + first[2] <= BAR_WRAP_RIGHT[1]
+                               and abs(last[0] - first[0]) <= BAR_WRAP_X0
+                               and BAR_LINE_GAP[0] <= last[1] - (first[1] + first[3]) <= BAR_LINE_GAP[1])
+
+
+def wrapped_name(tracker):
+    """``(name, last line's box)`` when ``tracker`` is exactly two name lines of the quest bar's wrapped shape
+    (_bar_names_fit) and nothing else (no distance line: a name-only bar whose name wraps, as a quest tracked in
+    another map shows it); the name joined as quest_bar joins it. None otherwise (a single line is judged as before)."""
+    if len(tracker) != 2 or any(row[2] == TRACKER_DISTANCE for row in tracker) or not _bar_names_fit(tracker):
+        return None
+    return "".join(row[2] for row in tracker), tracker[-1][3]
 
 
 def quest_bar(tracker):
@@ -1304,13 +1330,7 @@ def quest_bar(tracker):
     if len(distances) != 1 or not 1 <= len(names) <= 2 or tracker[-1] is not distances[0]:
         return None
     first, last, distance = names[0][3], names[-1][3], distances[0][3]
-    if not (BAR_NAME_X0[0] <= first[0] <= BAR_NAME_X0[1] and BAR_NAME_Y0[0] <= first[1] <= BAR_NAME_Y0[1]):
-        return None
-    if any(row[3][0] + row[3][2] > BAR_WRAP_RIGHT[1] for row in names):  # no name line is wider than the bar
-        return None
-    if len(names) == 2 and not (BAR_WRAP_RIGHT[0] <= first[0] + first[2] <= BAR_WRAP_RIGHT[1]
-                                and abs(last[0] - first[0]) <= BAR_WRAP_X0
-                                and BAR_LINE_GAP[0] <= last[1] - (first[1] + first[3]) <= BAR_LINE_GAP[1]):
+    if not _bar_names_fit(names):
         return None
     if not (BAR_DISTANCE_X0[0] <= distance[0] - first[0] <= BAR_DISTANCE_X0[1]
             and distance[0] + distance[2] <= BAR_DISTANCE_RIGHT_MAX
@@ -1348,6 +1368,52 @@ def bar_ledger(rt, obs):
         rt.android_quest_bar = (names[0], metres)
         return obs
     return replace(obs, kind="other", reason=why)
+
+
+# The same-run linkage for a name-only bar on another map (orchestrator 2026-12-05, a second deliberate narrowing of
+# move review round 1 item 1): a run that read this quest's bar with a distance of at least QUEST_MIN_DISTANCE_M on
+# the map it started on (the far bar kept in bar_ledger), then teleported to another map (note_teleport: the map card
+# showed another region before the switch) and confirmed the arrival with a minimap fix near the destination point
+# (confirm_link), may decide on that map on a name-only bar of exactly that name with the far bar's narrowing
+# (tracker_name_denied: BAR_NAME_WORD once, no other danger word): the objective cannot be walked into there. Unseen
+# on 3.0 for this quest's bar on 星海 when written; any other bar stops (first_frame_rule).
+LINK_RADIUS_U = 10.0  # the arrival fix within this of the destination point (teleports land within a few units)
+
+
+def note_teleport(rt, map_id, point, start_region, destination_region) -> None:
+    """Called once the run's own 传送 tap to ``point`` on ``map_id`` went out: the linkage is set up (unconfirmed)
+    only when the run's ledger keeps a far bar and the map card showed another region than the destination's before
+    the switch; any earlier linkage is dropped."""
+    bar = getattr(rt, "android_quest_bar", None)
+    rt.android_bar_link = None
+    if bar is not None and start_region and start_region != destination_region:
+        rt.android_bar_link = {"map": map_id, "point": (float(point[0]), float(point[1])), "bar": tuple(bar),
+                               "confirmed": False}
+
+
+def confirm_link(rt, map_id, frame, reader) -> None:
+    """The arrival confirmed for the run's linkage to ``map_id``: a trusted fix of ``reader`` (that map's) on
+    ``frame`` within LINK_RADIUS_U of the destination point. Nothing happens otherwise."""
+    link = getattr(rt, "android_bar_link", None)
+    if not link or link["confirmed"] or link["map"] != map_id or getattr(reader, "map_id", None) != map_id:
+        return
+    from navigation.models import NavigationError
+    try:
+        fix = reader.fix(frame, link["point"], TRACK_SEARCH)
+    except NavigationError:
+        return
+    if fix.reliable and _distance((fix.x, fix.y), link["point"]) <= LINK_RADIUS_U:
+        link["confirmed"] = True
+
+
+def linked_bar(rt, map_id):
+    """``(name, metres)`` of the far bar this run linked to ``map_id`` (confirmed arrival), else None."""
+    link = getattr(rt, "android_bar_link", None) if rt is not None else None
+    return link["bar"] if link and link["confirmed"] and map_id is not None and link["map"] == map_id else None
+
+
+NAME_ONLY_DENIED = ("追踪的任务名里有一个本工具当作提示的词（例如「前往」），这张地图上又读不到它的距离，"
+                    "没法确认离任务目标够远，所以没有开始移动；请在任务所在的地图上开始，或换一个追踪的任务")
 
 
 def tracker_name_denied(name: str, quest_distance) -> bool:
@@ -1399,19 +1465,22 @@ def edge_fraction(frame, area) -> float | None:
 
 
 def name_only_tracker(rows, frame) -> bool:
-    """Whether the quest tracker shows a quest name and positively no distance row: one name row (rows.regions) of
-    at least TRACKER_NAME_MIN_CJK CJK characters without a word of NARRATION_DENY, no overlay glyph read at any score
-    over the tracker region, and its distance row's area (distance_area) free of any OCR row and of edges
-    (DISTANCE_EDGE_MAX) on ``frame``."""
+    """Whether the quest tracker shows a quest name and positively no distance row: one name row (rows.regions; a
+    wrapped name joined, wrapped_name) of at least TRACKER_NAME_MIN_CJK CJK characters, no overlay glyph read at any
+    score over the tracker region, and its (last line's) distance row area (distance_area) free of any OCR row and of
+    edges (DISTANCE_EDGE_MAX) on ``frame``. Structure only: the name's words are judged by first_frame_rule
+    (tracker_name_denied, with the same-run linkage), which every start goes through; until 2026-12-05 a danger word
+    here made the evidence false, so the 12-01 bar 「与梅琳和爱斯黛拉对话」 never showed as name-only at all."""
     if frame is None or len(rows.regions) != 1 or rows.regions[0] == TRACKER_DISTANCE:
         return False
     name = rows.regions[0]
-    if _cjk(name) < TRACKER_NAME_MIN_CJK or any(word in name for word in NARRATION_DENY):
+    if _cjk(name) < TRACKER_NAME_MIN_CJK:
         return False
     tracker = dict(HUD_REGIONS)["tracker"]
     if any(_glyph(text) for text, box in rows.raw if _overlaps(box, tracker)):
         return False
-    own = [box for text, box in rows.raw if _inside(box, tracker) and tracker_name(text) == name]
+    own = [rows.bar_last] if rows.bar_last is not None else \
+        [box for text, box in rows.raw if _inside(box, tracker) and tracker_name(text) == name]
     if len(own) != 1:
         return False
     area = distance_area(own[0])
@@ -1466,7 +1535,7 @@ def tracker_kept(obs, shape) -> bool:
     return names == [shape.name] and distances <= (0 if shape.name_only else 1)
 
 
-def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False):
+def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None):
     """Walker._first_look's decision on one observation (blank captures and the wait's deadline stay with the
     caller): ``("ok", "", Shape)`` for a frame a walk (or a touch on the open world) may start on: the HUD (with at
     most an allowed interaction prompt: MOVE_KINDS), the minimap chevron at its pivot, and the tracker showing one
@@ -1489,14 +1558,20 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False):
         return "stop", "没有在默认位置认出小地图（界面布局可能改过，或被挡住了），没有开始移动", None
     names, distances = tracker_parts(obs)
     quest_distance = getattr(obs, "quest_distance", None) if distances == 1 else None
-    if len(names) > 1 or distances > 1 or any(tracker_name_denied(name, quest_distance) for name in names):
+    # linked: linked_bar for map_id (the caller's run), used only for a name-only bar of exactly its name
+    link = linked if linked is not None and distances == 0 and len(names) == 1 and names[0] == linked[0] else None
+    if len(names) > 1 or distances > 1 or any(tracker_name_denied(name, link[1] if link else quest_distance)
+                                              for name in names):
+        if link is None and len(names) == 1 and distances == 0 and obs.kind in MOVE_KINDS \
+                and getattr(obs, "name_only", False):
+            return "stop", NAME_ONLY_DENIED, None  # a name-only bar with a danger word, no linkage (plain words)
         return "stop", "开始时任务栏的位置有多余的文字，不是干净的大世界，没有开始移动", None
     if obs.kind in MOVE_KINDS and len(names) == 1 and distances == 1:
         narrowed = any(word in names[0] for word in NARRATION_DENY)  # passed only as a far quest bar's name
         return "ok", "", Shape(names[0], obs.blocks, False, quest_distance if narrowed else None)
     if obs.kind in MOVE_KINDS and len(names) == 1 and distances == 0 and obs.name_only \
             and _cjk(names[0]) >= TRACKER_NAME_MIN_CJK:
-        if map_id not in NAME_ONLY_MAPS and not (map_id is None and map_unknown_ok):  # only where observed
+        if link is None and map_id not in NAME_ONLY_MAPS and not (map_id is None and map_unknown_ok):
             return "stop", ("任务栏只显示任务名、没有距离；只在星海认这种任务栏（这里不是星海，或还不知道在哪张地图），"
                             "没有开始移动"), None
         return "ok", "", Shape(names[0], obs.blocks, True)

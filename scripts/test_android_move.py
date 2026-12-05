@@ -1494,6 +1494,107 @@ class Game30WalkTests(unittest.TestCase):
         self.assertEqual(move.later_frame_rule(obs, reader, plain)[0], "ok")  # unchanged without the narrowing
 
 
+class Game30LinkTests(unittest.TestCase):
+    """The same-run linkage (a second deliberate narrowing of move review round 1 item 1): a far 「前往」 bar kept on
+    the starting map, the run's own teleport to another map confirmed by a fix, then a name-only bar of that name."""
+    POINT = (1433.676, 997.388)  # 星梦群屿·主岛
+
+    class Reader:
+        map_id = "starsea"
+
+        def __init__(self, fix):
+            self.result = fix
+
+        def present(self, frame):
+            return True
+
+        def fix(self, frame, hint, search):
+            return self.result
+
+    def linked_rt(self, start="心愿原野", bar=(BAR_NAME_30, 8944), fix=None, confirm=True):
+        from types import SimpleNamespace
+        rt = SimpleNamespace() if bar is None else SimpleNamespace(android_quest_bar=bar)
+        move.note_teleport(rt, "starsea", self.POINT, start, "星海")
+        if confirm:
+            good = Fix(self.POINT[0] + 2, self.POINT[1] - 1, 0.8, 30.0, 1.0, True)
+            move.confirm_link(rt, "starsea", object(), self.Reader(fix or good))
+        return rt
+
+    def name_only(self, name=BAR_NAME_30, *, evidence=True, kind="hud"):
+        return Observation(Frame(1, (0, 0)), kind, 0.0, regions=(name,), name_only=evidence)
+
+    def test_the_linkage_needs_a_kept_far_bar_another_start_region_and_a_confirmed_arrival(self):
+        self.assertEqual(move.linked_bar(self.linked_rt(), "starsea"), (BAR_NAME_30, 8944))
+        self.assertIsNone(move.linked_bar(self.linked_rt(), "miraland"))  # only the map teleported to
+        self.assertIsNone(move.linked_bar(self.linked_rt(bar=None), "starsea"))  # no far bar kept
+        self.assertIsNone(move.linked_bar(self.linked_rt(start="星海"), "starsea"))  # started on that map
+        self.assertIsNone(move.linked_bar(self.linked_rt(start=None), "starsea"))  # card not read
+        self.assertIsNone(move.linked_bar(self.linked_rt(confirm=False), "starsea"))  # arrival not confirmed
+        far = Fix(self.POINT[0] + 12, self.POINT[1], 0.8, 30.0, 1.0, True)
+        weak = Fix(self.POINT[0], self.POINT[1], 0.3, 30.0, 1.0, False)
+        for fix in (far, weak):
+            self.assertIsNone(move.linked_bar(self.linked_rt(fix=fix), "starsea"))
+        rt = self.linked_rt(confirm=False)
+        other = self.Reader(Fix(*self.POINT, 0.8, 30.0, 1.0, True))
+        other.map_id = "miraland"
+        move.confirm_link(rt, "starsea", object(), other)  # a reader of another map confirms nothing
+        self.assertIsNone(move.linked_bar(rt, "starsea"))
+        rt = self.linked_rt()
+        move.note_teleport(rt, "starsea", self.POINT, "星海", "星海")  # a later teleport drops the linkage
+        self.assertIsNone(move.linked_bar(rt, "starsea"))
+
+    def test_only_that_name_only_bar_passes_and_only_with_the_far_bars_narrowing(self):
+        reader = FakeReader(World((0, 0)))
+        link = move.linked_bar(self.linked_rt(), "starsea")
+        verdict, _reason, shape = move.first_frame_rule(self.name_only(), reader, "starsea", linked=link)
+        self.assertEqual((verdict, shape.name, shape.name_only), ("ok", BAR_NAME_30, True))
+        cases = {
+            "no linkage": (self.name_only(), None, move.NAME_ONLY_DENIED),
+            "another name": (self.name_only("前往别处看看大喵的神秘计划"), link, move.NAME_ONLY_DENIED),
+            "a second danger word": (self.name_only("前往银岸沙滩找大喵的神秘计划"), (
+                "前往银岸沙滩找大喵的神秘计划", 8944), None),
+        }
+        for label, (obs, linked, reason) in cases.items():
+            with self.subTest(label):
+                verdict, why, _shape = move.first_frame_rule(obs, reader, "starsea", linked=linked)
+                self.assertEqual(verdict, "stop")
+                if reason:
+                    self.assertEqual(why, reason)
+        # no positive evidence that the distance row is empty: no start (waited for, then refused by the caller)
+        self.assertEqual(move.first_frame_rule(self.name_only(evidence=False), reader, "starsea", linked=link)[0],
+                         "wait")
+        # narration over the linked bar is waited through, not refused
+        self.assertEqual(move.first_frame_rule(self.name_only(kind="narration", evidence=False), reader, "starsea",
+                                               linked=link)[0], "wait")
+
+    def test_a_distance_appearing_on_the_new_map_stops_through_the_ledger(self):
+        from types import SimpleNamespace
+        rt = SimpleNamespace(android_quest_bar=(BAR_NAME_30, 8944))
+        here = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=(BAR_NAME_30, "#"), quest_distance=640)
+        self.assertEqual(move.bar_ledger(rt, here).kind, "other")
+        alone = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=(BAR_NAME_30,), name_only=True)
+        self.assertEqual(move.bar_ledger(rt, alone).kind, "hud")  # the name alone: the linkage decides
+
+    def test_the_walker_reads_the_linkage_of_its_runtime(self):
+        for linked, outcome in ((True, None), (False, "refused")):
+            walk, io = walker(World((0, 0), yaw=0.0), map_id="starsea")
+            io.rt = self.linked_rt(confirm=linked)
+            io.regions = lambda n: (BAR_NAME_30,)
+            io.name_only = lambda n: True
+            result = walk.walk([Goal(0, -6)], (0, 0), 60)
+            with self.subTest(linked=linked):
+                if outcome is None:
+                    self.assertTrue(result.ok, result.message)
+                else:
+                    self.assertEqual((result.outcome, io.steps), (outcome, []))
+                    self.assertTrue(result.message.startswith(move.NAME_ONLY_DENIED))
+
+    def test_wrapped_name_only_lines_are_joined_like_the_far_bar(self):
+        v = verdict_with(*HUD_30, *BAR_30[:2])
+        self.assertEqual(v.regions, (BAR_NAME_30,))
+        self.assertEqual(verdict_with(*HUD_30, BAR_30[0], ("计划", [170, 251, 52, 25])).regions[1:], ("计划",))
+
+
 class JumpModeTests(unittest.TestCase):
     """upstream's jump_mode (3.0 jump cushions): the phone hops once; a walk that would glide is refused."""
 
@@ -1577,9 +1678,18 @@ class NameOnlyTrackerTests(unittest.TestCase):
                            move.DISTANCE_EDGE_MAX)
 
     def test_the_name_row_must_be_a_plain_quest_name(self):
-        for text in ("交谈", "鸣鸣列车"[:3], "前往鸣鸣列车", "点击继续游戏"):
+        for text in ("交谈", "鸣鸣列车"[:3]):  # too short: no name-only evidence
             with self.subTest(text):
                 self.assertFalse(tracker_verdict(self.starsea, (text, [126, 231, 126, 23]))[2])
+        # A danger word is first_frame_rule's to judge (the evidence is structure only, 2026-12-05): without the
+        # same-run linkage the start refuses in plain words, also on 星海
+        for text in ("前往鸣鸣列车", "点击继续游戏"):
+            with self.subTest(text):
+                kind, regions, name_only = tracker_verdict(self.starsea, (text, [126, 231, 126, 23]))
+                self.assertTrue(name_only)
+                obs = Observation(Frame(1, (0, 0)), kind, 0.0, regions=regions, name_only=name_only)
+                self.assertEqual(move.first_frame_rule(obs, FakeReader(World((0, 0))), "starsea")[:2],
+                                 ("stop", move.NAME_ONLY_DENIED))
 
     def test_anything_else_in_the_tracker_or_its_distance_row_is_no_empty_row(self):
         cases = {
@@ -2509,7 +2619,9 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(outcome["hud 3.0/tracker"], [["前往银岸沙滩了解大喵的神秘计划", "#"], False])
         self.assertEqual(outcome["hud 3.0/distance"], 8943)
         self.assertIsNone(outcome["hud 3.0 without the distance/distance"])
-        self.assertEqual(len(outcome["hud 3.0 without the distance/tracker"][0]), 2)  # two names: stops at the start
+        # without its distance line the wrapped name is joined into one name-only bar (wrapped_name); its 「前往」
+        # refuses the start unless the run's own teleport linked it (first_frame_rule, Game30LinkTests)
+        self.assertEqual(outcome["hud 3.0 without the distance/tracker"], [["前往银岸沙滩了解大喵的神秘计划"], True])
         self.assertEqual(outcome["wind"], ["narration", ""])
         self.assertEqual(outcome["bell"], ["narration", ""])
         for i in range(11):  # every real prompt: movement allowed, nothing tapped
