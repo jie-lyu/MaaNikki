@@ -1423,7 +1423,7 @@ class Game30WalkTests(unittest.TestCase):
                 self.assertEqual(result.outcome, "screen")
                 self.assertEqual(len(io.steps), len(distances) - 1)
         # the change is measured from the last distance read, not the first: a slow drift goes on
-        walk, io = self._walker([8943 - 20 * n for n in range(10)])
+        walk, io = self._walker([8943 - 10 * n for n in range(10)])
         self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
 
     def test_narration_and_misread_frames_keep_the_distance_for_the_checks(self):
@@ -1447,9 +1447,11 @@ class Game30WalkTests(unittest.TestCase):
             return Observation(Frame(1, (0, 0)), kind, 0.0, regions=(name, "#"), quest_distance=metres)
         rt = SimpleNamespace()
         kinds = [move.bar_ledger(rt, obs(m, kind=k)).kind for m, k in
-                 ((8791, "narration"), (8790, "hud"), (8940, "hud"), (8789, "misread"), (8770, "blank"))]
+                 ((8791, "narration"), (8790, "hud"), (8940, "hud"), (8789, "misread"), (8778, "blank"))]
         self.assertEqual(kinds, ["narration", "hud", "other", "misread", "blank"])  # 8940 jumped; history kept 8790
-        self.assertEqual(move.bar_ledger(rt, obs(8771, "前往别的地方看看吧")).kind, "other")  # another quest
+        self.assertEqual(move.bar_ledger(rt, obs(8775, "前往别的地方看看吧")).kind, "other")  # another quest
+        self.assertEqual(move.bar_ledger(rt, obs(8775)).kind, "hud")  # 3 m from the last good reading
+        self.assertEqual(move.bar_ledger(rt, obs(8775 - move.QUEST_DISTANCE_STEP_M - 1)).kind, "other")  # 14 m
         self.assertEqual(move.bar_ledger(rt, obs(8771, "登上鸣鸣列车")).kind, "other")  # also without a danger word
         name_only = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=("登上鸣鸣列车",))
         self.assertEqual(move.bar_ledger(rt, name_only).kind, "other")  # with or without a distance (narrow review 2)

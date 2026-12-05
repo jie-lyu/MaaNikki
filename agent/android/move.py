@@ -866,7 +866,11 @@ BAR_DISTANCE_RIGHT_MAX = 260  # the distance line's right edge (seen 208-226)
 # Any other word of NARRATION_DENY in the name, the word anywhere else, or a bar not of this structure stops as before.
 BAR_NAME_WORD = "前往"
 QUEST_MIN_DISTANCE_M = 200
-QUEST_DISTANCE_STEP_M = 25  # the most the distance may change between two frames of one walk (see the plan doc)
+# The most the distance may change between two readings of one run: at most one step lies between them, so the
+# walker's own bound for a step's displacement (plausible_distance(MAX_STEP_S), ~11.1 u) at the top of the measured
+# metres-per-unit band (12-05, 22 settled fixes over 7 u: 0.68 m/u, 0.48-0.93 across the 1 m rounding), plus that
+# rounding: 13 m (25 m until the measurement). The largest change between two readings on the device was 3 m.
+QUEST_DISTANCE_STEP_M = 13
 
 
 # The HUD's own text regions (box centres; x0, y0, x1, y1), from full-frame OCR over the saved open-world frames, each

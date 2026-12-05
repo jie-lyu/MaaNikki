@@ -597,7 +597,7 @@ class TeleportFlowTests(unittest.TestCase):
             (["hud", "hud"], [8943, 8800], False),  # a jump between the two frames
             (["hud", "blank", "hud", "hud"], [8943, None, 8942, 8942], True),
             (["hud", "hud"], [8943, 8943], True),
-            (["hud", "blank", "narration", "hud", "hud"], [310, None, 330, 350, 350], True),  # 20 m steps (round 3, 2)
+            (["hud", "blank", "narration", "hud", "hud"], [310, None, 320, 330, 330], True),  # 10 m steps (round 3, 2)
         )
         for kinds, distances, taps in cases:
             with self.subTest(kinds=kinds, distances=distances):
