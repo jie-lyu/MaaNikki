@@ -1451,7 +1451,11 @@ class Game30WalkTests(unittest.TestCase):
         self.assertEqual(kinds, ["narration", "hud", "other", "misread", "blank"])  # 8940 jumped; history kept 8790
         self.assertEqual(move.bar_ledger(rt, obs(8775, "前往别的地方看看吧")).kind, "other")  # another quest
         self.assertEqual(move.bar_ledger(rt, obs(8775)).kind, "hud")  # 3 m from the last good reading
-        self.assertEqual(move.bar_ledger(rt, obs(8775 - move.QUEST_DISTANCE_STEP_M - 1)).kind, "other")  # 14 m
+        cap = SimpleNamespace()
+        self.assertEqual([move.bar_ledger(cap, obs(m)).kind for m in (8900, 8913, 8899)], ["hud", "hud", "other"])
+        self.assertEqual(move.bar_ledger(SimpleNamespace(), obs(8900)).kind, "hud")
+        self.assertEqual([move.bar_ledger(cap2, obs(m)).kind for cap2 in (SimpleNamespace(),) for m in (8900, 8914)],
+                         ["hud", "other"])  # 13 m passes, 14 m stops (the measured cap, risk 268)
         self.assertEqual(move.bar_ledger(rt, obs(8771, "登上鸣鸣列车")).kind, "other")  # also without a danger word
         name_only = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=("登上鸣鸣列车",))
         self.assertEqual(move.bar_ledger(rt, name_only).kind, "other")  # with or without a distance (narrow review 2)
