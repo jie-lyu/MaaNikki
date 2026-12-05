@@ -298,8 +298,9 @@ class AndroidRuntime:
         """The last checks and the dispatch of a validated tap or swipe decided on ``source_frame``; with
         ``send``, a gesture (AndroidRuntime.gesture) is sent by calling it instead, under the same reservation, intent
         log, checks and device lift confirmation. ``send`` returns android.gesture's DONE, ABORTED (a stop seen during
-        the gesture: it lifted early, and once that lift is confirmed this returns False), FAILED or OVERRUN (both
-        unconfirmed). A gesture (and a ``movement`` swipe, camera_drag) needs a source frame captured after every
+        the gesture: it lifted early, and once that lift is confirmed this returns False), MISTIMED (a float press
+        missed its timing: lifted early, and once that lift is confirmed android.gesture.GestureMistimed is raised,
+        nothing halted), FAILED or OVERRUN (both unconfirmed). A gesture (and a ``movement`` swipe, camera_drag) needs a source frame captured after every
         earlier input and counts as a gesture; any input needs one captured after the latest gesture
         (DeviceInputState.inputs); a gesture or movement swipe also needs the latest completed capture
         (DeviceInputState.captures), and its device confirmation ends by a wall-clock deadline.
@@ -308,7 +309,7 @@ class AndroidRuntime:
         frame age, or a confirmed tap's actions.CONFIRM_DEADLINE_S; wall_time.monotonic): past it at the very last
         check before sending, android.gesture.DecisionExpired, nothing sent, nothing halted."""
         if send is not None:
-            from android.gesture import ABORTED, DONE, EXPIRED, OVERRUN
+            from android.gesture import ABORTED, DONE, EXPIRED, MISTIMED, OVERRUN, GestureMistimed
         _require_deadline(not_after, f"「{action}」")
         prepared = _android_parameters(action, fields) if send is None else None
         self.check_focus()
@@ -344,7 +345,7 @@ class AndroidRuntime:
                 if state.halted:
                     self._halt_unconfirmed()
                 raise
-            sent = intent = cut_short = False
+            sent = intent = cut_short = mistimed = False
             try:
                 # The intent is logged first (file I/O), so every check below comes after all the I/O: another caller
                 # may have halted input, the run may be stopping, or the player may have switched apps meanwhile.
@@ -401,7 +402,8 @@ class AndroidRuntime:
                             succeeded = result is not None and bool(result.success)
                         else:
                             performed = send()  # every contact it put down is lifted before it returns or raises
-                            succeeded, cut_short = performed in (DONE, ABORTED), performed == ABORTED
+                            succeeded = performed in (DONE, ABORTED, MISTIMED)
+                            cut_short, mistimed = performed in (ABORTED, MISTIMED), performed == MISTIMED
                             # the frame's not_after passed right before the first down: nothing was posted
                             expired = performed == EXPIRED
                     if expired:
@@ -423,7 +425,8 @@ class AndroidRuntime:
                                 after.state if after.state != "none" else "no new lift"
                             outcome = f"unconfirmed: device reports {why}"
                         else:
-                            outcome = "stopped early: confirmed" if cut_short else "confirmed"
+                            outcome = "mistimed, lifted early: confirmed" if mistimed else \
+                                "stopped early: confirmed" if cut_short else "confirmed"
                 except _ExpiredBeforeSend:
                     self._record_confirm_elapsed(not_after, checked, send, movement)
                     raise DecisionExpired(f"安卓模拟器上的「{action}」依据的截图已经超过了有效时间，没有发送；"
@@ -455,6 +458,8 @@ class AndroidRuntime:
                                        "请检查模拟器后重新启动 MaaNikki。")
         # sent and confirmed (a refusal or an expiry returned or raised above)
         self._record_confirm_elapsed(not_after, checked, send, movement)
+        if mistimed:
+            raise GestureMistimed("安卓模拟器上的漂浮跳有一次按键没能按准时间，已提前抬起所有触点（设备确认已抬起）。")
         if cut_short:
             return False
         if action == "Click":
@@ -487,8 +492,10 @@ class AndroidRuntime:
         capture waits for the input lock the gesture holds). ``source_frame`` must have been captured after every
         earlier Android input (UnsupportedInput otherwise, nothing sent), and no later input may use a frame captured
         before this gesture. True when it ran whole and its lift was confirmed; False on a stop (before it started,
-        or seen while it held a contact: it then lifts early). A failed call, an overrun of its time limits or a lift
-        not confirmed raises InputUnconfirmed (input halted, marker kept). ``not_after`` (time.monotonic): the
+        or seen while it held a contact: it then lifts early). A float press that missed its timing (android.gesture
+        PRESS_TOLERANCE_S) lifts early too; once that lift is confirmed, GestureMistimed (nothing halted). A failed
+        call, an overrun of its time limits or a lift not confirmed raises InputUnconfirmed (input halted, marker
+        kept). ``not_after`` (time.monotonic): the
         deciding frame's expiry, checked right before the first contact goes down, after every other check; past it,
         android.gesture.DecisionExpired and nothing sent (the caller decides again on a new frame)."""
         from android.gesture import check_gesture, perform

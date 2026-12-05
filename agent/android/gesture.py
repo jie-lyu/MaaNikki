@@ -6,7 +6,12 @@ Two shapes exist and nothing else is accepted (check_gesture):
 - the joystick (JOYSTICK): one continuous contact-0 hold, its down first and its up last (down at the centre, a
   short ramp out to the chosen angle and magnitude, a hold, up), with at most one tap of the jump button on contact
   1 (one down, one up) strictly inside the hold;
-- the bell long-press (BELL_PRESS): contact 0 pressed and released in place.
+- the bell long-press (BELL_PRESS): contact 0 pressed and released in place;
+- the float jump (FLOAT, walking unit 3, built offline and never sent to a device; no caller yet): the joystick's
+  hold with two or three presses of the jump button on contact 1 strictly inside it, one at a time, the way
+  upstream's Motion presses for a float (hold 0.3 s, gap 0.1 s, press 0.08 s; on some 3.0 outfits a third press
+  after 0.36 s). Its contact-1 steps keep their schedule within PRESS_TOLERANCE_S; one that misses it ends the
+  gesture early (MISTIMED: every contact lifted at once and confirmed by the device, GestureMistimed raised).
 
 It is decided on one current, focus-checked frame, captured after the previous Android input was confirmed, and sent
 whole through the same path as a tap or swipe (Runtime._dispatch_touch): the touch marker is held for all of it, its
@@ -43,6 +48,10 @@ GESTURE_MAX_S = 1.5  # first down to last up, every gesture but the bell press (
 JOYSTICK = "joystick"
 BELL_PRESS = "bell_press"
 BELL_PRESS_MAX_S = 4.5  # the 星海 bell is held about 4 s (PC: rt.hold("bell", 4)); its own, single exception
+FLOAT = "float_joystick"
+# The float gesture's cap: GESTURE_MAX_S until the orchestrator decides otherwise (the cap question, plan doc
+# «走路线：第二十四任»: a float across the longest gap of the crystal routes takes longer than 1.5 s).
+FLOAT_MAX_S = GESTURE_MAX_S
 # A down or move must complete within this of its scheduled time and before the cap; a lift within this past the
 # cap. Later, the gesture's timing is no longer what was decided: it is an overrun (only lifts are sent after it).
 OVERRUN_S = 0.3
@@ -63,12 +72,30 @@ KINDS = ("down", "move", "up")
 
 DONE, ABORTED, FAILED, OVERRUN = "done", "aborted", "failed", "overrun"
 EXPIRED = "expired"  # the deciding frame's not_after passed right before the first down: nothing was posted
+MISTIMED = "mistimed"  # a float press missed PRESS_TOLERANCE_S: every contact lifted early, nothing else wrong
 
 # The joystick: down at the centre, then RAMP_MOVES moves RAMP_STEP_S apart out to the target (as measured in phase
 # E, .build/android/phase-e-measure/measure.py), hold, up. The jump tap on contact 1 is held JUMP_TAP_S.
 RAMP_MOVES = 3
 RAMP_STEP_S = 0.015
 JUMP_TAP_S = 0.08
+
+# The float's presses of the jump button, (down, up) after the first press, as upstream's Motion sends them
+# (agent/navigation/engine.py: JUMP_HOLD .3, JUMP_GAP .1, FLOAT_PRESS .08, AIR_JUMP_GAP .36): two presses enter the
+# float; some 3.0 outfits need a third. Upstream decides which once per session from how long a two-press jump stays
+# airborne (Navigator._ensure_float_press_mode); on the phone that is a device measurement still to come.
+FLOAT_PRESSES = {2: ((0.0, 0.3), (0.4, 0.48)), 3: ((0.0, 0.3), (0.4, 0.48), (0.84, 0.92))}
+FLOAT_AT_S = 0.35  # the first press after the joystick's down, as the single hop's JUMP_AT_S (to be measured)
+# The float shape's bounds (check_gesture): every press and every gap between presses at least this long, so two
+# presses can never merge into one on the device, and at most three presses.
+FLOAT_MIN_PRESS_S = 0.05
+FLOAT_MIN_GAP_S = 0.05
+FLOAT_MAX_PRESSES = 3
+# A float press only works with its timing: each contact-1 step of a float must be posted and seen done within this
+# of its scheduled time (OVERRUN_S, 0.3 s, would let a 0.08 s press become 0.38 s or a 0.1 s gap 0.4 s). Missing it
+# is no safety matter: the gesture ends early with every contact lifted (MISTIMED). On the host's own clock the
+# schedule holds to a few ms (the poll sleeps to the due time); the device-side spread is to be measured.
+PRESS_TOLERANCE_S = 0.03
 
 
 @dataclass(frozen=True)
@@ -113,7 +140,9 @@ def _refuse(reason: str):
 
 
 def cap_for(gesture: Gesture) -> float:
-    return BELL_PRESS_MAX_S if gesture.name == BELL_PRESS else GESTURE_MAX_S
+    if gesture.name == BELL_PRESS:
+        return BELL_PRESS_MAX_S
+    return FLOAT_MAX_S if gesture.name == FLOAT else GESTURE_MAX_S
 
 
 def check_gesture(gesture) -> None:
@@ -121,7 +150,8 @@ def check_gesture(gesture) -> None:
     contacts 0 and 1 only, integer points inside the frame, steps in time order starting with a down at 0, each
     contact put down before it moves or lifts and lifted by the end; the joystick one continuous contact-0 hold (down
     first, up last) with at most one contact-1 down and up strictly inside it, the bell press contact 0 down then up
-    in place. Why the shape matters: the device confirmation (Runtime._dispatch_touch) is one injected ACTION_UP after
+    in place, the float the joystick's hold with two or three contact-1 presses at one point, one at a time, each
+    down and up strictly inside the hold, every press and gap at least its floor (float_shape). Why the shape matters: the device confirmation (Runtime._dispatch_touch) is one injected ACTION_UP after
     the frame's baseline with nothing held, which covers every contact only when contact 0 is lifted last (see
     lift)."""
     if not isinstance(gesture, Gesture) or not isinstance(gesture.name, str) or not isinstance(gesture.steps, tuple):
@@ -160,21 +190,47 @@ def check_gesture(gesture) -> None:
     if gesture.name == BELL_PRESS:
         if not (len(steps) == 2 and first.contact == 0 and last.kind == "up" and last.contact == 0):
             _refuse("「按铃」只能是触点 0 原地按下再抬起")
-    elif gesture.name == JOYSTICK:
+    elif gesture.name in (JOYSTICK, FLOAT):
         # One continuous contact-0 hold: its only down is the first step and its only up the last.
         contact0 = [(index, step.kind) for index, step in enumerate(steps) if step.contact == 0 and step.kind != "move"]
         if contact0 != [(0, "down"), (len(steps) - 1, "up")]:
             _refuse("的摇杆必须是触点 0 一直按住：第一步按下、最后一步抬起，中间不抬起")
-        # At most one jump tap: one contact-1 down and one up (no move), strictly inside the hold in time.
-        contact1 = [step for step in steps if step.contact == 1]
-        if contact1 and not (len(contact1) == 2 and [s.kind for s in contact1] == ["down", "up"]
-                             and first.at < contact1[0].at and contact1[1].at < last.at):
-            _refuse("里的触点 1 只能在摇杆按住期间按下、抬起一次（不移动，也不能比摇杆先按下或晚抬起）")
+        if gesture.name == FLOAT:
+            float_shape(steps)
+        else:
+            # At most one jump tap: one contact-1 down and one up (no move), strictly inside the hold in time.
+            contact1 = [step for step in steps if step.contact == 1]
+            if contact1 and not (len(contact1) == 2 and [s.kind for s in contact1] == ["down", "up"]
+                                 and first.at < contact1[0].at and contact1[1].at < last.at):
+                _refuse("里的触点 1 只能在摇杆按住期间按下、抬起一次（不移动，也不能比摇杆先按下或晚抬起）")
     else:
-        _refuse(f"「{gesture.name}」不认识（只能是摇杆或按铃）")
+        _refuse(f"「{gesture.name}」不认识（只能是摇杆、漂浮跳或按铃）")
     cap = cap_for(gesture)
     if not 0 < gesture.duration <= cap:
         _refuse(f"时长 {gesture.duration:.2f} 秒超过上限 {cap} 秒（或为零）")
+
+
+def float_shape(steps) -> None:
+    """The float's contact-1 rule (check_gesture, after the contact-0 hold was checked): two or three presses, each a
+    down then an up at the same point with no move, alternating, the first down strictly after contact 0's down and
+    the last up strictly before contact 0's up, every press and every gap at least FLOAT_MIN_PRESS_S /
+    FLOAT_MIN_GAP_S (so each contact-1 step comes strictly after the one before it). The device confirmation's argument
+    (lift) holds unchanged: contact 0 is down for every contact-1 event, so each contact-1 down and up is a
+    POINTER_DOWN or POINTER_UP and the first ACTION_UP after the baseline is still contact 0's final lift."""
+    first, last = steps[0], steps[-1]
+    contact1 = [step for step in steps if step.contact == 1]
+    presses = len(contact1) // 2
+    if not 2 <= presses <= FLOAT_MAX_PRESSES or len(contact1) != 2 * presses \
+            or [s.kind for s in contact1] != ["down", "up"] * presses:
+        _refuse(f"的漂浮跳只能在摇杆按住期间按跳跃键 2–{FLOAT_MAX_PRESSES} 次（每次按下、抬起，不移动）")
+    if len({s.point for s in contact1 if s.kind == "down"}) != 1:
+        _refuse("的漂浮跳每次都要按在同一个跳跃键上")
+    if not (first.at < contact1[0].at and contact1[-1].at < last.at):
+        _refuse("的漂浮跳的按键必须严格在摇杆按下之后、抬起之前")
+    for earlier, later in zip(contact1, contact1[1:]):  # the floors also keep every step strictly after the last
+        floor = FLOAT_MIN_PRESS_S if earlier.kind == "down" else FLOAT_MIN_GAP_S
+        if later.at - earlier.at < floor - 1e-9:
+            _refuse(f"的漂浮跳每次按住和每次间隔都至少 {floor} 秒")
 
 
 def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = DEFAULT_LAYOUT) -> Gesture:
@@ -203,6 +259,28 @@ def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = 
                   Step(float(jump_at_s) + JUMP_TAP_S, "up", 1)]
     steps.append(Step(float(duration_s), "up", 0))
     return Gesture(JOYSTICK, tuple(steps))
+
+
+def float_joystick(angle_deg, magnitude, duration_s, presses=2, start_at_s=FLOAT_AT_S,
+                   layout: Layout = DEFAULT_LAYOUT) -> Gesture:
+    """The float jump: joystick() without its single tap, with FLOAT_PRESSES[``presses``] (2 or 3) on the jump button,
+    the first press ``start_at_s`` after the joystick's down (after the ramp), the last lifted before the joystick
+    is (by at least JUMP_TAP_S, as the single hop)."""
+    for value in (angle_deg, magnitude, duration_s, start_at_s):
+        if type(value) not in (int, float) or not math.isfinite(value):
+            _refuse("的参数无效")
+    if presses not in FLOAT_PRESSES or type(presses) is not int:
+        _refuse(f"的漂浮跳按键次数 {presses!r} 只能是 2 或 3")
+    base = joystick(angle_deg, magnitude, duration_s, None, layout)
+    ramp = RAMP_MOVES * RAMP_STEP_S
+    end = start_at_s + FLOAT_PRESSES[presses][-1][1]
+    if not (ramp <= start_at_s and end + JUMP_TAP_S <= duration_s):
+        _refuse(f"的漂浮跳要在推完摇杆之后开始（{start_at_s} 秒），在抬起摇杆 {JUMP_TAP_S} 秒之前按完（{end:.2f} 秒）")
+    presses_steps = []
+    for down, up in FLOAT_PRESSES[presses]:
+        presses_steps += [Step(round(start_at_s + down, 6), "down", 1, tuple(layout.jump)),
+                          Step(round(start_at_s + up, 6), "up", 1)]
+    return Gesture(FLOAT, base.steps[:-1] + tuple(presses_steps) + base.steps[-1:])
 
 
 def bell_press(point, duration_s) -> Gesture:
@@ -257,13 +335,20 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
         # within the cap's grace (it may still be in flight).
         submit_by = min(due + OVERRUN_S, cap_end) + (TIMER_SLACK_S if lifting else 0.0)
         complete_by = late_end if lifting else submit_by
+        # A float press (FLOAT, contact 1) is tighter: posted and done within PRESS_TOLERANCE_S of its schedule, else
+        # MISTIMED (lifted early). The cleanup still judges a pending down by the ordinary limit (lift's ``late``).
+        timed = gesture.name == FLOAT and step.contact == 1
+        ordinary_complete_by = complete_by
+        if timed:
+            submit_by = min(submit_by, due + PRESS_TOLERANCE_S)
+            complete_by = min(complete_by, due + PRESS_TOLERANCE_S)
         # The first down follows the dispatch's own last checks at once (a stop seen here, before anything was
         # sent, would leave nothing for the device to confirm).
         stopped = _wait_until(due, submit_by, abort if index else None)
         if stopped:
-            return stopped
+            return _mistimed(stopped) if timed else stopped
         if time.monotonic() > submit_by:  # right before the post: the stop check above may itself have been slow
-            return OVERRUN
+            return MISTIMED if timed else OVERRUN
         if index == 0 and not_after is not None and time.monotonic() > not_after:
             return EXPIRED  # the deciding frame aged out before anything was posted
         if step.kind == "down":
@@ -274,17 +359,23 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
         else:
             job = held[step.contact] = controller.post_touch_up(step.contact)
         if not lifting:
-            pending.append((job, complete_by))
+            pending.append((job, ordinary_complete_by))
         if time.monotonic() > submit_by:  # the post itself returned late: not known to be on the controller in time
-            return OVERRUN
+            return MISTIMED if timed else OVERRUN
         stopped = _await(job, complete_by, abort)
         if stopped:
-            return stopped
+            return _mistimed(stopped) if timed else stopped
         if lifting:
             del held[step.contact]
         else:
             pending.pop()
     return DONE
+
+
+def _mistimed(result: str) -> str:
+    """A float press's wait ended early: past its tight limit (OVERRUN there) it is MISTIMED; a stop or a failure
+    stays what it is. A step past its ordinary limit cannot get here first (the tight limit is never later)."""
+    return MISTIMED if result == OVERRUN else result
 
 
 def _status(job) -> str:
@@ -436,12 +527,27 @@ class DecisionExpired(Exception):
     count DeviceInputState.inputs has then already counted it, which only makes later frames' freshness stricter)."""
 
 
+class GestureMistimed(Exception):
+    """A float gesture's press missed PRESS_TOLERANCE_S: it ended early, every contact lifted and the lift confirmed
+    by the device (nothing held, input not halted, the touch marker released). Raised by Runtime._dispatch_touch
+    after that confirmation; the caller stops the walk (the character may be mid-hop: judge a new frame first)."""
+
+
 def joystick_step(rt, frame, angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = DEFAULT_LAYOUT, *,
                   not_after):
     """One joystick movement step decided on ``frame`` (Runtime.gesture's rules); see joystick(). ``not_after``: the
     deciding frame's expiry (time.monotonic); past it, right before contact-down, DecisionExpired and nothing sent."""
     return rt.gesture(joystick(angle_deg, magnitude, duration_s, jump_at_s, layout), source_frame=frame,
                       not_after=not_after)
+
+
+def float_step(rt, frame, angle_deg, magnitude, duration_s, presses, start_at_s=FLOAT_AT_S,
+               layout: Layout = DEFAULT_LAYOUT, *, not_after):
+    """One float jump decided on ``frame`` (Runtime.gesture's rules, ``not_after`` as in joystick_step); see
+    float_joystick(). True when it ran whole and its lift was confirmed; GestureMistimed when a press missed its
+    timing (lifted early, confirmed)."""
+    return rt.gesture(float_joystick(angle_deg, magnitude, duration_s, presses, start_at_s, layout),
+                      source_frame=frame, not_after=not_after)
 
 
 def bell_step(rt, frame, point, duration_s, *, not_after):
