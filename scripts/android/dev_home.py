@@ -9,7 +9,7 @@ maafw/ is the repository's stock MaaFramework runtime (it has the ADB control un
 with requirements.txt, maafw/MaaAgentBinary holds the Maatouch helper (from the runtime or the pip package: upstream's
 packaging copies only the dylibs), and interface.json is written by scripts/android/interface.py (upstream's
 interface with its imports expanded and its tasks limited to the desktop controllers, plus the nikki_android
-controller and the eight Android preview tasks). The repository's interface.json is not touched. User data still goes
+controller and the nine Android preview tasks). The repository's interface.json is not touched. User data still goes
 to ~/Library/Application Support/MXU (MAANIKKI_DATA_DIR, given by the client).
 
 Until the client wiring of step P5, the client does not run Android tasks through its Android run slot; this home is

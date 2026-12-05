@@ -40,10 +40,11 @@ TASKS = (
     ("WeeklyFreeGiftsAction", task_actions.WEEKLY_FREE_GIFTS_ACTION, "shop", ()),  # kind weekly_shop
     ("RedeemCodesAction", task_actions.REDEEM_CODES_ACTION, "redeem", ()),  # kind redeem_codes
     ("DigAction", task_actions.DIG_ACTION, "dig", ()),  # kind dig (Gameplay.dig)
+    ("RealmAction", task_actions.REALM_ACTION, "realm", ()),  # new on Android (unit 2): handled as the five kinds
     ("ZhaoxiAction", task_actions.ZHAOXI_ACTION, "daily", ("zhaoxi",)),  # nikki.daily_tasks mode zhaoxi
     ("XinghaiAction", task_actions.XINGHAI_ACTION, "daily", ("xinghai",)),  # nikki.daily_tasks mode xinghai
 )
-GAMEPLAY_KINDS = ("mailbox", "monthly", "shop", "redeem", "dig")  # the old nikki.gameplay exception handling
+GAMEPLAY_KINDS = ("mailbox", "monthly", "shop", "redeem", "dig", "realm")  # the old nikki.gameplay exception handling
 
 
 def call(cls_name, runtime):

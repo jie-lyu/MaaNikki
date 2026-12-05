@@ -4,5 +4,47 @@
     "roi": [585, 85, 165, 45],
     "expected": "^\\d{1,4}\\s*[/／]\\s*\\d{2,4}$",
     "action": "DoNothing"
+  },
+  "MaaNikki_Android_CalendarRealmCard": {
+    "recognition": "OCR",
+    "roi": [580, 205, 220, 70],
+    "expected": "^幻境挑战$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_RealmBlessCard": {
+    "recognition": "OCR",
+    "roi": [220, 495, 200, 75],
+    "expected": "^祝福闪光幻境$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_BlessLevel": {
+    "recognition": "OCR",
+    "roi": [660, 125, 250, 65],
+    "expected": "^福鸣之井试炼$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_BlessHard": {
+    "recognition": "OCR",
+    "roi": [1000, 330, 110, 60],
+    "expected": "^困难$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_BlessQuick": {
+    "recognition": "OCR",
+    "roi": [680, 630, 180, 70],
+    "expected": "^快速挑战$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_TrialCount": {
+    "recognition": "OCR",
+    "roi": [596, 328, 92, 46],
+    "expected": "^\\d{1,3}$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_TrialEnergy": {
+    "recognition": "OCR",
+    "roi": [824, 80, 190, 56],
+    "expected": "^\\d{1,4}\\s*[/／]\\s*\\d{2,4}\\+?$",
+    "action": "DoNothing"
   }
 }

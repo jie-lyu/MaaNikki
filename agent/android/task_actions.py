@@ -1,11 +1,11 @@
-"""The custom actions of the seven Android game tasks (registered by android.agent_main; the entries are in
+"""The custom actions of the Android game tasks (registered by android.agent_main; the entries are in
 resource_android/pipeline/android_entries.json).
 
 The old stack ran these flows through the desktop actions, each forking to its Android module on the Android target:
 ``nikki.gameplay`` with ``kind`` mailbox (daily.mailbox.Mailbox.run), monthly (daily.gameplay.Gameplay.monthly),
 weekly_shop, redeem_codes and dig (Gameplay.dig), and ``nikki.daily_tasks`` with ``mode`` zhaoxi or xinghai. Each
 action here calls exactly the function its old kind reached, with the same result (``and not runtime.stopped``) and the
-same exception handling as the old action around it:
+same exception handling as the old action around it (the realm task, new on Android, is handled as the five):
 
 - the five nikki.gameplay kinds: TaskStopped is raised on; OSError, ValueError, KeyError, TypeError, RuntimeError and
   cv2.error end the task as not completed with 「任务未完成：…」, or silently after a user stop (no desktop recovery:
@@ -30,6 +30,7 @@ REDEEM_CODES_ACTION = "nikki.android.redeem_codes"
 ZHAOXI_ACTION = "nikki.android.zhaoxi"
 XINGHAI_ACTION = "nikki.android.xinghai"
 DIG_ACTION = "nikki.android.dig"
+REALM_ACTION = "nikki.android.realm"
 
 
 def _runtime(context):
@@ -85,6 +86,13 @@ class DigAction(CustomAction):
     def run(self, context, argv):
         from android import dig
         return _gameplay(context, dig.run)
+
+
+@android_action(REALM_ACTION)
+class RealmAction(CustomAction):
+    def run(self, context, argv):
+        from android import realm
+        return _gameplay(context, realm.run)
 
 
 def _daily(context, mode) -> bool:

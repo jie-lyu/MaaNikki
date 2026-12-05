@@ -2,7 +2,7 @@
 
 build/android/interface-overlay.json applied by scripts/android/interface.py (upstream's interface.json with its
 imports expanded and its tasks limited to the desktop controllers; the Android preset), scripts/android/dev_home.py,
-the eight MaaNikki_Android_* entries in resource_android/ and the read-only check's agent code (agent/android/check.py).
+the nine MaaNikki_Android_* entries in resource_android/ and the read-only check's agent code (agent/android/check.py).
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import interface as android_interface  # noqa: E402
 ANDROID = "nikki_android"
 PUBLIC_ENTRIES = {"MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikki_Android_MonthlyPass",
                   "MaaNikki_Android_Zhaoxi", "MaaNikki_Android_Xinghai", "MaaNikki_Android_RedeemCodes",
-                  "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts"}
+                  "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts", "MaaNikki_Android_Realm"}
 
 
 def android_layer_present(test) -> bool:
@@ -71,7 +71,7 @@ class InterfaceTests(unittest.TestCase):
         repository = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
         self.assertEqual(result["agent"], repository["agent"])  # upstream's agent command, unchanged
         tasks = [task for task in result["task"] if task["entry"] in PUBLIC_ENTRIES]
-        self.assertEqual(len(tasks), 8)
+        self.assertEqual(len(tasks), 9)
         for task in tasks:
             with self.subTest(task=task["name"]):
                 self.assertEqual(task["controller"], [ANDROID])
@@ -118,7 +118,7 @@ class InterfaceTests(unittest.TestCase):
         # shown to desktop users of the synthesised interface too (plan risk 300): it says what it is for first
         self.assertTrue(android[0]["description"].startswith("仅用于安卓模拟器（ADB）实例"))
         names = [item["name"] for item in android[0]["task"]]
-        self.assertEqual(names, ["android_dig", "android_zhaoxi", "android_xinghai", "android_monthly_pass",
+        self.assertEqual(names, ["android_dig", "android_realm", "android_zhaoxi", "android_xinghai", "android_monthly_pass",
                                  "android_mailbox", "android_redeem_codes", "android_weekly_free_gifts"])
         for item in android[0]["task"]:
             self.assertEqual(tasks[item["name"]]["controller"], [ANDROID])
@@ -178,11 +178,11 @@ class InterfaceTests(unittest.TestCase):
         self.assertGreater(sum(not task.get("controller") for task in upstream), 0)  # what the synthesis restricts
         android_tasks = [task for task in result["task"] if offered(task, ANDROID)]
         self.assertEqual({task["entry"] for task in android_tasks}, PUBLIC_ENTRIES)
-        self.assertEqual(len(android_tasks), 8)
+        self.assertEqual(len(android_tasks), 9)
         for task in result["task"]:
             with self.subTest(task=task["name"]):
                 self.assertIn("controller", task)
-                if task["entry"] in PUBLIC_ENTRIES:  # the eight Android tasks only under nikki_android
+                if task["entry"] in PUBLIC_ENTRIES:  # the nine Android tasks only under nikki_android
                     self.assertFalse(offered(task, "nikki_windows") or offered(task, "nikki_macos"))
         # Every upstream task is still there, in order, with its own fields; only a missing controller was added.
         synthesised = [task for task in result["task"] if task["entry"] not in PUBLIC_ENTRIES]

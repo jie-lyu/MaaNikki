@@ -10,7 +10,8 @@ says ``enabled`` is exactly True: a missing node, data that cannot be read or an
 from __future__ import annotations
 
 DIG_REPEAT = "MaaNikki_Android_DigRepeat"  # 美鸭梨挖掘: 再次挖掘 instead of 确认收获 at the harvest choice
-SWITCHES = (DIG_REPEAT,)
+REALM_SPEND = "MaaNikki_Android_RealmSpend"  # 幻境: Max and 注入活跃能量 in the 试炼奖励 dialog instead of 取消
+SWITCHES = (DIG_REPEAT, REALM_SPEND)
 
 
 def switch_on(rt, node: str) -> bool:

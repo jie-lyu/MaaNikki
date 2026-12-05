@@ -148,12 +148,12 @@ def task_override(interface: dict, entry: str, chosen: dict[str, str]) -> list[d
     return overrides
 
 
-# The exact entry list (docs/android-on-upstream-design.md 2.1): the eight public Android entries, each limited to
+# The exact entry list (docs/android-on-upstream-design.md 2.1): the nine public Android entries, each limited to
 # nikki_android in the synthesised interface (build/android/interface-overlay.json) and defined in
 # resource_android/pipeline/android_entries.json. The client's run slot accepts these and nothing else.
 PUBLIC_ENTRIES = ("MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikki_Android_MonthlyPass",
                   "MaaNikki_Android_Zhaoxi", "MaaNikki_Android_Xinghai", "MaaNikki_Android_RedeemCodes",
-                  "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts")
+                  "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts", "MaaNikki_Android_Realm")
 # Dev-only entries: not in the Android interface (so no client offers them) nor in the client's list. The
 # runner alone runs them: their --option values are free values (NAME=VALUE, not cases) turned into the entry node's
 # custom_action_param, and the agent of that one run is told it may run the entry (DEV_ENTRIES_ENV, the old stack's

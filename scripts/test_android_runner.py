@@ -113,15 +113,18 @@ class RunnerTests(unittest.TestCase):
                                                     "default_case": "A"}}}
         with self.assertRaises(runner.RunnerError):
             runner.task_override(single, "E", {"Pages": "A,B"})  # one case only
-        for entry in runner.PUBLIC_ENTRIES:  # only the dig has an option of its own, a switch off by default
-            expected = [{"MaaNikki_Android_DigRepeat": {"enabled": False}}] if entry == "MaaNikki_Android_Dig" else []
+        switches = {"MaaNikki_Android_Dig": "MaaNikki_Android_DigRepeat", "MaaNikki_Android_Realm": "MaaNikki_Android_RealmSpend"}
+        for entry in runner.PUBLIC_ENTRIES:  # only the dig and the realm have an option of their own, a switch off by default
+            expected = [{switches[entry]: {"enabled": False}}] if entry in switches else []
             self.assertEqual(runner.task_override(self.interface, entry, {}), expected)
         self.assertEqual(runner.task_override(self.interface, "MaaNikki_Android_Dig", {"AndroidDigRepeat": "Yes"}),
                          [{"MaaNikki_Android_DigRepeat": {"enabled": True}}])
+        self.assertEqual(runner.task_override(self.interface, "MaaNikki_Android_Realm", {"AndroidRealmSpend": "Yes"}),
+                         [{"MaaNikki_Android_RealmSpend": {"enabled": True}}])
         with self.assertRaises(runner.RunnerError):  # a desktop task is limited to the desktop controllers
             runner.task_override(self.interface, "MaaNikki_MonthlyPass", {})
 
-    def test_tasks_lists_the_eight_public_entries_and_no_desktop_task(self):
+    def test_tasks_lists_the_nine_public_entries_and_no_desktop_task(self):
         import contextlib
         import io
         out = io.StringIO()
@@ -129,7 +132,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runner.main(["tasks"]), 0)
         entries = [line.split("\t")[0] for line in out.getvalue().splitlines()]
         self.assertEqual(sorted(entries), sorted(runner.PUBLIC_ENTRIES))
-        self.assertEqual(len(entries), 8)
+        self.assertEqual(len(entries), 9)
         overlay = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(task["entry"] for task in overlay["task"]), sorted(runner.PUBLIC_ENTRIES))
         nodes = json.loads((ROOT / "resource_android/pipeline/android_entries.json").read_text(encoding="utf-8"))

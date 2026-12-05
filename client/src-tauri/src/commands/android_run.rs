@@ -10,7 +10,7 @@
 //! that instance cannot reconnect, change controller or be destroyed).
 //!
 //! The preview narrows the state space by refusing instead of handling every timing: one Android instance at a time;
-//! whole batches only, of the eight public `MaaNikki_Android_*` entries, never appended to, and with no option but the
+//! whole batches only, of the nine public `MaaNikki_Android_*` entries, never appended to, and with no option but the
 //! Android tasks' own on/off switches (android_override: every other part of an override is dropped); while busy (finishing included) no reconnect, controller change,
 //! disconnect, instance or resource destruction, resource load, screencap or direct click; after a stop the next start
 //! is refused until the agent child has exited and `owner.lock` is free.
@@ -48,9 +48,9 @@ mod activity;
 // The entry list, the agent, the refusals
 // ============================================================================
 
-/// The eight public Android entries (resource_android/pipeline/android_entries.json; scripts/android/runner.py
+/// The nine public Android entries (resource_android/pipeline/android_entries.json; scripts/android/runner.py
 /// PUBLIC_ENTRIES). The client accepts these and nothing else: the runner's dev-only entries never.
-pub const PUBLIC_ENTRIES: [&str; 8] = [
+pub const PUBLIC_ENTRIES: [&str; 9] = [
     "MaaNikki_Android_Check",
     "MaaNikki_Android_Mailbox",
     "MaaNikki_Android_MonthlyPass",
@@ -59,6 +59,7 @@ pub const PUBLIC_ENTRIES: [&str; 8] = [
     "MaaNikki_Android_RedeemCodes",
     "MaaNikki_Android_Dig",
     "MaaNikki_Android_WeeklyFreeGifts",
+    "MaaNikki_Android_Realm",
 ];
 
 /// The controller a run must have been submitted with (PI_CONTROLLER; build/android/interface-overlay.json).
@@ -78,7 +79,10 @@ pub const PIPELINE_OVERRIDE: &str = "{}";
 /// DoNothing, in no node's `next`; resource_android/pipeline/android_options.json) whose `enabled` flag a request may
 /// set. The agent reads the flag (agent/android/options.py); every option defaults to off. Nothing else of a request's
 /// override is ever posted (android_override).
-pub const OPTION_NODES: [(&str, &str); 1] = [("MaaNikki_Android_Dig", "MaaNikki_Android_DigRepeat")];
+pub const OPTION_NODES: [(&str, &str); 2] = [
+    ("MaaNikki_Android_Dig", "MaaNikki_Android_DigRepeat"),
+    ("MaaNikki_Android_Realm", "MaaNikki_Android_RealmSpend"),
+];
 
 /// What a cancelled start returns (the shared flow's marker; the frontend shows no error for it).
 const CANCELLED: &str = "MXU_PRE_ACTION_CANCELLED";

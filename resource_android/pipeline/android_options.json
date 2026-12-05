@@ -5,5 +5,12 @@
     "enabled": false,
     "next": [],
     "on_error": []
+  },
+  "MaaNikki_Android_RealmSpend": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
   }
 }

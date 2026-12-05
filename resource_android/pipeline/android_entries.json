@@ -55,6 +55,14 @@
     "next": [],
     "on_error": []
   },
+  "MaaNikki_Android_Realm": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.realm",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
   "MaaNikki_Android_Check": {
     "recognition": "DirectHit",
     "action": "Custom",
