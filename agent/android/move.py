@@ -866,13 +866,22 @@ BAR_LINE_GAP = (-8, 6)  # a line's top minus the line above's bottom (seen: wrap
 BAR_DISTANCE_X0 = (-18, 14)  # the distance line's left edge minus the first name line's (seen -14..+6)
 BAR_DISTANCE_FORM = re.compile(r"◆?(\d{1,5})米")
 BAR_DISTANCE_RIGHT_MAX = 260  # the distance line's right edge (seen 208-226)
+# Every line's height (name lines seen 19-27, distance lines 18-25 over the saved frames' recognised bars; lead 21's
+# pass, 2026-12-05): with the left edge, the top, the right edges and the line gaps above, each line is bounded on
+# all four sides.
+BAR_LINE_H = (14, 32)
 # Move review round 1, item 1 (text in the tracker region that is no quest name stops) is narrowed deliberately, and
-# only here: in the name lines of a recognised quest bar whose distance is read on the frame and is at least
-# QUEST_MIN_DISTANCE_M, the one word BAR_NAME_WORD (seen in this account's tracked quest on 3.0) does not stop. The
-# guard's purpose, never walking into a quest's trigger, is kept by the distance: it is read on the deciding frame of
-# every step, never under QUEST_MIN_DISTANCE_M, and never changing by more than a step explains (QUEST_DISTANCE_STEP_M).
-# Any other word of NARRATION_DENY in the name, the word anywhere else, or a bar not of this structure stops as before.
-BAR_NAME_WORD = "前往"
+# only here (the fourth and final form, orchestrator 2026-12-05 21:45; it replaces the 「前往」-only exception): the
+# name of a quest bar recognised by its own structure exactly as fitted (quest_bar: the name line or lines at the
+# bar's place, directly under them the distance line in the bar's format, every line bounded on all four sides by
+# BAR_LINE_H and the places above, and no other OCR row at any score over the bar's box) whose distance is at least
+# QUEST_MIN_DISTANCE_M is quest text, not prompt text: its words are not judged at all (tracker_name_denied). NARRATION_DENY
+# holds single characters (找, 去, 请), so most quest names hold one; the guard exists for narration or an instruction
+# appearing where the bar is, and such text breaks the structure. The guard's purpose, never walking into a quest's
+# trigger, is kept by the distance: for a name with such a word it is read on the deciding frame of every step, never
+# under QUEST_MIN_DISTANCE_M, and never changing by more than a step explains (QUEST_DISTANCE_STEP_M; bar_ledger). A
+# nearer bar, a bar not of this structure, text at the bar's place outside a recognised bar and anything outside the
+# bar are judged by the words as before.
 QUEST_MIN_DISTANCE_M = 200
 # The most the distance may change between two readings of one run: at most one step lies between them, so the
 # walker's own bound for a step's displacement (plausible_distance(MAX_STEP_S), ~11.1 u) at the top of the measured
@@ -1298,12 +1307,22 @@ def read_rows(result) -> Rows:
                     covered += sum(1 for _label, x in LABEL_CENTRES if box[0] <= x <= box[0] + box[2])
     tracker.sort(key=lambda row: (row[0], row[1]))
     bar = quest_bar(tracker)
+    if bar and _bar_covered(tracker, raw):
+        bar = None  # another OCR row (any score, a glyph too) over the bar's box: not the bar alone
     wrapped = None if bar else wrapped_name(tracker)
     regions = (bar[0], TRACKER_DISTANCE) if bar else tuple(row[2] for row in tracker)  # a wrapped name-only bar:
     # its two rows stay separate (bar_last marks the shape; joined only under a same-run linkage, first_frame_rule)
     return Rows(outside, regions, labels + covered, tuple(sorted(blocks)), misread, tuple(raw), tuple(column),
                 merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None,
                 wrapped[1] if wrapped else None)
+
+
+def _bar_covered(tracker, raw) -> bool:
+    """Whether any OCR row of ``raw`` (every row, at any score) other than the bar's own lines (``tracker``, the rows
+    quest_bar recognised; the same box objects) overlaps the bar's box (the union of its lines' boxes)."""
+    own = [row[3] for row in tracker]
+    box = (min(b[0] for b in own), min(b[1] for b in own), max(b[0] + b[2] for b in own), max(b[1] + b[3] for b in own))
+    return any(_overlaps(other, box) for _text, other in raw if not any(other is b for b in own))
 
 
 def _bar_names_fit(names) -> bool:
@@ -1332,10 +1351,13 @@ def quest_bar(tracker):
     """``(name, metres)`` when ``tracker`` (the tracker region's counted rows, top to bottom: (y, x, entry, box,
     squashed text)) is exactly the quest bar's structure: one name line at the bar's place, or two when the first
     reaches the wrap width and the second starts under it (the name joined), then one distance line in the bar's
-    format right under the last name line; None for anything else (the rows are then judged one by one, as before)."""
+    format right under the last name line, every line BAR_LINE_H high; None for anything else (the rows are then
+    judged one by one, as before). read_rows also requires no other OCR row over the bar's box (_bar_covered)."""
     names = [row for row in tracker if row[2] != TRACKER_DISTANCE]
     distances = [row for row in tracker if row[2] == TRACKER_DISTANCE]
     if len(distances) != 1 or not 1 <= len(names) <= 2 or tracker[-1] is not distances[0]:
+        return None
+    if any(not BAR_LINE_H[0] <= row[3][3] <= BAR_LINE_H[1] for row in tracker):
         return None
     first, last, distance = names[0][3], names[-1][3], distances[0][3]
     if not _bar_names_fit(names):
@@ -1395,9 +1417,10 @@ def bar_ledger(rt, obs):
 # move review round 1 item 1): a run that read this quest's bar with a distance of at least QUEST_MIN_DISTANCE_M on
 # the map it started on (the far bar kept in bar_ledger), then teleported to another map (note_teleport: the map card
 # showed another region before the switch) and confirmed the arrival with a minimap fix near the destination point
-# (confirm_link), may decide on that map on a name-only bar of exactly that name with the far bar's narrowing
-# (tracker_name_denied: BAR_NAME_WORD once, no other danger word): the objective cannot be walked into there. Unseen
-# on 3.0 for this quest's bar on 星海 when written; any other bar stops (first_frame_rule).
+# (confirm_link), may decide on that map on a name-only bar of exactly that name, its words not judged (accepted as a
+# far bar where its distance was read; the narrowing above, its fourth form since 2026-12-05 21:45): the objective
+# cannot be walked into there. Unseen on 3.0 for a tracked quest's bar on 星海 when written; any other bar stops
+# (first_frame_rule).
 LINK_RADIUS_U = 10.0  # the arrival fix within this of the destination point (teleports land within a few units)
 
 
@@ -1453,21 +1476,18 @@ def linked_bar(rt, map_id):
 
 
 LINKED_DISTANCE = "传送到另一张地图之后任务栏出现了距离（可能是别的任务，或任务就在这张地图上），没有开始移动"
-NAME_ONLY_DENIED = ("没有开始移动：正在追踪的任务名里有一个本工具当作提示的词（例如「前往」），这张地图上又读不到它的距离，"
+NAME_ONLY_DENIED = ("没有开始移动：正在追踪的任务名里有一个本工具当作提示的词（例如「前往」「找」），这张地图上又读不到它的距离，"
                     "没法确认离任务目标够远。可以这样做：换一个追踪的任务，或者取消追踪这个任务；"
                     "或者先在这个任务显示距离的那张地图上跑一次走路的任务（之后七天内从别的地图开始也认得它）")
 
 
 def tracker_name_denied(name: str, quest_distance) -> bool:
-    """Whether a quest name read in the tracker stops a walk: any NARRATION_DENY word, except BAR_NAME_WORD once in
-    the name of a recognised quest bar (``quest_distance``: Observation.quest_distance, set only for one) at least
-    QUEST_MIN_DISTANCE_M away with no other such word (the deliberate narrowing above)."""
-    if not any(word in name for word in NARRATION_DENY):
+    """Whether a quest name read in the tracker stops a walk: any NARRATION_DENY word, unless it is the name of a
+    recognised quest bar (``quest_distance``: Observation.quest_distance, set only for one) at least
+    QUEST_MIN_DISTANCE_M away, whose words are not judged (the deliberate narrowing above)."""
+    if quest_distance is not None and quest_distance >= QUEST_MIN_DISTANCE_M:
         return False
-    if quest_distance is None or quest_distance < QUEST_MIN_DISTANCE_M or BAR_NAME_WORD not in name:
-        return True
-    rest = name.replace(BAR_NAME_WORD, "\0", 1)
-    return any(word in rest for word in NARRATION_DENY)
+    return any(word in name for word in NARRATION_DENY)
 
 
 # A quest tracker without a distance row. On 星海 the tracked story quest lies in another map and the tracker shows
@@ -1616,7 +1636,9 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
     if linked is not None and obs.kind == "narration" and "".join(names) == linked[0]:
         return "wait", "开始时画面上有一行环境旁白，等它消失", None
     if linked is not None and obs.kind in MOVE_KINDS and evidence and shown == linked[0]:
-        if tracker_name_denied(shown, linked[1]) or _cjk(shown) < TRACKER_NAME_MIN_CJK:
+        # the recorded far bar's exact name: its words are not judged (accepted as a far bar where its distance was
+        # read; the narrowing's second part)
+        if linked[1] is None or linked[1] < QUEST_MIN_DISTANCE_M or _cjk(shown) < TRACKER_NAME_MIN_CJK:
             return "stop", "开始时任务栏的位置有多余的文字，不是干净的大世界，没有开始移动", None
         return "ok", "", Shape(shown, obs.blocks, True, None, tuple(names) if len(names) == 2 else ())
     if len(names) > 1 or distances > 1 or any(tracker_name_denied(name, quest_distance) for name in names):

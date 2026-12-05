@@ -1353,17 +1353,23 @@ class Game30HudTests(unittest.TestCase):
         cases = {
             "no distance line": (name, wrap),
             "distance without 米": (name, wrap, ("8940", [129, 275, 81, 24])),
-            "distance a line too low": (name, wrap, ("8940米", [129, 284, 81, 12])),  # gap +8, still in the region
+            "distance a line too low": (name, wrap, ("8940米", [129, 284, 81, 14])),  # gap +8, still in the region
             "distance shifted right": (name, wrap, ("8940米", [160, 275, 81, 24])),
             "first line short of the wrap width": (("·前往银岸沙滩了解", [132, 228, 160, 26]), wrap, distance),
             "first line past the wrap width": (("·前往银岸沙滩了解大喵的神秘", [132, 228, 300, 26]), wrap, distance),
             "second line indented": (name, ("计划", [170, 251, 52, 25]), distance),
-            "second line apart": (name, ("计划", [130, 262, 52, 12]), distance),  # wrap gap +8; distance gap -1
+            "second line apart": (name, ("计划", [130, 262, 52, 14]), distance),  # wrap gap +8; distance gap -1
             "three name lines": (name, wrap, ("银岸", [130, 274, 52, 12]), ("8940米", [129, 286, 81, 12])),
             "second line too wide": (name, ("计划银岸沙滩了解大喵的神秘计划", [130, 251, 300, 25]), distance),
             "one line too wide": (("·前往银岸沙滩了解大喵的神秘", [132, 228, 300, 26]), ("8940米", [129, 254, 81, 24])),
             "bar out of its place": tuple((text, [x - 13, y, w, h]) for text, (x, y, w, h) in BAR_30),
             "distance line too wide": (name, wrap, ("8940米", [129, 275, 380, 24])),
+            "a name line too low": ((name[0], [132, 228, 242, 13]), ("计划", [130, 237, 52, 25]),
+                                    ("8940米", [129, 262, 81, 24])),
+            "a name line too high": ((name[0], [132, 228, 242, 33]), ("计划", [130, 259, 52, 25]),
+                                     ("8940米", [129, 284, 81, 24])),
+            "the distance line too low": (name, wrap, ("8940米", [129, 275, 81, 13])),
+            "the distance line too high": (name, wrap, ("8940米", [129, 275, 81, 33])),
         }
         for label, rows in cases.items():
             with self.subTest(label):
@@ -1371,26 +1377,66 @@ class Game30HudTests(unittest.TestCase):
                 self.assertIsNone(v.quest_distance)
                 self.assertEqual(start_rule(v)[0], "stop")
 
-    def test_only_前往_in_a_far_recognised_bar_passes(self):
+    def test_a_far_recognised_bars_name_is_quest_text_whatever_its_words(self):
+        # the fourth form of the narrowing (orchestrator 2026-12-05 21:45): no word of a far bar's name is judged
         def bar(name, metres):
             return (name, [132, 228, 242, 26]), ("计划", [130, 251, 52, 25]), (f"{metres}米", [129, 275, 81, 24])
-        self.assertEqual(start_rule(verdict_with(*HUD_30, *bar("·前往银岸沙滩了解大喵的神秘", 200)))[0], "ok")
-        for name, metres in (("·前往银岸沙滩了解大喵的神秘", 199),  # too near
-                             ("·前往银岸沙滩找大喵了解神秘", 8940),  # a second danger word
-                             ("·与梅琳和爱斯黛拉对话的那个人呀", 8940),  # another danger word alone
-                             ("·点击前往银岸沙滩了解大喵神秘", 8940)):
-            with self.subTest(name=name, metres=metres):
-                self.assertEqual(start_rule(verdict_with(*HUD_30, *bar(name, metres)))[0], "stop")
-        # the word anywhere else on the frame: not the HUD, also as a known companion's remark (round 1, finding 5)
+        for name in ("·前往银岸沙滩了解大喵的神秘", "·前往银岸沙滩找大喵了解神秘", "·与梅琳和爱斯黛拉对话的那个人呀",
+                     "·点击前往银岸沙滩了解大喵神秘"):
+            for metres in (200, 8940):
+                with self.subTest(name=name, metres=metres):
+                    verdict, _why, shape = start_rule(verdict_with(*HUD_30, *bar(name, metres)))
+                    self.assertEqual((verdict, shape.distance), ("ok", metres))  # kept: read on every step
+        # tonight's quest on one line (12-05 21:32, the page track's frames): 「找」 is on the list
+        one = (("·寻找唱诗蓝龙", [140, 231, 112, 23]), ("1018米", [133, 255, 70, 22]))
+        verdict, _why, shape = start_rule(verdict_with(*HUD_30, *one))
+        self.assertEqual((verdict, shape.name, shape.distance), ("ok", "寻找唱诗蓝龙", 1018))
+        self.assertFalse(move.tracker_name_denied("寻找唱诗蓝龙", 200))
+        # the same names nearer than 200 m stop
+        for name in ("·前往银岸沙滩了解大喵的神秘", "·前往银岸沙滩找大喵了解神秘"):
+            for metres in (150, 199):
+                with self.subTest(name=name, metres=metres):
+                    self.assertEqual(start_rule(verdict_with(*HUD_30, *bar(name, metres)))[0], "stop")
+        near = (one[0], ("150米", [133, 255, 70, 22]))
+        self.assertEqual(start_rule(verdict_with(*HUD_30, *near))[0], "stop")
+        self.assertTrue(move.tracker_name_denied("寻找唱诗蓝龙", 199))
+        self.assertTrue(move.tracker_name_denied("寻找唱诗蓝龙", None))
+        self.assertFalse(move.tracker_name_denied("登上鸣鸣列车", None))
+        # the bar-shaped name without its distance line: judged by its words (another map; 星海 without a linkage)
+        for map_id in ("miraland", "starsea"):
+            with self.subTest(map_id=map_id):
+                self.assertEqual(start_rule(verdict_with(*HUD_30, one[0]), map_id)[0], "stop")
+        # the words anywhere else on the frame: not the HUD, also as a known companion's remark (round 1, finding 5)
         self.assertEqual(verdict_with(*HUD_30, *BAR_30, ("前往银岸沙滩", [520, 560, 200, 28])).kind, "other")
+        self.assertEqual(verdict_with(*HUD_30, *one, ("寻找唱诗蓝龙", [520, 560, 200, 28])).kind, "other")
         self.assertEqual(verdict_with(*HUD_30, *BAR_30, *WIND).kind, "narration")  # the same remark without the word
         remark = (WIND[0], ("我们前往银岸沙滩吧", [446, 557, 374, 30]))
         self.assertEqual(verdict_with(*HUD_30, *BAR_30, *remark).kind, "other")
         # the 12-01 bar: 「与梅琳和爱斯黛拉对话」 alone (no distance) stays refused off 星海 and for its word on 星海
         v = verdict_with(*HUD_30, ("与梅琳和爱斯黛拉对话", [144, 232, 177, 19]))
         self.assertEqual((start_rule(v)[0], start_rule(v, "starsea")[0]), ("stop", "stop"))
-        self.assertFalse(move.tracker_name_denied("登上鸣鸣列车", None))
-        self.assertTrue(move.tracker_name_denied(BAR_NAME_30, None))
+
+    def test_any_other_text_over_the_far_bar_breaks_it_and_the_words_are_judged(self):
+        one = (("·寻找唱诗蓝龙", [140, 231, 112, 23]), ("1018米", [133, 255, 70, 22]))
+        self.assertEqual(verdict_with(*HUD_30, *one).quest_distance, 1018)
+        cases = {
+            "a second block on the name line": (one[0], ("继续", [262, 231, 40, 23]), one[1]),
+            "a block between name and distance": (one[0], ("点击", [150, 248, 40, 12]), one[1]),
+            "a low-score row over the name": (*one, Row("点击继续", [170, 235, 60, 18], 0.2)),
+            "a low-score row over the distance": (*one, Row("跳过", [150, 258, 30, 16], 0.1)),
+            "a glyph over the bar": (*one, Row("▶", [240, 236, 12, 12], 0.3)),
+        }
+        from android.actions import Screen
+        for label, rows in cases.items():
+            with self.subTest(label):
+                ocr = [row if isinstance(row, Row) else Row(*row) for row in (*HUD_30, *rows)]
+                v = move.classify(Screen("hud", {"duck": [30, 18, 54, 54]}), lambda node, override=None: Ocr(ocr))
+                self.assertIsNone(v.quest_distance)
+                self.assertEqual(start_rule(v)[0], "stop")
+        # a low-score row beside the bar, not over its box, leaves it recognised
+        ocr = [Row(*row) for row in (*HUD_30, *one)] + [Row("x", [300, 236, 10, 10], 0.1)]
+        v = move.classify(Screen("hud", {"duck": [30, 18, 54, 54]}), lambda node, override=None: Ocr(ocr))
+        self.assertEqual((v.quest_distance, start_rule(v)[0]), (1018, "ok"))
 
 
 class Game30WalkTests(unittest.TestCase):
@@ -1463,6 +1509,12 @@ class Game30WalkTests(unittest.TestCase):
         self.assertEqual([move.bar_ledger(near, obs(m)).kind for m in (200, 199)], ["hud", "other"])  # the floor
         self.assertEqual(move.bar_ledger(SimpleNamespace(), obs(150, "登上鸣鸣列车")).kind, "hud")  # no narrowing
         self.assertEqual(move.bar_ledger(rt, obs(None)).kind, "hud")  # no reading: the frame rules decide
+        # a name with any danger word (tonight's 「寻找唱诗蓝龙」, 找) is kept like the 「前往」 one was
+        blue = SimpleNamespace()
+        self.assertEqual([move.bar_ledger(blue, obs(m, "寻找唱诗蓝龙")).kind for m in (1018, 1031, 1045, 199)],
+                         ["hud", "hud", "other", "other"])  # 13 m passes, 14 m jumps, under 200 m stops
+        self.assertEqual(blue.android_quest_bar, ("寻找唱诗蓝龙", 1031))
+        self.assertEqual(move.bar_ledger(blue, obs(1030, "前往银岸沙滩")).kind, "other")  # another name
 
     def test_the_observe_path_applies_the_ledger(self):
         import numpy as np
@@ -1543,7 +1595,7 @@ class Game30LinkTests(unittest.TestCase):
         move.note_teleport(rt, "starsea", self.POINT, "星海", "星海")  # a later teleport drops the linkage
         self.assertIsNone(move.linked_bar(rt, "starsea"))
 
-    def test_only_that_name_only_bar_passes_and_only_with_the_far_bars_narrowing(self):
+    def test_only_that_name_only_bar_passes_its_words_not_judged(self):
         reader = FakeReader(World((0, 0)))
         link = move.linked_bar(self.linked_rt(), "starsea")
         verdict, _reason, shape = move.first_frame_rule(self.name_only(), reader, "starsea", linked=link)
@@ -1551,8 +1603,7 @@ class Game30LinkTests(unittest.TestCase):
         cases = {
             "no linkage": (self.name_only(), None, move.NAME_ONLY_DENIED),
             "another name": (self.name_only("前往别处看看大喵的神秘计划"), link, move.NAME_ONLY_DENIED),
-            "a second danger word": (self.name_only("前往银岸沙滩找大喵的神秘计划"), (
-                "前往银岸沙滩找大喵的神秘计划", 8944), None),
+            "a near link": (self.name_only("寻找唱诗蓝龙"), ("寻找唱诗蓝龙", 150), None),
         }
         for label, (obs, linked, reason) in cases.items():
             with self.subTest(label):
@@ -1560,6 +1611,14 @@ class Game30LinkTests(unittest.TestCase):
                 self.assertEqual(verdict, "stop")
                 if reason:
                     self.assertEqual(why, reason)
+        # the recorded name with any words passes (its words are not judged: the narrowing's fourth form)
+        for name in ("前往银岸沙滩找大喵的神秘计划", "寻找唱诗蓝龙"):
+            with self.subTest(name=name):
+                verdict, _why, shape = move.first_frame_rule(self.name_only(name), reader, "starsea",
+                                                             linked=(name, 1018))
+                self.assertEqual((verdict, shape.name), ("ok", name))
+                self.assertEqual(move.first_frame_rule(self.name_only(name + "吧"), reader, "starsea",
+                                                       linked=(name, 1018))[0], "stop")  # not exactly it
         # no positive name-only structure: the word exception is not granted, the start stops (link round 1, 6)
         self.assertEqual(move.first_frame_rule(self.name_only(evidence=False), reader, "starsea", linked=link)[0],
                          "stop")

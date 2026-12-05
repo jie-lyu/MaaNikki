@@ -13,8 +13,8 @@ This record carries the reading across runs:
   not used: on the saved 2026-12-05 奇迹大陆 frames it named the map on 6 of 26 (lead 19's offline pass). The account
   comes from the run's own identification (set_account: android.account.identify, nothing sent); without one nothing
   is written or read.
-- Used (recorded / unknown_map_bar) only for a name-only bar of exactly this name with the far bar's narrowing (one
-  「前往」, no other danger word; move.first_frame_rule): through a teleport of the run's own whose arrival a trusted
+- Used (recorded / unknown_map_bar) only for a name-only bar of exactly this name, its words not judged (the far
+  bar's narrowing in its fourth form, 2026-12-05 21:45; move.first_frame_rule): through a teleport of the run's own whose arrival a trusted
   minimap fix confirms (move.note_teleport builds the linkage from the record when the run kept no far bar itself and
   the record's map is not the destination's), and for the one tap that opens the map while the map is not known (it
   commits nothing; the map's first frame must then show the 星海 card, android.teleport.Teleport.open_map, and the

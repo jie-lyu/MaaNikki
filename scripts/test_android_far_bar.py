@@ -223,7 +223,7 @@ class UseTests(DataDir):
         self.write(at=datetime.now(timezone.utc))
         self.assertIsNone(self.arrived(runtime(android_account_key=KEY, android_quest_bar=(BAR, 8944))))
 
-    def test_only_the_recorded_name_with_the_one_word_passes_the_unknown_map_tap(self):
+    def test_only_the_recorded_name_passes_the_unknown_map_tap(self):
         reader = SimpleNamespace(present=lambda frame: True)
         recorded = (BAR, 8944)
         verdict, _why, shape = move.first_frame_rule(name_only(), reader, None, map_unknown_ok=True, recorded=recorded)
@@ -231,7 +231,6 @@ class UseTests(DataDir):
         cases = {
             "no record": (name_only(), None, True, None),
             "another name": (name_only("前往别处看看大喵的神秘计划"), recorded, True, None),
-            "a second danger word": (name_only("前往银岸沙滩找大喵对话"), ("前往银岸沙滩找大喵对话", 8944), True, None),
             "no name-only evidence": (name_only(evidence=False), recorded, True, None),
             "map known (starsea)": (name_only(), recorded, True, "starsea"),
             "not the unknown-map tap": (name_only(), recorded, False, None),
@@ -241,6 +240,13 @@ class UseTests(DataDir):
                 verdict, _why, _shape = move.first_frame_rule(obs, reader, map_id, map_unknown_ok=unknown_ok,
                                                               recorded=record)
                 self.assertEqual(verdict, "stop")
+        # the recorded name passes whatever its words (the narrowing's fourth form); a near record never
+        for name in ("前往银岸沙滩找大喵对话", "寻找唱诗蓝龙"):
+            with self.subTest(name=name):
+                self.assertEqual(move.first_frame_rule(name_only(name), reader, None, map_unknown_ok=True,
+                                                       recorded=(name, 1018))[0], "ok")
+                self.assertEqual(move.first_frame_rule(name_only(name), reader, None, map_unknown_ok=True,
+                                                       recorded=(name, 150))[0], "stop")
         # a distance row is not a name-only bar: the record plays no part (the far bar's own rule applies)
         with_distance = far_obs()
         self.assertEqual(move.first_frame_rule(with_distance, reader, None, map_unknown_ok=True,
