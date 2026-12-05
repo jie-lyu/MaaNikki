@@ -35,6 +35,12 @@
     "expected": ".+",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_ShopDetailText": {
+    "recognition": "OCR",
+    "roi": [0, 0, 1280, 720],
+    "expected": ".+",
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_ShopPriceGuard": {
     "recognition": "OCR",
     "roi": [0, 0, 1280, 720],

@@ -1,19 +1,27 @@
-"""每周免费礼包 (MaaNikki_WeeklyFreeGifts) on the Android client: read the three free weekly gifts in 商城 -> 甄选礼包
-and report each one. This version claims nothing.
+"""每周免费礼包 (MaaNikki_WeeklyFreeGifts) on the Android client: read the three free weekly gifts in 商城 -> 甄选礼包,
+claim each one still claimable, and report each one.
 
 HUD -> 商城 shortcut -> (game 3.0: the dimmed HUD and the loading screen waited through, then the left column swiped
 in guarded steps until 甄选礼包 is in view, see the 3.0 note below) -> 甄选礼包 tab -> the gift list read frame by
 frame, swiped down in small guarded steps, until 虹迹赠礼, 芳馨赠礼 and 星实置业之礼 have each been read on a settled
-frame -> back arrow to the HUD. The PC task's account state (UID, weekly record) is not used: nothing is claimed, so
-nothing is recorded.
+frame -> back arrow to the HUD. The PC task's account state (UID, weekly record) is not used; the game account is
+told on the HUD at the start (nothing sent) and a claim keeps its own per-account record (PendingGift), as the mail
+claim does.
+
+The claim (claim_gift, written from upstream's WeeklyShop.claim; on the phone it has never run, see the claim
+section below): a card read claimable (「免费」 band, a counter of at least 1 left, no 已售罄 pill) on a settled frame
+is opened by a guarded tap on its title; 商品详情 must read whole (the title, the gift's name, 「免费」, 「合计0」, one
+「确认」, no ¥ or purchase word) on two fresh frames, the record is written, 确认 is tapped once; the 「恭喜获得」
+layer is closed as the mail claim closes it; the card must then read sold out twice before the record is cleared and
+the claim reported. The first screen that does not read so stops, with its frame saved and nothing more sent.
 
 What the saved frames show (1280x720, survey c3 of 2026-11-26, game 2.11): the three gifts are the last cards of
 甄选礼包 (虹迹赠礼 in 虹染礼包, 芳馨赠礼 in 花露礼包, 星实置业之礼 alone in 支援礼包, the last card). A card's title is
 OCR'd exactly; its price band ~41 px below reads 「免费」 (also when sold out); a sold-out card shows the pill 「已售罄」
 ~57 px above the title and 「本周限购0/1」 at its top right. The counter is what is left of the weekly limit: unbought
 cards read 「本周限购10/10」 and 「本周限购20/20」. Paid cards read ¥ prices, game-currency cards bare digits (「8060」, 「100」).
-All three gifts were sold out in that week, so a claimable card and the claim popup (商品详情) have never been seen:
-a claimable gift is only reported, never tapped.
+All three gifts were sold out in that week, so a claimable card and the claim popup (商品详情) have never been seen
+(nor in any later week the account was looked at).
 
 Every touch is a guarded tap or swipe decided and confirmed on fresh frames (pages.tap_shortcut from the HUD only,
 pages.tap_on_page, pages.swipe_on_page): never next to a forbidden word (购买, ¥, 共鸣, 获取 ...), and both swipe
@@ -84,7 +92,8 @@ import time
 import cv2
 import numpy as np
 
-from android import actions, pages
+from android import actions, claim_records, pages, touch_point
+from android.claim_records import RecordError
 
 TITLE = "商城"
 GIFTS = ("虹迹赠礼", "芳馨赠礼", "星实置业之礼")
@@ -229,7 +238,8 @@ class Stop(Exception):
 @dataclass(frozen=True)
 class Card:
     """One free gift's card read on one frame. state: "sold_out", "claimable", "unknown" (counter unreadable and no
-    pill, or a counter that cannot be: n/0 or n > m) or "not_free" (the price band is not exactly 「免费」)."""
+    pill, or a counter that cannot be: n/0 or n > m) or "not_free" (the price band is not exactly 「免费」); "claimed"
+    only in scan's result, for a card this run claimed."""
     name: str
     state: str
     band: str
@@ -848,8 +858,10 @@ def leave(rt) -> bool:
     return frame is not None
 
 
-def scan(rt):
-    """Each free gift's card as first read wholly on a settled frame, by name; None when the run stopped."""
+def scan(rt, told=None):
+    """Each free gift's card as first read wholly on a settled frame, by name; a claimable one claimed there and then
+    (claim_gift: its Card then has the state "claimed"), the list read again on the frame it settled on after the
+    claim. A sold-out card clears a claim recorded for it (clear_landed). None when the run stopped."""
     frame, recognize = settled(rt, "打开「甄选礼包」")
     if frame is None:
         return None
@@ -859,6 +871,7 @@ def scan(rt):
             gifts = read_gifts(recognize)
         except Stop as error:  # read on this frame
             raise Stop(str(error), error.frames or [frame], error.read) from error
+        claimed = False
         for name, card in gifts.items():
             if name in cards:
                 continue
@@ -866,7 +879,19 @@ def scan(rt):
                 what = "价格栏不是「免费」" if card.state == "not_free" else "认不出是否已售罄"
                 raise Stop(f"「{name}」的卡片{what}", [frame],
                            f"价格栏「{card.band}」，已售罄标记 {card.sold_out_pill}，本周限购 {card.limit}")
-            cards[name] = card
+            if card.state == "sold_out":
+                clear_landed(rt, told, name)
+                cards[name] = card
+                continue
+            after = claim_gift(rt, frame, name, told)
+            if after is None:
+                return None
+            frame, recognize = after
+            cards[name] = Card(name, "claimed", card.band, card.sold_out_pill, card.limit)
+            claimed = True
+            break  # every other box was read on the frame before the claim
+        if claimed:
+            continue
         if len(cards) == len(GIFTS):
             return cards
         missing = "、".join(name for name in GIFTS if name not in cards)
@@ -909,18 +934,342 @@ def scan(rt):
                    else f"{what}，列表移动超过约 460 像素或没量出。")
 
 
-def report(rt, cards) -> list:
-    """One line per gift; the names of the claimable ones."""
-    claimable = []
+# ---------------------------------------------------------------- the claim (written from upstream, never seen)
+#
+# Upstream's WeeklyShop.claim (agent/daily/shop.py): the card opens 商品详情; the gift's name, 「免费」, 「合计0」 and the
+# 确认 button must all show on one fresh frame before 确认 is clicked; the reward layer is skipped; the list must come
+# back with the card sold out. No phone frame of 商品详情, of the layer over the shop or of the list after a claim
+# exists (every week the account was looked at, all three gifts were already sold out), so on the phone this part has
+# never run: it is fitted to the texts upstream reads, located by reading the whole frame rather than at upstream's PC
+# positions, and the first screen that does not read exactly so stops with its frame saved and nothing more sent.
+DETAIL_TEXT = "MaaNikki_Android_ShopDetailText"
+DETAIL_TITLE = "商品详情"
+CONFIRM_LABEL = "确认"
+FREE_LABEL = "免费"
+TOTAL_ZERO = re.compile(r"合计[0０]")
+# Anywhere on a 商品详情 frame, what says the item is no free gift (a ¥ price, a purchase or top-up prompt) refuses
+# the 确认; a total that is not 0 refuses through TOTAL_ZERO (a 合计 row must be exactly 「合计0」).
+DETAIL_DANGER = re.compile("[¥￥]|充值|购买|开通")
+# Where 确认's tap point may lie (x0, y0, x1, y1): the middle of the screen, clear of the bottom-left corner that may
+# show the UID and of the screen edges (upstream's PC 确认: [505,495,275,70]).
+CONFIRM_REGION = (300, 250, 980, 680)
+# The card tap: on the gift's title, read exactly once; the point inside the list area right of the rail and above the
+# bottom-left corner (x >= 150, LIST_TOP < y <= CARD_TAP_BOTTOM).
+CARD_TAP_LEFT, CARD_TAP_BOTTOM = 150, 640
+DETAIL_WAIT = 5.0  # seconds after the card tap for 商品详情 to read whole
+AFTER_CLAIM_WAIT = 10.0  # seconds after 确认 for the reward layer or the list
+AFTER_LAYER_WAIT = 5.0  # seconds after closing the reward layer for the list
+SOLD_AGAIN_S = 1.0  # the sold-out card read again this much later before the claim counts and its record is cleared
+# Per game account (android.account.record_path): a 确认 sent for a gift and not yet seen to have landed (its card read
+# sold out). Written right before the tap (RecordError: no tap); a later run that reads the card sold out clears it,
+# one that reads it claimable again sends nothing for it.
+PENDING_NAME = "weekly_gift_pending.json"
+GIFT_KEYS = {"虹迹赠礼": "hongji", "芳馨赠礼": "fangxin", "星实置业之礼": "xingshi"}
+PENDING_BROKEN = ("每周免费礼包的安卓领取记录（数据目录里的 config/android/accounts/<账号>/weekly_gift_pending.json）读不出或"
+                  "写不进去；确认游戏里这周的礼包已经领过之后，删掉这个文件就会重置")
+ACCOUNT_VOID = "开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有领取"
+
+
+class PendingGift(claim_records.PendingRecord):
+    """The 确认 taps sent for one game account and not yet seen to have landed (PENDING_NAME, keys GIFT_KEYS)."""
+
+    def __init__(self, root, binding):
+        super().__init__(root, binding, PENDING_NAME, GIFT_KEYS.values(), PENDING_BROKEN)
+
+
+def data_root():
+    from android.paths import DATA_ROOT
+    return DATA_ROOT
+
+
+def sent_inputs():
+    """claim_records.sent_inputs (here, so that the tests can count this task's inputs)."""
+    return claim_records.sent_inputs()
+
+
+def tell_account(rt):
+    """The game account on the HUD (account.identify, nothing sent): a Binding, the account.Unidentified that says why
+    it cannot be told (only a claim needs it), or None when the run stopped."""
+    from android import account
+    try:
+        return account.identify(rt)
+    except account.Unidentified as error:
+        return error
+
+
+def is_stopped(rt) -> bool:
+    from android.device import android_user_stop
+    return rt.stopped or android_user_stop()
+
+
+def bound(rt, told) -> bool:
+    from android import account
+    return isinstance(told, account.Binding) and told.valid(rt)
+
+
+def pending_keys(rt, told) -> set:
+    """The gifts recorded as sent for the account told at the start (none when it was not told or no longer holds:
+    then nothing is claimed either); RecordError when the record cannot be read."""
+    if not bound(rt, told):
+        return set()
+    pending = PendingGift(data_root(), told)
+    try:
+        exists = pending.path.exists()
+    except OSError as error:
+        raise RecordError(PENDING_BROKEN) from error
+    return pending.keys() if exists else set()
+
+
+def clear_landed(rt, told, name) -> None:
+    """The card of ``name`` read sold out with a claim recorded for it: the record cleared, under its lock, only while
+    the run is not stopped and the account told at the start still holds."""
+    key = GIFT_KEYS[name]
+    if key in pending_keys(rt, told):
+        PendingGift(data_root(), told).clear(key, when=lambda: not is_stopped(rt) and told.valid(rt))
+
+
+def detail_rows(recognize):
+    """Every text row read on the whole frame, ``(text without whitespace, box)``, or None when the read could not
+    run."""
+    result = recognize(DETAIL_TEXT)
+    if result is None:
+        return None
+    return [(re.sub(r"\s", "", text), box) for text, box in _rows(result)]
+
+
+def _below(box, other) -> bool:
+    return box[1] >= other[1] + other[3] - 4
+
+
+def detail_confirm(screen, recognize, name):
+    """The 确认 box of 「name」's 商品详情 read whole on this frame, else None: the screen neither the HUD nor the quit
+    dialog, no reward layer, and among all rows read on the whole frame exactly one 「商品详情」, exactly one 「name」
+    below it, exactly one 「免费」 below it, every 合计 row exactly 「合计0」 and exactly one of them, below the name,
+    exactly one row holding 确认 and it exactly 「确认」, below the total, its centre inside CONFIRM_REGION, and no
+    DETAIL_DANGER word on any row."""
+    from android import mailbox
+    if screen is None or screen.kind in ("hud", "quit_dialog") or mailbox.layer_seen(recognize):
+        return None
+    rows = detail_rows(recognize)
+    if not rows or any(DETAIL_DANGER.search(text) for text, _box in rows):
+        return None
+    titles = [box for text, box in rows if text == DETAIL_TITLE]
+    if len(titles) != 1:
+        return None
+    title = titles[0]
+    names = [box for text, box in rows if text == name and _below(box, title)]
+    frees = [box for text, box in rows if text == FREE_LABEL and _below(box, title)]
+    totals = [(text, box) for text, box in rows if text.startswith("合计")]
+    confirms = [(text, box) for text, box in rows if CONFIRM_LABEL in text]
+    if len(names) != 1 or len(frees) != 1 or len(totals) != 1 or len(confirms) != 1:
+        return None
+    (total_text, total), (confirm_text, confirm) = totals[0], confirms[0]
+    if not TOTAL_ZERO.fullmatch(total_text) or confirm_text != CONFIRM_LABEL:
+        return None
+    if not (_below(total, names[0]) and _below(confirm, total)):
+        return None
+    x, y = touch_point(confirm)
+    x0, y0, x1, y1 = CONFIRM_REGION
+    return confirm if x0 <= x <= x1 and y0 <= y <= y1 else None
+
+
+def detail_started(recognize) -> bool:
+    """The 商品详情 title read somewhere on the frame (the popup, whole or not yet; None reads as not)."""
+    rows = detail_rows(recognize)
+    return bool(rows) and any(text == DETAIL_TITLE for text, _box in rows)
+
+
+def own_band_row(text, box, title_box) -> bool:
+    """The card's own 「免费」 in its own price band (a price row the card tap may sit next to)."""
+    bx, by, bw, bh = _region(title_box, BAND)
+    x, y, w, h = box
+    return re.sub(r"\s", "", text) == FREE_LABEL and bx <= x and x + w <= bx + bw and by <= y and y + h <= by + bh
+
+
+def card_box(recognize, name):
+    """The box of 「name」's title when it is read exactly once among the gift titles on this frame, else None."""
+    boxes = [box for text, box in _rows(recognize(GIFT_TITLE)) if text == name]
+    return boxes[0] if len(boxes) == 1 else None
+
+
+def card_ready(rt, name, told):
+    """tap_on_page's ``accept`` for the tap on a claimable card, on both tap frames: the 商城 page on 甄选礼包, the
+    card read whole and claimable (read_card), its title read exactly once, the tap point (its title's middle) in the
+    list right of the rail and above the bottom-left corner and clear of every price zone but the card's own 「免费」
+    band, and the account told at the start still holding. Opening the card claims nothing: 商品详情 asks for 确认."""
+    def accept(frame, recognize):
+        box = card_box(recognize, name)
+        if box is None or not on_gifts(frame, recognize) or not bound(rt, told):
+            return False
+        card = read_card(recognize, name, box)
+        if card is None or card.state != "claimable":
+            return False
+        x, y = touch_point(box)
+        if not (CARD_TAP_LEFT <= x and LIST_TOP < y <= CARD_TAP_BOTTOM):
+            return False
+        prices = recognize(PRICE_GUARD)
+        if prices is None:
+            return False
+        zones = [_grow(list(TOP_BUTTON), MARGIN)]
+        for text, (px, py, pw, ph) in _rows(prices):
+            if own_band_row(text, [px, py, pw, ph], box):
+                continue
+            left, right = px - BAND_HALF_WIDTH, px + pw + BAND_HALF_WIDTH
+            zones.append(_grow([left, py - 8, right - left, ph + 16], MARGIN))
+        return not any(_overlaps([x, y, 1, 1], zone) for zone in zones)
+    return accept
+
+
+def wait_detail(rt, name):
+    """After the card tap: fresh frames until one reads 「name」's 商品详情 whole (detail_confirm). The gift list
+    (the state being left), frames on which nothing is recognised and frames that read the 商品详情 title without the
+    rest yet are waited through within DETAIL_WAIT; anything else stops at once, and a 商品详情 that never reads whole
+    stops at the deadline, with that frame saved (the popup is left open: nothing is tapped on it)."""
+    start = time.monotonic()
+    while not rt.stopped:
+        requested = time.monotonic()
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return None
+        late = requested - start >= DETAIL_WAIT
+        if rt._frame_still_valid(frame):
+            if detail_confirm(screen, recognize, name) is not None:
+                return frame
+            if detail_started(recognize):
+                if late:
+                    raise Stop(f"「{name}」的商品详情和上游电脑版读到的不一样（手机上还没见过这个画面），没有点「确认」；"
+                               "弹窗还开着，请手动关掉", [frame])
+            elif late:
+                raise Stop(f"点了「{name}」之后 {DETAIL_WAIT:g} 秒没有出现商品详情", [frame])
+            elif not (shop_view(screen, frame, recognize) in ("gifts", "pending")):
+                raise Stop(f"点了「{name}」之后出现了不该出现的画面（手机上还没见过领取的画面）", [frame])
+        rt.pause(.3)
+    return None
+
+
+def after_claim(rt, name, told):
+    """After 确认: the 「恭喜获得」 layer (mailbox.is_claim_layer) closed with one tap at redeem.DISMISS_POINT on two
+    tap frames that both show the layer, nothing read around the point, its pixels plain, no input strip, the account
+    still holding (as the mail claim closes it); or the list back without a layer (upstream skips a layer only when
+    one shows). 商品详情 still showing and frames with nothing recognised are waited through within the waits; anything
+    else stops with that frame. Returns ``(frame, recognize)`` of the settled list, or None when the run stopped."""
+    from android import mailbox, redeem
+    start, layer = time.monotonic(), False
+    while not rt.stopped:
+        requested = time.monotonic()
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return None
+        if requested - start >= AFTER_CLAIM_WAIT:
+            raise Stop(f"点了「{name}」的「确认」之后画面没有停在预期的地方（超时）", [frame])
+        if rt._frame_still_valid(frame):
+            if mailbox.is_claim_layer(screen, recognize):
+                layer = True
+                break
+            view = shop_view(screen, frame, recognize)
+            if view == "gifts":
+                break
+            if view != "pending" and not detail_started(recognize):
+                raise Stop(f"点了「{name}」的「确认」之后出现了不该出现的画面（手机上还没见过）", [frame])
+        rt.pause(.3)
+    if rt.stopped:
+        return None
+    if layer:
+        def accept(screen, recognize):
+            return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and told.valid(rt)
+        try:
+            if not pages.tap_on_layer(rt, f"领取「{name}」后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+                                      verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame)):
+                return None
+        except pages.FrameMismatch as error:
+            raise Stop(f"领取「{name}」之后：{error}", [error.frame]) from error
+        return watch(rt, f"关掉领取「{name}」后的奖励层", ("gifts",), seconds=AFTER_LAYER_WAIT, settle=list_diff,
+                     source=("pending",))
+    return settled(rt, f"领取「{name}」")
+
+
+def claim_gift(rt, frame, name, told):
+    """「name」 read claimable on ``frame`` (the settled list): opened and claimed with one 确认 for the account told at
+    the start, then seen sold out twice. Refused with nothing sent (Stop with ``frame``): an account that could not be
+    told or no longer holds, a record that cannot be read (RecordError), a claim already recorded for this gift and
+    not seen to land since. The card tap (navigation: 商品详情 asks for 确认) is a guarded tap_on_page on its title
+    (card_ready on both frames, no second attempt). 确认 is tapped once, through pages.tap_on_layer on two fresh frames
+    that both read the whole 商品详情 (detail_confirm, the point where each reads 确认, within tolerance) with no
+    forbidden label near it and the account still holding; the record (PendingGift) is written before it and taken back
+    only when the input count proves nothing went down. Returns ``(frame, recognize)`` of the list with the card sold
+    out (the record cleared), or None when the run stopped."""
+    from android import account
+    if isinstance(told, account.Unidentified):
+        raise Stop(f"{account.refusal(told)}，不知道是哪个账号的领取记录，没有领取「{name}」", [frame, *told.frames])
+    if not bound(rt, told):
+        raise Stop(ACCOUNT_VOID, [frame])
+    key = GIFT_KEYS[name]
+    pending = PendingGift(data_root(), told)
+    if key in pending_keys(rt, told):
+        raise Stop(f"之前点过一次「{name}」的「确认」，之后没有看到它售罄；为免重复，这次没有再点。如果其实没有领到，"
+                   "请在游戏里手动领取一次，之后会自动恢复", [frame])
+    try:
+        if not pages.tap_on_page(rt, TITLE, GIFT_TITLE, override={"expected": f"^{re.escape(name)}$"},
+                                 accept=card_ready(rt, name, told), retry=False, exact=True):
+            return None
+    except pages.FrameMismatch as error:
+        raise Stop(f"打开「{name}」时：{error}", [error.frame]) from error
+    if wait_detail(rt, name) is None:
+        return None
+
+    def locate(screen, recognize):
+        box = detail_confirm(screen, recognize, name)
+        return touch_point(box) if box is not None and told.valid(rt) else None
+
+    def accept(screen, recognize):
+        return locate(screen, recognize) is not None
+    screen, decided, recognize = pages.screen_now(rt)
+    if decided is None:
+        return None
+    point = locate(screen, recognize)
+    if point is None:
+        raise Stop(f"「{name}」的商品详情没有停稳，没有点「确认」", [decided])
+    pending.mark(key)  # before the tap: a record that cannot be written sends nothing
+    before = sent_inputs()
+    try:
+        sent = pages.tap_on_layer(rt, f"「{name}」的商品详情", accept, point, locate=locate)
+    except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
+        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(key))
+        raise
+    if not sent:
+        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(key))
+        return None
+    if is_stopped(rt):
+        return None
+    frame, recognize = after_claim(rt, name, told)
+    if frame is None:
+        return None
+    for again in (False, True):
+        if again:
+            if not rt.pause(SOLD_AGAIN_S):
+                return None
+            frame, recognize = settled(rt, f"领取「{name}」之后再看一次")
+            if frame is None:
+                return None
+        box = card_box(recognize, name)
+        card = read_card(recognize, name, box) if box is not None else None
+        if card is None or card.state != "sold_out":
+            raise Stop(f"领取「{name}」之后没有看到它售罄，没有再点", [frame])
+    if not told.valid(rt):
+        raise Stop("领取之后焦点变过，没法确认还是同一个账号", [frame])
+    clear_landed(rt, told, name)
+    return frame, recognize
+
+
+def report(rt, cards) -> None:
+    """One line per gift."""
     for name in GIFTS:
         card = cards[name]
         counter = f"本周限购 {card.limit[0]}/{card.limit[1]}" if card.limit else "限购数没读出"
-        if card.state == "sold_out":
-            rt.log(f"每周免费礼包：「{name}」本周已领取（已售罄，{counter}）。")
+        if card.state == "claimed":
+            rt.log(f"每周免费礼包：领取了「{name}」（点了一次「确认」，之后看到它已售罄）。")
         else:
-            claimable.append(name)
-            rt.log(f"每周免费礼包「{name}」可以领取，但领取的画面还没在设备上见过，本次没有点；请手动领取或等下一版。")
-    return claimable
+            rt.log(f"每周免费礼包：「{name}」本周已领取（已售罄，{counter}）。")
 
 
 def run(rt) -> bool:
@@ -933,20 +1282,28 @@ def run(rt) -> bool:
             for frame, reason in start:  # the screen the task would not start from (e.g. a popup)
                 rt.diagnostic("android_weekly_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
             return fail(rt, "没能回到大世界")
+        # The account on the HUD, nothing sent: only a claim needs it (a sold-out week is read and reported anyway).
+        told = tell_account(rt)
+        if told is None or rt.stopped:
+            return False
         # HUD only, one attempt: a quit dialog, a modal or any other screen on either tap frame stops (FrameMismatch,
         # that frame saved); the named action (rt.key) would cancel a quit dialog and decide again.
         if not pages.tap_shortcut(rt, "shop"):
             return False
         if not open_gifts(rt):
             return False
-        cards = scan(rt)
+        cards = scan(rt, told)
         if cards is None or rt.stopped:
             return False
-        claimable = report(rt, cards)
         # The way back only after every gift was read: after a stop, a guard refusal or a fatal error (raised past
         # this point, e.g. the device stopped answering) nothing more is sent.
         if not leave(rt):
             return False
+        if is_stopped(rt):
+            return False
+        report(rt, cards)  # only now, after the way back
+    except RecordError as error:
+        return fail(rt, str(error))
     except Stop as error:
         return stopped(rt, str(error), error.frames, detail=error.detail)
     except pages.FrameMismatch as error:  # a tap or swipe frame that was not the expected state: no retry
@@ -957,8 +1314,6 @@ def run(rt) -> bool:
         frame = getattr(error, "frame", None)
         return stopped(rt, str(error), [frame] if frame is not None else [frame_now(rt)] if not rt.stopped else [],
                        detail=pages.diagnostic_reason(error))
-    if claimable:
-        return fail(rt, f"「{'」「'.join(claimable)}」没有领取")
     return True
 
 

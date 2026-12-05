@@ -22,7 +22,7 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 import numpy as np  # noqa: E402
 
-from android import actions, pages, shop  # noqa: E402
+from android import actions, mailbox, pages, shop  # noqa: E402
 from android.actions import Screen  # noqa: E402
 
 BACKGROUND = (193, 226, 238)  # BGR of the empty gift list (saved frames)
@@ -271,7 +271,24 @@ def confirm_shortcut(plan, recognize):
     return None, "「商城」的标签不在原位，没有点"
 
 
-def play(game):
+ACCOUNT_KEY = "0123456789abcdef"
+
+
+def play(game, *, told=None, root=None):
+    """shop.run on ``game``; the account told at the start is ``told`` (default: a Binding that holds), its records
+    under ``root`` (default: a fresh temporary folder, removed afterwards)."""
+    from android import account
+    if root is None:
+        with tempfile.TemporaryDirectory() as tmp:
+            return play(game, told=told, root=Path(tmp))
+    if told is None:
+        told = account.Binding(ACCOUNT_KEY, np.zeros((1, 1, 3), np.uint8))
+    with patch.object(shop, "tell_account", return_value=told), patch.object(shop, "data_root", return_value=root), \
+            patch.object(shop, "sent_inputs", side_effect=lambda: len(game.touches) + game.shortcuts):
+        return _play(game)
+
+
+def _play(game):
     rt = SimpleNamespace(stopped=False, logs=[], key=Mock(side_effect=AssertionError("no named action")),
                          _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
                          diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.action)
@@ -319,18 +336,6 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(name, "before_first_swipe")
         self.assertEqual(game.shortcuts, 1)
         self.assertEqual(rt.key.call_count, 0)  # never the named action, which would cancel a quit dialog
-
-    def test_a_claimable_gift_is_reported_never_tapped_and_the_shop_is_left(self):
-        gifts = sold_out_week()
-        gifts["芳馨赠礼"] = gift(1700, 839, pill=False, counter="本周限购1/1")
-        game = Game(gifts)
-        outcome, rt = play(game)
-        self.assertFalse(outcome)  # not claimed: the task is not done
-        self.assertIn("每周免费礼包「芳馨赠礼」可以领取，但领取的画面还没在设备上见过，本次没有点；请手动领取或等下一版。",
-                      rt.logs)
-        self.assertIn("每周免费礼包：「芳馨赠礼」没有领取，本项未完成。", rt.logs)
-        self.assertEqual(game.touches[-1], "back")
-        self.assertEqual([t for t in game.touches if isinstance(t, str)], ["tab", "back"])  # no tap on any card
 
     def test_the_counter_alone_or_the_pill_alone_means_sold_out(self):
         gifts = sold_out_week()
@@ -602,6 +607,259 @@ LOADING = unknown_frame()  # nothing at all recognised on the loading picture (s
 
 def column_swipes(game):
     return [t for t in game.touches if isinstance(t, tuple) and t[1][0] < shop.LIST[0]]
+
+
+# ---------------------------------------------------------------- the claim (written from upstream, never seen)
+
+# 商品详情 as upstream's PC task reads it (agent/daily/shop.py, resource/pipeline/weekly_shop.json), made up: no phone
+# frame of it exists.
+DETAIL_ROWS = (("商品详情", [580, 150, 120, 30]), ("{name}", [360, 385, 150, 30]), ("免费", [380, 430, 60, 28]),
+               ("合计 0", [570, 465, 110, 30]), ("确认", [610, 515, 60, 30]))
+CONFIRM_POINT = [639, 529]  # touch_point of the 确认 box
+LAYER_FRAME = np.full((720, 1280, 3), 40, np.uint8)  # dimmed and flat around redeem.DISMISS_POINT
+
+
+def detail_rows(name, change=None):
+    rows = [(text.format(name=name), list(box)) for text, box in DETAIL_ROWS]
+    return change(rows) if change else rows
+
+
+class ClaimGame(Game):
+    """Game with a claimable card that opens 商品详情 (``rows``: the rows read on it, per frame shown: a list of row
+    lists used one after another, the last one kept), whose 确认 leads to the reward layer (``layer``) or straight
+    back to the list, and the card then sold out (``lands``). ``recorded``: the claim record's keys at the 确认 tap."""
+
+    def __init__(self, gifts, claim, *, rows=None, layer=True, lands=True, forbidden_detail=(), **kwargs):
+        super().__init__(gifts, **kwargs)
+        self.claim, self.layer, self.lands = claim, layer, lands
+        self.rows = list(rows) if rows is not None else [detail_rows(claim)]
+        self.forbidden_detail, self.recorded, self.root = list(forbidden_detail), None, None
+
+    def recognize(self, node, override=None):
+        if self.where == "detail":
+            if node == shop.DETAIL_TEXT:
+                rows = self.rows[0] if len(self.rows) == 1 else self.rows.pop(0)
+                return result(row(text, box) for text, box in rows)
+            if node == pages.FORBIDDEN:
+                return result(self.forbidden_detail)
+            return MISS
+        if self.where == "layer":
+            if node in (mailbox.LAYER_TITLE, mailbox.LAYER_HINT):
+                return result([row("恭喜获得", [570, 165, 136, 42])])
+            if node == actions.DUPLICATE_LOGIN:
+                return MISS
+            return MISS
+        if node == shop.GIFT_TITLE and override:
+            wanted = re.compile(override["expected"])
+            return result(row(name, box) for name, box in self.titles().items() if wanted.search(name))
+        if node == shop.DETAIL_TEXT:
+            return result(row(name, box) for name, box in self.titles().items())
+        return super().recognize(node, override)
+
+    def screen_now(self, rt):
+        if self.screens.get(len(self.touches) + self.shortcuts):
+            return self.screens[len(self.touches) + self.shortcuts].pop(0)
+        if self.where in ("detail", "layer"):
+            frame = LAYER_FRAME.copy()
+            return Screen("unknown", reason="认不出当前画面"), frame, self.recognize
+        return super().screen_now(rt)
+
+    def action(self, name, source_frame=None, **fields):
+        target = fields.get("target")
+        if name == "Click" and self.where == "gifts" and target == self.titles().get(self.claim):
+            fields.pop("_not_after")
+            self.touches.append("card")
+            self.where = "detail"
+            return True
+        if name == "Click" and self.where == "detail":
+            assert target == CONFIRM_POINT, target
+            assert type(fields.pop("_not_after")) is float
+            self.touches.append("confirm")
+            self.recorded = PendingKeys.read(self.root)
+            if self.lands:
+                self.gifts[self.claim] = {**self.gifts[self.claim], "pill": True, "counter": "本周限购0/1"}
+            self.where = "layer" if self.layer else "gifts"
+            return True
+        if name == "Click" and self.where == "layer":
+            from android import redeem
+            assert target == list(redeem.DISMISS_POINT), target
+            fields.pop("_not_after")
+            self.touches.append("dismiss")
+            self.where = "gifts"
+            return True
+        return super().action(name, source_frame=source_frame, **fields)
+
+
+class PendingKeys:
+    @staticmethod
+    def read(root):
+        files = list(Path(root).rglob(shop.PENDING_NAME)) if root else []
+        if not files:
+            return set()
+        return set(json.loads(files[0].read_text(encoding="utf-8"))["pending"])
+
+    @staticmethod
+    def write(root, keys):
+        from android import account
+        path = account.record_path(root, ACCOUNT_KEY, shop.PENDING_NAME)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account", "account": ACCOUNT_KEY,
+                                    "pending": {key: {"sent_at": "x"} for key in keys}}), encoding="utf-8")
+
+
+def claimable_week(name="芳馨赠礼"):
+    gifts = sold_out_week()
+    gifts[name] = {**gifts[name], "pill": False, "counter": "本周限购1/1"}
+    return gifts
+
+
+class ClaimTests(unittest.TestCase):
+    def run_claim(self, game, *, keys=(), told=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game.root = root
+            if keys:
+                PendingKeys.write(root, keys)
+            outcome, rt = play(game, told=told, root=root)
+            return outcome, rt, PendingKeys.read(root)
+
+    def test_a_claimable_gift_is_opened_confirmed_once_and_seen_sold_out(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        outcome, rt, left = self.run_claim(game)
+        self.assertTrue(outcome, rt.logs)
+        taps = [t for t in game.touches if isinstance(t, str)]
+        self.assertEqual(taps, ["tab", "card", "confirm", "dismiss", "back"])
+        self.assertEqual(game.recorded, {"fangxin"})  # written before the 确认
+        self.assertEqual(left, set())  # cleared once the card read sold out twice
+        self.assertIn("每周免费礼包：领取了「芳馨赠礼」（点了一次「确认」，之后看到它已售罄）。", rt.logs)
+        self.assertIn("每周免费礼包：「虹迹赠礼」本周已领取（已售罄，本周限购 0/1）。", rt.logs)
+        self.assertEqual(stop_diagnostics(rt), [])
+
+    def test_the_list_back_without_a_layer_is_a_claim_too(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼", layer=False)
+        outcome, rt, left = self.run_claim(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual([t for t in game.touches if isinstance(t, str)], ["tab", "card", "confirm", "back"])
+        self.assertEqual(left, set())
+
+    def test_a_detail_that_does_not_read_whole_is_never_confirmed(self):
+        def replace(old, new):
+            return lambda rows: [(new, box) if text == old else (text, box) for text, box in rows]
+
+        def add(text, box):
+            return lambda rows: [*rows, (text, box)]
+        changes = {
+            "a total that is not 0": replace("合计 0", "合计 60"),
+            "no total": lambda rows: [r for r in rows if not r[0].startswith("合计")],
+            "a second total": add("合计 0", [570, 600, 110, 30]),
+            "not free": replace("免费", "60"),
+            "a ¥ price anywhere": add("¥30", [900, 300, 60, 30]),
+            "a purchase prompt": add("购买", [900, 300, 60, 30]),
+            "the button reads 购买": replace("确认", "购买"),
+            "the button reads 确认购买": replace("确认", "确认购买"),
+            "a second 确认": add("确认", [800, 515, 60, 30]),
+            "the button reads 确认兑换": replace("确认", "确认兑换"),
+            "a second title": add("商品详情", [580, 600, 120, 30]),
+            "another gift's name": replace("芳馨赠礼", "虹迹赠礼"),
+            "no title": lambda rows: rows[1:],
+            "the name above the title": lambda rows: [("芳馨赠礼", [360, 100, 150, 30]) if t == "芳馨赠礼" else (t, b)
+                                                      for t, b in rows],
+            "确认 above the total": lambda rows: [("确认", [610, 440, 60, 30]) if t == "确认" else (t, b)
+                                                  for t, b in rows],
+            "确认 in the bottom-left corner": lambda rows: [("确认", [100, 670, 60, 30]) if t == "确认" else (t, b)
+                                                           for t, b in rows],
+        }
+        for what, change in changes.items():
+            with self.subTest(what):
+                game = ClaimGame(claimable_week(), "芳馨赠礼", rows=[detail_rows("芳馨赠礼", change)])
+                outcome, rt, left = self.run_claim(game)
+                self.assertFalse(outcome)
+                self.assertEqual([t for t in game.touches if isinstance(t, str)], ["tab", "card"])  # popup left open
+                self.assertEqual(left, set())  # nothing recorded: nothing sent
+                self.assertEqual(len(stop_diagnostics(rt)), 1)
+                self.assertTrue(any("没有点「确认」" in line or "没有出现商品详情" in line for line in rt.logs), rt.logs)
+
+    def test_a_confirming_frame_that_does_not_read_whole_sends_nothing_and_takes_the_record_back(self):
+        broken = detail_rows("芳馨赠礼", lambda rows: rows[:-1])  # 确认 no longer read
+        # wait_detail's frame, claim_gift's own look and the deciding frame read whole; the confirming frame does not.
+        game = ClaimGame(claimable_week(), "芳馨赠礼", rows=[detail_rows("芳馨赠礼")] * 3 + [broken])
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("confirm", game.touches)
+        self.assertEqual(left, set())  # taken back: the input count proves nothing went down
+
+    def test_a_forbidden_word_by_the_confirm_refuses_and_takes_the_record_back(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼", forbidden_detail=[row("充值", [672, 515, 60, 30])])
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("confirm", game.touches)
+        self.assertEqual(left, set())
+
+    def test_a_claim_recorded_and_not_seen_to_land_is_never_sent_again(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        outcome, rt, left = self.run_claim(game, keys=["fangxin"])
+        self.assertFalse(outcome)
+        self.assertEqual([t for t in game.touches if isinstance(t, str)], ["tab"])  # not even the card
+        self.assertEqual(left, {"fangxin"})
+        self.assertTrue(any("之前点过一次「芳馨赠礼」的「确认」" in line for line in rt.logs), rt.logs)
+
+    def test_a_sold_out_card_clears_its_record(self):
+        game = Game()
+        with tempfile.TemporaryDirectory() as tmp:
+            PendingKeys.write(Path(tmp), ["fangxin", "hongji"])
+            outcome, rt = play(game, root=Path(tmp))
+            self.assertTrue(outcome)
+            self.assertEqual(PendingKeys.read(Path(tmp)), set())
+
+    def test_no_claim_without_a_told_account_or_once_it_no_longer_holds(self):
+        from android import account
+        for told in (account.Unidentified("左下角没有读到 UID", []), None):
+            with self.subTest(told=told):
+                game = ClaimGame(claimable_week(), "芳馨赠礼")
+                if told is None:  # told, then a focus change voids it before the claim
+                    told = account.Binding(ACCOUNT_KEY, np.zeros((1, 1, 3), np.uint8))
+                    told.valid = lambda rt: False
+                outcome, rt, left = self.run_claim(game, told=told)
+                self.assertFalse(outcome)
+                self.assertEqual([t for t in game.touches if isinstance(t, str)], ["tab"])
+                self.assertEqual(left, set())
+                reason = "左下角没有读到 UID" if isinstance(told, account.Unidentified) else shop.ACCOUNT_VOID
+                self.assertTrue(any(reason in line for line in rt.logs), rt.logs)
+
+    def test_a_card_not_sold_out_after_the_claim_stops_and_keeps_the_record(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼", lands=False)
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertEqual([t for t in game.touches if isinstance(t, str)], ["tab", "card", "confirm", "dismiss"])
+        self.assertEqual(left, {"fangxin"})
+        self.assertTrue(any("没有看到它售罄" in line for line in rt.logs), rt.logs)
+
+    def test_an_unexpected_screen_after_the_card_tap_stops(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼", screens={3: [QUIT]})  # tab, card -> 2 touches + shortcut
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("confirm", game.touches)
+        self.assertEqual(left, set())
+
+    def test_the_card_tap_point_is_clear_of_other_price_bands_but_may_sit_by_its_own(self):
+        gifts = claimable_week()
+        title = None
+        game = ClaimGame(gifts, "芳馨赠礼")
+        game.where, game.offset = "gifts", gifts["芳馨赠礼"]["y"] - 400
+        title = game.titles()["芳馨赠礼"]
+        band = shop._region(title, shop.BAND)
+        own = row("免费", [band[0] + 70, band[1] + 8, 60, 28])
+        rt = SimpleNamespace(_frame_still_valid=lambda frame: True)
+        from android import account
+        told = account.Binding(ACCOUNT_KEY, np.zeros((1, 1, 3), np.uint8))
+        accept = shop.card_ready(rt, "芳馨赠礼", told)
+        frame = list_frame(game.offset)
+        game.prices = [own]
+        self.assertTrue(accept(frame, game.recognize))
+        game.prices = [own, row("60", [title[0] + 20, title[1] + 60, 30, 20])]  # another price just below the title
+        self.assertFalse(accept(frame, game.recognize))
+        game.prices = [row("免费", [title[0], title[1] + 2, 60, 28])]  # a 免费 that is not in the card's own band
+        self.assertFalse(accept(frame, game.recognize))
 
 
 class OpeningTests(unittest.TestCase):
@@ -1617,10 +1875,9 @@ class ResourceTests(unittest.TestCase):
         task = overlay_task("MaaNikki_Android_WeeklyFreeGifts")
         self.assertEqual(task["controller"], ["nikki_android"])  # the old list's "experimental"
         note = task["description"]
-        # Shown at the task for an Adb instance (MacTaskMarks: the warning line and the hover text), against the shared
-        # description, which promises claiming: the note must say plainly that Android only checks and reports.
-        self.assertTrue(note.startswith("安卓上这一版只检查并报告"), note)
-        for words in ("从不领取", "请手动领取", "不记录每周状态", "任务算未完成"):
+        # The claim is written from the PC flow and has never run on the phone: the note must say so plainly.
+        self.assertTrue(note.startswith("领取虹迹赠礼、芳馨赠礼、星实置业之礼"), note)
+        for words in ("合计0", "手机上的商品详情和领取后的画面还从没见过", "会停下", "不点任何价格或购买按钮"):
             self.assertIn(words, note)
         self.assertTrue(task["label"].endswith("（预览）"))  # verified only after device runs
         if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
@@ -1628,7 +1885,7 @@ class ResourceTests(unittest.TestCase):
             return
         nodes = json.loads((ROOT / "resource_android/pipeline/android_shop.json").read_text(encoding="utf-8"))
         self.assertEqual(set(nodes), {shop.GIFTS_TAB, shop.GIFT_TITLE, shop.CARD_TEXT, shop.SOLD_OUT,
-                                      shop.WEEKLY_LIMIT, shop.PRICE_GUARD, shop.COLUMN_TEXT})
+                                      shop.WEEKLY_LIMIT, shop.PRICE_GUARD, shop.COLUMN_TEXT, shop.DETAIL_TEXT})
         self.assertLessEqual(sum(nodes[shop.COLUMN_TEXT]["roi"][1::2]), 655)  # above the corner that may show the UID
         title = re.compile(nodes[shop.GIFT_TITLE]["expected"])
         for name in shop.GIFTS:
