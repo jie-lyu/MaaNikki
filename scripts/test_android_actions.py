@@ -1614,7 +1614,7 @@ for name, strip in strips.items():
         frames[(name, f"{action} neighbour icon")] = frame
 CHECKS = (("要点的位置和图标对不上", "tap"), ("颜色变淡", "tint"), ("标签不在原位", "label"), ("图标不在标签上方", "icon"),
           ("图标被压暗了", "lit"), ("图标框里有不属于", "icon text"), ("标签框里有不属于", "label text"), ("没能完成", "check"))
-current, results = {}, {}
+current, results, windows = {}, {}, {}
 
 class Frame(CustomController):
     def connect(self): return True
@@ -1631,11 +1631,14 @@ class Judge(CustomAction):
             return context.run_recognition(node, image, {node: override} if override else None)
         out = {}
         for action in POINT:
-            found = actions.locate_shortcut(recognize, actions.HUD_SHORTCUTS[action])
-            if found is None:
-                out[action] = "label"
-                continue
-            target, reason = actions.shortcut_exposed(recognize, action, found[1])
+            # The label window is located once, on the strip's clean frame (the first one judged), and every other
+            # condition is judged in that window: locate_shortcut's sliding OCR on every frame took the file past
+            # the CI limit (420 s) on the macOS runner.
+            if action not in windows:
+                found = actions.locate_shortcut(recognize, actions.HUD_SHORTCUTS[action])
+                assert found is not None and current["name"][1] == "clean", (action, current["name"])
+                windows[action] = found[1]
+            target, reason = actions.shortcut_exposed(recognize, action, windows[action])
             out[action] = list(target) if target else next((k for t, k in CHECKS if t in reason), reason)
         results[" / ".join(current["name"])] = out
         return CustomAction.RunResult(success=True)
