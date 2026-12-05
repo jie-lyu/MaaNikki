@@ -86,9 +86,15 @@ NODES = (REGION_NAME, CARD_DROPDOWN, CARD_TEXT, REGION_MENU, MENU_STARSEA, MENU_
 # ~900 world px away on one of them).
 MAX_ZOOM_SCALE = 0.375
 LOCATE_ROI = (250, 110, 700, 350)  # terrain only: clear of the back arrow, the card, the bottom buttons and a panel
-LOCATE_MIN = 0.85  # the survey's max-zoom frames: 0.97-0.99
-LOCATE_MARGIN = 0.12  # over the best match elsewhere (the survey's: 0.69-0.75)
-LOCATE_SUPPRESS = 40  # world px around the best match left out when looking for the runner-up
+LOCATE_MIN = 0.85  # the survey's max-zoom frames: 0.97-0.99; game 3.0's (12-05): 0.87-0.92
+# Over the best match at another place: the runner-up is looked for beyond LOCATE_SUPPRESS world px, clear of the best
+# match's own broad shoulder on 3.0 (within ~80 px; 40 px until 12-05). The 2.x survey's margins were 0.69-0.75 (0.40
+# beyond 160 px); game 3.0's map draws the terrain less like the world map (12-05, four 3.0 max-zoom frames of 星海:
+# 0.078-0.092 beyond 160 px, the runner-up 300-900 world px away), so 0.06 (0.12 until then). A pose taken wrongly
+# stops further on: a teleport pillar is tapped only where recognised near its expected place and its panel's title
+# must read exactly the point's name (the 星忆晶树 marker likewise, its panel titled exactly 星忆晶树); risk 286.
+LOCATE_MARGIN = 0.06
+LOCATE_SUPPRESS = 160  # world px around the best match left out when looking for the runner-up
 # A view the whole-map match cannot tell apart from a look-alike elsewhere (the margin under LOCATE_MARGIN) is taken
 # when its best match lies where the run's own last located view predicts it (the pose before a drag moved by the
 # drag, or the same pose with no input since), within DRAG_TOLERANCE screen px, with at least this score. On the

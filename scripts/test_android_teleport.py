@@ -121,8 +121,9 @@ class LookTests(unittest.TestCase):
         self.assertGreaterEqual(pose.score, 0.88)
         self.assertLess(abs(pose.x - 947) + abs(pose.y - 1027.5), 6)
         self.assertLess(WORLD.locate(frame, SURVEY_2X_SCALE).score, pose.score - 0.05)  # 2.x's scale fits worse
-        # a sea view: no margin over the broad peak's shoulder, so trusted only through a prediction (agrees)
-        self.assertFalse(pose.trusted)
+        # trusted by its margin over another place (0.092 beyond LOCATE_SUPPRESS), not over its own broad shoulder
+        self.assertTrue(pose.trusted)
+        self.assertGreater(pose.score - pose.second, 0.08)  # 0.062 if the runner-up may sit on the shoulder (40 px)
         self.assertTrue(teleport.agrees(pose, Pose(950.0, 1030.0, .9, .8)))
 
     def test_blank_terrain_and_the_drag(self):
