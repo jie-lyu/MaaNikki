@@ -238,7 +238,7 @@ def play(game, spend=False):
                         patch.object(account, "identify", game.identify),
                         patch.object(realm, "data_root", return_value=game.root),
                         patch.object(realm, "sent_inputs", side_effect=lambda: game.sent),
-                        patch.object(realm, "now", return_value=game.now),
+                        patch.object(realm, "now", side_effect=lambda: game.now),
                         patch("android.claim_records.now_text", return_value=game.now.isoformat())):
             stack.enter_context(patcher)
         outcome = realm.run(rt)
@@ -484,6 +484,20 @@ class SpendTests(unittest.TestCase):
         self.assertEqual(game.touches, TO_DIALOG + ["max", "cancel"] + HOME)
         self.assertFalse(record_file(game).exists())
         self.assertIn("离游戏每天 4 点的刷新不到 10 分钟", rt.logs[-1])
+
+    def test_a_stall_past_the_reset_margin_before_the_confirming_frame_sends_no_commit(self):
+        game = Game()
+        game.now = datetime.fromisoformat("2026-12-06T19:49:00+00:00")  # 03:49 at UTC+8: the record is allowed
+        last = game.frozen("dialog", count=5)
+
+        def late(node, override=None, recognize=last[2]):  # the confirming capture comes at 03:51
+            game.now = datetime.fromisoformat("2026-12-06T19:51:00+00:00")
+            return recognize(node, override)
+        game.screens = {6: [game.frozen("dialog", count=5)] * 4 + [(last[0], last[1], late)]}
+        outcome, rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, TO_DIALOG + ["max"])
+        self.assertEqual(json.loads(record_file(game).read_text(encoding="utf-8"))["pending"], {})
 
     def test_a_refill_by_one_after_the_maximum_still_commits(self):
         game = Game()

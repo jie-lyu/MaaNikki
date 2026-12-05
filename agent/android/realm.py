@@ -460,13 +460,16 @@ def tap_max(rt, told) -> bool:
     return pages.tap_on_layer(rt, "「试炼奖励」弹窗（数量控件）", accept, MAX_POINT, guard=max_guard)
 
 
-def tap_commit(rt, told, expected) -> bool:
+def tap_commit(rt, told, expected, day=None) -> bool:
     """The one committing tap on 「注入活跃能量」: pages.tap_on_layer, decided and confirmed on two fresh frames that both
     identify the dialog with the count and cost line ``expected`` (Trial.order), the energy read and enough for it,
     and the account told at the start still holding,
     the point from each frame (within actions.CONFIRM_TOLERANCE), commit_guard on each, the confirming frame's
     deadline; LayerMismatch with the first tap frame that does not pass, GuardRefusal next to a danger word; never
-    tried again."""
+    tried again. ``day``: the game day the record was written for; each tap frame must still be at least SPEND_MARGIN
+    before that day's end (the send follows the confirming frame within actions.CONFIRM_DEADLINE_S: Codex p8-unit2-r2,
+    1, a stall between the record and the tap)."""
+    from account_state import game_day
     locate_commit = _locate(TRIAL_COMMIT)
     screen, frame, recognize = pages.screen_now(rt)
     if frame is None:
@@ -478,7 +481,8 @@ def tap_commit(rt, told, expected) -> bool:
     def locate(screen_, recognize_):
         trial = trial_dialog(screen_, recognize_)
         if trial is None or trial.order() != expected or trial.energy is None \
-                or trial.energy[0] < trial.count * trial.per or not told.valid(rt):
+                or trial.energy[0] < trial.count * trial.per or not told.valid(rt) \
+                or (day is not None and game_day(now() + SPEND_MARGIN) != day):
             return None
         return locate_commit(screen_, recognize_)
     return pages.tap_on_layer(rt, "「试炼奖励」弹窗（注入活跃能量）", lambda s, r: locate(s, r) is not None, point,
@@ -634,10 +638,12 @@ def spend(rt, told, trial, frame) -> bool:
         if tap_cancel(rt) and back_home(rt):
             rt.log(f"{NAME}：离游戏每天 4 点的刷新不到 {SPEND_MARGIN.seconds // 60} 分钟，为免记录算到前一天，这次没有注入，已取消并回到大世界。本项未完成。")
         return False
+    from account_state import game_day
+    day = game_day(now())
     record.mark(SPEND_KEY)  # before the tap: a record that cannot be written sends nothing
     before = sent_inputs()
     try:
-        sent = tap_commit(rt, told, trial.order())
+        sent = tap_commit(rt, told, trial.order(), day)
     except BaseException:
         claim_records.take_back_if_unsent(before, sent_inputs(), lambda: record.clear(SPEND_KEY))
         raise

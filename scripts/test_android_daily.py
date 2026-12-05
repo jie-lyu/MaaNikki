@@ -1580,6 +1580,8 @@ class WishScanTests(unittest.TestCase):
         self.assertIn("「拍照」（100 分），已完成", report)
         report = self.scan(self.frames(("今天消耗150活跃能量吧",), ("今天消耗150活跃能量吧",)))
         self.assertIn("「消耗活跃能量」（200 分），要求消耗 150 活跃能量（这是心愿写的要求，已经用掉多少没读到）", report)
+        report = self.scan(self.frames(("消耗活跃能量（40/150）",), ("消耗活跃能量（40/150）",)))
+        self.assertIn("「消耗活跃能量」（200 分），还差 110", report)
         report = self.scan(self.frames(("一段新的描述",), ("一段新的描述",)))
         self.assertIn("认不出是哪一种心愿", report)
 

@@ -942,12 +942,13 @@ def scan_wish(rt, mode, view) -> str:
         text = read_wish(recognize)
         found = wish_signature(text) if text else None
         if found is not None and previous is not None and found[1] == previous[1]:
-            card = found[0]
+            card, text = found[0], found[0].text
             if card.rule is None:
                 what = "认不出是哪一种心愿"
             else:
                 what = f"「{card.rule.label}」（{card.rule.score} 分）"
-            if card.rule is not None and card.rule.key == "energy" and card.remaining:
+            stated = not re.search(r"\d+\s*[/／]\s*\d+", text)  # a target written out, no progress fraction
+            if card.rule is not None and card.rule.key == "energy" and card.remaining and stated:
                 progress = f"，要求消耗 {card.remaining} 活跃能量（这是心愿写的要求，已经用掉多少没读到）"
             else:
                 progress = ("，已完成" if card.remaining == 0 else f"，还差 {card.remaining}" if card.remaining is not None
