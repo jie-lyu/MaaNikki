@@ -24,16 +24,21 @@ CLAIM_ALL = "MaaNikki_Android_MailClaimAll"
 # The claim-all button's face in the 1280x720 frame. Disabled (observed on 2.11 and 3.0): grey, no gold. Enabled
 # (3.0, 2026-12-05, three saved frames of one lit button: gold 0.76-0.79, grey 0.006-0.024): brown-gold.
 BUTTON_FACE = (285, 652, 190, 40)
-ENABLED_GOLD = .4
+# Lit: gold in each third of the face (the lit frames: 0.66-0.86 per third) and little grey (0.006-0.024), so a gold
+# strip over part of a grey button is no lit button (Codex p7-mail r1).
+ENABLED_GOLD, ENABLED_GRAY_MAX = .4, .15
 DISABLED_GOLD, DISABLED_GRAY = .05, .8
 
 
 def button_state(frame) -> tuple[str, float, float]:
     x, y, w, h = BUTTON_FACE
     hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
-    gold = cv2.countNonZero(cv2.inRange(hsv, (10, 85, 130), (35, 255, 255))) / (w * h)
+    golden = cv2.inRange(hsv, (10, 85, 130), (35, 255, 255))
+    gold = cv2.countNonZero(golden) / (w * h)
     gray = cv2.countNonZero(cv2.inRange(hsv, (0, 0, 85), (180, 65, 235))) / (w * h)
-    if gold >= ENABLED_GOLD:
+    third = w // 3
+    thirds = [cv2.countNonZero(golden[:, i * third:(i + 1) * third]) / (h * third) for i in range(3)]
+    if min(thirds) >= ENABLED_GOLD and gray <= ENABLED_GRAY_MAX:
         return "enabled", gold, gray
     if gold <= DISABLED_GOLD and gray >= DISABLED_GRAY:
         return "disabled", gold, gray
@@ -44,6 +49,8 @@ def button_state(frame) -> tuple[str, float, float]:
 LAYER_TITLE, LAYER_HINT = "MaaNikki_Android_RewardLayerTitle", "MaaNikki_Android_RewardLayerHint"
 # After the claim tap: frames saved this many seconds apart (the first right after the tap's own pause), then stop.
 AFTER_CLAIM_GAPS = (0, 1.5, 1.5)
+# With a claim recorded, a grey 领取全部 is read again this many seconds later before the record is cleared.
+GREY_AGAIN_S = 1.0
 # Per game account (android.account.record_path): the claim tap sent and not yet seen to have landed (a later run that
 # reads 领取全部 grey clears it). Written right before the tap (RecordError: no tap).
 PENDING_NAME = "mail_pending.json"
@@ -56,11 +63,6 @@ PENDING_BROKEN = ("邮箱检查的安卓领取记录（数据目录里的 config
 to_hud = pages.to_hud
 
 
-def back_from_mail(rt, attempts: int = 3) -> bool:
-    """The way back after the task: the back arrow, tapped only on the 邮件 and 美鸭梨 pages."""
-    return pages.back_through(rt, (MAIL, MENU), attempts)
-
-
 class Stop(Exception):
     """Something unexpected: report it and send nothing more (not even the way back). ``frames`` are saved."""
 
@@ -69,12 +71,56 @@ class Stop(Exception):
         self.frames = [frame for frame in frames if frame is not None]
 
 
+def refuse_layer(frame, recognize) -> None:
+    """Stop with ``frame`` when it shows the 「恭喜获得」 layer's title or hint (or that check could not run): over a
+    page that still reads, too, e.g. after a claim tap (Codex p7-mail r1, finding 1). No back arrow under it, no
+    button read through it."""
+    for node in (LAYER_TITLE, LAYER_HINT):
+        layer = recognize(node)
+        if layer is None or actions._hit(layer):
+            raise Stop("画面上有奖励层（或检查不了），什么都没点", [frame])
+
+
+def no_layer(_title, frame, recognize) -> bool:
+    """pages.to_hud's ``accept``: refuse_layer on both tap frames of each back arrow."""
+    refuse_layer(frame, recognize)
+    return True
+
+
+def back_from_mail(rt, attempts: int = 3) -> bool:
+    """The way back after the task: the back arrow, tapped only on the 邮件 and 美鸭梨 pages, never under a reward
+    layer (refuse_layer, every frame), and on the 邮件 page only while 领取全部 still reads grey on both tap frames: a
+    lit one there contradicts the grey read and stops (a claim record is then kept: Codex p7-mail r1, finding 2)."""
+    def grey(frame, recognize):
+        refuse_layer(frame, recognize)
+        if button_state(frame)[0] != "disabled":
+            raise Stop("返回时「领取全部」不再是灰的，没有点", [frame])
+        return True
+
+    def plain(frame, recognize):
+        refuse_layer(frame, recognize)
+        return True
+    for _ in range(attempts):
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None or not rt._frame_still_valid(frame):
+            return False
+        refuse_layer(frame, recognize)
+        if screen.kind == "hud":
+            return True
+        title = next((title for title in (MAIL, MENU) if pages.is_page(screen, title)), None)
+        if title is None or not pages.tap_on_page(rt, title, actions.BACK_ARROW,
+                                                  accept=grey if title == MAIL else plain):
+            return False
+    return False
+
+
 def mail_state(rt):
     """``(state, frame)`` from one fresh frame that is the mail page with the claim-all label on it, else
     ``(None, frame)``: title, label and colour always come from the same frame."""
     screen, frame, recognize = pages.screen_now(rt)
     if frame is None:
         return None, None
+    refuse_layer(frame, recognize)
     if not pages.is_page(screen, MAIL) or not actions._hit(recognize(CLAIM_ALL)) or not rt._frame_still_valid(frame):
         return None, frame
     return button_state(frame)[0], frame
@@ -104,7 +150,11 @@ def run(rt) -> bool:
     claimed = None
     try:
         start = []
-        if not to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason))):
+        first = pages.screen_now(rt)
+        if first[1] is None:
+            return False
+        refuse_layer(first[1], first[2])
+        if not to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), accept=no_layer, first=first):
             for frame, reason in start:  # the screen the task would not start from (e.g. a popup)
                 rt.diagnostic("android_mailbox_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
             return fail(rt, "没能回到大世界")
@@ -134,8 +184,14 @@ def run(rt) -> bool:
     if not claimed:
         return False
     try:
-        if rt.stopped or not back_from_mail(rt):
+        if is_stopped(rt) or not back_from_mail(rt):
             return fail(rt, "没能回到大世界")
+        # Grey on two reads and on every mail-page frame of the way back: a claim recorded for this account landed.
+        clear_landed(rt, told)
+    except Stop as error:
+        return stopped(rt, error)
+    except RecordError as error:
+        return fail(rt, str(error))
     except (actions.ScreenUnrecognised, NavigationError) as error:
         return stopped(rt, error, None if isinstance(error, pages.GuardRefusal) else "没能回到大世界")
     return True
@@ -176,8 +232,32 @@ def clear_landed(rt, told) -> None:
     from android import account
     if isinstance(told, account.Binding) and told.valid(rt):
         pending = PendingClaim(data_root(), told)
-        if pending.path.exists():  # no record yet: nothing is written (not even its lock file)
+        if recorded(pending):  # no record yet: nothing is written (not even its lock file)
             pending.clear(CLAIM_KEY)
+
+
+def recorded(pending) -> bool:
+    """Whether the record file exists; RecordError (a fixed text, no path) when that cannot even be told."""
+    try:
+        return pending.path.exists()
+    except OSError as error:
+        raise RecordError(PENDING_BROKEN) from error
+
+
+def is_stopped(rt) -> bool:
+    """The run was stopped, also between the client publishing stop.request and the tasker stopping (rt.stopped
+    reads only the tasker): nothing more is reported then (Codex p7-mail r1, finding 3)."""
+    from android.device import android_user_stop
+    return rt.stopped or android_user_stop()
+
+
+def has_record(rt, told) -> bool:
+    """A claim recorded for the account told at the start (a still-valid Binding); RecordError when unreadable."""
+    from android import account
+    if not (isinstance(told, account.Binding) and told.valid(rt)):
+        return False
+    pending = PendingClaim(data_root(), told)
+    return recorded(pending) and CLAIM_KEY in pending.keys()
 
 
 def claim_ready(rt, binding):
@@ -204,7 +284,7 @@ def keep_after(rt) -> int:
     the 「重复登录提醒」, which pages.screen_now stops on, and nothing is sent): how many were saved."""
     saved = 0
     for index, gap in enumerate(AFTER_CLAIM_GAPS):
-        if gap and not rt.pause(gap):
+        if (gap and not rt.pause(gap)) or is_stopped(rt):
             break
         _screen, frame, _recognize = pages.screen_now(rt)
         if frame is None:
@@ -246,8 +326,10 @@ def claim_all(rt, frame, told) -> bool:
     if not sent:  # the run stopped: before or after the send
         claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(CLAIM_KEY))
         return False
+    if is_stopped(rt):
+        return False
     saved = keep_after(rt)
-    if rt.stopped:
+    if is_stopped(rt):
         return False
     rt.log("邮箱检查：已点了一次「领取全部」。之后的画面在游戏 3.0 上还没见过，这一版点完就停下，不再点别的，也不返回；"
            f"{'之后的画面已保存' if saved else '之后的画面没能保存'}。请在游戏里确认附件已经领到。本项未完成。")
@@ -261,7 +343,16 @@ def claim(rt, told) -> bool:
     if state is None:
         raise Stop("邮件页面上找不到「领取全部」", [frame])
     if state == "disabled":
-        clear_landed(rt, told)
+        if has_record(rt, told):
+            # A recorded claim is cleared only on a second grey read GREY_AGAIN_S later (and the way back's mail-page
+            # frames, back_from_mail): one transient grey frame must not rearm a second claim (Codex p7-mail r1, 2).
+            if not rt.pause(GREY_AGAIN_S):
+                return False
+            again, frame = mail_state(rt)
+            if frame is None:
+                return False
+            if again != "disabled":
+                raise Stop("「领取全部」一会儿灰一会儿不是灰的，没有点", [frame])
         rt.log("邮箱没有可领取的附件。")
         return True
     if state == "enabled":

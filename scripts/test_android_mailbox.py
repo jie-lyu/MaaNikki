@@ -212,6 +212,11 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(mailbox.button_state(self.frame_with_button("disabled"))[0], "disabled")
         self.assertEqual(mailbox.button_state(self.frame_with_button("enabled"))[0], "enabled")
         self.assertEqual(mailbox.button_state(self.frame_with_button("odd"))[0], "unknown")
+        # A gold strip over part of a grey button is not lit (each third needs gold, little grey: Codex p7-mail r1).
+        strip = self.frame_with_button("disabled")
+        x, y, w, h = mailbox.BUTTON_FACE
+        strip[y:y + h, x:x + int(w * .45)] = (40, 140, 200)
+        self.assertNotEqual(mailbox.button_state(strip)[0], "enabled")
 
     MAIL_NODES = {mailbox.CLAIM_ALL: hit([311, 650, 132, 41], "领取全部"), **ARROW}
     MENU_NODES = {mailbox.MENU_MAIL: hit([530, 645, 55, 50]), **ARROW}
@@ -292,13 +297,43 @@ class MailboxTests(unittest.TestCase):
         self.assertTrue(any("之前点过一次「领取全部」" in line for line in rt.logs), rt.logs)
         self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
 
-    def test_a_grey_button_clears_a_recorded_claim(self):
+    def grey_run(self, second="disabled", back="disabled"):
+        """With a claim recorded: the mail page read grey, read again ``second``, then the way back with the mail
+        page's frames ``back``."""
+        grey = self.mail("disabled")
+        return self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, self.mail(second),
+                                 self.mail(back), self.mail(back), self.mail(back), self.menu(), self.menu(),
+                                 self.menu(), (HUD, {})])
+
+    def test_a_grey_button_read_twice_and_on_the_way_back_clears_a_recorded_claim(self):
         self.lit_run([self.mail("enabled")] * 7)
-        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), self.mail("disabled"),
-                                self.mail("disabled"), self.mail("disabled"), self.mail("disabled"),
-                                self.mail("disabled"), self.menu(), self.menu(), self.menu(), (HUD, {})])
+        result, rt = self.grey_run()
         self.assertTrue(result, rt.logs)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
         self.assertEqual(self.pending().keys(), set())
+
+    def test_a_grey_read_contradicted_later_keeps_the_record(self):
+        # Codex p7-mail r1, finding 2: one transient grey frame must not rearm a second claim.
+        for second, back, taps in (("enabled", "disabled", 2), ("disabled", "enabled", 2)):
+            with self.subTest(second=second, back=back):
+                self.lit_run([self.mail("enabled")] * 7)
+                result, rt = self.grey_run(second, back)
+                self.assertFalse(result)
+                self.assertEqual(len(rt.clicks), taps)  # the duck and the envelope: no back arrow, no claim
+                self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    def test_a_reward_layer_at_the_start_or_over_the_mail_page_stops_with_nothing_tapped(self):
+        # Codex p7-mail r1, finding 1: after a claim tap the layer may sit over a page that still reads.
+        layer = {mailbox.LAYER_TITLE: hit([560, 80, 160, 40], "恭喜获得"), **self.MAIL_NODES}
+        over_mail = (page("邮件7/300 i"), layer, self.frame_with_button("disabled"))
+        result, rt = self.play([over_mail] * 3)
+        self.assertFalse(result)
+        self.assertEqual(rt.clicks, [])
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], over_mail[2])
+        self.assertTrue(any("奖励层" in line for line in rt.logs), rt.logs)
+        result, rt = self.lit_run([self.mail("disabled"), over_mail])  # the button read through the layer
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
 
     def test_no_claim_without_a_told_and_still_valid_account(self):
         from android import account
@@ -323,10 +358,13 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(self.pending().keys(), set())  # nothing went down: taken back
 
     def test_a_forbidden_label_near_the_button_face_or_a_reward_layer_refuses(self):
+        # [247, 655, 20, 30] ends 38 px left of the face (x 285) but 44 px left of the label (x 311): only the
+        # whole-face guard refuses it. Each veto on the deciding frame and on the confirming frame alone.
         lit = self.mail("enabled")
-        near = (lit[0], {**self.MAIL_NODES, pages.FORBIDDEN: hit([250, 655, 30, 30], "删除已读")}, lit[2])
+        near = (lit[0], {**self.MAIL_NODES, pages.FORBIDDEN: hit([247, 655, 20, 30], "删除已读")}, lit[2])
         layer = (lit[0], {**self.MAIL_NODES, mailbox.LAYER_TITLE: hit([560, 80, 160, 40], "恭喜获得")}, lit[2])
-        for frames, words in (([lit, lit, near, near], "危险按钮"), ([lit, lit, layer, layer], "状态不对")):
+        for frames, words in (([lit, lit, near, lit], "危险按钮"), ([lit, lit, lit, near], "危险按钮"),
+                              ([lit, lit, layer, lit], "状态不对"), ([lit, lit, lit, layer], "状态不对")):
             with self.subTest(words=words):
                 result, rt = self.lit_run(frames)
                 self.assertFalse(result)
@@ -341,6 +379,22 @@ class MailboxTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
         self.assertTrue(any("读不出或写不进去" in line for line in rt.logs), rt.logs)
+
+    def test_a_stop_published_before_the_tasker_stops_reports_nothing_more(self):
+        # Codex p7-mail r1, finding 3: stop.request published (android_user_stop) while rt.stopped is still False.
+        published = []
+        result, rt = None, None
+
+        def publish(target):
+            if tuple(target) == self.CLAIM:
+                published.append(True)
+        with patch.object(mailbox, "is_stopped", side_effect=lambda rt_: bool(published)):
+            result, rt = self.lit_run([self.mail("enabled")] * 7, on_click=publish)
+        self.assertFalse(result)
+        self.assertFalse(any("已点了一次" in line for line in rt.logs), rt.logs)
+        saved = [c for c in rt.diagnostic.call_args_list if c.args[0].startswith("android_mailbox_after_claim")]
+        self.assertEqual(saved, [])
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
 
     def test_a_stop_after_the_claim_tap_reports_nothing_more(self):
         def stop(target):
