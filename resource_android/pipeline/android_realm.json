@@ -1,0 +1,8 @@
+{
+  "MaaNikki_Android_CalendarEnergy": {
+    "recognition": "OCR",
+    "roi": [585, 85, 165, 45],
+    "expected": "^\\d{1,4}\\s*[/／]\\s*\\d{2,4}$",
+    "action": "DoNothing"
+  }
+}
