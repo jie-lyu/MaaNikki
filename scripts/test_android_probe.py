@@ -651,6 +651,12 @@ class FakeFrame:
             rows = [SimpleNamespace(text=self.word, box=[900, 600, 120, 40])] if self.word else []
             return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
                                    best_result=rows[0] if rows else None)
+        if node == a.PAGE_TITLE and node not in self.rows:
+            # the page title read beneath a layer (foreign_layer's ``over``): a page's own title, else nothing
+            title = self.screen.title if self.screen.kind == "page" else ""
+            rows = [SimpleNamespace(text=title, box=[94, 25, 140, 33])] if title else []
+            return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
+                                   best_result=rows[0] if rows else None)
         if node in self.rows:
             rows = [SimpleNamespace(text=text, box=list(box)) for text, box in self.rows[node]]
             return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
@@ -665,10 +671,8 @@ class FakeFrame:
             raise AssertionError(f"unexpected recognition {node}")
         x, y, w, h = override["roi"]
         self.rois.append([x, y, w, h])
-        expected = override.get("expected")  # the realm survey's word lists and buttons read with an expected
         rows = [SimpleNamespace(text=text, box=box) for text, box in self.blocks
-                if x <= box[0] and y <= box[1] and box[0] + box[2] <= x + w and box[1] + box[3] <= y + h
-                and (expected is None or re.search(expected, re.sub(r"\s", "", text)))]
+                if x <= box[0] and y <= box[1] and box[0] + box[2] <= x + w and box[1] + box[3] <= y + h]
         return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
                                best_result=rows[0] if rows else None)
 
@@ -707,6 +711,7 @@ MODAL_X, DIG_ENTRY = [929, 177, 36, 36], [326, 347, 108, 25]
 HARVEST_LABEL, DIG_BUTTON = [1166, 661, 83, 35], [797, 639, 73, 39]
 CHOICE_CONFIRM, CHOICE_AGAIN = [420, 500, 160, 40], [700, 500, 160, 40]
 REALM_CANCEL_BOX, REALM_CONFIRM_BOX = [440, 520, 120, 40], [720, 520, 120, 40]
+REALM_LABEL_BOX = [700, 640, 110, 30]
 
 
 class _FrozenDatetime(dt.datetime):
@@ -1438,6 +1443,16 @@ class GuardedTapTests(unittest.TestCase):
             "only 确认": (dict(cancel=None), "cancel button is read 0 times"),
             "取消 twice": (dict(blocks=[("取消", [900, 300, 100, 40])]), "cancel button is read 2 times"),
             "确认 and 确定": (dict(blocks=[("确定", [900, 300, 100, 40])]), "confirm button is read 2 times"),
+            # Codex p8-probe-r1, 1: a spaced second 确认 (its box over the tap point), a merged row
+            "a spaced 确 认 over the point": (dict(blocks=[("确 认", [480, 525, 40, 30])]), "confirm button is read 2"),
+            "确认购买 far away": (dict(blocks=[("确认购买", [900, 100, 160, 40])]), "confirm button is read 2"),
+            "取消 merged": (dict(cancel=None, blocks=[("取消 确认", [440, 520, 300, 40])]), "cancel button is read"),
+            # Codex p8-probe-r1, 2: an empty whole-frame read is a failed one
+            "nothing read": (dict(cancel=None, confirm=None), "read nothing"),
+            # Codex p8-probe-r1, 3: an unknown frame with a readable foreign title beneath
+            "商城 beneath": (dict(rows={probe._android().actions.PAGE_TITLE: [("商城", [94, 25, 80, 33])]}),
+                           "another page's title"),
+            "title check failed": (dict(failed={probe._android().actions.PAGE_TITLE}), "page title check could not run"),
             "not on one row": (dict(confirm=[760, 600, 120, 40]), "not on one row"),
             "确认 within 100 px": (dict(confirm=[590, 520, 120, 40]), "within 100 px"),
             "another page": (dict(kind="page", title="幻境挑战"), "recognised as a page"),
@@ -1447,14 +1462,68 @@ class GuardedTapTests(unittest.TestCase):
             "reward layer": (dict(nodes={probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
             "开始挑战 near": (dict(blocks=[("开始挑战", near)]), ("guard", probe.REALM_GUARD)),
             "消耗 near": (dict(blocks=[("消耗", near)]), ("guard", probe.REALM_GUARD)),
-        }, ("取消", "确认", "开始挑战", "消耗", "购买"))
+            # an energy-shortage answer offering a restore: its words around 取消 refuse
+            "补充能量 near": (dict(blocks=[("补充活跃能量", near)]), ("guard", probe.REALM_GUARD)),
+            "钻石 near": (dict(blocks=[("钻石", near)]), ("guard", probe.REALM_GUARD)),
+            "能量不足 near": (dict(blocks=[("活跃能量不足", near)]), ("guard", probe.REALM_GUARD)),
+            "使用道具 near": (dict(blocks=[("使用", near)]), ("guard", probe.REALM_GUARD)),
+        }, ("取消", "确认", "开始挑战", "消耗", "购买", "补充", "钻石", "不足", "使用"))
+
+    def realm_page(self, title="祝福闪光幻境", label=REALM_LABEL_BOX, blocks=(), **kw):
+        own = [("快速挑战", label)] if label else []
+        return self.page(title=title, blocks=[*own, ("活跃能量", [1000, 30, 120, 30]), *blocks], **kw)
+
+    def test_realm_labels_refused_on_either_frame(self):
+        right = [830, 640, 110, 30]  # 20 px right of the label
+        self.run_refusals(self.realm_page, lambda frames, name: self.realm_pagetap(frames, name), {
+            "开始挑战 near": (dict(blocks=[("开始挑战", right)]), ("guard", probe.REALM_GUARD)),
+            # Codex p8-probe-r1, 1: a merged row over the label, a spaced word
+            "merged 快速挑战 挑战": (dict(blocks=[("快速挑战 挑战", [700, 640, 160, 30])]), ("guard", probe.REALM_GUARD)),
+            # the same merged text read in the label's own place: only the exact label there is its own
+            "merged row in the label's place": (dict(blocks=[("快速挑战挑战", [701, 641, 112, 29])]),
+                                               ("guard", probe.REALM_GUARD)),
+            "spaced 确 认 near": (dict(blocks=[("确 认", right)]), "a dialog's button"),
+            "spaced 开始 挑战 near": (dict(blocks=[("开始 挑战", right)]), ("guard", probe.REALM_GUARD)),
+            "补充能量 near": (dict(blocks=[("补充能量", right)]), ("guard", probe.REALM_GUARD)),
+            # Codex p8-probe-r1, 2 and 4
+            "nothing read but the label's own crop": (dict(blocks=(), label=None), "label is not read"),
+            "a dialog open (取消 and 确认)": (dict(blocks=[("取消", [440, 400, 120, 40]), ("确认", [720, 400, 120, 40])]),
+                                          "a dialog's button"),
+            "a 确定 alone": (dict(blocks=[("确定", [440, 400, 120, 40])]), "a dialog's button"),
+            "a prefixed page": (dict(title="祝福闪光幻境商城"), {"decide": "not the page with that title",
+                                                              "confirm": "not the same page"}),
+            "reward layer": (dict(nodes={probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+        }, ("开始挑战", "确认", "补充", "取消", "确定"))
+
+    def realm_pagetap(self, frames, name):
+        self.out = self.root / f"realm-{name}"
+        return self.pagetap(frames, ["--text", "快速挑战"], title="祝福闪光幻境")
+
+    def test_realm_label_refused_when_the_whole_frame_read_is_empty(self):
+        # the label found, the guard's own read empty (a failed inference reads as a miss): refused
+        frame = self.realm_page()
+        actions = self.actions
+        calls = {"n": 0}
+        original = frame.__call__
+
+        class Empty(FakeFrame):
+            def __call__(self, node, override=None):
+                if node == actions.EXPOSED_TEXT:
+                    calls["n"] += 1
+                    if calls["n"] > len(probe.ocr_rects()):  # find_label's reads pass, the guard's are empty
+                        from types import SimpleNamespace
+                        return SimpleNamespace(hit=False, box=None, filtered_results=[], best_result=None)
+                return original(node, override)
+        empty = Empty(frame.screen, blocks=frame.blocks)
+        self.assert_refused(self.realm_pagetap([empty, self.realm_page()], "empty"), "decide")
+        self.assertIn("read nothing", self.record["outcome"])
 
     def test_realm_labels_are_guarded_by_the_realm_words(self):
         label = [700, 640, 110, 30]
         for name, blocks, guard in (
                 ("clear", [], None),
                 ("开始挑战 near", [("开始挑战", [830, 640, 110, 30])], probe.REALM_GUARD),  # 20 px right of it
-                ("确认 near", [("确认", [700, 690, 60, 24])], probe.REALM_GUARD),
+                ("确认挑战 near", [("确认挑战", [700, 690, 100, 24])], probe.REALM_GUARD),
                 ("开始挑战 far", [("开始挑战", [300, 640, 110, 30])], None)):
             with self.subTest(case=name):
                 self.out = self.root / f"realm-label-{name}"

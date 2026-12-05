@@ -1292,28 +1292,31 @@ SURVEY_LABELS = {
     "旅行任务": ("奇迹之旅",),  # monthly.TAB_NODES
     "甄选礼包": ("商城",),  # shop.GIFTS_TAB (the left list entry)
     # The realm survey (page track, lead 18; no task code taps these yet): the way to a 祝福闪光幻境 level's quick
-    # challenge dialog, never past it. Each is checked against REALM_WORDS as well (realm_check).
+    # challenge dialog, never past it. Each is checked by realm_check as well.
     "幻境挑战": ("奇想日历",),  # the calendar's realm card (upstream ui.realm: RealmPageReady from the calendar)
     "祝福闪光幻境": ("幻境挑战",),  # upstream MaaNikki_Bless_Entrance
     "福鸣之井": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Level (BlessTarget's default, Well)
     "困难": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Difficulty
     "快速挑战": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Quick: opens the dialog whose 确认 spends (never tapped)
 }
-# The labels above checked against REALM_WORDS (whole-frame OCR) on both tap frames: a row within
-# pages.FORBIDDEN_MARGIN of the target that is not the target's own label (own_row) refuses, as a guard. Words that
-# start or commit something on a realm page: a plain challenge (开始挑战, 挑战 alone), a confirmation, a purchase or
-# exchange, a spend, a sweep, 前往.
+# The labels above are tapped only on the page whose whole title is the one named (pages.is_exactly), and checked by
+# realm_check on both tap frames against every text row read on the whole frame (frame_rows: all rows, whitespace
+# removed, matched here in Python, never through an OCR expected that could drop a merged or spaced row): a row
+# within pages.FORBIDDEN_MARGIN of the target that holds a REALM_DANGER word and is not exactly the target's own label
+# in its own place (own_row) refuses, as a guard. REALM_DANGER: what starts or commits something on a realm page (挑战
+# anywhere: 开始挑战, a merged 「快速挑战 挑战」; a confirmation, a purchase or exchange, a spend, a sweep, 前往), and what an
+# energy-shortage answer to 快速挑战 may offer instead of the count dialog (upstream confirm_unavailable reads
+# 「(活跃)?能量(不足|不够)|体力(不足|不够)」; a restore with an item or a currency: 补充, 恢复, 钻石, 水晶, 花露, 使用, 获取, 开通).
+# The same list guards --realm-cancel's 取消.
 REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "快速挑战"})
-REALM_WORDS = "MaaNikki_Android_ExposedText"  # read with REALM_WORDS_PARAMS (survey_recognize-style override)
-REALM_WORDS_PARAMS = {"roi": [0, 0, 1280, 720],
-                      "expected": "开始挑战|^挑战$|确认|确定|购买|兑换|消耗|扫荡|前往|领取|充值|立即"}
-REALM_GUARD = "REALM_WORDS"
+REALM_DANGER = re.compile("挑战|确认|确定|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
+REALM_GUARD = "REALM_DANGER"
 # layertap --realm-cancel: the quick challenge dialog's 取消 (upstream MaaNikki_Bless_Cancel, left of 确认 on PC),
-# tapped only with exactly one 取消 and one 确认/确定 read on the whole frame, on one row, the confirmation's box at
-# least REALM_CONFIRM_CLEAR px from the tap point.
-REALM_CANCEL = {"roi": [0, 0, 1280, 720], "expected": "^取消$"}
-REALM_CONFIRM = {"roi": [0, 0, 1280, 720], "expected": "^(确认|确定)$"}
+# tapped only when, among all rows read on the whole frame, exactly one holds 取消 and is exactly 「取消」 and exactly
+# one holds 确认 or 确定 and is exactly one of them, on one row, the confirmation's box at least REALM_CONFIRM_CLEAR px
+# from the tap point. A page label is never tapped while such buttons are read (realm_check: a dialog is open).
 REALM_CONFIRM_CLEAR = 100
+DIALOG_BUTTON = re.compile("^(取消|确认|确定)$")
 # Pages a modal may be read over (foreign_layer's ``over``): the dig choice over the dig page, the quick challenge
 # dialog over the 祝福闪光幻境 page; each only with that exact title (pages.is_exactly), never another page.
 DIG_PAGE_TITLE, BLESS_PAGE_TITLE = "美鸭梨挖掘", "祝福闪光幻境"
@@ -1462,20 +1465,56 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     return None, None
 
 
+def frame_rows(recognize) -> list | None:
+    """Every text row read on the whole frame minus the UID corner (ocr_rects, as find_label reads: the generic text
+    OCR with no expected of its own, a row read in two overlapping regions counted once, the larger box kept), each
+    ``(text without whitespace, box)``; None when a read could not run. The texts stay in memory only."""
+    actions = _android().actions
+    rows = []
+    for rect in ocr_rects():
+        result = recognize(actions.EXPOSED_TEXT, {"roi": list(rect)})
+        if result is None:
+            return None
+        for text, box in actions._blocks(result):
+            if in_uid_corner(box):
+                continue
+            # one row read in two overlapping regions: the same text in the same place (another text is another row,
+            # even overlapping: a spaced 确 认 inside 取消's box is a second row)
+            same = next((index for index, (seen_text, seen) in enumerate(rows)
+                         if seen_text == text and _same_block(seen, box)), None)
+            if same is None:
+                rows.append((text, box))
+            elif box[2] * box[3] > rows[same][1][2] * rows[same][1][3]:
+                rows[same] = (text, box)
+    return rows
+
+
+def danger_near(rows, around, own=None, label=None) -> bool:
+    """A row within pages.FORBIDDEN_MARGIN of ``around`` holding a REALM_DANGER word, other than ``own`` (the target's
+    own row: exactly ``label`` in its own place, own_row)."""
+    pages = _android().pages
+    pattern = None if label is None else "^" + re.escape(label) + "$"
+    return any(pages._within_margin(box, around) and REALM_DANGER.search(text)
+               and not (own is not None and own_row(text, box, pattern, own)) for text, box in rows)
+
+
 def realm_check(recognize, label, target) -> tuple[str | None, str | None]:
-    """A realm survey label on one frame: no reward layer read (dig.layer_evidence; a check that could not run counts)
-    and, as the guard, no REALM_WORDS row within pages.FORBIDDEN_MARGIN of ``target`` but the label's own (own_row)."""
+    """A realm survey label on one frame: no reward layer read (dig.layer_evidence; a check that could not run counts);
+    the whole frame's rows read (frame_rows: a read that could not run, or that read no row at all, refuses: these
+    pages always show text, so an empty read is a failed one); no dialog button (取消, 确认, 确定 as a whole row) read
+    anywhere (a dialog is open over the page); and, as the guard, no REALM_DANGER row within pages.FORBIDDEN_MARGIN of
+    ``target`` but the label's own (danger_near)."""
     m = _android()
     if m.dig.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
-    result = recognize(REALM_WORDS, dict(REALM_WORDS_PARAMS))
-    if result is None:
-        return None, "unchecked"
-    pattern = "^" + re.escape(label) + "$"
-    for text, box in m.actions._blocks(result):
-        if m.pages._within_margin(box, target) and not own_row(text, box, pattern, target):
-            return None, REALM_GUARD
-    return None, None
+    rows = frame_rows(recognize)
+    if rows is None:
+        return "the whole-frame text check could not run", None
+    if not rows:
+        return "the whole-frame text check read nothing (taken as a failed read)", None
+    if any(DIALOG_BUTTON.match(text) for text, _box in rows):
+        return "a dialog's button is read on the frame (a dialog is open)", None
+    return (None, REALM_GUARD) if danger_near(rows, target, target, label) else (None, None)
 
 
 def dig_guard(recognize, target) -> tuple[str | None, str | None]:
@@ -1637,6 +1676,14 @@ def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = N
     beneath = over is not None and screen.kind == "page" and m.pages.is_exactly(screen, over)
     if screen.kind != "unknown" and not beneath:
         return f"the frame is recognised as a {screen.kind} (no layer)"
+    if over is not None:
+        # An "unknown" frame may still show a readable page title under a dimmed arrow (actions.read_screen returns
+        # before reading it): any title read there must be exactly ``over``.
+        title = recognize(a.PAGE_TITLE)
+        if title is None:
+            return "the page title check could not run"
+        if a._hit(title) and re.sub(r"\s", "", a._text(title)) != re.sub(r"\s", "", over):
+            return "another page's title is read beneath the layer"
     seen = a.duplicate_login(recognize)
     if seen is None:
         return "the duplicate-login check could not run"
@@ -1692,37 +1739,38 @@ def dig_choice(screen, recognize) -> tuple[list[int] | None, str | None, str | N
 
 def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
     """``(target, refusal, guard)`` for the quick challenge dialog's 取消 on one frame: a bare layer, or one over the
-    page titled exactly 祝福闪光幻境 (foreign_layer with the paid-screen check); no reward layer read; 「取消」 and one
-    of 「确认」/「确定」 each read exactly once on the whole frame, their centres less than CHOICE_ROW_DY apart
-    vertically (one row), the confirmation's box at least REALM_CONFIRM_CLEAR from the tap point (取消's centre); the
-    guard: no shared forbidden word and no REALM_WORDS row within pages.FORBIDDEN_MARGIN of 取消's box."""
+    page titled exactly 祝福闪光幻境 (foreign_layer with the paid-screen check and the title beneath); no reward layer
+    read; among all rows read on the whole frame (frame_rows; a failed or empty read refuses) exactly one holds 取消 and
+    reads exactly 「取消」, exactly one holds 确认 or 确定 and reads exactly one of them, their centres less than
+    CHOICE_ROW_DY apart vertically (one row), the confirmation's box at least REALM_CONFIRM_CLEAR from the tap point
+    (取消's centre); the guard: no shared forbidden word and no other REALM_DANGER row within pages.FORBIDDEN_MARGIN of
+    取消's box."""
     m = _android()
     foreign = foreign_layer(screen, recognize, paid=True, over=BLESS_PAGE_TITLE)
     if foreign:
         return None, foreign, None
     if m.dig.layer_evidence(recognize):
         return None, "a reward layer is read on the frame (or its check could not run)", None
-    found = {}
-    for name, params in (("cancel", REALM_CANCEL), ("confirm", REALM_CONFIRM)):
-        boxes = _ocr_boxes(recognize(SURVEY_OCR_BASE, dict(params)))
-        if boxes is None:
-            return None, f"the {name} button's check could not run", None
-        if len(boxes) != 1:
-            return None, f"the {name} button is read {len(boxes)} times (the dialog shows each once)", None
-        found[name] = boxes[0]
-    cancel, confirm = found["cancel"], found["confirm"]
+    rows = frame_rows(recognize)
+    if rows is None:
+        return None, "the whole-frame text check could not run", None
+    if not rows:
+        return None, "the whole-frame text check read nothing (taken as a failed read)", None
+    cancels = [(text, box) for text, box in rows if "取消" in text]
+    confirms = [(text, box) for text, box in rows if "确认" in text or "确定" in text]
+    if len(cancels) != 1 or cancels[0][0] != "取消":
+        return None, f"the cancel button is read {len(cancels)} times or not alone in its row", None
+    if len(confirms) != 1 or confirms[0][0] not in ("确认", "确定"):
+        return None, f"the confirm button is read {len(confirms)} times or not alone in its row", None
+    cancel, confirm = cancels[0][1], confirms[0][1]
     point = m.touch_point(cancel)
     if abs(point[1] - m.touch_point(confirm)[1]) >= CHOICE_ROW_DY:
         return None, "the cancel and confirm buttons are not on one row", None
     if _box_distance(point, confirm) < REALM_CONFIRM_CLEAR:
         return None, f"the confirm button lies within {REALM_CONFIRM_CLEAR} px of the tap point", None
     guard = guard_label(m.pages._forbidden_near(recognize, cancel))
-    if not guard:
-        words = recognize(REALM_WORDS, dict(REALM_WORDS_PARAMS))
-        if words is None:
-            guard = "unchecked"
-        elif any(m.pages._within_margin(box, cancel) for _text, box in m.actions._blocks(words)):
-            guard = REALM_GUARD
+    if not guard and danger_near(rows, cancel):
+        guard = REALM_GUARD
     return cancel, None, guard
 
 
@@ -2160,7 +2208,8 @@ class PageTap:
         pages = _android().pages
         if self.node in SURVEY_MODALS:
             return pages.is_modal(screen, self.title)
-        return pages.is_exactly(screen, self.title) if self.node else pages.is_page(screen, self.title)
+        exact = self.node or self.label in REALM_LABELS  # the realm labels only on the page titled exactly so
+        return pages.is_exactly(screen, self.title) if exact else pages.is_page(screen, self.title)
 
     def _checked(self, result: dict, screen, image, recognize, target, stage: str) -> dict:
         """``result`` with the target and the guard (the shared forbidden words, then the task's own), or refused by
