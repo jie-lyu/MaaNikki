@@ -1310,6 +1310,8 @@ class Game30HudTests(unittest.TestCase):
                 with self.subTest(badge=badge, hearts=hearts):
                     v = verdict_with(*LABEL_ROW, (badge, [645, 38, 43, 25]), (hearts, [629, 676, 40, 9]), *BAR_30)
                     self.assertEqual((v.kind, v.reason), ("hud", ""))
+        for box in ([646, 39, 51, 23], [645, 39, 55, 23]):  # 12-05 16:25, after the first step (the scene changed)
+            self.assertEqual(verdict_with(*LABEL_ROW, ("—2ND", box), *BAR_30).kind, "hud")
         # the badge is transient like the ping: a frame without it and one with it keep one layout
         with_badge = verdict_with(*HUD_30, *BAR_30).blocks
         without = verdict_with(*HUD_30[:-3], HUD_30[-2], HUD_30[-1], *BAR_30).blocks
@@ -1318,7 +1320,7 @@ class Game30HudTests(unittest.TestCase):
     def test_the_same_shapes_elsewhere_or_other_shapes_there_are_misreads(self):
         cases = {
             "badge right of its place": ("2ND", [700, 47, 27, 13]),
-            "badge reaching out of its place": ("2ND", [660, 47, 40, 13]),
+            "badge reaching out of its place": ("2ND", [660, 47, 56, 13]),
             "CJK at the badge": ("限时", [657, 47, 27, 13]),
             "four letters at the badge": ("2NDX", [657, 47, 27, 13]),
             "hearts number left of its place": ("303/303", [560, 673, 47, 15]),

@@ -1181,10 +1181,11 @@ PING_PLACE = (110, 192, 700, 716)  # its box's left edge >= 110, right edge <= 1
 BLOCK_REGIONS = ("labels", "hearts", "uid")  # the regions whose block layout a misread frame must keep
 # Game 3.0 HUD text read by full-frame OCR, accepted only at its own place and in its seen form (87 open-world frames
 # of 12-01 and 12-05 on 3.0.1, account 2): the 「2ND」 badge on the 商城 icon's lower right (2ND, ZND, —2ND, NTA; boxes
-# x 641-690, y 34-66), a transient block like the ping (read on some frames only); and the 心誓 bar's 「300/300」
+# x 641-690, y 34-66; after the first step on 12-05 16:25, with the scene behind the icon changed, 「—2ND」 boxes
+# reaching x 697 and 700), a transient block like the ping (read on some frames only); and the 心誓 bar's 「300/300」
 # number (300100, 303/303, 30010, 3434303, ...; boxes x 625-672, y 673-689) in the 心誓 slot. A box must lie inside the
 # place entirely; CJK, glyphs or other shapes there stay misreads.
-SHOP_BADGE_PLACE = (636, 28, 696, 70)  # x0, y0, x1, y1
+SHOP_BADGE_PLACE = (636, 28, 712, 70)  # x0, y0, x1, y1 (the right edge 12 px past the widest box seen)
 SHOP_BADGE_FORM = re.compile(r"[—-]?[0-9A-Z]{2,3}")
 HEARTS_BAR_PLACE = (620, 668, 678, 694)
 HEARTS_BAR_FORM = re.compile(r"[0-9/]{3,9}")
