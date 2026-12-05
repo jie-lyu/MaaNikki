@@ -1,0 +1,86 @@
+"""Dev-only: one teleport to a named 星海 point and a look at the arrival, nothing else (walking track, P7; the
+orchestrator's 2026-12-05 decision). Reached only through the runner-only crystal-route entry with
+``--option look=<point>`` (android.crystal_route.run hands over before anything of the route runs), so the same
+switch and gates hold (android.dev_actions).
+
+What it does: Teleport.transport to the point (the minimap tap and every map input under the map flow's rules; the
+arrival judged by Teleport.hud_verdict on 星海, which also confirms the run's same-run linkage of a far quest bar,
+move.confirm_link), then LOOK_FRAMES fresh frames, each saved with both UID areas masked
+(android.session.masked_frame) and classified (move.classify, the walker's first-frame rule on 星海 with the linkage,
+the minimap fix around the point), one JSON line per frame in DATA_ROOT/logs/android/teleport_look/<time>/look.jsonl.
+No bell, no walking, no second teleport, no tap on the arrival screen. An arrival the walker would refuse (a bar of an
+unexpected shape included) stops with its frame saved, which is what a capture-only look wants. The character is left
+at the point it arrived at, the game running.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import time
+
+LOOK_FRAMES = 3
+LOOK_INTERVAL_S = 1.0
+
+
+def run(rt, name) -> bool:
+    """True when the teleport arrived and the frames were saved and classified."""
+    from android import actions, pages
+    from android.crystal_route import checkpoint, fail
+    from android.teleport import STARSEA_MAP, Stop, Teleport, say
+    from navigation.models import NavigationError
+    if not isinstance(name, str) or not name:
+        rt.log("只看传送：参数 look 必须是星海传送点的名字，没有执行。")
+        return False
+    try:
+        point = checkpoint(name)
+        say(rt, f"只看传送：传送到「{name}」，到了之后只截图、不点任何东西，角色会留在那里。")
+        tp = Teleport(rt)
+        if tp.transport(point) is None:
+            return False
+        return _look(rt, tp, name, (float(point["x"]), float(point["y"])), STARSEA_MAP)
+    except Stop as error:
+        for index, frame in enumerate(error.frames):
+            rt.diagnostic(f"android_look_stop_{index}", str(error), image=frame)
+        fail(rt, str(error))
+    except pages.FrameMismatch as error:
+        rt.diagnostic("android_look_stop_0", pages.diagnostic_reason(error), image=error.frame)
+        fail(rt, str(error))
+    except (pages.GuardRefusal, actions.ScreenUnrecognised, NavigationError) as error:
+        frame = getattr(error, "frame", None)
+        if frame is not None:
+            rt.diagnostic("android_look_stop_0", pages.diagnostic_reason(error), image=frame)
+        fail(rt, str(error))
+    return False
+
+
+def _look(rt, tp, name, point, map_id) -> bool:
+    from android import move
+    from android.paths import android_output_dir
+    from android.session import masked_frame
+    from android.teleport import observation
+    from diagnostics import save_image
+    folder = android_output_dir("teleport_look", datetime.now().strftime("%Y%m%d-%H%M%S"))
+    folder.mkdir(parents=True, exist_ok=True)
+    for index in range(LOOK_FRAMES):
+        if rt.stopped:
+            return False
+        look = tp.capture()
+        if look is None:
+            return False
+        verdict = move.classify(look.screen, look.recognize, look.frame) if look.screen.kind == "hud" else None
+        record = {"time": datetime.now().astimezone().isoformat(timespec="milliseconds"), "point": name,
+                  "screen": look.screen.kind, "state": look.state,
+                  "frame": save_image(folder / f"{index:02d}-look.png", masked_frame(look.frame)).name}
+        if verdict is not None:
+            obs = move.bar_ledger(rt, observation(look, verdict))
+            rule = move.first_frame_rule(obs, tp.reader, map_id, linked=move.linked_bar(rt, map_id))
+            fix = tp.reader.fix(look.frame, point, 40.0)
+            record.update(kind=obs.kind, reason=obs.reason, tracker=list(obs.regions), name_only=obs.name_only,
+                          quest_distance=obs.quest_distance, first_frame_rule=list(rule[:2]),
+                          linked=move.linked_bar(rt, map_id) is not None, fix=fix.log())
+        with (folder / "look.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        if index + 1 < LOOK_FRAMES and not rt.pause(LOOK_INTERVAL_S):
+            return False
+    rt.log(f"只看传送：已到「{name}」，存了 {LOOK_FRAMES} 张图（UID 已遮），没有点任何东西。")
+    return not rt.stopped

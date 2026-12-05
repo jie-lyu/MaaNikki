@@ -162,7 +162,10 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("jump", param["custom_action_param"])
         param = runner.dev_override(runner.WALK_PROBE, {"hint": "1,2", "target": "3,4", "jump": "single"})
         self.assertEqual(param[0][runner.WALK_PROBE]["custom_action_param"]["jump"], "single")
-        for entry, chosen in ((runner.CRYSTAL_ROUTE, {"x": "1"}), (runner.WALK_PROBE, {"hint": "1,2"}),
+        look = runner.dev_override(runner.CRYSTAL_ROUTE, {"look": "星梦群屿·主岛"})[0][runner.CRYSTAL_ROUTE]
+        self.assertEqual(look["custom_action_param"], {"kind": "android_crystal_route", "look": "星梦群屿·主岛"})
+        for entry, chosen in ((runner.CRYSTAL_ROUTE, {"x": "1"}), (runner.CRYSTAL_ROUTE, {"look": " "}),
+                              (runner.CRYSTAL_ROUTE, {"look": "a", "x": "1"}), (runner.WALK_PROBE, {"hint": "1,2"}),
                               (runner.WALK_PROBE, {"hint": "1,2", "target": "3,4", "jump": "float"}),
                               (runner.WALK_PROBE, {"hint": "1,2", "target": "3,4", "jump": "1"}),
                               (runner.WALK_PROBE, {"hint": "a,b", "target": "1,2"}), ("MaaNikki_Android_Check", {})):

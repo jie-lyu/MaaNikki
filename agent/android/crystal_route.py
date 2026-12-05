@@ -450,9 +450,12 @@ def same_day(day, frames=()) -> float:
 def run(rt, options: dict) -> bool:
     """The route; True when the walk arrived at the route's end, both counts were read and the final HUD confirmed.
     Android only (refused before anything else)."""
-    if set(options) - {"kind"}:
+    if set(options) - {"kind", "look"}:
         rt.log("星海结晶路线没有可选参数，没有执行。")
         return False
+    if "look" in options:  # the dev-only teleport-and-look (android.teleport_look): nothing of the route runs
+        from android import teleport_look
+        return teleport_look.run(rt, options["look"]) and not rt.stopped
     say(rt, NOTICE)
     say(rt, BELL_NOTE)
     from navigation.models import NavigationError

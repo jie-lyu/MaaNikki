@@ -9,6 +9,8 @@
                                                               # dev-only: a supervised joystick walk (see DEV_ENTRIES)
     .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidCrystalRoute --purpose "..."
                                                               # dev-only: 星海 bell + route 3 (always route 3)
+    .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidCrystalRoute --option look=星梦群屿·主岛 --purpose "..."
+                                                              # dev-only: one teleport and a look (android.teleport_look)
 
 What it does, the way the client will (docs/android-support-plan.md, B6; docs/android-on-upstream-design.md 2.1, 3.2):
 - runs only the exact entry list: the eight public MaaNikki_Android_* entries (PUBLIC_ENTRIES) and, behind the dev
@@ -169,12 +171,15 @@ RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE)
 
 def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     """The pipeline override of a dev-only entry from its --option values (WALK_PROBE: map, hint=X,Y, target=X,Y,
-    timeout, leash, radius, jump=single; hint and target required; CRYSTAL_ROUTE: none). The agent checks the ranges
-    again."""
+    timeout, leash, radius, jump=single; hint and target required; CRYSTAL_ROUTE: none, or look=<星海 point> for the
+    teleport-and-look). The agent checks the ranges again."""
     if entry == CRYSTAL_ROUTE:
-        if chosen:
-            raise RunnerError(f"{entry} 没有选项（固定走 3 号路线）")
-        return [{entry: {"custom_action_param": {"kind": "android_crystal_route"}}}]
+        if set(chosen) - {"look"} or ("look" in chosen and not chosen["look"].strip()):
+            raise RunnerError(f"{entry} 只有一个选项 look=星海传送点名（只传送、截图，不走路线）")
+        param = {"kind": "android_crystal_route"}
+        if "look" in chosen:
+            param["look"] = chosen["look"].strip()
+        return [{entry: {"custom_action_param": param}}]
     if entry != WALK_PROBE:
         raise RunnerError(f"{entry} 不是开发用的入口")
     unknown = set(chosen) - set(WALK_OPTIONS)

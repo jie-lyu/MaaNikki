@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import numpy as np  # noqa: E402
 
-from android import account, actions, crystal_route, move, pages, teleport  # noqa: E402
+from android import account, actions, crystal_route, move, pages, teleport, teleport_look  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android.teleport import Card, Pose, Stop  # noqa: E402
 
@@ -989,6 +989,59 @@ def reports(rt, during_write=None):
 
 RUNG4 = Card("rung", 4, ((3, 0), (30, 4), (100, 0)))
 RUNG9 = Card("rung", 9, ((3, 1), (30, 9), (100, 3)))
+
+
+class TeleportLookTests(unittest.TestCase):
+    """The dev-only teleport-and-look (crystal-route entry with look=<point>): one teleport, frames saved and judged,
+    nothing else (no bell, no walk, no second teleport, no tap after the arrival)."""
+
+    def run_look(self, options, *, transport=None, frames=3):
+        from android.minimap import Fix
+        rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock(), pause=Mock(return_value=True))
+        rt.log = lambda text, detail=False: rt.logs.append(text)
+        bar = ("前往银岸沙滩了解大喵的神秘计划",)
+        look = teleport.Look(0.0, Screen("hud", {"duck": [30, 18, 54, 54]}), np.zeros((720, 1280, 3), np.uint8),
+                             lambda *a: None, "hud")
+        reader = SimpleNamespace(map_id="starsea", present=lambda f: True,
+                                 fix=lambda *a: Fix(1433.7, 997.4, 0.8, 0.0, 1.0, True))
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"MAANIKKI_DATA_DIR": folder}), \
+                patch.object(teleport.Teleport, "transport", side_effect=transport or (lambda self, cp: (1, 2)),
+                             autospec=True) as moved, \
+                patch.object(teleport.Teleport, "capture", return_value=look) as captured, \
+                patch("android.minimap.MinimapReader", return_value=reader), \
+                patch("android.move.classify", return_value=move.Verdict("hud", "", bar, (), True)), \
+                patch.object(crystal_route.Run, "ring") as ring, patch.object(crystal_route.Run, "walk") as walk, \
+                reports(rt):
+            result = crystal_route.run(rt, {"kind": "android_crystal_route", **options})
+            records = [json.loads(line) for path in Path(folder).rglob("look.jsonl")
+                       for line in path.read_text(encoding="utf-8").splitlines()]
+            images = sorted(path.name for path in Path(folder).rglob("*-look.png"))
+        ring.assert_not_called()
+        walk.assert_not_called()
+        return result, rt, moved, captured, records, images
+
+    def test_one_teleport_then_frames_saved_and_judged(self):
+        result, rt, moved, captured, records, images = self.run_look({"look": "星梦群屿·主岛"})
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(moved.call_count, 1)
+        self.assertEqual(moved.call_args.args[1]["name"], "星梦群屿·主岛")
+        self.assertEqual(captured.call_count, teleport_look.LOOK_FRAMES)
+        self.assertEqual(images, ["00-look.png", "01-look.png", "02-look.png"])
+        self.assertEqual([r["tracker"] for r in records], [["前往银岸沙滩了解大喵的神秘计划"]] * 3)
+        self.assertTrue(all("first_frame_rule" in r and "fix" in r for r in records))
+
+    def test_a_refused_arrival_stops_with_its_frame_saved_and_an_unknown_point_does_nothing(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+
+        def refused(self, cp):
+            raise Stop("传送之后大世界上任务栏的位置有多余的文字", [frame])
+        result, rt, moved, captured, records, images = self.run_look({"look": "星梦群屿·主岛"}, transport=refused)
+        self.assertFalse(result)
+        rt.diagnostic.assert_called_once()
+        self.assertEqual((captured.call_count, records, images), (0, [], []))
+        result, rt, moved, captured, records, images = self.run_look({"look": "不存在的点"})
+        self.assertFalse(result)
+        self.assertEqual((moved.call_count, captured.call_count), (0, 0))
 
 
 class RouteTests(unittest.TestCase):
