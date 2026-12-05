@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import itertools
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -125,6 +126,13 @@ class LookTests(unittest.TestCase):
         self.assertTrue(pose.trusted)
         self.assertGreater(pose.score - pose.second, 0.08)  # 0.062 if the runner-up may sit on the shoulder (40 px)
         self.assertTrue(teleport.agrees(pose, Pose(950.0, 1030.0, .9, .8)))
+        # in a window around a prediction: the view found where it is; a prediction 150 px off finds nothing
+        radius = teleport.DRAG_TOLERANCE * teleport.MAX_ZOOM_SCALE
+        near = WORLD.locate_near(frame, Pose(950.8, 1026.1, .9, .8), radius)
+        self.assertGreaterEqual(near.score, 0.85)
+        self.assertLess(abs(near.x - pose.x) + abs(near.y - pose.y), 4)
+        self.assertLess(WORLD.locate_near(frame, Pose(1100.0, 1026.1, .9, .8), radius).score, 0.3)
+        self.assertEqual(WORLD.locate_near(frame, Pose(5.0, 5.0, .9, .8), radius).score, -1.0)  # off the map
 
     def test_blank_terrain_and_the_drag(self):
         frame = compose(FIXTURES, FRAMES["xinghai max"])
@@ -257,15 +265,22 @@ class FakeWorld:
     def residual(self, frame, pose):
         return np.zeros((720, 1280), np.float32) if self.blank else np.full((720, 1280), 255, np.float32)
 
+    def locate_near(self, frame, near, radius):
+        """The true view when it lies within ``radius`` world px of ``near`` (scoring near_score), else a poor match."""
+        x, y = frame.view
+        if math.hypot(x - near.x, y - near.y) <= radius:
+            return Pose(x, y, getattr(self, "near_score", .98), -1.0, near.scale)
+        return Pose(near.x, near.y, .05, -1.0, near.scale)
+
 
 class SeaWorld(FakeWorld):
     """Every view after the first located one is a 星海 sea view the whole-map match cannot tell from a look-alike
     (12-05 22:18 on the device: best 0.79-0.83, runner-up 0.78-0.81): untrusted by margin; ``offset`` world px added
     to where the match lands, ``score`` its score."""
 
-    def __init__(self, offset=(0.0, 0.0), score=.83):
+    def __init__(self, offset=(0.0, 0.0), score=.83, near_score=.83):
         super().__init__()
-        self.offset, self.score, self.calls = offset, score, 0
+        self.offset, self.score, self.calls, self.near_score = offset, score, 0, near_score
 
     def locate(self, frame, scale=teleport.MAX_ZOOM_SCALE, roi=None):
         self.calls += 1
@@ -660,8 +675,13 @@ class TeleportFlowTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(result, (HUB["x"], HUB["y"]))
         self.assertIn("teleport", game.taps)
-        # the match lands away from the prediction (more than DRAG_TOLERANCE px), or scores under the floor: stop
-        for world_ in (SeaWorld(offset=(20.0, 0.0)), SeaWorld(score=.74)):
+        # the whole-map best on a look-alike far away: the predicted view matched in its window carries on
+        game = Game(zoom="max", view=(1394.5, 1010.4))
+        result, _rt, error = transport(game, HUB, world_=SeaWorld(offset=(900.0, 300.0)))
+        self.assertIsNone(error)
+        self.assertIn("teleport", game.taps)
+        # nothing at the prediction scores enough (in its window, or the whole-map best agreeing): stop
+        for world_ in (SeaWorld(offset=(900.0, 300.0), near_score=.74), SeaWorld(score=.74, near_score=.74)):
             game = Game(zoom="max", view=(1394.5, 1010.4))
             _result, _rt, error = transport(game, HUB, world_=world_)
             self.assertIsInstance(error, Stop)

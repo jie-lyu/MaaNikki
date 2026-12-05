@@ -156,7 +156,7 @@ class TreeRun:
             x, y = pose.to_screen(*point)
             if not in_zone((x, y), TARGET_ZONE):
                 return None
-            residual = self.map.world.residual(look.frame, self.map.world.locate(look.frame))
+            residual = self.map.world.residual(look.frame, self.map.view_of(look.frame, pose))
             if blank_at(residual, (x, y)):  # nothing drawn where the tree's marker should be
                 return None
             box = [round(x) - TAP_BOX // 2, round(y) - TAP_BOX // 2, TAP_BOX, TAP_BOX]

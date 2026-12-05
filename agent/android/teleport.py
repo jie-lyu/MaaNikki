@@ -121,6 +121,10 @@ DRAG_TOLERANCE = 40  # px between the expected and the observed map shift after 
 # duration the slide grows with its length, so the gain is constant). Drags are planned 1:1 still: the next plan
 # starts from the located view, so an overshoot is corrected by a shorter drag back.
 DRAG_GAIN = 1.45
+# The slide's time to come to rest is not measured; the frame taken right after a drag on 12-05 23:18 matched its
+# predicted view at 0.73, at the window's edge (frames of the settled view: 0.87-0.92). So a drag is followed by this
+# pause before the frame that is located.
+DRAG_SETTLE_S = 1.0
 MAX_DRAGS = 8
 POSE_TOLERANCE = 8  # px between the deciding frame's and the confirming frame's located views
 # ---- the pillar ----
@@ -251,6 +255,25 @@ class WorldMap:
         cv2.circle(rest, (lx, ly), LOCATE_SUPPRESS, -1.0, -1)
         second = float(rest.max())
         return Pose(lx + (640 - x0) * scale, ly + (360 - y0) * scale, float(score), second, scale)
+
+    def locate_near(self, frame, near: Pose, radius: float) -> Pose:
+        """The best match of ``frame``'s LOCATE_ROI (at ``near``'s scale) within ``radius`` world px of ``near``
+        (the run's own predicted view), its score; ``second`` -1 (no runner-up is looked for). A window that does
+        not lie on the world map scores -1."""
+        x0, y0, w, h = LOCATE_ROI
+        scale = near.scale
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        patch = cv2.resize(gray[y0:y0 + h, x0:x0 + w], None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        tx, ty = near.x - (640 - x0) * scale, near.y - (360 - y0) * scale  # the patch's top-left on the world map
+        r = int(math.ceil(radius))
+        left, top = int(round(tx)) - r, int(round(ty)) - r
+        right, bottom = left + 2 * r + patch.shape[1], top + 2 * r + patch.shape[0]
+        if left < 0 or top < 0 or right > self.image.shape[1] or bottom > self.image.shape[0]:
+            return Pose(near.x, near.y, -1.0, -1.0, scale)
+        rates = cv2.matchTemplate(self.image[top:bottom, left:right], patch, cv2.TM_CCOEFF_NORMED)
+        rates = np.nan_to_num(rates, nan=-1, posinf=-1, neginf=-1)
+        _, score, _, (lx, ly) = cv2.minMaxLoc(rates)
+        return Pose(left + lx + (640 - x0) * scale, top + ly + (360 - y0) * scale, float(score), -1.0, scale)
 
     def rendered(self, pose: Pose):
         """The world map drawn into screen space at ``pose`` (float32, 0 where the world map has no data)."""
@@ -753,9 +776,25 @@ class Teleport:
         """The trusted pose of ``frame``: by the whole-map match's margin, or, given ``expected`` (the pose the run's
         own last located view predicts for this frame), by agreeing with it (agrees); else Stop with the frame."""
         pose = self.world.locate(frame)
-        if not pose.trusted and not (expected is not None and agrees(pose, expected)):
-            raise Stop(f"{what}时认不出大地图显示的是哪里", [frame])
-        return pose
+        if pose.trusted or (expected is not None and agrees(pose, expected)):
+            return pose
+        if expected is not None:
+            near = self.world.locate_near(frame, expected, DRAG_TOLERANCE * expected.scale)
+            if near.score >= LOCATE_PRIOR_MIN:
+                return near  # the predicted view, matched in its window (the whole-map best fell on a look-alike)
+        raise Stop(f"{what}时认不出大地图显示的是哪里", [frame])
+
+    def view_of(self, frame, pose):
+        """``frame``'s located view when it shows ``pose``'s within POSE_TOLERANCE screen px, else None: the
+        whole-map match when trusted (or agreeing with ``pose``), else the best match within DRAG_TOLERANCE of
+        ``pose`` scoring at least LOCATE_PRIOR_MIN (a view the whole-map match cannot tell from a look-alike)."""
+        again = self.world.locate(frame)
+        if not (again.trusted or agrees(again, pose)) \
+                or math.hypot(again.x - pose.x, again.y - pose.y) / pose.scale > POSE_TOLERANCE:
+            again = self.world.locate_near(frame, pose, DRAG_TOLERANCE * pose.scale)
+            if again.score < LOCATE_PRIOR_MIN:
+                return None
+        return again if math.hypot(again.x - pose.x, again.y - pose.y) / pose.scale <= POSE_TOLERANCE else None
 
     # -- touches --
 
@@ -1101,9 +1140,7 @@ class Teleport:
     def _same_view(self, frame, pose) -> bool:
         """``frame`` shows the view of ``pose`` (a located one) within POSE_TOLERANCE: its whole-map best match there
         and trusted, by its margin or by agreeing with ``pose`` (agrees)."""
-        again = self.world.locate(frame)
-        return (again.trusted or agrees(again, pose)) \
-            and math.hypot(again.x - pose.x, again.y - pose.y) / pose.scale <= POSE_TOLERANCE
+        return self.view_of(frame, pose) is not None
 
     def center(self, name, x, y):
         """Drag the map until the point at world (x, y) lies in TARGET_ZONE; returns the pose of the last frame."""
@@ -1128,13 +1165,13 @@ class Teleport:
                 if look.state != "map" or not pages.is_exactly(look.screen, MAP_TITLE) \
                         or not self._same_view(look.frame, pose):
                     return None
-                residual = self.world.residual(look.frame, self.world.locate(look.frame))
+                residual = self.world.residual(look.frame, self.view_of(look.frame, pose))
                 if not all(blank_at(residual, point) for point in (begin, end)):
                     return None
                 for point in (begin, end):
                     guard(look.recognize, [*point, 1, 1], look.frame)
                 return {"begin": begin, "end": end, "duration": DRAG_MS}
-            if not self.send("拖动地图", drag, action="Swipe"):
+            if not self.send("拖动地图", drag, action="Swipe") or not self.rt.pause(DRAG_SETTLE_S):
                 return None
             moved = self.wait("拖动地图", lambda state_, f, r: state_ == "map", ("map", "transition"), ZOOM_WAIT)
             if moved is None:
