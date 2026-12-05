@@ -28,7 +28,7 @@ What the device frames show (1280x720, .build/android/map-survey, 2026-11-26, on
   the expanded province's 「^」 collapsed it and showed 星海 [888,100,57,32]; a tap on 星海 switched the map and closed
   the list by itself;
 - drags are 1:1 (no inertia at 500 ms); the max zoom is ~0.4655 world px per screen px (measured 1.452x the default
-  ~0.676); every teleport pillar is the same constant-size icon (template map_pillar.png scores 0.91-1.00 on every
+  ~0.676; ~0.375 on game 3.0, MAX_ZOOM_SCALE); every teleport pillar is the same constant-size icon (template map_pillar.png scores 0.91-1.00 on every
   pillar seen, <= 0.54 elsewhere);
 - the point panel of 星梦群屿·主岛: title [177,481,177,28], buttons 「详情」 [766,639,74,39] and 「传送」 [1000,637,70,40]
   (button frames ~20 px apart), a round ✕ ~(1092,491) that closed it; no 立即前往, 追踪 or candidate list.
@@ -79,7 +79,11 @@ NODES = (REGION_NAME, CARD_DROPDOWN, CARD_TEXT, REGION_MENU, MENU_STARSEA, MENU_
          PANEL_BUTTONS, TELEPORT, PANEL_CLOSE, MAP_WORDS, HUD_BELL)
 
 # ---- the world map ----
-MAX_ZOOM_SCALE = 0.4655  # world px per screen px at the maximum zoom (1.452 x the default ~0.676)
+# World px per screen px at the maximum zoom. Game 2.x (map survey 2026-11-26): 0.4655 (1.452 x the default ~0.676).
+# Game 3.0 (2026-12-05 22:45, three max-zoom frames of 星海 by 无界枢纽, zoom bar at its maximum): the whole-map match
+# peaks at 0.3675-0.3775 (scores 0.87-0.92; at 0.4655 they were 0.78-0.83 and the best match fell on a look-alike
+# ~900 world px away on one of them).
+MAX_ZOOM_SCALE = 0.375
 LOCATE_ROI = (250, 110, 700, 350)  # terrain only: clear of the back arrow, the card, the bottom buttons and a panel
 LOCATE_MIN = 0.85  # the survey's max-zoom frames: 0.97-0.99
 LOCATE_MARGIN = 0.12  # over the best match elsewhere (the survey's: 0.69-0.75)

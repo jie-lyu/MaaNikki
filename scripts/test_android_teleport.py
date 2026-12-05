@@ -41,6 +41,7 @@ import numpy as np
 
 PLACES = {"map_title.png": (0, 0), "map_card_xinghai.jpg": (985, 75), "map_card_region.jpg": (985, 75),
           "map_zoom_default.jpg": (20, 640), "map_zoom_max.jpg": (20, 640), "map_terrain_max.jpg": (250, 110),
+          "map_terrain_max_30.jpg": (250, 110),
           "map_menu_expanded.jpg": (800, 0), "map_menu_collapsed.jpg": (800, 0), "map_panel.jpg": (100, 466),
           "hud_bell_purple.png": (576, 572), "hud_bell_waves.png": (576, 572)}
 FRAMES = {
@@ -95,12 +96,15 @@ class MapInputAgeTests(unittest.TestCase):
         self.assertEqual(teleport.MAP_INPUT_AGE_S, move.MAX_DECISION_AGE_S)
         self.assertLess(teleport.MAP_INPUT_AGE_S, actions.CONFIRM_DEADLINE_S)
 
+SURVEY_2X_SCALE = 0.4655  # the max zoom on game 2.x, where the survey crops were taken (3.0: teleport.MAX_ZOOM_SCALE)
+
+
 class LookTests(unittest.TestCase):
     """The pure checks, on the real crop and on scripted OCR rows."""
 
     def test_the_max_zoom_crop_is_located_on_the_world_map(self):
         frame = compose(FIXTURES, FRAMES["xinghai max"])
-        pose = WORLD.locate(frame)
+        pose = WORLD.locate(frame, SURVEY_2X_SCALE)
         self.assertTrue(pose.trusted, pose)
         self.assertLess(abs(pose.x - 1394.5) + abs(pose.y - 1010.4), 1.0)
         self.assertEqual([round(v) for v in pose.to_screen(MAIN["x"], MAIN["y"])], [724, 332])
@@ -109,9 +113,20 @@ class LookTests(unittest.TestCase):
         self.assertFalse(WORLD.locate(frame, 0.676).trusted)  # the default zoom's scale on a max-zoom frame
         self.assertFalse(WORLD.locate(np.full((720, 1280, 3), 90, np.uint8)).trusted)  # no terrain
 
+    def test_game_3_0s_max_zoom_scale_on_a_real_3_0_view(self):
+        # 2026-12-05 22:45, 星海 by 无界枢纽 at the maximum zoom (the locate area only: terrain and the hub's label)
+        frame = compose(FIXTURES, ("map_terrain_max_30.jpg",))
+        pose = WORLD.locate(frame)
+        self.assertGreaterEqual(pose.score, 0.88)
+        self.assertLess(abs(pose.x - 947) + abs(pose.y - 1027.5), 6)
+        self.assertLess(WORLD.locate(frame, SURVEY_2X_SCALE).score, pose.score - 0.05)  # 2.x's scale fits worse
+        # a sea view: no margin over the broad peak's shoulder, so trusted only through a prediction (agrees)
+        self.assertFalse(pose.trusted)
+        self.assertTrue(teleport.agrees(pose, Pose(950.0, 1030.0, .9, .8)))
+
     def test_blank_terrain_and_the_drag(self):
         frame = compose(FIXTURES, FRAMES["xinghai max"])
-        pose = WORLD.locate(frame)
+        pose = WORLD.locate(frame, SURVEY_2X_SCALE)
         residual = WORLD.residual(frame, pose)
         self.assertTrue(teleport.blank_at(residual, (350, 400)))  # open sea
         for point in ((725, 321), (850, 506), (230, 400), (1000, 300)):  # pillar, label, outside the zone
@@ -1775,7 +1790,7 @@ class Judge(CustomAction):
             out["words"] = [text for text, _box in teleport._rows(recognize(teleport.MAP_WORDS))]
         if out["state"] == "map":
             out["zoom_in"] = tap(recognize(teleport.ZOOM_IN))
-            pose = world.locate(image)
+            pose = world.locate(image, 0.4655)  # game 2.x survey frames (SURVEY_2X_SCALE)
             if pose.trusted:
                 expected = teleport.pillar_expected(pose, 1433.676, 997.388)
                 pillar = recognize(teleport.PILLAR, {"roi": teleport.pillar_window(expected)})

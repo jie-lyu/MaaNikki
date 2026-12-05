@@ -82,6 +82,22 @@ def _teleport_class():
         above it: for the 星忆晶树 marker east of 无界枢纽, walking unit 2). Nothing else differs; no input added."""
 
         folder = None
+        located_count = 0
+
+        def located(self, frame, what, expected=None):
+            """As Teleport.located; every frame it judges is kept too, UID-masked, with the whole-map match and the
+            prediction (for fitting the 3.0 map; no input added)."""
+            from android.session import masked_frame
+            from diagnostics import save_image
+            self.folder = self.folder or _look_folder()
+            index, self.located_count = self.located_count, self.located_count + 1
+            save_image(self.folder / f"map-{index:02d}.png", masked_frame(frame))
+            pose = self.world.locate(frame)
+            with (self.folder / "map.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"index": index, "what": what, "pose": pose.log(), "trusted": pose.trusted,
+                                         "expected": expected.log() if expected is not None else None},
+                                        ensure_ascii=False) + "\n")
+            return super().located(frame, what, expected)
 
         def select(self, name, x, y, pose):
             look = super().select(name, x, y, pose)
