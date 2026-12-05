@@ -1326,7 +1326,7 @@ PARADISE_ICON, PARADISE_ICON_CHARS = [0, 636, 86, 54], 2
 # 「(活跃)?能量(不足|不够)|体力(不足|不够)」; a restore with an item or a currency: 补充, 恢复, 钻石, 水晶, 花露, 使用, 获取, 开通).
 # The same list guards --realm-cancel's 取消.
 REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "快速挑战"})
-REALM_DANGER = re.compile("挑战|确认|确定|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
+REALM_DANGER = re.compile("挑战|确认|确定|注入|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
 REALM_GUARD = "REALM_DANGER"
 # A row that holds a REALM_DANGER word but is no control: the 活跃能量 refill timer the game 3.0 calendar shows right
 # above its realm card (「10:49:12后全部恢复」, 2026-12-01 frames), matched as the whole row only.
@@ -1342,12 +1342,29 @@ REALM_COST = re.compile(r"^收取奖励消耗[：:]\d{1,3}$")
 REALM_COST_OFFSET = (99, -45)  # the cost row's top-left minus the label's, device slot 1
 REALM_COST_SIZE = (196, 27)
 REALM_COST_SLACK, REALM_COST_SIZE_SLACK = 12, (40, 10)
-# layertap --realm-cancel: the quick challenge dialog's 取消 (upstream MaaNikki_Bless_Cancel, left of 确认 on PC),
-# tapped only when, among all rows read on the whole frame, exactly one holds 取消 and is exactly 「取消」 and exactly
-# one holds 确认 or 确定 and is exactly one of them, on one row, the confirmation's box at least REALM_CONFIRM_CLEAR px
-# from the tap point. A page label is never tapped while such buttons are read (realm_check: a dialog is open).
+# layertap --realm-cancel: the quick challenge dialog's 取消 (upstream MaaNikki_Bless_Cancel, left of 确认 on PC; on
+# the phone the dialog is 「试炼奖励」, below). A page label is never tapped while a dialog button is read
+# (realm_check: a dialog is open; DIALOG_BUTTON).
 REALM_CONFIRM_CLEAR = 100
 DIALOG_BUTTON = re.compile("^(取消|确认|确定)$")
+# The dialog behind 快速挑战 as device slot 2 showed it (2026-12-06 00:32, three frames, game 3.0.1): titled
+# 「试炼奖励」, the line 「注入活跃能量换取试炼奖励」 under it, 「换取次数」 with a |< - 1 + >| stepper, the cost line
+# 「消耗40活跃能量，领取奖励1次」, then 「取消」 at the lower left and the commit button 「注入活跃能量」 (a 「2倍」 badge
+# above its right end) on one row; the 祝福闪光幻境 page beneath, dimmed, still reads. The commit button is not 确认.
+# --realm-cancel takes it only when it identifies itself (orchestrator 12-06 00:4x): each TRIAL_ROWS text read exactly
+# once, every box of it within TRIAL_TOLERANCE of its place; no other row anywhere holding a dialog's title or button
+# wording (TRIAL_OTHER: a second dialog or button row); the tap point (取消's centre) at least REALM_CONFIRM_CLEAR from
+# the commit button's every box and from any 「N倍」 badge; the buttons on one row. The quit dialog counts only by its
+# own title here (foreign_layer's quit_by_title): its 取消 node alone matched this dialog's 取消 and refused the first
+# attempt. The guard around 取消 ignores the cost line only as exactly TRIAL_COST at its place (33 px above 取消).
+TRIAL_TITLE, TRIAL_LINE, TRIAL_CANCEL, TRIAL_COMMIT = "试炼奖励", "注入活跃能量换取试炼奖励", "取消", "注入活跃能量"
+TRIAL_ROWS = {TRIAL_TITLE: (581, 163, 116, 35), TRIAL_LINE: (482, 225, 304, 28), TRIAL_CANCEL: (446, 483, 72, 41),
+              TRIAL_COMMIT: (697, 483, 188, 37)}
+TRIAL_TOLERANCE = 24
+TRIAL_OTHER = re.compile("取消|确认|确定|注入|试炼奖励|提示|退出")
+TRIAL_BADGE = re.compile(r"^\d+倍$")
+TRIAL_COST = re.compile(r"^消耗\d{1,3}活跃能量[，,]领取奖励\d{1,2}次$")
+TRIAL_COST_PLACE = (496, 422, 293, 28)
 # Pages a modal may be read over (foreign_layer's ``over``): the dig choice over the dig page, the quick challenge
 # dialog over the 祝福闪光幻境 page; each only with that exact title (pages.is_exactly), never another page.
 DIG_PAGE_TITLE, BLESS_PAGE_TITLE = "美鸭梨挖掘", "祝福闪光幻境"
@@ -1752,7 +1769,7 @@ def harvest_check(recognize, label) -> tuple[str | None, str | None]:
 
 
 def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = None,
-                  read_beneath: bool = True) -> str | None:
+                  read_beneath: bool = True, quit_by_title: bool = False) -> str | None:
     """Why this frame is not a bare layer (the choice modal, the reward layer), or None: read_screen must classify it
     "unknown" (never a page: any page title read refuses, also the dig page's read through a modal's dim, a
     deliberate refusal until the device shows how the modal reads; never the HUD, the quit dialog, the 重复登录提醒
@@ -1762,7 +1779,9 @@ def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = N
     frame either, the evidence of a paid screen under or around the labels. ``over``: a page whose whole title is
     exactly this (pages.is_exactly) may be read under the layer too (the modal over its own page); any other page,
     the HUD and the rest still refuse. ``read_beneath=False`` (a dialog that identifies itself, the dig choice): the
-    title an "unknown" frame may show through the dim is not read at all."""
+    title an "unknown" frame may show through the dim is not read at all. ``quit_by_title`` (a dialog that identifies
+    itself and has a 取消 of its own where the quit dialog's is, the 试炼奖励 dialog): the quit dialog counts only by
+    its own title (actions.QUIT_TITLE), not by a lone 取消 in its place (actions.QUIT_CANCEL)."""
     m = _android()
     a = m.actions
     beneath = over is not None and screen.kind == "page" and m.pages.is_exactly(screen, over)
@@ -1782,8 +1801,9 @@ def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = N
         return "the duplicate-login check could not run"
     if seen:
         return "the duplicate-login stop screen is read"
-    for node, name in ((a.QUIT_TITLE, "quit dialog"), (a.QUIT_CANCEL, "quit dialog"),
-                       (a.REDEEM_TITLE, "redeem modal")):
+    quit_nodes = ((a.QUIT_TITLE, "quit dialog"),) if quit_by_title else \
+        ((a.QUIT_TITLE, "quit dialog"), (a.QUIT_CANCEL, "quit dialog"))
+    for node, name in (*quit_nodes, (a.REDEEM_TITLE, "redeem modal")):
         result = recognize(node)
         if result is None:
             return f"the {name} check could not run"
@@ -1853,16 +1873,21 @@ def dig_choice(screen, recognize) -> tuple[list[int] | None, str | None, str | N
     return confirm, None, guard
 
 
+def _trial_at(box, place) -> bool:
+    return all(abs(int(v) - int(w)) <= TRIAL_TOLERANCE for v, w in zip(box, place))
+
+
 def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
-    """``(target, refusal, guard)`` for the quick challenge dialog's 取消 on one frame: a bare layer, or one over the
-    page titled exactly 祝福闪光幻境 (foreign_layer with the paid-screen check and the title beneath); no reward layer
-    read; among all rows read on the whole frame (frame_rows; a failed or empty read refuses) exactly one holds 取消 and
-    reads exactly 「取消」, exactly one holds 确认 or 确定 and reads exactly one of them, their centres less than
-    CHOICE_ROW_DY apart vertically (one row), the confirmation's box at least REALM_CONFIRM_CLEAR from the tap point
-    (取消's centre); the guard: no shared forbidden word and no other REALM_DANGER row within pages.FORBIDDEN_MARGIN of
-    取消's box."""
+    """``(target, refusal, guard)`` for the 试炼奖励 dialog's 取消 (the dialog 快速挑战 opens) on one frame. The dialog
+    identifies itself: a bare layer, or one over the page titled exactly 祝福闪光幻境 (foreign_layer with the
+    paid-screen check, the title beneath, and the quit dialog only by its own title; the 重复登录提醒 first); no reward
+    layer read; among all rows read on the whole frame (frame_rows; a failed or empty read refuses) each TRIAL_ROWS
+    text exactly once with every box at its place, and no other row holding TRIAL_OTHER wording; 取消 and 注入活跃能量
+    on one row (CHOICE_ROW_DY), the tap point (取消's centre) at least REALM_CONFIRM_CLEAR from every box of the commit
+    button and of any 「N倍」 badge. The guard: no shared forbidden word and no REALM_DANGER row within
+    pages.FORBIDDEN_MARGIN of 取消's box but the dialog's own cost line (exactly TRIAL_COST at TRIAL_COST_PLACE)."""
     m = _android()
-    foreign = foreign_layer(screen, recognize, paid=True, over=BLESS_PAGE_TITLE)
+    foreign = foreign_layer(screen, recognize, paid=True, over=BLESS_PAGE_TITLE, quit_by_title=True)
     if foreign:
         return None, foreign, None
     if m.dig.layer_evidence(recognize):
@@ -1872,25 +1897,33 @@ def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str |
         return None, "the whole-frame text check could not run", None
     if not rows:
         return None, "the whole-frame text check read nothing (taken as a failed read)", None
-    cancels = [row for row in rows if "取消" in row[0]]
-    confirms = [row for row in rows if "确认" in row[0] or "确定" in row[0]]
-    if len(cancels) != 1 or cancels[0][0] != "取消":
-        return None, f"the cancel button is read {len(cancels)} times or not alone in its row", None
-    if len(confirms) != 1 or confirms[0][0] not in ("确认", "确定"):
-        return None, f"the confirm button is read {len(confirms)} times or not alone in its row", None
-    cancel = cancels[0][1]
-    if any(near_uid_corner(box) for box in cancels[0][2]):
+    found = {}
+    for text, place in TRIAL_ROWS.items():
+        same = [row for row in rows if row[0] == text]
+        if len(same) != 1 or not all(_trial_at(box, place) for box in same[0][2]):
+            return None, "the trial dialog's own rows are not each read once in their places", None
+        found[text] = same[0]
+    own = {id(row) for row in found.values()}
+    if any(id(row) not in own and TRIAL_OTHER.search(row[0]) for row in rows):
+        return None, "other dialog wording is read on the frame (a second dialog or button row?)", None
+    cancel = found[TRIAL_CANCEL][1]
+    if any(near_uid_corner(box) for box in found[TRIAL_CANCEL][2]):
         return None, "the cancel button lies at the edge of the unread UID corner", None
     point = m.touch_point(cancel)
-    for confirm in confirms[0][2]:  # every box the confirmation was read at
-        if abs(point[1] - m.touch_point(confirm)[1]) >= CHOICE_ROW_DY:
-            return None, "the cancel and confirm buttons are not on one row", None
-        if _box_distance(point, confirm) < REALM_CONFIRM_CLEAR:
-            return None, f"the confirm button lies within {REALM_CONFIRM_CLEAR} px of the tap point", None
+    for box in found[TRIAL_COMMIT][2]:
+        if abs(point[1] - m.touch_point(box)[1]) >= CHOICE_ROW_DY:
+            return None, "the cancel and commit buttons are not on one row", None
+        if _box_distance(point, box) < REALM_CONFIRM_CLEAR:
+            return None, f"the commit button lies within {REALM_CONFIRM_CLEAR} px of the tap point", None
+    for row in rows:
+        if TRIAL_BADGE.match(row[0]) and any(_box_distance(point, box) < REALM_CONFIRM_CLEAR for box in row[2]):
+            return None, f"a badge lies within {REALM_CONFIRM_CLEAR} px of the tap point", None
+    guarded = [row for row in rows if not (TRIAL_COST.match(row[0])
+                                           and all(_trial_at(box, TRIAL_COST_PLACE) for box in row[2]))]
     guard = None
-    for box in cancels[0][2]:
+    for box in found[TRIAL_CANCEL][2]:
         guard = guard or guard_label(m.pages._forbidden_near(recognize, box))
-        if not guard and danger_near(rows, box):
+        if not guard and danger_near(guarded, box):
             guard = REALM_GUARD
     return cancel, None, guard
 

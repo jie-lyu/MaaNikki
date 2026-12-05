@@ -1495,64 +1495,70 @@ class GuardedTapTests(unittest.TestCase):
 
     # -- the realm survey (lead 18)
 
-    def realm_dialog(self, cancel=REALM_CANCEL_BOX, confirm=REALM_CONFIRM_BOX, kind="unknown", title="", blocks=(),
-                     **kw):
-        """The quick challenge dialog as it might read on Android: 取消 left of 确认 on one row."""
-        shown = [("取消", cancel)] if cancel else []
-        shown += [("确认", confirm)] if confirm else []
+    TRIAL = {"title": ("试炼奖励", [581, 163, 116, 35]), "line": ("注入活跃能量换取试炼奖励", [482, 225, 304, 28]),
+             "count": ("换取次数", [590, 276, 102, 31]), "cost": ("消耗40活跃能量，领取奖励1次", [496, 422, 293, 28]),
+             "badge": ("2倍", [896, 454, 49, 32]), "cancel": ("取消", [446, 483, 72, 41]),
+             "commit": ("注入活跃能量", [697, 483, 188, 37])}
+
+    def realm_dialog(self, kind="unknown", title="", drop=(), change=None, blocks=(), **kw):
+        """The 试炼奖励 dialog as device slot 2 read it (12-06 00:32): ``drop`` leaves rows out, ``change`` replaces
+        rows (name: (text, box)), ``blocks`` adds rows."""
+        rows = {**self.TRIAL, **(change or {})}
+        shown = [row for name, row in rows.items() if name not in drop]
         return FakeFrame(self.actions.Screen(kind, {}, title=title), blocks=[*shown, *blocks], **kw)
 
-    def test_realm_cancel_taps_the_dialogs_cancel(self):
+    def test_realm_cancel_taps_the_trial_dialogs_cancel(self):
         status = self.layertap([self.realm_dialog(), self.realm_dialog()], ["--realm-cancel"], "realm ok")
         self.assertEqual(status, 0, self.stderr)
-        self.assertEqual(self.clicks(), [("click", 440 + 59, 520 + 19, 0)])
+        self.assertEqual(self.clicks(), [("click", 446 + 35, 483 + 20, 0)])
         self.assertEqual((self.record["args"], self.record["guard"]), ({"mode": "realm-cancel"}, [None, None]))
-        self.assert_no_ocr_text("取消", "确认")
-        frames = [self.realm_dialog(kind="page", title="祝福闪光幻境"), self.realm_dialog(blocks=[("确定", [0, 0, 1, 1])],
-                                                                                    confirm=None)]
-        frames[1].blocks = [("取消", REALM_CANCEL_BOX), ("确定", REALM_CONFIRM_BOX)]
-        self.assertEqual(self.layertap(frames, ["--realm-cancel"], "over its page, 确定"), 0, self.stderr)
+        self.assert_no_ocr_text("取消", "试炼奖励", "注入活跃能量")
+        # over its page; and the quit dialog's lone 取消 node matching this 取消 (device slot 2) does not veto it
+        a = self.actions
+        frames = [self.realm_dialog(kind="page", title="祝福闪光幻境"),
+                  self.realm_dialog(nodes={a.QUIT_CANCEL: [446, 483, 72, 41]})]
+        self.assertEqual(self.layertap(frames, ["--realm-cancel"], "over its page, the quit 取消 node"), 0, self.stderr)
 
     def test_realm_cancel_refused_on_either_frame(self):
-        near = [REALM_CANCEL_BOX[0], REALM_CANCEL_BOX[1] + 60, 80, 24]  # 20 px below 取消: inside the margin
+        a = self.actions
+        near = [446, 540, 80, 24]  # 16 px below 取消: inside the margin
+        own = "dialog's own rows are not each read once"
+        other = "other dialog wording"
         self.run_refusals(self.realm_dialog, lambda frames, name: self.layertap(frames, ["--realm-cancel"], name), {
-            "only 取消": (dict(confirm=None), "confirm button is read 0 times"),
-            "only 确认": (dict(cancel=None), "cancel button is read 0 times"),
-            "取消 twice": (dict(blocks=[("取消", [900, 300, 100, 40])]), "cancel button is read 2 times"),
-            "确认 and 确定": (dict(blocks=[("确定", [900, 300, 100, 40])]), "confirm button is read 2 times"),
-            # Codex p8-probe-r1, 1: a spaced second 确认 (its box over the tap point), a merged row
-            "a spaced 确 认 over the point": (dict(blocks=[("确 认", [480, 525, 40, 30])]), "confirm button is read 2"),
-            "确认购买 far away": (dict(blocks=[("确认购买", [900, 100, 160, 40])]), "confirm button is read 2"),
-            "取消 merged": (dict(cancel=None, blocks=[("取消 确认", [440, 520, 300, 40])]), "cancel button is read"),
-            # Codex p8-probe-r1, 2: an empty whole-frame read is a failed one
-            "nothing read": (dict(cancel=None, confirm=None), "read nothing"),
-            # Codex p8-probe-r1, 3: an unknown frame with a readable foreign title beneath
-            "商城 beneath": (dict(rows={probe._android().actions.PAGE_TITLE: [("商城", [94, 25, 80, 33])]}),
-                           "another page's title"),
-            "title check failed": (dict(failed={probe._android().actions.PAGE_TITLE}), "page title check could not run"),
-            # Codex p8-probe-r2-narrow, 3: a second title row beneath (the best one being the over page's)
-            "a second title row": (dict(kind="unknown", rows={probe._android().actions.PAGE_TITLE: [
-                ("祝福闪光幻境", [94, 25, 160, 33]), ("商城", [270, 25, 60, 33])]}), "another page's title"),
-            # Codex p8-probe-r2-narrow, 5: one 确认 read at two boxes, the smaller one 93 px from the point
-            "确认 read again closer": (dict(confirm=[610, 520, 230, 40], blocks=[("确认", [597, 525, 40, 30])]),
-                                     "within 100 px"),
-            # Codex p8-probe-r2-narrow, 6: 取消 at the edge of the unread UID corner
-            "取消 by the UID corner": (dict(cancel=[262, 668, 60, 26], confirm=[500, 668, 60, 26]), "UID corner"),
-            "not on one row": (dict(confirm=[760, 600, 120, 40]), "not on one row"),
-            "确认 within 100 px": (dict(confirm=[590, 520, 120, 40]), "within 100 px"),
+            "no title": (dict(drop=("title",)), own),
+            "the title twice": (dict(blocks=[("试炼奖励", [581, 300, 116, 35])]), own),
+            "the title elsewhere": (dict(change={"title": ("试炼奖励", [581, 200, 116, 35])}), own),
+            "no line": (dict(drop=("line",)), own),
+            "the line elsewhere": (dict(change={"line": ("注入活跃能量换取试炼奖励", [482, 260, 304, 28])}), own),
+            "no 取消": (dict(drop=("cancel",)), own),
+            "取消 twice": (dict(blocks=[("取消", [900, 300, 72, 41])]), own),
+            "取消 elsewhere": (dict(change={"cancel": ("取消", [300, 483, 72, 41])}), own),
+            "no commit": (dict(drop=("commit",)), own),
+            "the commit twice": (dict(blocks=[("注入活跃能量", [697, 560, 188, 37])]), own),
+            "the commit elsewhere": (dict(change={"commit": ("注入活跃能量", [760, 483, 188, 37])}), own),
+            "a 确认 row": (dict(blocks=[("确认", [900, 560, 100, 40])]), other),
+            "a 提示 title": (dict(blocks=[("提示", [600, 100, 80, 35])]), other),
+            "取消 with more text": (dict(blocks=[("确认取消", [100, 560, 140, 40])]), other),
+            "a second commit wording": (dict(blocks=[("注入", [100, 560, 60, 40])]), other),
+            # each within its place, the centres 44 px apart vertically
+            "not on one row": (dict(change={"cancel": ("取消", [446, 461, 72, 41]),
+                                            "commit": ("注入活跃能量", [697, 505, 188, 37])}), "not on one row"),
+            "a badge by 取消": (dict(change={"badge": ("2倍", [540, 460, 49, 32])}), "badge lies within 100 px"),
+            "the quit dialog's title": (dict(nodes={a.QUIT_TITLE: [560, 200, 160, 40]}), "part of the quit dialog"),
+            "the duplicate-login stop screen": (dict(kind="duplicate_login"), "recognised as a duplicate_login"),
+            "nothing read": (dict(drop=tuple(self.TRIAL)), "read nothing"),
+            "商城 beneath": (dict(rows={a.PAGE_TITLE: [("商城", [94, 25, 80, 33])]}), "another page's title"),
             "another page": (dict(kind="page", title="幻境挑战"), "recognised as a page"),
             "the HUD": (dict(kind="hud"), "recognised as a hud"),
-            "the duplicate-login stop screen": (dict(kind="duplicate_login"), "recognised as a duplicate_login"),
             "购买 anywhere": (dict(word=f"{SECRET}购买"), "forbidden word is read on the frame"),
             "reward layer": (dict(nodes={probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "the cost line moved": (dict(change={"cost": ("消耗40活跃能量，领取奖励1次", [496, 450, 293, 28])}),
+                                    ("guard", probe.REALM_GUARD)),
+            "the cost line with more": (dict(change={"cost": ("消耗40活跃能量，领取奖励1次钻石", [496, 422, 293, 28])}),
+                                        ("guard", probe.REALM_GUARD)),
             "开始挑战 near": (dict(blocks=[("开始挑战", near)]), ("guard", probe.REALM_GUARD)),
-            "消耗 near": (dict(blocks=[("消耗", near)]), ("guard", probe.REALM_GUARD)),
-            # an energy-shortage answer offering a restore: its words around 取消 refuse
             "补充能量 near": (dict(blocks=[("补充活跃能量", near)]), ("guard", probe.REALM_GUARD)),
-            "钻石 near": (dict(blocks=[("钻石", near)]), ("guard", probe.REALM_GUARD)),
-            "能量不足 near": (dict(blocks=[("活跃能量不足", near)]), ("guard", probe.REALM_GUARD)),
-            "使用道具 near": (dict(blocks=[("使用", near)]), ("guard", probe.REALM_GUARD)),
-        }, ("取消", "确认", "开始挑战", "消耗", "购买", "补充", "钻石", "不足", "使用"))
+        }, ("取消", "试炼奖励", "注入", "开始挑战", "消耗", "购买", "补充", "提示"))
 
     def realm_page(self, title="祝福闪光幻境", label=REALM_LABEL_BOX, blocks=(), **kw):
         own = [("快速挑战", label)] if label else []
