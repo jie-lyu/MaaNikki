@@ -12,9 +12,11 @@ links) are never tapped. What is verified on the device and what is inferred: do
 """
 from __future__ import annotations
 
+import re
+
 import cv2
 
-from android import actions, claim_records, pages
+from android import actions, claim_records, pages, touch_point
 from android.claim_records import RecordError
 
 MENU = "美鸭梨"
@@ -105,57 +107,83 @@ def plain_accept(frame, recognize) -> bool:
 
 
 def label_in_face(result) -> bool:
-    """领取全部's label read with its centre inside BUTTON_FACE (the face the colour is read from)."""
+    """领取全部's label read, the pixel a tap on it uses (android.touch_point, as the dispatch computes it) inside
+    BUTTON_FACE, the face the colour is read from (half-open pixel bounds; Codex p7-mail r3, finding 2)."""
     if not actions._hit(result):
         return False
-    x, y, w, h = actions._box(result)
+    x, y = touch_point(actions._box(result))
     fx, fy, fw, fh = BUTTON_FACE
-    return fx <= x + w / 2 <= fx + fw and fy <= y + h / 2 <= fy + fh
+    return fx <= x < fx + fw and fy <= y < fy + fh
 
 
-def back_from_mail(rt, attempts: int = 3) -> bool:
-    """The way back after the task: the back arrow, tapped only on the 邮件 and 美鸭梨 pages, never under a reward
-    layer (refuse_layer, every frame), and on the 邮件 page only while 领取全部 still reads grey on both tap frames: a
-    lit one there contradicts the grey read and stops (a claim record is then kept: Codex p7-mail r1, finding 2).
-    Every observation of the 邮件 page on the way (the look deciding each step and both tap frames) must read the
-    label in its face and the face grey; the menu must be exactly 美鸭梨 (not 美鸭梨挖掘); any other page or screen
-    stops with its frame; each back arrow is one attempt (retry=False: a tap frame that does not agree stops)
-    (Codex p7-mail r2, findings 1 and 4)."""
+# The mail page's own title as OCR reads it on 2.11 and 3.0, whitespace removed: 「邮件7/300i」, 「邮件63/300i」 (also
+# read 「邮件 7/300 i」, 「邮件7/300 i」): 邮件, the count of mails, the limit, the info mark. Not merely a title that starts
+# with 邮件 (Codex p7-mail r3, finding 1).
+MAIL_TITLE = re.compile(r"邮件\d{1,3}/\d{2,3}i?")
+
+
+def mail_page(screen) -> bool:
+    return screen is not None and screen.kind == "page" and bool(MAIL_TITLE.fullmatch(re.sub(r"\s", "", screen.title or "")))
+
+
+def back_from_mail(rt) -> bool:
+    """The way back after the task: 邮件 -> 美鸭梨 -> the HUD, one back arrow per page, never under a reward layer.
+
+    Each step is decided on one look (refuse_layer; the HUD: done): on the 邮件 page (mail_page) the look and both tap
+    frames of its arrow must read 领取全部's label in its face and the face grey (a lit or unreadable one contradicts
+    the grey reads: Stop, a claim record is then kept; Codex p7-mail r1 finding 2, r2 finding 1); on the menu the
+    title must be exactly 美鸭梨; any other page or screen stops with its frame (r2, finding 4). Each arrow is one
+    attempt (retry=False) and is followed by a wait, with refuse_layer on every frame, until that page has left:
+    the 邮件 page may only lead to 美鸭梨 or the HUD, 美鸭梨 only to the HUD; the page staying up, or anything else,
+    stops with that frame (r3, finding 4). No second arrow is ever tapped on the same page."""
     def grey(frame, recognize):
         refuse_layer(frame, recognize)
         if not label_in_face(recognize(CLAIM_ALL)) or button_state(frame)[0] != "disabled":
             raise Stop("返回时「领取全部」不再是灰的（或读不到），没有点", [frame])
         return True
-    for _ in range(attempts):
-        screen, frame, recognize = pages.screen_now(rt)
-        if frame is None or not rt._frame_still_valid(frame):
-            return False
+    carried, left = None, None
+    for _ in range(3):
+        if carried is None:
+            screen, frame, recognize = pages.screen_now(rt)
+            if frame is None or not rt._frame_still_valid(frame):
+                return False
+        else:
+            (screen, frame, recognize), carried = carried, None
         refuse_layer(frame, recognize)
         if screen.kind == "hud":
             return True
-        if pages.is_page(screen, MAIL):
+        if left == MENU or (left == MAIL and not pages.is_exactly(screen, MENU)):
+            raise Stop("点了返回箭头之后出现了不该出现的画面，没有点", [frame])
+        if left is None and mail_page(screen):
             grey(frame, recognize)
-            if not pages.tap_on_page(rt, screen.title, actions.BACK_ARROW, accept=grey, retry=False, exact=True,
-                                     place="「邮件」页面"):
-                return False
+            title, accept, name = screen.title, grey, MAIL
         elif pages.is_exactly(screen, MENU):
-            if not pages.tap_on_page(rt, MENU, actions.BACK_ARROW, accept=plain_accept, retry=False, exact=True):
-                return False
+            title, accept, name = MENU, plain_accept, MENU
         else:
             raise Stop("返回时出现了不该出现的画面，没有点", [frame])
+        if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=accept, retry=False, exact=True,
+                                 place=f"「{name}」页面"):
+            return False
+        found = pages.wait_screen(
+            rt, f"点了「{name}」页面的返回箭头之后等它离开",
+            vetoed(lambda s, f, r, t=title: s.kind == "hud" or (s.kind == "page" and not pages.same_title(s.title, t))),
+            vetoed(lambda s, f, r, t=title: s.kind == "page" and pages.same_title(s.title, t)), 5)
+        if found is None:
+            return False
+        carried, left = found, name
     return False
 
 
 def mail_state(rt):
-    """``(state, frame)`` from one fresh frame that is the mail page with the claim-all label on it, else
-    ``(None, frame)``: title, label and colour always come from the same frame."""
+    """``(state, frame, title)`` from one fresh frame that is the mail page (mail_page) with the claim-all label in
+    its face, else ``(None, frame, None)``: title, label and colour always come from the same frame."""
     screen, frame, recognize = pages.screen_now(rt)
     if frame is None:
-        return None, None
+        return None, None, None
     refuse_layer(frame, recognize)
-    if not pages.is_page(screen, MAIL) or not label_in_face(recognize(CLAIM_ALL)) or not rt._frame_still_valid(frame):
-        return None, frame
-    return button_state(frame)[0], frame
+    if not mail_page(screen) or not label_in_face(recognize(CLAIM_ALL)) or not rt._frame_still_valid(frame):
+        return None, frame, None
+    return button_state(frame)[0], frame, screen.title
 
 
 def _menu(screen, _frame=None, _recognize=None) -> bool:
@@ -163,7 +191,7 @@ def _menu(screen, _frame=None, _recognize=None) -> bool:
 
 
 def _mail(screen, _frame=None, _recognize=None) -> bool:
-    return pages.is_page(screen, MAIL)  # 「邮件 7/300 i」
+    return mail_page(screen)  # 「邮件 7/300 i」
 
 
 def tell_account(rt):
@@ -271,7 +299,9 @@ def clear_landed(rt, told) -> None:
     if isinstance(told, account.Binding) and told.valid(rt):
         pending = PendingClaim(data_root(), told)
         if recorded(pending):  # no record yet: nothing is written (not even its lock file)
-            pending.clear(CLAIM_KEY)
+            # The stop and the account checked again under the record's lock, right before the removal (Codex
+            # p7-mail r3, finding 3).
+            pending.clear(CLAIM_KEY, when=lambda: not is_stopped(rt) and told.valid(rt))
 
 
 def recorded(pending) -> bool:
@@ -333,7 +363,7 @@ def keep_after(rt) -> int:
     return saved
 
 
-def claim_all(rt, frame, told) -> bool:
+def claim_all(rt, frame, told, title) -> bool:
     """领取全部 read lit on ``frame``: one tap for the account ``told`` at the start, then stop (False: unfinished).
 
     Refused, with nothing sent (Stop: the frame saved, no way back, the reason reported): an account that could not
@@ -357,7 +387,9 @@ def claim_all(rt, frame, told) -> bool:
     pending.mark(CLAIM_KEY)  # before the tap: a record that cannot be written sends nothing
     before = sent_inputs()
     try:
-        sent = pages.tap_on_page(rt, MAIL, CLAIM_ALL, retry=False, accept=claim_ready(rt, told))
+        # On the page with exactly the title read with the lit button (whitespace aside), on both tap frames.
+        sent = pages.tap_on_page(rt, title, CLAIM_ALL, retry=False, exact=True, place="「邮件」页面",
+                                 accept=claim_ready(rt, told))
     except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
         claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(CLAIM_KEY))
         raise
@@ -375,7 +407,7 @@ def claim_all(rt, frame, told) -> bool:
 
 
 def claim(rt, told) -> bool:
-    state, frame = mail_state(rt)
+    state, frame, title = mail_state(rt)
     if frame is None:
         return False
     if state is None:
@@ -386,14 +418,14 @@ def claim(rt, told) -> bool:
             # frames, back_from_mail): one transient grey frame must not rearm a second claim (Codex p7-mail r1, 2).
             if not rt.pause(GREY_AGAIN_S):
                 return False
-            again, frame = mail_state(rt)
+            again, frame, _title = mail_state(rt)
             if frame is None:
                 return False
             if again != "disabled":
                 raise Stop("「领取全部」一会儿灰一会儿不是灰的，没有点", [frame])
         return not is_stopped(rt)
     if state == "enabled":
-        return claim_all(rt, frame, told)
+        return claim_all(rt, frame, told, title)
     raise Stop("「领取全部」按钮的状态认不出", [frame])
 
 

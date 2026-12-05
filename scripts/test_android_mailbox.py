@@ -328,16 +328,74 @@ class MailboxTests(unittest.TestCase):
         grey, lit = self.mail("disabled"), self.mail("enabled")
         unlabelled = (grey[0], dict(ARROW), grey[2])
         dig_page = (page("美鸭梨挖掘"), ARROW)
-        for name, back in (("lit look", [lit, grey, grey]), ("no label", [grey, unlabelled, grey]),
-                           ("dig page", [grey, grey, grey, dig_page])):
+        # (the way back's frames, the taps expected, the index in them of the frame that must be saved)
+        for name, back, taps, saved in (("lit look", [lit, grey, grey], 2, 0),
+                                        ("no label", [grey, unlabelled, grey], 2, 1),
+                                        ("dig page", [grey, grey, grey, dig_page], 3, 3)):
             with self.subTest(name):
                 self.lit_run([lit] * 7)
-                result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey] + back
-                                       + [self.menu(), (HUD, {})])
+                frames = DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey] + back + [
+                    self.menu(), self.menu(), self.menu(), (HUD, {})]  # a valid tail: a wrong continuation shows
+                result, rt = self.play(frames)
                 self.assertFalse(result)
-                self.assertNotIn(self.CLAIM, self.taps(rt))
+                expected = [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40)][:taps]
+                self.assertEqual(self.taps(rt), expected)
+                image = rt.diagnostic.call_args_list[0].kwargs["image"]
+                want = back[saved][2] if len(back[saved]) > 2 else None
+                if want is not None:
+                    self.assertIs(image, want)
                 self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
                 self.assertFalse(any("没有可领取" in line for line in rt.logs), rt.logs)
+
+    def test_only_the_mail_page_itself_counts(self):
+        # Codex p7-mail r3, finding 1: a page whose title merely starts with 邮件 is not the mail page.
+        for title, real in (("邮件7/300 i", True), ("邮件 63/300 i", True), ("邮件7/300i", True),
+                            ("邮件设置", False), ("邮件7/300 i 删除", False), ("邮件", False)):
+            with self.subTest(title=title):
+                self.assertEqual(mailbox.mail_page(page(title)), real)
+        lit = self.mail("enabled")
+        other = (page("邮件设置"), self.MAIL_NODES, lit[2])
+        result, rt = self.lit_run([lit, other, other, other])
+        self.assertFalse(result)
+        self.assertNotIn(self.CLAIM, self.taps(rt))
+        self.assertFalse(self.pending().path.exists())
+
+    def test_the_label_must_be_tapped_inside_the_face(self):
+        # Codex p7-mail r3, finding 2: the guard judges the very pixel the dispatch taps (touch_point).
+        self.assertTrue(mailbox.label_in_face(hit([313, 653, 128, 36])))
+        self.assertFalse(mailbox.label_in_face(hit([314, 640, 128, 24])))  # its tap pixel (377, 651) is above
+        lit = self.mail("enabled")
+        high = (lit[0], {**self.MAIL_NODES, mailbox.CLAIM_ALL: hit([314, 640, 128, 24], "领取全部")}, lit[2])
+        result, rt = self.lit_run([lit, lit, high, high])
+        self.assertFalse(result)
+        self.assertNotIn((314, 640, 128, 24), self.taps(rt))
+
+    def test_a_stop_right_before_the_record_is_cleared_keeps_it(self):
+        # Codex p7-mail r3, finding 3: the stop is checked again under the record's lock.
+        self.lit_run([self.mail("enabled")] * 7)
+        original = mailbox.PendingClaim.clear
+        published = []
+
+        def clear(pending, key, when=None):
+            published.append(True)  # published while the lock is being taken
+            return original(pending, key, when)
+        with patch.object(mailbox.PendingClaim, "clear", clear):
+            result, rt = self.grey_run_with_stop(published)
+        self.assertFalse(result)
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    def grey_run_with_stop(self, published):
+        grey = self.mail("disabled")
+        return self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey, grey, grey, grey,
+                                 self.menu(), self.menu(), self.menu(), (HUD, {})], user_stop=lambda: bool(published))
+
+    def test_a_page_that_stays_after_its_back_arrow_gets_no_second_arrow(self):
+        # Codex p7-mail r3, finding 4: no second arrow on the same page; the wait times out and stops.
+        grey = self.mail("disabled")
+        with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu()] + [grey] * 40)
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40)])
 
     def test_a_reward_layer_on_the_duck_or_envelope_tap_frames_sends_nothing(self):
         # Codex p7-mail r2, finding 2: the layer over a HUD or menu that still reads, on the confirming frame only.

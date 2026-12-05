@@ -90,5 +90,7 @@ class PendingRecord:
     def mark(self, key):
         self._change(lambda pending: pending.__setitem__(key, {"sent_at": now_text()}) or True)
 
-    def clear(self, key):
-        self._change(lambda pending: pending.pop(key, None) is not None)
+    def clear(self, key, when=None):
+        """Remove ``key``; with ``when``, only if ``when()`` still holds under the record's lock (e.g. no stop and the
+        account still bound: checked right before the removal, not before taking the lock)."""
+        self._change(lambda pending: (when is None or bool(when())) and pending.pop(key, None) is not None)
