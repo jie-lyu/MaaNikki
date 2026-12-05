@@ -16,7 +16,7 @@
   - 审查记录在 `.build/reviews/p8-unit1-r1*`：1 条立即修，协调者定为记录（风险 312）；9 条记录。
 - **今晚的运行规则还有效**（见下面「今晚的运行规则」和记忆 heavy-jobs-yield-device）：
   - 带识别器的东西都在锁下跑，每段不超过 2 分钟，用 `.build/tools/heavy2.sh`，它会让给走路线的 `devrun.sh`。
-  - 测试文件逐个跑：`/tmp/l22/suite.sh` 的写法，每个文件约 0–120 秒。`test_android_actions.py` 要拆开跑：脚本化的部分一次，`ExposureFrameworkTests` 的两个方法各一次。
+  - 测试文件逐个跑：`.build/l22/tools/suite.sh` 的写法（原在 `/tmp/l22/`，脚本和结果都复制到了 `.build/l22/`），每个文件约 0–120 秒。`test_android_actions.py` 要拆开跑：脚本化的部分一次，`ExposureFrameworkTests` 的两个方法各一次。
 - **工具**（都在 `.build/tools/`）：
   - `unit1_pass.py`：分段的离线对比，露出检查前后、产品的二选一、快速挑战，各自判一遍；
   - `exposure_pass.py`；
