@@ -115,6 +115,12 @@ DRAG_MIN = 60
 DRAG_STEP = 20  # the grid of candidate drag starts
 DRAG_MS = 500
 DRAG_TOLERANCE = 40  # px between the expected and the observed map shift after a drag
+# How far the map moves per px of a DRAG_MS drag. Game 2.x: 1 (no inertia at 500 ms, map survey). Game 3.0 (12-05
+# 22:45 and 23:00, the same first drag (560, -87) from the same view in two runs): the view moved 309 and 46 world px
+# where 1:1 at MAX_ZOOM_SCALE predicts 210 and 33, about 1.45 (the map slides on after the lift; for a drag of fixed
+# duration the slide grows with its length, so the gain is constant). Drags are planned 1:1 still: the next plan
+# starts from the located view, so an overshoot is corrected by a shorter drag back.
+DRAG_GAIN = 1.45
 MAX_DRAGS = 8
 POSE_TOLERANCE = 8  # px between the deciding frame's and the confirming frame's located views
 # ---- the pillar ----
@@ -1057,11 +1063,12 @@ class Teleport:
             moved = self.wait("拖动地图", lambda state_, f, r: state_ == "map", ("map", "transition"), ZOOM_WAIT)
             if moved is None:
                 return None
-            expected = Pose(pose.x - (end[0] - begin[0]) * pose.scale, pose.y - (end[1] - begin[1]) * pose.scale,
-                            pose.score, pose.second, pose.scale)
+            moves = ((end[0] - begin[0]) * DRAG_GAIN, (end[1] - begin[1]) * DRAG_GAIN)
+            expected = Pose(pose.x - moves[0] * pose.scale, pose.y - moves[1] * pose.scale, pose.score, pose.second,
+                            pose.scale)
             after = self.located(moved[2], "拖动地图", expected)
             shift = ((pose.x - after.x) / pose.scale, (pose.y - after.y) / pose.scale)
-            if math.hypot(shift[0] - (end[0] - begin[0]), shift[1] - (end[1] - begin[1])) > DRAG_TOLERANCE:
+            if math.hypot(shift[0] - moves[0], shift[1] - moves[1]) > DRAG_TOLERANCE:
                 raise Stop("拖动地图后地图移动的距离和预期不符", [moved[2]])
             prior = after
         raise Stop(f"拖动 {MAX_DRAGS} 次后「{name}」仍然不在画面中间", [frame])

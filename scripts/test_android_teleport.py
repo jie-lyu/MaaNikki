@@ -288,8 +288,9 @@ class Game:
     def __init__(self, *, where="hud", region="星海", zoom="below", view=(1230.5, 987.4), collapses_needed=1,
                  panel_title=None, buttons=("详情", "传送"), card=NOT_RUNG, title="地图",
                  after_teleport=("loading", "loading", "hud"), menu_has_chevron=True, pillar_shift=(0, 0),
-                 region_text=None, back_word=False, narrow_box=None):
+                 region_text=None, back_word=False, narrow_box=None, drag_gain=teleport.DRAG_GAIN):
         self.where, self.region, self.zoom, self.view = where, region, zoom, view
+        self.drag_gain = drag_gain
         self.collapses_needed, self.collapses = collapses_needed, 0
         self.panel_title, self.buttons, self.card, self.title = panel_title, buttons, card, title
         self.after_teleport, self.menu_has_chevron = list(after_teleport), menu_has_chevron
@@ -382,7 +383,7 @@ class Game:
             raise DecisionExpired("aged out inside dispatch")
         if name == "Swipe":
             self.taps.append(("swipe", tuple(begin), tuple(end)))
-            s = teleport.MAX_ZOOM_SCALE
+            s = teleport.MAX_ZOOM_SCALE * self.drag_gain  # 3.0's map slides on after the lift
             self.view = (self.view[0] - (end[0] - begin[0]) * s, self.view[1] - (end[1] - begin[1]) * s)
             return True
         target = list(target)
@@ -570,6 +571,16 @@ class TeleportFlowTests(unittest.TestCase):
             self.assertIsInstance(error, Stop)
             self.assertNotIn("teleport", game.taps)
             self.assertLessEqual(len([t for t in game.taps if isinstance(t, tuple)]), 1)  # nothing after the drag
+
+    def test_a_drag_moving_the_map_unlike_3_0s_gain_stops(self):
+        # 12-05: 3.0's map moved ~1.45x a 500 ms drag; a 1:1 move (2.x) or twice the gain is not what the drag did
+        for gain in (1.0, 2.9):
+            game = Game(zoom="max", view=(1394.5, 1010.4), drag_gain=gain)
+            _result, _rt, error = transport(game, HUB)
+            self.assertIsInstance(error, Stop)
+            self.assertNotIn("teleport", game.taps)
+        game = Game(zoom="max", view=(1394.5, 1010.4))
+        self.assertIsNone(transport(game, HUB)[2])
 
     def test_the_prediction_agreement_rule(self):
         expected = Pose(1000.0, 1000.0, .98, .7)
