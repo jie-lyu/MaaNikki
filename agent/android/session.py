@@ -233,7 +233,8 @@ class AndroidInput:
                     raise GameWindowClosed("连接的游戏窗口已经关闭，请重新连接。")
                 wall_time.sleep(.05)
 
-    def check(self, *, require_foreground=True):
+    def check(self, *, require_foreground=True, reuse=False):
+        """``reuse``: AndroidSession.wait's (the call is an exact repeat of a wait that just confirmed focus)."""
         if self.stopped():
             from android.device import android_user_stop, device_input
             # A user stop or the parent's exit ends as stopped, not as a navigation error.
@@ -242,7 +243,7 @@ class AndroidInput:
             raise NavigationError("已停止导航。")
         session = active_session()
         if session is not None:
-            session.wait(self, require_foreground=require_foreground)
+            session.wait(self, require_foreground=require_foreground, reuse=reuse)
             return
         ready = self.foreground if require_foreground else self.capturable
         self._wait_without_session(ready)
@@ -274,6 +275,7 @@ class AndroidSession:
         self.generation = 0
         self.pause_generation = 0
         self.waiting = False
+        self._confirmed = None  # focus_token() when a wait last confirmed focus (wait's ``reuse``)
         self._stop_poll_interval = 0.03
         self._stop_checked_at = None
         self._cached_stopping = False
@@ -405,12 +407,33 @@ class AndroidSession:
             self.paused_seconds += wall_time.monotonic()-begin
             self.waiting = False
 
-    def wait(self, adapter=None, *, require_foreground=False, require_capturable=False):
+    def focus_token(self):
+        """What a confirmed wait stays valid for: this session's generations and the device's epoch (a focus loss or
+        game restart seen anywhere), inputs sent, completed screencaps and halt state. Any input sent or capture
+        taken changes it."""
+        from android.device import device_input
+        state = device_input()
+        return self.generation, self.pause_generation, state.epoch, state.inputs, state.captures, state.halted
+
+    def wait(self, adapter=None, *, require_foreground=False, require_capturable=False, reuse=False):
         """Return once the game has focus on the device (two positive readings in a row, as the old foreground path
         read it), pausing while it has not. ``require_foreground`` and ``require_capturable`` are accepted for the
-        callers' sake: an Android task always needs device focus."""
+        callers' sake: an Android task always needs device focus.
+
+        ``reuse`` (only from call sites that repeat a wait with nothing in between: Runtime._capture's input gate and
+        loop check right after its first check, AndroidRuntime.action's and _dispatch_touch's checks right after the
+        confirming capture): when the last wait confirmed focus and focus_token() is unchanged since (no input sent,
+        no capture taken, no loss, restart, pause or resume seen), its readings are not taken again; the stop check
+        still runs. The frame's own focus reads (before and after its screencap, Runtime._capture) and the dispatch's
+        last focus read never come from here."""
         if self.waiting:
             return
+        if reuse and self._confirmed is not None and self._confirmed == self.focus_token():
+            if self.stopped():
+                raise TaskStopped("任务已停止。")
+            count("focus.reused")
+            return
+        self._confirmed = None
         if adapter is None:
             adapter = self.ensure_adapter()
         if not adapter.target.exists():
@@ -427,6 +450,7 @@ class AndroidSession:
             if adapter.foreground():
                 if not adapter.foreground():
                     continue
+                self._confirmed = self.focus_token()
                 return
             self._wait_until(
                 adapter,

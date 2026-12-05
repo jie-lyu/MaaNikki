@@ -133,11 +133,12 @@ class AndroidRuntime:
     def observation_generation(self):
         return self._focus_generation
 
-    def check_focus(self):
+    def check_focus(self, reuse=False):
+        """``reuse``: AndroidSession.wait's (an exact repeat of a wait that just confirmed focus)."""
         session = active_session()
         if session is None or self.stopped:
             return False
-        session.wait(None)
+        session.wait(None, reuse=reuse)
         pause_generation = getattr(session, "pause_generation", session.generation)
         if self._pause_generation != pause_generation:
             self._pause_generation = pause_generation
@@ -263,7 +264,10 @@ class AndroidRuntime:
                                if name in fields}}
         if self.stopped:
             return False
-        self.check_focus()
+        # This method's waits and the dispatch's repeat the confirming capture's last wait with no input sent or capture
+        # taken in between: their readings are reused (AndroidSession.wait's reuse). The dispatch's last focus read
+        # (_device_focus_now under the input lock) is always taken.
+        self.check_focus(reuse=True)
         if not self.ensure_frame():
             return False
         if focus_generation is not None and self._focus_generation != focus_generation:
@@ -274,18 +278,18 @@ class AndroidRuntime:
             if name in {"target", "begin", "end", "key", "duration", "dx", "dy"}})
         inputs = self._active_inputs()
         if inputs is not None:
-            inputs.check()
+            inputs.check(reuse=True)
         fields.pop("window_cursor_pos", True)
         if action == "Click":
             # Without hover the control unit places the touch for the click.
             fields = {**fields, "target": self._target_point(fields.get("target"), "界面点击目标")}
         if focus_generation is not None:
-            self.check_focus()
+            self.check_focus(reuse=True)
             if self._focus_generation != focus_generation:
                 raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
         inputs = self._active_inputs()
         if inputs is not None:
-            inputs.check()
+            inputs.check(reuse=True)
         if movement:
             return self._dispatch_touch(action, fields, focus_generation, source_frame, movement=True,
                                         not_after=not_after)
@@ -309,7 +313,7 @@ class AndroidRuntime:
             from android.gesture import ABORTED, DONE, EXPIRED, OVERRUN
         _require_deadline(not_after, f"「{action}」")
         prepared = _android_parameters(action, fields) if send is None else None
-        self.check_focus()
+        self.check_focus(reuse=True)
         if focus_generation is not None and self._focus_generation != focus_generation:
             raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
         # The frame the decision was made on must have been captured with device focus confirmed, and no focus loss
@@ -884,11 +888,15 @@ class AndroidRuntime:
         if self.stopped:
             return None
         self.check_focus()
+        # The input gate and the loop's first check repeat that wait with nothing in between: its readings are reused
+        # (AndroidSession.wait's reuse; a discarded frame changes the focus token, so a later turn reads again). The
+        # frame's own focus reads are always taken: _device_focus_ready right before the touch reading and the
+        # screencap, _device_focus_now as the screencap completes, and the wait and _device_focus_ready after it.
         inputs = self._active_inputs()
         if inputs is not None:
-            inputs.check()
+            inputs.check(reuse=True)
         while not self.stopped:
-            self.check_focus()
+            self.check_focus(reuse=True)
             device_input().claim()  # capture, decision and dispatch belong to one agent process
             # The epoch is read before the focus check, so a loss seen anywhere after it discards this frame.
             epoch = device_input().epoch

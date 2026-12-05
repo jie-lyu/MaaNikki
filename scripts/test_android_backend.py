@@ -1281,6 +1281,21 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         self.assertEqual(readings, [True])
         rt.context.run_action_direct.assert_not_called()
 
+    def test_a_taps_waits_are_reused_but_its_last_focus_read_is_fresh(self):
+        # AndroidRuntime.action's and _dispatch_touch's waits repeat the confirming capture's: they ask for reuse;
+        # the device focus read under the input lock right before sending is always taken.
+        rt = self.tap_runtime()
+        readings = []
+        rt._device_target.foreground = lambda: (readings.append(self.state.lock._is_owned()), True)[1]
+        gate = SimpleNamespace(check=Mock(), foreground=rt._device_target.foreground)
+        rt._active_inputs = Mock(return_value=gate)
+        with android_run(), patch("android.runtime.active_session", return_value=None):
+            self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
+        self.assertEqual(rt.check_focus.call_args_list, [call(reuse=True), call(reuse=True)])  # action, dispatch
+        self.assertEqual(gate.check.call_args_list, [call(reuse=True), call(reuse=True)])
+        self.assertEqual(readings, [True])
+        rt.context.run_action_direct.assert_called_once()
+
     def test_a_tap_needs_its_source_frame(self):
         rt = self.tap_runtime()
         with android_run(), patch("android.runtime.active_session", return_value=None), \
@@ -1390,6 +1405,125 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
                     rt.run("X", override)
         rt.context.clone.assert_not_called()
 
+class SessionWaitReuseTests(FreshAndroidState):
+    """AndroidSession.wait's ``reuse``: an exact repeat of a wait that confirmed focus takes no new readings while no
+    input was sent, no capture taken and no loss, restart, pause or resume seen; anything else reads again."""
+
+    def setUp(self):
+        super().setUp()
+        from android.session import AndroidSession, AndroidInput, _SESSIONS
+        _SESSIONS.clear()
+        self.addCleanup(_SESSIONS.clear)
+        self.controller = FakeShellController({"mCurrentFocus": FOCUS_GAME, "pidof": "4242\n__exit=0\n"})
+        self.controller.info = INFO
+        self.stopping = False
+        context = SimpleNamespace(tasker=SimpleNamespace(controller=self.controller, stopping=False))
+        self.session = AndroidSession(context)
+        self.session.stopped = lambda: self.stopping
+        self.inputs = AndroidInput(self.controller, lambda: self.stopping)
+        self.session.adapter = self.inputs
+
+    def reads(self, action):
+        before = len(self.controller.commands)
+        with android_run():
+            action()
+        return self.controller.commands[before:]
+
+    def test_a_repeat_right_after_a_confirmed_wait_reads_nothing(self):
+        first = self.reads(lambda: self.session.wait(self.inputs))
+        self.assertEqual(sum(c.startswith("dumpsys window") for c in first), 2)  # two positive readings, as before
+        self.assertEqual(self.reads(lambda: self.session.wait(self.inputs, reuse=True)), [])
+        self.assertEqual(self.reads(lambda: self.session.wait(self.inputs, reuse=True)), [])
+
+    def test_a_wait_without_reuse_always_reads(self):
+        self.reads(lambda: self.session.wait(self.inputs))
+        self.assertTrue(self.reads(lambda: self.session.wait(self.inputs)))
+        self.assertTrue(self.reads(lambda: self.session.wait(self.inputs)))
+
+    def test_no_reuse_before_any_confirmed_wait(self):
+        self.assertTrue(self.reads(lambda: self.session.wait(self.inputs, reuse=True)))
+
+    def test_an_input_a_capture_a_loss_a_pause_or_a_halt_since_means_reading_again(self):
+        changes = {"input": lambda: self.state.sent_input(), "capture": lambda: self.state.completed_capture(),
+                   "loss": lambda: self.state.observed_loss(), "pause": lambda: self.session.bump_generation(),
+                   "resume": lambda: self.session.bump_generation(paused=False)}
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.reads(lambda: self.session.wait(self.inputs))
+                change()
+                self.assertTrue(any(c.startswith("dumpsys window") for c in
+                                    self.reads(lambda: self.session.wait(self.inputs, reuse=True))))
+        self.reads(lambda: self.session.wait(self.inputs))
+        self.state.halted = True
+        self.assertTrue(self.reads(lambda: self.session.wait(self.inputs, reuse=True)))
+
+    def test_a_reused_wait_still_stops(self):
+        from android.session import TaskStopped
+        self.reads(lambda: self.session.wait(self.inputs))
+        self.stopping = True
+        with android_run(), self.assertRaises(TaskStopped):
+            self.session.wait(self.inputs, reuse=True)
+
+    def test_the_input_gate_passes_reuse_to_the_session(self):
+        with patch("android.session.active_session", return_value=self.session):
+            self.reads(lambda: self.inputs.check())
+            self.assertEqual(self.reads(lambda: self.inputs.check(reuse=True)), [])
+            self.assertTrue(self.reads(lambda: self.inputs.check()))
+
+
+class CaptureReadsWithASessionTests(FreshAndroidState):
+    """With a real session: every frame still has a focus-and-process reading right before its touch reading and
+    screencap and one as the screencap completes; only the input gate's and the loop's repeats are reused."""
+
+    def test_each_frame_is_bracketed_by_fresh_focus_readings(self):
+        import numpy as np
+        from android.runtime import AndroidRuntime as Runtime
+        from android.session import AndroidSession, AndroidInput, _SESSIONS
+        log = []
+
+        class Device(FakeShellController):
+            def post_shell(self, command, timeout):
+                log.append("focus" if command.startswith("dumpsys window") else "pidof" if command.startswith("pidof")
+                           else "touch" if "dumpsys input" in command else command)
+                return super().post_shell(command, timeout)
+        controller = Device({"mCurrentFocus": FOCUS_GAME, "pidof": "4242\n__exit=0\n"})
+        controller.info = INFO
+        frames = iter([np.full((720, 1280, 3), value, np.uint8) for value in (1, 2)])
+
+        def screencap():
+            log.append("screencap")
+            return SimpleNamespace(wait=lambda: None, succeeded=True, get=lambda frame=next(frames): frame)
+        controller.post_screencap = screencap
+        _SESSIONS.clear()
+        self.addCleanup(_SESSIONS.clear)
+        context = SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=False))
+        session = AndroidSession(context)
+        session.stopped = lambda: False
+        inputs = AndroidInput(controller, lambda: False)
+        session.adapter = inputs
+        rt = Runtime.__new__(Runtime)
+        rt.controller, rt.context = controller, context
+        rt.navigation_halted, rt._focus_generation, rt._pause_generation = False, 0, 0
+        rt.invalidate_frame, rt.validate_frame = Mock(), Mock()
+        rt.observation_generation = Mock(return_value=0)
+        rt._evidence = SimpleNamespace(remember_frame=Mock())
+        rt._active_inputs = Mock(return_value=inputs)
+        rt._device_target = SimpleNamespace(touch_snapshot=lambda: (log.append("touch"), SETTLED)[1])
+        with android_run(), patch("android.runtime.active_session", return_value=session), \
+                patch("android.session.active_session", return_value=session):
+            for _ in range(2):
+                self.assertIsNotNone(rt._capture())
+        for turn in range(2):
+            at = [i for i, entry in enumerate(log) if entry == "screencap"][turn]
+            self.assertEqual(log[at - 2:at], ["focus", "touch"])  # _device_focus_ready, then the touch reading
+            self.assertEqual(log[at + 1], "focus")  # _device_focus_now as the screencap completes
+        # Per frame: the first wait (pidof twice, focus twice), the reading before, the touch reading, the reading as
+        # it completes, the wait after it and the reading after that; the input gate's and the loop's waits reused.
+        first = log[:log.index("screencap") + 1 + 6]
+        self.assertEqual(first, ["pidof", "pidof", "focus", "focus", "focus", "touch", "screencap", "focus",
+                                 "pidof", "pidof", "focus", "focus", "focus"])
+
+
 class DeviceFocusCaptureTests(FreshAndroidState):
     """Runtime keeps a frame only when the game had focus on the device right before and right after it."""
 
@@ -1432,12 +1566,13 @@ class DeviceFocusCaptureTests(FreshAndroidState):
     def test_a_frame_with_focus_before_and_after_is_kept(self):
         image, rt, inputs = self.capture([True, True, True])
         self.assertEqual(int(image[0, 0, 0]), 1)
-        self.assertEqual(inputs.check.call_args_list, [call()])  # the input gate only (old: Runtime._check_inputs)
+        # The input gate only (old: Runtime._check_inputs), an exact repeat of check_focus's wait: its readings reused.
+        self.assertEqual(inputs.check.call_args_list, [call(reuse=True)])
 
     def test_without_focus_before_it_waits_and_captures_only_then(self):
         image, rt, inputs = self.capture([False, True, True, True])
         self.assertEqual(int(image[0, 0, 0]), 1)
-        self.assertEqual(inputs.check.call_args_list, [call(), call(require_foreground=True)])
+        self.assertEqual(inputs.check.call_args_list, [call(reuse=True), call(require_foreground=True)])
         self.assertEqual(rt.controller.post_screencap.call_count, 1)
 
     def test_a_loss_observed_after_the_last_check_is_not_stamped_onto_the_frame(self):
