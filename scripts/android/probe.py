@@ -2154,8 +2154,13 @@ def paradise_label(recognize):
         text, box = re.sub(r"\s", "", str(getattr(raw, "text", "") or "")), getattr(raw, "box", None)
         if text and box is not None and len(box) == 4:
             rows.append((text, [int(v) for v in box]))
+    icon = [box for text, box in rows if len(text) <= PARADISE_ICON_CHARS and _inside(box, PARADISE_ICON)]
+    if any(not _same_block(icon[0], box) for box in icon[1:]):  # the ⇌ icon is one block (review p8-unit3-r1, 9)
+        return None, "the corner shows text other than the 乐园构想 label"
     rows = [(text, box) for text, box in rows
             if not (len(text) <= PARADISE_ICON_CHARS and _inside(box, PARADISE_ICON))]  # the ⇌ icon's own read
+    if not any(text == PARADISE_LABEL for text, _box in actions._blocks(result)):
+        return None, "the label is not read in the corner"  # a raw candidate below the threshold is no label
     if any(text != PARADISE_LABEL for text, _box in rows):
         return None, "the corner shows text other than the 乐园构想 label"
     found = []
@@ -2170,6 +2175,29 @@ def paradise_label(recognize):
     if not _inside(found[0], PARADISE_PLACE):
         return None, "the label lies outside the place upstream expects the entry"
     return found[0], None
+
+
+# The regions the 乐园构想 target's forbidden-word guard reads: the whole frame but the corner's UID row (x < 260,
+# y >= 692), as two overlapping rectangles, so that no OCR on this target ever covers that row (review p8-unit3-r1,
+# finding 1: the shared guard reads the whole 1280x720 frame).
+PARADISE_GUARD_RECTS = ([0, 0, 1280, 692], [260, 0, 1020, 720])
+
+
+def paradise_forbidden_near(recognize, box) -> str | None:
+    """pages._forbidden_near for the 乐园构想 target, read in PARADISE_GUARD_RECTS only: the first forbidden label
+    whose box comes within pages.FORBIDDEN_MARGIN of ``box``, GUARD_UNCHECKED when a read could not run, else None."""
+    pages = _android().pages
+    for rect in PARADISE_GUARD_RECTS:
+        result = recognize(pages.FORBIDDEN, {"roi": list(rect)})
+        if result is None:
+            return GUARD_UNCHECKED
+        if not getattr(result, "hit", False):
+            continue
+        for row in pages._rows(result):
+            found = [int(v) for v in getattr(row, "box", None) or []]
+            if len(found) == 4 and pages._within_margin(found, box):
+                return str(getattr(row, "text", "") or "危险按钮")
+    return None
 
 
 def in_uid_corner(box) -> bool:
@@ -2303,8 +2331,8 @@ class PageTap:
         if refusal:
             return {**result, "refused": f"on the {stage} frame: {refusal}"}
         tap, around = self._aim(target)
-        return {**result, "target": tap,
-                "guard": guard_label(m.pages._forbidden_near(recognize, around)) or task_guard}
+        near = paradise_forbidden_near if self.label == PARADISE_LABEL else m.pages._forbidden_near
+        return {**result, "target": tap, "guard": guard_label(near(recognize, around)) or task_guard}
 
     def _aim(self, target):
         """``(tap box, guard box)`` for the recognised ``target``: the target itself, except 一键收获, tapped on its

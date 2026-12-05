@@ -646,6 +646,8 @@ class FakeFrame:
             node, override = survey, None
         if node in self.failed:
             return None
+        if node == probe._android().pages.FORBIDDEN and override and "roi" in override:
+            self.rois.append(list(override["roi"]))  # a guard read limited to a region (the 乐园构想 target's)
         if node == probe._android().pages.FORBIDDEN and node not in self.rows:
             # the shared forbidden words read anywhere on the frame (the guards themselves are patched to frame.word)
             rows = [SimpleNamespace(text=self.word, box=[900, 600, 120, 40])] if self.word else []
@@ -1091,10 +1093,21 @@ class GuardedTapTests(unittest.TestCase):
         status = self.pagetap(frames, ["--text", "乐园构想"])
         self.assertEqual(status, 0, self.stderr)
         self.assertEqual(self.clicks(), [("click", 61 + 54, 637 + 17, 0)])
-        for frame in frames:  # no read reaches the UID row (y >= 692) in the corner (x < 260)
+        for frame in frames:  # no read, the forbidden-word guard's included, reaches the corner's UID row (y >= 692)
+            self.assertEqual(len(frame.rois), 3)  # the corner's read and the guard's two regions
             for x, y, w, h in frame.rois:
                 self.assertFalse(x < probe.UID_CORNER_X and y + h > 692, [x, y, w, h])
         self.assert_no_ocr_text("123456789")
+        for word, refused in (("删除", True), (None, False)):  # the guard really runs (frame.word: at [900,600])
+            with self.subTest(word=word):
+                self.out = self.root / f"guard-{word}"
+                near = ("乐园构想", [880, 590, 109, 36])  # pretend the label sits by the word, inside the read
+                with mock.patch.object(probe, "PARADISE_READ", [800, 560, 300, 140]), \
+                        mock.patch.object(probe, "PARADISE_PLACE", [800, 560, 300, 140]), \
+                        mock.patch.object(probe, "PARADISE_ICON", [0, 0, 1, 1]):
+                    status = self.pagetap([self.page(blocks=[near], word=word), self.page(blocks=[near], word=word)],
+                                          ["--text", "乐园构想"])
+                self.assertEqual(status == 0, not refused, self.stderr)
         uid = ("UID:123456789", [4, 664, 90, 14])  # UID-like digits inside the read (the real UID row is below it)
         cases = {
             "a UID in the corner": ([label, uid], [label], "decide"),
@@ -1102,6 +1115,7 @@ class GuardedTapTests(unittest.TestCase):
             "the label read twice": ([label, ("乐园构想", [140, 655, 100, 30])], [label], "decide"),
             "three characters at the icon": ([label, ("123", [15, 644, 28, 28])], [label], "decide"),
             "the icon read beyond its place": ([label, ("22", [90, 650, 28, 28])], [label], "decide"),
+            "two icon blocks": ([label, ("2", [8, 644, 14, 28]), ("2", [50, 650, 14, 28])], [label], "decide"),
             "outside upstream's place": ([("乐园构想", [10, 617, 92, 24])], [label], "decide"),
             "gone on the confirming frame": ([label], [], "confirm"),
             "a UID on the confirming frame": ([label], [label, uid], "confirm"),
@@ -1112,7 +1126,7 @@ class GuardedTapTests(unittest.TestCase):
                 status = self.pagetap([self.page(blocks=first), self.page(blocks=second)], ["--text", "乐园构想"])
                 self.assert_refused(status, stage)
                 self.assert_no_ocr_text("123456789", "UID")
-                if "UID" in name or "another label" in name or "icon" in name:
+                if "UID" in name or "another label" in name or "icon" in name and "two" not in name:
                     self.assertIn("text other than the 乐园构想 label", self.record["outcome"])
         for title in ("奇迹之旅 7/300", "乐园构想"):  # only on the page titled exactly 奇迹之旅
             with self.subTest(title=title):
@@ -1134,6 +1148,9 @@ class GuardedTapTests(unittest.TestCase):
             return lambda node, override=None: SimpleNamespace(
                 hit=True, box=hit.box, best_result=hit, filtered_results=[hit], all_results=[hit, *raw])
         self.assertEqual(probe.paradise_label(recognize([]))[0], hit.box)
+        faint_label = lambda node, override=None: SimpleNamespace(  # noqa: E731 - the label only below the threshold
+            hit=False, box=None, best_result=None, filtered_results=[], all_results=[hit])
+        self.assertIsNone(probe.paradise_label(faint_label)[0])
         faint_uid = SimpleNamespace(text="UID:123456789", box=[2, 672, 88, 12], score=.2)
         box, why = probe.paradise_label(recognize([faint_uid]))
         self.assertIsNone(box)

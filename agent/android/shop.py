@@ -614,6 +614,8 @@ def read_card(recognize, name, title_box):
         state = "not_free"
     elif impossible:  # e.g. 「本周限购1/0」: a misread, which says nothing either way
         state = "unknown"
+    elif sold and counter is not None and counter[0] >= 1:  # the pill and a counter left: they contradict (review
+        state = "unknown"  # p8-unit3-r1, finding 8: one such read must not clear a claim's record)
     elif sold or (counter is not None and counter[0] == 0):
         state = "sold_out"
     elif counter is not None and counter[0] >= 1:
@@ -1028,13 +1030,29 @@ def clear_landed(rt, told, name) -> None:
         PendingGift(data_root(), told).clear(key, when=lambda: not is_stopped(rt) and told.valid(rt))
 
 
-def detail_rows(recognize):
+def detail_rows(recognize, raw=False):
     """Every text row read on the whole frame, ``(text without whitespace, box)``, or None when the read could not
-    run."""
+    run; with ``raw`` the candidates below the hit threshold too (all_results: for the danger words, review
+    p8-unit3-r1, finding 5)."""
     result = recognize(DETAIL_TEXT)
     if result is None:
         return None
-    return [(re.sub(r"\s", "", text), box) for text, box in _rows(result)]
+    rows = [(re.sub(r"\s", "", text), box) for text, box in _rows(result)]
+    if raw:
+        for row in getattr(result, "all_results", None) or []:
+            box = getattr(row, "box", None)
+            if box is not None and len(box) == 4:
+                rows.append((re.sub(r"\s", "", str(getattr(row, "text", "") or "")), [int(v) for v in box]))
+    return rows
+
+
+def detail_refused(recognize) -> bool:
+    """A 商品详情 frame that says the item is no free gift whatever else it reads: a DETAIL_DANGER word on any row,
+    raw candidates included, or a 合计 row that is not exactly 「合计0」. Such a frame stops at once, never waited past
+    (review p8-unit3-r1, finding 4)."""
+    rows = detail_rows(recognize, raw=True)
+    return rows is None or any(DETAIL_DANGER.search(text) or (text.startswith("合计") and not TOTAL_ZERO.fullmatch(text))
+                               for text, _box in rows)
 
 
 def _below(box, other) -> bool:
@@ -1051,7 +1069,7 @@ def detail_confirm(screen, recognize, name):
     if screen is None or screen.kind in ("hud", "quit_dialog") or mailbox.layer_seen(recognize):
         return None
     rows = detail_rows(recognize)
-    if not rows or any(DETAIL_DANGER.search(text) for text, _box in rows):
+    if not rows or detail_refused(recognize):
         return None
     titles = [box for text, box in rows if text == DETAIL_TITLE]
     if len(titles) != 1:
@@ -1136,6 +1154,9 @@ def wait_detail(rt, name):
             if detail_confirm(screen, recognize, name) is not None:
                 return frame
             if detail_started(recognize):
+                if detail_refused(recognize):
+                    raise Stop(f"「{name}」的商品详情上有价格或购买的字样（或合计不是 0），没有点「确认」；弹窗还开着，"
+                               "请手动关掉", [frame])
                 if late:
                     raise Stop(f"「{name}」的商品详情和上游电脑版读到的不一样（手机上还没见过这个画面），没有点「确认」；"
                                "弹窗还开着，请手动关掉", [frame])
@@ -1232,7 +1253,10 @@ def claim_gift(rt, frame, name, told):
     pending.mark(key)  # before the tap: a record that cannot be written sends nothing
     before = sent_inputs()
     try:
-        sent = pages.tap_on_layer(rt, f"「{name}」的商品详情", accept, point, locate=locate)
+        # The guard around the whole 确认 box as read on each tap frame, not around the first point (review
+        # p8-unit3-r1, finding 7: the tap goes to the point located on the confirming frame).
+        sent = pages.tap_on_layer(rt, f"「{name}」的商品详情", accept, point, locate=locate, guard=lambda s, r: (
+            pages._forbidden_near(r, detail_confirm(s, r, name) or [point[0], point[1], 1, 1])))
     except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
         claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(key))
         raise
@@ -1241,7 +1265,8 @@ def claim_gift(rt, frame, name, told):
         return None
     if is_stopped(rt):
         return None
-    frame, recognize = after_claim(rt, name, told)
+    after = after_claim(rt, name, told)  # None or (None, None) when the run stopped (review p8-unit3-r1, finding 3)
+    frame, recognize = after if after else (None, None)
     if frame is None:
         return None
     for again in (False, True):

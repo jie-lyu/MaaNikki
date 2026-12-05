@@ -293,6 +293,7 @@ def _play(game):
                          _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
                          diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.action)
     rt.log = rt.logs.append
+    game.rt = rt
     # pages.tap_shortcut captures its confirming frame without reading the screen: the next scripted frame, recognised
     # by its own recogniser (its screen is not looked at).
     captured = []
@@ -635,10 +636,10 @@ class ClaimGame(Game):
         self.rows = list(rows) if rows is not None else [detail_rows(claim)]
         self.forbidden_detail, self.recorded, self.root = list(forbidden_detail), None, None
 
-    def recognize(self, node, override=None):
+    def recognize(self, node, override=None, rows=None):
         if self.where == "detail":
             if node == shop.DETAIL_TEXT:
-                rows = self.rows[0] if len(self.rows) == 1 else self.rows.pop(0)
+                rows = rows if rows is not None else self.rows[0]
                 return result(row(text, box) for text, box in rows)
             if node == pages.FORBIDDEN:
                 return result(self.forbidden_detail)
@@ -661,6 +662,10 @@ class ClaimGame(Game):
             return self.screens[len(self.touches) + self.shortcuts].pop(0)
         if self.where in ("detail", "layer"):
             frame = LAYER_FRAME.copy()
+            if self.where == "detail":  # one entry of ``rows`` per frame shown, the last one kept
+                rows = self.rows[0] if len(self.rows) == 1 else self.rows.pop(0)
+                return Screen("unknown", reason="认不出当前画面"), frame, \
+                    lambda node, override=None: self.recognize(node, override, rows)
             return Screen("unknown", reason="认不出当前画面"), frame, self.recognize
         return super().screen_now(rt)
 
@@ -778,6 +783,54 @@ class ClaimTests(unittest.TestCase):
                 self.assertEqual(left, set())  # nothing recorded: nothing sent
                 self.assertEqual(len(stop_diagnostics(rt)), 1)
                 self.assertTrue(any("没有点「确认」" in line or "没有出现商品详情" in line for line in rt.logs), rt.logs)
+
+    def test_a_detail_frame_with_a_price_stops_at_once_even_if_later_frames_read_free(self):
+        priced = detail_rows("芳馨赠礼", lambda rows: [("合计 60", b) if t == "合计 0" else (t, b) for t, b in rows])
+        game = ClaimGame(claimable_week(), "芳馨赠礼", rows=[priced, detail_rows("芳馨赠礼")])
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("confirm", game.touches)
+        self.assertTrue(any("合计不是 0" in line for line in rt.logs), rt.logs)
+
+    def test_a_purchase_word_among_the_raw_candidates_refuses(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        plain = game.recognize
+
+        def recognize(node, override=None, rows=None):
+            found = plain(node, override, rows)
+            if game.where == "detail" and node == shop.DETAIL_TEXT:
+                found.all_results = [row("购买", [900, 300, 60, 30])]
+            return found
+        game.recognize = recognize
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("confirm", game.touches)
+
+    def test_the_confirm_guard_follows_the_button_where_each_frame_reads_it(self):
+        moved = detail_rows("芳馨赠礼", lambda rows: [("确认", [618, 515, 60, 30]) if t == "确认" else (t, b)
+                                                       for t, b in rows])
+        # the button 8 px right on the deciding and confirming frames; a forbidden word 40 px right of the moved box
+        game = ClaimGame(claimable_week(), "芳馨赠礼", rows=[detail_rows("芳馨赠礼")] * 2 + [moved],
+                         forbidden_detail=[row("删除", [716, 515, 40, 30])])
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("confirm", game.touches)
+        self.assertEqual(left, set())
+
+    def test_a_stop_while_waiting_after_the_confirm_reports_nothing_and_keeps_the_record(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        shown = game.screen_now
+
+        def screen_now(rt):  # the stop lands while after_claim waits on the reward layer
+            frame = shown(rt)
+            if game.where == "layer":
+                game.rt.stopped = True
+            return frame
+        game.screen_now = screen_now
+        outcome, rt, left = self.run_claim(game)
+        self.assertEqual(game.touches[-1], "confirm")  # nothing after it, not even the layer's close
+        self.assertFalse(outcome)
+        self.assertEqual(left, {"fangxin"})
 
     def test_a_confirming_frame_that_does_not_read_whole_sends_nothing_and_takes_the_record_back(self):
         broken = detail_rows("芳馨赠礼", lambda rows: rows[:-1])  # 确认 no longer read
@@ -1421,7 +1474,9 @@ class CardTests(unittest.TestCase):
     def test_states(self):
         self.assertEqual(self.read(gift(0, 839)).state, "sold_out")
         self.assertEqual(self.read(gift(0, 839, pill=False, counter="本周限购1/1")).state, "claimable")
-        self.assertEqual(self.read(gift(0, 839, pill=True, counter="本周限购1/1")).state, "sold_out")
+        # the pill with a counter left contradict each other: unknown, so one such read never clears a claim record
+        self.assertEqual(self.read(gift(0, 839, pill=True, counter="本周限购1/1")).state, "unknown")
+        self.assertEqual(self.read(gift(0, 839, pill=True, counter="")).state, "sold_out")  # the pill alone
         self.assertEqual(self.read(gift(0, 839, pill=False, counter="")).state, "unknown")
         self.assertEqual(self.read(gift(0, 839, band="7260", pill=False, counter="本周限购10/10")).state, "not_free")
         self.assertEqual(self.read(gift(0, 839)).limit, (0, 1))
