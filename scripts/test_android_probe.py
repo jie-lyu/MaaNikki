@@ -1453,6 +1453,14 @@ class GuardedTapTests(unittest.TestCase):
             "商城 beneath": (dict(rows={probe._android().actions.PAGE_TITLE: [("商城", [94, 25, 80, 33])]}),
                            "another page's title"),
             "title check failed": (dict(failed={probe._android().actions.PAGE_TITLE}), "page title check could not run"),
+            # Codex p8-probe-r2-narrow, 3: a second title row beneath (the best one being the over page's)
+            "a second title row": (dict(kind="unknown", rows={probe._android().actions.PAGE_TITLE: [
+                ("祝福闪光幻境", [94, 25, 160, 33]), ("商城", [270, 25, 60, 33])]}), "another page's title"),
+            # Codex p8-probe-r2-narrow, 5: one 确认 read at two boxes, the smaller one 93 px from the point
+            "确认 read again closer": (dict(confirm=[610, 520, 230, 40], blocks=[("确认", [597, 525, 40, 30])]),
+                                     "within 100 px"),
+            # Codex p8-probe-r2-narrow, 6: 取消 at the edge of the unread UID corner
+            "取消 by the UID corner": (dict(cancel=[262, 668, 60, 26], confirm=[500, 668, 60, 26]), "UID corner"),
             "not on one row": (dict(confirm=[760, 600, 120, 40]), "not on one row"),
             "确认 within 100 px": (dict(confirm=[590, 520, 120, 40]), "within 100 px"),
             "another page": (dict(kind="page", title="幻境挑战"), "recognised as a page"),
@@ -1485,8 +1493,11 @@ class GuardedTapTests(unittest.TestCase):
             "spaced 确 认 near": (dict(blocks=[("确 认", right)]), "a dialog's button"),
             "spaced 开始 挑战 near": (dict(blocks=[("开始 挑战", right)]), ("guard", probe.REALM_GUARD)),
             "补充能量 near": (dict(blocks=[("补充能量", right)]), ("guard", probe.REALM_GUARD)),
+            # the 3.0 calendar's refill timer is no control, but only as the whole row
+            "恢复 with more text": (dict(blocks=[("10:49:12后全部恢复体力", right)]), ("guard", probe.REALM_GUARD)),
             # Codex p8-probe-r1, 2 and 4
             "nothing read but the label's own crop": (dict(blocks=(), label=None), "label is not read"),
+            "the label by the UID corner": (dict(label=[262, 668, 110, 30]), {"decide": "UID corner", "confirm": "moved"}),
             "a dialog open (取消 and 确认)": (dict(blocks=[("取消", [440, 400, 120, 40]), ("确认", [720, 400, 120, 40])]),
                                           "a dialog's button"),
             "a 确定 alone": (dict(blocks=[("确定", [440, 400, 120, 40])]), "a dialog's button"),
@@ -1524,7 +1535,8 @@ class GuardedTapTests(unittest.TestCase):
                 ("clear", [], None),
                 ("开始挑战 near", [("开始挑战", [830, 640, 110, 30])], probe.REALM_GUARD),  # 20 px right of it
                 ("确认挑战 near", [("确认挑战", [700, 690, 100, 24])], probe.REALM_GUARD),
-                ("开始挑战 far", [("开始挑战", [300, 640, 110, 30])], None)):
+                ("开始挑战 far", [("开始挑战", [300, 640, 110, 30])], None),
+                ("the refill timer right above (game 3.0 calendar)", [("10:49:12后全部恢复", [700, 607, 204, 27])], None)):
             with self.subTest(case=name):
                 self.out = self.root / f"realm-label-{name}"
                 frame = self.page(title="祝福闪光幻境", blocks=[("快速挑战", label), *blocks])

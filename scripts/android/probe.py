@@ -1311,6 +1311,9 @@ SURVEY_LABELS = {
 REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "快速挑战"})
 REALM_DANGER = re.compile("挑战|确认|确定|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
 REALM_GUARD = "REALM_DANGER"
+# A row that holds a REALM_DANGER word but is no control: the 活跃能量 refill timer the game 3.0 calendar shows right
+# above its realm card (「10:49:12后全部恢复」, 2026-12-01 frames), matched as the whole row only.
+REALM_INERT = re.compile(r"^\d{1,2}:\d{2}:\d{2}后全部恢复$")
 # layertap --realm-cancel: the quick challenge dialog's 取消 (upstream MaaNikki_Bless_Cancel, left of 确认 on PC),
 # tapped only when, among all rows read on the whole frame, exactly one holds 取消 and is exactly 「取消」 and exactly
 # one holds 确认 or 确定 and is exactly one of them, on one row, the confirmation's box at least REALM_CONFIRM_CLEAR px
@@ -1465,10 +1468,13 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     return None, None
 
 
-def frame_rows(recognize) -> list | None:
+def frame_rows(recognize, boxes: bool = False) -> list | None:
     """Every text row read on the whole frame minus the UID corner (ocr_rects, as find_label reads: the generic text
-    OCR with no expected of its own, a row read in two overlapping regions counted once, the larger box kept), each
-    ``(text without whitespace, box)``; None when a read could not run. The texts stay in memory only."""
+    OCR with no expected of its own), each ``(text without whitespace, box)`` with the larger box of a row read in two
+    overlapping regions (the same text in the same place: another text is another row, even overlapping, so a spaced
+    确 认 inside 取消's box is a second row); with ``boxes`` each ``(text, box, every box it was read at)``, for the
+    checks that must hold against every observed box (a clearance, a margin). None when a read could not run. The texts
+    stay in memory only."""
     actions = _android().actions
     rows = []
     for rect in ocr_rects():
@@ -1478,24 +1484,40 @@ def frame_rows(recognize) -> list | None:
         for text, box in actions._blocks(result):
             if in_uid_corner(box):
                 continue
-            # one row read in two overlapping regions: the same text in the same place (another text is another row,
-            # even overlapping: a spaced 确 认 inside 取消's box is a second row)
-            same = next((index for index, (seen_text, seen) in enumerate(rows)
+            same = next((index for index, (seen_text, seen, _all) in enumerate(rows)
                          if seen_text == text and _same_block(seen, box)), None)
             if same is None:
-                rows.append((text, box))
-            elif box[2] * box[3] > rows[same][1][2] * rows[same][1][3]:
-                rows[same] = (text, box)
-    return rows
+                rows.append((text, box, [box]))
+                continue
+            seen_text, seen, every = rows[same]
+            every.append(box)
+            if box[2] * box[3] > seen[2] * seen[3]:
+                rows[same] = (text, box, every)
+    return rows if boxes else [(text, box) for text, box, _all in rows]
 
 
 def danger_near(rows, around, own=None, label=None) -> bool:
     """A row within pages.FORBIDDEN_MARGIN of ``around`` holding a REALM_DANGER word, other than ``own`` (the target's
-    own row: exactly ``label`` in its own place, own_row)."""
+    own row: exactly ``label`` in its own place, own_row) and other than a REALM_INERT row (the refill timer). ``rows``
+    may carry every observed box of a row (frame_rows(boxes=True)): each counts."""
     pages = _android().pages
     pattern = None if label is None else "^" + re.escape(label) + "$"
-    return any(pages._within_margin(box, around) and REALM_DANGER.search(text)
-               and not (own is not None and own_row(text, box, pattern, own)) for text, box in rows)
+    for row in rows:
+        text, every = row[0], (row[2] if len(row) > 2 else [row[1]])
+        if not REALM_DANGER.search(text) or REALM_INERT.match(text):
+            continue
+        for box in every:
+            if pages._within_margin(box, around) and not (own is not None and own_row(text, box, pattern, own)):
+                return True
+    return False
+
+
+def near_uid_corner(box) -> bool:
+    """Whether ``box`` lies within pages.FORBIDDEN_MARGIN of the UID corner that is never read: a label there may be
+    the readable part of a longer one (「确认取消」 cut to 「取消」), and its surroundings cannot all be checked."""
+    margin = _android().pages.FORBIDDEN_MARGIN
+    x, y, w, h = box
+    return x < UID_CORNER_X + margin and y + h > UID_CORNER_Y - margin
 
 
 def realm_check(recognize, label, target) -> tuple[str | None, str | None]:
@@ -1507,13 +1529,15 @@ def realm_check(recognize, label, target) -> tuple[str | None, str | None]:
     m = _android()
     if m.dig.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
-    rows = frame_rows(recognize)
+    rows = frame_rows(recognize, boxes=True)
     if rows is None:
         return "the whole-frame text check could not run", None
     if not rows:
         return "the whole-frame text check read nothing (taken as a failed read)", None
-    if any(DIALOG_BUTTON.match(text) for text, _box in rows):
+    if any(DIALOG_BUTTON.match(row[0]) for row in rows):
         return "a dialog's button is read on the frame (a dialog is open)", None
+    if near_uid_corner(target):
+        return "the label lies at the edge of the unread UID corner", None
     return (None, REALM_GUARD) if danger_near(rows, target, target, label) else (None, None)
 
 
@@ -1682,7 +1706,8 @@ def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = N
         title = recognize(a.PAGE_TITLE)
         if title is None:
             return "the page title check could not run"
-        if a._hit(title) and re.sub(r"\s", "", a._text(title)) != re.sub(r"\s", "", over):
+        wanted = re.sub(r"\s", "", over)
+        if any(text != wanted for text, _box in a._blocks(title)):  # every row read there, not only the best one
             return "another page's title is read beneath the layer"
     seen = a.duplicate_login(recognize)
     if seen is None:
@@ -1751,26 +1776,31 @@ def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str |
         return None, foreign, None
     if m.dig.layer_evidence(recognize):
         return None, "a reward layer is read on the frame (or its check could not run)", None
-    rows = frame_rows(recognize)
+    rows = frame_rows(recognize, boxes=True)
     if rows is None:
         return None, "the whole-frame text check could not run", None
     if not rows:
         return None, "the whole-frame text check read nothing (taken as a failed read)", None
-    cancels = [(text, box) for text, box in rows if "取消" in text]
-    confirms = [(text, box) for text, box in rows if "确认" in text or "确定" in text]
+    cancels = [row for row in rows if "取消" in row[0]]
+    confirms = [row for row in rows if "确认" in row[0] or "确定" in row[0]]
     if len(cancels) != 1 or cancels[0][0] != "取消":
         return None, f"the cancel button is read {len(cancels)} times or not alone in its row", None
     if len(confirms) != 1 or confirms[0][0] not in ("确认", "确定"):
         return None, f"the confirm button is read {len(confirms)} times or not alone in its row", None
-    cancel, confirm = cancels[0][1], confirms[0][1]
+    cancel = cancels[0][1]
+    if any(near_uid_corner(box) for box in cancels[0][2]):
+        return None, "the cancel button lies at the edge of the unread UID corner", None
     point = m.touch_point(cancel)
-    if abs(point[1] - m.touch_point(confirm)[1]) >= CHOICE_ROW_DY:
-        return None, "the cancel and confirm buttons are not on one row", None
-    if _box_distance(point, confirm) < REALM_CONFIRM_CLEAR:
-        return None, f"the confirm button lies within {REALM_CONFIRM_CLEAR} px of the tap point", None
-    guard = guard_label(m.pages._forbidden_near(recognize, cancel))
-    if not guard and danger_near(rows, cancel):
-        guard = REALM_GUARD
+    for confirm in confirms[0][2]:  # every box the confirmation was read at
+        if abs(point[1] - m.touch_point(confirm)[1]) >= CHOICE_ROW_DY:
+            return None, "the cancel and confirm buttons are not on one row", None
+        if _box_distance(point, confirm) < REALM_CONFIRM_CLEAR:
+            return None, f"the confirm button lies within {REALM_CONFIRM_CLEAR} px of the tap point", None
+    guard = None
+    for box in cancels[0][2]:
+        guard = guard or guard_label(m.pages._forbidden_near(recognize, box))
+        if not guard and danger_near(rows, box):
+            guard = REALM_GUARD
     return cancel, None, guard
 
 
