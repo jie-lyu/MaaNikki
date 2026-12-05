@@ -26,7 +26,8 @@ expected one stops with its frame saved; nothing in the panel is ever tapped but
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+import math
 import re
 import time
 
@@ -224,22 +225,28 @@ class TreeRun:
     def at_hub(self, hub):
         """Case (B) (orchestrator 2026-12-06 00:40): the character already at 无界枢纽: a fresh open-world frame (the
         walker's classes) with a reliable minimap fix hinted with the hub's point within move.LINK_RADIUS_U of it, on
-        the 星海 reader. Nothing is sent. The fix, else None."""
+        the 星海 reader. Nothing is sent. ``(fix, frame)``, else None. A frame the walker would stop on ("other": a
+        stop screen such as 「重复登录提醒」, a dialog, a page) stops here with that frame (unit 1+2 review, finding 1:
+        it must not fall through to the teleport branch and be forgotten if it clears)."""
         from android.move import LINK_RADIUS_U, MOVE_KINDS, TRACK_SEARCH, _distance
-        from android.teleport import STARSEA_MAP
+        from android.teleport import STARSEA_MAP, Stop
         from navigation.models import NavigationError
         reader = self.map.reader
         if getattr(reader, "map_id", None) != STARSEA_MAP:
             return None
         obs = self.map.io.observe()
-        if obs is None or obs.kind not in MOVE_KINDS:
+        if obs is None:
+            return None
+        if obs.kind == "other":
+            raise Stop(f"晶树任务开始时的画面不是可以开始的大世界：{obs.reason or '认不出的画面'}；什么都没有发", [obs.frame])
+        if obs.kind not in MOVE_KINDS:
             return None
         point = (float(hub["x"]), float(hub["y"]))
         try:
             fix = reader.fix(obs.frame, point, TRACK_SEARCH)
         except NavigationError:
             return None
-        return fix if fix.reliable and _distance((fix.x, fix.y), point) <= LINK_RADIUS_U else None
+        return (fix, obs.frame) if fix.reliable and _distance((fix.x, fix.y), point) <= LINK_RADIUS_U else None
 
     def open_in_place(self, hub):
         """Case (B): the map opened from the hub with the map not known (the minimap tap on the account's record,
@@ -311,7 +318,8 @@ class TreeRun:
 
     # -- walking and the bell --
 
-    def walk(self, route, hint, label):
+    def walk(self, route, hint, label, goals=None):
+        """``goals``: the route's own goals unless given (case (B): approach_goals)."""
         from android.move import Walker, route_goals
         from android.paths import android_output_dir
         from android.teleport import announce
@@ -321,20 +329,28 @@ class TreeRun:
         io.record("start", {"route": route.id, "hint": list(hint), "start_radius": route.start_radius,
                             "timeout": route.timeout}, None)
         walker = Walker(io, self.base.reader, allow_jump=False, map_id=route.map_id)
-        result = walker.walk(route_goals(route), hint, route.timeout, start_radius=route.start_radius)
+        result = walker.walk(goals or route_goals(route), hint, route.timeout, start_radius=route.start_radius)
         io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
                              "attempted": result.attempted, "confirmed": result.confirmed}, None)
         announce(self.rt, f"{label}：{result.message}（发出 {result.attempted} 步，完成 {result.confirmed} 步）")
         return result
 
     def run(self, mode) -> bool:
-        from android.teleport import announce, say, stopping
+        from android.teleport import Stop, announce, say, stopping
         cr = _crystal_route()
         approach, loop = self.routes()
         hub = cr.checkpoint(cr.HUB)
         if not self.base.identify_account():
             return False
-        in_place = hub if self.at_hub(hub) is not None else None  # case (B): no teleport onto the point stood on
+        found = self.at_hub(hub)  # case (B): no teleport onto the point stood on
+        in_place = hub if found is not None else None
+        start, goals = (hub["x"], hub["y"]), None
+        if found is not None:
+            fix, frame = found
+            start = (fix.x, fix.y)
+            goals = approach_goals(approach, start)  # checked before any tap: a walk the walker would refuse
+            if goals is None:
+                raise Stop(OFF_ROUTE, [frame])
         if in_place is None and self.map.transport(hub) is None:
             return False
         observed = self.observe(approach, look=mode == "look", in_place=in_place)
@@ -359,7 +375,7 @@ class TreeRun:
             announce(self.rt, "这个账号今天已经按过一次铃（本工具每个账号每天最多按一次），没有再按，也就没有去绕树；"
                               "树上的结晶留到明天，或者手动摇铃后绕树捡。")
             return not stopping(self.rt)
-        walked = self.walk(approach, (hub["x"], hub["y"]), "前往星忆晶树")
+        walked = self.walk(approach, start, "前往星忆晶树", goals)
         if not walked.ok:
             return False
         end = approach.points[-1]
@@ -375,7 +391,7 @@ class TreeRun:
             self.keep_look("bell-after", after)
         if not self.rt.pause(AFTER_BELL_PAUSE):
             return False
-        if mode == "walk" and not lap_allowed(datetime.now()):
+        if mode == "walk" and not lap_allowed(datetime.now(timezone.utc)):
             announce(self.rt, "开发验证：已过 02:00，不再绕树，停在前往路线终点。")
             return not stopping(self.rt)
         say(self.rt, "正在绕树收集落地结晶。")
@@ -389,11 +405,45 @@ class TreeRun:
 
 
 WALK_MESSAGE = "开发验证（tree=walk）：不论读数，走前往路线，在终点按铃一次（这个账号今天没按过时），02:00 之前再绕树一圈。"
-WALK_LAP_UNTIL_HOUR = 2  # the lap of tree=walk only before 02:00 (orchestrator 2026-12-06 00:55)
+# The lap of tree=walk only before 02:00 on 2026-12-06 JST, the verification session the orchestrator approved at
+# 00:55 that night; an absolute time (unit 1+2 review, finding 3: an hour-of-day window reopened at noon).
+WALK_LAP_UNTIL = datetime(2026, 12, 6, 2, 0, tzinfo=timezone(timedelta(hours=9)))
 
 
 def lap_allowed(now) -> bool:
-    return not (WALK_LAP_UNTIL_HOUR <= now.hour < 12)
+    """``now`` an aware datetime; a naive one is refused (no lap)."""
+    return now.tzinfo is not None and now < WALK_LAP_UNTIL
+
+
+OFF_ROUTE = ("角色在无界枢纽附近（10 单位以内），但不在前往晶树的路线附近：从这里传送不了（地图上角色的标记会盖住枢纽的传送点），"
+             "也走不上路线。请把角色移到枢纽的传送点上或路线上，或者离开枢纽 10 单位以外，再开始。什么都没有发。")
+
+
+def approach_goals(route, here):
+    """Case (B)'s walk of the approach route from ``here`` (the hub fix; unit 1+2 review, finding 2: a stop on the
+    approach 6-10 units from the hub left every restart refused by the walker after the map taps). The route's own
+    goals when ``here`` lies within its start radius of the first point (as the walker checks); otherwise, when
+    ``here`` lies within the start radius of a segment of the route, a first goal at the nearest point of that
+    segment (the same straight walk of at most the start radius the route's own start allows) followed by the
+    route from the segment's end; else None (nothing is tapped or walked)."""
+    from android.move import Goal, route_goals
+    goals = route_goals(route)
+    radius = route.start_radius
+    if math.dist(here, (goals[0].x, goals[0].y)) <= radius:
+        return goals
+    best = None
+    for index in range(len(goals) - 1):
+        (ax, ay), (bx, by) = (goals[index].x, goals[index].y), (goals[index + 1].x, goals[index + 1].y)
+        length = (bx - ax) ** 2 + (by - ay) ** 2
+        t = 0.0 if not length else max(0.0, min(1.0, ((here[0] - ax) * (bx - ax) + (here[1] - ay) * (by - ay)) / length))
+        point = (ax + t * (bx - ax), ay + t * (by - ay))
+        gap = math.dist(here, point)
+        if gap <= radius and (best is None or gap < best[0]):
+            best = (gap, index, point)
+    if best is None:
+        return None
+    _gap, index, point = best
+    return [Goal(point[0], point[1], goals[index + 1].radius)] + goals[index + 1:]
 
 
 def crystal_route_hub():

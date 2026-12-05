@@ -2,6 +2,7 @@
 lines), upstream's quick-mode plan, and the flow's decisions with the map, the bell and the walks stubbed."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -14,6 +15,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from android import crystal_route, crystal_tree  # noqa: E402
 from android.crystal_tree import counter, panel_lines, plan, tree_panel  # noqa: E402
+
+# case (B)'s at_hub result: a fix 2 units east of 无界枢纽, and its frame
+AT_HUB = (SimpleNamespace(x=836.327, y=1019.073), "frame")
 
 
 def rows(*items):
@@ -152,14 +156,17 @@ class FlowTests(unittest.TestCase):
                                    await_hud=lambda what, seconds: calls.append("hud") or object())
         outcomes = iter(walks)
 
-        def walk(route, hint, label):
+        def walk(route, hint, label, goals=None):
             calls.append(("walk", route.id))
+            walked.append((route.id, hint, goals))
             return SimpleNamespace(ok=next(outcomes))
+        walked = self.walked = []
 
         def observe(approach, look=False, in_place=None):
             calls.append(("observe", look) if in_place is None else ("observe in place", look, in_place["name"]))
             return observed
         real_routes = tree.routes
+        self.calls_before_stop = calls
         with patch("android.paths.RESOURCE_ROOT", ROOT), patch.object(tree, "walk", side_effect=walk), \
                 patch.object(tree, "observe", side_effect=observe), \
                 patch.object(tree, "at_hub", side_effect=lambda hub: at_hub), \
@@ -201,12 +208,12 @@ class FlowTests(unittest.TestCase):
 
     def test_the_dev_walk_walks_rings_and_laps_whatever_the_counts(self):
         # orchestrator 2026-12-06 00:55: a verification run (tree=walk), not the product's behaviour (quick mode)
-        result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=object())
+        result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=AT_HUB)
         self.assertTrue(result, rt.logs)
         self.assertEqual(calls, ["identify", ("observe in place", False, "无界枢纽"), ("walk", "xinghai_crystal_tree"),
                                  ("keep", "bell-before"), ("ring", "星忆晶树", 853.15, 1010.25), "hud",
                                  ("keep", "bell-after"), ("walk", "xinghai_crystal_tree_loop")])
-        result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=object(), lap=False)
+        result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=AT_HUB, lap=False)
         self.assertTrue(result, rt.logs)
         self.assertNotIn(("walk", "xinghai_crystal_tree_loop"), calls)  # after 02:00: no lap
         # the bell attempt already recorded today: no press, no walk (as collect)
@@ -216,18 +223,49 @@ class FlowTests(unittest.TestCase):
         result, rt, calls = self.run_tree("collect", ("counts", {"stored": 0, "ready": 0}))
         self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
 
-    def test_the_lap_hours(self):
-        from datetime import datetime
-        self.assertTrue(crystal_tree.lap_allowed(datetime(2026, 12, 6, 1, 59)))
-        self.assertFalse(crystal_tree.lap_allowed(datetime(2026, 12, 6, 2, 0)))
-        self.assertTrue(crystal_tree.lap_allowed(datetime(2026, 12, 6, 12, 0)))
+    def test_the_lap_only_before_02_00_on_the_verification_night(self):
+        # review finding 3: an hour-of-day window reopened the lap at noon; the approval was for that night only
+        from datetime import datetime, timedelta, timezone
+        jst = timezone(timedelta(hours=9))
+        self.assertTrue(crystal_tree.lap_allowed(datetime(2026, 12, 6, 1, 59, tzinfo=jst)))
+        self.assertTrue(crystal_tree.lap_allowed(datetime(2026, 12, 5, 16, 59, tzinfo=timezone.utc)))
+        for refused in (datetime(2026, 12, 6, 2, 0, tzinfo=jst), datetime(2026, 12, 6, 12, 0, tzinfo=jst),
+                        datetime(2026, 12, 7, 1, 0, tzinfo=jst), datetime(2026, 12, 6, 1, 0)):  # naive: refused
+            self.assertFalse(crystal_tree.lap_allowed(refused), refused)
 
     def test_at_the_hub_already_no_teleport_case_b(self):
         # orchestrator 2026-12-06 00:40 (case (B)): the character's marker covers the hub's own pillar on the map
-        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 20, "ready": 12}), at_hub=object())
+        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 20, "ready": 12}), at_hub=AT_HUB)
         self.assertTrue(result, rt.logs)
         self.assertEqual(calls[:2], ["identify", ("observe in place", False, "无界枢纽")])
         self.assertNotIn(("teleport", "无界枢纽"), calls)
+        _route, hint, goals = self.walked[0]
+        self.assertEqual(hint, (836.327, 1019.073))  # from the fix, with the route's own goals from point 0
+        self.assertEqual(((goals[0].x, goals[0].y), len(goals)), ((834.33, 1019.07), 11))
+
+    def test_case_b_on_the_approach_rejoins_the_route_and_off_it_refuses_before_any_tap(self):
+        # review finding 2: stopped on the approach 6-10 units from the hub, a restart passed case (B) and the
+        # walker refused after the map taps (the route's start radius is 6); the first segment runs 20.8 units east
+        hub, first = (834.327, 1019.073), (853.15, 1010.25)
+        along = 8 / math.dist(hub, first)
+        on_route = (hub[0] + along * (first[0] - hub[0]), hub[1] + along * (first[1] - hub[1]))
+        found = (SimpleNamespace(x=on_route[0], y=on_route[1]), "frame")
+        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 20, "ready": 12}), at_hub=found)
+        self.assertTrue(result, rt.logs)
+        route, hint, goals = self.walked[0]
+        self.assertEqual((route, hint), ("xinghai_crystal_tree", on_route))
+        self.assertLess(math.dist((goals[0].x, goals[0].y), on_route), .01)  # on the segment where it stands (route point 0 is rounded)
+        self.assertEqual([(g.x, g.y) for g in goals[1:3]], [(853.15, 1010.25), (856.5, 1009.65)])
+        self.assertEqual(len(goals), 11)  # the projection, then points 1-10
+        for off in ((hub[0] - 8, hub[1]), (hub[0], hub[1] + 8.5)):  # 8 units west, 8.5 south: beyond 6 of the route
+            with self.subTest(off=off):
+                from android.teleport import Stop
+                with self.assertRaises(Stop) as caught:
+                    self.run_tree("collect", ("counts", {"stored": 20, "ready": 12}),
+                                  at_hub=(SimpleNamespace(x=off[0], y=off[1]), "frame"))
+                self.assertEqual(caught.exception.frames, ["frame"])
+                self.assertIn("什么都没有发", str(caught.exception))
+                self.assertEqual(self.calls_before_stop, ["identify"])  # no map tap, no teleport, no walk
 
     def test_look_reads_and_stops_there(self):
         result, rt, calls = self.run_tree("look", ("counts", {"stored": 1, "ready": 40}))
@@ -277,12 +315,27 @@ class CaseBTests(unittest.TestCase):
         return SimpleNamespace(x=834.327 + dx, y=1019.073, reliable=reliable)
 
     def test_at_hub_needs_a_confident_hinted_fix_within_10_units_on_starsea(self):
-        self.assertIsNotNone(self.tree_with(fix=self.good()).at_hub(self.HUB))
+        fix = self.good()
+        self.assertEqual(self.tree_with(fix=fix).at_hub(self.HUB)[0], fix)
         self.assertIsNotNone(self.tree_with(kind="hud_prompt", fix=self.good(9.9)).at_hub(self.HUB))
         for tree in (self.tree_with(fix=self.good(10.1)), self.tree_with(fix=self.good(reliable=False)),
-                     self.tree_with(kind="other", fix=self.good()), self.tree_with(kind="misread", fix=self.good()),
+                     self.tree_with(kind="misread", fix=self.good()), self.tree_with(kind="narration", fix=self.good()),
                      self.tree_with(fix=self.good(), map_id="miraland"), self.tree_with(raises=True)):
             self.assertIsNone(tree.at_hub(self.HUB))
+
+    def test_a_stop_screen_at_the_start_stops_there_with_its_frame(self):
+        # review finding 1: a 「重复登录提醒」 (an "other" verdict) fell through to the teleport branch as "not at the
+        # hub" and was forgotten if it cleared before the next capture
+        from android import actions
+        from android.teleport import Stop
+        tree = self.tree_with(kind="other", fix=self.good())
+        frame = object()
+        tree.map.io = SimpleNamespace(observe=lambda: SimpleNamespace(kind="other", frame=frame,
+                                                                      reason=actions.DUPLICATE_LOGIN_STOP))
+        with self.assertRaises(Stop) as caught:
+            tree.at_hub(self.HUB)
+        self.assertEqual(caught.exception.frames, [frame])
+        self.assertIn(actions.DUPLICATE_LOGIN_STOP, str(caught.exception))
 
     def test_the_link_needs_the_record_of_another_map_and_a_starsea_card(self):
         from android import account, far_bar, move
