@@ -84,6 +84,12 @@ LOCATE_ROI = (250, 110, 700, 350)  # terrain only: clear of the back arrow, the 
 LOCATE_MIN = 0.85  # the survey's max-zoom frames: 0.97-0.99
 LOCATE_MARGIN = 0.12  # over the best match elsewhere (the survey's: 0.69-0.75)
 LOCATE_SUPPRESS = 40  # world px around the best match left out when looking for the runner-up
+# A view the whole-map match cannot tell apart from a look-alike elsewhere (the margin under LOCATE_MARGIN) is taken
+# when its best match lies where the run's own last located view predicts it (the pose before a drag moved by the
+# drag, or the same pose with no input since), within DRAG_TOLERANCE screen px, with at least this score. On the
+# device (2026-12-05 22:18, 星海 at the maximum zoom after the first drag toward 无界枢纽, a view mostly of open sea):
+# best 0.79-0.83, the runner-up 0.78-0.81 some 900 world px away; the sea half fit the map to a residual of ~1.
+LOCATE_PRIOR_MIN = 0.75
 # ---- blank terrain: the frame against the world map rendered at the located pose ----
 FIT_ZONE = (260, 130, 940, 470)  # where the brightness fit is taken (x0, y0, x1, y1): no fixed control, no panel
 RESIDUAL_BLUR = 9
@@ -255,6 +261,13 @@ class WorldMap:
         residual = cv2.blur(np.abs(gray - (gain * world + offset)), (RESIDUAL_BLUR, RESIDUAL_BLUR))
         residual[cv2.erode((world > 0).astype(np.uint8), np.ones((7, 7), np.uint8)) == 0] = 255
         return residual
+
+
+def agrees(pose: Pose, expected: Pose) -> bool:
+    """``pose`` (a whole-map best match) lies where ``expected`` predicts, within DRAG_TOLERANCE screen px, with a
+    score of at least LOCATE_PRIOR_MIN (LOCATE_PRIOR_MIN's note)."""
+    return pose.score >= LOCATE_PRIOR_MIN \
+        and math.hypot(pose.x - expected.x, pose.y - expected.y) / expected.scale <= DRAG_TOLERANCE
 
 
 def blank_at(residual, point) -> bool:
@@ -685,9 +698,11 @@ class Teleport:
         """A fresh frame of the map page with nothing over it, else Stop with it."""
         return self.wait(what, lambda state, f, r: state == "map", (), 0)
 
-    def located(self, frame, what):
+    def located(self, frame, what, expected=None):
+        """The trusted pose of ``frame``: by the whole-map match's margin, or, given ``expected`` (the pose the run's
+        own last located view predicts for this frame), by agreeing with it (agrees); else Stop with the frame."""
         pose = self.world.locate(frame)
-        if not pose.trusted:
+        if not pose.trusted and not (expected is not None and agrees(pose, expected)):
             raise Stop(f"{what}时认不出大地图显示的是哪里", [frame])
         return pose
 
@@ -983,18 +998,21 @@ class Teleport:
     # -- drag and select --
 
     def _same_view(self, frame, pose) -> bool:
+        """``frame`` shows the view of ``pose`` (a located one) within POSE_TOLERANCE: its whole-map best match there
+        and trusted, by its margin or by agreeing with ``pose`` (agrees)."""
         again = self.world.locate(frame)
-        return again.trusted and math.hypot(again.x - pose.x, again.y - pose.y) / pose.scale <= POSE_TOLERANCE
+        return (again.trusted or agrees(again, pose)) \
+            and math.hypot(again.x - pose.x, again.y - pose.y) / pose.scale <= POSE_TOLERANCE
 
     def center(self, name, x, y):
         """Drag the map until the point at world (x, y) lies in TARGET_ZONE; returns the pose of the last frame."""
-        frame = None
+        frame, prior = None, None  # prior: the last located view (no input sent since)
         for drags in range(MAX_DRAGS + 1):
             found = self.map_frame(f"把「{name}」拖进画面")
             if found is None:
                 return None
             frame = found[2]
-            pose = self.located(frame, "拖动地图")
+            pose = self.located(frame, "拖动地图", prior)
             here = pose.to_screen(x, y)
             if in_zone(here, TARGET_ZONE):
                 return pose
@@ -1020,10 +1038,13 @@ class Teleport:
             moved = self.wait("拖动地图", lambda state_, f, r: state_ == "map", ("map", "transition"), ZOOM_WAIT)
             if moved is None:
                 return None
-            after = self.located(moved[2], "拖动地图")
+            expected = Pose(pose.x - (end[0] - begin[0]) * pose.scale, pose.y - (end[1] - begin[1]) * pose.scale,
+                            pose.score, pose.second, pose.scale)
+            after = self.located(moved[2], "拖动地图", expected)
             shift = ((pose.x - after.x) / pose.scale, (pose.y - after.y) / pose.scale)
             if math.hypot(shift[0] - (end[0] - begin[0]), shift[1] - (end[1] - begin[1])) > DRAG_TOLERANCE:
                 raise Stop("拖动地图后地图移动的距离和预期不符", [moved[2]])
+            prior = after
         raise Stop(f"拖动 {MAX_DRAGS} 次后「{name}」仍然不在画面中间", [frame])
 
     def select(self, name, x, y, pose):

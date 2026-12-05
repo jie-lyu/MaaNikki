@@ -241,6 +241,22 @@ class FakeWorld:
         return np.zeros((720, 1280), np.float32) if self.blank else np.full((720, 1280), 255, np.float32)
 
 
+class SeaWorld(FakeWorld):
+    """Every view after the first located one is a 星海 sea view the whole-map match cannot tell from a look-alike
+    (12-05 22:18 on the device: best 0.79-0.83, runner-up 0.78-0.81): untrusted by margin; ``offset`` world px added
+    to where the match lands, ``score`` its score."""
+
+    def __init__(self, offset=(0.0, 0.0), score=.83):
+        super().__init__()
+        self.offset, self.score, self.calls = offset, score, 0
+
+    def locate(self, frame, scale=teleport.MAX_ZOOM_SCALE, roi=None):
+        self.calls += 1
+        if self.calls == 1:
+            return Pose(frame.view[0], frame.view[1], .98, .7, scale)
+        return Pose(frame.view[0] + self.offset[0], frame.view[1] + self.offset[1], self.score, .81, scale)
+
+
 def stub_classify(screen, recognize, frame=None):
     if screen.reason == "prompt":
         return move.Verdict("other", "大世界以外的文字（可能是提示、横幅、任务或交互按钮）")
@@ -522,6 +538,28 @@ class TeleportFlowTests(unittest.TestCase):
         for _kind, begin, end in swipes:
             for x, y in (begin, end):
                 self.assertTrue(teleport.in_zone((x, y), teleport.DRAG_ZONE))
+
+    def test_a_sea_view_after_a_drag_is_taken_where_the_drag_predicts_it(self):
+        # 12-05 22:18: the view after the first drag toward 无界枢纽 had no margin over a look-alike elsewhere
+        game = Game(zoom="max", view=(1394.5, 1010.4))
+        result, _rt, error = transport(game, HUB, world_=SeaWorld())
+        self.assertIsNone(error)
+        self.assertEqual(result, (HUB["x"], HUB["y"]))
+        self.assertIn("teleport", game.taps)
+        # the match lands away from the prediction (more than DRAG_TOLERANCE px), or scores under the floor: stop
+        for world_ in (SeaWorld(offset=(20.0, 0.0)), SeaWorld(score=.74)):
+            game = Game(zoom="max", view=(1394.5, 1010.4))
+            _result, _rt, error = transport(game, HUB, world_=world_)
+            self.assertIsInstance(error, Stop)
+            self.assertNotIn("teleport", game.taps)
+            self.assertLessEqual(len([t for t in game.taps if isinstance(t, tuple)]), 1)  # nothing after the drag
+
+    def test_the_prediction_agreement_rule(self):
+        expected = Pose(1000.0, 1000.0, .98, .7)
+        px = teleport.MAX_ZOOM_SCALE
+        self.assertTrue(teleport.agrees(Pose(1000.0 + 39 * px, 1000.0, .75, .74), expected))
+        self.assertFalse(teleport.agrees(Pose(1000.0 + 41 * px, 1000.0, .83, .81), expected))
+        self.assertFalse(teleport.agrees(Pose(1000.0, 1000.0, .749, .7), expected))
 
     def test_a_drag_is_never_decided_on_another_page(self):
         # Review round 1, finding 7: the exact title (地图册 is not 地图), no fabricated screen.
