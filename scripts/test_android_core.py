@@ -921,6 +921,14 @@ class SwipeParameterTests(unittest.TestCase):
         _name, plain = runtime_module._android_parameters("Swipe", {"begin": [10, 20], "end": [30, 40], "duration": 500})
         self.assertEqual((list(held.end_hold), list(plain.end_hold)), ([300], [0]))
         self.assertEqual(list(held.duration), [500])
+        from android import check_touch_fields
+        from android.target import UnsupportedInput
+        check_touch_fields("Swipe", {"begin": [10, 20], "end": [30, 40], "duration": 500, "end_hold": 300})
+        for hold in (-1, 1001, 1.5, "300"):
+            with self.subTest(hold=hold), self.assertRaises(UnsupportedInput):
+                check_touch_fields("Swipe", {"begin": [10, 20], "end": [30, 40], "duration": 500, "end_hold": hold})
+        with self.assertRaises(UnsupportedInput):
+            check_touch_fields("Click", {"target": [10, 20], "end_hold": 300})
 
 
 class MenuUidMaskTests(unittest.TestCase):

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 # Runtime.action types an Android run may dispatch (exact spelling) and the only fields each may carry; anything
 # else (offsets, hover-only swipes, contacts, pressure) would change what reaches the device after the checks.
-DISPATCHABLE_ACTIONS = {"Click": frozenset({"target"}), "Swipe": frozenset({"begin", "end", "duration"})}
+DISPATCHABLE_ACTIONS = {"Click": frozenset({"target"}), "Swipe": frozenset({"begin", "end", "duration", "end_hold"})}
 FRAME_SIZE = (1280, 720)
 
 
@@ -58,3 +58,6 @@ def check_touch_fields(action, fields) -> None:
         duration = fields.get("duration", 200)
         if "begin" not in fields or "end" not in fields or type(duration) is not int or not 0 < duration <= 5000:
             raise UnsupportedInput("安卓模拟器上的滑动需要起点、终点和 1–5000 毫秒的时长。")
+        hold = fields.get("end_hold", 0)  # still at the end before the lift (the map's drags: teleport.DRAG_HOLD_MS)
+        if type(hold) is not int or not 0 <= hold <= 1000:
+            raise UnsupportedInput("安卓模拟器上的滑动在终点停留的时间要在 0–1000 毫秒之间。")
