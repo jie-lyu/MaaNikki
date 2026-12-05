@@ -74,6 +74,7 @@ PANEL_BUTTONS = "MaaNikki_Android_MapPanelButtons"
 TELEPORT = "MaaNikki_Android_MapTeleport"
 PANEL_CLOSE = "MaaNikki_Android_MapPanelClose"
 MAP_WORDS = "MaaNikki_Android_MapWords"
+SCREEN_TEXT_NODE = "MaaNikki_Android_ScreenText"  # move.SCREEN_TEXT (full-frame OCR)
 HUD_BELL = "MaaNikki_Android_HudBell"
 CARD_DROPDOWN = "MaaNikki_Android_MapCardDropdown"
 NODES = (REGION_NAME, CARD_DROPDOWN, CARD_TEXT, REGION_MENU, MENU_STARSEA, MENU_COLLAPSE, ZOOM_IN, PILLAR, PANEL_TITLE,
@@ -1320,6 +1321,9 @@ class Teleport:
             elif look.state == "transition":
                 kind = transition_text(look.recognize)
                 if kind == "prompt":
+                    result = look.recognize(SCREEN_TEXT_NODE)
+                    self.rt.log(f"{what}的文字（只记在详细日志里）：{json.dumps(_rows(result), ensure_ascii=False)}",
+                                detail=True)
                     raise Stop(f"{what}出现了像是要点击或指引的文字", [look.frame])
                 if kind == "text":
                     unknown_since = time.monotonic() if unknown_since is None else unknown_since
@@ -1459,7 +1463,7 @@ LOADING_TIP_ZONE = (20, 570, 660, 670)
 LOADING_PERCENT_ZONE = (1150, 600, 1275, 670)
 LOADING_PERCENT = re.compile(r"\d{1,3}\s*[%％]")
 LOADING_GLYPH_ZONE = (1150, 520, 1275, 625)
-LOADING_GLYPH = re.compile(r"[0-9A-Za-z]{1,2}")
+LOADING_GLYPH = re.compile(r"\S|[0-9A-Za-z]{2}")  # one character of any kind, or two letters or digits (12-06: 「2」, 「8」)
 
 
 # Game 3.0's place-name banner on arriving by 传送 (12-06 00:02, 星梦群屿·主岛: 「星梦群屿·主岛」 [556,141,168,28] over the

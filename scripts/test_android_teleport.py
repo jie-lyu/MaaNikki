@@ -570,6 +570,9 @@ class LoadingScreenTests(unittest.TestCase):
                   ("审视，也是对未来的探索。", [37, 632, 203, 19]))
         self.assertEqual(self.text(*headed, ("8", [1190, 549, 43, 62]), ("0%", [1194, 627, 38, 26])), "none")
         self.assertEqual(self.text(("旅者", [34, 540, 50, 31]), *headed[1:], ("0%", [1194, 627, 38, 26])), "prompt")
+        for glyph in ("8", "B", "日", "8B"):  # the large glyph as OCR may read it
+            with self.subTest(glyph=glyph):
+                self.assertEqual(self.text(*headed, (glyph, [1190, 549, 43, 62])), "none")
 
     def test_anything_else_on_it_is_judged_as_before(self):
         cases = {
