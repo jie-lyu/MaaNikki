@@ -2,7 +2,7 @@
 frames; not part of the offline suite (.build/ is not in the repository). No device, no input.
 
     python -I -X utf8 scripts/android/move_frames.py [--build DIR] [--no-screens] [--all-frames]
-        [--max-frames N] [--max-seconds S] [--max-rss-mb MB]
+        [--frames PATH [PATH ...]] [--max-frames N] [--max-seconds S] [--max-rss-mb MB]
 
 DIR defaults to .build/android. Reported, per measured run in DIR/phase-e-measure/m2-*/results.jsonl:
   - fixes: the reader on each saved frame with the previous logged position as the hint, against what the session
@@ -17,7 +17,10 @@ DIR defaults to .build/android. Reported, per measured run in DIR/phase-e-measur
     walk runs and investigations: phase-e-walk*, heading-investigation) whose screen read_screen calls the HUD (the
     495 frames of the 2026-11-26 replay: 473 hud, 4 narration, 8 misread, and the 10 prompt frames). Also listed: each
     hud/hud_prompt frame with text the noise filters dropped near a gesture contact (move.contacts_clear: joystick,
-    jump, bell), on which a step using that contact would stop.
+    jump, bell), on which a step using that contact would stop. With --frames: only the screens, on the given PNG files
+    and every 1280x720 PNG under the given directories (view/ folders skipped), each frame read_screen calls the HUD
+    (the 3.0 frames of 2026-12-01 and 12-05), with the first-frame rule on 奇迹大陆 and the quest bar's distance
+    (move.Verdict.quest_distance) counted.
 The screens run on one recognizer through scripts/android/replay.py; the measurement pass (OpenCV only) runs under a
 replay.Guard. Each pass gets the frame, wall-time and memory limits on its own (the --all-frames set needs no raised
 limit). Run it in the foreground and never two at once.
@@ -55,12 +58,16 @@ def main() -> int:
     parser.add_argument("--build", default=str(ROOT / ".build" / "android"))
     parser.add_argument("--no-screens", action="store_true")
     parser.add_argument("--all-frames", action="store_true")
+    parser.add_argument("--frames", nargs="+", help="screens only, on these PNG files and directories")
     import replay
     replay.add_arguments(parser)
     args = parser.parse_args()
     build = Path(args.build)
     limits = replay.limits_from(args)
     try:
+        if args.frames:
+            screens(build, True, limits, given=[Path(p) for p in args.frames])
+            return 0
         print(json.dumps(measure(build, limits), ensure_ascii=False, indent=1))
         if not args.no_screens:
             screens(build, args.all_frames, limits)
@@ -132,15 +139,36 @@ def measure(build: Path, limits=None) -> dict:
     return report
 
 
+build_root = ROOT / ".build" / "android"  # what reported frame paths are shown relative to (screens sets it)
 LATER = ("reviews", "phase-e-walk", "heading-investigation")  # not in the --all-frames set (prefixes: every walk run)
 
 
-def screens(build: Path, all_frames: bool = False, limits=None):
+def shown(path: Path) -> str:
+    try:
+        return str(path.relative_to(build_root))
+    except ValueError:
+        return str(path)
+
+
+def given_frames(paths):
+    """The PNG files among ``paths`` and every PNG under its directories (not in a view/ folder), sorted per entry."""
+    for path in paths:
+        if path.is_dir():
+            yield from sorted(p for p in path.rglob("*.png") if "view" not in p.relative_to(path).parts)
+        else:
+            yield path
+
+
+def screens(build: Path, all_frames: bool = False, limits=None, given=None):
+    global build_root
+    build_root = build
     import replay
     from android import actions, move
     limits = limits or replay.Limits()
 
     def discover(guard):  # sorted, but never listed past the frame limit
+        if given is not None:
+            return guard.collect(given_frames(given))
         if all_frames:
             return guard.collect(p for p in build.glob("*/**/*.png")
                                  if not p.relative_to(build).parts[0].startswith(LATER))
@@ -162,6 +190,15 @@ def screens(build: Path, all_frames: bool = False, limits=None):
                     seen["text"] = result
                 return result
             verdict = move.classify(screen, kept, image)
+            if given is not None:
+                from android.minimap import MinimapReader
+                obs = move.Observation(image, verdict.kind, 0.0, verdict.reason, regions=verdict.regions,
+                                       blocks=verdict.blocks, name_only=verdict.name_only,
+                                       quest_distance=verdict.quest_distance)
+                rule = move.first_frame_rule(obs, MinimapReader, "miraland")
+                starts[" ".join(filter(None, rule[:2]))] = starts.get(" ".join(filter(None, rule[:2])), 0) + 1
+                key = str(verdict.quest_distance)
+                distances[key] = distances.get(key, 0) + 1
             return verdict, contact_rows(seen.get("text"))
         return recognizer.on_one_frame(judge)
 
@@ -179,7 +216,7 @@ def screens(build: Path, all_frames: bool = False, limits=None):
                 rows.append([str(getattr(row, "text", "")), [x, y, w, h], round(float(getattr(row, "score", 0) or 0), 3)])
         return rows
 
-    counts, odd, near = {}, [], []
+    counts, odd, near, starts, distances = {}, [], [], {}, {}
     # one recognizer for every frame, under the replay's frame, time and memory limits
     with replay.Replay(limits=limits) as session:  # its clock and first memory read come before the discovery
         frames = discover(session.guard)
@@ -191,17 +228,20 @@ def screens(build: Path, all_frames: bool = False, limits=None):
             kind, reason = verdict.kind, verdict.reason
             counts[kind] = counts.get(kind, 0) + 1
             if kind != "hud":
-                odd.append([str(path.relative_to(build)), kind, reason])
+                odd.append([shown(path), kind, reason])
             if kind in move.MOVE_KINDS and verdict.fragments:  # dropped text a gesture contact would refuse on
                 obs = move.Observation(None, kind, 0.0, prompts=verdict.prompts, fragments=verdict.fragments)
                 blocked = [name for name, options in (("joystick", {}), ("jump", {"jump": True}),
                                                       ("bell", {"bell": move.RuntimeIo.BELL_POINT}))
                            if not move.contacts_clear(obs, **options)]
                 if blocked:
-                    near.append([str(path.relative_to(build)), blocked,
+                    near.append([shown(path), blocked,
                                  [[list(e), text] for e, text in verdict.fragments], by_contacts])
         print(f"replay: {session.frames} frames, peak RSS {session.peak_rss / 2 ** 20:.0f} MB", file=sys.stderr)
-    print(json.dumps({"screens": counts, "not_hud": odd, "text_by_a_contact": near}, ensure_ascii=False, indent=1))
+    report = {"screens": counts, "not_hud": odd, "text_by_a_contact": near}
+    if given is not None:
+        report.update(first_frame_rule_miraland=starts, quest_distance=distances)
+    print(json.dumps(report, ensure_ascii=False, indent=1))
 
 
 if __name__ == "__main__":

@@ -136,7 +136,7 @@ def judge(recognize, image, extra_labels=()):
     obs = teleport.observation(types.SimpleNamespace(frame=image, at=0.0), verdict)
     names, distances = move.tracker_parts(obs)
     report["tracker"] = {"names": [account.scrub(name) for name in names], "distances": distances,
-                         "name_only": verdict.name_only}
+                         "name_only": verdict.name_only, "quest_distance": verdict.quest_distance}
     report["minimap_chevron_at_pivot"] = MinimapReader.present(image)
     rules = {}
     for context, map_id, unknown_ok in zip(RULE_CONTEXTS, (None, "starsea", "miraland"), (True, False, False)):
