@@ -1453,7 +1453,8 @@ class Teleport:
 # [37,632,236,19]), the progress 「16%」 [1189,627,48,26] at the bottom right and a large glyph above it (「2」
 # [1190,549,43,61]). The tip's words are not instructions (it holds 采集); recognised by place: every row in one of
 # these zones, the percentage present.
-LOADING_TIP_ZONE = (20, 590, 660, 670)  # x0, y0, x1, y1: a tip row lies inside entirely
+# x0, y0, x1, y1: a tip row lies inside entirely (12-06 00:24: a tip headed 「旅者」 [34,579,50,31] over its two lines)
+LOADING_TIP_ZONE = (20, 570, 660, 670)
 LOADING_PERCENT_ZONE = (1150, 600, 1275, 670)
 LOADING_PERCENT = re.compile(r"\d{1,3}\s*[%％]")
 LOADING_GLYPH_ZONE = (1150, 520, 1275, 625)
