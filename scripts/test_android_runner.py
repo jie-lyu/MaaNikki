@@ -153,7 +153,12 @@ class RunnerTests(unittest.TestCase):
                          [{runner.CRYSTAL_ROUTE: {"custom_action_param": {"kind": "android_crystal_route"}}}])
         param = runner.dev_override(runner.WALK_PROBE, {"hint": "1,2", "target": "3,4"})[0][runner.WALK_PROBE]
         self.assertEqual(param["custom_action_param"]["hint"], [1.0, 2.0])
+        self.assertNotIn("jump", param["custom_action_param"])
+        param = runner.dev_override(runner.WALK_PROBE, {"hint": "1,2", "target": "3,4", "jump": "single"})
+        self.assertEqual(param[0][runner.WALK_PROBE]["custom_action_param"]["jump"], "single")
         for entry, chosen in ((runner.CRYSTAL_ROUTE, {"x": "1"}), (runner.WALK_PROBE, {"hint": "1,2"}),
+                              (runner.WALK_PROBE, {"hint": "1,2", "target": "3,4", "jump": "float"}),
+                              (runner.WALK_PROBE, {"hint": "1,2", "target": "3,4", "jump": "1"}),
                               (runner.WALK_PROBE, {"hint": "a,b", "target": "1,2"}), ("MaaNikki_Android_Check", {})):
             with self.subTest(entry=entry, chosen=chosen), self.assertRaises(runner.RunnerError):
                 runner.dev_override(entry, chosen)

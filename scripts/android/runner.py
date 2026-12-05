@@ -4,7 +4,8 @@
     .venv/bin/python scripts/android/runner.py run MaaNikki_Android_Mailbox --option NAME=CASE --purpose "..."
     .venv/bin/python scripts/android/runner.py tasks          # the eight public Android entries (PUBLIC_ENTRIES)
     .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidWalkProbe --option hint=X,Y --option target=X,Y \
-        [--option map=miraland --option timeout=S --option leash=U --option radius=U] --purpose "..."
+        [--option map=miraland --option timeout=S --option leash=U --option radius=U --option jump=single] \
+        --purpose "..."
                                                               # dev-only: a supervised joystick walk (see DEV_ENTRIES)
     .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidCrystalRoute --purpose "..."
                                                               # dev-only: 星海 bell + route 3 (always route 3)
@@ -159,7 +160,8 @@ PUBLIC_ENTRIES = ("MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikk
 # switch; the Android agent accepts only names in its own fixed list, step P4).
 DEV_ENTRIES_ENV = "MAANIKKI_ANDROID_DEV_ENTRIES"
 WALK_PROBE = "MaaNikki_AndroidWalkProbe"
-WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float, "leash": float, "radius": float}
+WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float, "leash": float, "radius": float,
+                "jump": ("single",)}  # jump: the target is a single-hop point (android.walk_probe)
 # The 星海 crystal route (android.crystal_route): no options; it always walks xinghai_crystal_3.
 CRYSTAL_ROUTE = "MaaNikki_AndroidCrystalRoute"
 RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE)
@@ -167,7 +169,8 @@ RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE)
 
 def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     """The pipeline override of a dev-only entry from its --option values (WALK_PROBE: map, hint=X,Y, target=X,Y,
-    timeout, leash, radius; hint and target required; CRYSTAL_ROUTE: none). The agent checks the ranges again."""
+    timeout, leash, radius, jump=single; hint and target required; CRYSTAL_ROUTE: none). The agent checks the ranges
+    again."""
     if entry == CRYSTAL_ROUTE:
         if chosen:
             raise RunnerError(f"{entry} 没有选项（固定走 3 号路线）")
@@ -184,7 +187,11 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     for name, value in chosen.items():
         kind = WALK_OPTIONS[name]
         try:
-            if kind == "point":
+            if isinstance(kind, tuple):
+                if value not in kind:
+                    raise ValueError(value)
+                param[name] = value
+            elif kind == "point":
                 x, y = (float(v) for v in value.split(","))
                 if not (math.isfinite(x) and math.isfinite(y)):
                     raise ValueError(value)
@@ -194,7 +201,8 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
                 if kind is float and not math.isfinite(param[name]):
                     raise ValueError(value)
         except ValueError:
-            form = "X,Y（两个数，用英文逗号分开）" if kind == "point" else "一个数" if kind is float else "地图名"
+            form = ("、".join(kind) if isinstance(kind, tuple) else "X,Y（两个数，用英文逗号分开）" if kind == "point"
+                    else "一个数" if kind is float else "地图名")
             raise RunnerError(f"选项 {name}={value!r} 无效，应为{form}") from None
     return [{entry: {"custom_action_param": param}}]
 

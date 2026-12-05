@@ -10,7 +10,8 @@ log, device-confirmed lift) end to end. Never a user task:
 - it is run by nikki.android.walk_probe only when both the task entry and the parameter's kind say so.
 
 The parameters come from the runner's --option values (custom_action_param): map, hint [x, y], target [x, y], timeout,
-leash, radius. Every step's frame and numbers go to DATA_ROOT/logs/android/android_walk/<time>/ (walk.jsonl; the
+leash, radius, and jump ("single": the target is a single-hop jump point, so the step that reaches it taps the jump
+button once, move.JUMP_AT_S into the hold; for measuring the hop on open ground, P7 walk phase 2 step 4). Every step's frame and numbers go to DATA_ROOT/logs/android/android_walk/<time>/ (walk.jsonl; the
 frames with both UIDs masked, android.session.masked_frame); failure scenes go to logs/android/on_error as usual.
 """
 from __future__ import annotations
@@ -53,6 +54,9 @@ class Params:
         self.radius = number("radius", 1.8, *RADIUS_RANGE)
         if math.dist(self.hint, self.target) > self.leash:
             raise ValueError("走路探针的目标超出了允许的范围（leash）")
+        self.jump = options.get("jump")
+        if self.jump not in (None, "single"):  # the phone has a single hop only (move.Goal.jump_mode)
+            raise ValueError("走路探针的参数 jump 只能是 single（单跳）")
 
 
 class DiagnosticIo(RuntimeIo):
@@ -91,9 +95,12 @@ def run(rt, options: dict) -> bool:
     folder = android_output_dir("android_walk", datetime.now().strftime("%Y%m%d-%H%M%S"))
     io = DiagnosticIo(rt, folder)
     io.record("start", {"map": params.map, "hint": params.hint, "target": params.target, "timeout": params.timeout,
-                        "leash": params.leash, "radius": params.radius}, None)
-    walker = Walker(io, MinimapReader(params.map), leash=(*params.hint, params.leash), map_id=params.map)
-    result = walker.walk([Goal(*params.target, params.radius)], params.hint, params.timeout)
+                        "leash": params.leash, "radius": params.radius, "jump": params.jump}, None)
+    jumps = params.jump is not None
+    walker = Walker(io, MinimapReader(params.map), leash=(*params.hint, params.leash), map_id=params.map,
+                    allow_jump=jumps)
+    goal = Goal(*params.target, params.radius, jump=jumps, jump_mode=params.jump or "")
+    result = walker.walk([goal], params.hint, params.timeout)
 
     def outcome():  # the loop's own stop check and its deadline, asked again after every blocking write
         if io.stopped():
