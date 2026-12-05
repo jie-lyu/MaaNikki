@@ -854,6 +854,7 @@ BAR_WRAP_X0 = 14  # the second line's left edge within this of the first's
 BAR_LINE_GAP = (-8, 6)  # a line's top minus the line above's bottom (seen: wrap -4..-1, distance -1..+1)
 BAR_DISTANCE_X0 = (-18, 14)  # the distance line's left edge minus the first name line's (seen -14..+6)
 BAR_DISTANCE_FORM = re.compile(r"◆?(\d{1,5})米")
+BAR_DISTANCE_RIGHT_MAX = 260  # the distance line's right edge (seen 208-226)
 # Move review round 1, item 1 (text in the tracker region that is no quest name stops) is narrowed deliberately, and
 # only here: in the name lines of a recognised quest bar whose distance is read on the frame and is at least
 # QUEST_MIN_DISTANCE_M, the one word BAR_NAME_WORD (seen in this account's tracked quest on 3.0) does not stop. The
@@ -1304,6 +1305,7 @@ def quest_bar(tracker):
                                 and BAR_LINE_GAP[0] <= last[1] - (first[1] + first[3]) <= BAR_LINE_GAP[1]):
         return None
     if not (BAR_DISTANCE_X0[0] <= distance[0] - first[0] <= BAR_DISTANCE_X0[1]
+            and distance[0] + distance[2] <= BAR_DISTANCE_RIGHT_MAX
             and BAR_LINE_GAP[0] <= distance[1] - (last[1] + last[3]) <= BAR_LINE_GAP[1]):
         return None
     metres = BAR_DISTANCE_FORM.fullmatch(distances[0][4])
@@ -1317,14 +1319,17 @@ def bar_ledger(rt, obs):
     open-world frame the run classifies (RuntimeIo.observe, teleport.Teleport.hud_verdict) passes here, so no wait,
     restart or retry loop can lose a reading. Only readings of a recognised bar whose name passes by its distance
     alone (tracker_name_denied without a distance) count. Against the last such reading of this run (kept on ``rt``):
-    another name, a distance under QUEST_MIN_DISTANCE_M, or a change of more than QUEST_DISTANCE_STEP_M makes the
-    observation "other" with a fixed reason, and the history keeps the last good reading. Anything else is returned
+    a distance under QUEST_MIN_DISTANCE_M or a change of more than QUEST_DISTANCE_STEP_M makes the observation
+    "other" with a fixed reason, and the history keeps the last good reading; once a reading is kept, any frame whose
+    tracker shows another quest name (with or without a distance) is "other" too. Anything else is returned
     unchanged."""
     metres = getattr(obs, "quest_distance", None)
     names = [entry for entry in getattr(obs, "regions", ()) if entry != TRACKER_DISTANCE]
+    last = getattr(rt, "android_quest_bar", None)
+    if last is not None and names and names != [last[0]]:  # once one is kept, any other quest name (round 3, 1)
+        return replace(obs, kind="other", reason="画面（任务栏换了任务）")
     if metres is None or len(names) != 1 or not tracker_name_denied(names[0], None):
         return obs
-    last = getattr(rt, "android_quest_bar", None)
     if metres < QUEST_MIN_DISTANCE_M:
         why = f"画面（追踪任务的距离不到 {QUEST_MIN_DISTANCE_M} 米）"
     elif last is not None and last[0] != names[0]:

@@ -385,6 +385,7 @@ class HudIo:
     def __init__(self, kinds=(), regions=None, prompts=None, name_only=None, fragments=None, distances=None):
         self.kinds, self.regions, self.prompts = list(kinds), list(regions or []), list(prompts or [])
         self.distances = list(distances or [])  # Verdict.quest_distance per frame (default None)
+        self.ledger = SimpleNamespace()  # move.bar_ledger's run history, applied as RuntimeIo.observe does
         self.fragments = list(fragments or [])
         self.name_only = list(name_only or [])  # per frame; default: a name-only tracker shows its evidence
         self.frames = []
@@ -399,10 +400,10 @@ class HudIo:
         evidence = self.name_only.pop(0) if self.name_only else region == ("登上鸣鸣列车",)
         frame = Frame(view=None, zoom=None, where="hud", index=len(self.frames))
         self.frames.append(frame)
-        return move.Observation(frame, kind, time.monotonic(), "提示" if kind != "hud" else "", regions=region,
-                                blocks=(("labels", 600, 1270, 75, False),),
-                                name_only=kind in move.MOVE_KINDS and evidence, prompts=prompts,
-                                fragments=fragments, quest_distance=distance)
+        return move.bar_ledger(self.ledger, move.Observation(
+            frame, kind, time.monotonic(), "提示" if kind != "hud" else "", regions=region,
+            blocks=(("labels", 600, 1270, 75, False),), name_only=kind in move.MOVE_KINDS and evidence,
+            prompts=prompts, fragments=fragments, quest_distance=distance))
 
 
 READER = SimpleNamespace(present=lambda frame: True)
@@ -596,6 +597,7 @@ class TeleportFlowTests(unittest.TestCase):
             (["hud", "hud"], [8943, 8800], False),  # a jump between the two frames
             (["hud", "blank", "hud", "hud"], [8943, None, 8942, 8942], True),
             (["hud", "hud"], [8943, 8943], True),
+            (["hud", "blank", "narration", "hud", "hud"], [310, None, 330, 350, 350], True),  # 20 m steps (round 3, 2)
         )
         for kinds, distances, taps in cases:
             with self.subTest(kinds=kinds, distances=distances):

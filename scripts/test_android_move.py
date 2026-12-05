@@ -1356,7 +1356,8 @@ class Game30HudTests(unittest.TestCase):
             "three name lines": (name, wrap, ("银岸", [130, 274, 52, 12]), ("8940米", [129, 286, 81, 12])),
             "second line too wide": (name, ("计划银岸沙滩了解大喵的神秘计划", [130, 251, 300, 25]), distance),
             "one line too wide": (("·前往银岸沙滩了解大喵的神秘", [132, 228, 300, 26]), ("8940米", [129, 254, 81, 24])),
-            "bar out of its place": tuple((text, [x + 40, y, w, h]) for text, (x, y, w, h) in BAR_30),
+            "bar out of its place": tuple((text, [x - 13, y, w, h]) for text, (x, y, w, h) in BAR_30),
+            "distance line too wide": (name, wrap, ("8940米", [129, 275, 380, 24])),
         }
         for label, rows in cases.items():
             with self.subTest(label):
@@ -1442,8 +1443,11 @@ class Game30WalkTests(unittest.TestCase):
         kinds = [move.bar_ledger(rt, obs(m, kind=k)).kind for m, k in
                  ((8791, "narration"), (8790, "hud"), (8940, "hud"), (8789, "misread"), (8770, "blank"))]
         self.assertEqual(kinds, ["narration", "hud", "other", "misread", "blank"])  # 8940 jumped; history kept 8790
-        self.assertEqual(move.bar_ledger(rt, obs(150)).kind, "other")
         self.assertEqual(move.bar_ledger(rt, obs(8771, "前往别的地方看看吧")).kind, "other")  # another quest
+        self.assertEqual(move.bar_ledger(rt, obs(8771, "登上鸣鸣列车")).kind, "other")  # also without a danger word
+        self.assertEqual(move.bar_ledger(rt, obs(None, "登上鸣鸣列车")).kind, "other")  # with or without a distance
+        near = SimpleNamespace()
+        self.assertEqual([move.bar_ledger(near, obs(m)).kind for m in (200, 199)], ["hud", "other"])  # the floor
         self.assertEqual(move.bar_ledger(SimpleNamespace(), obs(150, "登上鸣鸣列车")).kind, "hud")  # no narrowing
         self.assertEqual(move.bar_ledger(rt, obs(None)).kind, "hud")  # no reading: the frame rules decide
 
