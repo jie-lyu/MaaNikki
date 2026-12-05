@@ -18,6 +18,16 @@ FORBIDDEN_MARGIN = 40  # pixels around the tap point that may not hold a forbidd
 # The words of MaaNikki_Android_Forbidden's ``expected`` (a test keeps the two equal), to locate a word inside a row.
 FORBIDDEN_WORDS = "删除|购买|充值|共鸣|确认退出|解锁.*颂歌|悠远颂歌|恢复默认|¥|￥|兑换钻石|获取|开通|退出登录|切换账号|注销"
 HUD_LABELS = tuple(actions.HUD_ROW_TEXT.split("|"))
+# The full-frame OCR reads a frame shares (frame_recognizer): pipeline nodes identical but for ``expected`` (OCR on
+# the whole frame [0, 0, 1280, 720], no other parameter: a test holds the nodes to exactly that and to these patterns).
+# On one frame they are answered from a single OCR of FORBIDDEN whose ``expected`` is all their patterns.
+SHARED_TEXT = {
+    FORBIDDEN: FORBIDDEN_WORDS,
+    "MaaNikki_Android_DigWords": "再次挖掘|选择物资|消耗|^\\s*[!！]?\\s*挖\\s*掘\\s*[!！?？.。…~～]*\\s*$|小时|加速|立即完成|收获|开始挖掘|领取",
+    "MaaNikki_Android_DigHarvestLike": "收获|领取|可收|完成|再次挖掘",
+}
+# One alternation of all of them, as forbidden_word_near widens FORBIDDEN's ``expected`` for a task's own words.
+SHARED_EXPECTED = "|".join(SHARED_TEXT.values())
 
 
 class PageMismatch(actions.ScreenUnrecognised):
@@ -86,10 +96,59 @@ def screen_now(rt):
     frame = rt._fresh_device_frame()
     if frame is None:
         return None, None, None
-    recognize = rt._recognizer_on(frame)
+    recognize = frame_recognizer(rt._recognizer_on(frame))
     screen = actions.read_screen(recognize)
     refuse_duplicate_login(screen, frame)
     return screen, frame, recognize
+
+
+class SharedText:
+    """One SHARED_TEXT node's answer taken from the frame's single shared OCR: the rows that node's own ``expected``
+    keeps, in the order the shared read returned them, the first of them as the best (MaaFramework's default
+    ``index`` 0 over the same ordering)."""
+
+    def __init__(self, rows):
+        self.filtered_results = rows
+        self.best_result = rows[0] if rows else None
+        self.box = getattr(self.best_result, "box", None)
+        self.hit = bool(rows)
+
+
+def frame_recognizer(recognize):
+    """``recognize`` for one frame, with each (node, override) recognised once (later calls get the first call's
+    result, None included: the frame and the node are the same) and the SHARED_TEXT nodes, asked without an
+    override, answered from one OCR of FORBIDDEN whose ``expected`` is SHARED_EXPECTED: each node gets
+    exactly the rows its own pattern keeps (re.search, the way MaaFramework's ``expected`` matches), in the shared
+    read's order. A row the shared read kept that none of the patterns matches here means the two matchings
+    disagree: every SHARED_TEXT node then answers None (a check that could not run, which refuses), never a miss.
+    A call with ``image`` (an image made from the frame, account.py) is passed through, never cached."""
+    seen = {}
+
+    def shared():
+        if "shared" not in seen:
+            result = recognize(FORBIDDEN, {"expected": SHARED_EXPECTED})
+            rows = None
+            if result is not None:
+                rows = [row for row in _rows(result) if row is not None] if getattr(result, "hit", False) else []
+                texts = [str(getattr(row, "text", "") or "") for row in rows]
+                if not all(any(re.search(pattern, text) for pattern in SHARED_TEXT.values()) for text in texts):
+                    rows = None
+            seen["shared"] = rows
+        return seen["shared"]
+
+    def recognize_once(node, override=None, image=None):
+        if image is not None:
+            return recognize(node, override, image=image)
+        key = (node, json.dumps(override, sort_keys=True, ensure_ascii=False, default=repr) if override else None)
+        if key not in seen:
+            if override is None and node in SHARED_TEXT:
+                rows = shared()
+                seen[key] = None if rows is None else SharedText(
+                    [row for row in rows if re.search(SHARED_TEXT[node], str(getattr(row, "text", "") or ""))])
+            else:
+                seen[key] = recognize(node, override) if override else recognize(node)
+        return seen[key]
+    return recognize_once
 
 
 same_title = actions.same_title
