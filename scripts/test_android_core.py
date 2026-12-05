@@ -912,6 +912,17 @@ class ParentExitTests(FreshAndroidState):
         body.assert_not_called()
 
 
+class SwipeParameterTests(unittest.TestCase):
+    def test_a_swipe_holds_still_at_its_end_only_when_asked(self):
+        # the map's drags hold 300 ms before the lift (game 3.0's map slides on after a moving lift); other swipes not
+        import android.runtime as runtime_module
+        _name, held = runtime_module._android_parameters("Swipe", {"begin": [10, 20], "end": [30, 40], "duration": 500,
+                                                                   "end_hold": 300})
+        _name, plain = runtime_module._android_parameters("Swipe", {"begin": [10, 20], "end": [30, 40], "duration": 500})
+        self.assertEqual((list(held.end_hold), list(plain.end_hold)), ([300], [0]))
+        self.assertEqual(list(held.duration), [500])
+
+
 class MenuUidMaskTests(unittest.TestCase):
     """Deliberate difference 4: every frame Android saves also has the 美鸭梨 menu's UID panel blacked out."""
 

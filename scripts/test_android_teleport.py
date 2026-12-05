@@ -409,8 +409,9 @@ class Game:
         return Screen("page", {"back": BACK}, title=self.title), frame, self.recognize_for(where)
 
     def action(self, name, target=None, begin=None, end=None, duration=None, source_frame=None, _movement=False,
-               _not_after=None):
-        self.calls.append({"name": name, "movement": _movement, "source": source_frame, "not_after": _not_after})
+               _not_after=None, end_hold=None):
+        self.calls.append({"name": name, "movement": _movement, "source": source_frame, "not_after": _not_after,
+                           "end_hold": end_hold})
         if self.expire:
             self.expire -= 1
             from android.gesture import DecisionExpired
@@ -738,15 +739,21 @@ class TeleportFlowTests(unittest.TestCase):
             self.assertNotIn("teleport", game.taps)
             self.assertLessEqual(len([t for t in game.taps if isinstance(t, tuple)]), 1)  # nothing after the drag
 
-    def test_a_drag_moving_the_map_unlike_3_0s_gain_stops(self):
-        # the map moves 1:1 with a 500 ms drag (2.x and 3.0); a move far off that is not what the drag did
+    def test_a_drag_moving_the_map_unlike_expected(self):
+        # 12-05 23:52: 3.0's map slid on after a fast drag (1.22x); a view trusted on its own is re-planned from,
+        # one that needs the prediction stops when the map moved elsewhere
         for gain in (0.6, 1.6):
             game = Game(zoom="max", view=(1394.5, 1010.4), drag_gain=gain)
-            _result, _rt, error = transport(game, HUB)
+            self.assertIsNone(transport(game, HUB)[2])
+            self.assertIn("teleport", game.taps)
+            game = Game(zoom="max", view=(1394.5, 1010.4), drag_gain=gain)
+            _result, _rt, error = transport(game, HUB, world_=SeaWorld())
             self.assertIsInstance(error, Stop)
             self.assertNotIn("teleport", game.taps)
         game = Game(zoom="max", view=(1394.5, 1010.4))
         self.assertIsNone(transport(game, HUB)[2])
+        drags = [call for call in game.calls if call.get("name") == "Swipe"]
+        self.assertTrue(drags and all(call.get("end_hold") == teleport.DRAG_HOLD_MS for call in drags))
 
     def test_the_prediction_agreement_rule(self):
         expected = Pose(1000.0, 1000.0, .98, .7)

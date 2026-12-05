@@ -63,7 +63,8 @@ def _android_parameters(action, fields):
         return "Click", JClick(target=list(fields["target"]), target_offset=(0, 0, 0, 0), contact=0, pressure=1)
     return "Swipe", JSwipe(
         starting=0, begin=list(fields["begin"]), begin_offset=(0, 0, 0, 0), end=[list(fields["end"])],
-        end_offset=[(0, 0, 0, 0)], end_hold=[0], duration=[fields.get("duration", 200)], only_hover=False,
+        end_offset=[(0, 0, 0, 0)], end_hold=[int(fields.get("end_hold", 0))], duration=[fields.get("duration", 200)],
+        only_hover=False,
         contact=0, pressure=1)
 
 
@@ -272,7 +273,7 @@ class AndroidRuntime:
         self.invalidate_frame()
         self.evidence.observe("input", action=action, fields={
             name: value for name, value in fields.items()
-            if name in {"target", "begin", "end", "key", "duration", "dx", "dy"}})
+            if name in {"target", "begin", "end", "key", "duration", "end_hold", "dx", "dy"}})
         inputs = self._active_inputs()
         if inputs is not None:
             inputs.check()

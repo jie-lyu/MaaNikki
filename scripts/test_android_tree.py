@@ -76,6 +76,7 @@ class DecisionTests(unittest.TestCase):
         pose = SimpleNamespace(to_screen=lambda x, y: (600.0, 300.0))
         tree.map = SimpleNamespace(send=lambda what, decide, **k: sent.setdefault(what, decide) and False,
                                    _same_view=lambda frame, p: frame != "moved",
+                                   view_of=lambda frame, p: None if frame == "moved" else p,
                                    world=SimpleNamespace(locate=lambda frame: None,
                                                          residual=lambda frame, pose_: frame))
         tree._tap_tree(pose, (855.9, 1014.1))

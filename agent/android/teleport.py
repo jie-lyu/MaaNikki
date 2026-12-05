@@ -115,6 +115,10 @@ DRAG_MAX = (560, 300)
 DRAG_MIN = 60
 DRAG_STEP = 20  # the grid of candidate drag starts
 DRAG_MS = 500
+# The contact held still at the drag's end before it lifts (JSwipe end_hold): game 3.0's map slides on after a moving
+# lift (12-05 23:52: a 560 px drag moved it 1.22x, the same drag at 23:00 0.99x, a 280 px one 0.94x); held still, the
+# lift carries no velocity.
+DRAG_HOLD_MS = 300
 DRAG_TOLERANCE = 40  # px between the expected and the observed map shift after a drag
 # How far the map moves per px of a DRAG_MS drag: 1 on 2.x (map survey) and on 3.0 (12-05 23:00, the first drag at
 # MAX_ZOOM_SCALE located with the masked match: 264/41 world px for 560/-87 px). Kept as a constant for the tests'
@@ -1216,7 +1220,7 @@ class Teleport:
                     return None
                 for point in (begin, end):
                     guard(look.recognize, [*point, 1, 1], look.frame)
-                return {"begin": begin, "end": end, "duration": DRAG_MS}
+                return {"begin": begin, "end": end, "duration": DRAG_MS, "end_hold": DRAG_HOLD_MS}
             if not self.send("拖动地图", drag, action="Swipe") or not self.rt.pause(DRAG_SETTLE_S):
                 return None
             moved = self.wait("拖动地图", lambda state_, f, r: state_ == "map", ("map", "transition"), ZOOM_WAIT)
@@ -1226,9 +1230,9 @@ class Teleport:
             expected = Pose(pose.x - moves[0] * pose.scale, pose.y - moves[1] * pose.scale, pose.score, pose.second,
                             pose.scale)
             after = self.located(moved[2], "拖动地图", expected)
-            shift = ((pose.x - after.x) / pose.scale, (pose.y - after.y) / pose.scale)
-            if math.hypot(shift[0] - moves[0], shift[1] - moves[1]) > DRAG_TOLERANCE:
-                raise Stop("拖动地图后地图移动的距离和预期不符", [moved[2]])
+            # A view trusted on its own (its margin over any other place) stands for itself, wherever the drag left
+            # it; one taken through the prediction (agrees, or the window around it) lies within DRAG_TOLERANCE of
+            # where the drag should have moved the map by construction. The next drag is planned from it.
             prior = after
         raise Stop(f"拖动 {MAX_DRAGS} 次后「{name}」仍然不在画面中间", [frame])
 
