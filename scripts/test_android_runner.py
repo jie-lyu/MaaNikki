@@ -113,8 +113,11 @@ class RunnerTests(unittest.TestCase):
                                                     "default_case": "A"}}}
         with self.assertRaises(runner.RunnerError):
             runner.task_override(single, "E", {"Pages": "A,B"})  # one case only
-        for entry in runner.PUBLIC_ENTRIES:  # the Android tasks have no options of their own
-            self.assertEqual(runner.task_override(self.interface, entry, {}), [])
+        for entry in runner.PUBLIC_ENTRIES:  # only the dig has an option of its own, a switch off by default
+            expected = [{"MaaNikki_Android_DigRepeat": {"enabled": False}}] if entry == "MaaNikki_Android_Dig" else []
+            self.assertEqual(runner.task_override(self.interface, entry, {}), expected)
+        self.assertEqual(runner.task_override(self.interface, "MaaNikki_Android_Dig", {"AndroidDigRepeat": "Yes"}),
+                         [{"MaaNikki_Android_DigRepeat": {"enabled": True}}])
         with self.assertRaises(runner.RunnerError):  # a desktop task is limited to the desktop controllers
             runner.task_override(self.interface, "MaaNikki_MonthlyPass", {})
 
