@@ -12,7 +12,7 @@
 3. 每周免费礼包真正领取、奇迹之旅的乐园构想、安卓的「全套日常」预设。
 
 **两条线共用的规则（协调者 12-05 定）**：
-- **运行器的数据目录只有一份**。两条线都用 `runner.py --data /Users/jie/.paseo/worktrees/0ew1szz5/android-on-upstream/.build/android/runner-data`。
+- **运行器的数据目录只有一份**。两条线都用 `runner.py run <入口> --data-root /Users/jie/.paseo/worktrees/0ew1szz5/android-on-upstream/.build/android/runner-data`。
   - 原因：按账号的领取记录和防重复记录（`config/android/accounts/<账号>/` 下的 `dig_pending`、`mail_pending`、`redeem_codes` 等）只有一套，防重复才成立。
   - 不要复制 `accounts/`。
   - 设备会话一次只有一条线，各轮之间由 `owner.lock` 和主机唯一的设备锁串起来。
