@@ -106,9 +106,12 @@ PLAUSIBLE_FACTOR = 1.3  # the farthest measured step was ~1.1x the model
 PLAUSIBLE_SLACK_U = 3.0  # the previous step's lag plus the match spread
 REFIX_SHIFT_U = LAG_U + 0.5  # without input in between, a new fix moves at most the lag plus the match spread
 # From before a frame's capture was requested (Observation.at: earlier than the screencap's submission) to its
-# gesture's contact-down: the capture (~0.25 s on the device), classification (read_screen, full-frame OCR) and the
-# fix (~0.2 s offline) fit well inside; older, the screen may have changed unseen. Each step logs its decision age.
-MAX_DECISION_AGE_S = 1.2
+# gesture's contact-down (a joystick step, the bell); older, the screen may have changed unseen. Each step logs its
+# decision age. 1.2 s until 2026-12-05 (set in November from a ~0.25 s night-time capture); under daytime host load
+# the same decision measured 1.24-1.43 s (capture call ~0.62 s with the focus reads that must stay, recognition
+# ~0.32 s), so the orchestrator set 1.6 s: under the 1.8 s bound the reviews settled for a frame authorising a tap,
+# the last widening (risk 278). The map page's inputs keep 1.2 s (android.teleport.MAP_INPUT_AGE_S).
+MAX_DECISION_AGE_S = 1.6
 STALE_DECISIONS = 3  # consecutive decisions that aged out: the walk stops
 DEADLINE_MARGIN_S = 0.5  # a step ends at least this long before the deadline (lift confirmation, the next capture)
 # A gesture must start early enough that its hold plus the same dispatch margin ends before the deadline (not_after).

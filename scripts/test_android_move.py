@@ -169,7 +169,7 @@ class FakeReader:
 
     def __init__(self, world, *, score=0.75, bad=None, heading_missing=(), slow=(), clock=None, bounds=None):
         self.world, self.score, self.bad, self.heading_missing = world, score, dict(bad or {}), set(heading_missing)
-        self.slow, self.clock, self.bounds = set(slow), clock, bounds  # slow: frames whose decision takes 1.2 s
+        self.slow, self.clock, self.bounds = set(slow), clock, bounds  # slow: decision takes MAX_DECISION_AGE_S
         self.calls = []
 
     def present(self, frame):
@@ -181,7 +181,7 @@ class FakeReader:
     def fix(self, frame, hint, search_radius):
         self.calls.append((frame.number, hint, search_radius))
         if frame.number in self.slow and self.clock is not None:
-            self.clock.t += 1.2
+            self.clock.t += move.MAX_DECISION_AGE_S  # with the capture (0.3 s): older than the limit
         x, y = frame.position
         heading = None if frame.number in self.heading_missing else self.world.yaw
         if frame.number in self.bad:
@@ -648,7 +648,7 @@ class ResultTests(unittest.TestCase):
         walk, io = walker(world, clock=clock, reader=FakeReader(world, slow={1}, clock=clock))
         result = walk.walk([Goal(0, -6)], (0, 0), 60)
         self.assertTrue(result.ok, result.message)
-        self.assertEqual(io.steps[0]["frame"].number, 2)  # frame 1's decision took 1.2 s: not sent on it
+        self.assertEqual(io.steps[0]["frame"].number, 2)  # frame 1 aged out: not sent on it
 
     def test_decisions_that_keep_aging_out_stop(self):
         world = World((0, 0))
@@ -999,7 +999,7 @@ class ReviewRound3Tests(unittest.TestCase):
 
     def test_5_the_bell_cannot_end_past_the_deadline(self):
         walk, io = walker(World((0, 0), yaw=90.0), allow_bell=True)
-        # 5 s budget: the frame's own expiry (capture request + 1.2 s) would let a 4 s press end at 105.4 > 105.0;
+        # 5 s budget: the frame's own expiry (capture request + MAX_DECISION_AGE_S) would let a 4 s press end past 105.0;
         # only the deadline cutoff (deadline - press - lift margin) keeps it inside: removing it fails this test
         walk.walk([Goal(0.5, 0, 1.2, action="bell")], (0, 0), 5.0)
         self.assertEqual(len(io.not_afters), 1)
@@ -1834,8 +1834,10 @@ class DevEntryTests(unittest.TestCase):
         from android.walk_probe import Params
         good = {"map": "miraland", "hint": [9880.5, 10010.6], "target": [9884.5, 10016.5]}
         self.assertEqual((Params(good).timeout, Params(good).leash, Params(good).radius), (60.0, 12.0, 1.8))
+        self.assertIsNone(Params(good).jump)
+        self.assertEqual(Params({**good, "jump": "single"}).jump, "single")
         for change in ({"map": ""}, {"hint": [1]}, {"target": [1, float("nan")]}, {"timeout": 500},
-                       {"leash": 50}, {"radius": 9}, {"target": [9900, 10010.6]}):
+                       {"leash": 50}, {"radius": 9}, {"target": [9900, 10010.6]}, {"jump": "float"}, {"jump": True}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 Params({**good, **change})
 
@@ -1893,6 +1895,27 @@ class DevEntryTests(unittest.TestCase):
                 patch("android.device.android_user_stop", side_effect=lambda *a, **k: stop["now"]):
             self.assertFalse(walk_probe.run(rt, {"map": "miraland", "hint": [1, 2], "target": [3, 4]}))
         rt.log.assert_not_called()
+
+    def test_the_jump_option_makes_the_target_a_single_hop_point(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from android import walk_probe
+        seen = {}
+
+        def fake_walk(walker, goals, *args, **kwargs):
+            seen.update(allow=walker.allow_jump, goals=goals)
+            return move.WalkResult("arrived", "已到达目标位置。", (3, 4), [])
+        for option, allow, goal in ((None, False, (False, "")), ("single", True, (True, "single"))):
+            rt = SimpleNamespace(log=Mock(), stopped=False, context=SimpleNamespace(run_task=Mock()))
+            options = {"map": "miraland", "hint": [1, 2], "target": [3, 4], **({"jump": option} if option else {})}
+            with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"MAANIKKI_DATA_DIR": folder}), \
+                    patch("android.minimap.MinimapReader"), patch.object(move.Walker, "walk", fake_walk), \
+                    patch("android.device.android_user_stop", return_value=False), \
+                    patch("android.registration.write_message", return_value=True):
+                walk_probe.run(rt, options)
+            with self.subTest(option=option):
+                self.assertEqual(seen["allow"], allow)
+                self.assertEqual([(g.jump, g.jump_mode) for g in seen["goals"]], [goal])
 
     def _probe_run(self, *, record_hook=None, log_hook=None, deadline_in=None, stop=lambda: False, write_ok=True):
         """walk_probe.run with an arrived walk; returns (result, rt, the walk.jsonl lines)."""

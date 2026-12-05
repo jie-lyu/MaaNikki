@@ -11,7 +11,7 @@ coordinates returned (the walker's position hint).
 Rules (docs/android-support-plan.md, 阶段 E and decision 2): every touch is decided on a fresh focus-confirmed frame that
 shows the whole expected state and confirmed on the next fresh frame (Teleport.send; on the HUD, hud_pair with the
 walker's clean-HUD checks), sent from that confirming frame only while it is the latest capture (the gesture
-freshness rule, ``_movement``) and younger than move.MAX_DECISION_AGE_S, never within pages.FORBIDDEN_MARGIN of a
+freshness rule, ``_movement``) and younger than MAP_INPUT_AGE_S, never within pages.FORBIDDEN_MARGIN of a
 forbidden label (MaaNikki_Android_Forbidden) or of a map word (MAP_WORDS: 前往 as in 立即前往, 追踪, 导航, 解锁, ...;
 full OCR boxes on both frames). 立即前往 is never tapped: a panel with another title, or any text in its button band
 but exactly 详情 and 传送, stops the task at once with that frame, nothing tapped. The 传送 tap is never repeated; no
@@ -46,6 +46,11 @@ import cv2
 import numpy as np
 
 from android import actions, pages
+
+# How old the frame confirming a tap may be (from its capture request to submission) for the minimap tap and the map
+# page's inputs: these are taps, so they keep the 1.2 s the walker's MAX_DECISION_AGE_S had until 2026-12-05 (the
+# walker's joystick steps and the bell went to 1.6 s that day; risk 278).
+MAP_INPUT_AGE_S = 1.2
 
 MAP_TITLE = "地图"
 STARSEA = "星海"
@@ -676,11 +681,10 @@ class Teleport:
         frame shows the whole expected state and None when it does not (a guard raises GuardRefusal itself). Decided
         on a fresh frame, confirmed on the next (same fields within actions.CONFIRM_TOLERANCE), sent with that second
         frame with the gesture freshness rule (``_movement``: refused when captured before the last input or
-        superseded by a later capture) and its expiry (``_not_after``: its capture request + move.MAX_DECISION_AGE_S,
+        superseded by a later capture) and its expiry (``_not_after``: its capture request + MAP_INPUT_AGE_S,
         checked by Runtime._dispatch_touch right before submission). A frame that is not the state stops with it (no
         second attempt); only a focus change or an expired confirmation decides again. False when the run stopped."""
         from android.gesture import DecisionExpired
-        from android.move import MAX_DECISION_AGE_S
         from android.session import ForegroundChanged
         last = None
         for _attempt in range(self.rt.TOUCH_KEY_ATTEMPTS):
@@ -701,7 +705,7 @@ class Teleport:
             if again is None or not _same_fields(fields, again):
                 raise Stop(f"确认{what}时画面变了，没有点", [second.frame])
             last = second
-            not_after = second.at + MAX_DECISION_AGE_S
+            not_after = second.at + MAP_INPUT_AGE_S
             if time.monotonic() > not_after:
                 continue  # already too old to stand for the screen: decided again on new frames
             if not (self.rt._frame_still_valid(first.frame) and self.rt._frame_still_valid(second.frame)):
@@ -792,7 +796,6 @@ class Teleport:
         when the run stopped."""
         from android import touch_point
         from android.gesture import DecisionExpired
-        from android.move import MAX_DECISION_AGE_S
         from android.session import ForegroundChanged
 
         def minimap(obs):
@@ -806,7 +809,7 @@ class Teleport:
                 return None
             first, second, box = pair
             self.opened_name_only = map_id is None and bool(first.name_only)
-            not_after = second.at + MAX_DECISION_AGE_S
+            not_after = second.at + MAP_INPUT_AGE_S
             if time.monotonic() > not_after:
                 continue
             if not (self.rt._frame_still_valid(first.frame) and self.rt._frame_still_valid(second.frame)):
