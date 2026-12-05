@@ -19,6 +19,7 @@ import re
 import threading
 
 from navigation.models import NavigationError
+from performance import measure
 
 
 class UnsupportedInput(Exception):
@@ -370,7 +371,7 @@ class AndroidTarget:
         # unreachable makes earlier frames stale before anyone else can check a frame against the epoch.
         from android.device import DeviceUnreachable, device_input
         state = device_input()
-        with state.lock, _SHELL_LOCK:
+        with state.lock, _SHELL_LOCK, measure("adb.shell"):  # every device read's time, in the performance log
             try:
                 job = self.controller.post_shell(command, timeout_ms).wait()
                 output = job.get() if getattr(job, "succeeded", False) else None

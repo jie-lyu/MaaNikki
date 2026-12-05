@@ -823,7 +823,8 @@ class AndroidRuntime:
         raise UnsupportedInput("安卓模拟器上还不能按住按键（移动和摇杆在导航阶段实现），任务已停止。")
 
     def capture(self):
-        return self._capture()
+        with measure("capture.call"):  # the whole capture: focus and touch reads, screencap, transfer, checks
+            return self._capture()
 
     def _sessionless_target(self):
         target = getattr(self, "_device_target", None)
