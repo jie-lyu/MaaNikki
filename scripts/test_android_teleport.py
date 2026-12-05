@@ -89,12 +89,13 @@ def card_of(*texts):
 
 
 class MapInputAgeTests(unittest.TestCase):
-    def test_the_map_inputs_age_limit_is_the_walks_and_under_the_tap_bound(self):
-        # orchestrator 2026-12-05 22:15 (risk 285): 1.6 s, the walker's decision age, under CONFIRM_DEADLINE_S 1.8 s
+    def test_the_map_inputs_age_limit_is_the_tap_bound_itself(self):
+        # orchestrator 2026-12-05 22:58 (risk 285): the map's taps use CONFIRM_DEADLINE_S, not a number of their own;
+        # the walker's gesture age stays its own 1.6 s
         from android import actions, move
-        self.assertEqual(teleport.MAP_INPUT_AGE_S, 1.6)
-        self.assertEqual(teleport.MAP_INPUT_AGE_S, move.MAX_DECISION_AGE_S)
-        self.assertLess(teleport.MAP_INPUT_AGE_S, actions.CONFIRM_DEADLINE_S)
+        self.assertIs(teleport.MAP_INPUT_AGE_S, actions.CONFIRM_DEADLINE_S)
+        self.assertEqual(teleport.MAP_INPUT_AGE_S, 1.8)
+        self.assertEqual(move.MAX_DECISION_AGE_S, 1.6)
 
 SURVEY_2X_SCALE = 0.4655  # the max zoom on game 2.x, where the survey crops were taken (3.0: teleport.MAX_ZOOM_SCALE)
 

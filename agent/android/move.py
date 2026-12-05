@@ -110,7 +110,7 @@ REFIX_SHIFT_U = LAG_U + 0.5  # without input in between, a new fix moves at most
 # decision age. 1.2 s until 2026-12-05 (set in November from a ~0.25 s night-time capture); under daytime host load
 # the same decision measured 1.24-1.43 s (capture call ~0.62 s with the focus reads that must stay, recognition
 # ~0.32 s), so the orchestrator set 1.6 s: under the 1.8 s bound the reviews settled for a frame authorising a tap,
-# the last widening (risk 278). The map page's inputs went to the same 1.6 s that evening (android.teleport.MAP_INPUT_AGE_S).
+# the last widening (risk 278). The map page's inputs, taps, use actions.CONFIRM_DEADLINE_S (android.teleport.MAP_INPUT_AGE_S).
 MAX_DECISION_AGE_S = 1.6
 STALE_DECISIONS = 3  # consecutive decisions that aged out: the walk stops
 DEADLINE_MARGIN_S = 0.5  # a step ends at least this long before the deadline (lift confirmation, the next capture)
