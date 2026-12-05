@@ -115,6 +115,8 @@ class InterfaceTests(unittest.TestCase):
         android = [preset for preset in result["preset"] if preset["name"] == "AndroidDaily"]
         self.assertEqual(len(android), 1)
         self.assertNotIn(android[0]["label"], android_interface.RESERVED_PRESET_LABELS)
+        # shown to desktop users of the synthesised interface too (plan risk 300): it says what it is for first
+        self.assertTrue(android[0]["description"].startswith("仅用于安卓模拟器（ADB）实例"))
         names = [item["name"] for item in android[0]["task"]]
         self.assertEqual(names, ["android_dig", "android_zhaoxi", "android_xinghai", "android_monthly_pass",
                                  "android_mailbox", "android_redeem_codes", "android_weekly_free_gifts"])
