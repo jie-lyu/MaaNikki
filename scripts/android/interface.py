@@ -3,7 +3,8 @@
     python3 -I scripts/android/interface.py [--out FILE]      (prints the synthesised interface without --out)
 
     interface.json                         upstream's, read only (byte for byte unchanged before a release)
-    build/android/interface-overlay.json   the nikki_android controller and the eight Android preview tasks
+    build/android/interface-overlay.json   the nikki_android controller, the Android preview tasks, their options
+                                           and the Android preset
 
 docs/android-on-upstream-design.md 3.4. The synthesis:
 1. upstream's ``import`` list is expanded into the one document, the way the client merges it
@@ -13,8 +14,8 @@ docs/android-on-upstream-design.md 3.4. The synthesis:
 2. every upstream task (and pretask) without a ``controller`` field, or with an empty one (the client treats an
    empty list as unrestricted: client/src/stores/helpers.ts isNameAllowed), gets ``["nikki_windows", "nikki_macos"]``,
    so no desktop task is offered under nikki_android;
-3. the overlay's controller and tasks are appended and its options added (a name that clashes with upstream's is
-   refused).
+3. the overlay's controller and tasks are appended, its options added (a name that clashes with upstream's is
+   refused) and its presets appended (each lists only overlay tasks: check_presets).
 
 The same inputs give the same bytes (render()). No Android task reads a desktop option: each is limited to
 nikki_android and names only the overlay's own options, each limited to nikki_android too (the client's Android slot
@@ -175,11 +176,49 @@ def apply_android_overlay(interface: dict, overlay: dict) -> dict:
         foreign = sorted(name for name in task.get("option", []) if name not in options)
         if foreign:
             raise ValueError(f"overlay task {task['name']} names options the overlay does not define: {foreign}")
+    presets = overlay.get("preset", [])
+    check_presets(result, overlay["task"], presets)
     result["controller"] = [*result["controller"], *copy.deepcopy(overlay["controller"])]
     result["task"] = [*result.get("task", []), *copy.deepcopy(overlay["task"])]
     if options:
         result["option"] = {**result.get("option", {}), **copy.deepcopy(options)}
+    if presets:
+        result["preset"] = [*result.get("preset", []), *copy.deepcopy(presets)]
     return result
+
+
+# The labels the client's own preset upgrades look for (client/src/App.tsx: the saved 全套日常 / 日常 page gets
+# desktop tasks such as mailbox and redeem_codes added once): an overlay preset never carries one of them.
+RESERVED_PRESET_LABELS = frozenset({"全套日常", "日常"})
+
+
+def check_presets(interface: dict, tasks: list, presets: list) -> None:
+    """ValueError unless each overlay preset is Android-only: a name and a label no upstream preset uses (nor a label
+    of RESERVED_PRESET_LABELS), every task it lists one of the overlay's own tasks (each limited to nikki_android), and
+    any option value it sets an option that task itself lists. The client applies a preset by task name without
+    looking at controllers (client/src/stores/appStore.ts applyPreset), so this keeps desktop tasks out of it."""
+    upstream = interface.get("preset", [])
+    names = {preset.get("name") for preset in upstream}
+    labels = {preset.get("label") for preset in upstream} | RESERVED_PRESET_LABELS
+    own = {task["name"]: task for task in tasks}
+    for preset in presets:
+        if preset.get("name") in names or not preset.get("name"):
+            raise ValueError(f"overlay preset name missing or already in interface.json: {preset.get('name')!r}")
+        if preset.get("label") in labels or not preset.get("label"):
+            raise ValueError(f"overlay preset {preset['name']} label missing or taken: {preset.get('label')!r}")
+        names.add(preset["name"])
+        labels.add(preset["label"])
+        if not preset.get("task"):
+            raise ValueError(f"overlay preset {preset['name']} lists no task")
+        for item in preset["task"]:
+            task = own.get(item.get("name"))
+            if task is None:
+                raise ValueError(f"overlay preset {preset['name']} names a task the overlay does not define: "
+                                 f"{item.get('name')!r}")
+            foreign = sorted(name for name in item.get("option", {}) if name not in task.get("option", []))
+            if foreign:
+                raise ValueError(f"overlay preset {preset['name']} sets options {foreign} that task "
+                                 f"{task['name']} does not list")
 
 
 def synthesise(interface: dict, overlay: dict, root: Path = ROOT) -> dict:

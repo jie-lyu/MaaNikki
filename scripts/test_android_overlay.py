@@ -1,8 +1,8 @@
 """Android development interface, home and read-only check task: python scripts/test_android_overlay.py
 
 build/android/interface-overlay.json applied by scripts/android/interface.py (upstream's interface.json with its
-imports expanded and its tasks limited to the desktop controllers), scripts/android/dev_home.py, the eight
-MaaNikki_Android_* entries in resource_android/ and the read-only check's agent code (agent/android/check.py).
+imports expanded and its tasks limited to the desktop controllers; the Android preset), scripts/android/dev_home.py,
+the eight MaaNikki_Android_* entries in resource_android/ and the read-only check's agent code (agent/android/check.py).
 """
 from __future__ import annotations
 
@@ -106,6 +106,45 @@ class InterfaceTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 android_interface.apply_android_overlay(base, overlay)
+
+    def test_the_android_preset_lists_only_android_tasks(self):
+        result = android_interface.android_interface()
+        upstream = android_interface.expand_imports(json.loads((ROOT / "interface.json").read_text(encoding="utf-8")))
+        self.assertEqual(result["preset"][:len(upstream.get("preset", []))], upstream.get("preset", []))  # unchanged
+        tasks = {task["name"]: task for task in result["task"]}
+        android = [preset for preset in result["preset"] if preset["name"] == "AndroidDaily"]
+        self.assertEqual(len(android), 1)
+        self.assertNotIn(android[0]["label"], android_interface.RESERVED_PRESET_LABELS)
+        names = [item["name"] for item in android[0]["task"]]
+        self.assertEqual(names, ["android_dig", "android_zhaoxi", "android_xinghai", "android_monthly_pass",
+                                 "android_mailbox", "android_redeem_codes", "android_weekly_free_gifts"])
+        for item in android[0]["task"]:
+            self.assertEqual(tasks[item["name"]]["controller"], [ANDROID])
+            self.assertNotIn("option", item)  # every switch keeps its default (off)
+
+    def test_overlay_presets_are_android_only(self):
+        base = {"controller": [{"name": "nikki_windows"}], "task": [{"name": "up", "entry": "U"}],
+                "preset": [{"name": "Daily", "label": "全套日常", "task": [{"name": "up"}]}]}
+        option = {"type": "switch", "controller": [ANDROID], "cases": [], "default_case": "No"}
+        task = {"name": "t", "entry": "E", "controller": [ANDROID], "option": ["Own"]}
+        preset = {"name": "AndroidDaily", "label": "安卓日常", "task": [{"name": "t", "option": {"Own": "No"}}]}
+        good = {"controller": [{"name": ANDROID}], "task": [task], "option": {"Own": option}, "preset": [preset]}
+        merged = android_interface.apply_android_overlay(base, good)
+        self.assertEqual(merged["preset"], [*base["preset"], preset])
+        for bad in (
+            {**preset, "name": "Daily"},  # an upstream preset's name
+            {**preset, "label": "全套日常"},  # an upstream preset's label
+            {**preset, "label": "日常"},  # a label the client's upgrades look for
+            {**preset, "name": ""},
+            {**preset, "task": []},
+            {**preset, "task": [{"name": "up"}]},  # a desktop task
+            {**preset, "task": [{"name": "missing"}]},
+            {**preset, "task": [{"name": "t", "option": {"Other": "Yes"}}]},  # an option the task does not list
+        ):
+            with self.subTest(preset=bad), self.assertRaises(ValueError):
+                android_interface.apply_android_overlay(base, {**good, "preset": [bad]})
+        with self.assertRaises(ValueError):  # two overlay presets with one name
+            android_interface.apply_android_overlay(base, {**good, "preset": [preset, {**preset, "label": "x"}]})
 
     def test_no_upstream_task_is_offered_under_the_android_controller(self):
         self.check_no_upstream_task_offered(android_interface.android_interface(), upstream_tasks())

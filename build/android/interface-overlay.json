@@ -152,5 +152,21 @@
       ],
       "default_case": "No"
     }
-  }
+  },
+  "preset": [
+    {
+      "name": "AndroidDaily",
+      "label": "安卓全套日常（预览）",
+      "description": "安卓模拟器上的日常（预览）：挖掘、朝夕心愿、星海拾光、奇迹之旅奖励、邮箱、兑换码、每周免费礼包。只包含安卓上已经能做的任务，要在「无限暖暖（安卓模拟器，预览）」控制器下运行；幻境、星光结晶和星海的日常还没有安卓版本，不在里面。挖掘的「收获后再次挖掘」保持默认关闭。",
+      "task": [
+        {"name": "android_dig"},
+        {"name": "android_zhaoxi"},
+        {"name": "android_xinghai"},
+        {"name": "android_monthly_pass"},
+        {"name": "android_mailbox"},
+        {"name": "android_redeem_codes"},
+        {"name": "android_weekly_free_gifts"}
+      ]
+    }
+  ]
 }
