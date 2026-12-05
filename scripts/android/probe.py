@@ -1362,11 +1362,23 @@ SURVEY_MODALS = frozenset({"MaaNikki_Android_ModalClose"})
 # later product step can lift each entry into a real node of that name.
 DIG_HARVEST_ALL = "MaaNikki_Android_DigHarvestAll"
 DIG_GATHER_CONFIRM, DIG_AGAIN = "MaaNikki_Android_DigGatherConfirm", "MaaNikki_Android_DigAgain"
+DIG_CHOICE_TEXT = "MaaNikki_Android_DigChoiceText"
+# The harvest choice as device slot 1 showed it (2026-12-05 21:46-21:55, 11 frames, game 3.0.1): the dialog's title
+# 「挖掘产出」 ~[568,165,138,40], 「确认收获」 ~[437,557,132,40], 「再次挖掘」 ~[708,559,132,38]. The dialog identifies itself
+# by these (orchestrator 12-05 21:57): the dimmed page beneath it is not read (its title OCRs differently on every
+# frame). Each must lie within CHOICE_PLACE_TOLERANCE of its place (every box edge).
+CHOICE_TITLE_TEXT = "挖掘产出"
+CHOICE_TITLE_BOX = (568, 165, 138, 40)
+CHOICE_CONFIRM_BOX = (437, 557, 132, 40)
+CHOICE_AGAIN_BOX = (708, 559, 132, 38)
+CHOICE_PLACE_TOLERANCE = 24
 SURVEY_OCR_BASE = "MaaNikki_Android_ExposedText"  # actions.EXPOSED_TEXT (resource_android/pipeline/android.json)
 SURVEY_OCR = {
     DIG_HARVEST_ALL: {"roi": [1120, 590, 160, 120], "expected": "^一?键收获$"},
     DIG_GATHER_CONFIRM: {"roi": [0, 0, 1280, 720], "expected": "^确认收获$"},
     DIG_AGAIN: {"roi": [0, 0, 1280, 720], "expected": "^再次挖掘$"},
+    # The choice's own title and any other dialog wording on the whole frame (a second dialog, a second button row).
+    DIG_CHOICE_TEXT: {"roi": [0, 0, 1280, 720], "expected": "挖掘产出|确认|取消|确定"},
 }
 # 一键收获 is tapped on its round icon, not on the label: the label is a caption under the icon (the masked view of
 # p7/s4-0104/03-dig), the icon is the button for certain. On both saved frames the label's OCR box ends at x 1249 and
@@ -1704,7 +1716,8 @@ def harvest_check(recognize, label) -> tuple[str | None, str | None]:
     return None, _other_word_near(recognize, dig.DIG_WORDS, label, pattern, around)
 
 
-def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = None) -> str | None:
+def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = None,
+                  read_beneath: bool = True) -> str | None:
     """Why this frame is not a bare layer (the choice modal, the reward layer), or None: read_screen must classify it
     "unknown" (never a page: any page title read refuses, also the dig page's read through a modal's dim, a
     deliberate refusal until the device shows how the modal reads; never the HUD, the quit dialog, the 重复登录提醒
@@ -1713,13 +1726,14 @@ def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = N
     the 兑换奖励 modal's title. ``paid``: no shared forbidden word (pages.FORBIDDEN: 购买, 充值, ...) anywhere on the
     frame either, the evidence of a paid screen under or around the labels. ``over``: a page whose whole title is
     exactly this (pages.is_exactly) may be read under the layer too (the modal over its own page); any other page,
-    the HUD and the rest still refuse."""
+    the HUD and the rest still refuse. ``read_beneath=False`` (a dialog that identifies itself, the dig choice): the
+    title an "unknown" frame may show through the dim is not read at all."""
     m = _android()
     a = m.actions
     beneath = over is not None and screen.kind == "page" and m.pages.is_exactly(screen, over)
     if screen.kind != "unknown" and not beneath:
         return f"the frame is recognised as a {screen.kind} (no layer)"
-    if over is not None:
+    if over is not None and read_beneath:
         # An "unknown" frame may still show a readable page title under a dimmed arrow (actions.read_screen returns
         # before reading it): any title read there must be exactly ``over``.
         title = recognize(a.PAGE_TITLE)
@@ -1749,15 +1763,23 @@ def foreign_layer(screen, recognize, *, paid: bool = False, over: str | None = N
     return None
 
 
+def _at_place(box, place) -> bool:
+    return all(abs(int(a) - int(b)) <= CHOICE_PLACE_TOLERANCE for a, b in zip(box, place))
+
+
 def dig_choice(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
-    """``(target, refusal, guard)`` for the choice modal's 确认收获 on one frame: a bare layer (foreign_layer with the
-    paid-screen check); no reward layer read; 「确认收获」 and 「再次挖掘」 each read exactly once on the whole frame,
-    their centres less than CHOICE_ROW_DY apart vertically (one row, as on PC), 再次挖掘's box at least
-    CHOICE_AGAIN_CLEAR from the tap point (确认收获's centre); the guard: no shared forbidden word
-    (pages._forbidden_near) and no dig.DIG_WORDS row but 确认收获's own (own_row) within pages.FORBIDDEN_MARGIN of
-    确认收获's box."""
+    """``(target, refusal, guard)`` for the choice modal's 确认收获 on one frame. The dialog identifies itself
+    (orchestrator 12-05 21:57): a bare layer (foreign_layer with the paid-screen check: read as "unknown", or as the
+    page titled exactly 美鸭梨挖掘, the 重复登录提醒, quit-dialog and 兑换奖励 checks run and missed, no shared
+    forbidden word anywhere; the dimmed title of an "unknown" frame not read); no reward layer
+    read; among the whole frame's dialog wording (DIG_CHOICE_TEXT) exactly one row, reading exactly 「挖掘产出」, at
+    CHOICE_TITLE_BOX, and no 取消 or 确定 row and no row holding 确认 but 确认收获's own (a second dialog or button row);
+    「确认收获」 and 「再次挖掘」 each read exactly once, at CHOICE_CONFIRM_BOX and CHOICE_AGAIN_BOX, their centres
+    less than CHOICE_ROW_DY apart vertically, 再次挖掘's box at least CHOICE_AGAIN_CLEAR from the tap point
+    (确认收获's centre). The dimmed page beneath is not read. The guard: no shared forbidden word (pages._forbidden_near)
+    and no dig.DIG_WORDS row but 确认收获's own (own_row) within pages.FORBIDDEN_MARGIN of 确认收获's box."""
     m = _android()
-    foreign = foreign_layer(screen, recognize, paid=True, over=DIG_PAGE_TITLE)
+    foreign = foreign_layer(screen, recognize, paid=True, over=DIG_PAGE_TITLE, read_beneath=False)
     if foreign:
         return None, foreign, None
     if m.dig.layer_evidence(recognize):
@@ -1771,6 +1793,21 @@ def dig_choice(screen, recognize) -> tuple[list[int] | None, str | None, str | N
             return None, f"the {name} button is read {len(boxes)} times (the choice modal shows each once)", None
         found[name] = boxes[0]
     confirm, again = found["confirm"], found["again"]
+    if not (_at_place(confirm, CHOICE_CONFIRM_BOX) and _at_place(again, CHOICE_AGAIN_BOX)):
+        return None, "the confirm and again buttons are not where the choice modal shows them", None
+    wording = survey_recognize(recognize, DIG_CHOICE_TEXT)
+    if wording is None:
+        return None, "the dialog wording check could not run", None
+    titles, others = [], 0
+    for text, box in m.actions._blocks(wording):
+        if text == CHOICE_TITLE_TEXT:
+            titles.append(box)
+        elif not (text == "确认收获" and _at_place(box, CHOICE_CONFIRM_BOX)):
+            others += 1  # 取消, 确定, another 确认 row, a title merged with something else
+    if len(titles) != 1 or not _at_place(titles[0], CHOICE_TITLE_BOX):
+        return None, "the choice modal's own title is not read once in its place", None
+    if others:
+        return None, "other dialog wording is read on the frame (a second dialog or button row?)", None
     point = m.touch_point(confirm)
     if abs(point[1] - m.touch_point(again)[1]) >= CHOICE_ROW_DY:
         return None, "the confirm and again buttons are not on one row", None

@@ -711,7 +711,8 @@ MODAL_X, DIG_ENTRY = [929, 177, 36, 36], [326, 347, 108, 25]
 # The dig page with finished digs (p7 survey frames): 「一键收获」's label as OCR reads it (「键收获」), the 挖掘 button's
 # label. The choice modal (never seen on Android): 确认收获 left of 再次挖掘 on one row, as on PC.
 HARVEST_LABEL, DIG_BUTTON = [1166, 661, 83, 35], [797, 639, 73, 39]
-CHOICE_CONFIRM, CHOICE_AGAIN = [420, 500, 160, 40], [700, 500, 160, 40]
+CHOICE_CONFIRM, CHOICE_AGAIN = [437, 557, 132, 40], [708, 559, 132, 38]  # device slot 1, 2026-12-05 21:46
+CHOICE_TITLE = ("挖掘产出", [568, 165, 138, 40])
 REALM_CANCEL_BOX, REALM_CONFIRM_BOX = [440, 520, 120, 40], [720, 520, 120, 40]
 REALM_LABEL_BOX = [700, 640, 110, 30]
 
@@ -1469,7 +1470,8 @@ class GuardedTapTests(unittest.TestCase):
         """The PC flow's choice modal as it might read on Android: 确认收获 left of 再次挖掘 on one row (``title``: of the
         page read beneath, with kind="page")."""
         dig = probe._android().dig
-        rows = {probe.DIG_GATHER_CONFIRM: [("确认收获", confirm)] if confirm else [],
+        rows = {probe.DIG_CHOICE_TEXT: [CHOICE_TITLE] + ([("确认收获", confirm)] if confirm else []),
+                probe.DIG_GATHER_CONFIRM: [("确认收获", confirm)] if confirm else [],
                 probe.DIG_AGAIN: [("再次挖掘", again)] if again else [],
                 dig.DIG_WORDS: [(t, b) for t, b in (("确认收获", confirm), ("再次挖掘", again)) if b]}
         for node, extra in kw.pop("more", {}).items():
@@ -1489,7 +1491,7 @@ class GuardedTapTests(unittest.TestCase):
         # The choice modal may read over the dig page titled exactly so (and nothing else).
         frames = [self.choice(kind="page", title="美鸭梨挖掘"), self.choice(kind="page", title="美 鸭梨挖掘")]
         self.assertEqual(self.layertap(frames, ["--dig-confirm"], "over the dig page"), 0, self.stderr)
-        self.assertEqual(self.clicks(), [("click", 420 + 79, 500 + 19, 0)])
+        self.assertEqual(self.clicks(), [("click", 437 + 65, 557 + 19, 0)])
 
     # -- the realm survey (lead 18)
 
@@ -1627,10 +1629,18 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(probe.REALM_LABELS, {label for label, titles in probe.SURVEY_LABELS.items()
                                               if any("幻境" in t for t in titles) or label == "幻境挑战"})
 
+    def test_dig_confirm_never_reads_the_dimmed_title_of_an_unknown_frame(self):
+        # tonight's frames: the dig page's title under the dim OCRs differently every time; it is not judged
+        for read in ("美梨控掘", "美考梨控掘", "美的梨控掘", "anything"):
+            with self.subTest(read=read):
+                beneath = {"rows": {self.actions.PAGE_TITLE: [(read, [80, 15, 300, 55])]}}
+                status = self.layertap([self.choice(**beneath), self.choice(**beneath)], ["--dig-confirm"], read)
+                self.assertEqual(status, 0, self.stderr)
+
     def test_dig_confirm_taps_the_confirm_button_of_the_choice_modal(self):
         status = self.layertap([self.choice(), self.choice()], ["--dig-confirm"], "ok")
         self.assertEqual(status, 0, self.stderr)
-        self.assertEqual(self.clicks(), [("click", 420 + 79, 500 + 19, 0)])
+        self.assertEqual(self.clicks(), [("click", 437 + 65, 557 + 19, 0)])
         self.assertEqual((self.record["command"], self.record["args"], self.record["guard"]),
                          ("layertap", {"mode": "dig-confirm"}, [None, None]))
         self.assert_no_ocr_text("确认收获", "再次挖掘")
@@ -1650,9 +1660,23 @@ class GuardedTapTests(unittest.TestCase):
             "确认收获 twice": (dict(more={probe.DIG_GATHER_CONFIRM: [("确认收获", [420, 300, 160, 40])]}),
                            "confirm button is read 2 times"),
             "再次挖掘 twice": (dict(more={probe.DIG_AGAIN: [("再次挖掘", [700, 300, 160, 40])]}), "again button is read 2 times"),
-            "not on one row": (dict(again=[700, 560, 160, 40]), "not on one row"),
-            "再次挖掘 under it": (dict(again=[420, 545, 160, 40]), "not on one row"),
-            "再次挖掘 within 100 px": (dict(again=[580, 500, 160, 40]), "within 100 px"),
+            # the buttons only at their places (a row apart or within 100 px of the point is then out of place too)
+            "再次挖掘 a row below": (dict(again=[708, 620, 132, 38]), "not where the choice modal shows them"),
+            "再次挖掘 under it": (dict(again=[437, 610, 132, 38]), "not where the choice modal shows them"),
+            "再次挖掘 within 100 px": (dict(again=[580, 559, 132, 38]), "not where the choice modal shows them"),
+            "确认收获 displaced": (dict(confirm=[437, 600, 132, 40]), "not where the choice modal shows them"),
+            # the dialog's own title, once, in its place; no other dialog wording
+            "no dialog title": (dict(rows={probe.DIG_CHOICE_TEXT: [("确认收获", CHOICE_CONFIRM)]}), "own title is not read"),
+            "the title twice": (dict(more={probe.DIG_CHOICE_TEXT: [("挖掘产出", [568, 300, 138, 40])]}),
+                                "own title is not read"),
+            "the title displaced": (dict(rows={probe.DIG_CHOICE_TEXT: [("挖掘产出", [568, 230, 138, 40]),
+                                                                       ("确认收获", CHOICE_CONFIRM)]}),
+                                    "own title is not read"),
+            "a 取消 row": (dict(more={probe.DIG_CHOICE_TEXT: [("取消", [500, 640, 60, 30])]}), "other dialog wording"),
+            "a 确定 row": (dict(more={probe.DIG_CHOICE_TEXT: [("确定", [700, 640, 60, 30])]}), "other dialog wording"),
+            "another 确认 row": (dict(more={probe.DIG_CHOICE_TEXT: [("确认购买", [500, 640, 120, 30])]}),
+                                 "other dialog wording"),
+            "dialog wording check failed": (dict(failed={probe.DIG_CHOICE_TEXT}), "dialog wording check could not run"),
             "reward layer": (dict(nodes={dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
             # never another screen, whatever labels it shows (Codex p7-probe-r1, 2)
             "the HUD": (dict(kind="hud"), "recognised as a hud"),
@@ -1679,13 +1703,13 @@ class GuardedTapTests(unittest.TestCase):
             "消耗 near": (dict(more={dig.DIG_WORDS: [("消耗", near)]}), ("guard", probe.DIG_GUARD)),
             "开始挖掘 near": (dict(more={dig.DIG_WORDS: [("开始挖掘", near)]}), ("guard", probe.DIG_GUARD)),
             # a 消耗 box over the confirm point, overlapping 确认收获's box (Codex p7-probe-r1, 1)
-            "消耗 over the confirm point": (dict(more={dig.DIG_WORDS: [("消耗", [480, 505, 40, 24])]}),
+            "消耗 over the confirm point": (dict(more={dig.DIG_WORDS: [("消耗", [480, 562, 40, 24])]}),
                                        ("guard", probe.DIG_GUARD)),
-            "a merged row over 确认收获": (dict(rows={dig.DIG_WORDS: [("消耗确认收获", [380, 500, 200, 40]),
+            "a merged row over 确认收获": (dict(rows={dig.DIG_WORDS: [("消耗确认收获", [380, 557, 200, 40]),
                                                                 ("再次挖掘", CHOICE_AGAIN)]}), ("guard", probe.DIG_GUARD)),
             "dig words unchecked": (dict(failed={dig.DIG_WORDS}), ("guard", "unchecked")),
         }, ("确认收获", "再次挖掘", "消耗", "购买"))
-        status = self.layertap([self.choice(), self.choice(confirm=[432, 500, 160, 40], again=[712, 500, 160, 40])],
+        status = self.layertap([self.choice(), self.choice(confirm=[449, 557, 132, 40], again=[720, 559, 132, 38])],
                                ["--dig-confirm"], "moved")
         self.assert_refused(status, "confirm")
         self.assertIn("moved", self.record["outcome"])
@@ -1756,7 +1780,8 @@ class GuardedTapTests(unittest.TestCase):
 
     def test_survey_recognitions_read_the_generic_ocr_node_with_their_roi_and_expected(self):
         self.assertEqual(probe.SURVEY_OCR_BASE, self.actions.EXPOSED_TEXT)
-        self.assertEqual(set(probe.SURVEY_OCR), {probe.DIG_HARVEST_ALL, probe.DIG_GATHER_CONFIRM, probe.DIG_AGAIN})
+        self.assertEqual(set(probe.SURVEY_OCR), {probe.DIG_HARVEST_ALL, probe.DIG_GATHER_CONFIRM, probe.DIG_AGAIN,
+                                                 probe.DIG_CHOICE_TEXT})
         for name, entry in probe.SURVEY_OCR.items():
             with self.subTest(name):
                 self.assertEqual(set(entry), {"roi", "expected"})
