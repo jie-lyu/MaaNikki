@@ -33,7 +33,9 @@ both tap frames, the point verified on each, the shared forbidden words and DIG_
 the caption's own row excepted), only for an account told at the start whose record (PendingHarvest, written before
 the tap) holds no unlanded harvest. The game's answer to that tap has never been seen on this client, so the task saves
 the next frames and stops there by design as unfinished: it never taps 确认收获, 再次挖掘 or anything after it. This step
-can only be verified on the device after the dig running on 2026-12-05 finishes (about 21:40).
+can only be verified on the device after the dig running on 2026-12-05 finishes (about 21:40). What follows (the choice,
+确认收获 or, with the AndroidDigRepeat switch, 再次挖掘, the reward layer, the queue read again) is written from upstream's
+flow in finish_harvest and stays off (CHOICE_FITTED) until it is fitted on device slot 1's frames.
 
 Every tap goes through the shared strict helpers (pages.tap_duck for the duck, pages.tap_on_page with retry=False for
 the menu entry and the back arrows: decided and confirmed on fresh focus-checked frames, the shared forbidden words)
