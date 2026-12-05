@@ -665,8 +665,10 @@ class FakeFrame:
             raise AssertionError(f"unexpected recognition {node}")
         x, y, w, h = override["roi"]
         self.rois.append([x, y, w, h])
+        expected = override.get("expected")  # the realm survey's word lists and buttons read with an expected
         rows = [SimpleNamespace(text=text, box=box) for text, box in self.blocks
-                if x <= box[0] and y <= box[1] and box[0] + box[2] <= x + w and box[1] + box[3] <= y + h]
+                if x <= box[0] and y <= box[1] and box[0] + box[2] <= x + w and box[1] + box[3] <= y + h
+                and (expected is None or re.search(expected, re.sub(r"\s", "", text)))]
         return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, filtered_results=rows,
                                best_result=rows[0] if rows else None)
 
@@ -704,6 +706,7 @@ MODAL_X, DIG_ENTRY = [929, 177, 36, 36], [326, 347, 108, 25]
 # label. The choice modal (never seen on Android): 确认收获 left of 再次挖掘 on one row, as on PC.
 HARVEST_LABEL, DIG_BUTTON = [1166, 661, 83, 35], [797, 639, 73, 39]
 CHOICE_CONFIRM, CHOICE_AGAIN = [420, 500, 160, 40], [700, 500, 160, 40]
+REALM_CANCEL_BOX, REALM_CONFIRM_BOX = [440, 520, 120, 40], [720, 520, 120, 40]
 
 
 class _FrozenDatetime(dt.datetime):
@@ -1382,8 +1385,9 @@ class GuardedTapTests(unittest.TestCase):
                             "confirm")
         self.assertIn("moved", self.record["outcome"])
 
-    def choice(self, confirm=CHOICE_CONFIRM, again=CHOICE_AGAIN, kind="unknown", **kw):
-        """The PC flow's choice modal as it might read on Android: 确认收获 left of 再次挖掘 on one row."""
+    def choice(self, confirm=CHOICE_CONFIRM, again=CHOICE_AGAIN, kind="unknown", title="", **kw):
+        """The PC flow's choice modal as it might read on Android: 确认收获 left of 再次挖掘 on one row (``title``: of the
+        page read beneath, with kind="page")."""
         dig = probe._android().dig
         rows = {probe.DIG_GATHER_CONFIRM: [("确认收获", confirm)] if confirm else [],
                 probe.DIG_AGAIN: [("再次挖掘", again)] if again else [],
@@ -1391,14 +1395,81 @@ class GuardedTapTests(unittest.TestCase):
         for node, extra in kw.pop("more", {}).items():
             rows[node] = rows.get(node, []) + extra
         rows.update(kw.pop("rows", {}))
-        return FakeFrame(self.actions.Screen(kind, {}), rows=rows, **kw)
+        return FakeFrame(self.actions.Screen(kind, {}, title=title), rows=rows, **kw)
 
     def layertap(self, frames, extra, name, readings=READINGS):
         self.out = self.root / name
         argv = ["layertap", *extra]
         args = probe.build_parser().parse_args(argv + ["--purpose", "t", "--out", "x"])
-        spec = probe.LayerTap("dig-confirm" if args.dig_confirm else "reward", args.point)
+        mode = "dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel else "reward"
+        spec = probe.LayerTap(mode, args.point)
         return self.run_tap(argv, spec, frames, readings)
+
+    def test_dig_confirm_over_the_dig_page_itself(self):
+        # The choice modal may read over the dig page titled exactly so (and nothing else).
+        frames = [self.choice(kind="page", title="美鸭梨挖掘"), self.choice(kind="page", title="美 鸭梨挖掘")]
+        self.assertEqual(self.layertap(frames, ["--dig-confirm"], "over the dig page"), 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 420 + 79, 500 + 19, 0)])
+
+    # -- the realm survey (lead 18)
+
+    def realm_dialog(self, cancel=REALM_CANCEL_BOX, confirm=REALM_CONFIRM_BOX, kind="unknown", title="", blocks=(),
+                     **kw):
+        """The quick challenge dialog as it might read on Android: 取消 left of 确认 on one row."""
+        shown = [("取消", cancel)] if cancel else []
+        shown += [("确认", confirm)] if confirm else []
+        return FakeFrame(self.actions.Screen(kind, {}, title=title), blocks=[*shown, *blocks], **kw)
+
+    def test_realm_cancel_taps_the_dialogs_cancel(self):
+        status = self.layertap([self.realm_dialog(), self.realm_dialog()], ["--realm-cancel"], "realm ok")
+        self.assertEqual(status, 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 440 + 59, 520 + 19, 0)])
+        self.assertEqual((self.record["args"], self.record["guard"]), ({"mode": "realm-cancel"}, [None, None]))
+        self.assert_no_ocr_text("取消", "确认")
+        frames = [self.realm_dialog(kind="page", title="祝福闪光幻境"), self.realm_dialog(blocks=[("确定", [0, 0, 1, 1])],
+                                                                                    confirm=None)]
+        frames[1].blocks = [("取消", REALM_CANCEL_BOX), ("确定", REALM_CONFIRM_BOX)]
+        self.assertEqual(self.layertap(frames, ["--realm-cancel"], "over its page, 确定"), 0, self.stderr)
+
+    def test_realm_cancel_refused_on_either_frame(self):
+        near = [REALM_CANCEL_BOX[0], REALM_CANCEL_BOX[1] + 60, 80, 24]  # 20 px below 取消: inside the margin
+        self.run_refusals(self.realm_dialog, lambda frames, name: self.layertap(frames, ["--realm-cancel"], name), {
+            "only 取消": (dict(confirm=None), "confirm button is read 0 times"),
+            "only 确认": (dict(cancel=None), "cancel button is read 0 times"),
+            "取消 twice": (dict(blocks=[("取消", [900, 300, 100, 40])]), "cancel button is read 2 times"),
+            "确认 and 确定": (dict(blocks=[("确定", [900, 300, 100, 40])]), "confirm button is read 2 times"),
+            "not on one row": (dict(confirm=[760, 600, 120, 40]), "not on one row"),
+            "确认 within 100 px": (dict(confirm=[590, 520, 120, 40]), "within 100 px"),
+            "another page": (dict(kind="page", title="幻境挑战"), "recognised as a page"),
+            "the HUD": (dict(kind="hud"), "recognised as a hud"),
+            "the duplicate-login stop screen": (dict(kind="duplicate_login"), "recognised as a duplicate_login"),
+            "购买 anywhere": (dict(word=f"{SECRET}购买"), "forbidden word is read on the frame"),
+            "reward layer": (dict(nodes={probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "开始挑战 near": (dict(blocks=[("开始挑战", near)]), ("guard", probe.REALM_GUARD)),
+            "消耗 near": (dict(blocks=[("消耗", near)]), ("guard", probe.REALM_GUARD)),
+        }, ("取消", "确认", "开始挑战", "消耗", "购买"))
+
+    def test_realm_labels_are_guarded_by_the_realm_words(self):
+        label = [700, 640, 110, 30]
+        for name, blocks, guard in (
+                ("clear", [], None),
+                ("开始挑战 near", [("开始挑战", [830, 640, 110, 30])], probe.REALM_GUARD),  # 20 px right of it
+                ("确认 near", [("确认", [700, 690, 60, 24])], probe.REALM_GUARD),
+                ("开始挑战 far", [("开始挑战", [300, 640, 110, 30])], None)):
+            with self.subTest(case=name):
+                self.out = self.root / f"realm-label-{name}"
+                frame = self.page(title="祝福闪光幻境", blocks=[("快速挑战", label), *blocks])
+                status = self.pagetap([frame, frame], ["--text", "快速挑战"], title="祝福闪光幻境")
+                if guard is None:
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", 700 + 54, 640 + 14, 0)])
+                else:
+                    self.assert_refused(status, "decide", guard)
+                self.assert_no_ocr_text("开始挑战", "确认")  # the label itself is the command's argument
+        with self.assertRaises(probe.ProbeError):
+            probe.PageTap("幻境挑战", False, "快速挑战")  # only on 祝福闪光幻境
+        self.assertEqual(probe.REALM_LABELS, {label for label, titles in probe.SURVEY_LABELS.items()
+                                              if any("幻境" in t for t in titles) or label == "幻境挑战"})
 
     def test_dig_confirm_taps_the_confirm_button_of_the_choice_modal(self):
         status = self.layertap([self.choice(), self.choice()], ["--dig-confirm"], "ok")
@@ -1431,7 +1502,9 @@ class GuardedTapTests(unittest.TestCase):
             "the HUD": (dict(kind="hud"), "recognised as a hud"),
             "the quit dialog": (dict(kind="quit_dialog"), "recognised as a quit_dialog"),
             "the duplicate-login stop screen": (dict(kind="duplicate_login"), "recognised as a duplicate_login"),
-            "a page (also the dig page through a dim)": (dict(kind="page"), "recognised as a page"),
+            "a page (another title than the dig page's)": (dict(kind="page"), "recognised as a page"),
+            "a page titled like the dig page but not exactly": (dict(kind="page", title="美鸭梨挖掘 2"),
+                                                               "recognised as a page"),
             "the redeem modal": (dict(kind="modal"), "recognised as a modal"),
             "商城 with 购买 and both labels": (dict(kind="page", word=f"{SECRET}购买"), "recognised as a page"),
             "购买 anywhere on an unknown frame": (dict(word=f"{SECRET}购买"), "forbidden word is read on the frame"),
