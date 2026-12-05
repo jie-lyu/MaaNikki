@@ -948,7 +948,7 @@ def scan_wish(rt, mode, view) -> str:
             else:
                 what = f"「{card.rule.label}」（{card.rule.score} 分）"
             if card.rule is not None and card.rule.key == "energy" and card.remaining:
-                progress = f"，还要消耗 {card.remaining} 活跃能量（幻境任务开启「注入活跃能量」时会用到）"
+                progress = f"，要求消耗 {card.remaining} 活跃能量（这是心愿写的要求，已经用掉多少没读到）"
             else:
                 progress = ("，已完成" if card.remaining == 0 else f"，还差 {card.remaining}" if card.remaining is not None
                             else "，没有读到进度数字")

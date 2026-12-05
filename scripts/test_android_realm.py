@@ -14,6 +14,7 @@ import re
 import sys
 import tempfile
 from contextlib import ExitStack
+from datetime import datetime
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -27,7 +28,17 @@ import numpy as np  # noqa: E402
 from android import account, actions, dig, options, pages, realm, touch_point  # noqa: E402
 from android.actions import Screen  # noqa: E402
 
-NODES = json.loads((ROOT / "resource_android/pipeline/android_realm.json").read_text(encoding="utf-8"))
+LAYER = ROOT / "resource_android"
+NODES = json.loads((LAYER / "pipeline/android_realm.json").read_text(encoding="utf-8")) if LAYER.is_dir() else {}
+NOON = "2026-12-06T06:00:00+00:00"  # 14:00 at UTC+8: far from the game's 04:00 reset (realm.SPEND_MARGIN)
+
+
+def setUpModule():
+    """resource_android/ is required in a checkout; the release source archive does not list it (plan risk 13)."""
+    if not LAYER.is_dir():
+        if (ROOT / ".git").exists():
+            raise AssertionError("resource_android/ is missing from the checkout")
+        raise unittest.SkipTest("no resource_android/ (the release source archive)")
 KEY = "0123456789abcdef"  # a made-up account key
 BACK = [37, 22, 40, 40]
 DUCK = [30, 18, 54, 54]
@@ -94,6 +105,7 @@ class Game:
         self.level, self.screens, self.stop_on = level, dict(screens or {}), stop_on
         self.touches, self.sends, self.sent, self.rt, self.last_frame = [], [], 0, None, None
         self.on_tap, self.max_box = None, list(realm.MAX_BOX)
+        self.now = datetime.fromisoformat(NOON)
         self.folder = tempfile.TemporaryDirectory()
         FOLDERS.append(self.folder)
         self.root = Path(self.folder.name)
@@ -118,7 +130,20 @@ class Game:
         frame = np.zeros((720, 1280, 3), np.uint8)
         return screen, frame, lambda node, override=None: self.recognize(where, node, override)
 
-    def recognize(self, where, node, override):
+    def frozen(self, where, **changes):
+        """A frame of ``where`` whose rows are fixed now, with ``count``/``dialog_energy`` changed if given (a capture
+        is one immutable image: later changes to the game do not reach it)."""
+        saved = {key: getattr(self, key) for key in changes}
+        for key, value in changes.items():
+            setattr(self, key, value)
+        rows = self.rows(where)
+        for key, value in saved.items():
+            setattr(self, key, value)
+        screen, frame, _recognize = self.snapshot(where)
+        return screen, frame, lambda node, override=None: self.recognize(where, node, override, rows)
+
+    def recognize(self, where, node, override, fixed=None):
+        rows_of = (lambda _where: fixed) if fixed is not None else self.rows
         if node in self.hits:
             return result([row("x", [500, 200, 100, 40])]) if where in self.hits[node] or "all" in self.hits[node] \
                 else MISS
@@ -126,7 +151,7 @@ class Game:
             return result([row("取消", CANCEL)]) if where == "dialog" else MISS
         if node in (actions.QUIT_TITLE, actions.MODAL_CLOSE, actions.REDEEM_TITLE, actions.DUPLICATE_LOGIN,
                     pages.FORBIDDEN, dig.LAYER_TITLE, dig.LAYER_HINT):
-            rows = [r for r in self.rows(where) if node == pages.FORBIDDEN and re.search(pages.FORBIDDEN_WORDS, r[0])]
+            rows = [r for r in rows_of(where) if node == pages.FORBIDDEN and re.search(pages.FORBIDDEN_WORDS, r[0])]
             return result([row(*r) for r in rows])
         if node in (actions.HUD_DUCK, actions.HUD_DUCK_LIT):
             return result([row("", DUCK)]) if where == "hud" else MISS
@@ -137,12 +162,12 @@ class Game:
             return result([row(title, [92, 24, 164, 33])]) if title else MISS
         if node == actions.EXPOSED_TEXT:
             roi = (override or {}).get("roi")
-            return result([row(*r) for r in self.rows(where) if inside(r[1], roi)])
+            return result([row(*r) for r in rows_of(where) if inside(r[1], roi)])
         if node == realm.TRIAL_MAX:  # >| by its pixels: in the dialog, at self.max_box
             return result([row("", self.max_box)]) if where == "dialog" and self.max_box else MISS
         if node in NODES:
             data = NODES[node]
-            return result([row(*r) for r in self.rows(where)
+            return result([row(*r) for r in rows_of(where)
                            if inside(r[1], data["roi"]) and re.search(data["expected"], r[0])])
         return MISS
 
@@ -212,7 +237,9 @@ def play(game, spend=False):
                         patch("time.monotonic", side_effect=itertools.count(0, .25).__next__),
                         patch.object(account, "identify", game.identify),
                         patch.object(realm, "data_root", return_value=game.root),
-                        patch.object(realm, "sent_inputs", side_effect=lambda: game.sent)):
+                        patch.object(realm, "sent_inputs", side_effect=lambda: game.sent),
+                        patch.object(realm, "now", return_value=game.now),
+                        patch("android.claim_records.now_text", return_value=game.now.isoformat())):
             stack.enter_context(patcher)
         outcome = realm.run(rt)
     return outcome, rt
@@ -255,7 +282,7 @@ class ReportTests(unittest.TestCase):
         outcome, rt = play(game)
         self.assertFalse(outcome)
         self.assertEqual(game.touches, ["calendar", "card", "bless"])
-        self.assertTrue(stops(rt))
+        self.assertTrue(any("选中的不是「福鸣之井试炼」" in reason for reason in stops(rt)), stops(rt))
 
     def test_a_danger_row_next_to_a_label_refuses_its_tap(self):
         cases = {"card": ("calendar", ("立即前往", [601, 262, 100, 24]), ["calendar"]),
@@ -281,6 +308,24 @@ class ReportTests(unittest.TestCase):
                 outcome, rt = play(game)
                 self.assertFalse(outcome)
                 self.assertEqual(game.touches, ["calendar", "card", "bless", "hard"])
+
+    def test_the_level_must_show_on_the_tap_frames_of_hard_and_quick(self):
+        # After the 祝福闪光幻境 card (touch 3): the page's wait, the two level reads, then 困难's deciding frame; after
+        # 困难 (touch 4): its wait, then 快速挑战's deciding frame. Only that deciding frame lacks the level heading.
+        for touch, before, touches in ((3, 3, ["calendar", "card", "bless"]), (4, 1, ["calendar", "card", "bless", "hard"])):
+            with self.subTest(touch):
+                game = Game()
+                game.screens = {touch: [game.frozen("bless")] * before + [game.frozen("bless", level=False)] * 3}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, touches)
+                self.assertTrue(stops(rt))
+
+    def test_the_refill_timer_is_inert_only_on_the_calendar(self):
+        game = Game(extra={"bless": [("13:07:38后全部恢复", [1000, 380, 204, 27])]})
+        outcome, _rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless"])
 
     def test_a_dialog_button_on_a_page_refuses_its_labels(self):
         game = Game(extra={"bless": [("取消", [400, 500, 60, 30])]})
@@ -395,21 +440,20 @@ class SpendTests(unittest.TestCase):
         record = json.loads(record_file(game).read_text(encoding="utf-8"))
         self.assertEqual(record["pending"], {})  # nothing went down: taken back
 
-    def test_a_confirming_frame_with_another_count_sends_no_commit(self):
-        game = Game()
-        original = game.rows
-        reads = []
-
-        def rows(where, g=game):
-            if where == "dialog" and "max" in g.touches:
-                reads.append(1)
-                if len(reads) > 40:  # after the settled reads: the confirming frame shows another count
-                    return [r for r in original(where)] + [("4", [632, 342, 13, 20])]
-            return original(where)
-        game.rows = rows
-        outcome, _rt = play(game, spend=True)
-        self.assertFalse(outcome)
-        self.assertNotIn("commit", game.touches)
+    def test_a_confirming_frame_that_differs_sends_no_commit_and_takes_the_record_back(self):
+        # After >|: two settled reads, the commit's first look, its deciding frame, then the confirming frame (the 5th).
+        cases = {"another count": {"count": 4}, "too little energy": {"dialog_energy": 187}}
+        for name, changes in cases.items():
+            with self.subTest(name):
+                game = Game()
+                last = game.frozen("dialog", **{"count": 5, **changes})  # the cost line follows the count there
+                game.screens = {6: [game.frozen("dialog", count=5)] * 4 + [last]}
+                outcome, rt = play(game, spend=True)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, TO_DIALOG + ["max"])
+                self.assertTrue(any("确认时" in reason for reason in stops(rt)), stops(rt))
+                record = json.loads(record_file(game).read_text(encoding="utf-8"))
+                self.assertEqual(record["pending"], {})  # marked, then taken back: nothing went down
 
     def test_the_stepper_not_where_it_was_gets_no_tap(self):
         game = Game()
@@ -423,6 +467,21 @@ class SpendTests(unittest.TestCase):
         self.assertFalse(outcome)
         self.assertEqual(game.touches, TO_DIALOG)
         self.assertFalse(record_file(game).exists())
+
+    def test_no_commit_close_to_the_daily_reset(self):
+        game = Game()
+        game.now = datetime.fromisoformat("2026-12-06T19:55:00+00:00")  # 03:55 at UTC+8
+        outcome, rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, TO_DIALOG + ["max", "cancel"] + HOME)
+        self.assertFalse(record_file(game).exists())
+        self.assertIn("离游戏每天 4 点的刷新不到 10 分钟", rt.logs[-1])
+
+    def test_a_refill_by_one_after_the_maximum_still_commits(self):
+        game = Game()
+        game.on_tap = lambda what: setattr(game, "dialog_energy", 228) if what == "max" else None
+        outcome, _rt = play(game, spend=True)
+        self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
 
     def test_an_unidentified_account_opens_nothing(self):
         game = Game()
@@ -526,6 +585,7 @@ class Judge(CustomAction):
             except pages.GuardRefusal as error:
                 out["labels"][node] = "guard"
         out["quit"] = actions.read_screen(raw).kind
+        out["quit_cancel"] = actions._hit(raw(actions.QUIT_CANCEL))
         results[current["name"]] = out
         return CustomAction.RunResult(success=True)
 
@@ -570,14 +630,15 @@ class FrameworkTests(unittest.TestCase):
         calendar, hub, bless, dialog = out["calendar"], out["hub"], out["bless"], out["dialog"]
         self.assertEqual([t for t, _b in calendar[realm.CALENDAR_ENERGY]], ["227/350"], state)
         self.assertTrue(near(calendar[realm.CALENDAR_CARD][0][1], CARD))
-        self.assertTrue(calendar["labels"][realm.CALENDAR_CARD])  # the refill timer above it is no danger
+        self.assertIs(calendar["labels"][realm.CALENDAR_CARD], True)  # the refill timer above it is no danger
         # The crop is the frame 0.5 s after the card tap: the label sits up to ~14 px lower while the page settles.
         self.assertTrue(near(touch_point(hub[realm.HUB_BLESS][0][1]), touch_point(BLESS_CARD), 14), hub[realm.HUB_BLESS])
-        self.assertTrue(hub["labels"][realm.HUB_BLESS])
+        self.assertIs(hub["labels"][realm.HUB_BLESS], True)
         self.assertEqual([t for t, _b in bless[realm.BLESS_LEVEL]], ["福鸣之井试炼"])
         self.assertTrue(near(bless[realm.BLESS_HARD][0][1], HARD))
         self.assertTrue(near(bless[realm.BLESS_QUICK][0][1], QUICK))
-        self.assertTrue(bless["labels"][realm.BLESS_HARD] and bless["labels"][realm.BLESS_QUICK])  # the cost label in place
+        self.assertIs(bless["labels"][realm.BLESS_HARD], True)
+        self.assertIs(bless["labels"][realm.BLESS_QUICK], True)  # its cost label in place
         self.assertIsNone(bless["trial"])
         values, per, cancel, commit, guards = dialog["trial"][0], dialog["trial"][1], *dialog["trial"][2:4], \
             dialog["trial"][4:]
@@ -589,6 +650,7 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(len(dialog[realm.TRIAL_MAX]), 1)
         self.assertEqual(out["bless"][realm.TRIAL_MAX], [])
         self.assertEqual(dialog["quit"], "unknown")  # its 取消 alone is no quit dialog
+        self.assertIs(dialog["quit_cancel"], True)  # ... although it matches the quit dialog's 取消 node
         for name in ("calendar", "hub", "bless"):
             self.assertIsNone(out[name]["trial"], name)
 

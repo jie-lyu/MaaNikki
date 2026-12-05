@@ -38,6 +38,7 @@ commit, a level other than 福鸣之井试炼 selected, the weekly realms and �
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import re
 import time
 
@@ -101,6 +102,10 @@ MAX_POINT = (798, 350)
 OPEN_WAIT, SETTLE_GAP = 6.0, 1.0
 AFTER_COMMIT_GAPS = (0, 1.5, 1.5)
 SPEND_KEY = "bless"
+# No commit within SPEND_MARGIN of the game's daily reset (account_state.game_day, 04:00 at UTC+8): the record is kept
+# per game day, and a record marked before the reset and a tap sent after it would let the next day's run spend again
+# that same game day (Codex p8-unit2-r1, 1). The tap goes out within seconds of the record (one tap_on_layer).
+SPEND_MARGIN = timedelta(minutes=10)
 PENDING_NAME = "realm_pending.json"
 PENDING_BROKEN = ("幻境的安卓注入记录（数据目录里的 config/android/accounts/<账号>/realm_pending.json）读不出或写不进去；"
                   "确认游戏里今天的活跃能量用掉没有之后，删掉这个文件就会重置")
@@ -163,11 +168,13 @@ def _distance(point, box) -> float:
     return (dx * dx + dy * dy) ** .5
 
 
-def danger_near(rows, around, skip=()) -> str | None:
+def danger_near(rows, around, skip=(), inert=False) -> str | None:
     """The first row within pages.FORBIDDEN_MARGIN of ``around`` (every box it was read at) holding a REALM_DANGER
-    word, other than the rows in ``skip`` (by identity) and a REALM_INERT row."""
+    word, other than the rows in ``skip`` (by identity) and, with ``inert`` (the calendar's card only), a REALM_INERT
+    row (Codex p8-unit2-r1, 5: nowhere else)."""
     for row in rows:
-        if any(row is other for other in skip) or not REALM_DANGER.search(row[0]) or REALM_INERT.match(row[0]):
+        if any(row is other for other in skip) or not REALM_DANGER.search(row[0]) \
+                or (inert and REALM_INERT.match(row[0])):
             continue
         if any(pages._within_margin(box, around) for box in row[2]):
             return row[0]
@@ -190,7 +197,7 @@ def quick_cost_row(rows, target):
 def label_guard(node):
     """tap_on_page's ``accept`` for a realm label ``node`` on one tap frame: no reward layer read; the frame's rows read
     and not empty (these pages always show text); no dialog button (取消, 确认, 确定 as a whole row) anywhere; the
-    label's own row exactly LABELS[node]; and, as the guard (GuardRefusal with the frame), no REALM_DANGER row within
+    label's own row exactly LABELS[node]; for 困难 and 快速挑战 the selected level's heading 「福鸣之井试炼」; and, as the guard (GuardRefusal with the frame), no REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of the label but its own (and, for 快速挑战, its cost label in place)."""
     from android import dig
     label = LABELS[node]
@@ -199,6 +206,8 @@ def label_guard(node):
         result = recognize(node)
         if not actions._hit(result) or dig.layer_evidence(recognize):
             return False
+        if node in (BLESS_HARD, BLESS_QUICK) and not actions._hit(recognize(BLESS_LEVEL)):
+            return False  # the selected level 福鸣之井试炼 on both tap frames (Codex p8-unit2-r1, 3)
         target = actions._box(result)
         rows = frame_rows(recognize)
         if not rows or any(DIALOG_BUTTON.match(row[0]) for row in rows) or in_uid_corner(target):
@@ -207,7 +216,7 @@ def label_guard(node):
         if len(own) != 1:
             return False
         skip = own + ([quick_cost_row(rows, target)] if node == BLESS_QUICK and quick_cost_row(rows, target) else [])
-        word = danger_near(rows, target, skip)
+        word = danger_near(rows, target, skip, inert=node == CALENDAR_CARD)
         if word:
             raise pages.GuardRefusal(pages.GUARD_TAP, frame, word)
         return True
@@ -453,7 +462,8 @@ def tap_max(rt, told) -> bool:
 
 def tap_commit(rt, told, expected) -> bool:
     """The one committing tap on 「注入活跃能量」: pages.tap_on_layer, decided and confirmed on two fresh frames that both
-    identify the dialog with the count and cost line ``expected`` (Trial.order) and the account told at the start still holding,
+    identify the dialog with the count and cost line ``expected`` (Trial.order), the energy read and enough for it,
+    and the account told at the start still holding,
     the point from each frame (within actions.CONFIRM_TOLERANCE), commit_guard on each, the confirming frame's
     deadline; LayerMismatch with the first tap frame that does not pass, GuardRefusal next to a danger word; never
     tried again."""
@@ -467,7 +477,8 @@ def tap_commit(rt, told, expected) -> bool:
 
     def locate(screen_, recognize_):
         trial = trial_dialog(screen_, recognize_)
-        if trial is None or trial.order() != expected or not told.valid(rt):
+        if trial is None or trial.order() != expected or trial.energy is None \
+                or trial.energy[0] < trial.count * trial.per or not told.valid(rt):
             return None
         return locate_commit(screen_, recognize_)
     return pages.tap_on_layer(rt, "「试炼奖励」弹窗（注入活跃能量）", lambda s, r: locate(s, r) is not None, point,
@@ -493,10 +504,20 @@ class SpendRecord(claim_records.PendingRecord):
         entry = self.load()["pending"].get(SPEND_KEY)
         if entry is None:
             return False
-        if sent_on_earlier_day(entry):
+        if sent_on_earlier_day(entry, now()):
             self.clear(SPEND_KEY)
             return False
         return True
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def near_reset(moment) -> bool:
+    """Whether the game's daily reset falls within SPEND_MARGIN after ``moment``."""
+    from account_state import game_day
+    return game_day(moment + SPEND_MARGIN) != game_day(moment)
 
 
 def sent_inputs():
@@ -601,10 +622,14 @@ def spend(rt, told, trial, frame) -> bool:
     if after is None or rt.stopped:
         return False
     trial, frame = after
-    if trial.count != times or trial.per != per or trial.energy[0] != energy:
+    if trial.count != times or trial.per != per or trial.energy[0] // per != times:
         rt.diagnostic("android_realm_count", "数量和按能量算的不一样，没有注入", image=frame)
         if tap_cancel(rt) and back_home(rt):
             rt.log(f"{NAME}：点了数量控件之后次数是 {trial.count}，不是按能量算的 {times} 次，没有注入，已取消并回到大世界。本项未完成。")
+        return False
+    if near_reset(now()):
+        if tap_cancel(rt) and back_home(rt):
+            rt.log(f"{NAME}：离游戏每天 4 点的刷新不到 {SPEND_MARGIN.seconds // 60} 分钟，为免记录算到前一天，这次没有注入，已取消并回到大世界。本项未完成。")
         return False
     record.mark(SPEND_KEY)  # before the tap: a record that cannot be written sends nothing
     before = sent_inputs()
