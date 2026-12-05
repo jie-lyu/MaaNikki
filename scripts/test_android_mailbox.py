@@ -24,6 +24,16 @@ from android.actions import Screen  # noqa: E402
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 
 
+def drawn_at_point():
+    """A frame with a small outlined button drawn over redeem.DISMISS_POINT (OCR may read nothing there)."""
+    import cv2
+    frame = np.full((720, 1280, 3), 200, np.uint8)
+    cv2.rectangle(frame, (588, 695), (612, 715), (40, 40, 40), 2)
+    cv2.line(frame, (596, 699), (604, 705), (40, 40, 40), 2)
+    cv2.line(frame, (604, 705), (596, 711), (40, 40, 40), 2)
+    return frame
+
+
 def below(rows):
     """An OCR result that missed (nothing over the threshold) but read ``rows`` (text, box, score) in all_results."""
     return SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[],
@@ -350,6 +360,7 @@ class MailboxTests(unittest.TestCase):
                 [("前", [480, 662, 240, 58], .2)])}),
             "a whole-region read scored high": (self.LAYER[0], {**self.LAYER[1], actions.PAGE_TITLE: below(
                 [("FE", [480, 662, 240, 58], .6)])}),
+            "a drawn control at the point": (self.LAYER[0], self.LAYER[1], drawn_at_point()),
         }
         for name, confirming in cases.items():
             with self.subTest(name):
@@ -370,19 +381,22 @@ class MailboxTests(unittest.TestCase):
         self.assertFalse(mailbox.blank_at_point(lambda node, override=None: None))  # the check did not run
 
     def test_a_focus_change_on_the_second_grey_read_or_the_way_back_sends_nothing_more(self):
-        # Codex p7-mailfit r2, finding 3: the claim's account is checked through the way back.
+        # Codex p7-mailfit r2, finding 3 (r3: triggered by the frame served): the claim's account is checked on the
+        # second grey read and on the menu arrow's confirming frame; that frame is saved, nothing more is sent.
         from android import account
-        for name, at_click in (("second grey read", 4), ("menu arrow's frames", 5)):
+        # served frames of claimed_frames (0-based): 14 the mail page after the close, 15 the second grey read, 16-18
+        # the mail page's look and arrow frames, 19 the menu after it, 20-21 the menu arrow's tap frames, 22 the HUD.
+        for name, frame_no, taps in (("second grey read", 15, 4), ("menu arrow's confirming frame", 21, 5)):
             with self.subTest(name):
                 if hasattr(self, "root"):
                     del self.root
-                clicks = []
                 binding = Mock(spec=account.Binding, key=KEY)
-                # valid until the click count reaches at_click (the close is click 4, the mail arrow click 5)
-                binding.valid.side_effect = lambda rt: len(clicks) < at_click
-                result, rt = self.lit_run(self.claimed_frames(), told=binding, on_click=clicks.append)
+                binding.valid.side_effect = lambda rt_: len(self.rt.served) <= frame_no
+                result, rt = self.lit_run(self.claimed_frames(), told=binding)
                 self.assertFalse(result)
-                self.assertEqual(len(rt.clicks), at_click)  # nothing after the binding went void
+                self.assertEqual(len(rt.clicks), taps)  # nothing after the binding went void
+                self.assertEqual(len(rt.served), frame_no + 1)  # stopped on that very frame
+                self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], rt.served[frame_no][0])
                 self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
                 self.assertFalse(any("领取了邮件附件" in line for line in rt.logs), rt.logs)
 

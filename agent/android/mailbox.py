@@ -189,10 +189,18 @@ def back_from_mail(rt, *, grey_only: bool = True, carried=None, told=None) -> bo
             if s.kind == "page" and pages.same_title(s.title, t):
                 return grey(f, r) if mail else True  # the mail page still showing must still read grey
             return False
+
+        def told_on(check):  # the account on every frame of the wait too (Codex p7-mailfit r3)
+            def wrapped(s, f, r):
+                if not still_told(rt, told):
+                    raise Stop(ACCOUNT_VOID, [f])
+                return check(s, f, r)
+            return wrapped
         found = pages.wait_screen(
             rt, f"点了「{name}」页面的返回箭头之后等它离开",
-            vetoed(lambda s, f, r, t=title: s.kind == "hud" or (s.kind == "page" and not pages.same_title(s.title, t))),
-            vetoed(staying), 5)
+            told_on(vetoed(lambda s, f, r, t=title: s.kind == "hud" or (
+                s.kind == "page" and not pages.same_title(s.title, t)))),
+            told_on(vetoed(staying)), 5)
         if found is None:
             return False
         carried, left = found, name
@@ -447,10 +455,29 @@ def blank_at_point(recognize) -> bool:
     return True
 
 
+# The pixels around the dismissal point must be plain on both tap frames (Codex p7-mailfit r3): the survey probe's
+# reviewed patch check (scripts/android/probe.py patch_plain): a 33 px square, grey-level std at most 16 and at most 8
+# Canny edge pixels. The device run's six layer frames: std 12.4-14.5, no edge pixel; a drawn button has edges.
+PLAIN_HALF, PLAIN_MAX_STD, PLAIN_MAX_EDGES, PLAIN_CANNY = 16, 16.0, 8, (60, 150)
+
+
+def point_plain(frame) -> bool:
+    """No icon, button or text drawn around redeem.DISMISS_POINT on ``frame`` (PLAIN_*)."""
+    import numpy as np
+    if frame is None or getattr(frame, "ndim", 0) != 3:
+        return False
+    x, y = redeem.DISMISS_POINT
+    h, w = frame.shape[:2]
+    patch = frame[max(0, y - PLAIN_HALF):min(h, y + PLAIN_HALF + 1), max(0, x - PLAIN_HALF):min(w, x + PLAIN_HALF + 1)]
+    grey = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    return float(np.std(grey)) <= PLAIN_MAX_STD and int(np.count_nonzero(cv2.Canny(grey, *PLAIN_CANNY))) <= PLAIN_MAX_EDGES
+
+
 def close_claim_layer(rt, told) -> bool:
     """After the claim tap: the 「恭喜获得」 layer waited for (the mail page still showing, or nothing recognised, in
     between; LAYER_WAIT), closed with one tap at redeem.DISMISS_POINT (pages.tap_on_layer, on both tap frames: the
-    layer (is_claim_layer), nothing read around the point (blank_at_point), no input strip (redeem.strip_open) and
+    layer (is_claim_layer), nothing read around the point (blank_at_point), the pixels there plain (point_plain), no
+    input strip (redeem.strip_open) and
     the account told at the start still holding; no second attempt), then the mail page waited for (the layer still
     showing, or nothing recognised, in between; AFTER_DISMISS_WAIT): True when that page reads 领取全部 grey and the
     account still holds. Anything else (another screen, the layer staying, the button not grey, a focus change since
@@ -463,7 +490,7 @@ def close_claim_layer(rt, told) -> bool:
     def accept(screen, recognize):
         return is_claim_layer(screen, recognize) and blank_at_point(recognize) and told.valid(rt)
     if not pages.tap_on_layer(rt, "领取邮件附件后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
-                              verify=lambda frame: not redeem.strip_open(frame)):
+                              verify=lambda frame: not redeem.strip_open(frame) and point_plain(frame)):
         return False
     if is_stopped(rt):
         return False
