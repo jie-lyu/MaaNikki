@@ -1297,6 +1297,8 @@ def quest_bar(tracker):
     first, last, distance = names[0][3], names[-1][3], distances[0][3]
     if not (BAR_NAME_X0[0] <= first[0] <= BAR_NAME_X0[1] and BAR_NAME_Y0[0] <= first[1] <= BAR_NAME_Y0[1]):
         return None
+    if any(row[3][0] + row[3][2] > BAR_WRAP_RIGHT[1] for row in names):  # no name line is wider than the bar
+        return None
     if len(names) == 2 and not (BAR_WRAP_RIGHT[0] <= first[0] + first[2] <= BAR_WRAP_RIGHT[1]
                                 and abs(last[0] - first[0]) <= BAR_WRAP_X0
                                 and BAR_LINE_GAP[0] <= last[1] - (first[1] + first[3]) <= BAR_LINE_GAP[1]):
@@ -1308,6 +1310,31 @@ def quest_bar(tracker):
     if metres is None:
         return None
     return "".join(row[2] for row in names), int(metres.group(1))
+
+
+def bar_ledger(rt, obs):
+    """``obs`` checked against the run's history of a far quest bar (walk review round 2, findings 1 and 2): every
+    open-world frame the run classifies (RuntimeIo.observe, teleport.Teleport.hud_verdict) passes here, so no wait,
+    restart or retry loop can lose a reading. Only readings of a recognised bar whose name passes by its distance
+    alone (tracker_name_denied without a distance) count. Against the last such reading of this run (kept on ``rt``):
+    another name, a distance under QUEST_MIN_DISTANCE_M, or a change of more than QUEST_DISTANCE_STEP_M makes the
+    observation "other" with a fixed reason, and the history keeps the last good reading. Anything else is returned
+    unchanged."""
+    metres = getattr(obs, "quest_distance", None)
+    names = [entry for entry in getattr(obs, "regions", ()) if entry != TRACKER_DISTANCE]
+    if metres is None or len(names) != 1 or not tracker_name_denied(names[0], None):
+        return obs
+    last = getattr(rt, "android_quest_bar", None)
+    if metres < QUEST_MIN_DISTANCE_M:
+        why = f"画面（追踪任务的距离不到 {QUEST_MIN_DISTANCE_M} 米）"
+    elif last is not None and last[0] != names[0]:
+        why = "画面（任务栏换了任务）"
+    elif last is not None and abs(metres - last[1]) > QUEST_DISTANCE_STEP_M:
+        why = "画面（任务栏的距离跳变了，可能换了任务，或读错了）"
+    else:
+        rt.android_quest_bar = (names[0], metres)
+        return obs
+    return replace(obs, kind="other", reason=why)
 
 
 def tracker_name_denied(name: str, quest_distance) -> bool:
@@ -1601,8 +1628,9 @@ class RuntimeIo:
             return Observation(frame, "other", at, "画面（截图时设备上有按住的触点，或读不出触摸状态）", captured)
         recognize = self.rt._recognizer_on(frame)
         verdict = classify(actions.read_screen(recognize), recognize, frame)
-        return Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions, verdict.blocks,
-                           verdict.name_only, verdict.prompts, verdict.fragments, verdict.quest_distance)
+        return bar_ledger(self.rt, Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions,
+                                               verdict.blocks, verdict.name_only, verdict.prompts, verdict.fragments,
+                                               verdict.quest_distance))
 
     def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
         from android import gesture

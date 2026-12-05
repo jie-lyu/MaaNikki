@@ -25,6 +25,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -121,9 +122,7 @@ def judge(world, frame):
             out["bell_in_place"] = actions._hit(bell) and actions._near(touch_point(actions._box(bell)), BELL_POINT)
             verdict = move.classify(screen, recognize, frame)
             out["walk_class"] = verdict.kind
-            obs = move.Observation(frame, verdict.kind, 0.0, verdict.reason, regions=verdict.regions,
-                                   blocks=verdict.blocks, name_only=verdict.name_only,
-                                   prompts=verdict.prompts, fragments=verdict.fragments)
+            obs = teleport.observation(SimpleNamespace(frame=frame, at=0.0), verdict)  # as the runtime builds it
             # the map-opening tap with the map not known (map_unknown_ok), and on 星海 (the bell, the walk)
             out["touch_rule"] = {"opening": list(move.first_frame_rule(obs, _Reader, None, map_unknown_ok=True)[:2]),
                                  "starsea": list(move.first_frame_rule(obs, _Reader, "starsea")[:2])}

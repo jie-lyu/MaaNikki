@@ -609,6 +609,18 @@ class TeleportFlowTests(unittest.TestCase):
                     self.assertIsInstance(error, Stop)
                     self.assertEqual(game.taps, [])
 
+    def test_hud_verdict_frames_go_through_the_runs_ledger(self):
+        # Walk review round 2: frames the map flow classifies itself (after 传送, after the bell) count too.
+        bar = ("前往银岸沙滩了解大喵的神秘计划", "#")
+        rt = SimpleNamespace(stopped=False, logs=[])
+        tp = teleport.Teleport(rt, FakeWorld(), io=HudIo(), reader=READER)
+        look = SimpleNamespace(screen=None, recognize=None, frame=None, at=0.0)
+        verdicts = [move.Verdict("hud", "", bar, (), False, (), (), metres) for metres in (8940, 8791)]
+        with patch("android.move.classify", side_effect=verdicts):
+            self.assertEqual(tp.hud_verdict(look, "传送之后", "miraland"), "ok")
+            with self.assertRaises(Stop):
+                tp.hud_verdict(look, "传送之后", "miraland")
+
     def test_the_confirmations_expiry_reaches_the_dispatch(self):
         # Review round 2, finding 3: every map input carries its confirming frame's expiry (_not_after); one that
         # expires inside the dispatch is decided again on new frames.
@@ -951,8 +963,10 @@ RUNG9 = Card("rung", 9, ((3, 1), (30, 9), (100, 3)))
 class RouteTests(unittest.TestCase):
     def test_route_3s_float_jumps_refuse_before_the_account_the_map_or_the_bell(self):
         # P7 walk review round 1, finding 3: the walk would refuse them, so nothing is sent before that.
-        result, rt, calls, rings = route_run([Card("not_rung"), RUNG4, RUNG9], floats=True)
+        identify = Mock(side_effect=AssertionError("identified before the refusal"))
+        result, rt, calls, rings = route_run([Card("not_rung"), RUNG4, RUNG9], floats=True, identify=identify)
         self.assertFalse(result)
+        identify.assert_not_called()
         self.assertEqual((calls, rings), ([], []))
         self.assertTrue(any("漂浮跳" in text for text in rt.logs), rt.logs)
 

@@ -1347,13 +1347,15 @@ class Game30HudTests(unittest.TestCase):
         cases = {
             "no distance line": (name, wrap),
             "distance without 米": (name, wrap, ("8940", [129, 275, 81, 24])),
-            "distance far below": (name, wrap, ("8940米", [129, 290, 81, 24])),
+            "distance a line too low": (name, wrap, ("8940米", [129, 284, 81, 12])),  # gap +8, still in the region
             "distance shifted right": (name, wrap, ("8940米", [160, 275, 81, 24])),
             "first line short of the wrap width": (("·前往银岸沙滩了解", [132, 228, 160, 26]), wrap, distance),
             "first line past the wrap width": (("·前往银岸沙滩了解大喵的神秘", [132, 228, 300, 26]), wrap, distance),
             "second line indented": (name, ("计划", [170, 251, 52, 25]), distance),
-            "second line apart": (name, ("计划", [130, 262, 52, 25]), distance),
-            "three name lines": (name, wrap, ("银岸", [130, 262, 52, 13]), ("8940米", [129, 286, 81, 13])),
+            "second line apart": (name, ("计划", [130, 262, 52, 12]), distance),  # wrap gap +8; distance gap -1
+            "three name lines": (name, wrap, ("银岸", [130, 274, 52, 12]), ("8940米", [129, 286, 81, 12])),
+            "second line too wide": (name, ("计划银岸沙滩了解大喵的神秘计划", [130, 251, 300, 25]), distance),
+            "one line too wide": (("·前往银岸沙滩了解大喵的神秘", [132, 228, 300, 26]), ("8940米", [129, 254, 81, 24])),
             "bar out of its place": tuple((text, [x + 40, y, w, h]) for text, (x, y, w, h) in BAR_30),
         }
         for label, rows in cases.items():
@@ -1429,6 +1431,38 @@ class Game30WalkTests(unittest.TestCase):
         self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
         walk, io = self._walker([8943, 8900, 8943], kinds=["hud", "narration", "hud"])
         self.assertEqual(walk.walk([Goal(0, -30)], (0, 0), 60).outcome, "screen")
+
+    def test_the_runs_ledger_sees_every_reading(self):
+        # Walk review round 2, findings 1-2: one history per run (on the Runtime), whatever loop the frame is in.
+        from types import SimpleNamespace
+
+        def obs(metres, name=BAR_NAME_30, kind="hud"):
+            return Observation(Frame(1, (0, 0)), kind, 0.0, regions=(name, "#"), quest_distance=metres)
+        rt = SimpleNamespace()
+        kinds = [move.bar_ledger(rt, obs(m, kind=k)).kind for m, k in
+                 ((8791, "narration"), (8790, "hud"), (8940, "hud"), (8789, "misread"), (8770, "blank"))]
+        self.assertEqual(kinds, ["narration", "hud", "other", "misread", "blank"])  # 8940 jumped; history kept 8790
+        self.assertEqual(move.bar_ledger(rt, obs(150)).kind, "other")
+        self.assertEqual(move.bar_ledger(rt, obs(8771, "前往别的地方看看吧")).kind, "other")  # another quest
+        self.assertEqual(move.bar_ledger(SimpleNamespace(), obs(150, "登上鸣鸣列车")).kind, "hud")  # no narrowing
+        self.assertEqual(move.bar_ledger(rt, obs(None)).kind, "hud")  # no reading: the frame rules decide
+
+    def test_the_observe_path_applies_the_ledger(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from android.actions import Screen
+        from android.target import TouchSnapshot
+        frame = np.full((720, 1280, 3), 3, np.uint8)
+        readings = iter([Ocr([Row(*row) for row in (*HUD_30, *WIND, *BAR_30)]),  # narration at 8940
+                         Ocr([Row(*row) for row in (*HUD_30, *BAR_30_B)])])  # the HUD at 8791: a jump
+        rt = SimpleNamespace(stopped=False, _fresh_device_frame=lambda: frame, _frame_still_valid=lambda f: True)
+        rt._recognizer_on = lambda f: (lambda node, override=None, ocr=next(readings): ocr)
+        with patch("android.device.device_input", return_value=SimpleNamespace(
+                touch_of=lambda f: TouchSnapshot("none", 1, 1))), \
+                patch("android.actions.read_screen", return_value=Screen("hud", {"duck": [30, 18, 54, 54]})):
+            first, second = move.RuntimeIo(rt).observe(), move.RuntimeIo(rt).observe()
+        self.assertEqual((first.kind, second.kind), ("narration", "other"))
 
     def test_a_touch_pair_on_the_open_world_stops_without_the_distance(self):
         shape = move.Shape(BAR_NAME_30, (), False, 8943)

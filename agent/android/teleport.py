@@ -1038,10 +1038,10 @@ class Teleport:
         """A HUD Look on 星海 judged by the walker: ``"ok"`` when it passes the walker's first-frame rule (classify with
         the frame, then move.first_frame_rule on 星海), ``"wait"`` for what the walker waits through; anything it refuses stops here with
         that frame (a prompt, a tracker with 点击继续, a misread before a clean frame, ...)."""
-        from android.move import classify, first_frame_rule
+        from android.move import bar_ledger, classify, first_frame_rule
         verdict, reason, _shape = first_frame_rule(
-            observation(look, classify(look.screen, look.recognize, look.frame)), self.reader, map_id,
-            map_unknown_ok=map_unknown_ok)
+            bar_ledger(self.rt, observation(look, classify(look.screen, look.recognize, look.frame))), self.reader,
+            map_id, map_unknown_ok=map_unknown_ok)
         if verdict == "stop":
             raise Stop(f"{what}大世界上{reason}", [look.frame])
         return verdict
