@@ -146,7 +146,10 @@ class Controller:
         if "mCurrentFocus" in command:
             focus = FOCUS_LAUNCHER if state.lost > 0 else FOCUS_GAME
             state.lost -= 1
-            output = focus
+            # The game's process as FOCUS_READING prints it (pidof and its stat line): the dispatch's last reading
+            # must name it (android.runtime, Codex p7-confirm r1).
+            stat = "4242 (com.papegames.infinitynikki) S " + " ".join(str(n) for n in range(1, 19)) + " 777 4096 512"
+            output = focus + "__pidof=0:4242\n__stat=4242:" + stat + "\n"
         elif "pidof" in command:
             output = "4242\n__exit=0\n"
         else:

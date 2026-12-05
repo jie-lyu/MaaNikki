@@ -418,7 +418,10 @@ class AndroidTarget:
             if package != GAME_PACKAGE:
                 state.observed_loss()
             # A different game process (a restart: another account may be logged in) makes earlier frames stale.
-            state.observed_instance(game_instance(output))
+            instance = game_instance(output)
+            state.observed_instance(instance)
+            state.focus_reads += 1
+            state.instance_read = instance
             return package
 
     def touch_snapshot(self, timeout_s: float | None = None) -> TouchSnapshot | None:

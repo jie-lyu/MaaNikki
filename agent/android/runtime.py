@@ -264,10 +264,11 @@ class AndroidRuntime:
                                if name in fields}}
         if self.stopped:
             return False
-        # This method's waits and the dispatch's repeat the confirming capture's last wait with no input sent or capture
-        # taken in between: their readings are reused (AndroidSession.wait's reuse). The dispatch's last focus read
-        # (_device_focus_now under the input lock) is always taken.
-        self.check_focus(reuse=True)
+        # A fresh wait first: the confirming frame's recognition ran since its capture's reads, and focus may have left
+        # and come back meanwhile (Codex p7-confirm r1, finding 1). The waits after it and the dispatch's repeat it with
+        # no input sent or capture taken in between: their readings are reused (AndroidSession.wait's reuse). The
+        # dispatch's last focus read (_device_focus_now under the input lock) is always taken.
+        self.check_focus()
         if not self.ensure_frame():
             return False
         if focus_generation is not None and self._focus_generation != focus_generation:
@@ -369,8 +370,14 @@ class AndroidRuntime:
                 # A stop published by now (or the cached stop) frees the reservation before any focus/ADB I/O.
                 if state.halted or self.stopped or android_user_stop(ask_tasker=False):
                     return False
+                reads = state.focus_reads
                 if not self._device_focus_now():
                     raise ForegroundChanged("设备上游戏不在前台，已取消本次输入，等待重新核对")
+                # The last reading must also name the game's process: unreadable or empty, a restart may be under
+                # way that it could not see (a different one advanced the epoch, refused just below). Codex p7-confirm
+                # r1, finding 2: the waits that used to read it again before the dispatch are reused now.
+                if state.focus_reads != reads and not state.instance_read:
+                    raise ForegroundChanged("读不出设备上游戏的进程，已取消本次输入，等待重新核对")
                 if state.marks_of(source_frame) != (self._focus_generation, state.epoch):
                     raise ForegroundChanged("依据的截图已经过时（之后焦点变过），已取消本次输入，等待重新核对")
                 if self._stopped_now():  # Stop may have been pressed during the focus query

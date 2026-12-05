@@ -447,10 +447,13 @@ class AndroidSession:
                 raise TaskStopped("任务已停止。")
             if not adapter.target.exists():
                 self.window_closed()
+            token = self.focus_token()
             if adapter.foreground():
                 if not adapter.foreground():
                     continue
-                self._confirmed = self.focus_token()
+                # Kept only when nothing changed across the readings (Codex p7-confirm r1: a capture completed by
+                # another callback meanwhile must not count as preceding them).
+                self._confirmed = token if token == self.focus_token() else None
                 return
             self._wait_until(
                 adapter,

@@ -103,6 +103,25 @@ class FrameRecognizerTests(unittest.TestCase):
         for node in pages.SHARED_TEXT:
             self.assertIsNone(recognize(node), node)
 
+    def test_a_row_with_a_line_break_answers_none(self):
+        # Where ECMAScript's . ^ $ and Python's differ: "解锁\n收获颂歌" is Forbidden for MaaFramework only.
+        for text in ("解锁\n收获颂歌", "删除\r", "领取\u2028", "收获\u2029"):
+            with self.subTest(text=text):
+                recognize = pages.frame_recognizer(FakeOcr([row(text, [10, 10, 40, 20])]))
+                for node in pages.SHARED_TEXT:
+                    self.assertIsNone(recognize(node), node)
+
+    def test_rows_with_the_same_corner_are_read_by_each_node_alone(self):
+        # MaaFramework orders rows by their top-left corner with an unstable sort: on a tie the shared order (and best
+        # row) could differ from a node's own, so each node is read by itself.
+        tied = [row("删除已读", [480, 655, 40, 30]), row("领取", [480, 655, 60, 30])]
+        ocr = FakeOcr(tied)
+        recognize = pages.frame_recognizer(ocr)
+        for node in pages.SHARED_TEXT:
+            recognize(node)
+        self.assertEqual([c[:2] for c in ocr.calls], [(pages.FORBIDDEN, {"expected": pages.SHARED_EXPECTED}),
+                                                      *((node, None) for node in pages.SHARED_TEXT)])
+
     def test_a_hit_without_filtered_rows_keeps_its_best_row(self):
         only_best = SimpleNamespace(hit=True, box=[480, 655, 40, 30], best_result=row("删除已读", [480, 655, 40, 30]),
                                     filtered_results=None)

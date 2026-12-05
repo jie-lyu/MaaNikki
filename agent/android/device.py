@@ -118,6 +118,8 @@ class DeviceInputState:
         self.parent_exited = False
         self.client_stopped = False
         self.game_instance = None  # the game process instance last read (android.target.game_instance)
+        self.focus_reads = 0  # focus readings taken through AndroidTarget._read_focus
+        self.instance_read = None  # the process instance that latest reading gave (None: unreadable)
         self._marks = {}
         self._owner = None
 

@@ -1281,9 +1281,10 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         self.assertEqual(readings, [True])
         rt.context.run_action_direct.assert_not_called()
 
-    def test_a_taps_waits_are_reused_but_its_last_focus_read_is_fresh(self):
-        # AndroidRuntime.action's and _dispatch_touch's waits repeat the confirming capture's: they ask for reuse;
-        # the device focus read under the input lock right before sending is always taken.
+    def test_a_taps_first_wait_and_last_focus_read_are_fresh_and_the_rest_reused(self):
+        # AndroidRuntime.action's first wait reads (the confirming frame's recognition ran since its capture: focus
+        # may have left and come back); its later waits and _dispatch_touch's repeat it and ask for reuse; the device
+        # focus read under the input lock right before sending is always taken.
         rt = self.tap_runtime()
         readings = []
         rt._device_target.foreground = lambda: (readings.append(self.state.lock._is_owned()), True)[1]
@@ -1291,10 +1292,36 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         rt._active_inputs = Mock(return_value=gate)
         with android_run(), patch("android.runtime.active_session", return_value=None):
             self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
-        self.assertEqual(rt.check_focus.call_args_list, [call(reuse=True), call(reuse=True)])  # action, dispatch
+        self.assertEqual(rt.check_focus.call_args_list, [call(), call(reuse=True)])  # action's first, dispatch
         self.assertEqual(gate.check.call_args_list, [call(reuse=True), call(reuse=True)])
         self.assertEqual(readings, [True])
         rt.context.run_action_direct.assert_called_once()
+
+    def test_a_last_focus_read_that_cannot_name_the_games_process_sends_nothing(self):
+        # The game in front but its process unreadable (a pid without its stat line, e.g. a restart under way):
+        # nothing is sent and the caller decides again (Codex p7-confirm r1, finding 2). A readable one is sent.
+        from android.session import ForegroundChanged
+        from android.target import AndroidTarget
+        stat = "4242 (com.papegames.infinitynikki) S " + " ".join(str(n) for n in range(1, 19)) + " 777 4096 512"
+        for output, sends in ((FOCUS_GAME + "__pidof=0:4242\n", False),
+                              (FOCUS_GAME + "__pidof=1:\n", False),
+                              (FOCUS_GAME + f"__pidof=0:4242\n__stat=4242:{stat}\n", True)):
+            with self.subTest(output=output):
+                rt = self.tap_runtime()
+                target = AndroidTarget(INFO, FakeShellController({"mCurrentFocus": output}))
+                target.touch_snapshot = rt._device_target.touch_snapshot
+                rt._device_target = target
+                if sends:  # the frame's marks name the instance this reading gives
+                    target.foreground()
+                    self.state.mark(self.frame, 0, SETTLED)
+                with android_run(), patch("android.runtime.active_session", return_value=None):
+                    if sends:
+                        self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame,
+                                                  _not_after=LATER))
+                    else:
+                        with self.assertRaises(ForegroundChanged):
+                            rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER)
+                self.assertEqual(rt.context.run_action_direct.called, sends)
 
     def test_a_tap_needs_its_source_frame(self):
         rt = self.tap_runtime()
@@ -1455,6 +1482,21 @@ class SessionWaitReuseTests(FreshAndroidState):
                                     self.reads(lambda: self.session.wait(self.inputs, reuse=True))))
         self.reads(lambda: self.session.wait(self.inputs))
         self.state.halted = True
+        self.assertTrue(self.reads(lambda: self.session.wait(self.inputs, reuse=True)))
+
+    def test_a_change_during_the_readings_is_not_cached(self):
+        # A capture completed by another callback between the readings must not count as preceding them.
+        original = self.inputs.foreground
+        calls = []
+
+        def foreground():
+            calls.append(1)
+            if len(calls) == 2:
+                self.state.completed_capture()
+            return original()
+        self.inputs.foreground = foreground
+        self.reads(lambda: self.session.wait(self.inputs))
+        self.inputs.foreground = original
         self.assertTrue(self.reads(lambda: self.session.wait(self.inputs, reuse=True)))
 
     def test_a_reused_wait_still_stops(self):

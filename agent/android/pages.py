@@ -102,6 +102,14 @@ def screen_now(rt):
     return screen, frame, recognize
 
 
+LINE_BREAKS = re.compile("[\n\r\u2028\u2029]")
+
+
+def _origin(row):
+    box = getattr(row, "box", None) or ()
+    return tuple(int(v) for v in box[:2]) if len(box) >= 2 else (id(row),)
+
+
 class SharedText:
     """One SHARED_TEXT node's answer taken from the frame's single shared OCR: the rows that node's own ``expected``
     keeps, in the order the shared read returned them, the first of them as the best (MaaFramework's default
@@ -119,8 +127,11 @@ def frame_recognizer(recognize):
     result, None included: the frame and the node are the same) and the SHARED_TEXT nodes, asked without an
     override, answered from one OCR of FORBIDDEN whose ``expected`` is SHARED_EXPECTED: each node gets
     exactly the rows its own pattern keeps (re.search, the way MaaFramework's ``expected`` matches), in the shared
-    read's order. A row the shared read kept that none of the patterns matches here means the two matchings
-    disagree: every SHARED_TEXT node then answers None (a check that could not run, which refuses), never a miss.
+    read's order. A row the shared read kept that none of the patterns matches here, or a row holding a line break
+    (where ECMAScript's ``.``, ``^`` and ``$`` and Python's differ), means the two matchings may disagree: every
+    SHARED_TEXT node then answers None (a check that could not run, which refuses), never a miss. Two rows with the
+    same top-left corner (MaaFramework orders rows by it with an unstable sort, so the shared read's order and best
+    row could differ from a node's own): each node is then read alone (Codex p7-confirm r1).
     A call with ``image`` (an image made from the frame, account.py) is passed through, never cached."""
     seen = {}
 
@@ -131,8 +142,11 @@ def frame_recognizer(recognize):
             if result is not None:
                 rows = [row for row in _rows(result) if row is not None] if getattr(result, "hit", False) else []
                 texts = [str(getattr(row, "text", "") or "") for row in rows]
-                if not all(any(re.search(pattern, text) for pattern in SHARED_TEXT.values()) for text in texts):
+                if any(LINE_BREAKS.search(text) for text in texts) or \
+                        not all(any(re.search(pattern, text) for pattern in SHARED_TEXT.values()) for text in texts):
                     rows = None
+                elif len({_origin(row) for row in rows}) != len(rows):
+                    rows = "alone"
             seen["shared"] = rows
         return seen["shared"]
 
@@ -143,8 +157,11 @@ def frame_recognizer(recognize):
         if key not in seen:
             if override is None and node in SHARED_TEXT:
                 rows = shared()
-                seen[key] = None if rows is None else SharedText(
-                    [row for row in rows if re.search(SHARED_TEXT[node], str(getattr(row, "text", "") or ""))])
+                if rows == "alone":
+                    seen[key] = recognize(node)
+                else:
+                    seen[key] = None if rows is None else SharedText(
+                        [row for row in rows if re.search(SHARED_TEXT[node], str(getattr(row, "text", "") or ""))])
             else:
                 seen[key] = recognize(node, override) if override else recognize(node)
         return seen[key]
