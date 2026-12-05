@@ -37,6 +37,7 @@ Not seen yet: the 无界枢纽 panel, the teleport loading screen, the arrival, 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import math
 import re
 import time
@@ -848,15 +849,23 @@ class Teleport:
             first, second, box = pair
             self.opened_name_only = map_id is None and bool(first.name_only)
             not_after = second.at + MAP_INPUT_AGE_S
-            if time.monotonic() > not_after:
+            decided = time.monotonic()
+            timing = {"captured": round(getattr(second, "captured", second.at) - second.at, 3),
+                      "decided": round(decided - second.at, 3)}
+            if decided > not_after:
+                self.rt.log(f"点小地图：确认帧在判断完时已过有效时间 {json.dumps(timing)}", detail=True)
                 continue
             if not (self.rt._frame_still_valid(first.frame) and self.rt._frame_still_valid(second.frame)):
                 continue
             try:
                 sent = self.rt.action("Click", target=touch_point(box), source_frame=second.frame, _movement=True,
                                       _not_after=not_after)
-            except (ForegroundChanged, DecisionExpired):
+            except (ForegroundChanged, DecisionExpired) as error:
+                timing["raised"] = round(time.monotonic() - second.at, 3)
+                self.rt.log(f"点小地图：{type(error).__name__} {json.dumps(timing)}", detail=True)
                 continue
+            timing["returned"] = round(time.monotonic() - second.at, 3)
+            self.rt.log(f"点小地图：发出 {json.dumps(timing)}", detail=True)
             if not (sent and self.rt.pause(.5)):
                 return None
             found = self.wait("打开大地图", lambda state, f, r: state in ("map", "menu"), ("hud", "transition"),
