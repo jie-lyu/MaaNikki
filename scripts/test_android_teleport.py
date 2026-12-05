@@ -1049,6 +1049,24 @@ class TeleportLookTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual((moved.call_count, captured.call_count), (0, 0))
 
+    def test_the_point_panels_first_frame_is_kept_masked_and_nothing_else_changes(self):
+        frame = np.full((720, 1280, 3), 200, np.uint8)
+        panel = teleport.Look(0.0, None, frame, None, "panel")
+        rt = SimpleNamespace(stopped=False)
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"MAANIKKI_DATA_DIR": folder}), \
+                patch.object(teleport.Teleport, "select", return_value=panel) as base:
+            tp = teleport_look.LookTeleport(rt)
+            self.assertIs(tp.select("无界枢纽", 1.0, 2.0, "pose"), panel)
+            base.assert_called_once_with("无界枢纽", 1.0, 2.0, "pose")
+            saved = list(Path(folder).rglob("panel.png"))
+            self.assertEqual(len(saved), 1)
+            import cv2
+            image = cv2.imread(str(saved[0]))
+            self.assertEqual(int(image[700, 50].max()), 0)  # the HUD's UID corner masked
+            self.assertEqual(int(image[310, 1000].max()), 0)  # the menu profile panel's UID place masked
+        with patch.object(teleport.Teleport, "select", return_value=None):
+            self.assertIsNone(teleport_look.LookTeleport(rt).select("无界枢纽", 1.0, 2.0, "pose"))
+
     def test_a_refused_arrival_stops_with_its_frame_saved_and_an_unknown_point_does_nothing(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
 
