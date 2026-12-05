@@ -321,6 +321,14 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(game.touches, touches)
                 self.assertTrue(stops(rt))
 
+    def test_the_page_after_hard_must_show_the_level_on_its_next_frame(self):
+        game = Game()
+        game.screens = {4: [game.frozen("bless", level=False)] + [game.frozen("bless")] * 3}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless", "hard"])
+        self.assertTrue(stops(rt))
+
     def test_the_refill_timer_is_inert_only_on_the_calendar(self):
         game = Game(extra={"bless": [("13:07:38后全部恢复", [1000, 380, 204, 27])]})
         outcome, _rt = play(game)

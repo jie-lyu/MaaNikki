@@ -556,7 +556,10 @@ def open_dialog(rt):
     for node in (BLESS_HARD, BLESS_QUICK):
         if not pages.tap_on_page(rt, BLESS, node, accept=label_guard(node), retry=False, exact=True) or rt.stopped:
             return None
-        if node == BLESS_HARD and wait(rt, "点了「困难」", lambda s, f, r: _bless_page(s, r), _titled(BLESS)) is None:
+        # After 困难 (its touch confirmed by the device inside tap_on_page) the next page frame must show the page with
+        # 「福鸣之井试炼」 again: only transition frames are waited through (the orchestrator, 12-06, risk 314).
+        if node == BLESS_HARD and wait(rt, "点了「困难」", lambda s, f, r: _bless_page(s, r),
+                                       lambda s, f, r: False) is None:
             return None
     frame = wait_dialog(rt)
     return None if frame is None or rt.stopped else (energy, frame)
