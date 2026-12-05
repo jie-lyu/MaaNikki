@@ -143,6 +143,8 @@ class WriteTests(DataDir):
         self.assertEqual(far_bar.region_map("微风绿野"), "miraland")
         self.assertEqual(far_bar.region_map("纪念山地"), "miraland")  # survey region, not in checkpoints.json
         self.assertEqual(far_bar.region_map("星海"), "starsea")
+        for region in ("西西亚城", "银岸沙滩", "蒙克莱坡地"):  # 3.0's 西西亚 (upstream's list)
+            self.assertEqual(far_bar.region_map(region), "cicia")
         for unknown in (None, "", "心愿原野", "不存在的地区"):
             self.assertIsNone(far_bar.region_map(unknown))
 
@@ -158,6 +160,15 @@ class ReadTests(DataDir):
         self.assertIsNotNone(far_bar.recorded(rt, NOW - timedelta(seconds=far_bar.FUTURE_SLACK_S)))
         self.assertIsNone(far_bar.recorded(runtime(), NOW))  # no account identified
         self.assertIsNone(far_bar.recorded(runtime(android_account_key=account.account_key("987654321")), NOW))
+
+    def test_a_record_for_3_0s_西西亚_is_read_and_written_from_its_card(self):
+        # 2026-12-05 22:09: the card 「西西亚城」 (upstream's cicia map, no tiles bundled)
+        rt = runtime(android_account_key=KEY)
+        move.bar_ledger(rt, far_obs(1018, "寻找唱诗蓝龙"))
+        far_bar.note_map(rt, far_bar.region_map("西西亚城"))
+        self.assertEqual(self.stored()["map"], "cicia")
+        self.assertEqual(far_bar.recorded(rt), ("寻找唱诗蓝龙", 1018, "cicia"))
+        self.assertEqual(far_bar.unknown_map_bar(rt), ("寻找唱诗蓝龙", 1018))
 
     def test_anything_odd_in_the_file_reads_as_no_record(self):
         rt = runtime(android_account_key=KEY)

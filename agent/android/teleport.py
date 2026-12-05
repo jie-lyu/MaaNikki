@@ -46,6 +46,7 @@ import cv2
 import numpy as np
 
 from android import actions, pages
+from android.far_bar import CICIA_REGIONS
 
 # How old the frame confirming a tap may be (from its capture request to submission) for the minimap tap and the map
 # page's inputs (Teleport.open_map and every Teleport.send: the region card, 地图切换 and its collapse, zoom, the drag,
@@ -113,7 +114,9 @@ TELEPORT_AGREE_PX = 8  # the two 传送 readings' centres agree within this on e
 DOTS = "·•・‧∙⋅."
 # ---- the card ----
 NOT_RUNG_MESSAGE = ("今日尚未进行召唤摇铃", "快前往流转之枢吧")  # survey 03-06: the card's two rows, top to bottom
-SURVEY_REGIONS = ("纪念山地",)  # region cards seen on the device whose region checkpoints.json does not list
+# region cards seen on the device whose region checkpoints.json does not list: 纪念山地 (11-26), and 3.0's 西西亚
+# regions (upstream's list, android.far_bar.CICIA_REGIONS; 西西亚城 seen 12-05 22:09)
+SURVEY_REGIONS = ("纪念山地", *CICIA_REGIONS)
 COUNTER = re.compile(r"^([0-9]{1,3})[/／]([0-9]{1,3})$")
 TOTALS = (3, 30, 100)  # 星之魄, 星光结晶, 星光微尘 (the PC card's counters)
 CRYSTAL_TOTAL = 30

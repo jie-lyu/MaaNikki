@@ -160,6 +160,8 @@ class LookTests(unittest.TestCase):
         with patch("android.paths.RESOURCE_ROOT", ROOT):
             self.assertEqual(teleport.region_card(recognize("星海")), "星海")
             self.assertEqual(teleport.region_card(recognize("纪念山地")), "纪念山地")
+            self.assertEqual(teleport.region_card(recognize("西西亚城")), "西西亚城")  # 3.0, seen 12-05 22:09
+            self.assertIsNone(teleport.region_card(recognize("西西亚城", dropdown=False)))
             for case in (recognize("详情"), recognize("传送"), recognize("星海", dropdown=False), recognize("")):
                 self.assertIsNone(teleport.region_card(case))
 
@@ -481,6 +483,13 @@ class TeleportFlowTests(unittest.TestCase):
         result, _rt, error = transport(game)
         self.assertIsNone(error)
         self.assertEqual(game.taps[:5], ["minimap", "card title", "collapse", "starsea", "zoom"])
+        self.assertEqual(game.taps[-2:], ["pillar main", "teleport"])
+
+    def test_from_a_3_0_西西亚_region_the_card_title_is_tapped_too(self):
+        game = Game(region="西西亚城")
+        result, _rt, error = transport(game)
+        self.assertIsNone(error)
+        self.assertEqual(game.taps[:3], ["minimap", "card title", "collapse"])
         self.assertEqual(game.taps[-2:], ["pillar main", "teleport"])
 
     def test_the_list_is_read_again_after_the_last_collapse(self):

@@ -138,7 +138,7 @@ def recorded(rt, now=None):
             and type(metres) is int and metres >= QUEST_MIN_DISTANCE_M and isinstance(map_id, str)
             and at.tzinfo is not None):
         return None
-    if map_id not in maps(RESOURCE_ROOT / "resource"):
+    if map_id not in maps(RESOURCE_ROOT / "resource") and map_id not in UNBUNDLED_MAPS:
         return None
     now = now or _now()
     if at > now + timedelta(seconds=FUTURE_SLACK_S) or now - at > timedelta(days=EXPIRY_DAYS):
@@ -156,9 +156,30 @@ def unknown_map_bar(rt):
     return record[0], record[1]
 
 
+# Game 3.0's 西西亚 map: upstream names its regions in agent/map_mask/service.py (UNSUPPORTED_REGIONS["cicia"], copied
+# here as data: the Android process imports no upstream map module) as a map whose tiles and checkpoints are not
+# bundled. On the device (2026-12-05 22:09, lead 21) the map opened from the character's place showed the card
+# 「西西亚城」 with its dropdown: positive evidence of that map, so a far bar read there is recorded for "cicia"
+# (UNBUNDLED_MAPS: a record's map need not have tiles; it is only compared with the map a run is on or goes to).
+CICIA = "cicia"
+CICIA_REGIONS = (
+    "西西亚", "西西亚城", "茜尔梅斯", "浊息之沼",
+    "珀索德菈湾", "瓦芙洛尔村", "白日梦艺术之家", "女王十字中央车站",
+    "西西亚艺术学院", "瑟薇兰庭园", "柯尔蒂河", "勒芙莱艺术博物馆",
+    "复调环岛", "艾图瓦勒街区", "银岸沙滩", "瑟希莉尔广场", "乐佳朵街区",
+    "佩黎赫步行街", "爱可拉音乐厅", "蒙克莱坡地", "萨凡特广场", "瑰庭南岸",
+    "丽维埃拉街", "里耶颂大桥", "阿蕾格斯岛", "右岸蓝调街区", "蒂多尼村",
+    "迷岸雾林", "浊息之沼观测站", "浊息之沼晶石矿洞", "迷失之冠", "晦水浅泽",
+    "表达之冠", "创想之地", "神思博艺馆", "颂歌圣厅废墟", "旧轨安睡地",
+    "原质炼金工坊", "溯生炼金院", "露珀之家", "创造之冠", "淬心试炼台",
+    "美学之树", "澄净之冠", "生机温室", "静祷麦丘", "拾星滩", "瓦蕾尔大酒店",
+    "启思广场", "甘露苗圃", "圣律之冠", "坠星之地", "残光之冠", "灰幕庄园",
+)
+UNBUNDLED_MAPS = frozenset({CICIA})
 # Regions a card showed on the device that checkpoints.json does not list (teleport.SURVEY_REGIONS), with their map:
-# 纪念山地 was listed under the province 心愿原野 next to 花愿镇 and 微风绿野 in 地图切换 (map survey, 2026-11-26).
-SURVEY_REGION_MAPS = {"纪念山地": "miraland"}
+# 纪念山地 was listed under the province 心愿原野 next to 花愿镇 and 微风绿野 in 地图切换 (map survey, 2026-11-26);
+# the 西西亚 regions above.
+SURVEY_REGION_MAPS = {"纪念山地": "miraland", **{region: CICIA for region in CICIA_REGIONS}}
 
 
 def region_map(region):
