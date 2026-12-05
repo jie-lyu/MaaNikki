@@ -33,7 +33,8 @@ class FakeOcr:
         if node == pages.FORBIDDEN and override and set(override) == {"expected"}:
             kept = [r for r in self.rows if re.search(override["expected"], r.text)]
             return SimpleNamespace(hit=bool(kept), box=kept[0].box if kept else None,
-                                   best_result=kept[0] if kept else None, filtered_results=kept)
+                                   best_result=kept[0] if kept else None, filtered_results=kept,
+                                   all_results=list(self.rows))
         return SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[])  # a fresh miss
 
 
@@ -84,10 +85,22 @@ class FrameRecognizerTests(unittest.TestCase):
         self.assertEqual(ocr.calls, [(pages.FORBIDDEN, {"expected": pages.SHARED_EXPECTED}, False)])
 
     def test_a_node_none_of_whose_words_show_misses(self):
-        recognize = pages.frame_recognizer(FakeOcr([row("邮件", [10, 10, 40, 20])]))
+        # A miss of the shared read that read other text (all_results) is every node's miss: no second read.
+        ocr = FakeOcr([row("邮件", [10, 10, 40, 20])])
+        recognize = pages.frame_recognizer(ocr)
         for node in pages.SHARED_TEXT:
             self.assertFalse(recognize(node).hit, node)
             self.assertIsNone(recognize(node).box)
+        self.assertEqual(len(ocr.calls), 1)
+
+    def test_a_shared_read_that_read_no_row_at_all_makes_each_node_read_alone(self):
+        # A failed OCR inference misses with no rows at all: one such read must not clear every guard at once.
+        ocr = FakeOcr([])
+        recognize = pages.frame_recognizer(ocr)
+        for node in pages.SHARED_TEXT:
+            recognize(node)
+        self.assertEqual([c[:2] for c in ocr.calls], [(pages.FORBIDDEN, {"expected": pages.SHARED_EXPECTED}),
+                                                      *((node, None) for node in pages.SHARED_TEXT)])
 
     def test_an_ocr_that_could_not_run_answers_none_for_every_shared_node(self):
         recognize = pages.frame_recognizer(FakeOcr(ROWS, broken=True))
@@ -105,7 +118,7 @@ class FrameRecognizerTests(unittest.TestCase):
 
     def test_a_row_with_a_line_break_answers_none(self):
         # Where ECMAScript's . ^ $ and Python's differ: "解锁\n收获颂歌" is Forbidden for MaaFramework only.
-        for text in ("解锁\n收获颂歌", "删除\r", "领取\u2028", "收获\u2029"):
+        for text in ("解锁\n收获颂歌", "删除\r", "领取\u2028", "收获\u2029", "挖掘\f购买", "挖掘\u0085购买", "挖掘\v购买"):
             with self.subTest(text=text):
                 recognize = pages.frame_recognizer(FakeOcr([row(text, [10, 10, 40, 20])]))
                 for node in pages.SHARED_TEXT:

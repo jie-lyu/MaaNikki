@@ -265,9 +265,9 @@ class AndroidRuntime:
         if self.stopped:
             return False
         # A fresh wait first: the confirming frame's recognition ran since its capture's reads, and focus may have left
-        # and come back meanwhile (Codex p7-confirm r1, finding 1). The waits after it and the dispatch's repeat it with
-        # no input sent or capture taken in between: their readings are reused (AndroidSession.wait's reuse). The
-        # dispatch's last focus read (_device_focus_now under the input lock) is always taken.
+        # and come back meanwhile (Codex p7-confirm r1, finding 1). The input gates right after it repeat it with no
+        # input sent or capture taken in between: their readings are reused (AndroidSession.wait's reuse). The
+        # dispatch's wait and its last focus read (_device_focus_now under the input lock) are always taken.
         self.check_focus()
         if not self.ensure_frame():
             return False
@@ -314,7 +314,9 @@ class AndroidRuntime:
             from android.gesture import ABORTED, DONE, EXPIRED, OVERRUN
         _require_deadline(not_after, f"「{action}」")
         prepared = _android_parameters(action, fields) if send is None else None
-        self.check_focus(reuse=True)
+        # A fresh wait (no reuse): focus may have left and come back since the action's first wait (Codex p7-confirm
+        # r2, finding 1); the locked last reading below follows it.
+        self.check_focus()
         if focus_generation is not None and self._focus_generation != focus_generation:
             raise ForegroundChanged("前台切换后已取消本次输入，等待重新核对")
         # The frame the decision was made on must have been captured with device focus confirmed, and no focus loss

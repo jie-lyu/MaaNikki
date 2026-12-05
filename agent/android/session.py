@@ -443,11 +443,11 @@ class AndroidSession:
                 raise TaskStopped("任务已停止。")
             self.started = True
         while True:
+            token = self.focus_token()  # before every reading of this turn (Codex p7-confirm r2)
             if self.stopped():
                 raise TaskStopped("任务已停止。")
             if not adapter.target.exists():
                 self.window_closed()
-            token = self.focus_token()
             if adapter.foreground():
                 if not adapter.foreground():
                     continue

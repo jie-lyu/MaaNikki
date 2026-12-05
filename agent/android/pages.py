@@ -102,7 +102,7 @@ def screen_now(rt):
     return screen, frame, recognize
 
 
-LINE_BREAKS = re.compile("[\n\r\u2028\u2029]")
+LINE_BREAKS = re.compile("[\n\r\f\v\u0085\u2028\u2029]")
 
 
 def _origin(row):
@@ -131,7 +131,8 @@ def frame_recognizer(recognize):
     (where ECMAScript's ``.``, ``^`` and ``$`` and Python's differ), means the two matchings may disagree: every
     SHARED_TEXT node then answers None (a check that could not run, which refuses), never a miss. Two rows with the
     same top-left corner (MaaFramework orders rows by it with an unstable sort, so the shared read's order and best
-    row could differ from a node's own): each node is then read alone (Codex p7-confirm r1).
+    row could differ from a node's own), or a shared read that read no row at all (a failed inference also misses with
+    no rows): each node is then read alone (Codex p7-confirm r1, r2).
     A call with ``image`` (an image made from the frame, account.py) is passed through, never cached."""
     seen = {}
 
@@ -141,6 +142,11 @@ def frame_recognizer(recognize):
             rows = None
             if result is not None:
                 rows = [row for row in _rows(result) if row is not None] if getattr(result, "hit", False) else []
+                if not rows and not list(getattr(result, "all_results", None) or []):
+                    # No row read at all: the inference may have failed (MaaFramework then misses with no rows), and
+                    # one failed read must not clear every guard at once (Codex p7-confirm r2, finding 2).
+                    seen["shared"] = "alone"
+                    return "alone"
                 texts = [str(getattr(row, "text", "") or "") for row in rows]
                 if any(LINE_BREAKS.search(text) for text in texts) or \
                         not all(any(re.search(pattern, text) for pattern in SHARED_TEXT.values()) for text in texts):
