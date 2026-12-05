@@ -1,0 +1,224 @@
+"""Android 星忆晶树 (agent/android/crystal_tree.py, walking unit 2): the panel's reading (upstream's counters on OCR
+lines), upstream's quick-mode plan, and the flow's decisions with the map, the bell and the walks stubbed."""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from android import crystal_route, crystal_tree  # noqa: E402
+from android.crystal_tree import counter, panel_lines, plan, tree_panel  # noqa: E402
+
+
+def rows(*items):
+    return [(text, box) for text, box in items]
+
+
+class PanelTests(unittest.TestCase):
+    def test_lines_join_boxes_on_one_row_left_to_right_inside_the_zone(self):
+        found = panel_lines(rows(("12/120", [300, 600, 60, 24]), ("存储量", [200, 602, 70, 24]),
+                                 ("星忆晶树", [150, 480, 120, 30]), ("待收获量 3 / 40", [500, 640, 160, 24]),
+                                 ("外面", [20, 20, 40, 20])))
+        self.assertEqual(found, ["星忆晶树", "存储量12/120", "待收获量3/40"])
+        self.assertEqual(panel_lines(rows(("存储量", [200, 600, 70, 24]), ("1/120", [300, 600 + 13, 60, 24]))),
+                         ["存储量", "1/120"])  # more than LINE_GAP apart: two lines
+
+    def test_counters_are_read_only_when_exact(self):
+        self.assertEqual(counter(["存储量12/120"], "存储量", 120), 12)
+        self.assertEqual(counter(["存储量：0/120"], "存储量", 120), 0)
+        self.assertEqual(counter(["待收获量已达上限"], "待收获量", 40), 40)
+        self.assertEqual(counter(["存储量12/120待收获量3/40"], "待收获量", 40), 3)
+        for lines in (["存储量12/100"], ["存储量121/120"], ["存储量"], [], ["存储量1/120", "存储量2/120"],
+                      ["存储量12/1200"], ["储量12/120"]):
+            with self.subTest(lines=lines):
+                self.assertIsNone(counter(lines, "存储量", 120))
+
+    def test_the_panel_needs_its_title_and_both_counters(self):
+        ok = ["星忆晶树", "存储量12/120", "待收获量3/40"]
+        self.assertEqual(tree_panel(ok), ("counts", {"stored": 12, "ready": 3}))
+        self.assertEqual(tree_panel(["星忆晶树", "存储量12/120"]), ("unknown", None))
+        self.assertEqual(tree_panel(["星忆晶树树", "存储量12/120", "待收获量3/40"]), ("unknown", None))
+        self.assertEqual(tree_panel(["无界枢纽", "存储量12/120", "待收获量3/40"]), ("unknown", None))
+        self.assertEqual(tree_panel(["星忆晶树", "星忆晶树寻回中"]), ("recovering", None))
+        self.assertEqual(tree_panel(["星忆晶树", "星忆晶树寻回中", "存储量"]), ("unknown", None))
+        self.assertEqual(tree_panel(["星忆晶树", "星忆晶树寻回中", "1/40"]), ("unknown", None))
+
+    def test_upstreams_quick_mode(self):
+        self.assertEqual(plan({"stored": 0, "ready": 0})[0], "empty")
+        self.assertEqual(plan({"stored": 30, "ready": 0})[0], "not_ready")
+        self.assertEqual(plan({"stored": 0, "ready": 1})[0], "collect")
+
+    def test_the_tree_point_and_the_routes(self):
+        run = crystal_tree.TreeRun.__new__(crystal_tree.TreeRun)
+        with patch("android.paths.RESOURCE_ROOT", ROOT):
+            approach, loop = run.routes()
+        x, y = crystal_tree.tree_point(approach)
+        self.assertAlmostEqual(x, 855.89, places=2)
+        self.assertAlmostEqual(y, 1014.10, places=2)
+        self.assertEqual((len(approach.points), len(loop.points)), (11, 10))
+
+
+class DecisionTests(unittest.TestCase):
+    """The two taps the tree adds, each decided by a function the map flow calls on both tap frames (Teleport.send):
+    the tree where it is drawn, and the panel's ✕ on the tree's own panel."""
+
+    def decisions(self):
+        from android import actions
+        tree = crystal_tree.TreeRun.__new__(crystal_tree.TreeRun)
+        tree.rt = SimpleNamespace(stopped=False)
+        sent = {}
+        pose = SimpleNamespace(to_screen=lambda x, y: (600.0, 300.0))
+        tree.map = SimpleNamespace(send=lambda what, decide, **k: sent.setdefault(what, decide) and False,
+                                   _same_view=lambda frame, p: frame != "moved",
+                                   world=SimpleNamespace(locate=lambda frame: None,
+                                                         residual=lambda frame, pose_: frame))
+        tree._tap_tree(pose, (855.9, 1014.1))
+        tree.close_panel()
+        return sent["点星忆晶树"], sent["关闭星忆晶树的详情"], actions
+
+    def look(self, state="map", frame="drawn", title="地图", texts=(), close=True):
+        from android.actions import Screen
+        from android import teleport
+
+        def recognize(node, override=None):
+            if node == crystal_tree_screen_text():
+                return SimpleNamespace(hit=True, rows=list(texts))
+            if node == teleport.PANEL_CLOSE:
+                return SimpleNamespace(hit=close, box=[1080, 470, 30, 30], text="")
+            return SimpleNamespace(hit=False)
+        return SimpleNamespace(state=state, frame=frame, screen=Screen("page", {}, title=title),
+                               recognize=recognize)
+
+    def test_the_tree_is_tapped_only_where_it_is_drawn_on_the_same_view(self):
+        with patch("android.teleport.blank_at", side_effect=lambda residual, point: residual == "blank"), \
+                patch("android.teleport.guard") as guarded, \
+                patch("android.pages.is_exactly", side_effect=lambda screen, title: screen.title == title):
+            tap, _close, _actions = self.decisions()
+            self.assertEqual(tap(self.look()), {"target": [588, 288, 24, 24]})
+            guarded.assert_called_once()
+            for look in (self.look(state="panel"), self.look(frame="moved"), self.look(frame="blank"),
+                         self.look(title="别的")):
+                self.assertIsNone(tap(look))
+        with patch("android.teleport.blank_at", return_value=False), patch("android.teleport.guard"), \
+                patch("android.pages.is_exactly", return_value=True), \
+                patch("android.teleport.in_zone", return_value=False):
+            tap, _close, _actions = self.decisions()
+            self.assertIsNone(tap(self.look()))  # outside TARGET_ZONE
+
+    def test_the_close_is_only_the_x_on_the_trees_own_panel(self):
+        panel = [("星忆晶树", [150, 480, 120, 30]), ("存储量12/120", [200, 600, 160, 24]),
+                 ("待收获量3/40", [500, 600, 160, 24])]
+        with patch("android.teleport.guard") as guarded, \
+                patch("android.pages.is_exactly", side_effect=lambda screen, title: screen.title == title), \
+                patch("android.teleport._rows", side_effect=lambda result: result.rows), \
+                patch("android.actions._hit", side_effect=lambda result: bool(getattr(result, "hit", False))), \
+                patch("android.actions._box", side_effect=lambda result: result.box):
+            _tap, close, _actions = self.decisions()
+            self.assertEqual(close(self.look(state="panel", texts=panel)), {"target": [1080, 470, 30, 30]})
+            guarded.assert_called_once()
+            for look in (self.look(state="map", texts=panel), self.look(state="panel", texts=panel[1:]),
+                         self.look(state="panel", texts=panel, close=False),
+                         self.look(state="panel", texts=panel, title="别的")):
+                self.assertIsNone(close(look))
+
+
+def crystal_tree_screen_text():
+    from android.move import SCREEN_TEXT
+    return SCREEN_TEXT
+
+
+class FlowTests(unittest.TestCase):
+    """TreeRun.run with its map, bell and walks stubbed: what is done for each reading."""
+
+    def run_tree(self, mode, observed, *, attempt=None, walks=(True, True), ring=True, jumps=False):
+        rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), diagnostic=Mock())
+        rt.log = lambda text, detail=False: rt.logs.append(text)
+        calls = []
+        tree = crystal_tree.TreeRun.__new__(crystal_tree.TreeRun)
+        tree.rt, tree.saved, tree.day = rt, None, "2026-12-06"
+        record = SimpleNamespace(attempt=lambda day: attempt)
+        tree.base = SimpleNamespace(identify_account=lambda: calls.append("identify") or True, record=record,
+                                    ring=lambda point, day: calls.append(("ring", point["name"], point["x"],
+                                                                         point["y"])) or ring)
+        tree.map = SimpleNamespace(transport=lambda cp: calls.append(("teleport", cp["name"])) or (1.0, 2.0),
+                                   await_hud=lambda what, seconds: calls.append("hud") or object())
+        outcomes = iter(walks)
+
+        def walk(route, hint, label):
+            calls.append(("walk", route.id))
+            return SimpleNamespace(ok=next(outcomes))
+
+        def observe(approach, look=False):
+            calls.append(("observe", look))
+            return observed
+        real_routes = tree.routes
+        with patch("android.paths.RESOURCE_ROOT", ROOT), patch.object(tree, "walk", side_effect=walk), \
+                patch.object(tree, "observe", side_effect=observe), \
+                patch.object(crystal_route, "same_day", return_value=3600.0), \
+                patch("android.teleport.announce", side_effect=lambda rt_, text: rt.logs.append(text) or True), \
+                patch("android.teleport.say", side_effect=lambda rt_, text, detail=False: rt.logs.append(text) or True):
+            if jumps:
+                from android.move import Goal
+                with patch("android.move.route_goals", return_value=[Goal(0, 0, jump=True)]):
+                    with self.assertRaises(Exception):
+                        tree.run(mode)
+                return None, rt, calls
+            result = tree.run(mode)
+        return result, rt, calls
+
+    def test_collect_walks_rings_at_the_approach_end_then_laps(self):
+        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 20, "ready": 12}))
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(calls, ["identify", ("teleport", "无界枢纽"), ("observe", False),
+                                 ("walk", "xinghai_crystal_tree"), ("ring", "星忆晶树", 853.15, 1010.25), "hud",
+                                 ("walk", "xinghai_crystal_tree_loop")])
+
+    def test_nothing_ready_or_nothing_at_all_or_recovering_neither_walks_nor_rings(self):
+        for observed in (("counts", {"stored": 0, "ready": 0}), ("counts", {"stored": 30, "ready": 0}),
+                         ("recovering", None)):
+            result, rt, calls = self.run_tree("collect", observed)
+            with self.subTest(observed=observed):
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(calls[-1], ("observe", False))
+
+    def test_a_bell_attempt_already_recorded_today_means_no_press_and_no_lap(self):
+        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 0, "ready": 40}),
+                                          attempt={"state": "pressed"})
+        self.assertTrue(result)
+        self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
+        self.assertTrue(any("最多按一次" in text for text in rt.logs), rt.logs)
+
+    def test_look_reads_and_stops_there(self):
+        result, rt, calls = self.run_tree("look", ("counts", {"stored": 1, "ready": 40}))
+        self.assertTrue(result)
+        self.assertEqual(calls, ["identify", ("teleport", "无界枢纽"), ("observe", True)])
+
+    def test_a_failed_approach_or_bell_stops_before_the_lap(self):
+        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 0, "ready": 9}), walks=(False,))
+        self.assertFalse(result)
+        self.assertEqual(calls[-1], ("walk", "xinghai_crystal_tree"))
+        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 0, "ready": 9}), ring=False)
+        self.assertFalse(result)
+        self.assertEqual(calls[-1][0], "ring")
+
+    def test_routes_with_jumps_refuse_before_the_account_or_the_map(self):
+        _result, _rt, calls = self.run_tree("collect", None, jumps=True)
+        self.assertEqual(calls, [])
+
+    def test_the_entry_takes_tree_look_or_collect_only(self):
+        rt = SimpleNamespace(stopped=False, logs=[])
+        rt.log = lambda text, detail=False: rt.logs.append(text)
+        with patch.object(crystal_tree, "TreeRun") as built:
+            self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "tree": "drain"}))
+            self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "tree": "look", "look": "x"}))
+        built.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

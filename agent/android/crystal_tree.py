@@ -1,0 +1,348 @@
+"""Android 星忆晶树 (walking unit 2): the crystal tree by 无界枢纽, upstream's agent/daily/crystal_tree.py in quick mode
+(drain mode off), on the phone client. Dev-only for now: the runner's crystal-route entry with ``--option tree=look``
+(open the tree's panel, read it, close it; nothing else) or ``--option tree=collect`` (the whole task).
+
+collect: the account told from the HUD (android.account.identify, nothing sent) -> teleport to 无界枢纽 (android.teleport;
+the quest bar through the same-run linkage or the account's far-bar record, android.far_bar) -> the map opened on 星海,
+its card read (the game day the bell record is keyed by), zoomed to the maximum, the tree's point (upstream: the mean of
+the approach route's ring points) dragged into TARGET_ZONE -> one tap on the tree where it is drawn -> the tree's panel:
+its title exactly 星忆晶树 and both counters, 存储量 n/120 and 待收获量 n/40 (or 已达上限), read the same on PANEL_READS
+consecutive frames (an unreadable value never becomes zero; "寻回中" without counters: nothing to collect) -> the panel
+closed by its ✕ and the map left by its back arrow onto a HUD the walker would start on -> nothing stored or ready, or
+nothing ready: done, no walk, no bell (upstream's quick mode) -> this account already has a bell attempt for this game
+day (crystal_route.BellRecord): no second press, so no shake either: done, reported -> xinghai_crystal_tree walked (11
+points, no jumps) -> the bell pressed once (~4 s; crystal_route.Run.ring at the approach's last point: recorded before
+the press, never twice a day) -> the HUD again -> xinghai_crystal_tree_loop walked once (10 points, no jumps): the
+crystals shaken down are picked up by walking over them (upstream: the lap after the bell). The character stays where the
+lap ends, by the tree. Upstream records an adventure entry; adventure_report is not loaded by an Android run
+(android.isolation), so nothing is recorded there.
+
+look: the same up to the panel closed and the map left (teleport included: walking and the HUD checks on 星海 need the
+run's own confirmed teleport, move.first_frame_rule), the panel's frames saved UID-masked, no bell, no walk.
+
+Unseen on the device when written (fit from the first session's frames): the tree's marker on the phone map at the
+maximum zoom, the panel's layout and wording, whether the panel has the point panel's ✕. Any screen that is not the
+expected one stops with its frame saved; nothing in the panel is ever tapped but its ✕.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import re
+import time
+
+TREE = "星忆晶树"
+COUNTERS = (("stored", "存储量", 120), ("ready", "待收获量", 40))  # upstream's captions and capacities
+RECOVERING = "星忆晶树寻回中"
+APPROACH = "xinghai_crystal_tree"
+LOOP = "xinghai_crystal_tree_loop"
+TREE_ZONE = (100, 440, 1100, 280)  # where the panel's text is read (x, y, w, h): the point panel's zone and above it
+LINE_GAP = 12  # OCR boxes whose centres lie this close vertically form one line (read left to right)
+TAP_BOX = 24  # px: the box tapped around the tree's screen position
+PANEL_READS = 2  # consecutive agreeing readings
+PANEL_WAIT = 6
+CLOSE_WAIT = 4
+AFTER_BELL_WAIT = 15.0
+AFTER_BELL_PAUSE = 1.0  # upstream: the shaken crystals reach the ground before the lap
+
+
+# ---- the panel: pure logic (upstream's read_panel / is_recovering_without_counters on OCR lines) ----
+
+def panel_lines(rows, zone=TREE_ZONE) -> list[str]:
+    """``rows`` ((text, box) OCR rows) inside ``zone`` joined into lines: boxes whose vertical centres lie within
+    LINE_GAP of a line's first box, left to right, whitespace dropped, the full-width slash made plain."""
+    x0, y0, w, h = zone
+    inside = []
+    for text, box in rows:
+        if len(box) != 4:
+            continue
+        cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+        if x0 <= cx <= x0 + w and y0 <= cy <= y0 + h:
+            inside.append((cy, box[0], re.sub(r"\s+", "", str(text)).replace("／", "/")))
+    lines = []
+    for cy, x, text in sorted(inside):
+        if lines and abs(cy - lines[-1][0]) <= LINE_GAP:
+            lines[-1][1].append((x, text))
+        else:
+            lines.append((cy, [(x, text)]))
+    return [ "".join(text for _x, text in sorted(parts)) for _cy, parts in lines if any(t for _x, t in parts)]
+
+
+def counter(lines, caption, capacity):
+    """The count after ``caption`` (n/capacity, 0 <= n <= capacity; 已达上限: capacity) when the caption appears
+    exactly once in ``lines``; None for anything else (a missing, doubled or unreadable value never becomes zero)."""
+    pattern = re.compile(re.escape(caption) + r"(?:[:：]?(\d+)/(\d+)|[:：]?已达上限)")
+    found = [match for line in lines for match in pattern.finditer(line)]
+    if len(found) != 1 or sum(line.count(caption) for line in lines) != 1:
+        return None
+    match = found[0]
+    if match.group(1) is None:
+        return capacity
+    count, total = int(match.group(1)), int(match.group(2))
+    return count if total == capacity and 0 <= count <= total else None
+
+
+def tree_panel(lines):
+    """``("counts", {"stored": n, "ready": m})`` for the tree's panel with both counters; ``("recovering", None)``
+    for its panel saying 寻回中 with neither caption nor any n/m; ``("unknown", None)`` otherwise (no line exactly
+    星忆晶树 included)."""
+    if TREE not in lines:
+        return "unknown", None
+    values = {key: counter(lines, caption, capacity) for key, caption, capacity in COUNTERS}
+    if all(value is not None for value in values.values()):
+        return "counts", values
+    joined = "".join(lines)
+    if RECOVERING in joined and not any(caption in joined for _k, caption, _c in COUNTERS) \
+            and not re.search(r"\d+/\d+", joined):
+        return "recovering", None
+    return "unknown", None
+
+
+def plan(counts):
+    """Upstream's quick mode on the counts: ``("empty", message)``, ``("not_ready", message)`` or
+    ``("collect", message)``."""
+    stored, ready = counts["stored"], counts["ready"]
+    if stored + ready == 0:
+        return "empty", "星忆晶树没有存储或待收获的结晶，本次跳过。"
+    if ready == 0:
+        return "not_ready", (f"星忆晶树当前树上暂无待收获结晶（存储 {stored}/120 正在缓慢凝结），本次先跳过。")
+    return "collect", "正在前往星忆晶树，摇铃一次并绕树收取当前批次结晶。"
+
+
+def tree_point(route):
+    """Upstream's tree position: the mean of the approach route's points after the first (the ring around it)."""
+    ring = route.points[1:]
+    return sum(p.x for p in ring) / len(ring), sum(p.y for p in ring) / len(ring)
+
+
+# ---- the run ----
+
+def _crystal_route():
+    from android import crystal_route
+    return crystal_route
+
+
+class TreeRun:
+    """The tree on one Runtime; built on crystal_route.Run (account, bell record, the bell press, the map flow)."""
+
+    def __init__(self, rt, **parts):
+        self.rt = rt
+        self.base = _crystal_route().Run(rt, **parts)
+        self.map = self.base.map
+        self.saved = None  # the folder of the panel's frames (look)
+
+    def routes(self):
+        from android.move import float_jumps, route_goals
+        from android.paths import RESOURCE_ROOT
+        from navigation.models import NavigationError, load_route
+        approach = load_route(RESOURCE_ROOT / "resource", APPROACH)
+        loop = load_route(RESOURCE_ROOT / "resource", LOOP)
+        if approach is None or loop is None or approach.map_id != "starsea" or loop.map_id != "starsea":
+            raise NavigationError("星忆晶树收集路线无法读取。")
+        if any(goal.jump for route in (approach, loop) for goal in route_goals(route)) \
+                or float_jumps(route_goals(approach) + route_goals(loop)):
+            raise NavigationError("星忆晶树的路线里有跳跃点，安卓上这一版不跳，没有开始。")
+        return approach, loop
+
+    # -- the panel --
+
+    def _tap_tree(self, pose, point):
+        from android import pages
+        from android.teleport import MAP_TITLE, TARGET_ZONE, Stop, blank_at, guard, in_zone
+
+        def tree(look):
+            if look.state != "map" or not pages.is_exactly(look.screen, MAP_TITLE) \
+                    or not self.map._same_view(look.frame, pose):
+                return None
+            x, y = pose.to_screen(*point)
+            if not in_zone((x, y), TARGET_ZONE):
+                return None
+            residual = self.map.world.residual(look.frame, self.map.world.locate(look.frame))
+            if blank_at(residual, (x, y)):  # nothing drawn where the tree's marker should be
+                return None
+            box = [round(x) - TAP_BOX // 2, round(y) - TAP_BOX // 2, TAP_BOX, TAP_BOX]
+            guard(look.recognize, box, look.frame)
+            return {"target": box}
+        if not self.map.send(f"点{TREE}", tree):
+            return None
+        found = self.map.wait(f"打开{TREE}的详情", lambda state, f, r: state == "panel", ("map", "transition"),
+                              PANEL_WAIT)
+        if found is None:
+            return None
+        if found[0] != "panel":
+            raise Stop(f"点{TREE}之后出现了不该出现的画面", [found[2]])
+        return found
+
+    def read_panel(self):
+        """PANEL_READS consecutive agreeing readings of the tree's panel: ``(kind, counts, frames)``; Stop on anything
+        else (with the frame), None when the run stopped."""
+        from android import pages
+        from android.move import SCREEN_TEXT
+        from android.teleport import MAP_TITLE, Stop, _rows
+        last, frames = None, []
+        start = time.monotonic()
+        while not self.rt.stopped:
+            found = self.map.wait(f"读取{TREE}的详情", lambda state, f, r: state == "panel", (), 0)
+            if found is None:
+                return None
+            state, screen, frame, recognize = found
+            frames.append(frame)
+            if not pages.is_exactly(screen, MAP_TITLE):
+                raise Stop(f"读取{TREE}的详情时画面不是地图", [frame])
+            reading = tree_panel(panel_lines(_rows(recognize(SCREEN_TEXT))))
+            if reading[0] != "unknown" and reading == last:
+                return reading[0], reading[1], frames[-PANEL_READS:]
+            last = reading
+            if time.monotonic() - start >= PANEL_WAIT:
+                raise Stop(f"读不出{TREE}的存储量和待收获量", [frame])
+            self.rt.pause(0.25)
+        return None
+
+    def close_panel(self):
+        """The panel's ✕ (the point panel's close template, on the tree's own panel on both tap frames), then the
+        map left by its back arrow onto a HUD the walker would start on (Teleport.leave)."""
+        from android import actions, pages
+        from android.move import SCREEN_TEXT
+        from android.teleport import MAP_TITLE, PANEL_CLOSE, _rows, guard
+
+        def close(look):
+            if look.state != "panel" or not pages.is_exactly(look.screen, MAP_TITLE):
+                return None
+            if tree_panel(panel_lines(_rows(look.recognize(SCREEN_TEXT))))[0] == "unknown":
+                return None
+            result = look.recognize(PANEL_CLOSE)
+            if not actions._hit(result):
+                return None
+            guard(look.recognize, actions._box(result), look.frame)
+            return {"target": actions._box(result)}
+        if not self.map.send(f"关闭{TREE}的详情", close):
+            return None
+        if self.map.wait(f"关闭{TREE}的详情", lambda state, f, r: state == "map", ("panel", "transition"),
+                         CLOSE_WAIT) is None:
+            return None
+        return self.map.leave()
+
+    def observe(self, approach, look=False):
+        """The tree's panel opened from the open world on 星海 (after the run's teleport), read and closed:
+        ``(kind, counts)``; None when the run stopped."""
+        from android.teleport import STARSEA_MAP, Stop
+        card = self.base.open_card(STARSEA_MAP)
+        if card is None:
+            return None
+        self.day = self.map.card_day
+        if not self.map.zoom():
+            return None
+        point = tree_point(approach)
+        pose = self.map.center(TREE, *point)
+        if pose is None or self._tap_tree(pose, point) is None:
+            return None
+        reading = self.read_panel()
+        if reading is None:
+            return None
+        kind, counts, frames = reading
+        if look:
+            self.keep(frames)
+        if self.close_panel() is None:
+            if self.rt.stopped:
+                return None
+            raise Stop(f"{TREE}的详情没有关好，没有继续", [frames[-1]])
+        return kind, counts
+
+    def keep(self, frames):
+        from android.paths import android_output_dir
+        from android.session import masked_frame
+        from diagnostics import save_image
+        self.saved = android_output_dir("android_tree", datetime.now().strftime("%Y%m%d-%H%M%S"))
+        self.saved.mkdir(parents=True, exist_ok=True)
+        for index, frame in enumerate(frames):
+            save_image(self.saved / f"{index:02d}-panel.png", masked_frame(frame))
+
+    # -- walking and the bell --
+
+    def walk(self, route, hint, label):
+        from android.move import Walker, route_goals
+        from android.paths import android_output_dir
+        from android.teleport import announce
+        from android.walk_probe import DiagnosticIo
+        folder = android_output_dir("android_tree", datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + route.id)
+        io = DiagnosticIo(self.rt, folder)
+        io.record("start", {"route": route.id, "hint": list(hint), "start_radius": route.start_radius,
+                            "timeout": route.timeout}, None)
+        walker = Walker(io, self.base.reader, allow_jump=False, map_id=route.map_id)
+        result = walker.walk(route_goals(route), hint, route.timeout, start_radius=route.start_radius)
+        io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
+                             "attempted": result.attempted, "confirmed": result.confirmed}, None)
+        announce(self.rt, f"{label}：{result.message}（发出 {result.attempted} 步，完成 {result.confirmed} 步）")
+        return result
+
+    def run(self, mode) -> bool:
+        from android.teleport import announce, say, stopping
+        cr = _crystal_route()
+        approach, loop = self.routes()
+        hub = cr.checkpoint(cr.HUB)
+        if not self.base.identify_account():
+            return False
+        if self.map.transport(hub) is None:
+            return False
+        observed = self.observe(approach, look=mode == "look")
+        if observed is None:
+            return False
+        kind, counts = observed
+        if kind == "recovering":
+            announce(self.rt, "星忆晶树当前处于「寻回中」且未显示可收取计数，本次跳过。")
+            return not stopping(self.rt)
+        announce(self.rt, f"星忆晶树：存储 {counts['stored']}/120，待收获 {counts['ready']}/40。")
+        if mode == "look":
+            say(self.rt, f"只看晶树：详情已读、已关闭，存了 {PANEL_READS} 张图（UID 已遮），没有按铃、没有走路。")
+            return not stopping(self.rt)
+        step, message = plan(counts)
+        announce(self.rt, message)
+        if step != "collect":
+            return not stopping(self.rt)
+        cr.same_day(self.day)
+        if self.base.record.attempt(self.day) is not None:
+            announce(self.rt, "这个账号今天已经按过一次铃（本工具每个账号每天最多按一次），没有再按，也就没有去绕树；"
+                              "树上的结晶留到明天，或者手动摇铃后绕树捡。")
+            return not stopping(self.rt)
+        walked = self.walk(approach, (hub["x"], hub["y"]), "前往星忆晶树")
+        if not walked.ok:
+            return False
+        end = approach.points[-1]
+        bell_at = {"name": TREE, "x": end.x, "y": end.y}
+        if not self.base.ring(bell_at, self.day):
+            return False
+        if self.map.await_hud("按铃之后", AFTER_BELL_WAIT) is None or not self.rt.pause(AFTER_BELL_PAUSE):
+            return False
+        say(self.rt, "正在绕树收集落地结晶。")
+        lap = self.walk(loop, (end.x, end.y), "绕树收集")
+        if stopping(self.rt):
+            return False
+        if lap.ok:
+            announce(self.rt, f"星忆晶树：已摇铃并绕树一圈；开始时待收获 {counts['ready']}/40（之后没有再读面板确认）。"
+                     + (f"另有存储 {counts['stored']}/120 会缓慢凝结。" if counts["stored"] else ""))
+        return lap.ok
+
+
+def run(rt, mode) -> bool:
+    """The tree (``mode`` "collect" or "look"); errors end as in crystal_route.run."""
+    if mode not in ("collect", "look"):
+        rt.log("星忆晶树：参数 tree 只能是 collect 或 look，没有执行。")
+        return False
+    cr = _crystal_route()
+    from android import actions, pages
+    from android.teleport import Stop
+    from navigation.models import NavigationError
+    try:
+        return bool(TreeRun(rt).run(mode)) and not rt.stopped
+    except Stop as error:
+        for index, frame in enumerate(error.frames):
+            rt.diagnostic(f"android_tree_stop_{index}", str(error), image=frame)
+        cr.fail(rt, str(error))
+    except pages.FrameMismatch as error:
+        rt.diagnostic("android_tree_stop_0", pages.diagnostic_reason(error), image=error.frame)
+        cr.fail(rt, str(error))
+    except (pages.GuardRefusal, actions.ScreenUnrecognised, NavigationError, cr.RecordError) as error:
+        frame = getattr(error, "frame", None)
+        if frame is not None:
+            rt.diagnostic("android_tree_stop_0", pages.diagnostic_reason(error), image=frame)
+        cr.fail(rt, str(error))
+    return False
