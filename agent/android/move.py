@@ -174,6 +174,7 @@ class Observation:
     prompts: tuple = ()  # Verdict.prompts
     fragments: tuple = ()  # Verdict.fragments
     quest_distance: int | None = None  # Verdict.quest_distance
+    world_labels: tuple = ()  # Verdict.world_labels
 
     def __post_init__(self):
         if self.captured is None:
@@ -920,6 +921,20 @@ NARRATION_DENY = ("点击", "点按", "继续", "跳过", "任务", "对话", "�
 
 MOVE_KINDS = ("hud", "hud_prompt")  # the classes a step may be decided on
 
+# A world label (a deliberate exception to "text outside the HUD stops", orchestrator 2026-12-06 00:45, fitted on that
+# night's frames only): game 3.0 draws a small 「点亮」 over something in the scene on 星海, what it labels not
+# established (by 无界枢纽 at (585,271) 31x16 px, read on some frames only; by 星梦群屿·主岛 at (957,209) 29x17 px,
+# steady). Exactly that text, one block of at most WORLD_LABEL_MAX px, outside the HUD regions and the prompt column:
+# never tapped, it may appear, vanish and move; a gesture or tap whose control lies within the clearance of it does
+# not go out (contacts_clear, android.teleport.prompt_clear); two of them, or one with any other text beyond the HUD
+# but one ambient remark (classify: that pauses as the remark alone does), stop.
+WORLD_LABEL = "点亮"
+WORLD_LABEL_MAX = (40, 24)  # w, h
+
+
+def world_label(squashed: str, box) -> bool:
+    return squashed == WORLD_LABEL and box[2] <= WORLD_LABEL_MAX[0] and box[3] <= WORLD_LABEL_MAX[1]
+
 # ---- the interaction-prompt column ----
 # The game's interaction prompt (查看, 拾取; an NPC's name and other labels appear in the same place) on the 11 saved
 # frames that show one (phase-e-measure m2-rl10 t00-b-hud, t00-b, t01-a, t04-b-hud, t04-b, t05-a; m2-rl10b t14-b-hud,
@@ -1057,7 +1072,8 @@ def contacts_clear(obs, *, jump=False, bell=None, layout=DEFAULT_LAYOUT) -> bool
         controls.append((layout.jump, JUMP_RADIUS_PX))
     if bell is not None:
         controls.append((tuple(bell), BELL_RADIUS_PX))
-    return all(controls_clear(extent, jump=jump, bell=bell, layout=layout) for extent in obs.prompts) \
+    return all(controls_clear(extent, jump=jump, bell=bell, layout=layout)
+               for extent in (*obs.prompts, *getattr(obs, "world_labels", ()))) \
         and fragments_clear(getattr(obs, "fragments", ()), controls)
 
 
@@ -1180,6 +1196,7 @@ class Verdict:
     prompts: tuple = ()  # "hud_prompt": the prompt's extent (prompt_verdict)
     fragments: tuple = ()  # Rows.fragments: OCR text the noise filters dropped, judged near gesture contacts
     quest_distance: int | None = None  # Rows.quest_distance (on "hud" and "hud_prompt" verdicts only)
+    world_labels: tuple = ()  # Rows.world_labels as extents (x0, y0, x1, y1), at most one (WORLD_LABEL)
 
 
 def _inside(box, region) -> bool:
@@ -1239,6 +1256,7 @@ class Rows:
     foreign_uid: int = 0  # UID-shaped blocks in the UID region outside the UID slot, or after the first one in it
     quest_distance: int | None = None  # the metres of the quest bar's distance line (quest_bar), when it is one
     bar_last: list | None = None  # a name-only bar wrapped onto two rows (wrapped_name): its last row's box
+    world_labels: tuple = ()  # [(text, box)] world labels (world_label) outside the HUD regions and prompt column
 
 
 def read_rows(result) -> Rows:
@@ -1247,6 +1265,7 @@ def read_rows(result) -> Rows:
     not in its exact form; Walker gives such a frame one recapture when nothing else differs from the first frame)."""
     from android import actions, pages
     outside, tracker, blocks, labels, covered, misread, raw, column, dropped = [], [], [], 0, 0, 0, [], [], []
+    world = []
     read_labels, uid_read, foreign_uid = set(), False, 0
     if result is not None and actions._hit(result):
         for row in pages._rows(result):
@@ -1276,6 +1295,9 @@ def read_rows(result) -> Rows:
                     dropped.append((text, box))  # never dropped near a gesture contact (fragments, contacts_clear)
                 continue
             region = next((name for name, area in HUD_REGIONS if _inside(box, area)), None)
+            if region is None and not _inside(box, PROMPT_COLUMN) and world_label(squashed, box):
+                world.append((text, box))
+                continue
             if region is None:
                 (column if _inside(box, PROMPT_COLUMN) else outside).append((text, box))
                 continue
@@ -1314,7 +1336,7 @@ def read_rows(result) -> Rows:
     # its two rows stay separate (bar_last marks the shape; joined only under a same-run linkage, first_frame_rule)
     return Rows(outside, regions, labels + covered, tuple(sorted(blocks)), misread, tuple(raw), tuple(column),
                 merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None,
-                wrapped[1] if wrapped else None)
+                wrapped[1] if wrapped else None, tuple(world))
 
 
 def _bar_covered(tracker, raw) -> bool:
@@ -1766,21 +1788,24 @@ def classify(screen, recognize, frame=None) -> Verdict:
     if rows.foreign_uid:  # never an allowed block of the walk's first frame, never waited through as a misread
         return Verdict("other", "画面（左下角 UID 的位置之外还读到了像 UID 的文字）", regions, blocks)
     prompts = ()
+    labels = tuple((box[0], box[1], box[0] + box[2], box[1] + box[3]) for _text, box in rows.world_labels)
+    if len(labels) > 1:
+        return Verdict("other", "大世界里同时有两个以上的小标签", regions, blocks)
     if rows.column:  # the interaction-prompt column: one prompt of the seen shape, and nothing else beyond the HUD
         why, prompts = prompt_verdict(rows.column, frame)
         if why:
             return Verdict("other", why, regions, blocks)
-        if rows.outside:
+        if rows.outside or labels:
             return Verdict("other", "交互提示之外还有别的文字（可能是旁白、提示、横幅或按钮）", regions, blocks)
     if rows.outside:
         why = narration_verdict(rows.outside) if not rows.misread else "大世界的界面文字读错了，同时还有别的文字"
-        return Verdict("narration", "", regions, blocks, quest_distance=rows.quest_distance) if not why \
-            else Verdict("other", why, regions, blocks)
+        return Verdict("narration", "", regions, blocks, quest_distance=rows.quest_distance,
+                       world_labels=labels) if not why else Verdict("other", why, regions, blocks)
     if rows.misread:  # the distance read on it still counts for the far-bar checks (later_frame_rule)
         return Verdict("misread", "大世界常驻界面的文字没有按原样读出", regions, blocks,
                        quest_distance=rows.quest_distance)
     return Verdict("hud_prompt" if prompts else "hud", "", regions, blocks, name_only_tracker(rows, frame), prompts,
-                   rows.fragments, rows.quest_distance)
+                   rows.fragments, rows.quest_distance, labels)
 
 
 class RuntimeIo:
@@ -1818,7 +1843,7 @@ class RuntimeIo:
         verdict = classify(actions.read_screen(recognize), recognize, frame)
         return bar_ledger(self.rt, Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions,
                                                verdict.blocks, verdict.name_only, verdict.prompts, verdict.fragments,
-                                               verdict.quest_distance))
+                                               verdict.quest_distance, verdict.world_labels))
 
     def confirm_capture(self):
         """A fresh frame for a tap's light confirmation (android.teleport.Teleport.confirm_minimap), nothing

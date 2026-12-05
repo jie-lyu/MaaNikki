@@ -618,7 +618,7 @@ def prompt_clear(obs, centre, radius, *, contact=None) -> bool:
     of the gesture's control: "bell"), no text the noise filters dropped there either beyond the
     HUD's own readings (move.fragments_clear, as move.contacts_clear)."""
     from android.move import clear_of, fragments_clear
-    if not all(clear_of(extent, centre, radius) for extent in obs.prompts):
+    if not all(clear_of(extent, centre, radius) for extent in (*obs.prompts, *getattr(obs, "world_labels", ()))):
         return False
     return contact is None or fragments_clear(getattr(obs, "fragments", ()), [(centre, radius)])
 
@@ -629,7 +629,8 @@ def observation(look, verdict):
     from android.move import Observation
     return Observation(look.frame, verdict.kind, look.at, verdict.reason, regions=verdict.regions,
                        blocks=verdict.blocks, name_only=verdict.name_only, prompts=verdict.prompts,
-                       fragments=verdict.fragments, quest_distance=verdict.quest_distance)
+                       fragments=verdict.fragments, quest_distance=verdict.quest_distance,
+                       world_labels=verdict.world_labels)
 
 
 def _recorded(rt, map_id, map_unknown_ok):

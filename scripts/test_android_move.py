@@ -1439,6 +1439,54 @@ class Game30HudTests(unittest.TestCase):
         self.assertEqual((v.quest_distance, start_rule(v)[0]), (1018, "ok"))
 
 
+class WorldLabelTests(unittest.TestCase):
+    """The world label 「点亮」 (orchestrator 2026-12-06 00:45, a deliberate exception fitted on that night's frames)."""
+    HUB_LABEL = ("点亮", [585, 271, 31, 16])  # by 无界枢纽
+    ISLAND_LABEL = ("点亮", [957, 209, 29, 17])  # by 星梦群屿·主岛
+    REMARK = (("大喵", [608, 504, 61, 36]), ("暖暖，星之铃似乎在闪烁呢！摇动它试试吧？", [398, 555, 463, 31]))
+    BAR = (("·寻找唱诗蓝龙", [140, 231, 112, 23]), ("1018米", [133, 255, 70, 22]))
+
+    def test_one_label_alone_is_the_hud_and_kept_for_the_clearances(self):
+        for label in (self.HUB_LABEL, self.ISLAND_LABEL):
+            with self.subTest(label=label):
+                v = verdict_with(*HUD_30, *self.BAR, label)
+                self.assertEqual((v.kind, v.reason), ("hud", ""))
+                x, y, w, h = label[1]
+                self.assertEqual(v.world_labels, ((x, y, x + w, y + h),))
+                self.assertEqual(start_rule(v)[0], "ok")
+
+    def test_with_the_bell_remark_it_pauses_as_the_remark_alone_does(self):
+        v = verdict_with(*HUD_30, *self.BAR, self.ISLAND_LABEL, *self.REMARK)
+        self.assertEqual(v.kind, "narration")
+        self.assertEqual(verdict_with(*HUD_30, *self.BAR, *self.REMARK).kind, "narration")
+
+    def test_anything_else_with_it_or_another_shape_stops(self):
+        cases = {
+            "two labels": (self.HUB_LABEL, self.ISLAND_LABEL),
+            "with other text": (self.ISLAND_LABEL, ("开始挑战", [500, 300, 100, 30])),
+            "another word": (("点燃", [957, 209, 29, 17]),),
+            "more than the word": (("点亮星灯", [957, 209, 40, 17]),),
+            "too wide": (("点亮", [957, 209, 41, 17]),),
+            "too tall": (("点亮", [957, 209, 29, 25]),),
+        }
+        for label, rows in cases.items():
+            with self.subTest(label):
+                self.assertEqual(verdict_with(*HUD_30, *self.BAR, *rows).kind, "other")
+
+    def test_a_control_near_it_does_not_go_out(self):
+        near_joystick = Observation(Frame(1, (0, 0)), "hud", 0.0, world_labels=((250, 540, 280, 556),))
+        far = Observation(Frame(1, (0, 0)), "hud", 0.0, world_labels=((957, 209, 986, 226),))
+        self.assertFalse(move.contacts_clear(near_joystick))
+        self.assertTrue(move.contacts_clear(far))
+        by_jump = Observation(Frame(1, (0, 0)), "hud", 0.0, world_labels=((960, 470, 990, 486),))
+        self.assertTrue(move.contacts_clear(by_jump))
+        self.assertFalse(move.contacts_clear(by_jump, jump=True))
+        from android import teleport
+        by_minimap = Observation(Frame(1, (0, 0)), "hud", 0.0, world_labels=((200, 120, 230, 136),))
+        self.assertFalse(teleport.prompt_clear(by_minimap, *teleport.minimap_disc()))
+        self.assertTrue(teleport.prompt_clear(far, *teleport.minimap_disc()))
+
+
 class Game30WalkTests(unittest.TestCase):
     """A walk whose quest bar passed by its distance: read on every step's frame, never near, never jumping."""
 
@@ -2301,6 +2349,12 @@ class PromptColumnTests(unittest.TestCase):
                 self.assertEqual(len(verdict.prompts), 1)
                 self.assertTrue(move.controls_clear(verdict.prompts[0], jump=True, bell=move.RuntimeIo.BELL_POINT))
                 self.assertIn(verdict.kind, move.MOVE_KINDS)
+
+    def test_a_world_label_with_a_prompt_stops(self):
+        # orchestrator 2026-12-06 00:45: the world label 「点亮」 with any other text beyond the HUD but a remark stops
+        frame = _prompt_frame(0)
+        self.assertEqual(frame_verdict(frame, PROMPT_ROWS[0]).kind, "hud_prompt")
+        self.assertEqual(frame_verdict(frame, PROMPT_ROWS[0], ("点亮", [957, 209, 29, 17])).kind, "other")
 
     def test_its_words_are_not_read(self):
         frame = _prompt_frame(0)
