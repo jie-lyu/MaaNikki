@@ -128,7 +128,7 @@ def mail_page(screen) -> bool:
     return screen is not None and screen.kind == "page" and bool(MAIL_TITLE.fullmatch(re.sub(r"\s", "", screen.title or "")))
 
 
-def back_from_mail(rt, *, grey_only: bool = True, carried=None) -> bool:
+def back_from_mail(rt, *, grey_only: bool = True, carried=None, told=None) -> bool:
     """The way back after the task: 邮件 -> 美鸭梨 -> the HUD, one back arrow per page, never under a reward layer.
 
     Each step is decided on one look (refuse_layer; the HUD: done): on the 邮件 page (mail_page) the look and both tap
@@ -142,11 +142,21 @@ def back_from_mail(rt, *, grey_only: bool = True, carried=None) -> bool:
 
     ``grey_only=False`` (the start of a run, which may find the mail page lit after an earlier claim, or the menu):
     the same steps without the grey requirement, the reward veto still on every frame (narrow review, finding 2).
-    ``carried``: the caller's own first look, decided on instead of a new capture."""
+    ``carried``: the caller's own first look, decided on instead of a new capture. ``told``: the account told at the
+    start; while it is a Binding it must still hold on every look and on both tap frames of each arrow (else Stop
+    with that frame: Codex p7-mailfit r2, finding 3)."""
     def grey(frame, recognize):
         refuse_layer(frame, recognize)
+        if not still_told(rt, told):
+            raise Stop(ACCOUNT_VOID, [frame])
         if grey_only and (not label_in_face(recognize(CLAIM_ALL)) or button_state(frame)[0] != "disabled"):
             raise Stop("返回时「领取全部」不再是灰的（或读不到），没有点", [frame])
+        return True
+
+    def plain(frame, recognize):
+        refuse_layer(frame, recognize)
+        if not still_told(rt, told):
+            raise Stop(ACCOUNT_VOID, [frame])
         return True
     left = None
     for _ in range(3):
@@ -159,6 +169,8 @@ def back_from_mail(rt, *, grey_only: bool = True, carried=None) -> bool:
             if not rt._frame_still_valid(frame):
                 return False
         refuse_layer(frame, recognize)
+        if not still_told(rt, told):
+            raise Stop(ACCOUNT_VOID, [frame])
         if screen.kind == "hud":
             return True
         if left == MENU or (left == MAIL and not pages.is_exactly(screen, MENU)):
@@ -167,7 +179,7 @@ def back_from_mail(rt, *, grey_only: bool = True, carried=None) -> bool:
             grey(frame, recognize)
             title, accept, name = screen.title, grey, MAIL
         elif pages.is_exactly(screen, MENU):
-            title, accept, name = MENU, plain_accept, MENU
+            title, accept, name = MENU, plain, MENU
         else:
             raise Stop("返回时出现了不该出现的画面，没有点", [frame])
         if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=accept, retry=False, exact=True,
@@ -273,7 +285,7 @@ def run(rt) -> bool:
     if not claimed:
         return False
     try:
-        if is_stopped(rt) or not back_from_mail(rt):
+        if is_stopped(rt) or not back_from_mail(rt, told=told):
             return fail(rt, "没能回到大世界")
         if is_stopped(rt):
             return False
@@ -282,7 +294,7 @@ def run(rt) -> bool:
         if is_stopped(rt):
             return False
         if claimed == "claimed" and not told.valid(rt):  # the claim's account must still hold when it is reported
-            return fail(rt, "领取之后焦点变过，没法确认还是同一个账号，领取记录先留着")
+            return fail(rt, "领取之后焦点变过，没法确认还是同一个账号")
         # Only now: after the way back and the record (Codex p7-mail r2, finding 3).
         rt.log("邮箱领取：领取了邮件附件（点了一次「领取全部」，关掉了奖励层）。" if claimed == "claimed"
                else "邮箱没有可领取的附件。")
@@ -351,6 +363,15 @@ def is_stopped(rt) -> bool:
     return rt.stopped or android_user_stop()
 
 
+ACCOUNT_VOID = "开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有再点"
+
+
+def still_told(rt, told) -> bool:
+    """True unless ``told`` is a Binding that no longer holds (an account that was not told has nothing to lose)."""
+    from android import account
+    return not isinstance(told, account.Binding) or told.valid(rt)
+
+
 def has_record(rt, told) -> bool:
     """A claim recorded for the account told at the start (a still-valid Binding); RecordError when unreadable."""
     from android import account
@@ -389,19 +410,41 @@ def is_claim_layer(screen, recognize) -> bool:
         return False
     if actions.duplicate_login(recognize) is not False:
         return False
-    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
+    # The HUD duck and the back arrow too: a guarded HUD (a banner over it) or a page also reads as unknown (Codex
+    # p7-mailfit r2, finding 2); none of the five reads on the device run's layer frames.
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE, actions.HUD_DUCK, actions.BACK_ARROW):
         result = recognize(node)
         if result is None or actions._hit(result):
             return False
     return actions._hit(recognize(LAYER_TITLE)) and actions._hit(recognize(LAYER_HINT))
 
 
+# OCR's reading of empty background in redeem.DISMISS_CLEAR on the device run's layer frames (3 of 6, below the hit
+# threshold, in all_results only): 「FE」 0.250, 「HME」 0.177, 「B」 0.167, each boxed as the whole region.
+BLANK_NOISE_SCORE, BLANK_NOISE_LENGTH = .3, 3
+
+
 def blank_at_point(recognize) -> bool:
-    """Nothing at all read around redeem.DISMISS_POINT (redeem.DISMISS_CLEAR; the check ran): no row of any length
-    (the device run's six layer frames read none there; Codex p7-mailfit r1, finding 2)."""
+    """Nothing read around redeem.DISMISS_POINT (redeem.DISMISS_CLEAR; the check ran), in the hit rows and in every raw
+    row below the threshold too (all_results: Codex p7-mailfit r2, finding 1), except OCR's empty-background reading:
+    a row boxed as exactly the whole region, at most BLANK_NOISE_LENGTH characters, none of them CJK, scored below
+    BLANK_NOISE_SCORE. Any other row, a localized one in particular (a 「前往」 button), is not blank."""
     result = recognize(actions.PAGE_TITLE, {"roi": list(redeem.DISMISS_CLEAR), "expected": ".+"})
-    return result is not None and not (getattr(result, "hit", False) and any(
-        str(getattr(row, "text", "") or "").strip() for row in pages._rows(result) if row is not None))
+    if result is None:
+        return False
+    rows = list(getattr(result, "all_results", None) or [])
+    if getattr(result, "hit", False):
+        rows += [row for row in pages._rows(result) if row is not None]
+    for row in rows:
+        text = str(getattr(row, "text", "") or "").strip()
+        if not text:
+            continue
+        box = [int(v) for v in (getattr(row, "box", None) or [])]
+        score = float(getattr(row, "score", 1) or 0)
+        if not (box == list(redeem.DISMISS_CLEAR) and len(text) <= BLANK_NOISE_LENGTH and not actions._cjk(text)
+                and score < BLANK_NOISE_SCORE):
+            return False
+    return True
 
 
 def close_claim_layer(rt, told) -> bool:
@@ -499,6 +542,8 @@ def claim(rt, told):
             return False
         if again != "disabled":
             raise Stop("「领取全部」一会儿灰一会儿不是灰的，没有点", [frame])
+        if not still_told(rt, told):  # the claim's (or the record's) account, on the second grey read too
+            raise Stop(ACCOUNT_VOID, [frame])
     if is_stopped(rt):
         return False
     return "claimed" if claimed else "grey"

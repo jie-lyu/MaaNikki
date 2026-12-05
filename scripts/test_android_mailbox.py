@@ -24,6 +24,12 @@ from android.actions import Screen  # noqa: E402
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 
 
+def below(rows):
+    """An OCR result that missed (nothing over the threshold) but read ``rows`` (text, box, score) in all_results."""
+    return SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[],
+                           all_results=[SimpleNamespace(text=t, box=b, score=sc) for t, b, sc in rows])
+
+
 def hit(box, text=""):
     return SimpleNamespace(hit=True, box=box, best_result=SimpleNamespace(text=text, box=box))
 
@@ -336,6 +342,14 @@ class MailboxTests(unittest.TestCase):
             "one glyph at the point": (self.LAYER[0], {**self.LAYER[1],
                                                        actions.PAGE_TITLE: hit([590, 690, 18, 20], "前")}),
             "the input strip": (self.LAYER[0], self.LAYER[1], strip),
+            "the HUD duck under a banner": (self.LAYER[0], {**self.LAYER[1], actions.HUD_DUCK: hit([30, 18, 54, 54])}),
+            "a back arrow": (self.LAYER[0], {**self.LAYER[1], actions.BACK_ARROW: hit([37, 22, 40, 40])}),
+            "前往 below the threshold": (self.LAYER[0], {**self.LAYER[1], actions.PAGE_TITLE: below(
+                [("前往", [570, 690, 60, 26], .2)])}),
+            "a whole-region read with CJK": (self.LAYER[0], {**self.LAYER[1], actions.PAGE_TITLE: below(
+                [("前", [480, 662, 240, 58], .2)])}),
+            "a whole-region read scored high": (self.LAYER[0], {**self.LAYER[1], actions.PAGE_TITLE: below(
+                [("FE", [480, 662, 240, 58], .6)])}),
         }
         for name, confirming in cases.items():
             with self.subTest(name):
@@ -346,6 +360,31 @@ class MailboxTests(unittest.TestCase):
                 self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])  # no close
                 self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], rt.served[-1][0])
                 self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    def test_the_empty_background_reading_at_the_point_is_blank(self):
+        # The device run's layer frames: 「FE」 0.250, 「HME」 0.177, 「B」 0.167, boxed as the whole region.
+        for text, score in (("FE", .25), ("HME", .177), ("B", .167)):
+            with self.subTest(text=text):
+                nodes = {actions.PAGE_TITLE: below([(text, [480, 662, 240, 58], score)])}
+                self.assertTrue(mailbox.blank_at_point(lambda node, override=None: nodes.get(node, MISS)))
+        self.assertFalse(mailbox.blank_at_point(lambda node, override=None: None))  # the check did not run
+
+    def test_a_focus_change_on_the_second_grey_read_or_the_way_back_sends_nothing_more(self):
+        # Codex p7-mailfit r2, finding 3: the claim's account is checked through the way back.
+        from android import account
+        for name, at_click in (("second grey read", 4), ("menu arrow's frames", 5)):
+            with self.subTest(name):
+                if hasattr(self, "root"):
+                    del self.root
+                clicks = []
+                binding = Mock(spec=account.Binding, key=KEY)
+                # valid until the click count reaches at_click (the close is click 4, the mail arrow click 5)
+                binding.valid.side_effect = lambda rt: len(clicks) < at_click
+                result, rt = self.lit_run(self.claimed_frames(), told=binding, on_click=clicks.append)
+                self.assertFalse(result)
+                self.assertEqual(len(rt.clicks), at_click)  # nothing after the binding went void
+                self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+                self.assertFalse(any("领取了邮件附件" in line for line in rt.logs), rt.logs)
 
     def test_a_focus_change_after_the_claim_closes_nothing_and_reports_no_success(self):
         # Codex p7-mailfit r1, finding 3: the claim's account binding is carried through the close and the report.
