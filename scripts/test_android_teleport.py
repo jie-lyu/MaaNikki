@@ -42,7 +42,7 @@ import numpy as np
 
 PLACES = {"map_title.png": (0, 0), "map_card_xinghai.jpg": (985, 75), "map_card_region.jpg": (985, 75),
           "map_zoom_default.jpg": (20, 640), "map_zoom_max.jpg": (20, 640), "map_terrain_max.jpg": (250, 110),
-          "map_terrain_max_30.jpg": (250, 110),
+          "map_terrain_max_30.jpg": (250, 110), "map_terrain_hub_30.jpg": (250, 110),
           "map_menu_expanded.jpg": (800, 0), "map_menu_collapsed.jpg": (800, 0), "map_panel.jpg": (100, 466),
           "hud_bell_purple.png": (576, 572), "hud_bell_waves.png": (576, 572)}
 FRAMES = {
@@ -98,7 +98,7 @@ class MapInputAgeTests(unittest.TestCase):
         self.assertEqual(teleport.MAP_INPUT_AGE_S, 1.8)
         self.assertEqual(move.MAX_DECISION_AGE_S, 1.6)
 
-SURVEY_2X_SCALE = 0.4655  # the max zoom on game 2.x, where the survey crops were taken (3.0: teleport.MAX_ZOOM_SCALE)
+SURVEY_2X_SCALE = 0.4655  # the max zoom where the survey crops were taken (2.x); 3.0's is the same (MAX_ZOOM_SCALE)
 
 
 class LookTests(unittest.TestCase):
@@ -115,24 +115,43 @@ class LookTests(unittest.TestCase):
         self.assertFalse(WORLD.locate(frame, 0.676).trusted)  # the default zoom's scale on a max-zoom frame
         self.assertFalse(WORLD.locate(np.full((720, 1280, 3), 90, np.uint8)).trusted)  # no terrain
 
-    def test_game_3_0s_max_zoom_scale_on_a_real_3_0_view(self):
-        # 2026-12-05 22:45, 星海 by 无界枢纽 at the maximum zoom (the locate area only: terrain and the hub's label)
+    def test_a_real_3_0_view_is_located_with_the_masked_match(self):
+        # 2026-12-05 22:45, 星海 by 无界枢纽 at the maximum zoom (the locate area only: terrain and the hub's label); the
+        # hub's pillar was tapped at (348, 341) on the same view
         frame = compose(FIXTURES, ("map_terrain_max_30.jpg",))
         pose = WORLD.locate(frame)
         self.assertGreaterEqual(pose.score, 0.88)
-        self.assertLess(abs(pose.x - 947) + abs(pose.y - 1027.5), 6)
-        self.assertLess(WORLD.locate(frame, SURVEY_2X_SCALE).score, pose.score - 0.05)  # 2.x's scale fits worse
-        # trusted by its margin over another place (0.092 beyond LOCATE_SUPPRESS), not over its own broad shoulder
+        self.assertLess(abs(pose.x - 970.5) + abs(pose.y - 1028.4), 6)
         self.assertTrue(pose.trusted)
-        self.assertGreater(pose.score - pose.second, 0.08)  # 0.062 if the runner-up may sit on the shoulder (40 px)
-        self.assertTrue(teleport.agrees(pose, Pose(950.0, 1030.0, .9, .8)))
+        self.assertGreater(pose.score - pose.second, 0.15)
+        hub = pose.to_screen(HUB["x"], HUB["y"])
+        self.assertLess(abs(hub[0] - 348) + abs(hub[1] - 341), 20)
         # in a window around a prediction: the view found where it is; a prediction 150 px off finds nothing
         radius = teleport.DRAG_TOLERANCE * teleport.MAX_ZOOM_SCALE
-        near = WORLD.locate_near(frame, Pose(950.8, 1026.1, .9, .8), radius)
-        self.assertGreaterEqual(near.score, 0.85)
-        self.assertLess(abs(near.x - pose.x) + abs(near.y - pose.y), 4)
-        self.assertLess(WORLD.locate_near(frame, Pose(1100.0, 1026.1, .9, .8), radius).score, 0.3)
-        self.assertEqual(WORLD.locate_near(frame, Pose(5.0, 5.0, .9, .8), radius).score, -1.0)  # off the map
+        near = WORLD.locate_near(frame, Pose(pose.x + 5, pose.y - 3, .9, .8), radius)
+        self.assertGreaterEqual(near.score, 0.88)
+        self.assertLess(abs(near.x - pose.x) + abs(near.y - pose.y), 2)
+        self.assertLess(WORLD.locate_near(frame, Pose(pose.x + 150, pose.y, .9, .8), radius).score, 0.3)
+        self.assertEqual(WORLD.locate_near(frame, Pose(5.0, 5.0, .9, .8), radius).score, -1.0)  # off the terrain box
+
+    def test_the_view_opened_on_the_character_by_the_maps_edge_is_located(self):
+        # 2026-12-05 23:4x: the map opened on 星海 from 无界枢纽, centred on the character by the map's western edge
+        # (a third of the view off the map); unmasked, the best match fell elsewhere at 0.64
+        frame = compose(FIXTURES, ("map_terrain_hub_30.jpg",))
+        pose = WORLD.locate(frame)
+        self.assertTrue(pose.trusted, pose)
+        self.assertLess(abs(pose.x - 835.5) + abs(pose.y - 1018.4), 6)
+        hub = pose.to_screen(HUB["x"], HUB["y"])
+        self.assertLess(abs(hub[0] - 640) + abs(hub[1] - 360), 12)  # the character stands at the hub
+
+    def test_the_off_map_area_does_not_count(self):
+        # the masked match: a patch half over the map's no-data area scores on its terrain half only
+        frame = compose(FIXTURES, ("map_terrain_max_30.jpg",))
+        pose = WORLD.locate(frame)
+        rates = teleport.WorldMap._masked_rates(np.full((40, 40), 100, np.float32), np.ones((40, 40), np.float32),
+                                                np.full((40, 40), 1e4, np.float32), np.full((10, 10), 5, np.float32))
+        self.assertTrue((rates == -1).all())  # nothing varies: no match
+        self.assertTrue(pose.trusted)
 
     def test_blank_terrain_and_the_drag(self):
         frame = compose(FIXTURES, FRAMES["xinghai max"])
@@ -720,8 +739,8 @@ class TeleportFlowTests(unittest.TestCase):
             self.assertLessEqual(len([t for t in game.taps if isinstance(t, tuple)]), 1)  # nothing after the drag
 
     def test_a_drag_moving_the_map_unlike_3_0s_gain_stops(self):
-        # 12-05: 3.0's map moved ~1.45x a 500 ms drag; a 1:1 move (2.x) or twice the gain is not what the drag did
-        for gain in (1.0, 2.9):
+        # the map moves 1:1 with a 500 ms drag (2.x and 3.0); a move far off that is not what the drag did
+        for gain in (0.6, 1.6):
             game = Game(zoom="max", view=(1394.5, 1010.4), drag_gain=gain)
             _result, _rt, error = transport(game, HUB)
             self.assertIsInstance(error, Stop)

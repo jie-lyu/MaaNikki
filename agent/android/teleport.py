@@ -80,20 +80,21 @@ NODES = (REGION_NAME, CARD_DROPDOWN, CARD_TEXT, REGION_MENU, MENU_STARSEA, MENU_
          PANEL_BUTTONS, TELEPORT, PANEL_CLOSE, MAP_WORDS, HUD_BELL)
 
 # ---- the world map ----
-# World px per screen px at the maximum zoom. Game 2.x (map survey 2026-11-26): 0.4655 (1.452 x the default ~0.676).
-# Game 3.0 (2026-12-05 22:45, three max-zoom frames of 星海 by 无界枢纽, zoom bar at its maximum): the whole-map match
-# peaks at 0.3675-0.3775 (scores 0.87-0.92; at 0.4655 they were 0.78-0.83 and the best match fell on a look-alike
-# ~900 world px away on one of them).
-MAX_ZOOM_SCALE = 0.375
+# World px per screen px at the maximum zoom: 0.4655 (map survey 2026-11-26, 1.452 x the default ~0.676), confirmed on
+# game 3.0 (12-05, with the masked match below: the views with land in them score best at 0.46, and the first drag
+# moved the map 264/41 world px for a 560/-87 px drag, 1:1). An unmasked match had made 0.375 look better that evening
+# (a view by the map's edge penalised more at the larger scale) and a 1.45x drag gain with it; both are withdrawn.
+MAX_ZOOM_SCALE = 0.4655
 LOCATE_ROI = (250, 110, 700, 350)  # terrain only: clear of the back arrow, the card, the bottom buttons and a panel
-LOCATE_MIN = 0.85  # the survey's max-zoom frames: 0.97-0.99; game 3.0's (12-05): 0.87-0.92
-# Over the best match at another place: the runner-up is looked for beyond LOCATE_SUPPRESS world px, clear of the best
-# match's own broad shoulder on 3.0 (within ~80 px; 40 px until 12-05). The 2.x survey's margins were 0.69-0.75 (0.40
-# beyond 160 px); game 3.0's map draws the terrain less like the world map (12-05, four 3.0 max-zoom frames of 星海:
-# 0.078-0.092 beyond 160 px, the runner-up 300-900 world px away), so 0.06 (0.12 until then). A pose taken wrongly
-# stops further on: a teleport pillar is tapped only where recognised near its expected place and its panel's title
-# must read exactly the point's name (the 星忆晶树 marker likewise, its panel titled exactly 星忆晶树); risk 286.
-LOCATE_MARGIN = 0.06
+# The match ignores the world map's no-data area (masked: only pixels where the world map has terrain count, at least
+# LOCATE_COVER of the patch). Its best score: the 2.x survey's max-zoom frames 0.97-0.99; game 3.0 (12-05): 0.87-0.92
+# out at sea, 0.78 for the view by the map's western edge that opens centred on the character at 无界枢纽, 0.81 for the
+# view after switching to 星海 from 西西亚城; the 2.x crop at the default zoom's scale 0.757 (refused: under the floor).
+LOCATE_MIN = 0.76
+# Over the best match at another place, beyond LOCATE_SUPPRESS world px (3.0's peaks are broad, ~80 px): the 2.x survey
+# 0.40 (0.69-0.75 over 40 px), the 3.0 views with the masked match 0.145-0.18.
+LOCATE_MARGIN = 0.12
+LOCATE_COVER = 0.6
 LOCATE_SUPPRESS = 160  # world px around the best match left out when looking for the runner-up
 # A view the whole-map match cannot tell apart from a look-alike elsewhere (the margin under LOCATE_MARGIN) is taken
 # when its best match lies where the run's own last located view predicts it (the pose before a drag moved by the
@@ -115,12 +116,10 @@ DRAG_MIN = 60
 DRAG_STEP = 20  # the grid of candidate drag starts
 DRAG_MS = 500
 DRAG_TOLERANCE = 40  # px between the expected and the observed map shift after a drag
-# How far the map moves per px of a DRAG_MS drag. Game 2.x: 1 (no inertia at 500 ms, map survey). Game 3.0 (12-05
-# 22:45 and 23:00, the same first drag (560, -87) from the same view in two runs): the view moved 309 and 46 world px
-# where 1:1 at MAX_ZOOM_SCALE predicts 210 and 33, about 1.45 (the map slides on after the lift; for a drag of fixed
-# duration the slide grows with its length, so the gain is constant). Drags are planned 1:1 still: the next plan
-# starts from the located view, so an overshoot is corrected by a shorter drag back.
-DRAG_GAIN = 1.45
+# How far the map moves per px of a DRAG_MS drag: 1 on 2.x (map survey) and on 3.0 (12-05 23:00, the first drag at
+# MAX_ZOOM_SCALE located with the masked match: 264/41 world px for 560/-87 px). Kept as a constant for the tests'
+# fake map; 1.45 for a few runs that evening came from the withdrawn 0.375 scale.
+DRAG_GAIN = 1.0
 # The slide's time to come to rest is not measured; the frame taken right after a drag on 12-05 23:18 matched its
 # predicted view at 0.73, at the window's edge (frames of the settled view: 0.87-0.92). So a drag is followed by this
 # pause before the frame that is located.
@@ -242,38 +241,82 @@ class WorldMap:
             image = cv2.cvtColor(image[..., :3], cv2.COLOR_BGR2GRAY)
         self.image = np.ascontiguousarray(image, dtype=np.uint8)
 
-    def locate(self, frame, scale: float = MAX_ZOOM_SCALE, roi=LOCATE_ROI) -> Pose:
-        """The pose of a map frame: LOCATE_ROI scaled to world px and matched on the whole world map
-        (TM_CCOEFF_NORMED), with the best score more than LOCATE_SUPPRESS world px away as ``second``."""
+    def _prepared(self):
+        """The arrays the masked match correlates, over the world map's terrain box (cropped: most of the map image
+        is no data), computed once: (left, top, world, valid, world squared)."""
+        if getattr(self, "_arrays", None) is None:
+            ys, xs = np.nonzero(self.image)
+            if len(xs) == 0:
+                left = top = 0
+                crop = self.image
+            else:
+                pad = 340  # wider than any patch at the zooms used (LOCATE_ROI x MAX_ZOOM_SCALE: 326 x 163)
+                left, top = max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad)
+                crop = self.image[top:int(ys.max()) + pad + 1, left:int(xs.max()) + pad + 1]
+            world = crop.astype(np.float32)
+            self._arrays = (left, top, world, (crop > 0).astype(np.float32), world * world)
+        return self._arrays
+
+    @staticmethod
+    def _patch(frame, scale, roi=LOCATE_ROI):
         x0, y0, w, h = roi
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-        patch = cv2.resize(gray[y0:y0 + h, x0:x0 + w], None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        rates = cv2.matchTemplate(self.image, patch, cv2.TM_CCOEFF_NORMED)
-        rates = np.nan_to_num(rates, nan=-1, posinf=-1, neginf=-1)
+        return cv2.resize(gray[y0:y0 + h, x0:x0 + w], None, fx=scale, fy=scale,
+                          interpolation=cv2.INTER_AREA).astype(np.float32)
+
+    @staticmethod
+    def _masked_rates(world, valid, world2, patch):
+        """TM_CCOEFF_NORMED of ``patch`` over ``world`` counting only the pixels where ``valid`` (the world map has
+        terrain there); -1 where fewer than LOCATE_COVER of the patch lie on terrain or nothing varies."""
+        ones = np.ones_like(patch)
+        n = cv2.matchTemplate(valid, ones, cv2.TM_CCORR)
+        sp = cv2.matchTemplate(valid, patch, cv2.TM_CCORR)
+        sp2 = cv2.matchTemplate(valid, patch * patch, cv2.TM_CCORR)
+        sw = cv2.matchTemplate(world, ones, cv2.TM_CCORR)
+        sw2 = cv2.matchTemplate(world2, ones, cv2.TM_CCORR)
+        spw = cv2.matchTemplate(world, patch, cv2.TM_CCORR)
+        safe = np.maximum(n, 1.0)
+        var_p, var_w = sp2 - sp * sp / safe, sw2 - sw * sw / safe
+        rates = (spw - sp * sw / safe) / np.sqrt(np.maximum(var_p, 1e-6) * np.maximum(var_w, 1e-6))
+        rates[(n < LOCATE_COVER * patch.size) | (var_p <= 1.0) | (var_w <= 1.0)] = -1.0
+        return np.nan_to_num(rates, nan=-1, posinf=-1, neginf=-1)
+
+    def locate(self, frame, scale: float = MAX_ZOOM_SCALE, roi=LOCATE_ROI) -> Pose:
+        """The pose of a map frame: LOCATE_ROI scaled to world px and matched on the world map's terrain only
+        (masked TM_CCOEFF_NORMED, _masked_rates), with the best score more than LOCATE_SUPPRESS world px away as
+        ``second``."""
+        x0, y0, _w, _h = roi
+        left, top, world, valid, world2 = self._prepared()
+        patch = self._patch(frame, scale, roi)
+        if patch.shape[0] > world.shape[0] or patch.shape[1] > world.shape[1]:
+            return Pose(0.0, 0.0, -1.0, -1.0, scale)
+        rates = self._masked_rates(world, valid, world2, patch)
         _, score, _, (lx, ly) = cv2.minMaxLoc(rates)
         rest = rates.copy()
         cv2.circle(rest, (lx, ly), LOCATE_SUPPRESS, -1.0, -1)
         second = float(rest.max())
-        return Pose(lx + (640 - x0) * scale, ly + (360 - y0) * scale, float(score), second, scale)
+        return Pose(left + lx + (640 - x0) * scale, top + ly + (360 - y0) * scale, float(score), second, scale)
 
     def locate_near(self, frame, near: Pose, radius: float) -> Pose:
-        """The best match of ``frame``'s LOCATE_ROI (at ``near``'s scale) within ``radius`` world px of ``near``
-        (the run's own predicted view), its score; ``second`` -1 (no runner-up is looked for). A window that does
-        not lie on the world map scores -1."""
-        x0, y0, w, h = LOCATE_ROI
+        """The best match of ``frame``'s LOCATE_ROI (at ``near``'s scale, masked as locate) within ``radius`` world
+        px of ``near`` (the run's own predicted view), its score; ``second`` -1 (no runner-up is looked for). A window
+        reaching past the terrain box scores -1."""
+        x0, y0, _w, _h = LOCATE_ROI
         scale = near.scale
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-        patch = cv2.resize(gray[y0:y0 + h, x0:x0 + w], None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        tx, ty = near.x - (640 - x0) * scale, near.y - (360 - y0) * scale  # the patch's top-left on the world map
+        left0, top0, world, valid, world2 = self._prepared()
+        patch = self._patch(frame, scale)
+        tx = near.x - (640 - x0) * scale - left0  # the patch's top-left in the terrain box
+        ty = near.y - (360 - y0) * scale - top0
         r = int(math.ceil(radius))
         left, top = int(round(tx)) - r, int(round(ty)) - r
         right, bottom = left + 2 * r + patch.shape[1], top + 2 * r + patch.shape[0]
-        if left < 0 or top < 0 or right > self.image.shape[1] or bottom > self.image.shape[0]:
+        if left < 0 or top < 0 or right > world.shape[1] or bottom > world.shape[0]:
             return Pose(near.x, near.y, -1.0, -1.0, scale)
-        rates = cv2.matchTemplate(self.image[top:bottom, left:right], patch, cv2.TM_CCOEFF_NORMED)
-        rates = np.nan_to_num(rates, nan=-1, posinf=-1, neginf=-1)
+        rates = self._masked_rates(world[top:bottom, left:right], valid[top:bottom, left:right],
+                                   world2[top:bottom, left:right], patch)
         _, score, _, (lx, ly) = cv2.minMaxLoc(rates)
-        return Pose(left + lx + (640 - x0) * scale, top + ly + (360 - y0) * scale, float(score), -1.0, scale)
+        return Pose(left0 + left + lx + (640 - x0) * scale, top0 + top + ly + (360 - y0) * scale, float(score), -1.0,
+                    scale)
 
     def rendered(self, pose: Pose):
         """The world map drawn into screen space at ``pose`` (float32, 0 where the world map has no data)."""
@@ -785,16 +828,19 @@ class Teleport:
         raise Stop(f"{what}时认不出大地图显示的是哪里", [frame])
 
     def view_of(self, frame, pose):
-        """``frame``'s located view when it shows ``pose``'s within POSE_TOLERANCE screen px, else None: the
-        whole-map match when trusted (or agreeing with ``pose``), else the best match within DRAG_TOLERANCE of
-        ``pose`` scoring at least LOCATE_PRIOR_MIN (a view the whole-map match cannot tell from a look-alike)."""
-        again = self.world.locate(frame)
-        if not (again.trusted or agrees(again, pose)) \
-                or math.hypot(again.x - pose.x, again.y - pose.y) / pose.scale > POSE_TOLERANCE:
-            again = self.world.locate_near(frame, pose, DRAG_TOLERANCE * pose.scale)
-            if again.score < LOCATE_PRIOR_MIN:
-                return None
-        return again if math.hypot(again.x - pose.x, again.y - pose.y) / pose.scale <= POSE_TOLERANCE else None
+        """``frame``'s located view when it shows ``pose``'s within POSE_TOLERANCE screen px, else None: the best
+        masked match within DRAG_TOLERANCE of ``pose`` (WorldMap.locate_near, a few ms; the whole-map match takes
+        ~0.4 s, too long for a tap's confirming frame), scoring at least LOCATE_PRIOR_MIN. Kept per frame (the
+        same-view check and the residual ask twice)."""
+        cache = getattr(self, "_views", None)
+        key = (id(frame), pose)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        near = self.world.locate_near(frame, pose, DRAG_TOLERANCE * pose.scale)
+        found = near if near.score >= LOCATE_PRIOR_MIN \
+            and math.hypot(near.x - pose.x, near.y - pose.y) / pose.scale <= POSE_TOLERANCE else None
+        self._views = (key, found, frame)  # the frame kept so its id is not reused while cached
+        return found
 
     # -- touches --
 
