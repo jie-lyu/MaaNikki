@@ -126,7 +126,7 @@ def mail_page(screen) -> bool:
     return screen is not None and screen.kind == "page" and bool(MAIL_TITLE.fullmatch(re.sub(r"\s", "", screen.title or "")))
 
 
-def back_from_mail(rt) -> bool:
+def back_from_mail(rt, *, grey_only: bool = True, carried=None) -> bool:
     """The way back after the task: 邮件 -> 美鸭梨 -> the HUD, one back arrow per page, never under a reward layer.
 
     Each step is decided on one look (refuse_layer; the HUD: done): on the 邮件 page (mail_page) the look and both tap
@@ -135,13 +135,18 @@ def back_from_mail(rt) -> bool:
     title must be exactly 美鸭梨; any other page or screen stops with its frame (r2, finding 4). Each arrow is one
     attempt (retry=False) and is followed by a wait, with refuse_layer on every frame, until that page has left:
     the 邮件 page may only lead to 美鸭梨 or the HUD, 美鸭梨 only to the HUD; the page staying up, or anything else,
-    stops with that frame (r3, finding 4). No second arrow is ever tapped on the same page."""
+    stops with that frame (r3, finding 4); every frame of that wait that still shows the mail page must read grey too
+    (narrow review, finding 1). No second arrow is ever tapped on the same page.
+
+    ``grey_only=False`` (the start of a run, which may find the mail page lit after an earlier claim, or the menu):
+    the same steps without the grey requirement, the reward veto still on every frame (narrow review, finding 2).
+    ``carried``: the caller's own first look, decided on instead of a new capture."""
     def grey(frame, recognize):
         refuse_layer(frame, recognize)
-        if not label_in_face(recognize(CLAIM_ALL)) or button_state(frame)[0] != "disabled":
+        if grey_only and (not label_in_face(recognize(CLAIM_ALL)) or button_state(frame)[0] != "disabled"):
             raise Stop("返回时「领取全部」不再是灰的（或读不到），没有点", [frame])
         return True
-    carried, left = None, None
+    left = None
     for _ in range(3):
         if carried is None:
             screen, frame, recognize = pages.screen_now(rt)
@@ -149,6 +154,8 @@ def back_from_mail(rt) -> bool:
                 return False
         else:
             (screen, frame, recognize), carried = carried, None
+            if not rt._frame_still_valid(frame):
+                return False
         refuse_layer(frame, recognize)
         if screen.kind == "hud":
             return True
@@ -164,10 +171,14 @@ def back_from_mail(rt) -> bool:
         if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=accept, retry=False, exact=True,
                                  place=f"「{name}」页面"):
             return False
+        def staying(s, f, r, t=title, mail=name == MAIL):
+            if s.kind == "page" and pages.same_title(s.title, t):
+                return grey(f, r) if mail else True  # the mail page still showing must still read grey
+            return False
         found = pages.wait_screen(
             rt, f"点了「{name}」页面的返回箭头之后等它离开",
             vetoed(lambda s, f, r, t=title: s.kind == "hud" or (s.kind == "page" and not pages.same_title(s.title, t))),
-            vetoed(lambda s, f, r, t=title: s.kind == "page" and pages.same_title(s.title, t)), 5)
+            vetoed(staying), 5)
         if found is None:
             return False
         carried, left = found, name
@@ -214,8 +225,23 @@ def run(rt) -> bool:
         if first[1] is None:
             return False
         refuse_layer(first[1], first[2])
-        if not to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), accept=no_layer, first=first,
-                      single=True):
+        if mail_page(first[0]) or pages.is_exactly(first[0], MENU):
+            # Started on the mail page or the menu (e.g. after a claim stopped there): this task's own way back, with
+            # the reward veto on every frame (narrow review, finding 2); a refusal is reported as to_hud's is.
+            try:
+                back = back_from_mail(rt, grey_only=False, carried=first)
+            except pages.GuardRefusal:
+                raise
+            except (Stop, pages.PageMismatch) as error:
+                frames = error.frames if isinstance(error, Stop) else [getattr(error, "frame", None)]
+                start.append((frames[0] if frames else None, str(error)))
+                back = False
+            if not back:
+                for frame, reason in start:
+                    rt.diagnostic("android_mailbox_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
+                return fail(rt, "没能回到大世界")
+        elif not to_hud(rt, rejected=lambda frame, reason: start.append((frame, reason)), accept=no_layer,
+                        first=first, single=True):
             for frame, reason in start:  # the screen the task would not start from (e.g. a popup)
                 rt.diagnostic("android_mailbox_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
             return fail(rt, "没能回到大世界")

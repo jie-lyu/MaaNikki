@@ -355,10 +355,14 @@ class MailboxTests(unittest.TestCase):
                 self.assertEqual(mailbox.mail_page(page(title)), real)
         lit = self.mail("enabled")
         other = (page("邮件设置"), self.MAIL_NODES, lit[2])
-        result, rt = self.lit_run([lit, other, other, other])
-        self.assertFalse(result)
-        self.assertNotIn(self.CLAIM, self.taps(rt))
-        self.assertFalse(self.pending().path.exists())
+        # on arrival, on the deciding tap frame alone, on the confirming tap frame alone (after a valid lit read)
+        for frames in ([lit, other, other, other], [lit, lit, other, lit], [lit, lit, lit, other],
+                       [lit, lit, other, other]):  # both tap frames another page after the lit read
+            with self.subTest(at=frames.index(other)):
+                result, rt = self.lit_run(frames)
+                self.assertFalse(result)
+                self.assertNotIn(self.CLAIM, self.taps(rt))
+                self.assertEqual(self.pending().keys(), set())
 
     def test_the_label_must_be_tapped_inside_the_face(self):
         # Codex p7-mail r3, finding 2: the guard judges the very pixel the dispatch taps (touch_point).
@@ -371,15 +375,18 @@ class MailboxTests(unittest.TestCase):
         self.assertNotIn((314, 640, 128, 24), self.taps(rt))
 
     def test_a_stop_right_before_the_record_is_cleared_keeps_it(self):
-        # Codex p7-mail r3, finding 3: the stop is checked again under the record's lock.
+        # Codex p7-mail r3, finding 3: the stop is checked again under the record's lock: it is published while the
+        # record is loaded inside that lock (the second load of the run; the first is the grey path's has_record).
         self.lit_run([self.mail("enabled")] * 7)
-        original = mailbox.PendingClaim.clear
-        published = []
+        original = mailbox.PendingClaim.load
+        published, loads = [], []
 
-        def clear(pending, key, when=None):
-            published.append(True)  # published while the lock is being taken
-            return original(pending, key, when)
-        with patch.object(mailbox.PendingClaim, "clear", clear):
+        def load(pending):
+            loads.append(1)
+            if len(loads) == 2:
+                published.append(True)
+            return original(pending)
+        with patch.object(mailbox.PendingClaim, "load", load):
             result, rt = self.grey_run_with_stop(published)
         self.assertFalse(result)
         self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
@@ -388,6 +395,28 @@ class MailboxTests(unittest.TestCase):
         grey = self.mail("disabled")
         return self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey, grey, grey, grey,
                                  self.menu(), self.menu(), self.menu(), (HUD, {})], user_stop=lambda: bool(published))
+
+    def test_a_lit_mail_frame_while_waiting_for_the_page_to_leave_keeps_the_record(self):
+        # Narrow review, finding 1: the mail page still showing after its arrow must still read grey.
+        self.lit_run([self.mail("enabled")] * 7)
+        grey, lit = self.mail("disabled"), self.mail("enabled")
+        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey, grey, grey, grey,
+                                       lit, self.menu(), self.menu(), self.menu(), (HUD, {})])
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40)])
+        self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], lit[2])
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+        self.assertFalse(any("没有可领取" in line for line in rt.logs), rt.logs)
+
+    def test_a_reward_layer_after_the_start_arrow_on_the_mail_page_stops(self):
+        # Narrow review, finding 2: a run started on the mail page (e.g. after a claim stopped there) leaves it by
+        # this task's own way back, with the reward veto on every frame of the wait.
+        lit = self.mail("enabled")
+        only_layer = (Screen("unknown", reason="认不出"), {mailbox.LAYER_TITLE: hit([560, 160, 160, 40], "恭喜获得")})
+        result, rt = self.play([lit, lit, lit, only_layer, self.menu(), self.menu(), self.menu(), (HUD, {})])
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(37, 22, 40, 40)])  # the mail page's arrow only, never the menu's
+        self.assertTrue(any("奖励层" in str(c) for c in rt.diagnostic.call_args_list), rt.diagnostic.call_args_list)
 
     def test_a_page_that_stays_after_its_back_arrow_gets_no_second_arrow(self):
         # Codex p7-mail r3, finding 4: no second arrow on the same page; the wait times out and stops.
