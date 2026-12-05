@@ -385,7 +385,8 @@ def verify(out: Path, root: Path = ROOT, manifest: dict | None = None) -> dict:
         raise ValueError(f"the zip's interface still carries reporting configuration: {leaked[:3]}")
     controllers = [item["name"] for item in packed["controller"]]
     android_tasks = [task["name"] for task in packed["task"] if task.get("controller") == ["nikki_android"]]
-    if "nikki_android" not in controllers or len(android_tasks) != 8:
+    overlay = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
+    if "nikki_android" not in controllers or android_tasks != [task["name"] for task in overlay["task"]]:
         raise ValueError(f"the zip's interface has controllers {controllers} and Android tasks {android_tasks}")
     if version not in notes or "帮助改进" not in notes:
         raise ValueError(f"the zip has no {NOTES} for {version}")
