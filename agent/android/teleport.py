@@ -48,9 +48,14 @@ import numpy as np
 from android import actions, pages
 
 # How old the frame confirming a tap may be (from its capture request to submission) for the minimap tap and the map
-# page's inputs: these are taps, so they keep the 1.2 s the walker's MAX_DECISION_AGE_S had until 2026-12-05 (the
-# walker's joystick steps and the bell went to 1.6 s that day; risk 278).
-MAP_INPUT_AGE_S = 1.2
+# page's inputs (Teleport.open_map and every Teleport.send: the region card, 地图切换 and its collapse, zoom, the drag,
+# the point's icon, 传送, the back arrow; the 星忆晶树 marker and its panel's ✕). 1.6 s since 2026-12-05 22:15
+# (orchestrator, risk 285): 1.2 s was November's number from a ~0.25 s night-time capture, and on game 3.0 the
+# minimap tap expired three times out of three at host load 5-6 (capture call ~0.66 s, the confirming frame's
+# recognition ~0.15 s, the focus and touch reads before the send ~0.35 s). It equals the walker's decision age
+# (move.MAX_DECISION_AGE_S, risk 278) and stays under the 1.8 s the reviews settled for a page tap's confirming frame
+# (actions.CONFIRM_DEADLINE_S). The last widening: inputs that still expire stop the run.
+MAP_INPUT_AGE_S = 1.6
 
 MAP_TITLE = "地图"
 STARSEA = "星海"

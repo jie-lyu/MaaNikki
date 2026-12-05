@@ -86,6 +86,15 @@ def card_of(*texts):
                                if node == teleport.CARD_TEXT and texts else MISS)
 
 
+
+class MapInputAgeTests(unittest.TestCase):
+    def test_the_map_inputs_age_limit_is_the_walks_and_under_the_tap_bound(self):
+        # orchestrator 2026-12-05 22:15 (risk 285): 1.6 s, the walker's decision age, under CONFIRM_DEADLINE_S 1.8 s
+        from android import actions, move
+        self.assertEqual(teleport.MAP_INPUT_AGE_S, 1.6)
+        self.assertEqual(teleport.MAP_INPUT_AGE_S, move.MAX_DECISION_AGE_S)
+        self.assertLess(teleport.MAP_INPUT_AGE_S, actions.CONFIRM_DEADLINE_S)
+
 class LookTests(unittest.TestCase):
     """The pure checks, on the real crop and on scripted OCR rows."""
 
