@@ -457,7 +457,9 @@ def blank_at_point(recognize) -> bool:
 
 # The pixels around the dismissal point must be plain on both tap frames (Codex p7-mailfit r3): the survey probe's
 # reviewed patch check (scripts/android/probe.py patch_plain): a 33 px square, grey-level std at most 16 and at most 8
-# Canny edge pixels. The device run's six layer frames: std 12.4-14.5, no edge pixel; a drawn button has edges.
+# Canny edge pixels, here counted in the grey image and in each colour channel (a button drawn in a colour as bright
+# as the background has no grey edge: narrow review). The device run's six layer frames: grey std 12.4-14.5, no
+# edge pixel in grey or in any channel.
 PLAIN_HALF, PLAIN_MAX_STD, PLAIN_MAX_EDGES, PLAIN_CANNY = 16, 16.0, 8, (60, 150)
 
 
@@ -470,7 +472,9 @@ def point_plain(frame) -> bool:
     h, w = frame.shape[:2]
     patch = frame[max(0, y - PLAIN_HALF):min(h, y + PLAIN_HALF + 1), max(0, x - PLAIN_HALF):min(w, x + PLAIN_HALF + 1)]
     grey = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
-    return float(np.std(grey)) <= PLAIN_MAX_STD and int(np.count_nonzero(cv2.Canny(grey, *PLAIN_CANNY))) <= PLAIN_MAX_EDGES
+    planes = [grey] + [np.ascontiguousarray(patch[:, :, channel]) for channel in range(3)]
+    return float(np.std(grey)) <= PLAIN_MAX_STD and all(
+        int(np.count_nonzero(cv2.Canny(plane, *PLAIN_CANNY))) <= PLAIN_MAX_EDGES for plane in planes)
 
 
 def close_claim_layer(rt, told) -> bool:

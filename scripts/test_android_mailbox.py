@@ -24,13 +24,15 @@ from android.actions import Screen  # noqa: E402
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 
 
-def drawn_at_point():
-    """A frame with a small outlined button drawn over redeem.DISMISS_POINT (OCR may read nothing there)."""
+def drawn_at_point(isoluminant=False):
+    """A frame with a small outlined 「>」 button drawn over redeem.DISMISS_POINT (OCR may read nothing there);
+    ``isoluminant``: in an orange as bright as the grey background, so the grey image shows no edge."""
     import cv2
-    frame = np.full((720, 1280, 3), 200, np.uint8)
-    cv2.rectangle(frame, (588, 695), (612, 715), (40, 40, 40), 2)
-    cv2.line(frame, (596, 699), (604, 705), (40, 40, 40), 2)
-    cv2.line(frame, (604, 705), (596, 711), (40, 40, 40), 2)
+    frame = np.full((720, 1280, 3), 150 if isoluminant else 200, np.uint8)
+    colour = (40, 140, 212) if isoluminant else (40, 40, 40)
+    cv2.rectangle(frame, (588, 695), (612, 715), colour, 2)
+    cv2.line(frame, (596, 699), (604, 705), colour, 2)
+    cv2.line(frame, (604, 705), (596, 711), colour, 2)
     return frame
 
 
@@ -361,6 +363,7 @@ class MailboxTests(unittest.TestCase):
             "a whole-region read scored high": (self.LAYER[0], {**self.LAYER[1], actions.PAGE_TITLE: below(
                 [("FE", [480, 662, 240, 58], .6)])}),
             "a drawn control at the point": (self.LAYER[0], self.LAYER[1], drawn_at_point()),
+            "a control as bright as the background": (self.LAYER[0], self.LAYER[1], drawn_at_point(isoluminant=True)),
         }
         for name, confirming in cases.items():
             with self.subTest(name):
@@ -399,6 +402,29 @@ class MailboxTests(unittest.TestCase):
                 self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], rt.served[frame_no][0])
                 self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
                 self.assertFalse(any("领取了邮件附件" in line for line in rt.logs), rt.logs)
+
+    def test_the_close_vetoes_hold_on_the_deciding_frame_too(self):
+        lit = self.mail("enabled")
+        button = (self.LAYER[0], self.LAYER[1], drawn_at_point(isoluminant=True))
+        result, rt = self.lit_run([lit] * 4 + [self.LAYER, button, self.LAYER, self.mail("disabled")])
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])
+        self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], button[2])
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    def test_a_focus_change_while_the_menu_lingers_after_its_arrow_stops_on_that_frame(self):
+        # Codex p7-mailfit r3 / narrow review: the account on every frame of the way back's waits.
+        from android import account
+        frames = self.claimed_frames()
+        frames = frames[:-1] + [self.menu(), (HUD, {})]  # served 22: the menu still showing after its arrow
+        binding = Mock(spec=account.Binding, key=KEY)
+        binding.valid.side_effect = lambda rt_: len(self.rt.served) <= 22
+        result, rt = self.lit_run(frames, told=binding)
+        self.assertFalse(result)
+        self.assertEqual(len(rt.clicks), 6)  # every tap before it; nothing after
+        self.assertEqual(len(rt.served), 23)
+        self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], rt.served[22][0])
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
 
     def test_a_focus_change_after_the_claim_closes_nothing_and_reports_no_success(self):
         # Codex p7-mailfit r1, finding 3: the claim's account binding is carried through the close and the report.
