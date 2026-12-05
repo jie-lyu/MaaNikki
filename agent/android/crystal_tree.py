@@ -221,11 +221,51 @@ class TreeRun:
             return None
         return self.map.leave()
 
-    def observe(self, approach, look=False):
-        """The tree's panel opened from the open world on 星海 (after the run's teleport), read and closed:
-        ``(kind, counts)``; None when the run stopped."""
+    def at_hub(self, hub):
+        """Case (B) (orchestrator 2026-12-06 00:40): the character already at 无界枢纽: a fresh open-world frame (the
+        walker's classes) with a reliable minimap fix hinted with the hub's point within move.LINK_RADIUS_U of it, on
+        the 星海 reader. Nothing is sent. The fix, else None."""
+        from android.move import LINK_RADIUS_U, MOVE_KINDS, TRACK_SEARCH, _distance
+        from android.teleport import STARSEA_MAP
+        from navigation.models import NavigationError
+        reader = self.map.reader
+        if getattr(reader, "map_id", None) != STARSEA_MAP:
+            return None
+        obs = self.map.io.observe()
+        if obs is None or obs.kind not in MOVE_KINDS:
+            return None
+        point = (float(hub["x"]), float(hub["y"]))
+        try:
+            fix = reader.fix(obs.frame, point, TRACK_SEARCH)
+        except NavigationError:
+            return None
+        return fix if fix.reliable and _distance((fix.x, fix.y), point) <= LINK_RADIUS_U else None
+
+    def open_in_place(self, hub):
+        """Case (B): the map opened from the hub with the map not known (the minimap tap on the account's record,
+        Teleport.open_map), the linkage built from the record when its first frame's region card is positively 星海
+        and the record's map another (move.link_in_place), then the 星海 card read. Stop with that frame when the
+        linkage cannot be built (nothing more is tapped); None when the run stopped."""
+        from android import far_bar
+        from android.move import link_in_place
+        from android.teleport import STARSEA, STARSEA_MAP, Stop, region_card
+        entry = self.map.open_map(None)
+        if entry is None:
+            return None
+        region = region_card(entry.recognize) if entry.state == "map" else None
+        if not link_in_place(self.rt, STARSEA_MAP, (hub["x"], hub["y"]), far_bar.region_map(region)):
+            raise Stop(f"在{crystal_route_hub()}开始，但地图卡片不是星海，或没有这个账号别的地图上的任务栏记录，没有建立关联，"
+                       "没有继续", [entry.frame])
+        if not self.map.region(STARSEA, entry):
+            return None
+        return self.base.card()
+
+    def observe(self, approach, look=False, in_place=None):
+        """The tree's panel opened from the open world on 星海 (after the run's teleport; ``in_place``: the hub's
+        checkpoint when the run starts there, case (B), open_in_place), read and closed: ``(kind, counts)``; None
+        when the run stopped."""
         from android.teleport import STARSEA_MAP, Stop
-        card = self.base.open_card(STARSEA_MAP)
+        card = self.open_in_place(in_place) if in_place is not None else self.base.open_card(STARSEA_MAP)
         if card is None:
             return None
         self.day = self.map.card_day
@@ -281,9 +321,10 @@ class TreeRun:
         hub = cr.checkpoint(cr.HUB)
         if not self.base.identify_account():
             return False
-        if self.map.transport(hub) is None:
+        in_place = hub if self.at_hub(hub) is not None else None  # case (B): no teleport onto the point stood on
+        if in_place is None and self.map.transport(hub) is None:
             return False
-        observed = self.observe(approach, look=mode == "look")
+        observed = self.observe(approach, look=mode == "look", in_place=in_place)
         if observed is None:
             return False
         kind, counts = observed
@@ -320,6 +361,10 @@ class TreeRun:
             announce(self.rt, f"星忆晶树：已摇铃并绕树一圈；开始时待收获 {counts['ready']}/40（之后没有再读面板确认）。"
                      + (f"另有存储 {counts['stored']}/120 会缓慢凝结。" if counts["stored"] else ""))
         return lap.ok
+
+
+def crystal_route_hub():
+    return _crystal_route().HUB
 
 
 def run(rt, mode) -> bool:

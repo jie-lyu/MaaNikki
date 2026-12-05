@@ -137,7 +137,7 @@ def crystal_tree_screen_text():
 class FlowTests(unittest.TestCase):
     """TreeRun.run with its map, bell and walks stubbed: what is done for each reading."""
 
-    def run_tree(self, mode, observed, *, attempt=None, walks=(True, True), ring=True, jumps=False):
+    def run_tree(self, mode, observed, *, attempt=None, walks=(True, True), ring=True, jumps=False, at_hub=None):
         rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), diagnostic=Mock())
         rt.log = lambda text, detail=False: rt.logs.append(text)
         calls = []
@@ -155,12 +155,13 @@ class FlowTests(unittest.TestCase):
             calls.append(("walk", route.id))
             return SimpleNamespace(ok=next(outcomes))
 
-        def observe(approach, look=False):
-            calls.append(("observe", look))
+        def observe(approach, look=False, in_place=None):
+            calls.append(("observe", look) if in_place is None else ("observe in place", look, in_place["name"]))
             return observed
         real_routes = tree.routes
         with patch("android.paths.RESOURCE_ROOT", ROOT), patch.object(tree, "walk", side_effect=walk), \
                 patch.object(tree, "observe", side_effect=observe), \
+                patch.object(tree, "at_hub", side_effect=lambda hub: at_hub), \
                 patch.object(crystal_route, "same_day", return_value=3600.0), \
                 patch("android.teleport.announce", side_effect=lambda rt_, text: rt.logs.append(text) or True), \
                 patch("android.teleport.say", side_effect=lambda rt_, text, detail=False: rt.logs.append(text) or True):
@@ -195,6 +196,13 @@ class FlowTests(unittest.TestCase):
         self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
         self.assertTrue(any("最多按一次" in text for text in rt.logs), rt.logs)
 
+    def test_at_the_hub_already_no_teleport_case_b(self):
+        # orchestrator 2026-12-06 00:40 (case (B)): the character's marker covers the hub's own pillar on the map
+        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 20, "ready": 12}), at_hub=object())
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(calls[:2], ["identify", ("observe in place", False, "无界枢纽")])
+        self.assertNotIn(("teleport", "无界枢纽"), calls)
+
     def test_look_reads_and_stops_there(self):
         result, rt, calls = self.run_tree("look", ("counts", {"stored": 1, "ready": 40}))
         self.assertTrue(result)
@@ -220,6 +228,73 @@ class FlowTests(unittest.TestCase):
             self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "tree": "look", "look": "x"}))
         built.assert_not_called()
 
+
+
+
+class CaseBTests(unittest.TestCase):
+    """Case (B): the linkage from the record at the hub without a teleport (orchestrator 2026-12-06 00:40)."""
+    HUB = {"name": "无界枢纽", "x": 834.327, "y": 1019.073}
+
+    def tree_with(self, kind="hud", fix=None, map_id="starsea", raises=False):
+        from navigation.models import NavigationError
+        tree = crystal_tree.TreeRun.__new__(crystal_tree.TreeRun)
+
+        def fixed(frame, hint, search):
+            if raises:
+                raise NavigationError("x")
+            return fix
+        tree.map = SimpleNamespace(reader=SimpleNamespace(map_id=map_id, fix=fixed),
+                                   io=SimpleNamespace(observe=lambda: SimpleNamespace(kind=kind, frame=object())))
+        return tree
+
+    def good(self, dx=2.0, reliable=True):
+        return SimpleNamespace(x=834.327 + dx, y=1019.073, reliable=reliable)
+
+    def test_at_hub_needs_a_confident_hinted_fix_within_10_units_on_starsea(self):
+        self.assertIsNotNone(self.tree_with(fix=self.good()).at_hub(self.HUB))
+        self.assertIsNotNone(self.tree_with(kind="hud_prompt", fix=self.good(9.9)).at_hub(self.HUB))
+        for tree in (self.tree_with(fix=self.good(10.1)), self.tree_with(fix=self.good(reliable=False)),
+                     self.tree_with(kind="other", fix=self.good()), self.tree_with(kind="misread", fix=self.good()),
+                     self.tree_with(fix=self.good(), map_id="miraland"), self.tree_with(raises=True)):
+            self.assertIsNone(tree.at_hub(self.HUB))
+
+    def test_the_link_needs_the_record_of_another_map_and_a_starsea_card(self):
+        from android import account, far_bar, move
+        key = account.account_key("123456789")
+
+        def rt_with(record, bar=None):
+            rt = SimpleNamespace(android_account_key=key)
+            if bar:
+                rt.android_quest_bar = bar
+            return rt, patch.object(far_bar, "recorded", return_value=record)
+        record = ("寻找唱诗蓝龙", 1007, "cicia")
+        rt, recorded = rt_with(record)
+        with recorded:
+            self.assertTrue(move.link_in_place(rt, "starsea", (834.327, 1019.073), "starsea"))
+        self.assertEqual(move.linked_bar(rt, "starsea"), ("寻找唱诗蓝龙", 1007))
+        cases = {"card not starsea": (record, None, "cicia"), "no card": (record, None, None),
+                 "record on starsea": (("寻找唱诗蓝龙", 1007, "starsea"), None, "starsea"),
+                 "no record": (None, None, "starsea"), "the run kept a far bar": (record, ("别的", 900), "starsea")}
+        for label, (rec, bar, card) in cases.items():
+            rt, recorded = rt_with(rec, bar)
+            rt.android_bar_link = {"map": "starsea", "confirmed": True, "bar": ("旧", 1), "point": (0, 0)}
+            with self.subTest(label), recorded:
+                self.assertFalse(move.link_in_place(rt, "starsea", (834.327, 1019.073), card))
+                self.assertIsNone(move.linked_bar(rt, "starsea"))  # any earlier linkage dropped too
+
+    def test_no_link_stops_on_the_maps_first_frame_before_anything_else(self):
+        from android.teleport import Stop
+        tree = crystal_tree.TreeRun.__new__(crystal_tree.TreeRun)
+        tree.rt = SimpleNamespace(android_account_key=None)
+        entry = SimpleNamespace(state="map", recognize=lambda node, override=None: None, frame="first")
+        region = Mock()
+        tree.map = SimpleNamespace(open_map=lambda map_id: entry, region=region)
+        tree.base = SimpleNamespace(card=Mock())
+        with patch("android.teleport.region_card", return_value="西西亚城"), self.assertRaises(Stop) as caught:
+            tree.open_in_place(self.HUB)
+        self.assertEqual(caught.exception.frames, ["first"])
+        region.assert_not_called()
+        tree.base.card.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

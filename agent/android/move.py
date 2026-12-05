@@ -1446,6 +1446,26 @@ def note_teleport(rt, map_id, point, start_region, destination_region) -> None:
                                "source": "record"}
 
 
+def link_in_place(rt, map_id, point, card_map) -> bool:
+    """The linkage to ``map_id`` built from the account's far-bar record without a teleport of this run (orchestrator
+    2026-12-06 00:40, case (B) of unit 2: a task starting with the character already at its teleport point, whose own
+    pillar the character's marker covers on the map): only when the run kept no far bar itself, the map opened from
+    this place showed a region card positively of ``map_id`` (``card_map``: far_bar.region_map of that card), the
+    record's map is another map, and the caller has a confident fix hinted with ``point`` within LINK_RADIUS_U of it
+    on a frame of this place (android.crystal_tree.TreeRun.at_hub). Confirmed at once (that fix stands for the
+    arrival); everything else about the linkage is unchanged. True when built."""
+    from android import far_bar
+    rt.android_bar_link = None
+    if getattr(rt, "android_quest_bar", None) is not None or card_map is None or card_map != map_id:
+        return False
+    record = far_bar.recorded(rt)
+    if record is None or record[2] == map_id:
+        return False
+    rt.android_bar_link = {"map": map_id, "point": (float(point[0]), float(point[1])), "bar": (record[0], record[1]),
+                           "confirmed": True, "source": "record_in_place"}
+    return True
+
+
 def drop_pending_link(rt) -> None:
     """The arrival wait of the teleport that set the linkage up is over: an unconfirmed linkage is dropped (walk
     review link round 1, finding 5: never confirmed later, on another frame)."""
