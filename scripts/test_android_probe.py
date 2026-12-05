@@ -1629,6 +1629,41 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(probe.REALM_LABELS, {label for label, titles in probe.SURVEY_LABELS.items()
                                               if any("幻境" in t for t in titles) or label == "幻境挑战"})
 
+    def test_quick_challenge_passes_only_its_own_cost_label(self):
+        # Device slot 1 (12-05): 快速挑战 at [706,648,129,34], 「收取奖励消耗：40」 at [805,603,196,27] above and right of it;
+        # the maintainer allowed one look behind 快速挑战 (21:45). Only that one row, at that place, exactly so, passes.
+        label, cost = [706, 648, 129, 34], [805, 603, 196, 27]
+        moved = [cost[0] + 20, cost[1], cost[2], cost[3]]
+        below = [cost[0], cost[1] + 90, cost[2], cost[3]]  # a second cost row under the button, inside the margin
+        for name, target, blocks, guard in (
+                ("its own cost label", "快速挑战", [("收取奖励消耗：40", cost)], None),
+                ("an ASCII colon", "快速挑战", [("收取奖励消耗:40", cost)], None),
+                ("the cost label and 开始挑战", "快速挑战", [("收取奖励消耗：40", cost), ("开始挑战", [850, 650, 110, 30])],
+                 probe.REALM_GUARD),
+                ("two cost rows", "快速挑战", [("收取奖励消耗：40", cost), ("收取奖励消耗：40", below)], probe.REALM_GUARD),
+                # a second cost label anywhere else on the frame: a layout never seen, nothing is passed
+                ("a second cost row far away", "快速挑战", [("收取奖励消耗：40", cost), ("收取奖励消耗：40", [100, 300, 196, 27])],
+                 probe.REALM_GUARD),
+                ("more text in the row", "快速挑战", [("收取奖励消耗：40钻石", cost)], probe.REALM_GUARD),
+                ("the text split from its digits", "快速挑战", [("收取奖励消耗：", [805, 603, 160, 27]),
+                                                         ("40", [968, 603, 30, 27])], probe.REALM_GUARD),
+                ("four digits", "快速挑战", [("收取奖励消耗：4000", cost)], probe.REALM_GUARD),
+                ("the row 20 px right", "快速挑战", [("收取奖励消耗：40", moved)], probe.REALM_GUARD),
+                ("a row much wider", "快速挑战", [("收取奖励消耗：40", [805, 603, 260, 27])], probe.REALM_GUARD),
+                ("another label (困难)", "困难", [("收取奖励消耗：40", cost)], probe.REALM_GUARD)):
+            with self.subTest(case=name):
+                self.out = self.root / f"realm-cost-{name}"
+                frame = self.page(title="祝福闪光幻境", blocks=[(target, label), *blocks])
+                status = self.pagetap([frame, frame], ["--text", target], title="祝福闪光幻境")
+                if guard is None:
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", 770, 664, 0)])
+                else:
+                    self.assert_refused(status, "decide", guard)
+                self.assert_no_ocr_text("收取奖励消耗")
+        self.assertTrue(probe.cost_row_at(("收取奖励消耗：40", cost, [cost]), label))
+        self.assertFalse(probe.cost_row_at(("收取奖励消耗：40", cost, [cost, moved]), label))  # every box counts
+
     def test_dig_confirm_never_reads_the_dimmed_title_of_an_unknown_frame(self):
         # tonight's frames: the dig page's title under the dim OCRs differently every time; it is not judged
         for read in ("美梨控掘", "美考梨控掘", "美的梨控掘", "anything"):

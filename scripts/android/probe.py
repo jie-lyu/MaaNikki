@@ -1331,6 +1331,17 @@ REALM_GUARD = "REALM_DANGER"
 # A row that holds a REALM_DANGER word but is no control: the 活跃能量 refill timer the game 3.0 calendar shows right
 # above its realm card (「10:49:12后全部恢复」, 2026-12-01 frames), matched as the whole row only.
 REALM_INERT = re.compile(r"^\d{1,2}:\d{2}:\d{2}后全部恢复$")
+# 快速挑战's own cost label (the maintainer, 2026-12-05 21:45, 「允许点」: one tap to see the dialog behind 快速挑战): on
+# device slot 1 the 祝福闪光幻境 page read 「收取奖励消耗：40」 at [805,603,196,27], above and right of 快速挑战 at
+# [706,648,129,34], and realm_check refused the label for it (消耗). For that label only, one row that is exactly the
+# fixed text and digits, every observed box of it at that place relative to the label's box (REALM_COST_OFFSET, within
+# REALM_COST_SLACK px, its size within REALM_COST_SIZE_SLACK), is not taken as a danger; a second such row, the text
+# with anything else in it, split from its digits, or elsewhere still refuses, as does every other danger row.
+REALM_COST_LABEL = "快速挑战"
+REALM_COST = re.compile(r"^收取奖励消耗[：:]\d{1,3}$")
+REALM_COST_OFFSET = (99, -45)  # the cost row's top-left minus the label's, device slot 1
+REALM_COST_SIZE = (196, 27)
+REALM_COST_SLACK, REALM_COST_SIZE_SLACK = 12, (40, 10)
 # layertap --realm-cancel: the quick challenge dialog's 取消 (upstream MaaNikki_Bless_Cancel, left of 确认 on PC),
 # tapped only when, among all rows read on the whole frame, exactly one holds 取消 and is exactly 「取消」 and exactly
 # one holds 确认 or 确定 and is exactly one of them, on one row, the confirmation's box at least REALM_CONFIRM_CLEAR px
@@ -1569,7 +1580,31 @@ def realm_check(recognize, label, target) -> tuple[str | None, str | None]:
         return "a dialog's button is read on the frame (a dialog is open)", None
     if near_uid_corner(target):
         return "the label lies at the edge of the unread UID corner", None
+    if label == REALM_COST_LABEL:
+        rows = without_cost_row(rows, target)
     return (None, REALM_GUARD) if danger_near(rows, target, target, label) else (None, None)
+
+
+def cost_row_at(row, target) -> bool:
+    """Whether ``row`` (text, box, every box) is 快速挑战's own cost label at its place relative to ``target`` (the
+    label's box): exactly REALM_COST, every observed box within REALM_COST_SLACK of REALM_COST_OFFSET from the
+    label's top-left and of REALM_COST_SIZE within REALM_COST_SIZE_SLACK."""
+    text, every = row[0], (row[2] if len(row) > 2 else [row[1]])
+    if not REALM_COST.match(text):
+        return False
+    (dx, dy), (w, h) = REALM_COST_OFFSET, REALM_COST_SIZE
+    return all(abs(box[0] - target[0] - dx) <= REALM_COST_SLACK and abs(box[1] - target[1] - dy) <= REALM_COST_SLACK
+               and abs(box[2] - w) <= REALM_COST_SIZE_SLACK[0] and abs(box[3] - h) <= REALM_COST_SIZE_SLACK[1]
+               for box in every)
+
+
+def without_cost_row(rows, target) -> list:
+    """``rows`` without 快速挑战's own cost label when exactly one row reads as REALM_COST and it is at its place
+    (cost_row_at); otherwise ``rows`` unchanged (two cost rows, or one elsewhere, stay and refuse)."""
+    costs = [row for row in rows if REALM_COST.match(row[0])]
+    if len(costs) != 1 or not cost_row_at(costs[0], target):
+        return rows
+    return [row for row in rows if row is not costs[0]]
 
 
 def dig_guard(recognize, target) -> tuple[str | None, str | None]:
