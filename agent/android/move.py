@@ -932,6 +932,22 @@ WORLD_LABEL = "点亮"
 WORLD_LABEL_MAX = (40, 24)  # w, h
 
 
+# A pickup notice (12-06 00:56, walking the 星忆晶树 approach: 「星光结晶×1」 [66,508,99,22] at the bottom left, the
+# joystick's clearance reaching it): an item's name and its count, in its place, up to PICKUP_MAX rows (stacked). It
+# fades by itself; walking pauses while it shows (classify calls such a frame "narration": no gesture goes out with
+# text near the joystick), never taps it, and goes on when it is gone; with anything else beyond the HUD but one
+# ambient remark or one world label, the frame stops.
+PICKUP_ZONE = (20, 380, 380, 600)  # x0, y0, x1, y1: the notice row inside entirely
+PICKUP_FORM = re.compile(r"[\u4e00-\u9fff·]{2,10}[×xX]\d{1,3}")
+PICKUP_MAX = 3
+
+
+def pickup_notice(squashed: str, box) -> bool:
+    x, y, w, h = box
+    return bool(PICKUP_FORM.fullmatch(squashed)) and PICKUP_ZONE[0] <= x and PICKUP_ZONE[1] <= y \
+        and x + w <= PICKUP_ZONE[2] and y + h <= PICKUP_ZONE[3]
+
+
 def world_label(squashed: str, box) -> bool:
     return squashed == WORLD_LABEL and box[2] <= WORLD_LABEL_MAX[0] and box[3] <= WORLD_LABEL_MAX[1]
 
@@ -1257,6 +1273,7 @@ class Rows:
     quest_distance: int | None = None  # the metres of the quest bar's distance line (quest_bar), when it is one
     bar_last: list | None = None  # a name-only bar wrapped onto two rows (wrapped_name): its last row's box
     world_labels: tuple = ()  # [(text, box)] world labels (world_label) outside the HUD regions and prompt column
+    pickups: tuple = ()  # [(text, box)] pickup notices (pickup_notice)
 
 
 def read_rows(result) -> Rows:
@@ -1265,7 +1282,7 @@ def read_rows(result) -> Rows:
     not in its exact form; Walker gives such a frame one recapture when nothing else differs from the first frame)."""
     from android import actions, pages
     outside, tracker, blocks, labels, covered, misread, raw, column, dropped = [], [], [], 0, 0, 0, [], [], []
-    world = []
+    world, pickups = [], []
     read_labels, uid_read, foreign_uid = set(), False, 0
     if result is not None and actions._hit(result):
         for row in pages._rows(result):
@@ -1297,6 +1314,9 @@ def read_rows(result) -> Rows:
             region = next((name for name, area in HUD_REGIONS if _inside(box, area)), None)
             if region is None and not _inside(box, PROMPT_COLUMN) and world_label(squashed, box):
                 world.append((text, box))
+                continue
+            if region is None and pickup_notice(squashed, box):
+                pickups.append((text, box))
                 continue
             if region is None:
                 (column if _inside(box, PROMPT_COLUMN) else outside).append((text, box))
@@ -1336,7 +1356,7 @@ def read_rows(result) -> Rows:
     # its two rows stay separate (bar_last marks the shape; joined only under a same-run linkage, first_frame_rule)
     return Rows(outside, regions, labels + covered, tuple(sorted(blocks)), misread, tuple(raw), tuple(column),
                 merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None,
-                wrapped[1] if wrapped else None, tuple(world))
+                wrapped[1] if wrapped else None, tuple(world), tuple(pickups))
 
 
 def _bar_covered(tracker, raw) -> bool:
@@ -1791,6 +1811,11 @@ def classify(screen, recognize, frame=None) -> Verdict:
     labels = tuple((box[0], box[1], box[0] + box[2], box[1] + box[3]) for _text, box in rows.world_labels)
     if len(labels) > 1:
         return Verdict("other", "大世界里同时有两个以上的小标签", regions, blocks)
+    if rows.pickups:  # a pickup notice: paused while it shows (pickup_notice's note)
+        if rows.column or len(rows.pickups) > PICKUP_MAX or rows.misread \
+                or (rows.outside and narration_verdict(rows.outside)):
+            return Verdict("other", "拾取提示之外还有别的文字（可能是提示、横幅或按钮）", regions, blocks)
+        return Verdict("narration", "", regions, blocks, quest_distance=rows.quest_distance, world_labels=labels)
     if rows.column:  # the interaction-prompt column: one prompt of the seen shape, and nothing else beyond the HUD
         why, prompts = prompt_verdict(rows.column, frame)
         if why:

@@ -1487,6 +1487,32 @@ class WorldLabelTests(unittest.TestCase):
         self.assertTrue(teleport.prompt_clear(far, *teleport.minimap_disc()))
 
 
+class PickupNoticeTests(unittest.TestCase):
+    """A pickup notice pauses the walk (12-06 00:56: 「星光结晶×1」 by the joystick on the 星忆晶树 approach)."""
+    BAR = (("·寻找唱诗蓝龙", [140, 231, 112, 23]),)
+    NOTICE = ("星光结晶×1", [66, 508, 99, 22])
+
+    def test_a_notice_pauses_with_or_without_a_label(self):
+        self.assertEqual(verdict_with(*HUD_30, *self.BAR, self.NOTICE).kind, "narration")
+        v = verdict_with(*HUD_30, *self.BAR, self.NOTICE, ("点亮", [353, 187, 25, 18]))  # the stop frame, as read
+        self.assertEqual(v.kind, "narration")
+        stacked = (self.NOTICE, ("星光微尘×3", [66, 480, 99, 22]), ("星之魄×1", [66, 452, 80, 22]))
+        self.assertEqual(verdict_with(*HUD_30, *self.BAR, *stacked).kind, "narration")
+
+    def test_anything_else_stops(self):
+        cases = {
+            "four notices": (self.NOTICE, ("星光微尘×3", [66, 480, 99, 22]), ("星之魄×1", [66, 452, 80, 22]),
+                             ("星光结晶×2", [66, 424, 99, 22])),
+            "out of its place": (("星光结晶×1", [600, 300, 99, 22]),),
+            "not a name and count": (("点击领取×1", [66, 508, 99, 22]), ("任务完成", [500, 300, 100, 30])),
+            "with other text": (self.NOTICE, ("开始挑战", [500, 300, 100, 30])),
+            "no count": (("星光结晶", [66, 508, 80, 22]),),
+        }
+        for label, rows in cases.items():
+            with self.subTest(label):
+                self.assertEqual(verdict_with(*HUD_30, *self.BAR, *rows).kind, "other")
+
+
 class Game30WalkTests(unittest.TestCase):
     """A walk whose quest bar passed by its distance: read on every step's frame, never near, never jumping."""
 
