@@ -137,7 +137,8 @@ def crystal_tree_screen_text():
 class FlowTests(unittest.TestCase):
     """TreeRun.run with its map, bell and walks stubbed: what is done for each reading."""
 
-    def run_tree(self, mode, observed, *, attempt=None, walks=(True, True), ring=True, jumps=False, at_hub=None):
+    def run_tree(self, mode, observed, *, attempt=None, walks=(True, True), ring=True, jumps=False, at_hub=None,
+                 lap=True):
         rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), diagnostic=Mock())
         rt.log = lambda text, detail=False: rt.logs.append(text)
         calls = []
@@ -162,6 +163,8 @@ class FlowTests(unittest.TestCase):
         with patch("android.paths.RESOURCE_ROOT", ROOT), patch.object(tree, "walk", side_effect=walk), \
                 patch.object(tree, "observe", side_effect=observe), \
                 patch.object(tree, "at_hub", side_effect=lambda hub: at_hub), \
+                patch.object(tree, "keep_look", side_effect=lambda name, look=None: calls.append(("keep", name))), \
+                patch.object(crystal_tree, "lap_allowed", return_value=lap), \
                 patch.object(crystal_route, "same_day", return_value=3600.0), \
                 patch("android.teleport.announce", side_effect=lambda rt_, text: rt.logs.append(text) or True), \
                 patch("android.teleport.say", side_effect=lambda rt_, text, detail=False: rt.logs.append(text) or True):
@@ -195,6 +198,29 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
         self.assertTrue(any("最多按一次" in text for text in rt.logs), rt.logs)
+
+    def test_the_dev_walk_walks_rings_and_laps_whatever_the_counts(self):
+        # orchestrator 2026-12-06 00:55: a verification run (tree=walk), not the product's behaviour (quick mode)
+        result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=object())
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(calls, ["identify", ("observe in place", False, "无界枢纽"), ("walk", "xinghai_crystal_tree"),
+                                 ("keep", "bell-before"), ("ring", "星忆晶树", 853.15, 1010.25), "hud",
+                                 ("keep", "bell-after"), ("walk", "xinghai_crystal_tree_loop")])
+        result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=object(), lap=False)
+        self.assertTrue(result, rt.logs)
+        self.assertNotIn(("walk", "xinghai_crystal_tree_loop"), calls)  # after 02:00: no lap
+        # the bell attempt already recorded today: no press, no walk (as collect)
+        result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), attempt={"state": "pressed"})
+        self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
+        # collect keeps upstream's quick mode at 0/0
+        result, rt, calls = self.run_tree("collect", ("counts", {"stored": 0, "ready": 0}))
+        self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
+
+    def test_the_lap_hours(self):
+        from datetime import datetime
+        self.assertTrue(crystal_tree.lap_allowed(datetime(2026, 12, 6, 1, 59)))
+        self.assertFalse(crystal_tree.lap_allowed(datetime(2026, 12, 6, 2, 0)))
+        self.assertTrue(crystal_tree.lap_allowed(datetime(2026, 12, 6, 12, 0)))
 
     def test_at_the_hub_already_no_teleport_case_b(self):
         # orchestrator 2026-12-06 00:40 (case (B)): the character's marker covers the hub's own pillar on the map

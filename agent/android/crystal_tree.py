@@ -287,6 +287,19 @@ class TreeRun:
             raise Stop(f"{TREE}的详情没有关好，没有继续", [frames[-1]])
         return kind, counts
 
+    def keep_look(self, name, look=None):
+        """One frame kept, UID-masked, in the run's tree folder (tree=walk: before and after the bell); a fresh
+        capture when ``look`` is not given (nothing sent)."""
+        from android.paths import android_output_dir
+        from android.session import masked_frame
+        from diagnostics import save_image
+        look = look or self.map.capture()
+        if look is None:
+            return
+        self.saved = self.saved or android_output_dir("android_tree", datetime.now().strftime("%Y%m%d-%H%M%S"))
+        self.saved.mkdir(parents=True, exist_ok=True)
+        save_image(self.saved / f"{name}.png", masked_frame(look.frame))
+
     def keep(self, frames):
         from android.paths import android_output_dir
         from android.session import masked_frame
@@ -336,6 +349,8 @@ class TreeRun:
             say(self.rt, f"只看晶树：详情已读、已关闭，存了 {PANEL_READS} 张图（UID 已遮），没有按铃、没有走路。")
             return not stopping(self.rt)
         step, message = plan(counts)
+        if mode == "walk":  # dev verification (orchestrator 2026-12-06 00:55): the walk and the bell whatever the counts
+            step, message = "collect", WALK_MESSAGE
         announce(self.rt, message)
         if step != "collect":
             return not stopping(self.rt)
@@ -349,10 +364,20 @@ class TreeRun:
             return False
         end = approach.points[-1]
         bell_at = {"name": TREE, "x": end.x, "y": end.y}
+        if mode == "walk":
+            self.keep_look("bell-before")
         if not self.base.ring(bell_at, self.day):
             return False
-        if self.map.await_hud("按铃之后", AFTER_BELL_WAIT) is None or not self.rt.pause(AFTER_BELL_PAUSE):
+        after = self.map.await_hud("按铃之后", AFTER_BELL_WAIT)
+        if after is None:
             return False
+        if mode == "walk":
+            self.keep_look("bell-after", after)
+        if not self.rt.pause(AFTER_BELL_PAUSE):
+            return False
+        if mode == "walk" and not lap_allowed(datetime.now()):
+            announce(self.rt, "开发验证：已过 02:00，不再绕树，停在前往路线终点。")
+            return not stopping(self.rt)
         say(self.rt, "正在绕树收集落地结晶。")
         lap = self.walk(loop, (end.x, end.y), "绕树收集")
         if stopping(self.rt):
@@ -363,14 +388,22 @@ class TreeRun:
         return lap.ok
 
 
+WALK_MESSAGE = "开发验证（tree=walk）：不论读数，走前往路线，在终点按铃一次（这个账号今天没按过时），02:00 之前再绕树一圈。"
+WALK_LAP_UNTIL_HOUR = 2  # the lap of tree=walk only before 02:00 (orchestrator 2026-12-06 00:55)
+
+
+def lap_allowed(now) -> bool:
+    return not (WALK_LAP_UNTIL_HOUR <= now.hour < 12)
+
+
 def crystal_route_hub():
     return _crystal_route().HUB
 
 
 def run(rt, mode) -> bool:
     """The tree (``mode`` "collect" or "look"); errors end as in crystal_route.run."""
-    if mode not in ("collect", "look"):
-        rt.log("星忆晶树：参数 tree 只能是 collect 或 look，没有执行。")
+    if mode not in ("collect", "look", "walk"):
+        rt.log("星忆晶树：参数 tree 只能是 collect、look 或 walk（开发验证），没有执行。")
         return False
     cr = _crystal_route()
     from android import actions, pages

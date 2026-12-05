@@ -164,7 +164,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(param[0][runner.WALK_PROBE]["custom_action_param"]["jump"], "single")
         look = runner.dev_override(runner.CRYSTAL_ROUTE, {"look": "星梦群屿·主岛"})[0][runner.CRYSTAL_ROUTE]
         self.assertEqual(look["custom_action_param"], {"kind": "android_crystal_route", "look": "星梦群屿·主岛"})
-        for mode in ("look", "collect"):
+        for mode in ("look", "collect", "walk"):
             tree = runner.dev_override(runner.CRYSTAL_ROUTE, {"tree": mode})[0][runner.CRYSTAL_ROUTE]
             self.assertEqual(tree["custom_action_param"], {"kind": "android_crystal_route", "tree": mode})
         for entry, chosen in ((runner.CRYSTAL_ROUTE, {"x": "1"}), (runner.CRYSTAL_ROUTE, {"look": " "}),

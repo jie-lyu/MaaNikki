@@ -176,9 +176,9 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     if entry == CRYSTAL_ROUTE:
         if set(chosen) - {"look", "tree"} or len(chosen) > 1 \
                 or ("look" in chosen and not chosen["look"].strip()) \
-                or ("tree" in chosen and chosen["tree"].strip() not in ("look", "collect")):
+                or ("tree" in chosen and chosen["tree"].strip() not in ("look", "collect", "walk")):
             raise RunnerError(f"{entry} 只有一个选项：look=星海传送点名（只传送、截图，不走路线），"
-                              "或 tree=look|collect（星忆晶树：只看详情，或整个收集）")
+                              "或 tree=look|collect|walk（星忆晶树：只看详情、整个收集，或开发验证：不论读数都走路线和按铃）")
         param = {"kind": "android_crystal_route"}
         for name in ("look", "tree"):
             if name in chosen:
