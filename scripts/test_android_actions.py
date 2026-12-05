@@ -1539,6 +1539,186 @@ class InterveningInputTests(FreshAndroidState):
                 patcher.start()
                 self.addCleanup(patcher.stop)
 
+
+# The exposed-control check of the HUD shortcuts with the real nodes and templates (plan risk 158; page track lead 22,
+# 2026-12-05): two HUD top strips (the top 95 rows of game 3.0 frames, no UID there): the dark scenery of
+# hud_top_strip_30.png and the light, textured scenery of device slot 1 (21:15, hud_top_strip_light_30.png), where the
+# 奇想日历 tap region scored 0.9944 against the old template (the scene shows through the book's left edge) and every
+# tap was refused for 40 minutes. The templates now keep only each icon's own opaque pixels. On both strips: the
+# clean HUD exposes 商城, 奇迹之旅 and 奇想日历; a 10% darkening, a dialog's dim, a white veil, a reward layer, a bar
+# across the icons, an opaque patch on each tap point (white, tan, a red badge, grey), a bar over the upper half of
+# each icon and the neighbouring icon's artwork in its place (its label left in place) each refuse.
+EXPOSURE_CHECK = r"""
+import json, sys
+from pathlib import Path
+import cv2
+import numpy as np
+from maa.controller import CustomController
+from maa.custom_action import CustomAction
+from maa.resource import Resource
+from maa.tasker import Tasker
+
+cv2.setNumThreads(2)
+repo = Path(sys.argv[1])
+sys.path.insert(0, str(repo / "agent"))
+from android import actions
+
+fixtures = repo / "scripts/fixtures/android"
+crop = lambda name: cv2.imread(str(fixtures / name))
+strips = {name: crop(file) for name, file in (("dark", "hud_top_strip_30.png"), ("light", "hud_top_strip_light_30.png"))
+          if name == sys.argv[2]}  # one strip per child: each child stays under two minutes
+layer_title = crop("reward_layer_title.png")  # 「恭喜获得」, device run 1
+CENTRE = {"shop": 656, "monthly": 797, "calendar": 938}       # the labels' centres in the row
+NEIGHBOUR = {"shop": 727, "monthly": 868, "calendar": 1008}   # 共鸣, 活动大厅, 无限之心
+POINT = {"shop": (655, 32), "monthly": (798, 27), "calendar": (926, 33)}  # the tap points on the clean strips
+# A patch of the artwork's own colour on the artwork cannot be told from it (商城's white basket, 奇想日历's tan book:
+# the tap region scored 0.9998 and 0.9983 with the old templates too): not a cover, left out.
+CAMOUFLAGE = {("shop", "white"), ("calendar", "tan")}
+
+def hud(strip):
+    frame = np.full((720, 1280, 3), 90, np.uint8)
+    frame[0:95] = strip
+    return frame
+
+frames = {}
+for name, strip in strips.items():
+    base = hud(strip).astype(np.float32)
+    frames[(name, "clean")] = hud(strip)
+    frames[(name, "dimmed 10%")] = (base * 0.9).astype(np.uint8)
+    frames[(name, "dialog dim")] = (base * 0.45).astype(np.uint8)
+    frames[(name, "white veil")] = (base * 0.75 + 255 * 0.25).astype(np.uint8)
+    layer = (base * 0.45).astype(np.uint8)
+    layer[140:140 + layer_title.shape[0], 540:540 + layer_title.shape[1]] = layer_title
+    frames[(name, "reward layer")] = layer
+    frame = hud(strip)
+    frame[8:30, 600:1280] = (200, 200, 205)
+    frames[(name, "bar across the icons")] = frame
+    for action, (px, py) in POINT.items():
+        for colour_name, colour in (("white", (240, 242, 245)), ("tan", (150, 190, 225)), ("red", (60, 60, 230)),
+                                    ("grey", (200, 200, 205))):
+            if (action, colour_name) in CAMOUFLAGE:
+                continue
+            frame = hud(strip)
+            frame[py - 4:py + 4, px - 4:px + 4] = colour
+            frames[(name, f"{action} {colour_name} patch")] = frame
+        frame = hud(strip)  # only the tap region a little darker: the icon and its brightness still pass
+        region = frame[py - 8:py + 8, px - 10:px + 10].astype(np.float32)
+        frame[py - 8:py + 8, px - 10:px + 10] = (region * 0.85).astype(np.uint8)
+        frames[(name, f"{action} tap region dimmed")] = frame
+        cx, nx = CENTRE[action], NEIGHBOUR[action]
+        frame = hud(strip)
+        frame[4:30, cx - 28:cx + 28] = (200, 200, 205)
+        frames[(name, f"{action} half bar")] = frame
+        frame = hud(strip)
+        frame[0:54, cx - 30:cx + 30] = strip[0:54, nx - 30:nx + 30]
+        frames[(name, f"{action} neighbour icon")] = frame
+CHECKS = (("要点的位置和图标对不上", "tap"), ("颜色变淡", "tint"), ("标签不在原位", "label"), ("图标不在标签上方", "icon"),
+          ("图标被压暗了", "lit"), ("图标框里有不属于", "icon text"), ("标签框里有不属于", "label text"), ("没能完成", "check"))
+current, results = {}, {}
+
+class Frame(CustomController):
+    def connect(self): return True
+    def request_uuid(self): return "android-exposure-test"
+    def screencap(self): return current["frame"]
+    def refuse(self, *args): return False
+    start_app = stop_app = click = swipe = touch_down = touch_move = touch_up = refuse
+    click_key = input_text = key_down = key_up = refuse
+
+class Judge(CustomAction):
+    def run(self, context, argv):
+        image = context.tasker.controller.post_screencap().wait().get()
+        def recognize(node, override=None):
+            return context.run_recognition(node, image, {node: override} if override else None)
+        out = {}
+        for action in POINT:
+            found = actions.locate_shortcut(recognize, actions.HUD_SHORTCUTS[action])
+            if found is None:
+                out[action] = "label"
+                continue
+            target, reason = actions.shortcut_exposed(recognize, action, found[1])
+            out[action] = list(target) if target else next((k for t, k in CHECKS if t in reason), reason)
+        results[" / ".join(current["name"])] = out
+        return CustomAction.RunResult(success=True)
+
+resource = Resource()
+resource.use_cpu()
+for bundle in (repo / "resource", repo / "resource_android"):
+    assert resource.post_bundle(bundle).wait().succeeded, bundle
+action = Judge()
+assert resource.register_custom_action("judge", action)
+controller = Frame()
+assert controller.post_connection().wait().succeeded
+tasker = Tasker()
+assert tasker.bind(resource, controller)
+entry = {"Judge": {"recognition": "DirectHit", "action": "Custom", "custom_action": "judge", "next": []}}
+for name, frame in frames.items():
+    current.update(name=name, frame=frame)
+    tasker.post_task("Judge", entry).wait()
+print(json.dumps(results, ensure_ascii=False))
+"""
+EXPOSURE_POINTS = {"shop": [655, 32], "monthly": [798, 27], "calendar": [926, 33]}
+# The check that refuses each condition, per strip and shortcut (every condition refuses the shortcut it covers; a
+# per-shortcut cover leaves the other two exposed). The condition names are the child's.
+ALL_THREE = {"dimmed 10%": "tap", "dialog dim": "lit", "reward layer": "lit", "bar across the icons": "icon",
+             "white veil": {"shop": "tint", "monthly": "tint", "calendar": "tap"}}
+SHOP_COVERS = {cover: "icon" for cover in ("tan patch", "red patch", "grey patch", "half bar", "neighbour icon",
+                                           "tap region dimmed")}
+CALENDAR_COVERS = {"white patch": "icon", "red patch": "icon", "grey patch": "tap", "half bar": "icon",
+                   "neighbour icon": "icon", "tap region dimmed": "tap"}
+
+
+def _refusals(monthly):
+    table = {name: (check if isinstance(check, dict) else dict.fromkeys(EXPOSURE_POINTS, check))
+             for name, check in ALL_THREE.items()}
+    for action, covers in (("shop", SHOP_COVERS), ("monthly", monthly), ("calendar", CALENDAR_COVERS)):
+        table.update({f"{action} {cover}": {action: check} for cover, check in covers.items()})
+    return table
+
+
+# 奇迹之旅's white and grey patches fail its tap region on the dark strip and its icon match on the light one.
+MONTHLY_COVERS = {"tan patch": "tap", "red patch": "icon", "half bar": "icon", "neighbour icon": "icon",
+                  "tap region dimmed": "icon"}
+EXPOSURE_REFUSALS = {"dark": _refusals({**MONTHLY_COVERS, "white patch": "tap", "grey patch": "tap"}),
+                     "light": _refusals({**MONTHLY_COVERS, "white patch": "icon", "grey patch": "icon"})}
+
+
+@unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")
+class ExposureFrameworkTests(unittest.TestCase):
+    """The exposed-control check with the real nodes, templates and OCR (both layers) on HUD strips of dark and light
+    scenery, in a fresh interpreter (heavy: run it under the machine's heavy-job lock, see the plan doc)."""
+
+    def test_on_dark_scenery(self):
+        self.check("dark")
+
+    def test_on_light_textured_scenery(self):
+        self.check("light")
+
+    def check(self, strip):
+        import subprocess
+        if not (ROOT / "resource_android").is_dir():
+            self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
+            return
+        env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw"), "OMP_NUM_THREADS": "2"}
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                 EXPOSURE_CHECK + framework_state.CHILD, str(ROOT), strip],
+                                capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
+                                cwd=tempfile.gettempdir())
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result.stderr)
+        clean = outcome.pop(f"{strip} / clean")
+        for action, point in EXPOSURE_POINTS.items():
+            self.assertIsInstance(clean[action], list, (strip, action, clean[action], state))
+            self.assertLessEqual(max(abs(a - b) for a, b in zip(clean[action], point)), 2, (strip, action))
+        expected = {f"{strip} / {condition}": {action: refused.get(action, point)
+                                               for action, point in EXPOSURE_POINTS.items()}
+                    for condition, refused in EXPOSURE_REFUSALS[strip].items()}
+        self.assertEqual(outcome, expected, state)
+
+
 class ForbiddenWordTests(unittest.TestCase):
     def test_only_lines_of_hud_labels_are_read_again(self):
         from android import pages

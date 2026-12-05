@@ -118,6 +118,16 @@ TOP_BANNER_TEXT = "引导|引導|跳过|跳過|路过|停留|是否"
 #      0.989-0.992, an opaque patch over the point far less) and keep its tan (yellow for the duck) pixels (TAP_TINT,
 #      HUD_DUCK_LIT: a white veil takes their saturation), so a badge, tab or translucent layer over the point refuses
 #      even where normalised correlation over the whole icon does not see it.
+# Scenery (page track lead 22, 2026-12-05): the icons are partly translucent and their edges anti-aliased into the
+# scene, so a template pixel cut where the scene shows through follows the scenery, not the icon. On device slot 1 the
+# 奇想日历 tap region (its first four columns are the book's left edge) scored 0.9936-0.9945 on a light, textured wall
+# and every tap was refused for 40 minutes, while columns 5-19 differed by 0.0-0.5 levels. The tap templates of 商城,
+# 奇迹之旅 and 奇想日历 and 奇想日历's icon template therefore keep only the icon's own opaque pixels: those whose 95th-
+# percentile deviation from the template over about 1,000 undimmed HUD frames (dark to light scenery, 2.x and 3.0) is
+# at most 6 levels; the rest are pure green (masked). The checks and thresholds are unchanged; a 10% darkening still
+# scores at most 0.990 on every frame. Masks derived from the older frames alone pass every later one (min 0.9999).
+# 换装's templates are unchanged: masked the same way, its icon (mostly a white dress over a translucent bow) let a
+# light grey bar over its upper half through (plan risk 306).
 ICON_SIZE = 50  # the shortcut templates: 50x50, the icon's top 51 px above its label's OCR box
 ICON_TOP_ABOVE_LABEL = 51
 ICON_SLACK_X, ICON_SLACK_Y = 12, 8  # how far the icon may sit from that place (the label centre jitters by OCR)
