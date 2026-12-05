@@ -1312,6 +1312,10 @@ class Game30HudTests(unittest.TestCase):
                     self.assertEqual((v.kind, v.reason), ("hud", ""))
         for box in ([646, 39, 51, 23], [645, 39, 55, 23]):  # 12-05 16:25, after the first step (the scene changed)
             self.assertEqual(verdict_with(*LABEL_ROW, ("—2ND", box), *BAR_30).kind, "hud")
+        at_edge = verdict_with(*LABEL_ROW, ("—2ND", [645, 39, 67, 23]), *BAR_30)  # right edge 712: inside
+        self.assertEqual(at_edge.kind, "hud")
+        self.assertIn(("labels", 645, 712, 50.5, True), at_edge.blocks)  # kept as a transient block, not dropped
+        self.assertEqual(verdict_with(*LABEL_ROW, ("—2ND", [645, 39, 68, 23]), *BAR_30).kind, "misread")  # 713
         # the badge is transient like the ping: a frame without it and one with it keep one layout
         with_badge = verdict_with(*HUD_30, *BAR_30).blocks
         without = verdict_with(*HUD_30[:-3], HUD_30[-2], HUD_30[-1], *BAR_30).blocks
