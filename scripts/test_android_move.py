@@ -1445,7 +1445,8 @@ class Game30WalkTests(unittest.TestCase):
         self.assertEqual(kinds, ["narration", "hud", "other", "misread", "blank"])  # 8940 jumped; history kept 8790
         self.assertEqual(move.bar_ledger(rt, obs(8771, "前往别的地方看看吧")).kind, "other")  # another quest
         self.assertEqual(move.bar_ledger(rt, obs(8771, "登上鸣鸣列车")).kind, "other")  # also without a danger word
-        self.assertEqual(move.bar_ledger(rt, obs(None, "登上鸣鸣列车")).kind, "other")  # with or without a distance
+        name_only = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=("登上鸣鸣列车",))
+        self.assertEqual(move.bar_ledger(rt, name_only).kind, "other")  # with or without a distance (narrow review 2)
         near = SimpleNamespace()
         self.assertEqual([move.bar_ledger(near, obs(m)).kind for m in (200, 199)], ["hud", "other"])  # the floor
         self.assertEqual(move.bar_ledger(SimpleNamespace(), obs(150, "登上鸣鸣列车")).kind, "hud")  # no narrowing
