@@ -6,7 +6,9 @@ danger words read with the shared ones) -> the card's label on 奇想日历 -> �
 the five circles read the same on settled frames -> each lit circle, from the bottom, one tap -> the 「恭喜获得」 layer
 closed by one tap on blank space -> back to the HUD by the back arrows of 每日灵感 and 奇想日历 only.
 
-No wish is done on Android: no wish bottle or card of the page is selected, and 立即前往, 星光小铺, the green check at the bottom right of
+朝夕心愿 also reports the wish whose description the page shows (scan_wish: the selected one, classified with upstream's
+rules copied as wish_rules) and what the score leaves to 500; reading the other wishes needs a tap per bottle, never
+tried on the phone, so they are not read. No wish is done on Android: no wish bottle or card of the page is selected, and 立即前往, 星光小铺, the green check at the bottom right of
 朝夕心愿, the realm challenge, ability plans and every other subtask of the PC task are never touched (they spend,
 commit or need open-world navigation). The PC task's options are not read (an Android start submits none).
 
@@ -129,6 +131,15 @@ POINTER_ROW_SLACK = 10
 PREVIEW_TOP, PREVIEW_BOTTOM, PREVIEW_RIGHT, PREVIEW_SPAN = -30, 57, 1169, (932, 1160)
 PREVIEW_LINE, PREVIEW_SHARE, PREVIEW_SLACK = 25, .6, 2
 LOCKED, LIT, CLAIMED, UNKNOWN = "locked", "lit", "claimed", "unknown"
+# The card scan (朝夕心愿 only; upstream DailyRun.scan reads each card's description by clicking the card and reading
+# detail_roi [350,595,685,75], classified by agent/daily/planner.py, copied as wish_rules). On the phone the panel shows
+# the selected wish's description only (device slot 1, 2026-12-05 21:37: two lines at [365,599,467,23] and
+# [364,627,634,24] on 朝夕心愿, [349,597,824,28] and [350,627,374,24] on 星海拾光; the quote's author at y ~680 and 立即前往
+# at y ~678 lie below WISH_DETAIL); the five wish bottles show only their points (「100」, 「200」), drifting as they
+# float. Reading the other four needs a tap per bottle, which has never been tried on the phone (a bottle is never
+# selected here), so the scan reports the selected wish and what the score leaves, and says the rest is not read.
+WISH_DETAIL = [340, 588, 880, 72]
+WISH_READS = 4  # fresh frames tried for two agreeing reads of the selected wish
 # A claim sent and not yet seen to land survives a stop (review p7-daily-r1, 1; claim_records): per game account
 # (told on the HUD before the shortcut), the keys "<tab>:<circle index>" in PENDING_NAME, written right before the
 # claim tap, taken back only when the input count proves the tap did not go out, cleared when that circle is seen
@@ -891,6 +902,66 @@ def reconcile(rt, mode, view, frame, pending):
             pending.clear(key)
 
 
+def read_wish(recognize):
+    """The selected wish's description on this frame: the rows read in WISH_DETAIL, top to bottom, joined (no
+    whitespace), or None when the read could not run or read nothing. Kept in memory only (not logged)."""
+    result = recognize(actions.EXPOSED_TEXT, {"roi": list(WISH_DETAIL)})
+    if result is None:
+        return None
+    blocks = sorted(actions._blocks(result), key=lambda block: (block[1][1] // 20, block[1][0]))
+    text = "".join(text for text, _box in blocks)
+    return text or None
+
+
+def wish_signature(text):
+    """``(card, signature)`` of a description (wish_rules.classify, upstream's rules): the signature is the rule's key
+    (or the text when no rule matches) and the progress left, as upstream's read_card compares two readings. None for
+    a bell notice over the panel (wish_rules.bell_notice)."""
+    from android import wish_rules
+    if wish_rules.bell_notice(text):
+        return None
+    card = wish_rules.classify(ZHAOXI, text, 0)
+    return card, (card.rule.key if card.rule else re.sub(r"\s+", "", text), card.remaining)
+
+
+def scan_wish(rt, mode, view) -> str:
+    """The card scan's report for 朝夕心愿 (WISH_DETAIL): the selected wish read the same on two of up to WISH_READS
+    fresh frames showing this tab's settled view, classified; what the score leaves to 500; and that the other wishes
+    are not read. Read only: no tap depends on it, and a frame that is not the view is skipped, not acted on (the
+    claims after it check their own frames)."""
+    previous = None
+    for index in range(WISH_READS):
+        if index and not rt.pause(.5):
+            return ""
+        kind, seen, frame, _screen, recognize = look(rt)
+        if kind is None:
+            return ""
+        if kind != "view" or seen.tab != mode:
+            previous = None
+            continue
+        text = read_wish(recognize)
+        found = wish_signature(text) if text else None
+        if found is not None and previous is not None and found[1] == previous[1]:
+            card = found[0]
+            if card.rule is None:
+                what = "认不出是哪一种心愿"
+            else:
+                what = f"「{card.rule.label}」（{card.rule.score} 分）"
+            if card.rule is not None and card.rule.key == "energy" and card.remaining:
+                progress = f"，还要消耗 {card.remaining} 活跃能量（幻境任务开启「注入活跃能量」时会用到）"
+            else:
+                progress = ("，已完成" if card.remaining == 0 else f"，还差 {card.remaining}" if card.remaining is not None
+                            else "，没有读到进度数字")
+            break
+        previous = found
+    else:
+        what, progress = "读不稳", ""
+    short = max(0, 500 - view.score) if view.score is not None else None
+    left = f"离 500 分还差 {short} 分" if short else "已满 500 分"
+    return (f"{NAMES[mode]}的心愿：当前选中的心愿{what}{progress}；{left}。其余心愿的内容要逐个点开心愿瓶才看得到，"
+            "安卓上还没点过，这一版不点，也不做心愿任务。")
+
+
 def collect(rt, mode) -> bool:
     name = NAMES[mode]
     start = []
@@ -910,6 +981,12 @@ def collect(rt, mode) -> bool:
     reconcile(rt, mode, view, frame, pending)
     lit = [index for index, look_ in enumerate(view.circles) if look_ == LIT]
     rt.log(f"{name}当前积分 {view.score}（{view.describe()}）。")
+    if mode == ZHAOXI:
+        report = scan_wish(rt, mode, view)
+        if rt.stopped:
+            return False
+        if report:
+            rt.log(report)
     for position, index in enumerate(lit):
         if position and view.preview is not None:
             # A tap on the next lit circle while the last claim's preview is open has not been seen (game 3.0).
