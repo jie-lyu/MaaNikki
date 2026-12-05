@@ -427,8 +427,10 @@ class HudIo:
     """move.RuntimeIo stand-in: each observation a HUD frame of ``kinds`` (then clean HUD frames), stamped with the
     (patched) clock; ``regions``: the tracker each shows."""
 
-    def __init__(self, kinds=(), regions=None, prompts=None, name_only=None, fragments=None, distances=None):
+    def __init__(self, kinds=(), regions=None, prompts=None, name_only=None, fragments=None, distances=None,
+                 confirms=None):
         self.kinds, self.regions, self.prompts = list(kinds), list(regions or []), list(prompts or [])
+        self.confirms = list(confirms or [])  # confirm_capture per call: (valid, touch_clear, frame present)
         self.distances = list(distances or [])  # Verdict.quest_distance per frame (default None)
         self.ledger = SimpleNamespace()  # move.bar_ledger's run history, applied as RuntimeIo.observe does
         self.fragments = list(fragments or [])
@@ -449,6 +451,15 @@ class HudIo:
             frame, kind, time.monotonic(), "提示" if kind != "hud" else "", regions=region,
             blocks=(("labels", 600, 1270, 75, False),), name_only=kind in move.MOVE_KINDS and evidence,
             prompts=prompts, fragments=fragments, quest_distance=distance))
+
+    def confirm_capture(self):
+        import time
+        valid, touch_clear, present = self.confirms.pop(0) if self.confirms else (True, True, True)
+        at = time.monotonic()
+        frame = Frame(view=None, zoom=None, where="hud", index=len(self.frames), confirming=True) if present else None
+        if frame is not None:
+            self.frames.append(frame)
+        return at, time.monotonic(), frame, valid, touch_clear
 
 
 READER = SimpleNamespace(present=lambda frame: True)
@@ -486,6 +497,91 @@ def transport(game, checkpoint=MAIN, world_=None, io=None, reader=READER, step=.
             return tp.transport(checkpoint), rt, None
         except (Stop, pages.FrameMismatch, pages.GuardRefusal) as error:
             return None, rt, error
+
+
+class ConfirmMinimapTests(unittest.TestCase):
+    """The minimap tap's confirming frame, read only for what the tap needs (orchestrator 2026-12-05 23:10)."""
+
+    def open_with(self, io=None, hits=(), reader=READER):
+        game = Game()
+        rt = scripted_rt(game)
+        confirming_hits = set(hits)
+
+        def recognizer(frame):
+            def recognize(node, override=None):
+                if getattr(frame, "confirming", False) and node == teleport.MAP_WORDS and node in confirming_hits:
+                    row = SimpleNamespace(text="购买", box=[150, 90, 40, 20], score=.9)
+                    return SimpleNamespace(hit=True, box=row.box, best_result=row, filtered_results=[row],
+                                           all_results=[row])
+                if getattr(frame, "confirming", False) and node in confirming_hits:
+                    return hit([10, 10, 10, 10], "重复登录" if node == actions.DUPLICATE_LOGIN else "x")
+                if getattr(frame, "confirming", False) and node == actions.HUD_LABEL and "banner" in confirming_hits:
+                    return hit([300, 0, 200, 30], "是否跳过该引导")
+                return MISS
+            return recognize
+        rt._recognizer_on = recognizer
+        with patched(game):
+            try:
+                return teleporter(rt, io=io or HudIo(), reader=reader).open_map("starsea"), game, None
+            except (Stop, pages.GuardRefusal) as error:
+                return None, game, error
+
+    def test_a_clean_confirmation_taps_with_the_confirming_frame(self):
+        look, game, error = self.open_with()
+        self.assertIsNone(error)
+        self.assertEqual(game.taps, ["minimap"])
+        self.assertTrue(game.calls[0]["source"].confirming)
+
+    def test_each_stop_screen_on_the_confirming_frame_vetoes(self):
+        for node in (actions.DUPLICATE_LOGIN, actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE, "banner"):
+            with self.subTest(node=node):
+                _look, game, error = self.open_with(hits={node})
+                self.assertIsInstance(error, Stop)
+                self.assertEqual(game.taps, [])
+                self.assertTrue(error.frames[0].confirming)
+        _look, _game, error = self.open_with(hits={actions.DUPLICATE_LOGIN})
+        self.assertIn(actions.DUPLICATE_LOGIN_STOP, str(error))
+
+    def test_a_check_that_could_not_run_vetoes(self):
+        for node in (actions.DUPLICATE_LOGIN, actions.QUIT_TITLE, actions.MODAL_CLOSE):
+            with self.subTest(node=node):
+                self.assertTrue(teleport.minimap_vetoes(lambda n, override=None: None if n == node else MISS))
+        self.assertEqual(teleport.minimap_vetoes(lambda n, override=None: MISS), "")
+
+    def test_the_minimap_gone_or_a_contact_held_on_the_confirming_frame_stops(self):
+        hidden = SimpleNamespace(present=lambda frame: not getattr(frame, "confirming", False))
+        _look, game, error = self.open_with(reader=hidden)
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(game.taps, [])
+        _look, game, error = self.open_with(io=HudIo(confirms=[(True, False, True)]))
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(game.taps, [])
+
+    def test_a_danger_word_by_the_minimap_on_the_confirming_frame_stops(self):
+        _look, game, error = self.open_with(hits={teleport.MAP_WORDS})
+        self.assertIsNotNone(error)
+        self.assertEqual(game.taps, [])
+
+    def test_a_danger_word_by_the_minimap_on_the_deciding_frame_stops_before_any_confirmation(self):
+        game = Game()
+        rt = scripted_rt(game)
+        row = SimpleNamespace(text="购买", box=[150, 90, 40, 20], score=.9)
+        word = SimpleNamespace(hit=True, box=row.box, best_result=row, filtered_results=[row], all_results=[row])
+        rt._recognizer_on = lambda frame: (lambda node, override=None: word if node == teleport.MAP_WORDS and
+                                           not getattr(frame, "confirming", False) else MISS)
+        io = HudIo()
+        with patched(game), self.assertRaises(pages.GuardRefusal):
+            teleporter(rt, io=io).open_map("starsea")
+        self.assertEqual(game.taps, [])
+        self.assertFalse(any(getattr(frame, "confirming", False) for frame in io.frames))
+
+    def test_a_blank_or_voided_confirmation_decides_again_on_new_frames(self):
+        look, game, error = self.open_with(io=HudIo(confirms=[(False, True, True), (True, True, False)]))
+        self.assertIsNone(error)
+        self.assertEqual(game.taps, ["minimap"])
+        _look, game, error = self.open_with(io=HudIo(confirms=[(False, True, True)] * 3))
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(game.taps, [])
 
 
 class TeleportFlowTests(unittest.TestCase):
@@ -657,8 +753,10 @@ class TeleportFlowTests(unittest.TestCase):
 
     def test_the_minimap_is_tapped_only_from_clean_hud_frames(self):
         # Review round 1, finding 3: the walker's clean-HUD checks on both tap frames, the minimap in place.
-        for io, reader in ((HudIo(kinds=["other"]), READER), (HudIo(kinds=["hud", "other"]), READER),
-                           (HudIo(regions=[("登上鸣鸣列车",), ("别的任务",)]), READER),
+        # Since 12-05 23:10 the confirming frame is read only for what the tap needs (confirm_minimap): a frame the
+        # deciding side would refuse there no longer stops the tap by itself (ConfirmMinimapTests); here the
+        # deciding frame's refusals.
+        for io, reader in ((HudIo(kinds=["other"]), READER),
                            (HudIo(regions=[("登上鸣鸣列车", "点击继续")]), READER),
                            (HudIo(), SimpleNamespace(present=lambda frame: False))):
             with self.subTest(kinds=io.kinds, regions=io.regions):
@@ -675,13 +773,13 @@ class TeleportFlowTests(unittest.TestCase):
         # P7 walk review round 1, finding 2: the far bar's distance (move.Shape.distance) is read on both frames and
         # never jumps, also across a pair restarted by a blank confirmation.
         bar = ("前往银岸沙滩了解大喵的神秘计划", "#")
+        # Since 12-05 23:10 the minimap tap's confirming frame is not classified (confirm_minimap): the far bar's
+        # distance is read on the deciding frame, through the run's ledger, and on every later open-world frame.
         cases = (
-            (["hud", "blank", "hud", "hud"], [8943, None, 8791, 8791], False),  # a jump across the restart
-            (["hud", "hud"], [8943, None], False),  # no distance on the confirming frame
-            (["hud", "hud"], [8943, 8800], False),  # a jump between the two frames
-            (["hud", "blank", "hud", "hud"], [8943, None, 8942, 8942], True),
-            (["hud", "hud"], [8943, 8943], True),
-            (["hud", "blank", "narration", "hud", "hud"], [310, None, 320, 330, 330], True),  # 10 m steps (round 3, 2)
+            (["hud"], [150], False),  # under 200 m on the deciding frame
+            (["blank", "hud"], [None, 8943], True),  # a blank capture waited through, then decided
+            (["hud"], [8943], True),
+            (["narration", "hud"], [8943, 8943], True),
         )
         for kinds, distances, taps in cases:
             with self.subTest(kinds=kinds, distances=distances):
@@ -773,9 +871,7 @@ class TeleportFlowTests(unittest.TestCase):
         # later_frame_rule), the name-only tracker only on 星海.
         alone = ("登上鸣鸣列车",)
         for io, map_id in ((HudIo(kinds=["misread", "hud", "hud"]), "starsea"),  # a misread first: refused
-                           (HudIo(regions=[alone, ("登上鸣鸣列车", "#")]), "starsea"),  # a distance appearing
-                           (HudIo(regions=[alone, alone], name_only=[True, False]), "starsea"),  # evidence gone
-                           (HudIo(kinds=["hud", "misread"]), "starsea"),
+                           (HudIo(regions=[alone] * 40, name_only=[False] * 40), "starsea"),  # no evidence when deciding
                            # route review round 2, finding 7: only 交谈 in the tracker on both frames (and an
                            # instruction, finding 6), on 星海 too
                            (HudIo(regions=[("交谈",)] * 3), "starsea"),
@@ -787,9 +883,10 @@ class TeleportFlowTests(unittest.TestCase):
         _look, game, error = self.open_on(HudIo(regions=[alone] * 4))
         self.assertIsNone(error)  # a name-only tracker on 星海, its evidence on both frames
         self.assertEqual(game.taps, ["minimap"])
-        _look, game, error = self.open_on(HudIo(kinds=["hud", "narration", "hud", "hud"]), None)
-        self.assertIsNone(error)
-        self.assertEqual(game.calls[0]["source"].index, 3)
+        _look, game, error = self.open_on(HudIo(kinds=["narration", "hud"]), None)
+        self.assertIsNone(error)  # a remark on the deciding side is waited through; the tap carries the confirming frame
+        self.assertTrue(game.calls[0]["source"].confirming)
+        self.assertEqual(game.calls[0]["source"].index, 2)
 
     def test_a_restart_on_starsea_opens_the_map_on_its_name_only_tracker(self):
         # Route review round 3, finding 9: start, wait, stop on 星海 (the name-only tracker), start again: the
@@ -798,8 +895,8 @@ class TeleportFlowTests(unittest.TestCase):
         look, game, error = self.open_on(HudIo(regions=[alone] * 4), None)
         self.assertIsNone(error)
         self.assertEqual((game.taps, look.state), (["minimap"], "map"))
-        # the evidence must still hold on the confirming frame
-        _look, game, error = self.open_on(HudIo(regions=[alone, alone], name_only=[True, False]), None)
+        # the evidence must hold on the deciding frame
+        _look, game, error = self.open_on(HudIo(regions=[alone] * 40, name_only=[False] * 40), None)
         self.assertIsInstance(error, Stop)
         self.assertEqual(game.taps, [])
         # the map opens on another region: the name-only exception did not apply; the map is left by its own back
@@ -834,7 +931,7 @@ class TeleportFlowTests(unittest.TestCase):
         _look, game, error = self.open_on(HudIo(kinds=["hud_prompt", "hud_prompt"], prompts=[column, column]), None)
         self.assertIsNone(error)
         self.assertEqual(game.taps, ["minimap"])
-        for prompts in ([near, near], [column, near]):
+        for prompts in ([near, near], [near]):  # on the deciding frame (a prompt only ever shows in its column)
             with self.subTest(prompts=prompts):
                 _look, game, error = self.open_on(HudIo(kinds=["hud_prompt", "hud_prompt"], prompts=prompts), None)
                 self.assertIsInstance(error, Stop)
@@ -1552,7 +1649,7 @@ class BellTests(unittest.TestCase):
         result, calls, error, _states, _final = self.ring(kinds=["hud_prompt", "hud_prompt"],
                                                            prompts=[column, column])
         self.assertEqual((result, error, len(calls)), (True, None, 1))
-        for prompts in ([near, near], [column, near]):
+        for prompts in ([near, near], [near]):  # on the deciding frame (a prompt only ever shows in its column)
             with self.subTest(prompts=prompts):
                 _result, calls, error, _states, final = self.ring(kinds=["hud_prompt", "hud_prompt"], prompts=prompts)
                 self.assertIsInstance(error, Stop)

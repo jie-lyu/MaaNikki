@@ -1800,6 +1800,21 @@ class RuntimeIo:
                                                verdict.blocks, verdict.name_only, verdict.prompts, verdict.fragments,
                                                verdict.quest_distance))
 
+    def confirm_capture(self):
+        """A fresh frame for a tap's light confirmation (android.teleport.Teleport.confirm_minimap), nothing
+        recognised: ``(at, captured, frame, valid, touch_clear)``; frame None when the capture returned no image,
+        valid False when its focus mark is no longer current, touch_clear False when its touch reading shows a contact
+        held or none readable."""
+        from android.device import device_input
+        at = self.clock()
+        frame = self.rt._fresh_device_frame()
+        captured = self.clock()
+        if frame is None:
+            return at, captured, None, False, False
+        touch = device_input().touch_of(frame)
+        return at, captured, frame, self.rt._frame_still_valid(frame), \
+            touch is not None and getattr(touch, "state", None) == "none"
+
     def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
         from android import gesture
         return bool(gesture.joystick_step(self.rt, frame, angle, 1.0, seconds, jump_at, not_after=not_after))

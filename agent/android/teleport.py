@@ -613,6 +613,40 @@ def show(rt, text):
 
 
 @dataclass
+@dataclass(frozen=True)
+class Confirming:
+    """The minimap tap's confirming frame (Teleport.confirm_minimap): its capture request and return times, the
+    frame, and whether its focus mark was still current."""
+    at: float
+    captured: float
+    frame: object
+    valid: bool
+
+
+def minimap_vetoes(recognize) -> str:
+    """"" when none of the stop screens that veto any tap shows, else why not (actions.confirm_shortcut's first
+    vetoes, in its order: the 「重复登录提醒」 header, the quit dialog's title, its 取消, a modal's close mark, then the
+    top banner; a check that could not run refuses too). The duplicate-login reason is exactly
+    actions.DUPLICATE_LOGIN_STOP."""
+    seen = actions.duplicate_login(recognize)
+    if seen is None:
+        return "重复登录提醒的检查没能完成，没有点"
+    if seen:
+        return actions.DUPLICATE_LOGIN_STOP
+    for node, text in MINIMAP_VETOES:
+        result = recognize(node)
+        if result is None:
+            return "确认框和弹窗的检查没能完成，没有点"
+        if actions._hit(result):
+            return f"{text}，没有点小地图"
+    return actions.top_banner(recognize)
+
+
+MINIMAP_VETOES = ((actions.QUIT_TITLE, "画面上有退出确认框"), (actions.QUIT_CANCEL, "画面上像是有确认框"),
+                  (actions.MODAL_CLOSE, "画面上有弹窗"))
+
+
+@dataclass(frozen=True)
 class Look:
     """One fresh frame: ``at`` the clock before its capture was requested (its age counts from there)."""
     at: float
@@ -796,6 +830,51 @@ class Teleport:
                 return None
         return None
 
+    def minimap_pair(self, map_id):
+        """``(first, second, box)`` for the minimap tap: decided on a frame read in full (clean_hud: the walker's
+        first-frame rule on ``map_id`` with map_unknown_ok when it is None, no interaction prompt near the minimap;
+        then the danger-word guard around it), confirmed on the next frame by only what this tap needs
+        (confirm_minimap), on lead 16's pattern for the duck and shortcut taps (actions.confirm_shortcut). None when
+        the run stopped."""
+        what = "点小地图打开大地图"
+        box = list(actions.MINIMAP)
+        found = self.clean_hud(what, map_id, minimap_disc(), map_unknown_ok=map_id is None)
+        if found is None:
+            return None
+        first, _shape = found
+        guard(self.rt._recognizer_on(first.frame), box, first.frame)
+        second = self.confirm_minimap(what, box)
+        return None if second is None else (first, second, box)
+
+    def confirm_minimap(self, what, box):
+        """The minimap tap's confirming frame (orchestrator 2026-12-05 23:10; on game 3.0 the full reading took the
+        confirmation to 1.87-1.89 s at host load 8-9): a fresh capture with the touch reading clear (nothing held),
+        the stop screens that veto any tap (minimap_vetoes: the 「重复登录提醒」 header, the quit dialog's title and 取消,
+        a modal's close mark, the top banner), the minimap's chevron at its pivot (MinimapReader.present: a dialogue,
+        a cutscene or anything over the HUD's corner removes it) and the danger-word guard around the tap point
+        (guard, full OCR boxes, whole frame). Not read again here, still covered: the HUD label row and the
+        permanent-HUD text blocks, the quest tracker and its far-bar reading, ambient narration and the
+        interaction-prompt column (all read in full on the deciding frame a moment before; the tap commits nothing,
+        and the map it opens is judged on its own frames, every later open-world frame by the full rules and
+        move.bar_ledger; an interaction prompt only ever appears in its column, far from the minimap). ``Confirming``
+        (valid False when a focus change voided the frame: decide again); Stop on anything refused; None when the
+        run stopped."""
+        at, captured, frame, valid, touch_clear = self.io.confirm_capture()
+        if frame is None:
+            return None if self.rt.stopped else Confirming(at, captured, None, False)
+        if not valid:
+            return Confirming(at, captured, frame, False)
+        if not touch_clear:
+            raise Stop(f"确认{what}时设备上有按住的触点，或读不出触摸状态，没有点", [frame])
+        recognize = self.rt._recognizer_on(frame)
+        why = minimap_vetoes(recognize)
+        if why:
+            raise Stop(f"确认{what}时{why}", [frame])
+        if not self.reader.present(frame):
+            raise Stop(f"确认{what}时小地图不在默认位置（可能有东西挡住了大世界），没有点", [frame])
+        guard(recognize, box, frame)
+        return Confirming(at, captured, frame, True)
+
     def hud_pair(self, what, locate, map_id, disc, *, map_unknown_ok=False, contact=None):
         """A touch on the open world decided on a frame that passes the walker's first-frame rule (clean_hud) and
         confirmed on the next by its later-frame rule against the first (move.later_frame_rule): a frame a step could
@@ -849,16 +928,13 @@ class Teleport:
         from android.gesture import DecisionExpired
         from android.session import ForegroundChanged
 
-        def minimap(obs):
-            box = list(actions.MINIMAP)
-            guard(self.rt._recognizer_on(obs.frame), box, obs.frame)
-            return box
         for _attempt in range(self.rt.TOUCH_KEY_ATTEMPTS):
-            pair = self.hud_pair("点小地图打开大地图", minimap, map_id, minimap_disc(),
-                                 map_unknown_ok=map_id is None)
+            pair = self.minimap_pair(map_id)
             if pair is None:
                 return None
             first, second, box = pair
+            if not second.valid:
+                continue  # no image, or a focus change observed since the capture: decide again on new frames
             self.opened_name_only = map_id is None and bool(first.name_only)
             not_after = second.at + MAP_INPUT_AGE_S
             decided = time.monotonic()
