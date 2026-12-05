@@ -645,6 +645,10 @@ class Walker:
                        details={"hint": list(hint), "fix": fix.log()})
         self._pending.append(("first_fix", {"hint": list(hint), "fix": fix.log()}, obs.frame))
         self._anchor = (fix.x, fix.y)
+        rt = getattr(self.io, "rt", None)
+        if rt is not None and getattr(self.reader, "map_id", None):  # a trusted hinted fix: the map is known
+            from android import far_bar
+            far_bar.note_map(rt, self.reader.map_id)
         return self._accept(obs, fix)
 
     def _good(self, fix, origin, seconds, anchor) -> bool:
@@ -1381,6 +1385,8 @@ def bar_ledger(rt, obs):
         why = "画面（任务栏的距离跳变了，可能换了任务，或读错了）"
     else:
         rt.android_quest_bar = (names[0], metres)
+        from android import far_bar
+        far_bar.note_bar(rt)  # the per-account record, when the run knows its map and account (android.far_bar)
         return obs
     return replace(obs, kind="other", reason=why)
 
@@ -1397,13 +1403,24 @@ LINK_RADIUS_U = 10.0  # the arrival fix within this of the destination point (te
 
 def note_teleport(rt, map_id, point, start_region, destination_region) -> None:
     """Called once the run's own 传送 tap to ``point`` on ``map_id`` went out: the linkage is set up (unconfirmed)
-    only when the run's ledger keeps a far bar and the map card showed another region than the destination's before
-    the switch; any earlier linkage is dropped."""
+    when the run's ledger keeps a far bar and the map card showed another region than the destination's before the
+    switch; when the run kept no far bar, from the account's far-bar record (android.far_bar.recorded) whose map is
+    not ``map_id`` (the third deliberate narrowing). Any earlier linkage is dropped, and so is the map the run knew
+    it was on (android.far_bar.forget_map)."""
+    from android import far_bar
     bar = getattr(rt, "android_quest_bar", None)
     rt.android_bar_link = None
-    if bar is not None and start_region and start_region != destination_region:
-        rt.android_bar_link = {"map": map_id, "point": (float(point[0]), float(point[1])), "bar": tuple(bar),
-                               "confirmed": False}
+    far_bar.forget_map(rt)
+    point = (float(point[0]), float(point[1]))
+    if bar is not None:
+        if start_region and start_region != destination_region:
+            rt.android_bar_link = {"map": map_id, "point": point, "bar": tuple(bar), "confirmed": False,
+                                   "source": "run"}
+        return
+    record = far_bar.recorded(rt)
+    if record is not None and record[2] != map_id:
+        rt.android_bar_link = {"map": map_id, "point": point, "bar": (record[0], record[1]), "confirmed": False,
+                               "source": "record"}
 
 
 def drop_pending_link(rt) -> None:
@@ -1436,8 +1453,9 @@ def linked_bar(rt, map_id):
 
 
 LINKED_DISTANCE = "传送到另一张地图之后任务栏出现了距离（可能是别的任务，或任务就在这张地图上），没有开始移动"
-NAME_ONLY_DENIED = ("追踪的任务名里有一个本工具当作提示的词（例如「前往」），这张地图上又读不到它的距离，"
-                    "没法确认离任务目标够远，所以没有开始移动；请在任务所在的地图上开始，或换一个追踪的任务")
+NAME_ONLY_DENIED = ("没有开始移动：正在追踪的任务名里有一个本工具当作提示的词（例如「前往」），这张地图上又读不到它的距离，"
+                    "没法确认离任务目标够远。可以这样做：换一个追踪的任务，或者取消追踪这个任务；"
+                    "或者先在这个任务显示距离的那张地图上跑一次走路的任务（之后七天内从别的地图开始也认得它）")
 
 
 def tracker_name_denied(name: str, quest_distance) -> bool:
@@ -1562,7 +1580,7 @@ def tracker_kept(obs, shape) -> bool:
     return names == (list(shape.lines) if shape.lines else [shape.name]) and distances <= (0 if shape.name_only else 1)
 
 
-def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None):
+def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, recorded=None):
     """Walker._first_look's decision on one observation (blank captures and the wait's deadline stay with the
     caller): ``("ok", "", Shape)`` for a frame a walk (or a touch on the open world) may start on: the HUD (with at
     most an allowed interaction prompt: MOVE_KINDS), the minimap chevron at its pivot, and the tracker showing one
@@ -1573,8 +1591,10 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None):
     chevron away, extra tracker text or a NARRATION_DENY word, a name-only tracker on a map not in NAME_ONLY_MAPS or
     not known: ``map_id`` None). ``map_unknown_ok``: with ``map_id`` None, a name-only tracker is accepted as on
     NAME_ONLY_MAPS (only for the minimap tap that opens the map, which commits nothing: the map card then has to show
-    星海 positively, android.teleport.Teleport.open_map; route review round 3, finding 9). Reasons are fixed
-    text."""
+    星海 positively, android.teleport.Teleport.open_map; route review round 3, finding 9). ``recorded``: the
+    account's far-bar record for that tap (android.far_bar.unknown_map_bar), used only with ``map_id`` None and
+    ``map_unknown_ok`` and no ``linked``: a name-only bar of exactly its name passes as under a linkage. Reasons are
+    fixed text."""
     if obs.kind == "blank":
         return "wait", "没有拿到截图", None
     if obs.kind == "misread":  # no layout to compare with yet: a misread at the start is never waited through
@@ -1589,6 +1609,8 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None):
     # linked: linked_bar for map_id (the caller's run). On that map a distance row stops (the bar is not the one the
     # linkage was made for); a name-only bar of exactly its name, with positive name-only evidence, passes with the
     # far bar's narrowing; ambient narration over it is waited through.
+    if linked is None and recorded is not None and map_id is None and map_unknown_ok and not distances:
+        linked = recorded  # the far-bar record for the map-opening tap (android.far_bar; the third narrowing)
     if linked is not None and distances:
         return "stop", LINKED_DISTANCE, None
     if linked is not None and obs.kind == "narration" and "".join(names) == linked[0]:

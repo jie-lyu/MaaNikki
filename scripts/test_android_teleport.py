@@ -718,13 +718,15 @@ class TeleportFlowTests(unittest.TestCase):
         _look, game, error = self.open_on(HudIo(regions=[alone, alone], name_only=[True, False]), None)
         self.assertIsInstance(error, Stop)
         self.assertEqual(game.taps, [])
-        # the map opens on another region: the name-only exception did not apply; stop with that frame
+        # the map opens on another region: the name-only exception did not apply; the map is left by its own back
+        # arrow (orchestrator 2026-12-05, with the far-bar record) and the run stops with the map's first frame
         game = Game(region="心愿原野")
         rt = scripted_rt(game)
         with patched(game), self.assertRaises(Stop) as caught:
-            teleporter(rt, io=HudIo(regions=[alone] * 4)).open_map(None)
-        self.assertEqual(game.taps, ["minimap"])
+            teleporter(rt, io=HudIo(regions=[alone] * 6)).open_map(None)
+        self.assertEqual(game.taps, ["minimap", "back"])
         self.assertEqual(caught.exception.frames[0].where, "map")
+        self.assertIn("返回箭头", str(caught.exception))
         # the same HUD with its distance: no 星海 card needed
         game = Game(region="心愿原野")
         rt = scripted_rt(game)
@@ -995,8 +997,10 @@ class TeleportLookTests(unittest.TestCase):
     """The dev-only teleport-and-look (crystal-route entry with look=<point>): one teleport, frames saved and judged,
     nothing else (no bell, no walk, no second teleport, no tap after the arrival)."""
 
-    def run_look(self, options, *, transport=None, frames=3):
+    def run_look(self, options, *, transport=None, frames=3, identified=None):
         from android.minimap import Fix
+        if identified is None:
+            identified = SimpleNamespace(key=account.account_key("123456789"))
         rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock(), pause=Mock(return_value=True))
         rt.log = lambda text, detail=False: rt.logs.append(text)
         bar = ("前往银岸沙滩了解大喵的神秘计划",)
@@ -1011,13 +1015,15 @@ class TeleportLookTests(unittest.TestCase):
                 patch("android.minimap.MinimapReader", return_value=reader), \
                 patch("android.move.classify", return_value=move.Verdict("hud", "", bar, (), True)), \
                 patch.object(crystal_route.Run, "ring") as ring, patch.object(crystal_route.Run, "walk") as walk, \
-                reports(rt):
+                patch.object(account, "identify", **({"side_effect": identified} if callable(identified)
+                                                     else {"return_value": identified})) as told, reports(rt):
             result = crystal_route.run(rt, {"kind": "android_crystal_route", **options})
             records = [json.loads(line) for path in Path(folder).rglob("look.jsonl")
                        for line in path.read_text(encoding="utf-8").splitlines()]
             images = sorted(path.name for path in Path(folder).rglob("*-look.png"))
         ring.assert_not_called()
         walk.assert_not_called()
+        self.told = told
         return result, rt, moved, captured, records, images
 
     def test_one_teleport_then_frames_saved_and_judged(self):
@@ -1029,6 +1035,19 @@ class TeleportLookTests(unittest.TestCase):
         self.assertEqual(images, ["00-look.png", "01-look.png", "02-look.png"])
         self.assertEqual([r["tracker"] for r in records], [["前往银岸沙滩了解大喵的神秘计划"]] * 3)
         self.assertTrue(all("first_frame_rule" in r and "fix" in r for r in records))
+
+    def test_the_account_is_told_before_the_teleport_and_an_unknown_one_stops_before_any_tap(self):
+        # the far-bar record is per account (android.far_bar): the look run identifies first, nothing sent
+        result, rt, moved, captured, records, images = self.run_look({"look": "无界枢纽"})
+        self.assertTrue(result, rt.logs)
+        self.told.assert_called_once()
+        self.assertEqual(rt.android_account_key, account.account_key("123456789"))
+
+        def unknown(rt_):
+            raise account.Unidentified("左下角没有读到 UID", [np.zeros((720, 1280, 3), np.uint8)])
+        result, rt, moved, captured, records, images = self.run_look({"look": "无界枢纽"}, identified=unknown)
+        self.assertFalse(result)
+        self.assertEqual((moved.call_count, captured.call_count), (0, 0))
 
     def test_a_refused_arrival_stops_with_its_frame_saved_and_an_unknown_point_does_nothing(self):
         frame = np.zeros((720, 1280, 3), np.uint8)

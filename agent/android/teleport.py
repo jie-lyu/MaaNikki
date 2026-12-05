@@ -524,6 +524,15 @@ def observation(look, verdict):
                        fragments=verdict.fragments, quest_distance=verdict.quest_distance)
 
 
+def _recorded(rt, map_id, map_unknown_ok):
+    """The account's far-bar record for first_frame_rule, only for a decision with the map not known (the tap that
+    opens the map, android.far_bar.unknown_map_bar); None otherwise."""
+    if map_id is not None or not map_unknown_ok:
+        return None
+    from android import far_bar
+    return far_bar.unknown_map_bar(rt)
+
+
 def _utc_now():
     from datetime import datetime, timezone
     return datetime.now(timezone.utc)
@@ -733,7 +742,8 @@ class Teleport:
             if obs is None:
                 return None
             verdict, reason, shape = first_frame_rule(obs, self.reader, map_id, map_unknown_ok=map_unknown_ok,
-                                                      linked=linked_bar(self.rt, map_id))
+                                                      linked=linked_bar(self.rt, map_id),
+                                                      recorded=_recorded(self.rt, map_id, map_unknown_ok))
             if verdict == "ok" and not prompt_clear(obs, *disc, contact=contact):
                 raise Stop(f"要{what}时要点的地方旁边有交互提示，没有点", [obs.frame])
             if verdict == "ok":
@@ -827,11 +837,32 @@ class Teleport:
             if found is None:
                 return None
             entry = Look(time.monotonic(), found[1], found[2], found[3], found[0])
-            if self.opened_name_only and not (entry.state == "map" and region_card(entry.recognize) == STARSEA):
-                raise Stop("任务栏只显示任务名（只在星海认这种任务栏），但打开的大地图没有显示星海的卡片", [entry.frame])
+            if self.opened_name_only:
+                self._name_only_card(entry)
+            if entry.state == "map":  # opened from the open world on the region the character is in
+                from android import far_bar
+                where = far_bar.region_map(region_card(entry.recognize))
+                if where is not None:
+                    far_bar.note_map(self.rt, where)  # a far bar kept in this stay is recorded for that map
             return entry
         raise Stop(f"连续 {self.rt.TOUCH_KEY_ATTEMPTS} 次没能在新的截图上及时确认要点的小地图", [])
 
+
+    def _name_only_card(self, entry):
+        """After a map-opening tap decided on a name-only tracker with the map not known: the map's first frame must
+        show the 星海 card positively, on a map other than the far-bar record's (android.far_bar; the record's map is
+        never 星海 when it was used, but it is checked here again); otherwise the map is left by its own back arrow
+        (when the map shows with nothing over it; leave) and the task stops with that first frame."""
+        from android import far_bar
+        region = region_card(entry.recognize) if entry.state == "map" else None
+        record = far_bar.recorded(self.rt)
+        if region == STARSEA and (record is None or far_bar.region_map(region) != record[2]):
+            return
+        why = "任务栏只显示任务名（只在星海认这种任务栏），但打开的大地图没有显示星海的卡片，或者显示的正是任务所在的地图"
+        if entry.state == "map":
+            if self.leave(None, map_unknown_ok=True) is not None:
+                raise Stop(why + "；已经点地图的返回箭头回到大世界", [entry.frame])
+        raise Stop(why, [entry.frame])  # (also when the run stopped while leaving)
 
     def _menu_target(self, node):
         """decide for a tap in 地图切换: the list open (its title read) on the page titled exactly 地图, the target
@@ -1039,7 +1070,8 @@ class Teleport:
         confirm_link(self.rt, map_id, look.frame, self.reader)  # the run's own teleport to map_id, its arrival
         verdict, reason, _shape = first_frame_rule(
             bar_ledger(self.rt, observation(look, classify(look.screen, look.recognize, look.frame))), self.reader,
-            map_id, map_unknown_ok=map_unknown_ok, linked=linked_bar(self.rt, map_id))
+            map_id, map_unknown_ok=map_unknown_ok, linked=linked_bar(self.rt, map_id),
+            recorded=_recorded(self.rt, map_id, map_unknown_ok))
         if verdict == "stop":
             raise Stop(f"{what}大世界上{reason}", [look.frame])
         return verdict
@@ -1159,12 +1191,12 @@ class Teleport:
             self.rt.pause(STEP)
         return None
 
-    def leave(self):
+    def leave(self, map_id=STARSEA_MAP, *, map_unknown_ok=False):
         """The map page left by its back arrow (one tap: the map with nothing over it on both tap frames, the arrow
         guarded by full OCR boxes). Frames of the map page and loading frames are waited through up to
         pages.LEAVE_PAGE_WAIT; the very first frame that is anything else must be a HUD the walker would start on
-        (hud_verdict; a remark is waited through, up to CLEAN_HUD_WAIT), else it is saved and the task stops.
-        Returns the HUD Look; None when the run stopped."""
+        (hud_verdict on ``map_id``, with ``map_unknown_ok``; a remark is waited through, up to CLEAN_HUD_WAIT), else it
+        is saved and the task stops. Returns the HUD Look; None when the run stopped."""
         def back(look):
             if look.state != "map" or not pages.is_exactly(look.screen, MAP_TITLE):
                 return None
@@ -1183,7 +1215,7 @@ class Teleport:
             elapsed = time.monotonic() - start
             if look.state == "hud":
                 left = True
-                if self.hud_verdict(look, "离开地图后") == "ok":
+                if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok) == "ok":
                     return look
             elif look.state != "invalid":
                 waiting = not left and (look.state == "map" or (

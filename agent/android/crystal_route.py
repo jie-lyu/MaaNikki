@@ -206,6 +206,8 @@ class Run:
         if binding is None:
             return False
         self.binding = binding
+        from android import far_bar
+        far_bar.set_account(self.rt, binding.key)  # the far-bar record is this account's
         return True
 
     def confirm_account(self) -> bool:
@@ -219,6 +221,8 @@ class Run:
         if binding is None:
             return False
         self.binding = binding
+        from android import far_bar
+        far_bar.set_account(self.rt, binding.key)  # the far-bar record is this account's
         return True
 
     # -- the bell --

@@ -8,7 +8,9 @@ arrival judged by Teleport.hud_verdict on 星海, which also confirms the run's 
 move.confirm_link), then LOOK_FRAMES fresh frames, each saved with both UID areas masked
 (android.session.masked_frame) and classified (move.classify, the walker's first-frame rule on 星海 with the linkage,
 the minimap fix around the point), one JSON line per frame in DATA_ROOT/logs/android/teleport_look/<time>/look.jsonl.
-No bell, no walking, no second teleport, no tap on the arrival screen. An arrival the walker would refuse (a bar of an
+Before anything is sent, the game account is told from the HUD (identify_account), so the far quest bar the run reads
+on its starting map is written to that account's record (android.far_bar) once the map opened from there shows its
+region. No bell, no walking, no second teleport, no tap on the arrival screen. An arrival the walker would refuse (a bar of an
 unexpected shape included) stops with its frame saved, which is what a capture-only look wants. The character is left
 at the point it arrived at, the game running.
 """
@@ -25,7 +27,7 @@ LOOK_INTERVAL_S = 1.0
 def run(rt, name) -> bool:
     """True when the teleport arrived and the frames were saved and classified."""
     from android import actions, pages
-    from android.crystal_route import checkpoint, fail
+    from android.crystal_route import checkpoint
     from android.teleport import STARSEA_MAP, Stop, Teleport, say
     from navigation.models import NavigationError
     if not isinstance(name, str) or not name:
@@ -34,6 +36,8 @@ def run(rt, name) -> bool:
     try:
         point = checkpoint(name)
         say(rt, f"只看传送：传送到「{name}」，到了之后只截图、不点任何东西，角色会留在那里。")
+        if not identify_account(rt):
+            return False
         tp = Teleport(rt)
         if tp.transport(point) is None:
             return False
@@ -41,16 +45,41 @@ def run(rt, name) -> bool:
     except Stop as error:
         for index, frame in enumerate(error.frames):
             rt.diagnostic(f"android_look_stop_{index}", str(error), image=frame)
-        fail(rt, str(error))
+        _fail(rt, str(error))
     except pages.FrameMismatch as error:
         rt.diagnostic("android_look_stop_0", pages.diagnostic_reason(error), image=error.frame)
-        fail(rt, str(error))
+        _fail(rt, str(error))
     except (pages.GuardRefusal, actions.ScreenUnrecognised, NavigationError) as error:
         frame = getattr(error, "frame", None)
         if frame is not None:
             rt.diagnostic("android_look_stop_0", pages.diagnostic_reason(error), image=frame)
-        fail(rt, str(error))
+        _fail(rt, str(error))
     return False
+
+
+def _fail(rt, reason) -> bool:
+    """crystal_route.fail with, when this run kept a far bar but did not write it before stopping (no teleport sent
+    yet), the plain note that nothing was recorded and a re-run from the same place is safe (far_bar.unwritten_note)."""
+    from android.crystal_route import fail
+    from android.far_bar import unwritten_note
+    note = unwritten_note(rt)
+    return fail(rt, f"{reason}；{note}" if note else reason)
+
+
+def identify_account(rt) -> bool:
+    """The game account from the HUD (android.account.identify, nothing sent), so the run's far quest bar is recorded
+    for it (android.far_bar). An account that cannot be told stops the run before anything is sent (Stop); False when
+    the run stopped."""
+    from android import account, far_bar
+    from android.teleport import Stop
+    try:
+        binding = account.identify(rt)
+    except account.Unidentified as error:
+        raise Stop(f"{account.refusal(error)}，不知道是哪个账号的任务栏记录，没有开始", error.frames) from None
+    if binding is None:
+        return False
+    far_bar.set_account(rt, binding.key)
+    return True
 
 
 def _look(rt, tp, name, point, map_id) -> bool:
