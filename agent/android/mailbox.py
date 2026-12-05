@@ -2,9 +2,11 @@
 
 HUD (the game account told, nothing sent) -> 美鸭梨 menu (duck) -> 邮件 (envelope) ->
 - 领取全部 grey: nothing to claim, back to the HUD (a claim recorded for this account has landed: its record cleared);
-- 领取全部 lit (first seen on 3.0 on 2026-12-05, fitted from three saved frames): one tap for the account told at the
-  start, its per-account record written first; the frames after it are saved and the task stops there by design,
-  unfinished, because what follows the tap has not been seen on 3.0;
+- 领取全部 lit (first seen on 3.0 on 2026-12-05): one tap for the account told at the start, its per-account record
+  written first; then the 「恭喜获得」 layer, closed with one tap on blank space (as 兑换码 closes it), the mail page back
+  with 领取全部 grey (read twice), the way back, the record cleared. Fitted from the device run of 2026-12-05 13:50
+  (the tap, three frames of the layer after it, the layer closed by the survey probe at the same point, the mail page
+  grey after it); the task's own close and what follows it are verified on those saved frames only;
 - any other face: stop, nothing tapped.
 Every tap goes through the named actions or pages.tap_on_page (decided and confirmed on fresh focus-confirmed frames,
 never next to 删除 or other forbidden words). The delete buttons (删除已读) and a single mail's own buttons (领取, 前往,
@@ -16,7 +18,7 @@ import re
 
 import cv2
 
-from android import actions, claim_records, pages, touch_point
+from android import actions, claim_records, pages, redeem, touch_point
 from android.claim_records import RecordError
 
 MENU = "美鸭梨"
@@ -49,15 +51,15 @@ def button_state(frame) -> tuple[str, float, float]:
 
 # The shared 「恭喜获得」 layer's texts (android_monthly.json): no tap on a frame that shows them.
 LAYER_TITLE, LAYER_HINT = "MaaNikki_Android_RewardLayerTitle", "MaaNikki_Android_RewardLayerHint"
-# After the claim tap: frames saved this many seconds apart (the first right after the tap's own pause), then stop.
-AFTER_CLAIM_GAPS = (0, 1.5, 1.5)
+# After the claim tap, how long the 「恭喜获得」 layer may take to appear, and after closing it the mail page to return.
+LAYER_WAIT, AFTER_DISMISS_WAIT = 5, 5
 # With a claim recorded, a grey 领取全部 is read again this many seconds later before the record is cleared.
 GREY_AGAIN_S = 1.0
 # Per game account (android.account.record_path): the claim tap sent and not yet seen to have landed (a later run that
 # reads 领取全部 grey clears it). Written right before the tap (RecordError: no tap).
 PENDING_NAME = "mail_pending.json"
 CLAIM_KEY = "claim_all"
-PENDING_BROKEN = ("邮箱检查的安卓领取记录（数据目录里的 config/android/accounts/<账号>/mail_pending.json）读不出或写不进去；"
+PENDING_BROKEN = ("邮箱领取的安卓领取记录（数据目录里的 config/android/accounts/<账号>/mail_pending.json）读不出或写不进去；"
                   "确认游戏里的邮件附件已经领过之后，删掉这个文件就会重置")
 
 
@@ -279,7 +281,9 @@ def run(rt) -> bool:
         clear_landed(rt, told)
         if is_stopped(rt):
             return False
-        rt.log("邮箱没有可领取的附件。")  # only now: after the way back and the record (Codex p7-mail r2, finding 3)
+        # Only now: after the way back and the record (Codex p7-mail r2, finding 3).
+        rt.log("邮箱领取：领取了邮件附件（点了一次「领取全部」，关掉了奖励层）。" if claimed == "claimed"
+               else "邮箱没有可领取的附件。")
     except Stop as error:
         return stopped(rt, error)
     except RecordError as error:
@@ -373,20 +377,41 @@ def claim_ready(rt, binding):
     return accept
 
 
-def keep_after(rt) -> int:
-    """The frames after the claim tap, saved for the survey (AFTER_CLAIM_GAPS apart; nothing is recognised on them but
-    the 「重复登录提醒」, which pages.screen_now stops on, and nothing is sent): how many were saved."""
-    saved = 0
-    for index, gap in enumerate(AFTER_CLAIM_GAPS):
-        if (gap and not rt.pause(gap)) or is_stopped(rt):
-            break
-        _screen, frame, _recognize = pages.screen_now(rt)
-        if frame is None:
-            break
-        reference = rt.diagnostic(f"android_mailbox_after_claim_{index}", "点了「领取全部」之后的画面（3.0 上还没见过，没有再点）",
-                                  image=frame)
-        saved += isinstance(reference, dict) and reference.get("image_status") == "saved"
-    return saved
+def is_claim_layer(screen, recognize) -> bool:
+    """The 「恭喜获得」 layer after the claim: its title and bottom hint read, not the quit dialog (redeem.is_reward_layer;
+    on the device run's four frames of it the screen reads unknown, the mail page dimmed beneath)."""
+    return redeem.is_reward_layer(screen, recognize)
+
+
+def close_claim_layer(rt) -> bool:
+    """After the claim tap: the 「恭喜获得」 layer waited for (the mail page still showing, or nothing recognised, in
+    between; LAYER_WAIT), closed with one tap at redeem.DISMISS_POINT (pages.tap_on_layer: the layer recognised and no
+    text around the point on both tap frames, no second attempt), then the mail page waited for (the layer still
+    showing, or nothing recognised, in between; AFTER_DISMISS_WAIT): True when that page reads 领取全部 grey. Anything
+    else (another screen, the layer staying, the button not grey) stops with that frame (FrameMismatch or Stop; the
+    claim record is kept)."""
+    found = pages.wait_screen(rt, "点了「领取全部」之后等奖励层", lambda s, f, r: is_claim_layer(s, r),
+                              lambda s, f, r: mail_page(s), LAYER_WAIT)
+    if found is None:
+        return False
+    if is_stopped(rt):
+        return False
+
+    def accept(screen, recognize):
+        return is_claim_layer(screen, recognize) and redeem.blank_at_dismiss(recognize)
+    if not pages.tap_on_layer(rt, "领取邮件附件后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT):
+        return False
+    if is_stopped(rt):
+        return False
+    back = pages.wait_screen(
+        rt, "关掉奖励层之后等邮件页面",
+        lambda s, f, r: mail_page(s) and label_in_face(r(CLAIM_ALL)) and not layer_seen(r),
+        lambda s, f, r: is_claim_layer(s, r), AFTER_DISMISS_WAIT)
+    if back is None:
+        return False
+    if button_state(back[1])[0] != "disabled":
+        raise Stop("关掉奖励层后「领取全部」不是灰的，没有再点", [back[1]])
+    return True
 
 
 def claim_all(rt, frame, told, title) -> bool:
@@ -398,9 +423,8 @@ def claim_all(rt, frame, told, title) -> bool:
     taken back only when the input count proves nothing went down (claim_records.take_back_if_unsent), and kept after
     a sent tap until a later run reads 领取全部 grey. The tap: pages.tap_on_page on 领取全部's label, decided and
     confirmed on two fresh frames that both pass claim_ready, retry=False (a tap frame that does not agree stops),
-    the confirming frame's deadline. What the game shows after it (a reward layer, a dialog) has not been seen on 3.0:
-    the next frames are saved (keep_after) and the task stops there by design; it taps nothing else and does not go
-    back."""
+    the confirming frame's deadline. Then close_claim_layer: True once the layer is closed and the mail page reads
+    grey again; the record is cleared only later, after a second grey read and the way back (claim, run)."""
     from android import account
     if isinstance(told, account.Unidentified):
         raise Stop(f"{account.refusal(told)}，不知道是哪个账号的领取记录，没有点「领取全部」", [frame, *told.frames])
@@ -424,39 +448,41 @@ def claim_all(rt, frame, told, title) -> bool:
         return False
     if is_stopped(rt):
         return False
-    saved = keep_after(rt)
-    if is_stopped(rt):
-        return False
-    rt.log("邮箱检查：已点了一次「领取全部」。之后的画面在游戏 3.0 上还没见过，这一版点完就停下，不再点别的，也不返回；"
-           f"{'之后的画面已保存' if saved else '之后的画面没能保存'}。请在游戏里确认附件已经领到。本项未完成。")
-    return False
+    return close_claim_layer(rt) and not is_stopped(rt)
 
 
-def claim(rt, told) -> bool:
+def claim(rt, told):
+    """The mail page's 领取全部: lit, claimed once (claim_all); grey, nothing to claim. After a claim, or with a claim
+    recorded for this account, the button must read grey again GREY_AGAIN_S later, so one transient grey frame cannot
+    clear a record (Codex p7-mail r1, finding 2); the record itself is cleared only after the way back (run). Returns
+    "claimed" or "grey" to go back, a false value when the run stopped or the claim did not finish."""
     state, frame, title = mail_state(rt)
     if frame is None:
         return False
     if state is None:
         raise Stop("邮件页面上找不到「领取全部」", [frame])
-    if state == "disabled":
-        if has_record(rt, told):
-            # A recorded claim is cleared only on a second grey read GREY_AGAIN_S later (and the way back's mail-page
-            # frames, back_from_mail): one transient grey frame must not rearm a second claim (Codex p7-mail r1, 2).
-            if not rt.pause(GREY_AGAIN_S):
-                return False
-            again, frame, _title = mail_state(rt)
-            if frame is None:
-                return False
-            if again != "disabled":
-                raise Stop("「领取全部」一会儿灰一会儿不是灰的，没有点", [frame])
-        return not is_stopped(rt)
+    claimed = False
     if state == "enabled":
-        return claim_all(rt, frame, told, title)
-    raise Stop("「领取全部」按钮的状态认不出", [frame])
+        if not claim_all(rt, frame, told, title):
+            return False
+        claimed = True
+    elif state != "disabled":
+        raise Stop("「领取全部」按钮的状态认不出", [frame])
+    if claimed or has_record(rt, told):
+        if not rt.pause(GREY_AGAIN_S):
+            return False
+        again, frame, _title = mail_state(rt)
+        if frame is None:
+            return False
+        if again != "disabled":
+            raise Stop("「领取全部」一会儿灰一会儿不是灰的，没有点", [frame])
+    if is_stopped(rt):
+        return False
+    return "claimed" if claimed else "grey"
 
 
 def fail(rt, reason) -> bool:
     from android.device import android_user_stop
     if not rt.stopped and not android_user_stop():  # a user stop is no failure
-        rt.log(f"邮箱检查：{reason}，本项未完成。")
+        rt.log(f"邮箱领取：{reason}，本项未完成。")
     return False

@@ -276,21 +276,55 @@ class MailboxTests(unittest.TestCase):
         frames, then whatever follows)."""
         return self.play(DUCK + [self.menu(), self.menu(), self.menu()] + list(mail_frames), **kwargs)
 
-    def test_a_lit_button_is_claimed_once_with_the_record_written_first_then_the_task_stops(self):
-        lit = self.mail("enabled")
+    LAYER = (Screen("unknown", reason="认不出"), {mailbox.LAYER_TITLE: hit([570, 165, 135, 40], "恭喜获得"),
+                                                mailbox.LAYER_HINT: hit([569, 638, 141, 20], "点击空白区域继续")})
+
+    def claimed_frames(self):
+        """The device run of 2026-12-05 13:50 as frames: the mail page lit (waited for, read, both tap frames), the
+        layer (waited for, both tap frames of its close), the mail page grey (waited for, read again), the way back
+        (the mail page's look and tap frames, the menu waited for and tapped, the HUD)."""
+        lit, grey = self.mail("enabled"), self.mail("disabled")
+        return [lit] * 4 + [self.LAYER] * 3 + [grey, grey] + [grey] * 3 + [self.menu()] * 3 + [(HUD, {})]
+
+    def stopped_claim(self):
+        """A claim tap after which a quit dialog shows where the layer should be: the task stops there, the record
+        kept (a pending claim for the next run)."""
+        return self.lit_run([self.mail("enabled")] * 4 + [(QUIT, {})])
+
+    def test_a_lit_button_is_claimed_once_the_layer_closed_and_the_record_cleared_after_a_grey_way_back(self):
+        from android import redeem
         seen = []
-        result, rt = self.lit_run([lit] * 4 + [lit, lit, lit],
+        result, rt = self.lit_run(self.claimed_frames(),
                                   on_click=lambda target: seen.append((tuple(target), set(self.pending().keys()))))
-        self.assertFalse(result)  # unfinished by design: what follows the tap was never seen on 3.0
-        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])  # one claim, no way back
-        self.assertEqual(seen[-1], (self.CLAIM, {mailbox.CLAIM_KEY}))  # the record was there before the tap
-        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})  # kept after a sent tap
-        after = [c.args[0] for c in rt.diagnostic.call_args_list if c.args[0].startswith("android_mailbox_after_claim")]
-        self.assertEqual(len(after), len(mailbox.AFTER_CLAIM_GAPS))
-        self.assertTrue(any("已点了一次「领取全部」" in line and "本项未完成" in line for line in rt.logs), rt.logs)
+        self.assertTrue(result, rt.logs)
+        dismiss = tuple(redeem.DISMISS_POINT)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM, dismiss,
+                                         (37, 22, 40, 40), (37, 22, 40, 40)])
+        self.assertEqual(seen[2], (self.CLAIM, {mailbox.CLAIM_KEY}))  # the record was there before the claim tap
+        self.assertEqual(seen[3], (dismiss, {mailbox.CLAIM_KEY}))  # and while the layer was closed
+        self.assertEqual(self.pending().keys(), set())  # cleared only after the grey way back
+        self.assertIn("邮箱领取：领取了邮件附件（点了一次「领取全部」，关掉了奖励层）。", rt.logs)
+
+    def test_what_follows_the_claim_tap_must_be_the_layer_then_the_grey_mail_page(self):
+        lit = self.mail("enabled")
+        text_at_point = (self.LAYER[0], {**self.LAYER[1], actions.PAGE_TITLE: hit([560, 690, 90, 30], "前往查看")})
+        cases = (("a quit dialog instead of the layer", [lit] * 4 + [(QUIT, {})], 3),
+                 ("text at the blank point", [lit] * 4 + [self.LAYER, text_at_point, text_at_point], 3),
+                 ("still lit after the close", [lit] * 4 + [self.LAYER] * 3 + [lit, lit], 4),
+                 ("another page after the close", [lit] * 4 + [self.LAYER] * 3 + [(page("设置"), ARROW)], 4))
+        for name, frames, taps in cases:
+            with self.subTest(name):
+                if hasattr(self, "root"):
+                    del self.root  # a fresh record folder per case
+                result, rt = self.lit_run(frames)
+                self.assertFalse(result)
+                self.assertEqual(len(rt.clicks), taps)  # never a second claim, nor a second close
+                self.assertNotIn((37, 22, 40, 40), self.taps(rt))
+                self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})  # sent: kept
+                self.assertFalse(any("领取了邮件附件" in line for line in rt.logs), rt.logs)
 
     def test_a_claim_recorded_and_not_seen_to_land_is_not_tapped_again(self):
-        self.lit_run([self.mail("enabled")] * 7)
+        self.stopped_claim()
         result, rt = self.lit_run([self.mail("enabled")] * 7)
         self.assertFalse(result)
         self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
@@ -306,7 +340,7 @@ class MailboxTests(unittest.TestCase):
                                  self.menu(), (HUD, {})])
 
     def test_a_grey_button_read_twice_and_on_the_way_back_clears_a_recorded_claim(self):
-        self.lit_run([self.mail("enabled")] * 7)
+        self.stopped_claim()
         result, rt = self.grey_run()
         self.assertTrue(result, rt.logs)
         self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
@@ -316,7 +350,7 @@ class MailboxTests(unittest.TestCase):
         # Codex p7-mail r1, finding 2: one transient grey frame must not rearm a second claim.
         for second, back, taps in (("enabled", "disabled", 2), ("disabled", "enabled", 2)):
             with self.subTest(second=second, back=back):
-                self.lit_run([self.mail("enabled")] * 7)
+                self.stopped_claim()
                 result, rt = self.grey_run(second, back)
                 self.assertFalse(result)
                 self.assertEqual(len(rt.clicks), taps)  # the duck and the envelope: no back arrow, no claim
@@ -333,7 +367,7 @@ class MailboxTests(unittest.TestCase):
                                         ("no label", [grey, unlabelled, grey], 2, 1),
                                         ("dig page", [grey, grey, grey, dig_page], 3, 3)):
             with self.subTest(name):
-                self.lit_run([lit] * 7)
+                self.stopped_claim()
                 frames = DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey] + back + [
                     self.menu(), self.menu(), self.menu(), (HUD, {})]  # a valid tail: a wrong continuation shows
                 result, rt = self.play(frames)
@@ -377,7 +411,7 @@ class MailboxTests(unittest.TestCase):
     def test_a_stop_right_before_the_record_is_cleared_keeps_it(self):
         # Codex p7-mail r3, finding 3: the stop is checked again under the record's lock: it is published while the
         # record is loaded inside that lock (the second load of the run; the first is the grey path's has_record).
-        self.lit_run([self.mail("enabled")] * 7)
+        self.stopped_claim()
         original = mailbox.PendingClaim.load
         published, loads = [], []
 
@@ -398,7 +432,7 @@ class MailboxTests(unittest.TestCase):
 
     def test_a_lit_mail_frame_while_waiting_for_the_page_to_leave_keeps_the_record(self):
         # Narrow review, finding 1: the mail page still showing after its arrow must still read grey.
-        self.lit_run([self.mail("enabled")] * 7)
+        self.stopped_claim()
         grey, lit = self.mail("disabled"), self.mail("enabled")
         result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey, grey, grey, grey,
                                        lit, self.menu(), self.menu(), self.menu(), (HUD, {})])
@@ -440,7 +474,7 @@ class MailboxTests(unittest.TestCase):
 
     def test_a_stop_published_on_the_grey_path_neither_clears_nor_reports(self):
         # Codex p7-mail r2, finding 3: no "nothing to claim" and no clearing after a published stop.
-        self.lit_run([self.mail("enabled")] * 7)
+        self.stopped_claim()
         grey = self.mail("disabled")
         published = []  # the stop is published with the mail page's back arrow, before the HUD is reached
 
@@ -519,21 +553,20 @@ class MailboxTests(unittest.TestCase):
         def publish(target):
             if tuple(target) == self.CLAIM:
                 published.append(True)
-        result, rt = self.lit_run([self.mail("enabled")] * 7, on_click=publish, user_stop=lambda: bool(published))
+        result, rt = self.lit_run(self.claimed_frames(), on_click=publish, user_stop=lambda: bool(published))
         self.assertFalse(result)
-        self.assertFalse(any("已点了一次" in line for line in rt.logs), rt.logs)
-        saved = [c for c in rt.diagnostic.call_args_list if c.args[0].startswith("android_mailbox_after_claim")]
-        self.assertEqual(saved, [])
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])  # not even the layer's close
+        self.assertEqual(rt.logs, [])
         self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
 
     def test_a_stop_after_the_claim_tap_reports_nothing_more(self):
         def stop(target):
             if tuple(target) == self.CLAIM:
                 self.rt.stopped = True
-        result, rt = self.lit_run([self.mail("enabled")] * 7, on_click=stop)
+        result, rt = self.lit_run(self.claimed_frames(), on_click=stop)
         self.assertFalse(result)
         self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])
-        self.assertFalse(any("已点了一次" in line for line in rt.logs), rt.logs)
+        self.assertEqual(rt.logs, [])
         self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})  # sent: kept
 
     def test_an_unexpected_screen_while_opening_the_menu_or_the_mail_stops_with_that_frame(self):
@@ -586,7 +619,7 @@ class MailboxTests(unittest.TestCase):
         result, rt = self.play(DUCK + [self.menu(), (page("美鸭梨"), nodes)])
         self.assertFalse(result)
         self.assertEqual(self.taps(rt), [(70, 58)])  # the duck; the envelope is refused
-        self.assertEqual(rt.logs, [f"邮箱检查：{pages.GUARD_TAP}，本项未完成。"])  # the row is not shown ...
+        self.assertEqual(rt.logs, [f"邮箱领取：{pages.GUARD_TAP}，本项未完成。"])  # the row is not shown ...
         self.assertIn("删除已读 奇迹之旅即将", rt.diagnostic.call_args.args[1])  # ... it is in the saved scene
 
     def test_a_quit_dialog_after_the_start_stops_with_its_frame_and_sends_nothing(self):
@@ -616,7 +649,7 @@ class MailboxTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(rt.clicks, [])
         rt.key.assert_not_called()
-        self.assertEqual(rt.logs, ["邮箱检查：没能回到大世界，本项未完成。"])
+        self.assertEqual(rt.logs, ["邮箱领取：没能回到大世界，本项未完成。"])
         stage, reason = rt.diagnostic.call_args.args
         self.assertEqual(stage, "android_mailbox_start")
         self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.frame_of("quit_dialog"))
