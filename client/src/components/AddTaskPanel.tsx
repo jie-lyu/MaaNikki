@@ -39,6 +39,22 @@ import clsx from 'clsx';
 
 const log = loggers.task;
 
+/** The Android emulator's controller (build/android/interface-overlay.json). */
+const ANDROID_CONTROLLER_NAME = 'nikki_android';
+
+/**
+ * Android emulator: with an Adb controller selected the tasks it cannot run are hidden (not greyed); with any other
+ * controller only the tasks limited to the Android emulator are hidden. Everything else is listed as upstream lists it.
+ */
+export function hiddenInAddTaskPanel(
+  task: Pick<TaskItem, 'controller'>,
+  controllerName: string | undefined,
+  controllerType: string | undefined,
+): boolean {
+  if (controllerType === 'Adb') return !isControllerAllowed(task, controllerName, 'deny');
+  return !!task.controller?.length && task.controller.every((name) => name === ANDROID_CONTROLLER_NAME);
+}
+
 // 按面板实际宽度排列等宽列；auto-fill 保留空列，使不同任务数的分组仍然对齐。
 const taskGridClassName = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] gap-2';
 
@@ -227,12 +243,18 @@ export function AddTaskPanel() {
   // 未选择时，使用第一个控制器/资源作为默认值判断兼容性
   const selectedControllerName = instance?.controllerName || projectInterface?.controller[0]?.name;
   const selectedResourceName = instance?.resourceName || projectInterface?.resource[0]?.name;
+  const selectedControllerType = projectInterface?.controller.find(
+    (c) => c.name === selectedControllerName,
+  )?.type;
+  // Android emulator: no pretasks and no special-task area (pre-actions, MXU special tasks run on this computer).
+  const adbSelected = selectedControllerType === 'Adb';
 
   const filteredTasks = useMemo(() => {
     if (!projectInterface) return [];
 
     return projectInterface.task.filter((task) => {
       if (!isTaskAvailable(task, devMode)) return false;
+      if (hiddenInAddTaskPanel(task, selectedControllerName, selectedControllerType)) return false;
       const label = resolveI18nText(task.label, langKey) || task.name;
       const searchLower = searchQuery.toLowerCase();
 
@@ -241,7 +263,15 @@ export function AddTaskPanel() {
         task.name.toLowerCase().includes(searchLower) || label.toLowerCase().includes(searchLower)
       );
     });
-  }, [projectInterface, devMode, searchQuery, resolveI18nText, langKey]);
+  }, [
+    projectInterface,
+    devMode,
+    searchQuery,
+    resolveI18nText,
+    langKey,
+    selectedControllerName,
+    selectedControllerType,
+  ]);
 
   // 检查任务是否与当前控制器/资源兼容（未选择控制器/资源时视为不兼容）
   const getTaskCompatibility = (task: TaskItem) => {
@@ -504,6 +534,7 @@ export function AddTaskPanel() {
 
   // pretask 与普通任务一样套用搜索过滤，避免搜索时已归组的前置任务所在分组区块行为不一致
   const visiblePretasks = useMemo(() => {
+    if (adbSelected) return [];
     const searchLower = searchQuery.toLowerCase();
     if (!searchLower) return pretasks;
     return pretasks.filter((item) => {
@@ -513,7 +544,7 @@ export function AddTaskPanel() {
         label.toLowerCase().includes(searchLower)
       );
     });
-  }, [pretasks, searchQuery, resolveI18nText, langKey]);
+  }, [pretasks, searchQuery, resolveI18nText, langKey, adbSelected]);
 
   // 将 pretask 也按分组归类：声明了已定义分组的 pretask 渲染进对应分组区块，
   // 未声明分组或指向未定义分组的 pretask 保留在「前置任务」区块中
@@ -874,7 +905,7 @@ export function AddTaskPanel() {
               </div>
             )}
 
-            {instance && (
+            {instance && !adbSelected && (
               <div>
                 {renderSectionHeader(
                   t('addTaskPanel.specialTasks'),

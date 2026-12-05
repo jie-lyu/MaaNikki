@@ -190,6 +190,16 @@ fn capture_loop(
                 break;
             }
 
+            // Android emulator (macOS only): no screencap while an Android run blocks this instance (its own run, or
+            // any run when the instance is Adb: the agent may be holding a contact); subscribers get the cached image.
+            // An admitted Adb screencap keeps its pass through the synchronous dispatch below, dropped before the next
+            // `.await`; Win32/MacOS instances and rounds that send nothing never touch the slot.
+            #[cfg(target_os = "macos")]
+            let android_hold =
+                crate::commands::android_run::screencap_gate(&maa_state, &instance_id, should_screencap);
+            #[cfg(target_os = "macos")]
+            let should_screencap = should_screencap && android_hold.allows();
+
             // 3. 需要截图时，重新加锁获取 Controller 引用并调用 post_screencap
             //    MutexGuard 及 Controller 引用均在块末尾 drop，不跨越 .await
             if should_screencap {
@@ -201,6 +211,8 @@ fn capture_loop(
                     }
                 }
             }
+            #[cfg(target_os = "macos")]
+            drop(android_hold);
 
             // 4. 等待下一帧（此处 Future 状态机仅持有 Arc<...> 和 String，均为 Send）
             tokio::time::sleep(tokio::time::Duration::from_millis(min_interval_ms)).await;

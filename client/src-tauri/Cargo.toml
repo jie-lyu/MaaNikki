@@ -91,3 +91,7 @@ windows = { version = "0.61.3", features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.5.1"
+# The Android run's App Nap guard (src/commands/android_run/activity.rs). Both crates are already in the macOS build
+# through tauri/wry; only the NSProcessInfo and NSString bindings are used.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
