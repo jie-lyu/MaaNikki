@@ -560,10 +560,15 @@ class LoadingScreenTests(unittest.TestCase):
         # 12-05 23:23, the arrival on 星海 (the tip holds 采集)
         self.assertEqual(self.text(*self.TIP, self.PERCENT, self.GLYPH), "none")
         self.assertEqual(self.text(*self.TIP, ("100％", [1185, 627, 60, 26])), "none")
+        # 12-06 00:13, the arrival on 无界枢纽: at 0% only the glyph may be read (the tip holds 长按 and 按钮)
+        hub = (("在流转之枢的光阵范围内，长按摇铃按钮，可以唤出星海中的星之", [36, 608, 510, 23]),
+               ("魄，星光结晶与星光微尘。", [36, 630, 206, 22]))
+        self.assertEqual(self.text(*hub, ("2", [1190, 549, 43, 62]), ("0%", [1194, 627, 38, 26])), "none")
+        self.assertEqual(self.text(*hub, ("2", [1190, 549, 43, 62])), "none")
 
     def test_anything_else_on_it_is_judged_as_before(self):
         cases = {
-            "no percentage": (*self.TIP, self.GLYPH),
+            "neither percentage nor glyph": self.TIP,
             "the percentage elsewhere": (*self.TIP, ("16%", [600, 300, 48, 26])),
             "a prompt in the middle": (*self.TIP, self.PERCENT, ("点击继续", [560, 400, 120, 30])),
             "a tip line out of its zone": (("共享收获的采集物", [34, 520, 300, 23]), self.PERCENT),

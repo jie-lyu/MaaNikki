@@ -1483,16 +1483,22 @@ def arrival_banner(recognize, destination) -> bool:
 
 
 def loading_screen(rows) -> bool:
-    """``rows`` ((text, box) of a frame with nothing recognised) are 3.0's loading screen: its percentage in place,
-    every other row a tip line in the tip zone or a short glyph above the percentage (LOADING_TIP_ZONE's note)."""
+    """``rows`` ((text, box) of a frame with nothing recognised) are 3.0's loading screen: its percentage or the glyph
+    above it in place (at 「0%」 the percentage may not be read: 12-06 00:13, the arrival on 无界枢纽), and every row a
+    tip line in the tip zone, the percentage or that short glyph (LOADING_TIP_ZONE's note)."""
     def inside(box, zone):
         return len(box) == 4 and zone[0] <= box[0] and zone[1] <= box[1] and box[0] + box[2] <= zone[2] \
             and box[1] + box[3] <= zone[3]
-    percent = [box for text, box in rows if LOADING_PERCENT.fullmatch(text.strip()) and inside(box, LOADING_PERCENT_ZONE)]
-    if not percent:
-        return False  # (a second percentage is no tip line nor glyph: refused by the rule below)
-    return all(inside(box, LOADING_TIP_ZONE) or box is percent[0]
-               or (LOADING_GLYPH.fullmatch(text.strip()) and inside(box, LOADING_GLYPH_ZONE)) for text, box in rows)
+
+    def percent(text, box):
+        return bool(LOADING_PERCENT.fullmatch(text.strip())) and inside(box, LOADING_PERCENT_ZONE)
+
+    def glyph(text, box):
+        return bool(LOADING_GLYPH.fullmatch(text.strip())) and inside(box, LOADING_GLYPH_ZONE)
+    marks = [(text, box) for text, box in rows if percent(text, box) or glyph(text, box)]
+    if not marks or sum(percent(*row) for row in marks) > 1:
+        return False
+    return all(inside(box, LOADING_TIP_ZONE) or (text, box) in marks for text, box in rows)
 
 
 def transition_text(recognize) -> str:
