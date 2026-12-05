@@ -35,7 +35,8 @@ class FakeOcr:
             return SimpleNamespace(hit=bool(kept), box=kept[0].box if kept else None,
                                    best_result=kept[0] if kept else None, filtered_results=kept,
                                    all_results=list(self.rows))
-        return SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[])  # a fresh miss
+        return SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[],
+                               all_results=[row("other", [0, 0, 1, 1])])  # a fresh miss that read something
 
 
 def alone(rows, node):
@@ -52,6 +53,9 @@ class PipelineTests(unittest.TestCase):
     def test_the_shared_nodes_differ_only_in_expected(self):
         # The merge is only sound for nodes with the same recognition, ROI and OCR parameters: each SHARED_TEXT node
         # is defined once, as exactly a full-frame OCR with its pattern and nothing else.
+        if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
+            assert not (ROOT / ".git").exists(), "resource_android/ is missing from the checkout"
+            self.skipTest("no resource_android/ in this tree")
         found = {}
         for path in sorted((ROOT / "resource_android" / "pipeline").glob("*.json")) + \
                 sorted((ROOT / "resource" / "pipeline").rglob("*.json")):
@@ -152,6 +156,26 @@ class FrameRecognizerTests(unittest.TestCase):
         recognize("Duck", {"roi": [0, 0, 20, 10]})
         self.assertEqual([c[:2] for c in ocr.calls], [("Duck", None), ("Duck", {"roi": [0, 0, 10, 10]}),
                                                       ("Duck", {"roi": [0, 0, 20, 10]})])
+
+    def test_a_result_that_did_not_run_or_read_nothing_is_recognised_again(self):
+        # A check that could not run, or a miss with no raw result at all (a failed inference looks like that), is
+        # asked of the framework again on a repeat, as before the cache: e.g. the shop's deliberate second price
+        # check (Codex p7-confirm r3, finding 1). A hit and a miss that read other text are kept.
+        empty = SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[], all_results=[])
+        hit = SimpleNamespace(hit=True, box=[1, 1, 2, 2], best_result=row("100", [1, 1, 2, 2]),
+                              filtered_results=[row("100", [1, 1, 2, 2])], all_results=[row("100", [1, 1, 2, 2])])
+        answers = iter([None, empty, hit])
+        calls = []
+
+        def recognize(node, override=None, image=None):
+            calls.append(node)
+            return next(answers)
+        cached = pages.frame_recognizer(recognize)
+        self.assertIsNone(cached("ShopPriceGuard"))
+        self.assertFalse(cached("ShopPriceGuard").hit)
+        self.assertTrue(cached("ShopPriceGuard").hit)
+        self.assertTrue(cached("ShopPriceGuard").hit)
+        self.assertEqual(calls, ["ShopPriceGuard"] * 3)
 
     def test_a_shared_node_with_an_override_is_read_as_asked(self):
         # forbidden_word_near widens FORBIDDEN for a task's own words: that read is the node's own, not shared.

@@ -420,19 +420,20 @@ class AndroidSession:
         read it), pausing while it has not. ``require_foreground`` and ``require_capturable`` are accepted for the
         callers' sake: an Android task always needs device focus.
 
-        ``reuse`` (only from call sites that repeat a wait with nothing in between: Runtime._capture's input gate and
-        loop check right after its first check, AndroidRuntime.action's and _dispatch_touch's checks right after the
-        confirming capture): when the last wait confirmed focus and focus_token() is unchanged since (no input sent,
-        no capture taken, no loss, restart, pause or resume seen), its readings are not taken again; the stop check
-        still runs. The frame's own focus reads (before and after its screencap, Runtime._capture) and the dispatch's
-        last focus read never come from here."""
+        ``reuse`` (only from Runtime._capture's input gate and its loop's first check, which repeat the capture's own
+        first wait back to back): when the last wait confirmed focus and focus_token() is unchanged since (no input
+        sent, no capture taken, no loss, restart, pause or resume seen), its readings are not taken again; the stop
+        check still runs. The frame's own focus reads (before and after its screencap), the waits of a tap
+        (AndroidRuntime.action, _dispatch_touch: focus may leave and come back while the confirming frame is
+        recognised, Codex p7-confirm r1-r3) and the dispatch's last focus read never come from here."""
         if self.waiting:
             return
-        if reuse and self._confirmed is not None and self._confirmed == self.focus_token():
-            if self.stopped():
+        if reuse and self._confirmed is not None:
+            if self.stopped():  # before the comparison, so nothing it waits on can slip in after it (Codex r3)
                 raise TaskStopped("任务已停止。")
-            count("focus.reused")
-            return
+            if self._confirmed == self.focus_token():
+                count("focus.reused")
+                return
         self._confirmed = None
         if adapter is None:
             adapter = self.ensure_adapter()

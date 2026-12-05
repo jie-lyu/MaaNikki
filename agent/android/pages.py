@@ -124,7 +124,7 @@ class SharedText:
 
 def frame_recognizer(recognize):
     """``recognize`` for one frame, with each (node, override) recognised once (later calls get the first call's
-    result, None included: the frame and the node are the same) and the SHARED_TEXT nodes, asked without an
+    result when it ran and hit or read something: kept) and the SHARED_TEXT nodes, asked without an
     override, answered from one OCR of FORBIDDEN whose ``expected`` is SHARED_EXPECTED: each node gets
     exactly the rows its own pattern keeps (re.search, the way MaaFramework's ``expected`` matches), in the shared
     read's order. A row the shared read kept that none of the patterns matches here, or a row holding a line break
@@ -136,41 +136,54 @@ def frame_recognizer(recognize):
     A call with ``image`` (an image made from the frame, account.py) is passed through, never cached."""
     seen = {}
 
+    def kept(result) -> bool:
+        """Whether ``result`` may answer a repeat on this frame: it ran and hit, or read something (all_results). A
+        miss with no raw result at all may be a failed inference, and a check that could not run (None) may run next
+        time: a repeat of either is recognised again, as before (e.g. the shop's deliberate second price check:
+        Codex p7-confirm r3, finding 1)."""
+        return result is not None and (bool(getattr(result, "hit", False))
+                                       or bool(list(getattr(result, "all_results", None) or [])))
+
     def shared():
-        if "shared" not in seen:
-            result = recognize(FORBIDDEN, {"expected": SHARED_EXPECTED})
+        if "shared" in seen:
+            return seen["shared"]
+        result = recognize(FORBIDDEN, {"expected": SHARED_EXPECTED})
+        if result is None:
+            return None  # not kept: a later ask reads again
+        rows = [row for row in _rows(result) if row is not None] if getattr(result, "hit", False) else []
+        texts = [str(getattr(row, "text", "") or "") for row in rows]
+        if not kept(result):
+            # No row read at all: the inference may have failed (MaaFramework then misses with no rows), and one
+            # failed read must not clear every guard at once (Codex p7-confirm r2, finding 2).
+            rows = "alone"
+        elif any(LINE_BREAKS.search(text) for text in texts) or \
+                not all(any(re.search(pattern, text) for pattern in SHARED_TEXT.values()) for text in texts):
             rows = None
-            if result is not None:
-                rows = [row for row in _rows(result) if row is not None] if getattr(result, "hit", False) else []
-                if not rows and not list(getattr(result, "all_results", None) or []):
-                    # No row read at all: the inference may have failed (MaaFramework then misses with no rows), and
-                    # one failed read must not clear every guard at once (Codex p7-confirm r2, finding 2).
-                    seen["shared"] = "alone"
-                    return "alone"
-                texts = [str(getattr(row, "text", "") or "") for row in rows]
-                if any(LINE_BREAKS.search(text) for text in texts) or \
-                        not all(any(re.search(pattern, text) for pattern in SHARED_TEXT.values()) for text in texts):
-                    rows = None
-                elif len({_origin(row) for row in rows}) != len(rows):
-                    rows = "alone"
-            seen["shared"] = rows
-        return seen["shared"]
+        elif len({_origin(row) for row in rows}) != len(rows):
+            rows = "alone"
+        seen["shared"] = rows
+        return rows
 
     def recognize_once(node, override=None, image=None):
         if image is not None:
             return recognize(node, override, image=image)
         key = (node, json.dumps(override, sort_keys=True, ensure_ascii=False, default=repr) if override else None)
-        if key not in seen:
-            if override is None and node in SHARED_TEXT:
-                rows = shared()
-                if rows == "alone":
-                    seen[key] = recognize(node)
-                else:
-                    seen[key] = None if rows is None else SharedText(
-                        [row for row in rows if re.search(SHARED_TEXT[node], str(getattr(row, "text", "") or ""))])
+        if key in seen:
+            return seen[key]
+        if override is None and node in SHARED_TEXT:
+            rows = shared()
+            if rows == "alone":
+                result = recognize(node)
+            elif rows is None:
+                result = None
             else:
-                seen[key] = recognize(node, override) if override else recognize(node)
-        return seen[key]
+                result = SharedText([row for row in rows
+                                     if re.search(SHARED_TEXT[node], str(getattr(row, "text", "") or ""))])
+        else:
+            result = recognize(node, override) if override else recognize(node)
+        if isinstance(result, SharedText) or kept(result):
+            seen[key] = result
+        return result
     return recognize_once
 
 

@@ -1281,10 +1281,10 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         self.assertEqual(readings, [True])
         rt.context.run_action_direct.assert_not_called()
 
-    def test_a_taps_waits_read_and_only_its_input_gates_are_reused(self):
-        # AndroidRuntime.action's first wait and _dispatch_touch's read (focus may have left and come back since the
-        # confirming capture, or since the action's first wait: Codex p7-confirm r1, r2); the input gates right after
-        # the first one repeat it and ask for reuse; the device focus read under the input lock is always taken.
+    def test_a_taps_waits_all_read_and_its_last_focus_read_is_fresh(self):
+        # Focus may leave and come back while the confirming frame is recognised and the tap is reserved (Codex
+        # p7-confirm r1-r3): none of AndroidRuntime.action's or _dispatch_touch's waits reuses an earlier one, and
+        # the device focus read under the input lock is always taken.
         rt = self.tap_runtime()
         readings = []
         rt._device_target.foreground = lambda: (readings.append(self.state.lock._is_owned()), True)[1]
@@ -1293,7 +1293,7 @@ class NoKeyboardOrMouseTests(FreshAndroidState):
         with android_run(), patch("android.runtime.active_session", return_value=None):
             self.assertTrue(rt.action("Click", target=[100, 200, 40, 20], source_frame=self.frame, _not_after=LATER))
         self.assertEqual(rt.check_focus.call_args_list, [call(), call()])  # action's first, the dispatch's
-        self.assertEqual(gate.check.call_args_list, [call(reuse=True), call(reuse=True)])
+        self.assertEqual(gate.check.call_args_list, [call(), call()])
         self.assertEqual(readings, [True])
         rt.context.run_action_direct.assert_called_once()
 
@@ -1505,6 +1505,19 @@ class SessionWaitReuseTests(FreshAndroidState):
                 self.reads(lambda: self.session.wait(self.inputs))
                 self.inputs.target.exists, self.inputs.foreground = originals
                 self.assertTrue(self.reads(lambda: self.session.wait(self.inputs, reuse=True)))
+
+    def test_a_stop_is_checked_before_the_reuse_comparison(self):
+        from android.session import TaskStopped
+        self.reads(lambda: self.session.wait(self.inputs))
+
+        def stopping():
+            self.state.completed_capture()  # whatever completes while the stop is polled
+            return False
+        self.session.stopped = stopping
+        self.assertTrue(self.reads(lambda: self.session.wait(self.inputs, reuse=True)))
+        self.session.stopped = lambda: True
+        with android_run(), self.assertRaises(TaskStopped):
+            self.session.wait(self.inputs, reuse=True)
 
     def test_a_reused_wait_still_stops(self):
         from android.session import TaskStopped
