@@ -323,6 +323,46 @@ class MailboxTests(unittest.TestCase):
                 self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})  # sent: kept
                 self.assertFalse(any("领取了邮件附件" in line for line in rt.logs), rt.logs)
 
+    def test_the_layer_close_needs_the_plain_layer_on_both_of_its_tap_frames(self):
+        # Codex p7-mailfit r1, findings 1 and 2: each veto on the confirming frame of the close alone.
+        from android import redeem
+        lit = self.mail("enabled")
+        strip = np.zeros((720, 1280, 3), np.uint8)
+        x, y, w, h = redeem.STRIP
+        strip[y:y + h, x:x + w] = 255
+        cases = {
+            "a popup close mark": (self.LAYER[0], {**self.LAYER[1], actions.MODAL_CLOSE: hit([900, 150, 40, 40])}),
+            "the duplicate-login check not run": (self.LAYER[0], {**self.LAYER[1], actions.DUPLICATE_LOGIN: None}),
+            "one glyph at the point": (self.LAYER[0], {**self.LAYER[1],
+                                                       actions.PAGE_TITLE: hit([590, 690, 18, 20], "前")}),
+            "the input strip": (self.LAYER[0], self.LAYER[1], strip),
+        }
+        for name, confirming in cases.items():
+            with self.subTest(name):
+                if hasattr(self, "root"):
+                    del self.root
+                result, rt = self.lit_run([lit] * 4 + [self.LAYER, self.LAYER, confirming, self.mail("disabled")])
+                self.assertFalse(result)
+                self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])  # no close
+                self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], rt.served[-1][0])
+                self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    def test_a_focus_change_after_the_claim_closes_nothing_and_reports_no_success(self):
+        # Codex p7-mailfit r1, finding 3: the claim's account binding is carried through the close and the report.
+        from android import account
+        flipped = []
+        binding = Mock(spec=account.Binding, key=KEY)
+        binding.valid.side_effect = lambda rt: not flipped
+
+        def flip(target):
+            if tuple(target) == self.CLAIM:
+                flipped.append(True)
+        result, rt = self.lit_run(self.claimed_frames(), told=binding, on_click=flip)
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])
+        self.assertFalse(any("领取了邮件附件" in line for line in rt.logs), rt.logs)
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
     def test_a_claim_recorded_and_not_seen_to_land_is_not_tapped_again(self):
         self.stopped_claim()
         result, rt = self.lit_run([self.mail("enabled")] * 7)

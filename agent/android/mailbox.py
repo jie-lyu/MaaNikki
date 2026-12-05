@@ -281,6 +281,8 @@ def run(rt) -> bool:
         clear_landed(rt, told)
         if is_stopped(rt):
             return False
+        if claimed == "claimed" and not told.valid(rt):  # the claim's account must still hold when it is reported
+            return fail(rt, "领取之后焦点变过，没法确认还是同一个账号，领取记录先留着")
         # Only now: after the way back and the record (Codex p7-mail r2, finding 3).
         rt.log("邮箱领取：领取了邮件附件（点了一次「领取全部」，关掉了奖励层）。" if claimed == "claimed"
                else "邮箱没有可领取的附件。")
@@ -378,28 +380,47 @@ def claim_ready(rt, binding):
 
 
 def is_claim_layer(screen, recognize) -> bool:
-    """The 「恭喜获得」 layer after the claim: its title and bottom hint read, not the quit dialog (redeem.is_reward_layer;
-    on the device run's four frames of it the screen reads unknown, the mail page dimmed beneath)."""
-    return redeem.is_reward_layer(screen, recognize)
+    """The 「恭喜获得」 layer after the claim, positively: the screen unrecognised (no page, HUD, modal or quit dialog),
+    the 「重复登录提醒」, quit-title, 取消 and modal-close checks all ran and found nothing, and the layer's title and its
+    bottom hint are read in their places. The mail page beneath is dimmed past reading on the device run's frames (its
+    title read 「解①」, 「邮件 4V300①」 or nothing), so it is no landmark; the layer is only accepted right after the claim
+    tap from the mail page (close_claim_layer), never at the start (Codex p7-mailfit r1, finding 1)."""
+    if screen is None or screen.kind != "unknown":
+        return False
+    if actions.duplicate_login(recognize) is not False:
+        return False
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return False
+    return actions._hit(recognize(LAYER_TITLE)) and actions._hit(recognize(LAYER_HINT))
 
 
-def close_claim_layer(rt) -> bool:
+def blank_at_point(recognize) -> bool:
+    """Nothing at all read around redeem.DISMISS_POINT (redeem.DISMISS_CLEAR; the check ran): no row of any length
+    (the device run's six layer frames read none there; Codex p7-mailfit r1, finding 2)."""
+    result = recognize(actions.PAGE_TITLE, {"roi": list(redeem.DISMISS_CLEAR), "expected": ".+"})
+    return result is not None and not (getattr(result, "hit", False) and any(
+        str(getattr(row, "text", "") or "").strip() for row in pages._rows(result) if row is not None))
+
+
+def close_claim_layer(rt, told) -> bool:
     """After the claim tap: the 「恭喜获得」 layer waited for (the mail page still showing, or nothing recognised, in
-    between; LAYER_WAIT), closed with one tap at redeem.DISMISS_POINT (pages.tap_on_layer: the layer recognised and no
-    text around the point on both tap frames, no second attempt), then the mail page waited for (the layer still
-    showing, or nothing recognised, in between; AFTER_DISMISS_WAIT): True when that page reads 领取全部 grey. Anything
-    else (another screen, the layer staying, the button not grey) stops with that frame (FrameMismatch or Stop; the
-    claim record is kept)."""
+    between; LAYER_WAIT), closed with one tap at redeem.DISMISS_POINT (pages.tap_on_layer, on both tap frames: the
+    layer (is_claim_layer), nothing read around the point (blank_at_point), no input strip (redeem.strip_open) and
+    the account told at the start still holding; no second attempt), then the mail page waited for (the layer still
+    showing, or nothing recognised, in between; AFTER_DISMISS_WAIT): True when that page reads 领取全部 grey and the
+    account still holds. Anything else (another screen, the layer staying, the button not grey, a focus change since
+    the account was told) stops with that frame (FrameMismatch or Stop; the claim record is kept)."""
     found = pages.wait_screen(rt, "点了「领取全部」之后等奖励层", lambda s, f, r: is_claim_layer(s, r),
                               lambda s, f, r: mail_page(s), LAYER_WAIT)
-    if found is None:
-        return False
-    if is_stopped(rt):
+    if found is None or is_stopped(rt):
         return False
 
     def accept(screen, recognize):
-        return is_claim_layer(screen, recognize) and redeem.blank_at_dismiss(recognize)
-    if not pages.tap_on_layer(rt, "领取邮件附件后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT):
+        return is_claim_layer(screen, recognize) and blank_at_point(recognize) and told.valid(rt)
+    if not pages.tap_on_layer(rt, "领取邮件附件后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+                              verify=lambda frame: not redeem.strip_open(frame)):
         return False
     if is_stopped(rt):
         return False
@@ -409,6 +430,8 @@ def close_claim_layer(rt) -> bool:
         lambda s, f, r: is_claim_layer(s, r), AFTER_DISMISS_WAIT)
     if back is None:
         return False
+    if not told.valid(rt):
+        raise Stop("领取之后焦点变过，没法确认还是同一个账号，没有再点", [back[1]])
     if button_state(back[1])[0] != "disabled":
         raise Stop("关掉奖励层后「领取全部」不是灰的，没有再点", [back[1]])
     return True
@@ -448,7 +471,7 @@ def claim_all(rt, frame, told, title) -> bool:
         return False
     if is_stopped(rt):
         return False
-    return close_claim_layer(rt) and not is_stopped(rt)
+    return close_claim_layer(rt, told) and not is_stopped(rt)
 
 
 def claim(rt, told):
