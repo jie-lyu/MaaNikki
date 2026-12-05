@@ -10,8 +10,8 @@
 //! that instance cannot reconnect, change controller or be destroyed).
 //!
 //! The preview narrows the state space by refusing instead of handling every timing: one Android instance at a time;
-//! whole batches only, of the eight public `MaaNikki_Android_*` entries, never appended to and never with options
-//! (every task's pipeline override is "{}"); while busy (finishing included) no reconnect, controller change,
+//! whole batches only, of the eight public `MaaNikki_Android_*` entries, never appended to, and with no option but the
+//! Android tasks' own on/off switches (android_override: every other part of an override is dropped); while busy (finishing included) no reconnect, controller change,
 //! disconnect, instance or resource destruction, resource load, screencap or direct click; after a stop the next start
 //! is refused until the agent child has exited and `owner.lock` is free.
 //!
@@ -71,8 +71,14 @@ pub const AGENT_EXEC: &str = "./python/python.exe";
 pub const AGENT_SCRIPT: &str = "./agent/main.py";
 /// The resource layers a run loads, in order, from the install directory.
 pub const RESOURCE_LAYERS: [&str; 2] = ["resource", "resource_android"];
-/// Every task's pipeline override on Android (no options; an override could swap the entry's action or chain nodes).
+/// A task's pipeline override on Android when it carries no Android option: nothing (an override could swap the
+/// entry's action or chain nodes, so a request's override is never posted as it came).
 pub const PIPELINE_OVERRIDE: &str = "{}";
+/// The Android task options (build/android/interface-overlay.json `option`): per entry, the option nodes (DirectHit,
+/// DoNothing, in no node's `next`; resource_android/pipeline/android_options.json) whose `enabled` flag a request may
+/// set. The agent reads the flag (agent/android/options.py); every option defaults to off. Nothing else of a request's
+/// override is ever posted (android_override).
+pub const OPTION_NODES: [(&str, &str); 1] = [("MaaNikki_Android_Dig", "MaaNikki_Android_DigRepeat")];
 
 /// What a cancelled start returns (the shared flow's marker; the frontend shows no error for it).
 const CANCELLED: &str = "MXU_PRE_ACTION_CANCELLED";
@@ -861,8 +867,8 @@ pub fn pin_adb_methods(config: ControllerConfig) -> ControllerConfig {
 
 /// The checks that need no state: a whole, non-empty batch of public Android entries, each from the task list with
 /// a unique entry id (the run ends by entry ids), submitted for the nikki_android Adb controller (PI_CONTROLLER).
-/// The agent configuration, cwd and options of the request are not looked at: the slot launches its own agent and
-/// posts every task with "{}".
+/// The agent configuration and cwd of the request are not looked at: the slot launches its own agent and posts every
+/// task with its Android options only (android_override).
 pub(crate) fn batch_refusal(
     tasks: &[TaskConfig],
     pi_envs: Option<&HashMap<String, String>>,
@@ -919,17 +925,52 @@ pub(crate) fn agent_launch(install_dir: &Path) -> AgentLaunch {
     }
 }
 
-/// A notice when the request carried options: they are not applied on Android.
-fn override_notice(entry: &str, pipeline_override: &str) -> Option<String> {
-    let empty = match serde_json::from_str::<serde_json::Value>(pipeline_override.trim()) {
-        Ok(serde_json::Value::Null) => true,
-        Ok(serde_json::Value::Object(map)) => map.is_empty(),
+/// What the slot posts for one task: the request's override reduced to the entry's Android options (OPTION_NODES),
+/// each only as `{"enabled": true|false}` (a node given twice: the later one, as the client's override array merges),
+/// and whether anything else was dropped. The posted override is PIPELINE_OVERRIDE when no Android option is kept. A
+/// value of any other shape (another field, a non-boolean, a nested object) is dropped, so an option can never be
+/// set to anything but on or off and no other node can ever be changed.
+pub(crate) fn android_override(entry: &str, pipeline_override: &str) -> (String, bool) {
+    let text = pipeline_override.trim();
+    let parts: Vec<serde_json::Map<String, serde_json::Value>> = match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Null) => Vec::new(),
+        Ok(serde_json::Value::Object(map)) => vec![map],
         Ok(serde_json::Value::Array(items)) => {
-            items.iter().all(|item| item.as_object().is_some_and(|m| m.is_empty()))
+            let mut parts = Vec::new();
+            for item in items {
+                match item {
+                    serde_json::Value::Object(map) => parts.push(map),
+                    _ => return (PIPELINE_OVERRIDE.to_string(), true),
+                }
+            }
+            parts
         }
-        _ => pipeline_override.trim().is_empty(),
+        _ => return (PIPELINE_OVERRIDE.to_string(), !text.is_empty()),
     };
-    (!empty).then(|| format!("安卓模拟器上暂不应用任务选项，{} 按默认设置运行。", entry))
+    let mut kept = serde_json::Map::new();
+    let mut dropped = false;
+    for (node, value) in parts.into_iter().flatten() {
+        let allowed = OPTION_NODES.iter().any(|(e, n)| *e == entry && *n == node);
+        let flag = value.as_object().filter(|fields| fields.len() == 1).and_then(|fields| fields.get("enabled"));
+        match (allowed, flag) {
+            (true, Some(serde_json::Value::Bool(on))) => {
+                kept.insert(node, serde_json::json!({ "enabled": *on }));
+            }
+            _ => dropped = true,
+        }
+    }
+    let posted = if kept.is_empty() {
+        PIPELINE_OVERRIDE.to_string()
+    } else {
+        serde_json::Value::Object(kept).to_string()
+    };
+    (posted, dropped)
+}
+
+/// A notice when the request carried more than the entry's Android options: the rest is not applied on Android.
+fn override_notice(entry: &str, pipeline_override: &str) -> Option<String> {
+    let (_, dropped) = android_override(entry, pipeline_override);
+    dropped.then(|| format!("安卓模拟器上只应用安卓任务自己的选项，{} 的其他设置按默认运行。", entry))
 }
 
 /// start_tasks_impl diverts an Adb instance's start here. The claim is taken synchronously, before any wait, so a stop
@@ -1107,7 +1148,8 @@ fn post_tasks(instance: &mut InstanceRuntime, tasker: &Tasker, tasks: &[TaskConf
     let mut posted = Vec::new();
     for task in tasks {
         let Some(selected_id) = task.selected_task_id.clone() else { continue };
-        match tasker.post_task(&task.entry, PIPELINE_OVERRIDE) {
+        let (pipeline_override, _dropped) = android_override(&task.entry, &task.pipeline_override);
+        match tasker.post_task(&task.entry, &pipeline_override) {
             // An invalid id (0: the framework refused the post, e.g. the emulator went away) counts as not posted.
             Ok(job) if job.id <= 0 => {
                 warn!("[android_run] posting {} returned the invalid task id {}", task.entry, job.id);

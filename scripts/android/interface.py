@@ -13,10 +13,13 @@ docs/android-on-upstream-design.md 3.4. The synthesis:
 2. every upstream task (and pretask) without a ``controller`` field, or with an empty one (the client treats an
    empty list as unrestricted: client/src/stores/helpers.ts isNameAllowed), gets ``["nikki_windows", "nikki_macos"]``,
    so no desktop task is offered under nikki_android;
-3. the overlay's controller and tasks are appended (a name that clashes with upstream's is refused).
+3. the overlay's controller and tasks are appended and its options added (a name that clashes with upstream's is
+   refused).
 
 The same inputs give the same bytes (render()). No Android task reads a desktop option: each is limited to
-nikki_android and has no option of its own. The files are read as the client reads them (JSONC: comments and trailing
+nikki_android and names only the overlay's own options, each limited to nikki_android too (the client's Android slot
+posts nothing of an option but the on/off switches it lists: client/src-tauri/src/commands/android_run.rs
+OPTION_NODES). The files are read as the client reads them (JSONC: comments and trailing
 commas allowed, client/src/utils/jsonc.ts); --out never names one of the inputs.
 """
 from __future__ import annotations
@@ -150,19 +153,32 @@ def restrict_upstream_tasks(interface: dict) -> dict:
 
 
 def apply_android_overlay(interface: dict, overlay: dict) -> dict:
-    """The overlay's controllers and tasks appended; a controller or task name upstream already uses is refused, and
-    every overlay task must be limited to nikki_android alone."""
+    """The overlay's controllers and tasks appended and its options added; a controller, task or option name upstream
+    already uses is refused, every overlay task and option must be limited to nikki_android alone, and an overlay task
+    may name only the overlay's own options (no Android task reads a desktop option)."""
     result = copy.deepcopy(interface)
     for key in ("controller", "task"):
         taken = {item["name"] for item in result.get(key, [])}
         clashes = sorted(item["name"] for item in overlay[key] if item["name"] in taken)
         if clashes:
             raise ValueError(f"overlay {key} names already in interface.json: {clashes}")
+    options = overlay.get("option", {})
+    clashes = sorted(name for name in options if name in result.get("option", {}))
+    if clashes:
+        raise ValueError(f"overlay option names already in interface.json: {clashes}")
+    for name, option in options.items():
+        if option.get("controller") != [ANDROID_CONTROLLER]:
+            raise ValueError(f"overlay option {name} must be limited to [{ANDROID_CONTROLLER!r}]")
     for task in overlay["task"]:
         if task.get("controller") != [ANDROID_CONTROLLER]:
             raise ValueError(f"overlay task {task['name']} must be limited to [{ANDROID_CONTROLLER!r}]")
+        foreign = sorted(name for name in task.get("option", []) if name not in options)
+        if foreign:
+            raise ValueError(f"overlay task {task['name']} names options the overlay does not define: {foreign}")
     result["controller"] = [*result["controller"], *copy.deepcopy(overlay["controller"])]
     result["task"] = [*result.get("task", []), *copy.deepcopy(overlay["task"])]
+    if options:
+        result["option"] = {**result.get("option", {}), **copy.deepcopy(options)}
     return result
 
 

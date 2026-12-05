@@ -1,0 +1,9 @@
+{
+  "MaaNikki_Android_DigRepeat": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  }
+}

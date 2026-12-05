@@ -340,7 +340,9 @@ fn a_start_cannot_take_a_request_cwd_executable_or_agent() {
     for absent in ["cwd", "agent_configs", "AgentConfig", "controller_info"] {
         assert!(!signature.contains(absent), "{}", absent);
     }
-    assert!(source.contains("tasker.post_task(&task.entry, PIPELINE_OVERRIDE)"));
+    assert!(source.contains("let (pipeline_override, _dropped) = android_override(&task.entry, &task.pipeline_override);"));
+    assert!(source.contains("tasker.post_task(&task.entry, &pipeline_override)"));
+    assert_eq!(source.matches("post_task(").count(), 1);
     assert_eq!(PIPELINE_OVERRIDE, "{}");
     let maa_agent = include_str!("../maa_agent.rs");
     let call = &maa_agent[maa_agent.find("return super::android_run::start(").unwrap()..];
@@ -445,6 +447,105 @@ fn options_are_not_applied_and_say_so() {
     assert_eq!(override_notice("MaaNikki_Android_Check", "[{}, {}]"), None);
     assert_eq!(override_notice("MaaNikki_Android_Check", ""), None);
     assert!(override_notice("MaaNikki_Android_Check", r#"{"MaaNikki_Android_Check":{"next":["X"]}}"#).is_some());
+}
+
+const DIG: &str = "MaaNikki_Android_Dig";
+const REPEAT: &str = "MaaNikki_Android_DigRepeat";
+
+#[test]
+fn only_an_entrys_own_switch_is_posted() {
+    let on = r#"{"MaaNikki_Android_DigRepeat":{"enabled":true}}"#;
+    let off = r#"{"MaaNikki_Android_DigRepeat":{"enabled":false}}"#;
+    // The client's shape: an array of override objects, merged in order (the later one wins).
+    assert_eq!(android_override(DIG, &format!("[{}]", on)), (on.to_string(), false));
+    assert_eq!(android_override(DIG, off), (off.to_string(), false));
+    assert_eq!(android_override(DIG, &format!("[{}, {}]", on, off)), (off.to_string(), false));
+    assert_eq!(android_override(DIG, &format!("[{}, {}]", off, on)), (on.to_string(), false));
+    // Upstream's global options ride along on every task: dropped, the switch kept.
+    let global = r#"{"MaaNikki_AutoAdjustResolution":{"custom_action_param":{"value":true}}}"#;
+    assert_eq!(android_override(DIG, &format!("[{}, {}]", global, on)), (on.to_string(), true));
+    assert_eq!(android_override(DIG, global), (PIPELINE_OVERRIDE.to_string(), true));
+    assert!(override_notice(DIG, &format!("[{}, {}]", global, on)).is_some());
+    assert_eq!(override_notice(DIG, on), None);
+    assert_eq!(android_override(DIG, "[]"), (PIPELINE_OVERRIDE.to_string(), false));
+    assert_eq!(android_override(DIG, "null"), (PIPELINE_OVERRIDE.to_string(), false));
+}
+
+#[test]
+fn a_switch_of_another_shape_or_entry_is_dropped() {
+    for value in [
+        r#"{"enabled":"true"}"#,
+        r#"{"enabled":1}"#,
+        r#"{"enabled":null}"#,
+        r#"{"enabled":true,"next":["MaaNikki_Android_Check"]}"#,
+        r#"{"enabled":true,"action":"Click"}"#,
+        r#"{"next":["X"]}"#,
+        r#"{}"#,
+        r#"true"#,
+        r#"[{"enabled":true}]"#,
+    ] {
+        let raw = format!(r#"{{"{}":{}}}"#, REPEAT, value);
+        assert_eq!(android_override(DIG, &raw), (PIPELINE_OVERRIDE.to_string(), true), "{}", value);
+    }
+    // The switch on another entry, another node on the entry, the entry node itself.
+    let on = r#"{"MaaNikki_Android_DigRepeat":{"enabled":true}}"#;
+    assert_eq!(android_override("MaaNikki_Android_Mailbox", on), (PIPELINE_OVERRIDE.to_string(), true));
+    for node in ["MaaNikki_Android_Dig", "MaaNikki_Android_MenuDig", "MaaNikki_Dig_Again"] {
+        let raw = format!(r#"{{"{}":{{"enabled":true}}}}"#, node);
+        assert_eq!(android_override(DIG, &raw), (PIPELINE_OVERRIDE.to_string(), true), "{}", node);
+    }
+    // Not an object or an array of objects, or not JSON: nothing posted.
+    for raw in [r#"[1]"#, r#"[{"MaaNikki_Android_DigRepeat":{"enabled":true}}, 2]"#, r#""x""#, "{", "nonsense"] {
+        assert_eq!(android_override(DIG, raw), (PIPELINE_OVERRIDE.to_string(), true), "{}", raw);
+    }
+}
+
+#[test]
+fn every_switch_node_is_an_inert_android_node_and_an_overlay_option() {
+    // Each OPTION_NODES node: in resource_android/pipeline/android_options.json, DirectHit and DoNothing, off by
+    // default, in no node's next or on_error; each entry a public one; the overlay's option of that task sets exactly
+    // that node's `enabled`, and its default case is off.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |p: &str| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap()
+    };
+    let options = read("resource_android/pipeline/android_options.json");
+    let overlay = read("build/android/interface-overlay.json");
+    let mut referenced = String::new();
+    for entry in std::fs::read_dir(root.join("resource_android/pipeline")).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for (_, node) in value.as_object().unwrap() {
+            for key in ["next", "on_error"] {
+                referenced.push_str(&node.get(key).map(|v| v.to_string()).unwrap_or_default());
+            }
+        }
+    }
+    for (entry, node) in OPTION_NODES {
+        assert!(PUBLIC_ENTRIES.contains(&entry), "{}", entry);
+        let data = &options[node];
+        assert_eq!(data["recognition"], "DirectHit", "{}", node);
+        assert_eq!(data["action"], "DoNothing", "{}", node);
+        assert_eq!(data["enabled"], false, "{}", node);
+        assert!(!referenced.contains(&format!("\"{}\"", node)), "{}", node);
+        let task = overlay["task"].as_array().unwrap().iter().find(|t| t["entry"] == entry).unwrap();
+        let names = task["option"].as_array().unwrap();
+        let mut found = false;
+        for name in names {
+            let option = &overlay["option"][name.as_str().unwrap()];
+            for case in option["cases"].as_array().unwrap() {
+                let posted = android_override(entry, &case["pipeline_override"].to_string());
+                assert!(!posted.1, "{} {}", name, case);
+                if posted.0.contains(node) {
+                    found = true;
+                }
+            }
+            let default = option["default_case"].as_str().unwrap();
+            let case = option["cases"].as_array().unwrap().iter().find(|c| c["name"] == default).unwrap();
+            assert_eq!(case["pipeline_override"][node]["enabled"], false, "{}", name);
+        }
+        assert!(found, "{}", node);
+    }
 }
 
 #[test]

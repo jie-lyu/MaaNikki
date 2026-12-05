@@ -78,8 +78,34 @@ class InterfaceTests(unittest.TestCase):
                 self.assertIs(task["default_check"], False)
                 self.assertTrue(task["label"].endswith("（预览）"))
                 self.assertTrue(task["description"])
-                self.assertNotIn("option", task)  # no desktop option reaches an Android task
+                # No desktop option reaches an Android task: only the overlay's own, each limited to nikki_android.
+                overlay_options = android_interface.read_json(android_interface.ANDROID_OVERLAY).get("option", {})
+                for name in task.get("option", []):
+                    self.assertIn(name, overlay_options)
+                    self.assertEqual(result["option"][name], overlay_options[name])
+                    self.assertEqual(result["option"][name]["controller"], [ANDROID])
                 self.assertNotIn("pipeline_override", task)
+        # Upstream's own options are all still there, unchanged.
+        upstream = android_interface.expand_imports(repository)
+        for name, option in upstream.get("option", {}).items():
+            self.assertEqual(result["option"][name], option)
+
+    def test_overlay_options_are_android_only_and_never_clash(self):
+        base = {"controller": [{"name": "nikki_windows"}], "task": [], "option": {"Up": {"cases": []}}}
+        option = {"type": "switch", "controller": [ANDROID], "cases": [], "default_case": "No"}
+        task = {"name": "t", "entry": "E", "controller": [ANDROID], "option": ["Own"]}
+        good = {"controller": [{"name": ANDROID}], "task": [task], "option": {"Own": option}}
+        merged = android_interface.apply_android_overlay(base, good)
+        self.assertEqual(merged["option"], {"Up": {"cases": []}, "Own": option})
+        for overlay in (
+            {**good, "option": {"Up": option, "Own": option}},  # clashes with upstream's
+            {**good, "option": {"Own": {**option, "controller": ["nikki_windows"]}}},
+            {**good, "option": {"Own": {k: v for k, v in option.items() if k != "controller"}}},
+            {**good, "task": [{**task, "option": ["Up"]}]},  # a desktop option on an Android task
+            {**good, "task": [{**task, "option": ["Missing"]}]},
+        ):
+            with self.assertRaises(ValueError):
+                android_interface.apply_android_overlay(base, overlay)
 
     def test_no_upstream_task_is_offered_under_the_android_controller(self):
         self.check_no_upstream_task_offered(android_interface.android_interface(), upstream_tasks())
