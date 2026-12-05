@@ -21,6 +21,8 @@ import numpy as np  # noqa: E402
 from android import actions, mailbox, pages  # noqa: E402
 from android.actions import Screen  # noqa: E402
 
+KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
+
 
 def hit(box, text=""):
     return SimpleNamespace(hit=True, box=box, best_result=SimpleNamespace(text=text, box=box))
@@ -220,11 +222,34 @@ class MailboxTests(unittest.TestCase):
     def menu(self):
         return page("美鸭梨"), self.MENU_NODES
 
-    def play(self, frames):
+    def play(self, frames, told="binding", on_click=None):
+        """mailbox.run on ``frames``; ``told``: what the account check at the start gives (a Binding by default);
+        the data folder is a fresh temporary one (self.root), kept across plays of one test."""
+        from android import account
+        if not hasattr(self, "root"):
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            self.root = Path(folder.name)
+        if told == "binding":
+            told = account.Binding(KEY, np.zeros((1, 1, 3), np.uint8))
         self.rt = rt = Rt(frames)
-        with scripted(rt), patch("android.device.android_user_stop", return_value=False):
+        if on_click is not None:
+            original = rt.action
+
+            def action(name, target, source_frame, **fields):
+                on_click(target)
+                return original(name, target, source_frame, **fields)
+            rt.action = action
+        with scripted(rt), patch("android.device.android_user_stop", return_value=False), \
+                patch.object(mailbox, "tell_account", return_value=told), \
+                patch.object(mailbox, "data_root", return_value=self.root), \
+                patch.object(mailbox, "sent_inputs", side_effect=lambda: len(rt.clicks)):
             result = mailbox.run(rt)
         return result, rt
+
+    def pending(self):
+        from android import account
+        return mailbox.PendingClaim(self.root, account.Binding(KEY, None))
 
     def taps(self, rt):
         return [tuple(target) for _name, target in rt.clicks]
@@ -239,16 +264,93 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
         self.assertIn("邮箱没有可领取的附件。", rt.logs)
 
-    def test_a_lit_looking_button_stops_unverified_with_nothing_tapped(self):
-        # Codex refit review round 1, finding 1: game 3.0 has shown only the grey button. The inferred lit face (at
-        # least ENABLED_GOLD gold) is not tapped: the task stops on that frame (saved), with no way back, so that the
-        # next device run surveys it.
+    CLAIM = (311, 650, 132, 41)  # 领取全部's label box: the claim tap's target
+
+    def lit_run(self, mail_frames, **kwargs):
+        """The duck, the envelope, then ``mail_frames`` (the mail page waited for, read, and the claim's two tap
+        frames, then whatever follows)."""
+        return self.play(DUCK + [self.menu(), self.menu(), self.menu()] + list(mail_frames), **kwargs)
+
+    def test_a_lit_button_is_claimed_once_with_the_record_written_first_then_the_task_stops(self):
         lit = self.mail("enabled")
-        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), lit, lit, self.mail("disabled")])
+        seen = []
+        result, rt = self.lit_run([lit] * 4 + [lit, lit, lit],
+                                  on_click=lambda target: seen.append((tuple(target), set(self.pending().keys()))))
+        self.assertFalse(result)  # unfinished by design: what follows the tap was never seen on 3.0
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])  # one claim, no way back
+        self.assertEqual(seen[-1], (self.CLAIM, {mailbox.CLAIM_KEY}))  # the record was there before the tap
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})  # kept after a sent tap
+        after = [c.args[0] for c in rt.diagnostic.call_args_list if c.args[0].startswith("android_mailbox_after_claim")]
+        self.assertEqual(len(after), len(mailbox.AFTER_CLAIM_GAPS))
+        self.assertTrue(any("已点了一次「领取全部」" in line and "本项未完成" in line for line in rt.logs), rt.logs)
+
+    def test_a_claim_recorded_and_not_seen_to_land_is_not_tapped_again(self):
+        self.lit_run([self.mail("enabled")] * 7)
+        result, rt = self.lit_run([self.mail("enabled")] * 7)
         self.assertFalse(result)
-        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])  # the duck and the envelope only
-        self.assertIs(rt.diagnostic.call_args.kwargs["image"], lit[2])
-        self.assertTrue(any("还没有在游戏 3.0 上核对过" in line for line in rt.logs), rt.logs)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
+        self.assertTrue(any("之前点过一次「领取全部」" in line for line in rt.logs), rt.logs)
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    def test_a_grey_button_clears_a_recorded_claim(self):
+        self.lit_run([self.mail("enabled")] * 7)
+        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), self.mail("disabled"),
+                                self.mail("disabled"), self.mail("disabled"), self.mail("disabled"),
+                                self.mail("disabled"), self.menu(), self.menu(), self.menu(), (HUD, {})])
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.pending().keys(), set())
+
+    def test_no_claim_without_a_told_and_still_valid_account(self):
+        from android import account
+        frame = np.ones((1, 1, 3), np.uint8)
+        void = Mock(spec=account.Binding, key=KEY)
+        void.valid.return_value = False
+        for told, words in ((account.Unidentified("左下角没有读到 UID", [frame]), "认不出现在登录的是哪个游戏账号"),
+                            (void, "焦点变过")):
+            with self.subTest(words=words):
+                result, rt = self.lit_run([self.mail("enabled")] * 7, told=told)
+                self.assertFalse(result)
+                self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
+                self.assertTrue(any(words in line for line in rt.logs), rt.logs)
+                self.assertFalse(self.pending().path.exists())
+
+    def test_a_confirming_frame_that_is_not_lit_sends_nothing_and_takes_the_record_back(self):
+        lit, grey = self.mail("enabled"), self.mail("disabled")
+        result, rt = self.lit_run([lit, lit, lit, grey])
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], grey[2])  # the frame that did not agree
+        self.assertEqual(self.pending().keys(), set())  # nothing went down: taken back
+
+    def test_a_forbidden_label_near_the_button_face_or_a_reward_layer_refuses(self):
+        lit = self.mail("enabled")
+        near = (lit[0], {**self.MAIL_NODES, pages.FORBIDDEN: hit([250, 655, 30, 30], "删除已读")}, lit[2])
+        layer = (lit[0], {**self.MAIL_NODES, mailbox.LAYER_TITLE: hit([560, 80, 160, 40], "恭喜获得")}, lit[2])
+        for frames, words in (([lit, lit, near, near], "危险按钮"), ([lit, lit, layer, layer], "状态不对")):
+            with self.subTest(words=words):
+                result, rt = self.lit_run(frames)
+                self.assertFalse(result)
+                self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
+                self.assertTrue(any(words in line for line in rt.logs), rt.logs)
+                self.assertEqual(self.pending().keys(), set())
+
+    def test_a_record_that_cannot_be_written_sends_nothing(self):
+        from android.claim_records import RecordError
+        with patch.object(mailbox.PendingClaim, "mark", side_effect=RecordError(mailbox.PENDING_BROKEN)):
+            result, rt = self.lit_run([self.mail("enabled")] * 7)
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
+        self.assertTrue(any("读不出或写不进去" in line for line in rt.logs), rt.logs)
+
+    def test_a_stop_after_the_claim_tap_reports_nothing_more(self):
+        def stop(target):
+            if tuple(target) == self.CLAIM:
+                self.rt.stopped = True
+        result, rt = self.lit_run([self.mail("enabled")] * 7, on_click=stop)
+        self.assertFalse(result)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), self.CLAIM])
+        self.assertFalse(any("已点了一次" in line for line in rt.logs), rt.logs)
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})  # sent: kept
 
     def test_an_unexpected_screen_while_opening_the_menu_or_the_mail_stops_with_that_frame(self):
         for frames in (DUCK + [(HUD, {}), (page("设置"), ARROW), self.menu()],

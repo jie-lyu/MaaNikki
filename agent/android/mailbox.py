@@ -1,23 +1,28 @@
-"""邮件 (MaaNikki_Mailbox) on the Android client: check that the mail has nothing to claim (game 3.0: claims nothing yet).
+"""邮件 (MaaNikki_Mailbox) on the Android client: the mail's attachments, claimed with one 领取全部 tap (game 3.0).
 
-HUD -> 美鸭梨 menu (duck) -> 邮件 (envelope) -> 领取全部 grey: back to the HUD; any other face: stop, nothing
-tapped. Every tap goes through the
-named actions or pages.tap_on_page (decided and confirmed on fresh focus-confirmed frames, never next to 删除 or other
-forbidden words). The two delete buttons on the mail page are never tapped. What is verified on the device and what
-is inferred: see docs/android-support-plan.md (phase C).
+HUD (the game account told, nothing sent) -> 美鸭梨 menu (duck) -> 邮件 (envelope) ->
+- 领取全部 grey: nothing to claim, back to the HUD (a claim recorded for this account has landed: its record cleared);
+- 领取全部 lit (first seen on 3.0 on 2026-12-05, fitted from three saved frames): one tap for the account told at the
+  start, its per-account record written first; the frames after it are saved and the task stops there by design,
+  unfinished, because what follows the tap has not been seen on 3.0;
+- any other face: stop, nothing tapped.
+Every tap goes through the named actions or pages.tap_on_page (decided and confirmed on fresh focus-confirmed frames,
+never next to 删除 or other forbidden words). The delete buttons (删除已读) and a single mail's own buttons (领取, 前往,
+links) are never tapped. What is verified on the device and what is inferred: docs/android-support-plan.md.
 """
 from __future__ import annotations
 
 import cv2
 
-from android import actions, pages
+from android import actions, claim_records, pages
+from android.claim_records import RecordError
 
 MENU = "美鸭梨"
 MAIL = "邮件"
 MENU_MAIL = "MaaNikki_Android_MenuMail"
 CLAIM_ALL = "MaaNikki_Android_MailClaimAll"
-# The claim-all button's face in the 1280x720 frame. Disabled (observed on 2.11 and 3.0): grey, no gold. Enabled:
-# inferred from the two active buttons beside it (brown-gold, ~0.58 gold); never seen on the device, never tapped.
+# The claim-all button's face in the 1280x720 frame. Disabled (observed on 2.11 and 3.0): grey, no gold. Enabled
+# (3.0, 2026-12-05, three saved frames of one lit button: gold 0.76-0.79, grey 0.006-0.024): brown-gold.
 BUTTON_FACE = (285, 652, 190, 40)
 ENABLED_GOLD = .4
 DISABLED_GOLD, DISABLED_GRAY = .05, .8
@@ -33,6 +38,18 @@ def button_state(frame) -> tuple[str, float, float]:
     if gold <= DISABLED_GOLD and gray >= DISABLED_GRAY:
         return "disabled", gold, gray
     return "unknown", gold, gray
+
+
+# The shared 「恭喜获得」 layer's texts (android_monthly.json): no tap on a frame that shows them.
+LAYER_TITLE, LAYER_HINT = "MaaNikki_Android_RewardLayerTitle", "MaaNikki_Android_RewardLayerHint"
+# After the claim tap: frames saved this many seconds apart (the first right after the tap's own pause), then stop.
+AFTER_CLAIM_GAPS = (0, 1.5, 1.5)
+# Per game account (android.account.record_path): the claim tap sent and not yet seen to have landed (a later run that
+# reads 领取全部 grey clears it). Written right before the tap (RecordError: no tap).
+PENDING_NAME = "mail_pending.json"
+CLAIM_KEY = "claim_all"
+PENDING_BROKEN = ("邮箱检查的安卓领取记录（数据目录里的 config/android/accounts/<账号>/mail_pending.json）读不出或写不进去；"
+                  "确认游戏里的邮件附件已经领过之后，删掉这个文件就会重置")
 
 
 # The way to the HUD before the task and back after it are shared with the other Android tasks (pages.py).
@@ -71,6 +88,17 @@ def _mail(screen, _frame=None, _recognize=None) -> bool:
     return pages.is_page(screen, MAIL)  # 「邮件 7/300 i」
 
 
+def tell_account(rt):
+    """The game account on the HUD (account.identify: separate fresh frames, nothing sent): its Binding, the
+    account.Unidentified that says why it cannot be told (only a claim needs it: a grey button is still read and
+    reported), or None when the run stopped."""
+    from android import account
+    try:
+        return account.identify(rt)
+    except account.Unidentified as error:
+        return error
+
+
 def run(rt) -> bool:
     from navigation.models import NavigationError
     claimed = None
@@ -80,6 +108,9 @@ def run(rt) -> bool:
             for frame, reason in start:  # the screen the task would not start from (e.g. a popup)
                 rt.diagnostic("android_mailbox_start", f"开始时不在大世界，也没法安全地回去：{reason}", image=frame)
             return fail(rt, "没能回到大世界")
+        told = tell_account(rt)
+        if told is None or rt.stopped:
+            return False
         # The strict duck tap, not the named action: that one cancels a quit dialog and goes on (decision 2), and a
         # quit dialog between the start and this tap must stop the task with its frame instead.
         if not pages.tap_duck(rt):
@@ -93,11 +124,13 @@ def run(rt) -> bool:
             return False
         if pages.wait_screen(rt, "打开邮件页面", _mail, _menu, 5) is None:
             return False
-        claimed = claim(rt)
+        claimed = claim(rt, told)
     except (Stop, actions.ScreenUnrecognised, NavigationError) as error:  # PageMismatch, FrameMismatch, guard too
         stopped(rt, error)
-    # The way back only after a successful result: after a stop, a guard refusal or a fatal error (raised past this
-    # point, e.g. the device stopped answering) nothing more is sent.
+    except RecordError as error:
+        return fail(rt, str(error))
+    # The way back only after a successful result: after a stop, a guard refusal, the claim tap or a fatal error
+    # (raised past this point, e.g. the device stopped answering) nothing more is sent.
     if not claimed:
         return False
     try:
@@ -118,20 +151,121 @@ def stopped(rt, error, reason=None) -> bool:
     return fail(rt, reason or str(error))
 
 
-def claim(rt) -> bool:
+def data_root():
+    from android.paths import DATA_ROOT
+    return DATA_ROOT
+
+
+class PendingClaim(claim_records.PendingRecord):
+    """The claim-all tap sent for one game account (``binding``: android.account.Binding) and not yet seen to have
+    landed (PENDING_NAME, the one key CLAIM_KEY; claim_records.PendingRecord)."""
+
+    def __init__(self, root, binding):
+        super().__init__(root, binding, PENDING_NAME, (CLAIM_KEY,), PENDING_BROKEN)
+
+
+def sent_inputs():
+    """claim_records.sent_inputs (here, so that the tests can count this task's inputs)."""
+    return claim_records.sent_inputs()
+
+
+def clear_landed(rt, told) -> None:
+    """领取全部 read grey: a claim recorded for the account told at the start has landed (or was done by hand), so
+    its record is cleared. Kept (the safe side: it only refuses a claim) when the account was not told or the focus
+    changed since; RecordError when the record cannot be read or written."""
+    from android import account
+    if isinstance(told, account.Binding) and told.valid(rt):
+        pending = PendingClaim(data_root(), told)
+        if pending.path.exists():  # no record yet: nothing is written (not even its lock file)
+            pending.clear(CLAIM_KEY)
+
+
+def claim_ready(rt, binding):
+    """``accept(frame, recognize)`` for the claim tap, on each tap frame (pages.tap_on_page has checked the 邮件
+    title and found 领取全部's label in place): the button's face lit (button_state), no reward layer read, no forbidden
+    label within pages.FORBIDDEN_MARGIN of the whole face (GuardRefusal: 删除已读 sits left of it), and the account told
+    at the start still holding."""
+    def accept(frame, recognize):
+        if button_state(frame)[0] != "enabled" or not binding.valid(rt):
+            return False
+        for node in (LAYER_TITLE, LAYER_HINT):
+            layer = recognize(node)
+            if layer is None or actions._hit(layer):
+                return False
+        word = pages._forbidden_near(recognize, list(BUTTON_FACE))
+        if word:  # the label read goes to the diagnostic only (pages.diagnostic_reason)
+            raise pages.GuardRefusal(pages.GUARD_TAP, frame, word)
+        return True
+    return accept
+
+
+def keep_after(rt) -> int:
+    """The frames after the claim tap, saved for the survey (AFTER_CLAIM_GAPS apart; nothing is recognised on them but
+    the 「重复登录提醒」, which pages.screen_now stops on, and nothing is sent): how many were saved."""
+    saved = 0
+    for index, gap in enumerate(AFTER_CLAIM_GAPS):
+        if gap and not rt.pause(gap):
+            break
+        _screen, frame, _recognize = pages.screen_now(rt)
+        if frame is None:
+            break
+        reference = rt.diagnostic(f"android_mailbox_after_claim_{index}", "点了「领取全部」之后的画面（3.0 上还没见过，没有再点）",
+                                  image=frame)
+        saved += isinstance(reference, dict) and reference.get("image_status") == "saved"
+    return saved
+
+
+def claim_all(rt, frame, told) -> bool:
+    """领取全部 read lit on ``frame``: one tap for the account ``told`` at the start, then stop (False: unfinished).
+
+    Refused, with nothing sent (Stop: the frame saved, no way back, the reason reported): an account that could not
+    be told, a focus change since it was told, a record that cannot be read (RecordError), or a claim already recorded
+    for it and not seen to land since. Otherwise the record (PendingClaim, CLAIM_KEY) is written before the tap,
+    taken back only when the input count proves nothing went down (claim_records.take_back_if_unsent), and kept after
+    a sent tap until a later run reads 领取全部 grey. The tap: pages.tap_on_page on 领取全部's label, decided and
+    confirmed on two fresh frames that both pass claim_ready, retry=False (a tap frame that does not agree stops),
+    the confirming frame's deadline. What the game shows after it (a reward layer, a dialog) has not been seen on 3.0:
+    the next frames are saved (keep_after) and the task stops there by design; it taps nothing else and does not go
+    back."""
+    from android import account
+    if isinstance(told, account.Unidentified):
+        raise Stop(f"{account.refusal(told)}，不知道是哪个账号的领取记录，没有点「领取全部」", [frame, *told.frames])
+    if not told.valid(rt):
+        raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有点「领取全部」", [frame])
+    pending = PendingClaim(data_root(), told)
+    if CLAIM_KEY in pending.keys():
+        raise Stop("之前点过一次「领取全部」，之后没有看到它变灰；为免重复，这次没有再点。如果其实没有领到，"
+                   "请在游戏里手动领取一次，之后会自动恢复", [frame])
+    pending.mark(CLAIM_KEY)  # before the tap: a record that cannot be written sends nothing
+    before = sent_inputs()
+    try:
+        sent = pages.tap_on_page(rt, MAIL, CLAIM_ALL, retry=False, accept=claim_ready(rt, told))
+    except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
+        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(CLAIM_KEY))
+        raise
+    if not sent:  # the run stopped: before or after the send
+        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(CLAIM_KEY))
+        return False
+    saved = keep_after(rt)
+    if rt.stopped:
+        return False
+    rt.log("邮箱检查：已点了一次「领取全部」。之后的画面在游戏 3.0 上还没见过，这一版点完就停下，不再点别的，也不返回；"
+           f"{'之后的画面已保存' if saved else '之后的画面没能保存'}。请在游戏里确认附件已经领到。本项未完成。")
+    return False
+
+
+def claim(rt, told) -> bool:
     state, frame = mail_state(rt)
     if frame is None:
         return False
     if state is None:
         raise Stop("邮件页面上找不到「领取全部」", [frame])
     if state == "disabled":
+        clear_landed(rt, told)
         rt.log("邮箱没有可领取的附件。")
         return True
-    # Game 3.0 (device session 2) has shown only the grey button. Any other face, the inferred lit one (ENABLED_GOLD)
-    # included, stops here with its frame and nothing tapped, so that the next device run surveys it (Codex refit
-    # review round 1, finding 1).
     if state == "enabled":
-        raise Stop("「领取全部」看起来亮着；这个样子还没有在游戏 3.0 上核对过，没有点", [frame])
+        return claim_all(rt, frame, told)
     raise Stop("「领取全部」按钮的状态认不出", [frame])
 
 
