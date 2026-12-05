@@ -516,7 +516,7 @@ def observation(look, verdict):
     from android.move import Observation
     return Observation(look.frame, verdict.kind, look.at, verdict.reason, regions=verdict.regions,
                        blocks=verdict.blocks, name_only=verdict.name_only, prompts=verdict.prompts,
-                       fragments=verdict.fragments)
+                       fragments=verdict.fragments, quest_distance=verdict.quest_distance)
 
 
 def _utc_now():

@@ -79,6 +79,7 @@ class FakeIo:
         self.name_only = lambda number: False  # Verdict.name_only on frame ``number``
         self.prompts = lambda number: (PROMPT_EXTENT,) if self.kinds_seen.get(number) == "hud_prompt" else ()
         self.fragments = lambda number: ()  # Verdict.fragments: text the noise filters dropped
+        self.quest_distance = lambda number: None  # Verdict.quest_distance: the quest bar's metres on frame ``number``
         self.kinds_seen = {}
 
     def stopped(self):
@@ -104,7 +105,7 @@ class FakeIo:
         self.kinds_seen[frame.number] = kind
         return Observation(frame, kind, at, reason, self.clock(), self.regions(self.observed),
                            name_only=self.name_only(self.observed), prompts=self.prompts(self.observed),
-                           fragments=self.fragments(self.observed))
+                           fragments=self.fragments(self.observed), quest_distance=self.quest_distance(self.observed))
 
     BELL_S = 4.0
 
@@ -1279,6 +1280,177 @@ class AccountReviewRound2Tests(unittest.TestCase):
         self.assertEqual(io.saved[0][2].number, 2)
 
 
+# ---- game 3.0 (account 2): rows as full-frame OCR read them on the saved 3.0.1 frames (12-01 and 12-05) ----
+BAR_30 = (("·前往银岸沙滩了解大喵的神秘", [132, 228, 242, 26]), ("计划", [130, 251, 52, 25]),
+          ("8940米", [129, 275, 81, 24]))  # 12-05, the quest bar wrapped onto two lines, its distance under them
+BAR_30_B = (("前往银岸沙滩了解大喵的神秘", [141, 234, 232, 18]), ("计划", [142, 251, 40, 25]),
+            ("8791米", [140, 276, 68, 24]))
+BAR_NAME_30 = "前往银岸沙滩了解大喵的神秘计划"
+HUD_30 = (*LABEL_ROW, ("2ND", [657, 47, 27, 13]), ("303/303", [625, 673, 47, 15]), ("UID 123456789", [0, 700, 90, 18]))
+
+
+def verdict_with(*rows):
+    from android.actions import Screen
+    return move.classify(Screen("hud", {"duck": [30, 18, 54, 54]}), lambda node, override=None: Ocr(
+        [Row(*row) for row in rows]))
+
+
+def start_rule(verdict, map_id="miraland"):
+    obs = Observation(Frame(1, (0, 0)), verdict.kind, 0.0, verdict.reason, regions=verdict.regions,
+                      blocks=verdict.blocks, name_only=verdict.name_only, quest_distance=verdict.quest_distance)
+    return move.first_frame_rule(obs, FakeReader(World((0, 0))), map_id)
+
+
+class Game30HudTests(unittest.TestCase):
+    """The 3.0 HUD's own text by place and shape: the 「2ND」 badge, the 心誓 bar's number, the wrapped quest bar."""
+
+    def test_the_badge_and_the_hearts_number_at_their_places_are_the_hud(self):
+        for badge in ("2ND", "ZND", "—2ND", "NTA"):
+            for hearts in ("303/303", "300100", "30010", "3434303"):
+                with self.subTest(badge=badge, hearts=hearts):
+                    v = verdict_with(*LABEL_ROW, (badge, [645, 38, 43, 25]), (hearts, [629, 676, 40, 9]), *BAR_30)
+                    self.assertEqual((v.kind, v.reason), ("hud", ""))
+        # the badge is transient like the ping: a frame without it and one with it keep one layout
+        with_badge = verdict_with(*HUD_30, *BAR_30).blocks
+        without = verdict_with(*HUD_30[:-3], HUD_30[-2], HUD_30[-1], *BAR_30).blocks
+        self.assertTrue(move.same_blocks(with_badge, without) and move.same_blocks(without, with_badge))
+
+    def test_the_same_shapes_elsewhere_or_other_shapes_there_are_misreads(self):
+        cases = {
+            "badge right of its place": ("2ND", [700, 47, 27, 13]),
+            "badge reaching out of its place": ("2ND", [660, 47, 40, 13]),
+            "CJK at the badge": ("限时", [657, 47, 27, 13]),
+            "four letters at the badge": ("2NDX", [657, 47, 27, 13]),
+            "hearts number left of its place": ("303/303", [560, 673, 47, 15]),
+            "letters in the hearts number": ("30a/303", [625, 673, 47, 15]),
+        }
+        for name, row in cases.items():
+            with self.subTest(name):
+                self.assertEqual(verdict_with(*LABEL_ROW, ("UID 123456789", [0, 700, 90, 18]), row, *BAR_30).kind,
+                                 "misread")
+        self.assertEqual(verdict_with(*HUD_30, *BAR_30, ("2ND", [700, 140, 27, 13])).kind, "other")  # off the HUD
+
+    def test_the_wrapped_quest_bar_is_one_name_with_its_distance(self):
+        for bar, metres in ((BAR_30, 8940), (BAR_30_B, 8791)):
+            v = verdict_with(*HUD_30, *bar)
+            self.assertEqual((v.kind, v.regions, v.quest_distance), ("hud", (BAR_NAME_30, "#"), metres))
+            verdict, reason, shape = start_rule(v)
+            self.assertEqual((verdict, shape.name, shape.distance), ("ok", BAR_NAME_30, metres))
+        # 2.11's one-line bar (name box ~[140,231,112,23], distance x 129-146, y 255-256): no danger word, so no
+        # distance kept on the shape
+        v = verdict_with(*LABEL_ROW, ("·登上鸣鸣列车", [140, 231, 112, 23]), ("1046米", [133, 255, 70, 22]))
+        self.assertEqual((v.regions, v.quest_distance), (("登上鸣鸣列车", "#"), 1046))
+        self.assertIsNone(start_rule(v)[2].distance)
+
+    def test_a_bar_not_of_the_seen_structure_stops_as_before(self):
+        name, wrap, distance = BAR_30
+        cases = {
+            "no distance line": (name, wrap),
+            "distance without 米": (name, wrap, ("8940", [129, 275, 81, 24])),
+            "distance far below": (name, wrap, ("8940米", [129, 290, 81, 24])),
+            "distance shifted right": (name, wrap, ("8940米", [160, 275, 81, 24])),
+            "first line short of the wrap width": (("·前往银岸沙滩了解", [132, 228, 160, 26]), wrap, distance),
+            "second line indented": (name, ("计划", [170, 251, 52, 25]), distance),
+            "second line apart": (name, ("计划", [130, 262, 52, 25]), distance),
+            "three name lines": (name, wrap, ("银岸", [130, 262, 52, 13]), ("8940米", [129, 286, 81, 13])),
+            "bar out of its place": tuple((text, [x + 40, y, w, h]) for text, (x, y, w, h) in BAR_30),
+        }
+        for label, rows in cases.items():
+            with self.subTest(label):
+                v = verdict_with(*HUD_30, *rows)
+                self.assertIsNone(v.quest_distance)
+                self.assertEqual(start_rule(v)[0], "stop")
+
+    def test_only_前往_in_a_far_recognised_bar_passes(self):
+        def bar(name, metres):
+            return (name, [132, 228, 242, 26]), ("计划", [130, 251, 52, 25]), (f"{metres}米", [129, 275, 81, 24])
+        self.assertEqual(start_rule(verdict_with(*HUD_30, *bar("·前往银岸沙滩了解大喵的神秘", 200)))[0], "ok")
+        for name, metres in (("·前往银岸沙滩了解大喵的神秘", 199),  # too near
+                             ("·前往银岸沙滩找大喵了解神秘", 8940),  # a second danger word
+                             ("·与梅琳和爱斯黛拉对话的那个人呀", 8940),  # another danger word alone
+                             ("·点击前往银岸沙滩了解大喵神秘", 8940)):
+            with self.subTest(name=name, metres=metres):
+                self.assertEqual(start_rule(verdict_with(*HUD_30, *bar(name, metres)))[0], "stop")
+        # the word anywhere else on the frame: not the HUD
+        self.assertEqual(verdict_with(*HUD_30, *BAR_30, ("前往银岸沙滩", [520, 560, 200, 28])).kind, "other")
+        # the 12-01 bar: 「与梅琳和爱斯黛拉对话」 alone (no distance) stays refused off 星海 and for its word on 星海
+        v = verdict_with(*HUD_30, ("与梅琳和爱斯黛拉对话", [144, 232, 177, 19]))
+        self.assertEqual((start_rule(v)[0], start_rule(v, "starsea")[0]), ("stop", "stop"))
+        self.assertFalse(move.tracker_name_denied("登上鸣鸣列车", None))
+        self.assertTrue(move.tracker_name_denied(BAR_NAME_30, None))
+
+
+class Game30WalkTests(unittest.TestCase):
+    """A walk whose quest bar passed by its distance: read on every step's frame, never near, never jumping."""
+
+    def _walker(self, distances, kinds=None):
+        walk, io = walker(World((0, 0), yaw=0.0), kinds=kinds)
+        io.regions = lambda n: (BAR_NAME_30, move.TRACKER_DISTANCE)
+        io.quest_distance = lambda n: distances[n - 1] if n - 1 < len(distances) else distances[-1]
+        return walk, io
+
+    def test_the_start_names_the_quest_and_each_step_reads_the_distance(self):
+        walk, io = self._walker([8943, 8942, 8940, 8938, 8936])
+        self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
+        self.assertTrue(any(BAR_NAME_30 in text and "8943 米" in text for detail, text in io.logs if not detail))
+
+    def test_a_frame_without_the_distance_is_captured_once_more_then_the_walk_stops(self):
+        walk, io = self._walker([8943, None, 8942, 8941, 8940])
+        self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
+        self.assertNotIn(2, [step["frame"].number for step in io.steps])  # nothing decided on frame 2
+        walk, io = self._walker([8943, None, None, 8940])
+        result = walk.walk([Goal(0, -20)], (0, 0), 60)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))
+
+    def test_a_near_or_jumping_distance_stops(self):
+        for distances in ([8943, 199], [8943, 8900], [8943, 8990], [210, 205, 199]):
+            with self.subTest(distances):
+                walk, io = self._walker(distances)
+                result = walk.walk([Goal(0, -30)], (0, 0), 60)
+                self.assertEqual(result.outcome, "screen")
+                self.assertEqual(len(io.steps), len(distances) - 1)
+        # the change is measured from the last distance read, not the first: a slow drift goes on
+        walk, io = self._walker([8943 - 20 * n for n in range(10)])
+        self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
+
+    def test_a_touch_pair_on_the_open_world_stops_without_the_distance(self):
+        shape = move.Shape(BAR_NAME_30, (), False, 8943)
+        obs = Observation(Frame(2, (0, 0)), "hud", 0.0, regions=(BAR_NAME_30, "#"), quest_distance=None)
+        reader = FakeReader(World((0, 0)))
+        self.assertEqual(move.later_frame_rule(obs, reader, shape)[0], "stop")  # teleport.hud_pair: no recapture
+        self.assertEqual(move.later_frame_rule(obs, reader, shape, distance_recapture=True)[0], "ok")
+        obs.quest_distance = 8930
+        self.assertEqual(move.later_frame_rule(obs, reader, shape)[0], "ok")
+        plain = move.Shape("登上鸣鸣列车", (), False)
+        obs = Observation(Frame(2, (0, 0)), "hud", 0.0, regions=("登上鸣鸣列车", "#"))
+        self.assertEqual(move.later_frame_rule(obs, reader, plain)[0], "ok")  # unchanged without the narrowing
+
+
+class JumpModeTests(unittest.TestCase):
+    """upstream's jump_mode (3.0 jump cushions): the phone hops once; a walk that would glide is refused."""
+
+    def test_route_goals_keep_the_jump_mode_and_route_3_glides_at_its_jumps(self):
+        from navigation.models import load_route
+        route = load_route(ROOT / "resource", "xinghai_crystal_3")
+        goals = move.route_goals(route)
+        self.assertEqual([g.jump_mode for g in goals if g.jump], ["float"] * 5)
+        self.assertEqual({g.jump_mode for g in goals if not g.jump}, {""})
+        self.assertIn((1444.2, 1079.2, 0.85), [(g.x, g.y, g.radius) for g in goals])  # upstream ed0bb0b2
+
+    def test_a_float_point_refuses_before_any_input_when_jumps_are_on(self):
+        for allow_jump, outcome in ((True, "refused"), (False, None)):
+            walk, io = walker(World((0, 0), yaw=0.0), allow_jump=allow_jump)
+            result = walk.walk([Goal(0, -3, jump=True, jump_mode="float"), Goal(0, -6)], (0, 0), 60)
+            with self.subTest(allow_jump=allow_jump):
+                if outcome:
+                    self.assertEqual((result.outcome, io.steps, io.observed), (outcome, [], 0))
+                else:
+                    self.assertTrue(result.ok)
+                    self.assertTrue(all(step["jump_at"] is None for step in io.steps))
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        self.assertTrue(walk.walk([Goal(0, -3, jump=True, jump_mode="single"), Goal(0, -6)], (0, 0), 60).ok)
+
+
 def _frame(name):
     import cv2
     import numpy as np
@@ -2165,6 +2337,12 @@ frames["prompt without its icon"] = frames["prompt 0"].copy()
 frames["prompt without its icon"][330:365, 755:792] = 90  # the label alone: not the seen shape
 frames["starsea tracker"] = hud()
 frames["starsea tracker"][220:292, 100:270] = crop("move_tracker_starsea.jpg")
+frames["hud 3.0"] = np.full((720, 1280, 3), 90, np.uint8)  # 12-05 crops: top strip (2ND badge), quest bar, 心誓 bar
+frames["hud 3.0"][0:95] = crop("hud_top_strip_2nd.png")
+frames["hud 3.0"][215:310, 100:400] = crop("move_tracker_bar_30.png")
+frames["hud 3.0"][650:705, 500:760] = crop("move_hearts_30.png")
+frames["hud 3.0 without the distance"] = frames["hud 3.0"].copy()
+frames["hud 3.0 without the distance"][272:302, 120:230] = 90
 frames["page"] = np.full((720, 1280, 3), 90, np.uint8)
 frames["page"][10:10 + settings.shape[0], 0:settings.shape[1]] = settings
 current, results = {}, {}
@@ -2185,6 +2363,7 @@ class Judge(CustomAction):
         verdict = move.classify(actions.read_screen(recognize), recognize, image)
         results[current["name"]] = [verdict.kind, verdict.reason]
         results[current["name"] + "/tracker"] = [list(verdict.regions), verdict.name_only]
+        results[current["name"] + "/distance"] = verdict.quest_distance
         results[current["name"] + "/prompts"] = [list(extent) for extent in verdict.prompts]
         return CustomAction.RunResult(success=True)
 
@@ -2233,6 +2412,12 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(outcome["starsea tracker"], ["hud", ""])  # 星海: the quest name alone, real OCR
         self.assertEqual(outcome["starsea tracker/tracker"], [["登上鸣鸣列车"], True])
         self.assertEqual(outcome["hud/tracker"], [[], False])
+        # game 3.0 (12-05 crops): the 2ND badge and the 心誓 number are the HUD, the wrapped bar one name 8943 m away
+        self.assertEqual(outcome["hud 3.0"], ["hud", ""], state)
+        self.assertEqual(outcome["hud 3.0/tracker"], [["前往银岸沙滩了解大喵的神秘计划", "#"], False])
+        self.assertEqual(outcome["hud 3.0/distance"], 8943)
+        self.assertIsNone(outcome["hud 3.0 without the distance/distance"])
+        self.assertEqual(len(outcome["hud 3.0 without the distance/tracker"][0]), 2)  # two names: stops at the start
         self.assertEqual(outcome["wind"], ["narration", ""])
         self.assertEqual(outcome["bell"], ["narration", ""])
         for i in range(11):  # every real prompt: movement allowed, nothing tapped

@@ -144,6 +144,12 @@ class Goal:
     jump: bool = False
     action: str = ""  # "" (pass through), "wait" (params.seconds, no input) or "bell"
     params: dict = field(default_factory=dict)
+    # navigation.models.Point.jump_mode for a jump point: "single" (one hop) or "float" (upstream presses twice, or
+    # three times on some 3.0 outfits, to glide; a route point's default since game 3.0's jump cushions, upstream
+    # ed0bb0b2). The phone's jump is one tap of contact 1 inside the joystick gesture (gesture.joystick_step), a
+    # single hop; a glide is not a gesture shape the Android side has, so a walk that would jump at a "float" point
+    # is refused before any input (see Walker._walk). "" (a goal built without a route): a single hop, as before.
+    jump_mode: str = ""
 
 
 @dataclass
@@ -164,6 +170,7 @@ class Observation:
     name_only: bool = False  # Verdict.name_only
     prompts: tuple = ()  # Verdict.prompts
     fragments: tuple = ()  # Verdict.fragments
+    quest_distance: int | None = None  # Verdict.quest_distance
 
     def __post_init__(self):
         if self.captured is None:
@@ -257,6 +264,8 @@ class Walker:
         self._start = (None, None)  # (first goal, start radius) for the guard before the first gesture
         self._regions = None  # the first frame's quest name (Verdict.regions)
         self._name_only = False  # the first frame's tracker showed that name without a distance row
+        self._bar_distance = None  # Shape.distance: the name passed only as a far quest bar's (read on every step)
+        self._last_distance = None  # the quest bar's distance on the last frame that showed one
         self._blocks = None  # the first frame's permanent-HUD text block layout (Verdict.blocks)
         self._after_misread = False  # the frame just returned follows a misread one: its fix must hold, no retry
         self._fixed = (None, None)  # (frame, fix) of the last minimap reading: a step's yaw must be that frame's own
@@ -287,6 +296,9 @@ class Walker:
             raise Halt(WalkResult("refused", "起点或目标的坐标无效，没有开始移动。"))
         if not self.reader.within(*hint) or not all(self.reader.within(g.x, g.y) for g in goals):
             raise Halt(WalkResult("refused", "起点或目标的坐标在地图之外，没有开始移动。"))
+        if self.allow_jump and any(goal.jump and goal.jump_mode == "float" for goal in goals):
+            raise Halt(WalkResult("refused", "路线上有要「漂浮跳」的点（上游 3.0 的连按跳跃），安卓模拟器上只能单跳一次，"
+                                             "还没有验证单跳能不能过去，没有开始移动。"))
         if any(goal.action == "bell" for goal in goals) and not self.allow_bell:
             raise Halt(WalkResult("refused", "路线上有按铃的点，按铃在安卓模拟器上还没有开放，没有开始移动。"))
         if self.leash is not None and any(_distance((g.x, g.y), self.leash[:2]) > self.leash[2] for g in goals):
@@ -505,6 +517,11 @@ class Walker:
                 self._fail("refused", reason, obs)
             if verdict == "ok":
                 self._regions, self._blocks, self._name_only = shape.name, shape.blocks, shape.name_only
+                self._bar_distance = self._last_distance = shape.distance
+                if shape.distance is not None:
+                    self.io.log(f"任务栏追踪的任务是「{shape.name}」，距离 {shape.distance} 米，远于 {QUEST_MIN_DISTANCE_M} 米，"
+                                "所以照常移动；每一步都要重新读到这个距离，不到 "
+                                f"{QUEST_MIN_DISTANCE_M} 米、读不到或数字跳变就停。")
                 if shape.name_only:
                     self.io.log("任务栏只显示任务名、没有距离（追踪的任务不在这张地图），之后每张图都要保持这样。")
                 return self._moving_on(obs)
@@ -526,7 +543,7 @@ class Walker:
         """The quest tracker still shows the first frame's quest name exactly (after tracker_name's 呜/鸣 and
         punctuation), at most its distance besides (none at all when the first frame showed the name alone: a distance
         appearing is a change), nothing else."""
-        return tracker_kept(obs, Shape(self._regions, self._blocks or (), self._name_only))
+        return tracker_kept(obs, Shape(self._regions, self._blocks or (), self._name_only, self._bar_distance))
 
     def _look(self) -> Observation:
         """A frame that is the open-world HUD and nothing else, or one with allowed narration waited through; any
@@ -537,12 +554,24 @@ class Walker:
             obs = self.io.observe()
             if obs is None:
                 raise Halt(WalkResult("stopped", STOPPED))
-            shape = Shape(self._regions, self._blocks, self._name_only) if self._regions is not None else None
-            verdict, reason = later_frame_rule(obs, self.reader, shape)
+            shape = Shape(self._regions, self._blocks, self._name_only, self._bar_distance) \
+                if self._regions is not None else None
+            verdict, reason = later_frame_rule(obs, self.reader, shape, self._last_distance, distance_recapture=True)
             if verdict == "stop":  # before any exception
                 self._fail("screen", reason, obs)
             if misread and obs.kind not in MOVE_KINDS:  # after a misread frame only a frame that passes fully goes on
                 self._fail("screen", "大世界常驻界面的文字连续两次没有按原样读出，已停止所有输入", obs)
+            if self._bar_distance is not None and obs.kind in MOVE_KINDS and obs.quest_distance is None:
+                # The far quest bar's distance must be read on the frame of every step: one recapture, then stop.
+                if misread:
+                    self._fail("screen", "连续两张图都没有读到追踪任务的距离，已停止所有输入", obs)
+                misread = True
+                self._detail("no quest distance read on a frame a step would be decided on: captured once more")
+                self._check_deadline(obs)
+                self._pause(POLL_S, obs)
+                continue
+            if obs.quest_distance is not None and self._bar_distance is not None:
+                self._last_distance = obs.quest_distance
             if obs.kind == "misread":
                 # Only a permanent-HUD block's string differs, its blocks where the first frame had them: an OCR
                 # misread. The frame is kept, nothing is decided on it, and one fresh frame must pass fully (its fix
@@ -812,6 +841,29 @@ def tracker_name(text: str) -> str:
 
 
 TRACKER_DISTANCE = "#"  # how a distance row appears in Verdict.regions
+
+# The quest bar's own structure (quest_bar), positively recognised: one name line, or a name wrapped onto a second line,
+# at the bar's place, and right under the last name line one distance line in the bar's format (digits then 米). Seen
+# on game 3.0.1 (12-05, account 2, 「·前往银岸沙滩了解大喵的神秘」 over 「计划」 over 「8791米」..「8943米」, 49 frames):
+# first line x0 132-142, y0 228-234, right edge 373-376 (the bar's wrap width); second line x0 130-142, y0 250-251, its
+# top 1-4 px above the first line's bottom; distance x0 128-140, its top 0-1 px above the last name line's bottom. On
+# 2.11 (one line): name x0 ~140, y0 ~231; distance x0 129-146, its top ~1 px below the name's bottom.
+BAR_NAME_X0 = (120, 152)
+BAR_NAME_Y0 = (222, 242)
+BAR_WRAP_RIGHT = 360  # a first line ends at least here when the name wraps (seen 373-376)
+BAR_WRAP_X0 = 14  # the second line's left edge within this of the first's
+BAR_LINE_GAP = (-8, 6)  # a line's top minus the line above's bottom (seen: wrap -4..-1, distance -1..+1)
+BAR_DISTANCE_X0 = (-18, 14)  # the distance line's left edge minus the first name line's (seen -14..+6)
+BAR_DISTANCE_FORM = re.compile(r"◆?(\d{1,5})米")
+# Move review round 1, item 1 (text in the tracker region that is no quest name stops) is narrowed deliberately, and
+# only here: in the name lines of a recognised quest bar whose distance is read on the frame and is at least
+# QUEST_MIN_DISTANCE_M, the one word BAR_NAME_WORD (seen in this account's tracked quest on 3.0) does not stop. The
+# guard's purpose, never walking into a quest's trigger, is kept by the distance: it is read on the deciding frame of
+# every step, never under QUEST_MIN_DISTANCE_M, and never changing by more than a step explains (QUEST_DISTANCE_STEP_M).
+# Any other word of NARRATION_DENY in the name, the word anywhere else, or a bar not of this structure stops as before.
+BAR_NAME_WORD = "前往"
+QUEST_MIN_DISTANCE_M = 200
+QUEST_DISTANCE_STEP_M = 25  # the most the distance may change between two frames of one walk (see the plan doc)
 
 
 # The HUD's own text regions (box centres; x0, y0, x1, y1), from full-frame OCR over the saved open-world frames, each
@@ -1103,6 +1155,7 @@ class Verdict:
     name_only: bool = False  # name_only_tracker on the frame (set on "hud" and "hud_prompt" verdicts only)
     prompts: tuple = ()  # "hud_prompt": the prompt's extent (prompt_verdict)
     fragments: tuple = ()  # Rows.fragments: OCR text the noise filters dropped, judged near gesture contacts
+    quest_distance: int | None = None  # Rows.quest_distance (on "hud" and "hud_prompt" verdicts only)
 
 
 def _inside(box, region) -> bool:
@@ -1123,6 +1176,28 @@ BLOCK_PX = 12
 PING_FORM = re.compile(r"\d{1,4}m{1,2}s?")
 PING_PLACE = (110, 192, 700, 716)  # its box's left edge >= 110, right edge <= 192, centre y 700-716 (saved: 118-184)
 BLOCK_REGIONS = ("labels", "hearts", "uid")  # the regions whose block layout a misread frame must keep
+# Game 3.0 HUD text read by full-frame OCR, accepted only at its own place and in its seen form (87 open-world frames
+# of 12-01 and 12-05 on 3.0.1, account 2): the 「2ND」 badge on the 商城 icon's lower right (2ND, ZND, —2ND, NTA; boxes
+# x 641-690, y 34-66), a transient block like the ping (read on some frames only); and the 心誓 bar's 「300/300」
+# number (300100, 303/303, 30010, 3434303, ...; boxes x 625-672, y 673-689) in the 心誓 slot. A box must lie inside the
+# place entirely; CJK, glyphs or other shapes there stay misreads.
+SHOP_BADGE_PLACE = (636, 28, 696, 70)  # x0, y0, x1, y1
+SHOP_BADGE_FORM = re.compile(r"[—-]?[0-9A-Z]{2,3}")
+HEARTS_BAR_PLACE = (620, 668, 678, 694)
+HEARTS_BAR_FORM = re.compile(r"[0-9/]{3,9}")
+
+
+def _box_within(box, place) -> bool:
+    x, y, w, h = box
+    return place[0] <= x and place[1] <= y and x + w <= place[2] and y + h <= place[3]
+
+
+def shop_badge(squashed: str, box) -> bool:
+    return _box_within(box, SHOP_BADGE_PLACE) and bool(SHOP_BADGE_FORM.fullmatch(squashed))
+
+
+def hearts_bar(squashed: str, box) -> bool:
+    return _box_within(box, HEARTS_BAR_PLACE) and bool(HEARTS_BAR_FORM.fullmatch(squashed))
 
 
 @dataclass(frozen=True)
@@ -1137,6 +1212,7 @@ class Rows:
     fragments: tuple = ()  # ((x0, y0, x1, y1), text) of the rows the noise filters dropped, adjacent ones merged
     read_labels: frozenset = frozenset()  # indices into LABEL_CENTRES of the labels positively read in place
     foreign_uid: int = 0  # UID-shaped blocks in the UID region outside the UID slot, or after the first one in it
+    quest_distance: int | None = None  # the metres of the quest bar's distance line (quest_bar), when it is one
 
 
 def read_rows(result) -> Rows:
@@ -1167,7 +1243,7 @@ def read_rows(result) -> Rows:
             # a distance at any score, recognised before the noise filters (score, counts_as_text) could drop it:
             # a distance appearing is a change (route review round 2, finding 6).
             if "米" in squashed and _inside(box, TRACKER_AREA) and TRACKER_DISTANCE_FORM.fullmatch(squashed):
-                tracker.append((box[1], box[0], TRACKER_DISTANCE))
+                tracker.append((box[1], box[0], TRACKER_DISTANCE, box, squashed))
                 continue
             if score < (TEXT_SCORE if _cjk(text) else ASCII_SCORE) or not counts_as_text(text):
                 if text.strip():
@@ -1179,12 +1255,15 @@ def read_rows(result) -> Rows:
                 continue
             if region == "tracker":
                 distance = TRACKER_DISTANCE_FORM.fullmatch(squashed)
-                tracker.append((box[1], box[0], TRACKER_DISTANCE if distance else tracker_name(text)))
+                tracker.append((box[1], box[0], TRACKER_DISTANCE if distance else tracker_name(text), box, squashed))
                 continue
             cy = box[1] + box[3] / 2
             ping = region == "uid" and bool(PING_FORM.fullmatch(text.strip())) and box[0] >= PING_PLACE[0] \
                 and box[0] + box[2] <= PING_PLACE[1] and PING_PLACE[2] <= cy <= PING_PLACE[3]
-            blocks.append((region, box[0], box[0] + box[2], cy, ping))
+            badge = region == "labels" and shop_badge(squashed, box)
+            blocks.append((region, box[0], box[0] + box[2], cy, ping or badge))  # transient blocks: ping, badge
+            if badge:
+                continue  # never a label, never covering one
             span = label_span(text, box) if region == "labels" else None
             if span is not None:
                 labels += span[1] - span[0] + 1
@@ -1193,15 +1272,54 @@ def read_rows(result) -> Rows:
                 if uid_read or not in_uid_slot(box):  # one UID, in its slot (account review round 2, finding 7)
                     foreign_uid += 1
                 uid_read = True
-            elif (region == "hearts" and HEARTS_FORM.fullmatch(squashed)) or (region == "uid" and ping):
+            elif (region == "hearts" and (HEARTS_FORM.fullmatch(squashed) or hearts_bar(squashed, box))) \
+                    or (region == "uid" and ping):
                 pass  # a ping only at its place
             else:
                 misread += 1
                 if region == "labels":  # the labels whose places the misread block covers
                     covered += sum(1 for _label, x in LABEL_CENTRES if box[0] <= x <= box[0] + box[2])
-    return Rows(outside, tuple(entry for _y, _x, entry in sorted(tracker)), labels + covered,
-                tuple(sorted(blocks)), misread, tuple(raw), tuple(column), merge_fragments(dropped),
-                frozenset(read_labels), foreign_uid)
+    tracker.sort(key=lambda row: (row[0], row[1]))
+    bar = quest_bar(tracker)
+    regions = (bar[0], TRACKER_DISTANCE) if bar else tuple(row[2] for row in tracker)
+    return Rows(outside, regions, labels + covered, tuple(sorted(blocks)), misread, tuple(raw), tuple(column),
+                merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None)
+
+
+def quest_bar(tracker):
+    """``(name, metres)`` when ``tracker`` (the tracker region's counted rows, top to bottom: (y, x, entry, box,
+    squashed text)) is exactly the quest bar's structure: one name line at the bar's place, or two when the first
+    reaches the wrap width and the second starts under it (the name joined), then one distance line in the bar's
+    format right under the last name line; None for anything else (the rows are then judged one by one, as before)."""
+    names = [row for row in tracker if row[2] != TRACKER_DISTANCE]
+    distances = [row for row in tracker if row[2] == TRACKER_DISTANCE]
+    if len(distances) != 1 or not 1 <= len(names) <= 2 or tracker[-1] is not distances[0]:
+        return None
+    first, last, distance = names[0][3], names[-1][3], distances[0][3]
+    if not (BAR_NAME_X0[0] <= first[0] <= BAR_NAME_X0[1] and BAR_NAME_Y0[0] <= first[1] <= BAR_NAME_Y0[1]):
+        return None
+    if len(names) == 2 and not (first[0] + first[2] >= BAR_WRAP_RIGHT and abs(last[0] - first[0]) <= BAR_WRAP_X0
+                                and BAR_LINE_GAP[0] <= last[1] - (first[1] + first[3]) <= BAR_LINE_GAP[1]):
+        return None
+    if not (BAR_DISTANCE_X0[0] <= distance[0] - first[0] <= BAR_DISTANCE_X0[1]
+            and BAR_LINE_GAP[0] <= distance[1] - (last[1] + last[3]) <= BAR_LINE_GAP[1]):
+        return None
+    metres = BAR_DISTANCE_FORM.fullmatch(distances[0][4])
+    if metres is None:
+        return None
+    return "".join(row[2] for row in names), int(metres.group(1))
+
+
+def tracker_name_denied(name: str, quest_distance) -> bool:
+    """Whether a quest name read in the tracker stops a walk: any NARRATION_DENY word, except BAR_NAME_WORD once in
+    the name of a recognised quest bar (``quest_distance``: Observation.quest_distance, set only for one) at least
+    QUEST_MIN_DISTANCE_M away with no other such word (the deliberate narrowing above)."""
+    if not any(word in name for word in NARRATION_DENY):
+        return False
+    if quest_distance is None or quest_distance < QUEST_MIN_DISTANCE_M or BAR_NAME_WORD not in name:
+        return True
+    rest = name.replace(BAR_NAME_WORD, "\0", 1)
+    return any(word in rest for word in NARRATION_DENY)
 
 
 # A quest tracker without a distance row. On 星海 the tracked story quest lies in another map and the tracker shows
@@ -1293,6 +1411,7 @@ class Shape:
     name: str
     blocks: tuple
     name_only: bool = False
+    distance: int | None = None  # the quest bar's metres when the name passed only by tracker_name_denied's narrowing
 
 
 def tracker_parts(obs):
@@ -1329,10 +1448,12 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False):
     if not reader.present(obs.frame):
         return "stop", "没有在默认位置认出小地图（界面布局可能改过，或被挡住了），没有开始移动", None
     names, distances = tracker_parts(obs)
-    if len(names) > 1 or distances > 1 or any(word in name for name in names for word in NARRATION_DENY):
+    quest_distance = getattr(obs, "quest_distance", None) if distances == 1 else None
+    if len(names) > 1 or distances > 1 or any(tracker_name_denied(name, quest_distance) for name in names):
         return "stop", "开始时任务栏的位置有多余的文字，不是干净的大世界，没有开始移动", None
     if obs.kind in MOVE_KINDS and len(names) == 1 and distances == 1:
-        return "ok", "", Shape(names[0], obs.blocks, False)
+        narrowed = any(word in names[0] for word in NARRATION_DENY)  # passed only as a far quest bar's name
+        return "ok", "", Shape(names[0], obs.blocks, False, quest_distance if narrowed else None)
     if obs.kind in MOVE_KINDS and len(names) == 1 and distances == 0 and obs.name_only \
             and _cjk(names[0]) >= TRACKER_NAME_MIN_CJK:
         if map_id not in NAME_ONLY_MAPS and not (map_id is None and map_unknown_ok):  # only where observed
@@ -1342,14 +1463,18 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False):
     return "wait", "开始时一直没有等到干净的大世界画面（任务栏没有显示任务名和距离，或旁白没有消失），没有开始移动", None
 
 
-def later_frame_rule(obs, reader, shape):
+def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recapture=False):
     """What Walker._look stops on at first sight on a frame after the first (``shape``: first_frame_rule's; None
     before there is one): ``("stop", reason)`` for an open-world frame (MOVE_KINDS, narration, misread) whose minimap
     chevron is gone, whose tracker is not ``shape``'s any more (another name, a distance appearing on a name-only
     shape, a second one), whose name-only evidence is gone on a frame a step could be decided on (the distance row no
     longer positively empty), or with a permanent-HUD text block neither the first frame nor the HUD's slots have;
     ``("ok", "")`` otherwise: the caller then goes by the frame's kind (move, wait through narration, recapture after
-    a misread, stop on anything else)."""
+    a misread, stop on anything else). On a shape whose name passed only by the quest bar's distance (Shape.distance),
+    also ``("stop", reason)`` for a distance read under QUEST_MIN_DISTANCE_M or changed by more than
+    QUEST_DISTANCE_STEP_M from ``last_distance`` (the last one read in this walk; the shape's own when None), and for a
+    frame a step could be decided on with no distance read, unless ``distance_recapture`` (the walker: one recapture,
+    then stop)."""
     if obs.kind not in (*MOVE_KINDS, "narration", "misread"):
         return "ok", ""
     if not reader.present(obs.frame):
@@ -1360,6 +1485,15 @@ def later_frame_rule(obs, reader, shape):
         return "stop", "任务栏距离那一行不能再确认是空的（追踪的任务可能出现在这张地图上），已停止所有输入"
     if shape is not None and shape.blocks is not None and not same_blocks(obs.blocks, shape.blocks):
         return "stop", "大世界常驻界面上出现了开始时没有的文字块，已停止所有输入"
+    if shape is not None and shape.distance is not None:
+        metres = getattr(obs, "quest_distance", None)
+        last = shape.distance if last_distance is None else last_distance
+        if metres is not None and metres < QUEST_MIN_DISTANCE_M:
+            return "stop", f"追踪任务的距离不到 {QUEST_MIN_DISTANCE_M} 米了，已停止所有输入"
+        if metres is not None and abs(metres - last) > QUEST_DISTANCE_STEP_M:
+            return "stop", "任务栏的距离跳变了（可能换了任务，或读错了），已停止所有输入"
+        if metres is None and obs.kind in MOVE_KINDS and not distance_recapture:
+            return "stop", "这张图上没有读到追踪任务的距离，已停止所有输入"
     return "ok", ""
 
 
@@ -1429,7 +1563,7 @@ def classify(screen, recognize, frame=None) -> Verdict:
     if rows.misread:
         return Verdict("misread", "大世界常驻界面的文字没有按原样读出", regions, blocks)
     return Verdict("hud_prompt" if prompts else "hud", "", regions, blocks, name_only_tracker(rows, frame), prompts,
-                   rows.fragments)
+                   rows.fragments, rows.quest_distance)
 
 
 class RuntimeIo:
@@ -1466,7 +1600,7 @@ class RuntimeIo:
         recognize = self.rt._recognizer_on(frame)
         verdict = classify(actions.read_screen(recognize), recognize, frame)
         return Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions, verdict.blocks,
-                           verdict.name_only, verdict.prompts, verdict.fragments)
+                           verdict.name_only, verdict.prompts, verdict.fragments, verdict.quest_distance)
 
     def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
         from android import gesture
@@ -1509,8 +1643,9 @@ def walk_to(rt, map_id: str, target, hint, *, radius: float = ARRIVAL_U, timeout
 
 
 def route_goals(route) -> list[Goal]:
-    """navigation.models.Route points as goals (radius, jump, action, params kept)."""
-    return [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {})) for p in route.points]
+    """navigation.models.Route points as goals (radius, jump, action, params and jump_mode kept)."""
+    return [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {}), getattr(p, "jump_mode", "") or "")
+            for p in route.points]
 
 
 def walk_route(rt, route, hint, **options):
