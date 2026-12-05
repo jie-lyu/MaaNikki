@@ -1,11 +1,12 @@
 """美鸭梨挖掘 (MaaNikki_Dig) on the Android client: open the dig page, read the queue, report it (an empty or a digging
-queue is a success), or tap 一键收获 once and stop; else go back.
+queue is a success), or harvest a finished one (一键收获, then 确认收获 on the choice, or 再次挖掘 with the
+AndroidDigRepeat switch on) and read the queue again; else go back.
 
 HUD -> 美鸭梨 menu (a strict tap on the duck) -> the menu's 「美鸭梨挖掘」 entry -> the dig page, recognised by its own
 title (exactly 「美鸭梨挖掘」) and the 「挖掘队列」 header with a readable counter -> read the queue on two fresh frames at
 least SETTLE_SECONDS apart -> back to the HUD (strict back-arrow taps). Nothing on the dig page is ever tapped except its
-back arrow and, on a finished queue, 一键收获 (below): never 再次挖掘, the page's 挖掘 button, 选择物资, the hour pills or
-消耗. The game account is told on the HUD before the duck (account.identify, nothing sent); only the harvest needs it. The PC flow (Gameplay.dig) is not
+back arrow and, on a finished queue, 一键收获 and then the choice's 确认收获 (再次挖掘 only with the switch on; below):
+never the page's 挖掘 button, 选择物资, the hour pills or 消耗. The game account is told on the HUD before the duck (account.identify, nothing sent); only the harvest needs it. The PC flow (Gameplay.dig) is not
 used: it taps the gather check mark and, by default, 再次挖掘, and reports the dig targets to the statistics service;
 none of that runs here (this module does not import the statistics code). The PC's options (DigRepeat) are not read:
 an Android start submits empty options.
@@ -31,11 +32,12 @@ the outcome (Later). Anything else is reported without any tap and its frame sav
 The harvest (harvest): one tap on the 一键收获 icon (tap_harvest: pages.tap_on_layer with the page's whole state on
 both tap frames, the point verified on each, the shared forbidden words and DIG_WORDS checked around the whole button,
 the caption's own row excepted), only for an account told at the start whose record (PendingHarvest, written before
-the tap) holds no unlanded harvest. The game's answer to that tap has never been seen on this client, so the task saves
-the next frames and stops there by design as unfinished: it never taps 确认收获, 再次挖掘 or anything after it. This step
-can only be verified on the device after the dig running on 2026-12-05 finishes (about 21:40). What follows (the choice,
-确认收获 or, with the AndroidDigRepeat switch, 再次挖掘, the reward layer, the queue read again) is written from upstream's
-flow in finish_harvest and stays off (CHOICE_FITTED) until it is fitted on device slot 1's frames.
+the tap) holds no unlanded harvest. What follows (finish_harvest) is fitted on device slot 1's frames (2026-12-05,
+one harvest): the choice dialog 「挖掘产出」 identified by itself, 确认收获 tapped, the dig page back with the queue empty
+(no reward layer; the layer stays a tolerated branch), the queue read again on two frames. This code path has run on
+the device only as the probe's steps, not as the task end to end. With the AndroidDigRepeat switch (off by default)
+再次挖掘 is tapped instead: written from upstream's flow, never run on the device. After a harvest only an empty or a
+digging queue goes back to the HUD; any other read stops on the dig page with its frame saved (plan risk 302).
 
 Every tap goes through the shared strict helpers (pages.tap_duck for the duck, pages.tap_on_page with retry=False for
 the menu entry and the back arrows: decided and confirmed on fresh focus-checked frames, the shared forbidden words)
@@ -786,15 +788,27 @@ def keep_after(rt) -> int:
 #
 # Written from upstream's Gameplay.dig (agent/daily/gameplay.py): after the gather tap a modal offers 确认收获 and
 # 再次挖掘 side by side (PC: 确认收获 left of 再次挖掘); with DigRepeat 再次挖掘 is clicked and the dig page follows at
-# once; without it 确认收获 is clicked, a reward layer is skipped, and the dig page follows. None of these screens has
-# been seen on the phone yet: the dig finished at ~21:40 on 12-05 and device slot 1 (12-06) captures them. Until they
-# are fitted on those frames CHOICE_FITTED stays False and harvest() stops right after 一键收获 as before (the frames
-# after it saved). Fitted, the task reads the choice on two fresh frames (choice_buttons), taps 确认收获 (the default)
-# or, with the AndroidDigRepeat switch on (options.DIG_REPEAT), 再次挖掘 (it spends the dig's materials: a record
-# AGAIN_KEY is written first, as for the harvest), closes the 「恭喜获得」 layer as the mail claim does, and reads the
-# dig page again on two frames; the first screen that does not read so stops with its frame saved.
-CHOICE_FITTED = False
+# once; without it 确认收获 is clicked, a reward layer is skipped, and the dig page follows.
+# Fitted on device slot 1 (2026-12-05 21:46-22:01, game 3.0.1; one harvest, 11 frames of the choice): the choice is a
+# dialog titled 「挖掘产出」 ~[568,165,138,40] (four 「20小时」 tiles under it), 「确认收获」 ~[437,557,132,40] and
+# 「再次挖掘」 ~[708,559,132,38] on one row; read_screen calls it "unknown" and the dig page's title beneath, dimmed, OCRs
+# differently on every frame, so the dialog identifies itself (choice_buttons, the orchestrator's rule of 12-05 21:57)
+# and the page beneath is not read. 确认收获 (tapped at 22:00 through the probe) led straight back to the dig page with
+# the queue 「(0/4)」: no reward layer. settle_dig still takes the 「恭喜获得」 layer as a tolerated branch (closed as the
+# mail claim closes it; never seen after a harvest). 再次挖掘 (the AndroidDigRepeat switch, off by default) spends the
+# dig's materials: written from upstream's flow, guarded like the mail claim (two frames, the guard, the per-account
+# record AGAIN_KEY before the one tap, no retry), never tapped on the device; what follows it has never been seen.
+CHOICE_FITTED = True
 GATHER_CONFIRM, DIG_AGAIN = "确认收获", "再次挖掘"
+CHOICE_TITLE = "挖掘产出"
+CHOICE_TITLE_BOX = (568, 165, 138, 40)  # device slot 1
+CHOICE_CONFIRM_BOX = (437, 557, 132, 40)
+CHOICE_AGAIN_BOX = (708, 559, 132, 38)
+CHOICE_PLACE_TOLERANCE = 24  # every box edge within this of its place
+# The dialog's wording is read on the frame above the UID row (y >= 699 bottom left): titles, buttons and any other
+# dialog's wording a second dialog or button row would show.
+CHOICE_READ = [0, 0, 1280, 690]
+CHOICE_WORDING = "挖掘产出|确认|确定|取消|再次挖掘|收获"
 CHOICE_ROW_DY = 40  # the two buttons' centres differ by less than this vertically (one row)
 CHOICE_CLEAR = 100  # the other button's box at least this far from the tap point
 CHOICE_WAIT = 5.0  # seconds after 一键收获 for the choice
@@ -815,24 +829,40 @@ def _distance(point, box) -> float:
     return (dx * dx + dy * dy) ** .5
 
 
+def _at_place(box, place) -> bool:
+    return all(abs(int(a) - int(b)) <= CHOICE_PLACE_TOLERANCE for a, b in zip(box, place))
+
+
 def choice_buttons(screen, recognize):
-    """``(confirm box, again box)`` of the harvest choice read on this frame, else None: not the HUD or the quit
-    dialog, no reward layer, and among the whole frame's harvest-like rows (HARVEST_LIKE) exactly one 「确认收获」 and
-    exactly one 「再次挖掘」, no other row holding either, their centres on one row (CHOICE_ROW_DY), each box at least
-    CHOICE_CLEAR from the other's tap point."""
-    from android import touch_point
-    if screen is None or screen.kind in ("hud", "quit_dialog") or layer_evidence(recognize):
+    """``(confirm box, again box)`` of the harvest choice read on this frame, else None. The dialog identifies itself:
+    the frame read as "unknown" (or as the page titled exactly 美鸭梨挖掘; never the HUD, the quit dialog, the
+    重复登录提醒, a modal or another page); no reward layer; no shared forbidden word anywhere (pages.FORBIDDEN: a paid
+    screen); and among the dialog wording read above the UID row (CHOICE_WORDING in CHOICE_READ) exactly three rows:
+    「挖掘产出」 at CHOICE_TITLE_BOX, 「确认收获」 at CHOICE_CONFIRM_BOX and 「再次挖掘」 at CHOICE_AGAIN_BOX (every edge
+    within CHOICE_PLACE_TOLERANCE), each read once; any other such row (取消, 确定, a second title or button, a row
+    holding these with more text) refuses. The buttons' centres on one row (CHOICE_ROW_DY), each box at least
+    CHOICE_CLEAR from the other's tap point. A check that could not run refuses. The page beneath is not read."""
+    from android import actions, touch_point
+    if screen is None or not (screen.kind == "unknown" or pages.is_exactly(screen, DIG)):
         return None
-    harvest = recognize(HARVEST_LIKE)
-    if harvest is None:
+    if layer_evidence(recognize):
         return None
-    rows = _squashed_rows(harvest)
-    confirms = [box for text, box in rows if text == GATHER_CONFIRM]
-    agains = [box for text, box in rows if text == DIG_AGAIN]
-    holding = [text for text, _box in rows if GATHER_CONFIRM in text or DIG_AGAIN in text]
-    if len(confirms) != 1 or len(agains) != 1 or len(holding) != 2:
+    forbidden = recognize(pages.FORBIDDEN)
+    if forbidden is None or actions._hit(forbidden):
         return None
-    confirm, again = confirms[0], agains[0]
+    wording = recognize(actions.EXPOSED_TEXT, {"roi": list(CHOICE_READ), "expected": CHOICE_WORDING})
+    if wording is None:
+        return None
+    rows = actions._blocks(wording) if actions._hit(wording) else []
+    places = {CHOICE_TITLE: CHOICE_TITLE_BOX, GATHER_CONFIRM: CHOICE_CONFIRM_BOX, DIG_AGAIN: CHOICE_AGAIN_BOX}
+    found = {}
+    for text, box in rows:
+        if text not in places or text in found or not _at_place(box, places[text]):
+            return None
+        found[text] = box
+    if len(found) != 3:
+        return None
+    confirm, again = found[GATHER_CONFIRM], found[DIG_AGAIN]
     (cx, cy), (ax, ay) = touch_point(confirm), touch_point(again)
     if abs(cy - ay) >= CHOICE_ROW_DY or _distance((cx, cy), again) < CHOICE_CLEAR \
             or _distance((ax, ay), confirm) < CHOICE_CLEAR:
@@ -994,10 +1024,8 @@ def harvest(rt, frame, told):
     the tap (RecordError: refused, nothing sent), taken back only when the input count proves nothing went down
     (claim_records.take_back_if_unsent), and kept after a sent tap until a later run reads the queue empty or digging.
 
-    Only verified on the device after the current dig finishes (12-05 ~21:40): what the game shows after the tap (on PC
-    a choice of 确认收获 / 再次挖掘, then a reward layer) has never been seen on this client, so the task saves the next
-    frames (keep_after) and stops there by design, unfinished; it never taps 确认收获, 再次挖掘 or anything else and
-    does not go back."""
+    With CHOICE_FITTED (device slot 1's frames) finish_harvest follows; unfitted, the task saves the next frames
+    (keep_after) and stops there by design, unfinished, without going back."""
     from android import account
     if isinstance(told, account.Unidentified):
         return refuse(rt, f"{account.refusal(told)}，不知道是哪个账号的收获记录，没有点「一键收获」", [frame, *told.frames])
@@ -1076,8 +1104,10 @@ def run(rt) -> bool:
         if not result or stopped(rt):
             return False
         harvested, (view, frame) = result
-        if view.kind == HARVEST:  # still harvestable after the harvest: never tapped again
-            view = replace(view, kind=UNKNOWN)
+        if view.kind not in SETTLED:  # plan risk 302: after the harvest only an empty or a digging queue goes back
+            saved = save_queue(rt, view, frame)
+            return fail(rt, f"收获之后认不出挖掘队列的状态（{view.summary()}），停在挖掘页上没有再点，请在游戏里看一下；"
+                            f"{'画面已保存' if saved else '画面没能保存'}")
     # Saved before anything else is sent: a queue neither empty nor digging, never seen yet, for the survey.
     saved = False if view.kind in SETTLED else save_queue(rt, view, frame)
     later = Later(rt, view) if view.kind in SETTLED else None

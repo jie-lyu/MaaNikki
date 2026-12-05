@@ -723,6 +723,7 @@ class RunningTests(unittest.TestCase):
 
 
 class HarvestTests(unittest.TestCase):
+    @patch.object(dig, "CHOICE_FITTED", False)  # the unfitted path: stop after the harvest tap
     def test_a_finished_queue_gets_one_harvest_tap_recorded_before_it_then_the_task_stops(self):
         game = Game(**FINISHED)
         seen = []
@@ -884,6 +885,7 @@ class HarvestTests(unittest.TestCase):
         play(game)
         self.assertIn(dig.HARVEST_KEY, json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
 
+    @patch.object(dig, "CHOICE_FITTED", False)  # the unfitted path: stop after the harvest tap
     def test_the_report_after_the_tap_says_whether_the_frames_were_saved(self):
         game = Game(**FINISHED)
         rt = runtime(game)
@@ -893,9 +895,11 @@ class HarvestTests(unittest.TestCase):
         self.assertIn("之后的画面没能保存", rt.logs[0])
 
 
-# The harvest choice as upstream's PC flow shows it (made up: no phone frame of it yet): 确认收获 left of 再次挖掘.
-CONFIRM_BOX, AGAIN_BOX = [460, 500, 120, 36], [700, 500, 120, 36]
-CONFIRM_TAP, AGAIN_TAP = [519, 517], [759, 517]  # touch_point of each box
+# The harvest choice as device slot 1 showed it (2026-12-05, game 3.0.1): the dialog's title 「挖掘产出」, 确认收获 left
+# of 再次挖掘 on one row (boxes as the probe read them).
+TITLE_BOX, CONFIRM_BOX, AGAIN_BOX = [568, 165, 138, 40], [437, 557, 132, 40], [708, 559, 132, 38]
+CONFIRM_TAP, AGAIN_TAP = [502, 576], [773, 577]  # touch_point of each box
+CHOICE = [("挖掘产出", TITLE_BOX), ("确认收获", CONFIRM_BOX), ("再次挖掘", AGAIN_BOX)]
 
 
 class ChoiceGame(Game):
@@ -903,17 +907,34 @@ class ChoiceGame(Game):
     pair), whose 确认收获 brings the reward layer (closed at redeem.DISMISS_POINT: the dig page with the queue empty)
     and whose 再次挖掘 brings the dig page back with the queue digging. ``layer``: False, 确认收获 goes straight back."""
 
-    def __init__(self, *, choice_rows=None, choice_words=(), layer=True, again_lands=True, **kwargs):
+    def __init__(self, *, choice_rows=None, choice_words=(), layer=True, again_lands=True, choice_screen=None,
+                 forbidden=False, **kwargs):
         super().__init__(**{**FINISHED, **kwargs})
-        self.choice_rows = list(choice_rows) if choice_rows is not None else [("确认收获", CONFIRM_BOX),
-                                                                             ("再次挖掘", AGAIN_BOX)]
+        self.choice_rows = list(choice_rows) if choice_rows is not None else list(CHOICE)
         self.choice_words, self.layer, self.again_lands = list(choice_words), layer, again_lands
+        self.choice_screen, self.forbidden = choice_screen, forbidden  # how read_screen calls it ("unknown")
         self.recorded = []
+
+    def snapshot(self, where, **changes):
+        screen, frame, recognize = super().snapshot(where, **changes)
+        if where == "choice" and self.choice_screen is not None:
+            screen = self.choice_screen
+        def with_override(node, override=None):
+            self.override = override  # what the choice's wording read asks for
+            return recognize(node, override)
+        return screen, frame, with_override
 
     def recognize(self, where, state, node):
         if where == "choice":
+            if node == actions.EXPOSED_TEXT:  # the dialog's wording (dig.CHOICE_WORDING in dig.CHOICE_READ)
+                assert self.override == {"roi": dig.CHOICE_READ, "expected": dig.CHOICE_WORDING}, self.override
+                wording = re.compile(dig.CHOICE_WORDING)
+                return result([row(*item) for item in self.choice_rows + self.choice_words
+                               if wording.search(item[0])])
+            if node == pages.FORBIDDEN:
+                return result([row("购买", [600, 300, 60, 30])]) if self.forbidden else MISS
             if node == dig.HARVEST_LIKE:
-                return result([row(*item) for item in self.choice_rows])
+                return result([row(*item) for item in self.choice_rows if "挖掘产出" not in item[0]])
             if node == dig.DIG_WORDS:
                 return result([row(*item) for item in self.choice_rows + self.choice_words])
             if node in (dig.LAYER_TITLE, dig.LAYER_HINT, dig.HARVEST_ALL, dig.COUNTDOWN):
@@ -955,12 +976,22 @@ def play_fitted(game, repeat=False):
 
 
 class ChoiceTests(unittest.TestCase):
-    def test_until_fitted_the_task_still_stops_right_after_the_harvest_tap(self):
-        self.assertFalse(dig.CHOICE_FITTED)  # device slot 1 captures the choice first
+    def test_fitted_on_device_slot_1_and_unfitted_it_still_stops_right_after_the_harvest_tap(self):
+        self.assertTrue(dig.CHOICE_FITTED)
         game = ChoiceGame()
-        outcome, rt = play(game)
+        with patch.object(dig, "CHOICE_FITTED", False):
+            outcome, rt = play(game)
         self.assertFalse(outcome)
         self.assertEqual(game.touches, INTO + ["harvest"])
+
+    def test_the_device_path_confirms_and_reads_the_empty_queue_without_a_layer(self):
+        # device slot 1: 确认收获 led straight back to the dig page, the queue (0/4)
+        game = ChoiceGame(layer=False)
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, INTO + ["harvest", "confirm"] + WAY[2:])
+        self.assertIn("美鸭梨挖掘：收获了挖掘（点了「一键收获」和「确认收获」）。挖掘队列现在是空的。", rt.logs)
+        self.assertEqual(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"], {})
 
     def test_the_default_confirms_closes_the_layer_reads_the_empty_queue_and_clears_the_record(self):
         game = ChoiceGame()
@@ -993,17 +1024,26 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(list(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"]), [dig.AGAIN_KEY])
 
     def test_a_choice_that_does_not_read_whole_is_never_tapped(self):
+        title = ("挖掘产出", TITLE_BOX)
         cases = {
-            "only 确认收获": [("确认收获", CONFIRM_BOX)],
-            "only 再次挖掘": [("再次挖掘", AGAIN_BOX)],
-            "确认收获 twice": [("确认收获", CONFIRM_BOX), ("确认收获", [460, 600, 120, 36]), ("再次挖掘", AGAIN_BOX)],
-            "a merged row": [("确认收获", CONFIRM_BOX), ("再次挖掘", AGAIN_BOX), ("确认收获再次挖掘", [460, 560, 360, 36])],
-            "not on one row": [("确认收获", CONFIRM_BOX), ("再次挖掘", [700, 560, 120, 36])],
-            "too close": [("确认收获", CONFIRM_BOX), ("再次挖掘", [600, 500, 120, 36])],
-            # beyond the danger-word margin of each other's box, yet within CHOICE_CLEAR of the tap point
-            "a merged row far below": [("确认收获", CONFIRM_BOX), ("再次挖掘", AGAIN_BOX),
-                                       ("确认收获再次挖掘", [460, 650, 360, 36])],
-            "too close to a narrow 确认收获": [("确认收获", [500, 500, 40, 36]), ("再次挖掘", [590, 500, 120, 36])],
+            "only 确认收获": [title, ("确认收获", CONFIRM_BOX)],
+            "only 再次挖掘": [title, ("再次挖掘", AGAIN_BOX)],
+            "确认收获 twice": [*CHOICE, ("确认收获", [437, 600, 132, 40])],
+            "a merged row": [*CHOICE, ("确认收获再次挖掘", [437, 620, 400, 36])],
+            "no title": [("确认收获", CONFIRM_BOX), ("再次挖掘", AGAIN_BOX)],
+            "the title twice": [*CHOICE, ("挖掘产出", [568, 300, 138, 40])],
+            "the title elsewhere": [("挖掘产出", [568, 230, 138, 40]), ("确认收获", CONFIRM_BOX), ("再次挖掘", AGAIN_BOX)],
+            "the title with more text": [("挖掘产出预览", TITLE_BOX), ("确认收获", CONFIRM_BOX), ("再次挖掘", AGAIN_BOX)],
+            "a 取消 row": [*CHOICE, ("取消", [300, 450, 100, 36])],
+            "a 确定 row": [*CHOICE, ("确定", [800, 450, 100, 36])],
+            "another 确认 row": [*CHOICE, ("确认", [600, 450, 100, 36])],
+            "确认收获 out of place": [title, ("确认收获", [437, 520, 132, 40]), ("再次挖掘", AGAIN_BOX)],
+            "再次挖掘 out of place": [title, ("确认收获", CONFIRM_BOX), ("再次挖掘", [740, 559, 132, 38])],
+            "确认收获 narrower": [title, ("确认收获", [437, 557, 100, 40]), ("再次挖掘", AGAIN_BOX)],
+            # the same button read twice at its place (two overlapping boxes): read once only
+            "确认收获 twice at its place": [*CHOICE, ("确认收获", [440, 560, 128, 38])],
+            # each within its place, yet the centres 41 px apart vertically: not one row
+            "not on one row": [title, ("确认收获", [437, 537, 132, 40]), ("再次挖掘", [708, 579, 132, 38])],
         }
         for what, rows in cases.items():
             for repeat in (False, True):
@@ -1016,6 +1056,47 @@ class ChoiceTests(unittest.TestCase):
                     if pending_file(game).exists():  # the again record never written
                         self.assertNotIn(dig.AGAIN_KEY,
                                          json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
+
+    def test_the_choice_is_read_only_on_an_unknown_frame_or_over_the_dig_page(self):
+        for name, screen, tapped in (
+                ("over the dig page", Screen("page", {"back": BACK}, title="美鸭梨挖掘"), True),
+                ("a modal", Screen("modal", {"close": CLOSE}, title="兑换奖励"), False),
+                ("another page", Screen("page", {"back": BACK}, title="美鸭梨挖掘商城"), False),
+                ("the HUD", HUD, False),
+                ("the quit dialog", Screen("quit_dialog", {"cancel": [440, 400, 120, 40]}), False)):
+            with self.subTest(name):
+                game = ChoiceGame(layer=False, choice_screen=screen)
+                outcome, rt = play_fitted(game)
+                if tapped:
+                    self.assertTrue(outcome, rt.logs)
+                    self.assertEqual(game.touches, INTO + ["harvest", "confirm"] + WAY[2:])
+                else:
+                    self.assertFalse(outcome)
+                    self.assertEqual(game.touches, INTO + ["harvest"])
+
+    def test_a_forbidden_word_anywhere_on_the_choice_refuses_it(self):
+        game = ChoiceGame(forbidden=True)
+        outcome, rt = play_fitted(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, INTO + ["harvest"])
+
+    def test_an_unrecognised_queue_after_the_harvest_stops_on_the_dig_page(self):
+        # plan risk 302: after the harvest only an empty or a digging queue goes back; nothing more is tapped
+        game = ChoiceGame(layer=False)
+        original = game.action
+
+        def confirm_then_odd(name, target=None, source_frame=None, **fields):
+            sent = original(name, target=target, source_frame=source_frame, **fields)
+            if game.touches[-1] == "confirm":
+                game.count, game.busy_slots = "(2/4)", ()  # a counter and slots that disagree
+            return sent
+        game.action = confirm_then_odd
+        outcome, rt = play_fitted(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, INTO + ["harvest", "confirm"])  # no back arrow
+        self.assertTrue(any("收获之后认不出挖掘队列的状态" in line for line in rt.logs), rt.logs)
+        self.assertIn(dig.HARVEST_KEY, json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
+        self.assertTrue(any(call.args[0] == "android_dig_queue" for call in rt.diagnostic.call_args_list))
 
     def test_a_cost_or_danger_word_by_the_button_refuses_it(self):
         for words, repeat in (([("消耗", [700, 545, 60, 24])], True), ([("消耗", [460, 545, 60, 24])], False),
@@ -1113,6 +1194,7 @@ class ReviewRound1Tests(unittest.TestCase):
         self.assertFalse(outcome)
         self.assertEqual(rt.logs, [])
 
+    @patch.object(dig, "CHOICE_FITTED", False)  # the unfitted path: stop after the harvest tap
     def test_a_sent_harvest_is_reported_even_when_no_frame_follows(self):
         game = Game(**FINISHED)
         game.screens = {3: [(None, None, None)]}  # the first capture after the tap fails, no stop
@@ -1434,11 +1516,11 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(task["controller"], ["nikki_android"])  # the old list's "experimental"
         self.assertTrue(task["label"].endswith("（预览）"))  # verified only after device runs
         note = task["description"]
-        # The two facts a user must not miss lead the note: no new dig, and the harvest stops after its one tap.
-        self.assertTrue(note.startswith("美鸭梨挖掘从不开始新的挖掘；挖掘队列全部挖完、出现「一键收获」时只点一次，点完就不再操作，尝试保存截图后停下"),
-                        note)
-        for words in ("没有可收获的挖掘", "手动把收获做完", "不点再次挖掘", "不上传挖掘统计", "还在挖就报告剩余时间", "确认收获",
-                      "算未完成"):
+        # The fact a user must not miss leads the note: no new dig unless the switch is on.
+        self.assertTrue(note.startswith("美鸭梨挖掘默认从不开始新的挖掘；只有打开「收获后再次挖掘」才会点「再次挖掘」。"), note)
+        # And what has never run is said plainly (CHOICE_FITTED: the task end to end, 再次挖掘 never).
+        for words in ("没有可收获的挖掘", "「挖掘产出」", "点一次「确认收获」", "不上传挖掘统计", "还在挖就报告剩余时间",
+                      "算未完成", "还没有用这个任务从头到尾跑过", "「再次挖掘」从没在安卓上点过"):
             self.assertIn(words, note)
         if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
             self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
