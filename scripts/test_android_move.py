@@ -1560,9 +1560,13 @@ class Game30LinkTests(unittest.TestCase):
                 self.assertEqual(verdict, "stop")
                 if reason:
                     self.assertEqual(why, reason)
-        # no positive evidence that the distance row is empty: no start (waited for, then refused by the caller)
+        # no positive name-only structure: the word exception is not granted, the start stops (link round 1, 6)
         self.assertEqual(move.first_frame_rule(self.name_only(evidence=False), reader, "starsea", linked=link)[0],
-                         "wait")
+                         "stop")
+        # a distance row on the linked map stops, even the very distance kept (link round 1, finding 1)
+        same = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=(BAR_NAME_30, "#"), quest_distance=8944)
+        self.assertEqual(move.first_frame_rule(same, reader, "starsea", linked=link)[:2],
+                         ("stop", move.LINKED_DISTANCE))
         # narration over the linked bar is waited through, not refused
         self.assertEqual(move.first_frame_rule(self.name_only(kind="narration", evidence=False), reader, "starsea",
                                                linked=link)[0], "wait")
@@ -1589,10 +1593,50 @@ class Game30LinkTests(unittest.TestCase):
                     self.assertEqual((result.outcome, io.steps), (outcome, []))
                     self.assertTrue(result.message.startswith(move.NAME_ONLY_DENIED))
 
-    def test_wrapped_name_only_lines_are_joined_like_the_far_bar(self):
-        v = verdict_with(*HUD_30, *BAR_30[:2])
-        self.assertEqual(v.regions, (BAR_NAME_30,))
-        self.assertEqual(verdict_with(*HUD_30, BAR_30[0], ("计划", [170, 251, 52, 25])).regions[1:], ("计划",))
+    def test_wrapped_name_only_rows_are_joined_only_under_the_linkage(self):
+        # the rows stay separate (link round 1, finding 2); with the wrapped shape's evidence they read as one name
+        rows = tuple(text.lstrip("·") for text, _box in BAR_30[:2])
+        self.assertEqual(verdict_with(*HUD_30, *BAR_30[:2]).regions, rows)
+        wrapped = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=rows, name_only=True)
+        self.assertEqual(move.shown_name(wrapped), BAR_NAME_30)
+        reader = FakeReader(World((0, 0)))
+        verdict, _why, shape = move.first_frame_rule(wrapped, reader, "starsea",
+                                                     linked=move.linked_bar(self.linked_rt(), "starsea"))
+        self.assertEqual((verdict, shape.name, shape.lines), ("ok", BAR_NAME_30, rows))
+        later = Observation(Frame(2, (0, 0)), "hud", 0.0, regions=rows, name_only=True)
+        self.assertTrue(move.tracker_kept(later, shape))
+        self.assertFalse(move.tracker_kept(Observation(Frame(2, (0, 0)), "hud", 0.0, regions=(BAR_NAME_30,)), shape))
+        # unlinked: a wrapped name-only bar stops as before (plain words when its name has a danger word)
+        self.assertEqual(move.first_frame_rule(wrapped, reader, "starsea")[:2], ("stop", move.NAME_ONLY_DENIED))
+        plain = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=("登上鸣鸣列车和", "银岸的大船"), name_only=True)
+        self.assertEqual(move.first_frame_rule(plain, reader, "starsea")[0], "stop")
+        self.assertEqual(move.first_frame_rule(plain, reader, None, map_unknown_ok=True)[0], "stop")
+
+    def test_the_ledger_reads_the_wrapped_rows_as_the_kept_name(self):
+        # the linked wrapped bar (two rows, name-only evidence) is the kept name, not another quest; without the
+        # wrapped shape's evidence the two rows are not that name and stop
+        from types import SimpleNamespace
+        rows = tuple(text.lstrip("·") for text, _box in BAR_30[:2])
+        rt = SimpleNamespace(android_quest_bar=(BAR_NAME_30, 8944))
+        self.assertEqual(move.bar_ledger(rt, Observation(Frame(1, (0, 0)), "hud", 0.0, regions=rows,
+                                                         name_only=True)).kind, "hud")
+        self.assertEqual(move.bar_ledger(rt, Observation(Frame(1, (0, 0)), "hud", 0.0, regions=rows)).kind, "other")
+
+    def test_a_single_name_only_row_counts_only_at_the_bars_place(self):
+        # link round 1, finding 3: a name row centred in the tracker region but outside the bar's place is no bar
+        flat = _tracker_frame("move_tracker_starsea.jpg")
+        self.assertTrue(tracker_verdict(flat, (STARSEA_NAME[0], [126, 231, 126, 23]))[2])
+        for box in ([32, 190, 126, 23], [126, 250, 126, 23], [160, 231, 126, 23], [126, 231, 280, 23]):
+            with self.subTest(box=box):
+                self.assertFalse(tracker_verdict(flat, (STARSEA_NAME[0], box))[2])
+
+    def test_an_unconfirmed_linkage_ends_with_its_arrival_wait(self):
+        rt = self.linked_rt(confirm=False)
+        move.drop_pending_link(rt)
+        self.assertIsNone(rt.android_bar_link)
+        rt = self.linked_rt()
+        move.drop_pending_link(rt)
+        self.assertIsNotNone(move.linked_bar(rt, "starsea"))
 
 
 class JumpModeTests(unittest.TestCase):
@@ -2538,7 +2582,10 @@ frames["wind and prompt"][y0:y1, x0:x1] = strip[:y1 - y0]
 frames["prompt without its icon"] = frames["prompt 0"].copy()
 frames["prompt without its icon"][330:365, 755:792] = 90  # the label alone: not the seen shape
 frames["starsea tracker"] = hud()
-frames["starsea tracker"][220:292, 100:270] = crop("move_tracker_starsea.jpg")
+# the crop's border replicated, so the detector sees no crop edge (on flat grey it boxed the row from x 101; on the
+# device frames 125-141)
+frames["starsea tracker"][190:322, 40:330] = cv2.copyMakeBorder(crop("move_tracker_starsea.jpg"), 30, 30, 60, 60,
+                                                                cv2.BORDER_REPLICATE)
 frames["hud 3.0"] = np.full((720, 1280, 3), 90, np.uint8)  # 12-05 crops: top strip (2ND badge), quest bar, 心誓 bar
 frames["hud 3.0"][0:95] = crop("hud_top_strip_2nd.png")
 frames["hud 3.0"][215:310, 100:400] = crop("move_tracker_bar_30.png")
@@ -2619,9 +2666,9 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(outcome["hud 3.0/tracker"], [["前往银岸沙滩了解大喵的神秘计划", "#"], False])
         self.assertEqual(outcome["hud 3.0/distance"], 8943)
         self.assertIsNone(outcome["hud 3.0 without the distance/distance"])
-        # without its distance line the wrapped name is joined into one name-only bar (wrapped_name); its 「前往」
-        # refuses the start unless the run's own teleport linked it (first_frame_rule, Game30LinkTests)
-        self.assertEqual(outcome["hud 3.0 without the distance/tracker"], [["前往银岸沙滩了解大喵的神秘计划"], True])
+        # without its distance line: two rows of the wrapped shape with name-only evidence (wrapped_name); joined
+        # and its 「前往」 granted only under the run's own linkage (first_frame_rule, Game30LinkTests)
+        self.assertEqual(outcome["hud 3.0 without the distance/tracker"], [["前往银岸沙滩了解大喵的神秘", "计划"], True])
         self.assertEqual(outcome["wind"], ["narration", ""])
         self.assertEqual(outcome["bell"], ["narration", ""])
         for i in range(11):  # every real prompt: movement allowed, nothing tapped

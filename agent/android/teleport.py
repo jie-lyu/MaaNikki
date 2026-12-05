@@ -1116,7 +1116,12 @@ class Teleport:
             return None
         from android.move import note_teleport
         note_teleport(self.rt, STARSEA_MAP, (x, y), start_region, STARSEA)  # 传送 went out: the linkage, unconfirmed
-        if self.await_hud(f"传送到「{name}」时", ARRIVE_WAIT, destination=name) is None:
+        try:
+            arrived = self.await_hud(f"传送到「{name}」时", ARRIVE_WAIT, destination=name)
+        finally:
+            from android.move import drop_pending_link  # the linkage is confirmed only inside this arrival wait
+            drop_pending_link(self.rt)
+        if arrived is None:
             return None
         say(self.rt, f"已传送到「{name}」。")
         return x, y
