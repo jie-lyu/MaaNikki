@@ -1083,6 +1083,64 @@ class GuardedTapTests(unittest.TestCase):
         with self.assertRaises(probe.ProbeError):
             probe.PageTap("美鸭梨挖掘", False, None, node="MaaNikki_Android_MenuMail")  # only on 美鸭梨
 
+    def test_paradise_entry_is_read_alone_in_the_corner(self):
+        label = ("乐园构想", [61, 637, 109, 36])  # where the 3.0 page shows it
+        below = ("UID:123456789", [4, 700, 90, 14])  # where the page shows the UID: never read
+        icon = ("22", [15, 644, 28, 28])  # the ⇌ icon as OCR reads it
+        frames = [self.page(blocks=[label, below, icon]), self.page(blocks=[label, below])]
+        status = self.pagetap(frames, ["--text", "乐园构想"])
+        self.assertEqual(status, 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 61 + 54, 637 + 17, 0)])
+        for frame in frames:  # no read reaches the UID row (y >= 692) in the corner (x < 260)
+            for x, y, w, h in frame.rois:
+                self.assertFalse(x < probe.UID_CORNER_X and y + h > 692, [x, y, w, h])
+        self.assert_no_ocr_text("123456789")
+        uid = ("UID:123456789", [4, 664, 90, 14])  # UID-like digits inside the read (the real UID row is below it)
+        cases = {
+            "a UID in the corner": ([label, uid], [label], "decide"),
+            "another label in the corner": ([label, (SECRET, [170, 640, 80, 24])], [label], "decide"),
+            "the label read twice": ([label, ("乐园构想", [140, 655, 100, 30])], [label], "decide"),
+            "three characters at the icon": ([label, ("123", [15, 644, 28, 28])], [label], "decide"),
+            "the icon read beyond its place": ([label, ("22", [90, 650, 28, 28])], [label], "decide"),
+            "outside upstream's place": ([("乐园构想", [10, 617, 92, 24])], [label], "decide"),
+            "gone on the confirming frame": ([label], [], "confirm"),
+            "a UID on the confirming frame": ([label], [label, uid], "confirm"),
+        }
+        for name, (first, second, stage) in cases.items():
+            with self.subTest(name):
+                self.out = self.root / name
+                status = self.pagetap([self.page(blocks=first), self.page(blocks=second)], ["--text", "乐园构想"])
+                self.assert_refused(status, stage)
+                self.assert_no_ocr_text("123456789", "UID")
+                if "UID" in name or "another label" in name or "icon" in name:
+                    self.assertIn("text other than the 乐园构想 label", self.record["outcome"])
+        for title in ("奇迹之旅 7/300", "乐园构想"):  # only on the page titled exactly 奇迹之旅
+            with self.subTest(title=title):
+                self.out = self.root / title
+                status = self.pagetap([self.page(title=title, blocks=[label]), self.page(title=title, blocks=[label])],
+                                      ["--text", "乐园构想"], title="奇迹之旅")
+                self.assert_refused(status, "decide")
+        with self.assertRaises(probe.ProbeError):
+            probe.PageTap("奇迹之旅", False, "乐园构想", roi=[0, 600, 300, 120])
+        with self.assertRaises(probe.ProbeError):
+            probe.PageTap("美鸭梨", False, "乐园构想")
+
+    def test_paradise_label_counts_raw_reads_below_the_threshold(self):
+        from types import SimpleNamespace
+        a = probe._android().actions
+        hit = SimpleNamespace(text="乐园构想", box=[61, 637, 109, 36])
+
+        def recognize(raw):
+            return lambda node, override=None: SimpleNamespace(
+                hit=True, box=hit.box, best_result=hit, filtered_results=[hit], all_results=[hit, *raw])
+        self.assertEqual(probe.paradise_label(recognize([]))[0], hit.box)
+        faint_uid = SimpleNamespace(text="UID:123456789", box=[2, 672, 88, 12], score=.2)
+        box, why = probe.paradise_label(recognize([faint_uid]))
+        self.assertIsNone(box)
+        self.assertNotIn("1234", why)
+        self.assertEqual(probe.paradise_label(lambda node, override=None: None)[0], None)
+        self.assertEqual(a.EXPOSED_TEXT, probe.SURVEY_OCR_BASE)
+
     def test_pagetap_refuses_a_label_that_is_not_unique_on_the_whole_frame(self):
         twice = [("旅行任务", TASK_TAB), ("旅行 任务", [900, 300, 90, 30]), (SECRET, [100, 100, 80, 30])]
         for name, extra in (("whole frame", []), ("roi around one", ["--roi", "0,280,200,80"])):

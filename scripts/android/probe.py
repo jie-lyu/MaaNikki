@@ -1298,7 +1298,24 @@ SURVEY_LABELS = {
     "福鸣之井": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Level (BlessTarget's default, Well)
     "困难": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Difficulty
     "快速挑战": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Quick: opens the dialog whose 确认 spends (never tapped)
+    # The 乐园构想 survey (page track, lead 20; no task code taps it yet): the entry at the 奇迹之旅 page's bottom left,
+    # inside the corner pagetap --text otherwise never reads (paradise_label).
+    "乐园构想": ("奇迹之旅",),  # upstream MaaNikki_Monthly_ToParadise
 }
+# 乐园构想 sits in the bottom-left corner pagetap --text otherwise never reads. The game 3.0 奇迹之旅 page (12-01 frames)
+# shows 「⇌ 乐园构想」 at ~[61,637,109,36], a season timer right of it (x >= 254) and the UID row below it (boxes from
+# y 699). It is read by itself (paradise_label), only on the page titled exactly 奇迹之旅, in PARADISE_READ: above the
+# UID row (never read: the read stops at y 690) and left of the timer. Every text OCR reads there, the raw reads below
+# the hit threshold included, must be that one label, read once, inside PARADISE_PLACE (upstream's roi for the entry);
+# anything else read there (UID-like digits, another label, a fragment) refuses, except the ⇌ icon left of the label:
+# OCR reads it as one or two characters (digits on the saved frames, boxes x 8-82, y 644-685), accepted only as at most
+# PARADISE_ICON_CHARS characters wholly inside PARADISE_ICON. On the 21 saved 3.0 奇迹之旅 page frames the read holds the
+# label and that icon read and nothing else. The texts are compared in memory and never recorded (only the box and
+# fixed reasons are).
+PARADISE_LABEL, PARADISE_PAGE = "乐园构想", "奇迹之旅"
+PARADISE_READ = [0, 615, 250, 75]
+PARADISE_PLACE = [0, 630, 260, 60]
+PARADISE_ICON, PARADISE_ICON_CHARS = [0, 636, 86, 54], 2
 # The labels above are tapped only on the page whose whole title is the one named (pages.is_exactly), and checked by
 # realm_check on both tap frames against every text row read on the whole frame (frame_rows: all rows, whitespace
 # removed, matched here in Python, never through an OCR expected that could drop a merged or spaced row): a row
@@ -1452,6 +1469,8 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
         return back_check(screen, image, recognize, target)
     if label in REALM_LABELS:
         return realm_check(recognize, label, target)
+    if label == PARADISE_LABEL and dig.layer_evidence(recognize):
+        return "a reward layer is read on the frame (or its check could not run)", None
     if node == redeem.OTHER_TAB and not redeem.image_view(screen, recognize):
         return "the settings page is not titled exactly so or does not show its image tab", None
     if node == redeem.ROW_USE and not (redeem.other_view(screen, recognize) and redeem.row_use(recognize) is not None):
@@ -2122,6 +2141,37 @@ def _same_block(a, b) -> bool:
     return width > 0 and height > 0 and width * height >= .5 * min(a[2] * a[3], b[2] * b[3])
 
 
+def paradise_label(recognize):
+    """``(box, None)`` for the 乐园构想 entry read alone in the bottom-left corner (PARADISE_READ), else ``(None,
+    reason)``: every block OCR reads there, the raw rows below the hit threshold too, must read exactly 乐园构想, all of
+    them one block (read once), inside PARADISE_PLACE. The texts are compared here and dropped."""
+    actions = _android().actions
+    result = recognize(actions.EXPOSED_TEXT, {"roi": list(PARADISE_READ)})
+    if result is None:
+        return None, "the corner's text check could not run"
+    rows = list(actions._blocks(result))
+    for raw in getattr(result, "all_results", None) or []:
+        text, box = re.sub(r"\s", "", str(getattr(raw, "text", "") or "")), getattr(raw, "box", None)
+        if text and box is not None and len(box) == 4:
+            rows.append((text, [int(v) for v in box]))
+    rows = [(text, box) for text, box in rows
+            if not (len(text) <= PARADISE_ICON_CHARS and _inside(box, PARADISE_ICON))]  # the ⇌ icon's own read
+    if any(text != PARADISE_LABEL for text, _box in rows):
+        return None, "the corner shows text other than the 乐园构想 label"
+    found = []
+    for _text, box in rows:
+        same = next((index for index, seen in enumerate(found) if _same_block(seen, box)), None)
+        if same is None:
+            found.append(box)
+        elif box[2] * box[3] > found[same][2] * found[same][3]:
+            found[same] = box
+    if len(found) != 1:
+        return None, "the label is not read in the corner" if not found else "the label is read more than once"
+    if not _inside(found[0], PARADISE_PLACE):
+        return None, "the label lies outside the place upstream expects the entry"
+    return found[0], None
+
+
 def in_uid_corner(box) -> bool:
     x, y, _w, h = box
     return x < UID_CORNER_X and y + h > UID_CORNER_Y + 1
@@ -2224,6 +2274,8 @@ class PageTap:
             raise ProbeError(f"--node takes only {', '.join(f'{n} (on {t})' for n, t in SURVEY_NODES.items())}")
         if roi is not None and label is None:
             raise ProbeError("--roi goes with --text")
+        if roi is not None and label == PARADISE_LABEL:
+            raise ProbeError("--roi does not go with 乐园构想 (read only at its own place)")
         self.title, self.back, self.label, self.roi, self.node = title, back, label, roi, node
 
     def args(self) -> dict:
@@ -2238,7 +2290,8 @@ class PageTap:
         pages = _android().pages
         if self.node in SURVEY_MODALS:
             return pages.is_modal(screen, self.title)
-        exact = self.node or self.label in REALM_LABELS  # the realm labels only on the page titled exactly so
+        # The realm labels and 乐园构想 only on the page titled exactly so.
+        exact = self.node or self.label in REALM_LABELS or self.label == PARADISE_LABEL
         return pages.is_exactly(screen, self.title) if exact else pages.is_page(screen, self.title)
 
     def _checked(self, result: dict, screen, image, recognize, target, stage: str) -> dict:
@@ -2266,6 +2319,8 @@ class PageTap:
         if self.node:
             result = survey_recognize(recognize, self.node)
             return (actions._box(result), None) if actions._hit(result) else (None, "the control is not recognised")
+        if self.label == PARADISE_LABEL:
+            return paradise_label(recognize)
         return find_label(recognize, self.label, self.roi)
 
     def decide(self, recognize, image=None) -> dict:
