@@ -171,14 +171,18 @@ RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE)
 
 def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     """The pipeline override of a dev-only entry from its --option values (WALK_PROBE: map, hint=X,Y, target=X,Y,
-    timeout, leash, radius, jump=single; hint and target required; CRYSTAL_ROUTE: none, or look=<星海 point> for the
-    teleport-and-look). The agent checks the ranges again."""
+    timeout, leash, radius, jump=single; hint and target required; CRYSTAL_ROUTE: none, look=<星海 point> for the
+    teleport-and-look, or tree=look|collect for the 星忆晶树 (android.crystal_tree)). The agent checks the ranges again."""
     if entry == CRYSTAL_ROUTE:
-        if set(chosen) - {"look"} or ("look" in chosen and not chosen["look"].strip()):
-            raise RunnerError(f"{entry} 只有一个选项 look=星海传送点名（只传送、截图，不走路线）")
+        if set(chosen) - {"look", "tree"} or len(chosen) > 1 \
+                or ("look" in chosen and not chosen["look"].strip()) \
+                or ("tree" in chosen and chosen["tree"].strip() not in ("look", "collect")):
+            raise RunnerError(f"{entry} 只有一个选项：look=星海传送点名（只传送、截图，不走路线），"
+                              "或 tree=look|collect（星忆晶树：只看详情，或整个收集）")
         param = {"kind": "android_crystal_route"}
-        if "look" in chosen:
-            param["look"] = chosen["look"].strip()
+        for name in ("look", "tree"):
+            if name in chosen:
+                param[name] = chosen[name].strip()
         return [{entry: {"custom_action_param": param}}]
     if entry != WALK_PROBE:
         raise RunnerError(f"{entry} 不是开发用的入口")
