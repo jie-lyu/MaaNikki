@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import subprocess
 from pathlib import Path
 import re
 import sys
@@ -92,7 +93,7 @@ class Game:
         self.extra, self.drop, self.hits = dict(extra or {}), dict(drop or {}), dict(hits or {})
         self.level, self.screens, self.stop_on = level, dict(screens or {}), stop_on
         self.touches, self.sends, self.sent, self.rt, self.last_frame = [], [], 0, None, None
-        self.on_tap = None
+        self.on_tap, self.max_box = None, list(realm.MAX_BOX)
         self.folder = tempfile.TemporaryDirectory()
         FOLDERS.append(self.folder)
         self.root = Path(self.folder.name)
@@ -137,6 +138,8 @@ class Game:
         if node == actions.EXPOSED_TEXT:
             roi = (override or {}).get("roi")
             return result([row(*r) for r in self.rows(where) if inside(r[1], roi)])
+        if node == realm.TRIAL_MAX:  # >| by its pixels: in the dialog, at self.max_box
+            return result([row("", self.max_box)]) if where == "dialog" and self.max_box else MISS
         if node in NODES:
             data = NODES[node]
             return result([row(*r) for r in self.rows(where)
@@ -409,7 +412,13 @@ class SpendTests(unittest.TestCase):
         self.assertNotIn("commit", game.touches)
 
     def test_the_stepper_not_where_it_was_gets_no_tap(self):
-        game = Game(drop={"dialog": ("+",)}, extra={"dialog": [("+", [700, 338, 33, 29])]})
+        game = Game()
+        game.max_box = [771, 335, 36, 31]  # 10 px left of its place
+        outcome, _rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, TO_DIALOG)
+        game = Game()
+        game.max_box = None  # not matched
         outcome, _rt = play(game, spend=True)
         self.assertFalse(outcome)
         self.assertEqual(game.touches, TO_DIALOG)
@@ -440,6 +449,8 @@ class ResourceTests(unittest.TestCase):
             with self.subTest(node):
                 self.assertTrue(inside(box, NODES[node]["roi"]))
                 self.assertEqual(NODES[node]["recognition"], "OCR")
+        self.assertTrue(inside(list(realm.MAX_BOX), NODES[realm.TRIAL_MAX]["roi"]))
+        self.assertEqual(realm.MAX_POINT, tuple(touch_point(list(realm.MAX_BOX))))
         self.assertFalse(inside([805, 603, 196, 27], NODES[realm.BLESS_QUICK]["roi"]))  # not its cost label
         self.assertFalse(inside([997, 643, 72, 41], NODES[realm.BLESS_QUICK]["roi"]))  # not 「挑战」
         self.assertEqual(realm.read_energy("227/350+"), (227, 350))
@@ -454,6 +465,132 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(data[options.REALM_SPEND], {"recognition": "DirectHit", "action": "DoNothing",
                                                      "enabled": False, "next": [], "on_error": []})
         self.assertIn(options.REALM_SPEND, options.SWITCHES)
+
+
+FRAMEWORK_CHECK = r"""
+import json, sys
+from pathlib import Path
+import cv2
+import numpy as np
+from maa.controller import CustomController
+from maa.custom_action import CustomAction
+from maa.resource import Resource
+from maa.tasker import Tasker
+
+repo = Path(sys.argv[1])
+sys.path.insert(0, str(repo / "agent"))
+from android import actions, pages, realm
+from android.actions import Screen
+
+fixtures = repo / "scripts/fixtures/android"
+crop = lambda name: cv2.imread(str(fixtures / name))
+# UID-free crops of the game 3.0.1 frames of device slot 2 (2026-12-06), put back where they were (1280x720).
+def compose(name, x, y):
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    image = crop(name)
+    frame[y:y + image.shape[0], x:x + image.shape[1]] = image
+    return frame
+
+frames = {"calendar": compose("realm_calendar.jpg", 560, 80), "hub": compose("realm_hub.png", 200, 490),
+          "bless": compose("realm_bless.jpg", 600, 120), "dialog": compose("realm_dialog.jpg", 430, 80)}
+current, results = {}, {}
+
+class Frame(CustomController):
+    def connect(self): return True
+    def request_uuid(self): return "android-realm-test"
+    def screencap(self): return current["frame"]
+    def refuse(self, *args): return False
+    start_app = stop_app = click = swipe = touch_down = touch_move = touch_up = refuse
+    click_key = input_text = key_down = key_up = refuse
+
+class Judge(CustomAction):
+    def run(self, context, argv):
+        image = context.tasker.controller.post_screencap().wait().get()
+        def raw(node, override=None):
+            return context.run_recognition(node, image, {node: override} if override else None)
+        recognize = pages.frame_recognizer(raw)
+        out = {}
+        for node in realm.NODES:
+            result = recognize(node)
+            out[node] = ([[t, b] for t, b in actions._blocks(result)] or [["", actions._box(result)]]) \
+                if actions._hit(result) else []  # a template match has no text
+        unknown = Screen("unknown", reason="")
+        trial = realm.trial_dialog(unknown, recognize)
+        out["trial"] = trial and [list(trial.values()), trial.per, trial.cancel, trial.commit,
+                                  realm.cancel_guard(unknown, recognize), realm.commit_guard(unknown, recognize),
+                                  realm.max_guard(unknown, recognize)]
+        out["labels"] = {}
+        for node in realm.LABELS:
+            try:
+                out["labels"][node] = bool(realm.label_guard(node)(image, recognize))
+            except pages.GuardRefusal as error:
+                out["labels"][node] = "guard"
+        out["quit"] = actions.read_screen(raw).kind
+        results[current["name"]] = out
+        return CustomAction.RunResult(success=True)
+
+resource = Resource()
+resource.use_cpu()
+for bundle in (repo / "resource", repo / "resource_android"):
+    assert resource.post_bundle(bundle).wait().succeeded, bundle
+assert resource.register_custom_action("judge", Judge())
+controller = Frame()
+assert controller.post_connection().wait().succeeded
+tasker = Tasker()
+assert tasker.bind(resource, controller)
+entry = {"Judge": {"recognition": "DirectHit", "action": "Custom", "custom_action": "judge", "next": []}}
+for name, frame in frames.items():
+    current.update(name=name, frame=frame)
+    tasker.post_task("Judge", entry).wait()
+print(json.dumps(results, ensure_ascii=True))
+"""
+
+
+@unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")
+class FrameworkTests(unittest.TestCase):
+    """The real nodes and OCR, both layers loaded, on frames composed from UID-free crops of the device slot 2 frames
+    (in a fresh interpreter, as in test_android_dig.py)."""
+
+    def test_the_realm_nodes_the_dialog_and_the_guards_on_the_saved_pages(self):
+        if not (ROOT / "resource_android").is_dir():
+            self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
+            return
+        env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        run = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", FRAMEWORK_CHECK + framework_state.CHILD,
+                              str(ROOT)], capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
+                             cwd=tempfile.gettempdir())
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        out = json.loads(run.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(run.stderr)
+
+        def near(box, place, slack=8):
+            return all(abs(a - b) <= slack for a, b in zip(box, place))
+        calendar, hub, bless, dialog = out["calendar"], out["hub"], out["bless"], out["dialog"]
+        self.assertEqual([t for t, _b in calendar[realm.CALENDAR_ENERGY]], ["227/350"], state)
+        self.assertTrue(near(calendar[realm.CALENDAR_CARD][0][1], CARD))
+        self.assertTrue(calendar["labels"][realm.CALENDAR_CARD])  # the refill timer above it is no danger
+        # The crop is the frame 0.5 s after the card tap: the label sits up to ~14 px lower while the page settles.
+        self.assertTrue(near(touch_point(hub[realm.HUB_BLESS][0][1]), touch_point(BLESS_CARD), 14), hub[realm.HUB_BLESS])
+        self.assertTrue(hub["labels"][realm.HUB_BLESS])
+        self.assertEqual([t for t, _b in bless[realm.BLESS_LEVEL]], ["福鸣之井试炼"])
+        self.assertTrue(near(bless[realm.BLESS_HARD][0][1], HARD))
+        self.assertTrue(near(bless[realm.BLESS_QUICK][0][1], QUICK))
+        self.assertTrue(bless["labels"][realm.BLESS_HARD] and bless["labels"][realm.BLESS_QUICK])  # the cost label in place
+        self.assertIsNone(bless["trial"])
+        values, per, cancel, commit, guards = dialog["trial"][0], dialog["trial"][1], *dialog["trial"][2:4], \
+            dialog["trial"][4:]
+        self.assertEqual(values, [1, 40, 1, [227, 350], [3, 3]])
+        self.assertEqual(per, 40)
+        self.assertTrue(near(cancel, CANCEL) and near(commit, COMMIT))
+        self.assertEqual(guards, [None, None, None])
+        self.assertEqual([t for t, _b in dialog[realm.TRIAL_COUNT]], ["1"])
+        self.assertEqual(len(dialog[realm.TRIAL_MAX]), 1)
+        self.assertEqual(out["bless"][realm.TRIAL_MAX], [])
+        self.assertEqual(dialog["quit"], "unknown")  # its 取消 alone is no quit dialog
+        for name in ("calendar", "hub", "bless"):
+            self.assertIsNone(out[name]["trial"], name)
 
 
 if __name__ == "__main__":

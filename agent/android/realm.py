@@ -26,7 +26,7 @@ card label 「幻境挑战」 at [601,224,120,34] under it; the overview 幻境�
 [161,203,119,24]), 简单/普通/困难 at [724|878|1032,347], 「收取奖励消耗：40」 at [805,603,196,27] and 快速挑战 at
 [706,648,129,34] (a 「挑战」 button right of it at [997,643,72,41]: never tapped). 快速挑战 opened 「试炼奖励」 (TRIAL_ROWS):
 「注入活跃能量换取试炼奖励」, 「换取次数」 with the stepper |< − 1 + >| (the count 「1」 at [632,342,13,20], 「+」 at
-[732,338,33,29], 「>|」 read once as 「H」 at [783,337,31,27]; |< and − never read), 「消耗40活跃能量，领取奖励1次」, the energy
+[732,338,33,29], 「>|」 read once as 「H」 at [783,337,31,27], matched by its pixels (TRIAL_MAX); |< and − never read), 「消耗40活跃能量，领取奖励1次」, the energy
 「227/350+」 at [844,92,149,33], 「今日剩余高倍次数：3/3」 at [536,97,238,24], 「取消」 at [446,483,72,41] and the commit
 button 「注入活跃能量」 at [697,483,188,37] with a 「2倍」 badge at [896,454,49,32]. 快速挑战 spent nothing (227 before,
 228 after 取消: the refill); 取消 led back to 祝福闪光幻境. read_screen calls the dialog "unknown" (its 取消 hits
@@ -54,7 +54,9 @@ BLESS_HARD = "MaaNikki_Android_BlessHard"  # 「困难」
 BLESS_QUICK = "MaaNikki_Android_BlessQuick"  # 「快速挑战」
 TRIAL_COUNT = "MaaNikki_Android_TrialCount"  # the stepper's count
 TRIAL_ENERGY = "MaaNikki_Android_TrialEnergy"  # 「227/350+」 in the dialog
-NODES = (CALENDAR_ENERGY, CALENDAR_CARD, HUB_BLESS, BLESS_LEVEL, BLESS_HARD, BLESS_QUICK, TRIAL_COUNT, TRIAL_ENERGY)
+TRIAL_MAX = "MaaNikki_Android_TrialMax"  # the stepper's >|, by its pixels (trial_max.png)
+NODES = (CALENDAR_ENERGY, CALENDAR_CARD, HUB_BLESS, BLESS_LEVEL, BLESS_HARD, BLESS_QUICK, TRIAL_COUNT, TRIAL_ENERGY,
+         TRIAL_MAX)
 LABELS = {CALENDAR_CARD: "幻境挑战", HUB_BLESS: "祝福闪光幻境", BLESS_HARD: "困难", BLESS_QUICK: "快速挑战"}
 LEVEL = "福鸣之井试炼"
 ENERGY_TEXT = re.compile(r"^(\d{1,4})[/／](\d{2,4})\+?$")
@@ -89,9 +91,12 @@ TRIAL_COST_PLACE = (496, 422, 293, 28)
 TRIAL_TIMES = re.compile(r"^今日剩余高倍次数[：:](\d{1,2})[/／](\d{1,2})$")
 TRIAL_TIMES_PLACE = (536, 97, 238, 24)  # the dialog's own (the page's shows at [884,28] beneath it): reported only
 TRIAL_ROW_DY, TRIAL_CLEAR = 40, 100
-# The stepper: 「+」 read at PLUS_BOX (every frame of slot 2) is the evidence that it is where it was; MAX_POINT is the
-# centre of >| (read once, as 「H」): the maximum by inference, never tapped on the device.
-PLUS_BOX = (732, 338, 33, 29)
+# The stepper's >| (OCR read it once, as 「H」): TRIAL_MAX matches its pixels (trial_max.png, cut from slot 2's frame at
+# MAX_BOX) at 1.0 on all eight saved dialog frames and at most 0.47 on the 1,499 other saved frames (threshold 0.9);
+# its box within MAX_SLACK of MAX_BOX is the evidence that the control is where it was (OCR reads its neighbour 「+」
+# as 「十」 or merged with >| on a composed frame, so the 「+」 is no evidence). MAX_POINT, the box's centre, is the
+# maximum by inference, never tapped on the device.
+MAX_BOX, MAX_SLACK = (781, 335, 36, 31), 6
 MAX_POINT = (798, 350)
 OPEN_WAIT, SETTLE_GAP = 6.0, 1.0
 AFTER_COMMIT_GAPS = (0, 1.5, 1.5)
@@ -334,14 +339,14 @@ def _dialog_guard(screen, recognize, label):
 
 
 def max_guard(screen, recognize) -> str | None:
-    """The guard for the stepper's >| (MAX_POINT): the dialog identified, its 「+」 read at PLUS_BOX, no shared forbidden
-    word and no REALM_DANGER row within pages.FORBIDDEN_MARGIN of the point."""
+    """The guard for the stepper's >| (MAX_POINT): the dialog identified, >| matched (TRIAL_MAX) within MAX_SLACK of
+    MAX_BOX, no shared forbidden word and no REALM_DANGER row within pages.FORBIDDEN_MARGIN of the point."""
     if trial_dialog(screen, recognize) is None:
         return "检查不了要点的地方附近有没有危险按钮"
-    rows = frame_rows(recognize)
-    plus = [row for row in rows if row[0] == "+"]
-    if len(plus) != 1 or not all(_at(box, PLUS_BOX, TRIAL_TOLERANCE) for box in plus[0][2]):
+    found = recognize(TRIAL_MAX)
+    if not actions._hit(found) or not _at(actions._box(found), MAX_BOX, MAX_SLACK):
         return "数量控件不在原处"
+    rows = frame_rows(recognize)
     box = [MAX_POINT[0], MAX_POINT[1], 1, 1]
     return pages._forbidden_near(recognize, box) or danger_near(rows, box)
 

@@ -46,5 +46,12 @@
     "roi": [824, 80, 190, 56],
     "expected": "^\\d{1,4}\\s*[/／]\\s*\\d{2,4}\\+?$",
     "action": "DoNothing"
+  },
+  "MaaNikki_Android_TrialMax": {
+    "recognition": "TemplateMatch",
+    "template": "android/trial_max.png",
+    "roi": [760, 315, 85, 70],
+    "threshold": 0.9,
+    "action": "DoNothing"
   }
 }
