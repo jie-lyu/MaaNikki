@@ -15,6 +15,7 @@ links) are never tapped. What is verified on the device and what is inferred: do
 from __future__ import annotations
 
 import re
+import time
 
 import cv2
 
@@ -144,13 +145,23 @@ def back_from_mail(rt, *, grey_only: bool = True, carried=None, told=None) -> bo
     the same steps without the grey requirement, the reward veto still on every frame (narrow review, finding 2).
     ``carried``: the caller's own first look, decided on instead of a new capture. ``told``: the account told at the
     start; while it is a Binding it must still hold on every look and on both tap frames of each arrow (else Stop
-    with that frame: Codex p7-mailfit r2, finding 3)."""
+    with that frame: Codex p7-mailfit r2, finding 3).
+
+    Not settled yet, never a contradiction (OCR flicker beside a scene particle): a look whose title or HUD row is not
+    read (pages.half_read), or a mail-page look, tap frame or lingering frame whose face reads grey with 领取全部's label
+    not read in it (grey: False). Such looks are read again within pages.SETTLE_LOOK, such tap frames decided again
+    within it (pages.until_settled); the leave wait waits through them, and through a page fading
+    (pages.FADE_ALLOWANCE). A lit or unreadable face, a layer, the account lost or another page still stop at once."""
     def grey(frame, recognize):
         refuse_layer(frame, recognize)
         if not still_told(rt, told):
             raise Stop(ACCOUNT_VOID, [frame])
-        if grey_only and (not label_in_face(recognize(CLAIM_ALL)) or button_state(frame)[0] != "disabled"):
-            raise Stop("返回时「领取全部」不再是灰的（或读不到），没有点", [frame])
+        if grey_only:
+            colour = button_state(frame)[0]
+            if colour == "disabled" and not label_in_face(recognize(CLAIM_ALL)):
+                return False  # the grey face with its label unread: not settled yet (read again), never tapped on
+            if colour != "disabled" or not label_in_face(recognize(CLAIM_ALL)):
+                raise Stop("返回时「领取全部」不再是灰的（或读不到），没有点", [frame])
         return True
 
     def plain(frame, recognize):
@@ -160,35 +171,57 @@ def back_from_mail(rt, *, grey_only: bool = True, carried=None, told=None) -> bo
         return True
     left = None
     for _ in range(3):
-        if carried is None:
-            screen, frame, recognize = pages.screen_now(rt)
-            if frame is None or not rt._frame_still_valid(frame):
+        settle_until = time.monotonic() + pages.SETTLE_LOOK
+        while True:  # a look not settled yet (half_read, or the grey mail page with its label unread) is read again
+            if carried is None:
+                screen, frame, recognize = pages.screen_now(rt)
+                if frame is None or not rt._frame_still_valid(frame):
+                    return False
+            else:
+                (screen, frame, recognize), carried = carried, None
+                if not rt._frame_still_valid(frame):
+                    return False
+            refuse_layer(frame, recognize)
+            if not still_told(rt, told):
+                raise Stop(ACCOUNT_VOID, [frame])
+            unsettled = pages.half_read(screen) or (left is None and mail_page(screen) and not grey(frame, recognize))
+            if not (unsettled and time.monotonic() < settle_until):
+                break
+            if not rt.pause(pages.SETTLE_STEP):
                 return False
-        else:
-            (screen, frame, recognize), carried = carried, None
-            if not rt._frame_still_valid(frame):
-                return False
-        refuse_layer(frame, recognize)
-        if not still_told(rt, told):
-            raise Stop(ACCOUNT_VOID, [frame])
         if screen.kind == "hud":
             return True
         if left == MENU or (left == MAIL and not pages.is_exactly(screen, MENU)):
             raise Stop("点了返回箭头之后出现了不该出现的画面，没有点", [frame])
         if left is None and mail_page(screen):
-            grey(frame, recognize)
+            if not grey(frame, recognize):  # still unread when the look's time ran out
+                raise Stop("返回时「领取全部」不再是灰的（或读不到），没有点", [frame])
             title, accept, name = screen.title, grey, MAIL
         elif pages.is_exactly(screen, MENU):
             title, accept, name = MENU, plain, MENU
         else:
             raise Stop("返回时出现了不该出现的画面，没有点", [frame])
-        if not pages.tap_on_page(rt, title, actions.BACK_ARROW, accept=accept, retry=False, exact=True,
-                                 place=f"「{name}」页面"):
+
+        def unsettled_tap(s, f, r, t=title, mail=name == MAIL):
+            """A tap frame of that page whose title is not read, or (the mail page) whose grey face's label is not read
+            (no layer on it): decided again. Anything else that refused the tap stops."""
+            if layer_seen(r):
+                return False
+            if pages.unread_title(s):
+                return True
+            return mail and pages.is_exactly(s, t) and button_state(f)[0] == "disabled" \
+                and not label_in_face(r(CLAIM_ALL))
+        if not pages.until_settled(rt, lambda t=title, a=accept, n=name: pages.tap_on_page(
+                rt, t, actions.BACK_ARROW, accept=a, retry=False, exact=True, place=f"「{n}」页面"),
+                unsettled_tap, pages.SETTLE_LOOK):
             return False
+
         def staying(s, f, r, t=title, mail=name == MAIL):
             if s.kind == "page" and pages.same_title(s.title, t):
-                return grey(f, r) if mail else True  # the mail page still showing must still read grey
-            return False
+                if mail:
+                    grey(f, r)  # the mail page still showing must still read grey (its label unread: waited through)
+                return True
+            return pages.half_read(s)  # the title or the HUD row not read yet: neither left nor anything else
 
         def told_on(check):  # the account on every frame of the wait too (Codex p7-mailfit r3)
             def wrapped(s, f, r):
@@ -200,23 +233,45 @@ def back_from_mail(rt, *, grey_only: bool = True, carried=None, told=None) -> bo
             rt, f"点了「{name}」页面的返回箭头之后等它离开",
             told_on(vetoed(lambda s, f, r, t=title: s.kind == "hud" or (
                 s.kind == "page" and not pages.same_title(s.title, t)))),
-            told_on(vetoed(staying)), 5)
+            told_on(vetoed(staying)), 5, fade=pages.FADE_ALLOWANCE)
         if found is None:
             return False
         carried, left = found, name
     return False
 
 
-def mail_state(rt):
+def mail_state(rt, unsettled=None):
     """``(state, frame, title)`` from one fresh frame that is the mail page (mail_page) with the claim-all label in
-    its face, else ``(None, frame, None)``: title, label and colour always come from the same frame."""
-    screen, frame, recognize = pages.screen_now(rt)
-    if frame is None:
-        return None, None, None
-    refuse_layer(frame, recognize)
-    if not mail_page(screen) or not label_in_face(recognize(CLAIM_ALL)) or not rt._frame_still_valid(frame):
-        return None, frame, None
-    return button_state(frame)[0], frame, screen.title
+    its face, else ``(None, frame, None)``: title, label and colour always come from the same frame. ``unsettled(screen,
+    frame, state)``, when given: a valid frame it takes (the reading not settled yet: OCR flicker) is replaced by a
+    fresh one, within pages.SETTLE_LOOK; the last one counts then. A reward layer stops on any frame."""
+    settle_until = time.monotonic() + pages.SETTLE_LOOK
+    while True:
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return None, None, None
+        refuse_layer(frame, recognize)
+        valid = rt._frame_still_valid(frame)
+        read = valid and mail_page(screen) and label_in_face(recognize(CLAIM_ALL))
+        state = button_state(frame)[0] if read else None
+        if not (valid and unsettled is not None and unsettled(screen, frame, state)
+                and time.monotonic() < settle_until):
+            return (state, frame, screen.title) if read else (None, frame, None)
+        if not rt.pause(pages.SETTLE_STEP):
+            return None, None, None
+
+
+def first_unsettled(screen, _frame, state) -> bool:
+    """The first look at the mail page not settled yet: its title not read, or the mail page with 领取全部's label not
+    read in its face, or its face's colour neither lit nor grey (a layer stops before this)."""
+    return pages.unread_title(screen) or (mail_page(screen) and state in (None, "unknown"))
+
+
+def again_unsettled(screen, frame, state) -> bool:
+    """The second grey read not settled yet: its title not read, or the mail page with 领取全部's label not read while
+    the face does not read lit (a lit face is read as such and stops)."""
+    return (pages.unread_title(screen) or mail_page(screen)) and state is None \
+        and button_state(frame)[0] != "enabled"
 
 
 def _menu(screen, _frame=None, _recognize=None) -> bool:
@@ -276,12 +331,22 @@ def run(rt) -> bool:
             return False
         # Each wait stops at once on a recognised screen that is neither the one being left nor the one expected.
         # Game 3.0: ~0.6 s after the duck tap the menu may still be fading in (its arrow dimmed; device session 2).
-        if pages.wait_screen(rt, "打开美鸭梨菜单", vetoed(_menu), vetoed(lambda s, f, r: s.kind == "hud"), 5,
+        # A title or HUD row not read yet (pages.half_read) is neither the menu nor anything else: waited through.
+        if pages.wait_screen(rt, "打开美鸭梨菜单", vetoed(_menu),
+                             vetoed(lambda s, f, r: s.kind == "hud" or pages.half_read(s)), 5,
                              fade=pages.FADE_ALLOWANCE) is None:
             return False
-        if not pages.tap_on_page(rt, MENU, MENU_MAIL, exact=True, retry=False, accept=plain_accept):
+        # A tap frame of the menu (or with its title unread) without the envelope read is decided again
+        # (pages.until_settled); anything else that refused the tap stops at once.
+        if not pages.until_settled(
+                rt, lambda: pages.tap_on_page(rt, MENU, MENU_MAIL, exact=True, retry=False, accept=plain_accept),
+                lambda s, f, r: (pages.is_exactly(s, MENU) or pages.unread_title(s)) and not layer_seen(r),
+                pages.SETTLE_LOOK):
             return False
-        if pages.wait_screen(rt, "打开邮件页面", vetoed(_mail), vetoed(_menu), 5) is None:
+        # The mail page read with a title that starts with 邮件 but is not yet its whole title (a misread count), or
+        # with its title unread: waited through.
+        if pages.wait_screen(rt, "打开邮件页面", vetoed(_mail), vetoed(lambda s, f, r: _menu(s) or pages.is_page(s, MAIL)
+                                                                    or pages.unread_title(s)), 5) is None:
             return False
         claimed = claim(rt, told)
     except (Stop, actions.ScreenUnrecognised, NavigationError) as error:  # PageMismatch, FrameMismatch, guard too
@@ -486,29 +551,60 @@ def close_claim_layer(rt, told) -> bool:
     showing, or nothing recognised, in between; AFTER_DISMISS_WAIT): True when that page reads 领取全部 grey and the
     account still holds. Anything else (another screen, the layer staying, the button not grey, a focus change since
     the account was told) stops with that frame (FrameMismatch or Stop; the claim record is kept)."""
+    # Waited through too: the page under the layer read with a title that starts with 邮件 (its count misread), or a
+    # page or the HUD fading (the layer dimming the page as it comes up).
     found = pages.wait_screen(rt, "点了「领取全部」之后等奖励层", lambda s, f, r: is_claim_layer(s, r),
-                              lambda s, f, r: mail_page(s), LAYER_WAIT)
+                              lambda s, f, r: pages.is_page(s, MAIL) or pages.fading(s, r), LAYER_WAIT)
     if found is None or is_stopped(rt):
         return False
 
     def accept(screen, recognize):
         return is_claim_layer(screen, recognize) and blank_at_point(recognize) and told.valid(rt)
-    if not pages.tap_on_layer(rt, "领取邮件附件后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
-                              verify=lambda frame: not redeem.strip_open(frame) and point_plain(frame)):
+    # A tap frame with only one of the layer's texts read (partial_layer), the account still told, is decided again
+    # within pages.SETTLE_LOOK; any other refusal (text or a control at the point, the strip, another screen) stops.
+    if not pages.until_settled(
+            rt, lambda: pages.tap_on_layer(rt, "领取邮件附件后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+                                           verify=lambda frame: not redeem.strip_open(frame) and point_plain(frame)),
+            lambda s, f, r: partial_layer(s, r) and told.valid(rt), pages.SETTLE_LOOK):
         return False
     if is_stopped(rt):
         return False
+    # Done only on the mail page reading grey: the page back with its label unread or its button not yet grey (the
+    # claim landing) is waited through until AFTER_DISMISS_WAIT, then stops with that frame.
     back = pages.wait_screen(
         rt, "关掉奖励层之后等邮件页面",
-        lambda s, f, r: mail_page(s) and label_in_face(r(CLAIM_ALL)) and not layer_seen(r),
-        lambda s, f, r: is_claim_layer(s, r), AFTER_DISMISS_WAIT)
+        lambda s, f, r: mail_page(s) and label_in_face(r(CLAIM_ALL)) and not layer_seen(r)
+        and button_state(f)[0] == "disabled",
+        lambda s, f, r: is_claim_layer(s, r) or (mail_page(s) and not layer_seen(r)), AFTER_DISMISS_WAIT)
     if back is None:
         return False
     if not told.valid(rt):
         raise Stop("领取之后焦点变过，没法确认还是同一个账号，没有再点", [back[1]])
-    if button_state(back[1])[0] != "disabled":
+    if button_state(back[1])[0] != "disabled":  # done requires it: kept as the last word before True
         raise Stop("关掉奖励层后「领取全部」不是灰的，没有再点", [back[1]])
     return True
+
+
+def claim_unsettled(rt, told, title, screen, frame, recognize) -> bool:
+    """A claim tap frame not settled yet: the mail page with the title the lit button was read with, its face lit, no
+    reward layer, the account still told, and 领取全部's label not read in its face."""
+    return (mail_page(screen) and pages.same_title(screen.title, title) and button_state(frame)[0] == "enabled"
+            and not label_in_face(recognize(CLAIM_ALL)) and not layer_seen(recognize) and still_told(rt, told))
+
+
+def partial_layer(screen, recognize) -> bool:
+    """is_claim_layer's screen with only one of the layer's two texts read (OCR flicker): not settled yet, never
+    tapped on."""
+    if screen is None or screen.kind != "unknown" or actions.duplicate_login(recognize) is not False:
+        return False
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE, actions.HUD_DUCK, actions.BACK_ARROW):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return False
+    title, hint = recognize(LAYER_TITLE), recognize(LAYER_HINT)
+    if title is None or hint is None:
+        return False
+    return actions._hit(title) != actions._hit(hint)
 
 
 def claim_all(rt, frame, told, title) -> bool:
@@ -535,8 +631,12 @@ def claim_all(rt, frame, told, title) -> bool:
     before = sent_inputs()
     try:
         # On the page with exactly the title read with the lit button (whitespace aside), on both tap frames.
-        sent = pages.tap_on_page(rt, title, CLAIM_ALL, retry=False, exact=True, place="「邮件」页面",
-                                 accept=claim_ready(rt, told))
+        # A tap frame of that page, lit, no layer, the account still told, whose label is not read in the face (OCR
+        # flicker) is decided again within pages.SETTLE_LOOK (pages.until_settled); both tap frames still need it all.
+        sent = pages.until_settled(
+            rt, lambda: pages.tap_on_page(rt, title, CLAIM_ALL, retry=False, exact=True, place="「邮件」页面",
+                                          accept=claim_ready(rt, told)),
+            lambda s, f, r: claim_unsettled(rt, told, title, s, f, r), pages.SETTLE_LOOK)
     except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
         claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(CLAIM_KEY))
         raise
@@ -552,8 +652,9 @@ def claim(rt, told):
     """The mail page's 领取全部: lit, claimed once (claim_all); grey, nothing to claim. After a claim, or with a claim
     recorded for this account, the button must read grey again GREY_AGAIN_S later, so one transient grey frame cannot
     clear a record (Codex p7-mail r1, finding 2); the record itself is cleared only after the way back (run). Returns
-    "claimed" or "grey" to go back, a false value when the run stopped or the claim did not finish."""
-    state, frame, title = mail_state(rt)
+    "claimed" or "grey" to go back, a false value when the run stopped or the claim did not finish. Both reads wait out
+    OCR flicker within pages.SETTLE_LOOK (first_unsettled, again_unsettled); a lit second read still stops at once."""
+    state, frame, title = mail_state(rt, first_unsettled)
     if frame is None:
         return False
     if state is None:
@@ -568,7 +669,7 @@ def claim(rt, told):
     if claimed or has_record(rt, told):
         if not rt.pause(GREY_AGAIN_S):
             return False
-        again, frame, _title = mail_state(rt)
+        again, frame, _title = mail_state(rt, again_unsettled)
         if frame is None:
             return False
         if again != "disabled":

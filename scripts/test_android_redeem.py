@@ -103,7 +103,7 @@ class Game:
         self.results, self.typed, self.forbidden = list(results), typed, list(forbidden)
         self.screens, self.stop_on, self.banner_reads, self.tab = dict(screens or {}), stop_on, banner_reads, tab
         self.settle_after, self.other_reads, self.close_to = settle_after, 0, close_to
-        self.touches, self.texts, self.rt = [], [], None
+        self.touches, self.texts, self.rt, self.sources = [], [], None, []
         self.fade_reads, self.fade_left, self.result_field, self.with_banner = fade_reads, 0, result_field, with_banner
         # The success layer: ``layer_stays`` (the dismissal tap does nothing), ``dismiss_field`` (what the field reads
         # once the modal is back), ``layer_text`` (text read around the dismissal point), ``layer_strip`` (the input
@@ -210,7 +210,8 @@ class Game:
         if rt.stopped:
             return None, None, None
         if self.screens.get(len(self.touches)):
-            return self.screens[len(self.touches)].pop(0)
+            shown = self.screens[len(self.touches)].pop(0)
+            return shown() if callable(shown) else shown  # a callable: built when shown (altered below)
         self.in_lag = self.lag_left > 0
         if self.in_lag:
             self.lag_left -= 1
@@ -240,6 +241,7 @@ class Game:
 
     def action(self, name, source_frame=None, **fields):
         assert source_frame is not None
+        self.sources.append(source_frame)
         if name == "Swipe":
             assert self.where == "other" and fields["duration"] == redeem.SWIPE_MS
             self.where = "scrolled"
@@ -331,6 +333,34 @@ def stops(rt):
 
 
 ENTRY = ["duck", "gear", "other", ("swipe", (700, 520), (700, 300)), "row", "field"]
+TITLE_UNREAD = Screen("unknown", reason=actions.TITLE_UNREAD)  # a lit back arrow, the title not read (pages.half_read)
+HUD_UNREAD = Screen("unknown", reason=actions.HUD_TEXT_UNREAD)  # the lit duck, the shortcut row not read
+
+
+def altered(shot, *, screen=None, hide=(), read=None):
+    """``shot`` (a snapshot) as OCR flicker beside a scene particle shows it: the nodes in ``hide`` not read, those in
+    ``read`` read as given, classified as ``screen`` (when given)."""
+    shown, frame, recognize = shot
+    read = dict(read or {})
+
+    def again(node, override=None):
+        if node in hide:
+            return MISS
+        return read[node] if node in read else recognize(node, override)
+    return (shown if screen is None else screen), frame, again
+
+
+def later(game, where, **changes):
+    """A scripted frame built when it is shown (the game's field and focus then), altered as ``changes`` say."""
+    return lambda: altered(game.snapshot(where), **changes)
+
+
+HOLDER = result([row("点击此处输入兑换码", PLACEHOLDER)])  # the placeholder read (scripted over another field)
+
+
+def left(game):
+    """The scripted frames not shown yet, by touch count."""
+    return {n: len(frames) for n, frames in game.screens.items() if frames}
 
 
 class FlowTests(unittest.TestCase):
@@ -603,6 +633,7 @@ class FlowTests(unittest.TestCase):
         self.assertIs(stops(rt)[0].kwargs["image"], QUIT[1])
 
     def test_another_settings_tab_stops_on_its_first_frame(self):
+        # 控制 (neither tab's content read) is waited through within OPEN_WAIT, then stops; 图像 after the ✕ at once.
         game = Game(["already_used"], tab="control")
         outcome, rt = play(game)
         self.assertFalse(outcome)
@@ -700,14 +731,24 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(game.touches[-1], "use")
                 self.assertIn(words, stops(rt)[0].args[1])
 
-    def test_the_first_settings_frame_after_the_gear_decides_the_tab(self):
+    def test_the_first_settings_frame_with_a_tab_read_decides_the_tab(self):
+        # 设置 with neither tab's content read (控制 looks the same as 图像 with its header not read) is waited through;
+        # the 图像 frame after it decides.
         game = Game(["already_used"])
         control = game.snapshot("control")
-        game.screens = {2: [control]}  # one 控制 frame, then 图像
+        game.screens = {2: [control, control]}
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches[:6], ENTRY)
+        # A 设置-like title that is not exactly 「设置」 still decides at once (refused with its title).
+        game = Game(["already_used"])
+        odd = (Screen("page", {"back": BACK}, title="设置 控制"), control[1], control[2])
+        game.screens = {2: [odd, game.snapshot("settings")]}
         outcome, rt = play(game)
         self.assertFalse(outcome)
         self.assertEqual(game.touches, ["duck", "gear"])
-        self.assertIs(stops(rt)[0].kwargs["image"], control[1])
+        self.assertIs(stops(rt)[0].kwargs["image"], odd[1])
+        self.assertIn("「设置 控制」", stops(rt)[0].args[1])
 
     def test_a_settings_title_with_more_than_settings_is_refused(self):
         game = Game(["already_used"], start="control")
@@ -737,6 +778,309 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(game.touches, ["duck", "gear"])
         self.assertEqual(len(stops(rt)), 1)
         self.assertIs(stops(rt)[0].kwargs["image"], popup[1])
+
+
+class SettleTests(unittest.TestCase):
+    """OCR flicker beside a scene particle (client run 5, 2026-12-07): a step reads fresh frames within its own wait
+    while what it needs is not read yet; a tap still needs it on both of its own frames; another screen, or a reading
+    that differs from what was decided, still stops at once."""
+
+    def test_the_way_back_reads_unsettled_looks_again_and_taps_only_on_two_frames_that_read_the_target(self):
+        game = Game(start="modal", field="USED1")
+        m = later(game, "modal")
+        body = later(game, "modal", screen=UNKNOWN)  # the field read, the modal's title not: no modal recognised
+        nolabel = later(game, "scrolled", hide=(redeem.ROW_LABEL,))  # 设置 (其他) with 「兑换码」 not read
+        s, menu = later(game, "scrolled"), later(game, "menu")
+        titleless = later(game, "menu", screen=TITLE_UNREAD)
+        blank = (UNKNOWN, np.zeros((720, 1280, 3), np.uint8), lambda node, override=None: MISS)  # a transition
+        game.screens = {
+            # the look (a transition, body, then the modal); the ✕: refused on body as the deciding frame, then as the
+            # confirming one
+            0: [blank, body, m, body, m, body, m, m],
+            # the close wait (body, 设置 without its label), the look, the back arrow: deciding, then confirming frame
+            1: [body, nolabel, s, nolabel, s, nolabel, s, nolabel, s, s],
+            # leaving 设置 (unread label, unread title), the look, the menu's back arrow likewise
+            2: [nolabel, titleless, menu, titleless, menu, titleless, menu, titleless, menu, menu],
+            3: [later(game, "hud", screen=HUD_UNREAD)],  # leaving 美鸭梨: the HUD with its row not read
+        }
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, ["close", "back", "back"])
+        self.assertEqual((stops(rt), left(game)), ([], {}))
+
+    def test_a_banner_wait_on_the_way_back_waits_through_the_modal_body(self):
+        game = Game(start="modal", field="USED1")
+        body = later(game, "modal", screen=UNKNOWN)
+        game.screens = {0: [later(game, "banner"), body, body, later(game, "modal")]}  # a banner fading, no text read
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual((game.touches, stops(rt), left(game)), (["close", "back", "back"], [], {}))
+
+    def test_an_unsettled_look_or_close_past_its_wait_stops_with_nothing_sent(self):
+        game = Game(start="modal", field="USED1")
+        game.screens = {0: [later(game, "modal", screen=UNKNOWN)] * 100}
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, len(stops(rt))), ([], 1))
+        self.assertGreater(left(game)[0], 50)  # stopped within OPEN_WAIT
+        game = Game(start="modal", field="USED1")
+        game.screens = {0: [later(game, "modal")] + [later(game, "modal", screen=UNKNOWN)] * 100}
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, len(stops(rt))), ([], 1))
+        self.assertGreater(left(game)[0], 50)
+        game = Game(start="scrolled")
+        game.screens = {0: [later(game, "scrolled", hide=(redeem.ROW_LABEL,))] * 100}
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, len(stops(rt))), ([], 1))
+        self.assertIn("不在「其他」页签", stops(rt)[0].args[1])
+
+    def test_another_screen_or_tab_on_the_way_back_still_stops_at_once(self):
+        game = Game(start="modal", field="USED1")
+        game.screens = {0: [later(game, "modal"), later(game, "modal", screen=UNKNOWN), QUIT, later(game, "modal"),
+                            later(game, "modal")]}
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, len(stops(rt)), left(game)), ([], 1, {0: 2}))
+        self.assertIs(stops(rt)[0].kwargs["image"], QUIT[1])
+        game = Game(start="modal", field="USED1")  # the quit dialog, a field's placeholder read on it
+        game.screens = {0: [later(game, "modal"), altered(QUIT, read={redeem.PLACEHOLDER: HOLDER}),
+                            later(game, "modal"), later(game, "modal")]}
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, left(game)), ([], {0: 2}))
+        game = Game(start="modal", field="USED1")  # a banner (not quiet) on the ✕'s deciding frame
+        game.screens = {0: [later(game, "modal"), later(game, "banner"), later(game, "modal"), later(game, "modal")]}
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, left(game)), ([], {0: 2}))
+        game = Game(start="layer")  # the 「恭喜获得」 layer is decided on its first frame, not read again as a transition
+        game.screens = {0: [later(game, "layer")] * 30}
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, left(game)), ([], {0: 29}))
+        game = Game(start="scrolled")
+        image = game.snapshot("settings")  # 图像 read on the back arrow's deciding frame
+        game.screens = {0: [game.snapshot("scrolled"), image, game.snapshot("scrolled"), game.snapshot("scrolled")]}
+        outcome, rt = play(game, ("A",), record={"A": "already_used"})
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, left(game)), ([], {0: 2}))
+        self.assertIs(stops(rt)[0].kwargs["image"], image[1])
+
+    def test_the_way_in_waits_through_fading_and_unread_frames_and_taps_only_on_two_frames_that_read_the_target(self):
+        game = Game(["already_used"])
+        fade = (UNKNOWN, np.zeros((720, 1280, 3), np.uint8),  # the menu fading in: its arrow matched, not lit yet
+                lambda node, override=None: result([row("", BACK)]) if node == actions.BACK_ARROW else MISS)
+        # The menu with its title unread and its arrow lit (as read_screen classifies it): no fading page, so only the
+        # menu wait's half_read source lets it through.
+        menu = later(game, "menu")
+        titleless = later(game, "menu", screen=TITLE_UNREAD, read={actions.BACK_ARROW_LIT: result([row("", BACK)])})
+        st = later(game, "settings")
+        noheader = later(game, "settings", hide=(redeem.IMAGE_CONTENT,))  # neither tab's content read
+        game.screens = {
+            1: [fade, titleless, menu, titleless, menu, titleless, menu, menu],  # the menu wait, then the gear
+            # the first 设置 frames, then the 其他 tab: refused on its label unread, then on the 图像 header unread
+            2: [noheader, later(game, "settings", screen=TITLE_UNREAD), st,
+                later(game, "settings", hide=(redeem.OTHER_TAB,)), st, noheader, st, st],
+            3: [later(game, "settings"), later(game, "other", hide=(redeem.ROW_LABEL,))],  # the switch
+            5: [later(game, "scrolled", hide=(redeem.ROW_LABEL,)), later(game, "modal", screen=UNKNOWN)],  # opening
+        }
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches[:6], ENTRY)
+        self.assertEqual((stops(rt), left(game), rt.record), ([], {}, {"ABC123": "already_used"}))
+
+    def test_the_way_in_past_its_waits_or_on_another_screen_stops_with_nothing_more_sent(self):
+        game = Game(["already_used"])
+        game.screens = {2: [later(game, "settings", hide=(redeem.IMAGE_CONTENT,))] * 100}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["duck", "gear"])
+        self.assertEqual([c.args[1] for c in stops(rt)], ["打开设置超时"])
+        game = Game(["already_used"])
+        game.screens = {1: [later(game, "menu")] + [later(game, "menu", screen=TITLE_UNREAD)] * 100}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, len(stops(rt))), (["duck"], 1))
+        self.assertGreater(left(game)[1], 50)
+        game = Game(["already_used"])
+        game.screens = {2: [later(game, "settings", hide=(redeem.IMAGE_CONTENT,)), QUIT]}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["duck", "gear"])
+        self.assertIs(stops(rt)[0].kwargs["image"], QUIT[1])
+        # The menu fading in is waited through only within pages.FADE_ALLOWANCE.
+        fade = (UNKNOWN, np.zeros((720, 1280, 3), np.uint8),
+                lambda node, override=None: result([row("", BACK)]) if node == actions.BACK_ARROW else MISS)
+        game = Game(["already_used"])
+        game.screens = {1: [fade] * 20}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["duck"])
+        self.assertEqual([c.args[1] for c in stops(rt)], ["打开美鸭梨菜单时出现了不该出现的画面"])
+        self.assertGreater(left(game)[1], 10)
+
+    def test_the_field_steps_read_unsettled_frames_again_and_send_only_on_two_frames_that_read_the_state(self):
+        game = Game(["already_used"], field="LEFTOVER")
+        m, body = later(game, "modal"), later(game, "modal", screen=UNKNOWN)
+        noclear = later(game, "modal", hide=(redeem.CLEAR,))  # filled, its X not read: neither empty nor filled
+        noholder = later(game, "modal", hide=(redeem.PLACEHOLDER,))
+        misread = later(game, "modal", read={redeem.FIELD: result([row("ABCI23", FIELD)])})
+        nouse = later(game, "modal", hide=(redeem.USE,))
+        game.screens = {
+            # the modal opening, the settle wait, the X: refused on the deciding frame, then on the confirming one
+            5: [body, m, body, m, body, m, noclear, m, m],
+            6: [noholder, m, body, m, noholder, m, m],  # the cleared field's wait, then the field likewise
+            # the focus wait, the text input likewise, a misread read-back, then 使用 likewise
+            7: [noholder, m, body, m, noholder, m, m,
+                later(game, "modal", screen=UNKNOWN, hide=(redeem.CLEAR,), read={redeem.PLACEHOLDER: HOLDER}),
+                misread, misread, m, nouse, m, nouse, m, m],
+        }
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, ENTRY[:5] + ["clear", "field", "use", "close", "back", "back"])
+        self.assertEqual((game.texts, rt.record), (["ABC123"], {"ABC123": "already_used"}))
+        self.assertEqual((stops(rt), left(game)), ([], {}))
+
+    def test_a_field_step_past_its_wait_stops_with_nothing_sent(self):
+        game = Game(["already_used"], field="LEFTOVER")
+        game.screens = {5: [later(game, "modal")] * 2 + [later(game, "modal", screen=UNKNOWN)] * 100}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.texts, len(stops(rt))), (ENTRY[:5], [], 1))
+        self.assertGreater(left(game)[5], 50)
+        game = Game(["already_used"])
+        game.screens = {6: [later(game, "modal")] * 4 + [later(game, "modal", hide=(redeem.USE,))] * 100}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.texts, rt.record, len(stops(rt))), (ENTRY, ["ABC123"], {}, 1))
+        self.assertGreater(left(game)[6], 50)
+
+    def test_a_field_step_on_a_differing_reading_or_another_screen_stops_at_once(self):
+        game = Game(["already_used"], field="LEFTOVER")
+        empty = later(game, "modal", screen=UNKNOWN, hide=(redeem.CLEAR,),  # the field read empty on the X's frame
+                      read={redeem.PLACEHOLDER: result([row("点击此处输入兑换码", PLACEHOLDER)])})
+        game.screens = {5: [later(game, "modal")] * 2 + [empty] + [later(game, "modal")] * 2}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, len(stops(rt)), left(game)), (ENTRY[:5], 1, {5: 2}))
+        # 使用 not read, then a frame that is not everything the submit needs: the body without the modal, a banner
+        # fading, 使用 not gold, a misread field. Stopped there, nothing submitted.
+        for odd in ("body", "fade", "grey", "misread"):
+            with self.subTest(odd=odd):
+                game = Game(["already_used"])
+                m = later(game, "modal")
+                frame = {"body": later(game, "modal", screen=UNKNOWN), "fade": later(game, "fade"),
+                         "grey": lambda game=game: (MODAL, np.zeros((720, 1280, 3), np.uint8),
+                                                    game.snapshot("modal")[2]),
+                         "misread": later(game, "modal", read={redeem.FIELD: result([row("ABCI23", FIELD)])})}[odd]
+                game.screens = {6: [m] * 4 + [later(game, "modal", hide=(redeem.USE,)), frame, m, m]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual((game.touches, rt.record, left(game)), (ENTRY, {}, {6: 2}))
+        # The account no longer told on the submit's frames: stopped on the first one, not read again.
+        game = Game(["already_used"])
+        game.screens = {6: [later(game, "modal")] * 34}
+        outcome, rt = play(game, valid=lambda frame: frame is not CONFIRMED or not game.texts)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, rt.record, left(game)), (ENTRY, {}, {6: 29}))
+        # The field focused (the strip open) or filled on the field's deciding frame: stopped, the field not tapped.
+        for odd in ("strip", "filled"):
+            with self.subTest(odd=odd):
+                game = Game(["already_used"])
+                m = later(game, "modal")
+                strip = np.zeros((720, 1280, 3), np.uint8)
+                strip[665:720, :] = 255
+                frame = {"strip": lambda game=game: (MODAL, strip, game.snapshot("modal")[2]),
+                         "filled": later(game, "modal", hide=(redeem.PLACEHOLDER,),
+                                         read={redeem.CLEAR: result([row("", CLEAR)]),
+                                               redeem.FIELD: result([row("OLD", FIELD)])})}[odd]
+                game.screens = {5: [m, m, frame, m, m]}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual((game.touches, left(game)), (ENTRY[:5], {5: 2}))
+        # The strip closed on the text input's deciding frame: stopped, nothing typed.
+        game = Game(["already_used"])
+        game.screens = {6: [later(game, "modal"), lambda: (MODAL, np.zeros((720, 1280, 3), np.uint8),
+                                                           game.snapshot("modal")[2]),
+                            later(game, "modal"), later(game, "modal")]}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.texts, left(game)), (ENTRY, [], {6: 2}))
+        game = Game(["already_used"], field="LEFTOVER")
+        game.screens = {5: [later(game, "modal")] * 2 + [later(game, "modal", screen=UNKNOWN), QUIT,
+                                                         later(game, "modal"), later(game, "modal")]}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, left(game)), (ENTRY[:5], {5: 2}))
+        self.assertIs(stops(rt)[0].kwargs["image"], QUIT[1])
+
+    def test_a_partly_read_banner_or_misread_field_after_a_submit_is_read_again(self):
+        game = Game(["already_used"])
+        game.screens = {7: [later(game, "modal", screen=UNKNOWN),
+                            later(game, "banner", read={redeem.BANNER: result([row("兑换码已", BANNER)])}),
+                            later(game, "banner", read={redeem.FIELD: result([row("ABCI23", FIELD)])})]}
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual((rt.record, game.touches.count("use"), stops(rt), left(game)),
+                         ({"ABC123": "already_used"}, 1, [], {}))
+        # Prices beside a banner still stop at once, after such a frame too.
+        game = Game(["already_used"])
+        game.screens = {7: [later(game, "banner", read={redeem.BANNER: result([row("兑换码已", BANNER)])}),
+                            later(game, "banner", read={pages.FORBIDDEN: result([row("¥6", [700, 420, 60, 30])])})]}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((rt.record, game.touches[-1]), ({}, "use"))
+        self.assertIn("价格或购买", stops(rt)[0].args[1])
+
+    def test_a_partly_read_success_layer_is_dismissed_only_on_two_frames_that_read_it_whole(self):
+        game = Game(["layer"])
+        lay, half = later(game, "layer"), later(game, "layer", hide=(redeem.LAYER_HINT,))
+        game.screens = {
+            7: [lay, half, lay, half, lay, lay],  # the result, then the dismissal: refused deciding, then confirming
+            # closing: the layer partly read past the transition allowance, the modal's body, a misread field
+            8: [half] * 8 + [later(game, "modal", screen=UNKNOWN),
+                             later(game, "modal", read={redeem.FIELD: result([row("ABCI23", FIELD)])})],
+        }
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual((rt.record, game.touches.count("dismiss")), ({"ABC123": "redeemed"}, 1))
+        self.assertEqual((stops(rt), left(game)), ([], {}))
+
+    def test_a_success_layer_never_read_whole_or_another_screen_records_nothing(self):
+        game = Game(["layer"])
+        game.screens = {7: [later(game, "layer")] + [later(game, "layer", hide=(redeem.LAYER_HINT,))] * 100}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((rt.record, game.touches[-1]), ({}, "use"))
+        self.assertIn("奖励层在点空白处之前变了", stops(rt)[0].args[1])
+        self.assertGreater(left(game)[7], 50)
+        game = Game(["layer"])
+        lay = later(game, "layer")
+        game.screens = {7: [lay, later(game, "layer", hide=(redeem.LAYER_HINT,)), QUIT, lay, lay]}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((rt.record, game.touches[-1], left(game)), ({}, "use", {7: 2}))
+        self.assertIs(stops(rt)[0].kwargs["image"], QUIT[1])
+        game = Game(["layer"], layer_strip=True)  # the strip open: decided on the first frame, not read again
+        game.screens = {7: [later(game, "layer")] * 30}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((rt.record, game.touches[-1], left(game)), ({}, "use", {7: 28}))
+        game = Game(["layer"])  # the modal (no strip) without the layer's texts on the dismissal's deciding frame
+        lay = later(game, "layer")
+        game.screens = {7: [lay, lambda: (MODAL, np.zeros((720, 1280, 3), np.uint8), game.snapshot("modal")[2]),
+                            lay, lay]}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((rt.record, game.touches[-1], left(game)), ({}, "use", {7: 2}))
+        game = Game(["layer"])
+        game.screens = {8: [later(game, "layer", hide=(redeem.LAYER_HINT,))] * 100}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((rt.record, game.touches[-1]), ({}, "dismiss"))
+        self.assertEqual([c.args[1] for c in stops(rt)], ["关闭「恭喜获得」奖励层超时"])
 
 
 class EntryTests(unittest.TestCase):

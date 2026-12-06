@@ -71,7 +71,7 @@ class Rt:
 
     def __init__(self, frames):
         self.frames, self.clicks, self.logs, self.stopped, self.valid = list(frames), [], [], False, True
-        self.served, self.diagnostic, self.key = [], Mock(), Mock(return_value=True)
+        self.served, self.diagnostic, self.key, self.sources = [], Mock(), Mock(return_value=True), []
 
     def _fresh_device_frame(self):
         entry = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
@@ -91,6 +91,7 @@ class Rt:
 
     def action(self, name, target, source_frame, **_fields):
         self.clicks.append((name, target))
+        self.sources.append(source_frame)
         return True
 
     def pause(self, seconds):
@@ -334,7 +335,8 @@ class MailboxTests(unittest.TestCase):
             with self.subTest(name):
                 if hasattr(self, "root"):
                     del self.root  # a fresh record folder per case
-                result, rt = self.lit_run(frames)
+                with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):  # lit: waited out first
+                    result, rt = self.lit_run(frames)
                 self.assertFalse(result)
                 self.assertEqual(len(rt.clicks), taps)  # never a second claim, nor a second close
                 self.assertNotIn((37, 22, 40, 40), self.taps(rt))
@@ -476,14 +478,13 @@ class MailboxTests(unittest.TestCase):
                 self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
 
     def test_a_contradiction_on_the_way_back_keeps_the_record(self):
-        # Codex p7-mail r2, findings 1 and 4: a lit first look on the way back, a mail frame without the label, or a
-        # page that is not exactly 美鸭梨 stops with that frame; the record stays.
+        # Codex p7-mail r2, findings 1 and 4: a lit first look on the way back, or a page that is not exactly 美鸭梨
+        # stops with that frame; the record stays. (A grey mail frame without the label read is OCR flicker since the
+        # settle sweep of 2026-12-07: test_an_unread_label_on_the_way_back_is_read_again_until_its_time_runs_out.)
         grey, lit = self.mail("disabled"), self.mail("enabled")
-        unlabelled = (grey[0], dict(ARROW), grey[2])
         dig_page = (page("美鸭梨挖掘"), ARROW)
         # (the way back's frames, the taps expected, the index in them of the frame that must be saved)
         for name, back, taps, saved in (("lit look", [lit, grey, grey], 2, 0),
-                                        ("no label", [grey, unlabelled, grey], 2, 1),
                                         ("dig page", [grey, grey, grey, dig_page], 3, 3)):
             with self.subTest(name):
                 self.stopped_claim()
@@ -523,7 +524,8 @@ class MailboxTests(unittest.TestCase):
         self.assertFalse(mailbox.label_in_face(hit([314, 640, 128, 24])))  # its tap pixel (377, 651) is above
         lit = self.mail("enabled")
         high = (lit[0], {**self.MAIL_NODES, mailbox.CLAIM_ALL: hit([314, 640, 128, 24], "领取全部")}, lit[2])
-        result, rt = self.lit_run([lit, lit, high, high])
+        with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):  # decided again until it runs out
+            result, rt = self.lit_run([lit, lit, high, high])
         self.assertFalse(result)
         self.assertNotIn((314, 640, 128, 24), self.taps(rt))
 
@@ -794,6 +796,291 @@ class MailboxTests(unittest.TestCase):
             mailbox.back_from_mail(rt)
         self.assertEqual(rt.clicks, [])
 
+    # ---- the settle sweep (2026-12-07): OCR flicker beside a scene particle is read again, never a stop ----
+
+    UNREAD = (Screen("unknown", reason=actions.TITLE_UNREAD), ARROW)  # a lit arrow, the title not read
+    HUD_UNREAD = (Screen("unknown", reason=actions.HUD_TEXT_UNREAD), {})  # the lit duck, its row not read
+
+    def unlabelled(self, state="disabled", title="邮件7/300 i"):
+        """The mail page with 领取全部's label not read (its own image: never a click's source)."""
+        return page(title), dict(ARROW), self.frame_with_button(state)
+
+    def assert_sources_read(self, rt, *unsettled):
+        """No click carried a frame on which what it needed was not read."""
+        for source in rt.sources:
+            self.assertFalse(any(source is entry[2] for entry in unsettled))
+
+    def test_flicker_on_the_way_in_and_back_is_read_again_and_each_tap_is_sent_on_two_frames_that_read_it(self):
+        grey = self.mail("disabled")
+        unl = [self.unlabelled() for _ in range(5)]
+        bare_menu = (page("美鸭梨"), dict(ARROW))  # the envelope not read
+        frames = DUCK + [
+            self.HUD_UNREAD, self.UNREAD, self.menu(),  # the menu wait: the HUD row, then the title, unread
+            bare_menu, self.menu(), self.menu(),  # the envelope tap: its deciding frame without it, then both
+            (page("邮件7/30Oi"), ARROW), self.UNREAD, grey,  # the mail page wait: a misread count, an unread title
+            unl[0], grey,  # the first look: the label unread, then grey
+            unl[1], grey,  # the way back's look
+            unl[2], grey, unl[3], grey, grey,  # its arrow: the deciding frame, then the confirming frame unread
+            unl[4], self.UNREAD, FADING, self.menu(),  # the mail page lingering unread, an unread title, a fade
+            self.UNREAD, self.menu(), self.menu(), (HUD, {})]  # the menu arrow's deciding frame unread
+        result, rt = self.play(frames)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
+        self.assert_sources_read(rt, *unl)
+        self.assertEqual(len(rt.served), len(frames))  # every frame read, the HUD last
+        rt.diagnostic.assert_not_called()
+
+    def test_an_unread_label_on_the_way_back_is_read_again_until_its_time_runs_out(self):
+        # Was "no label" in test_a_contradiction_on_the_way_back_keeps_the_record: still nothing sent and the record
+        # kept, but only once pages.SETTLE_LOOK has run out (the look; the arrow's tap frames).
+        grey = self.mail("disabled")
+        for name, back in (("look", [self.unlabelled()]), ("tap frames", [grey, grey, self.unlabelled()])):
+            with self.subTest(name):
+                self.stopped_claim()
+                frames = DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey] + back
+                with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                    result, rt = self.play(frames)
+                self.assertFalse(result)
+                self.assertEqual(len(rt.clicks), 2)  # the duck and the envelope: no back arrow
+                self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], back[-1][2])
+                self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+                self.assertFalse(any("没有可领取" in line for line in rt.logs), rt.logs)
+
+    def test_a_flicker_never_hides_another_screen_or_a_lit_face_on_the_way_back(self):
+        # The look, a tap frame or a lingering frame that reads lit, or a layer beside an unread title: at once.
+        grey, lit = self.mail("disabled"), self.mail("enabled")
+        layered = (self.UNREAD[0], {**ARROW, mailbox.LAYER_TITLE: hit([560, 160, 160, 40], "恭喜获得")})
+        for name, back, taps in (("unread then lit look", [self.unlabelled(), lit], 2),
+                                 ("unread then lit confirming frame", [grey, self.unlabelled(), grey, lit], 2),
+                                 ("an unread title with a layer", [grey, grey, layered], 2),
+                                 ("lit while lingering", [grey, grey, grey, self.unlabelled(), lit], 3)):
+            with self.subTest(name):
+                self.stopped_claim()
+                result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, grey] + back
+                                       + [self.menu()] * 3 + [(HUD, {})])
+                self.assertFalse(result)
+                self.assertEqual(len(rt.clicks), taps)
+                self.assertIs(rt.served[-1][0], rt.diagnostic.call_args_list[0].kwargs["image"])
+                self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    def test_an_unread_envelope_or_menu_title_past_its_time_stops_without_the_envelope(self):
+        bare_menu = (page("美鸭梨"), dict(ARROW))
+        for name, frames in (("menu wait", DUCK + [self.UNREAD]), ("envelope tap", DUCK + [self.menu(), bare_menu])):
+            with self.subTest(name):
+                with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                    result, rt = self.play(frames)
+                self.assertFalse(result)
+                self.assertEqual(self.taps(rt), [(70, 58)])
+                self.assertIs(rt.diagnostic.call_args.kwargs["image"], rt.served[-1][0])
+        # Another page on the envelope's tap frames, or a layer beside an unread title, stops at once.
+        layered = (self.UNREAD[0], {**ARROW, mailbox.LAYER_TITLE: hit([560, 160, 160, 40], "恭喜获得")})
+        for other in ((page("美鸭梨挖掘"), self.MENU_NODES), layered):
+            with self.subTest(other=other[0]):
+                result, rt = self.play(DUCK + [self.menu(), self.menu(), other, self.menu(), self.menu()])
+                self.assertFalse(result)
+                self.assertEqual(self.taps(rt), [(70, 58)])
+                self.assertEqual(len(rt.served), len(DUCK) + 3)  # stopped on that frame
+
+    def test_an_unclear_first_look_is_read_again_before_the_claim(self):
+        lit = self.mail("enabled")
+        odd = (lit[0], self.MAIL_NODES, self.frame_with_button("odd"))  # the label read, the colour neither
+        unl = self.unlabelled("enabled")
+        frames = self.claimed_frames()
+        frames = frames[:1] + [unl, self.UNREAD, odd] + frames[1:]  # between the mail page wait and the first look
+        result, rt = self.lit_run(frames)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.taps(rt).count(self.CLAIM), 1)
+        self.assertEqual(self.pending().keys(), set())
+        # Still unclear when its time runs out: stopped, nothing claimed, nothing recorded.
+        for still in (unl, odd):
+            with self.subTest(odd=still is odd):
+                with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                    result, rt = self.lit_run([lit, still])
+                self.assertFalse(result)
+                self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])
+                self.assertIs(rt.diagnostic.call_args.kwargs["image"], still[2])
+                self.assertEqual(self.pending().keys(), set())
+
+    def test_an_unread_label_on_the_claim_tap_frames_is_decided_again(self):
+        lit = self.mail("enabled")
+        unl = [self.unlabelled("enabled") for _ in range(2)]
+        frames = self.claimed_frames()
+        # the mail page wait, the first look, then: deciding unread, deciding and confirming unread, both read
+        frames = frames[:2] + [unl[0], lit, unl[1], lit, lit] + frames[4:]
+        result, rt = self.lit_run(frames)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.taps(rt).count(self.CLAIM), 1)
+        self.assert_sources_read(rt, *unl)
+        self.assertEqual(self.pending().keys(), set())
+        # Never read again: no claim, the record taken back (nothing went down).
+        with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            result, rt = self.lit_run([lit, lit, self.unlabelled("enabled")])
+        self.assertFalse(result)
+        self.assertNotIn(self.CLAIM, self.taps(rt))
+        self.assertEqual(self.pending().keys(), set())
+        # A tap frame that is grey, another mail title, or the label unread beside a layer: at once.
+        layered = (lit[0], {**ARROW, mailbox.LAYER_HINT: hit([569, 638, 141, 20], "点击空白区域继续")}, lit[2].copy())
+        for other in (self.unlabelled("disabled"), self.unlabelled("enabled", "邮件8/300 i"), layered):
+            with self.subTest(other=other[0].title):
+                result, rt = self.lit_run([lit, lit, lit, other, lit, lit])
+                self.assertFalse(result)
+                self.assertNotIn(self.CLAIM, self.taps(rt))
+                self.assertIs(rt.diagnostic.call_args.kwargs["image"], other[2])
+                self.assertEqual(self.pending().keys(), set())
+
+    def test_a_flickering_layer_is_closed_only_on_two_frames_that_read_it_whole(self):
+        from android import account, redeem
+        dismiss = tuple(redeem.DISMISS_POINT)
+
+        def partial(node):
+            return self.LAYER[0], {node: self.LAYER[1][node]}, np.zeros((720, 1280, 3), np.uint8)
+        only_title, only_hint = partial(mailbox.LAYER_TITLE), partial(mailbox.LAYER_HINT)
+        frames = self.claimed_frames()
+        # before the layer: the page under it read with a misread count, then dimming; the close: its deciding frame
+        # with the title only, then its confirming frame with the hint only, then both whole
+        frames = frames[:4] + [self.unlabelled("enabled", "邮件7/30Oi"), FADING, self.LAYER, only_title,
+                               self.LAYER, only_hint, self.LAYER, self.LAYER] + frames[7:]
+        result, rt = self.lit_run(frames)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.taps(rt).count(dismiss), 1)
+        self.assert_sources_read(rt, only_title, only_hint)
+        # Only one text ever read: no close; the claim record kept (the claim went down).
+        del self.root
+        lit = self.mail("enabled")
+        with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            result, rt = self.lit_run([lit] * 4 + [self.LAYER, partial(mailbox.LAYER_TITLE)])
+        self.assertFalse(result)
+        self.assertNotIn(dismiss, self.taps(rt))
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+        # A partial layer once the account is lost is no flicker: stopped on that very frame.
+        del self.root
+        binding = Mock(spec=account.Binding, key=KEY)
+        binding.valid.side_effect = lambda rt_: len(self.rt.served) <= len(DUCK) + 3 + 5  # lost from that frame on
+        lost = partial(mailbox.LAYER_HINT)
+        result, rt = self.lit_run([lit] * 4 + [self.LAYER, lost, self.LAYER, self.LAYER], told=binding)
+        self.assertFalse(result)
+        self.assertNotIn(dismiss, self.taps(rt))
+        self.assertEqual(len(rt.served), len(DUCK) + 3 + 6)
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], lost[2])
+        # The whole layer with a control at the point stays a stop at once (no second look).
+        del self.root
+        control = (self.LAYER[0], self.LAYER[1], drawn_at_point())
+        result, rt = self.lit_run([lit] * 4 + [self.LAYER, control, self.LAYER, self.LAYER])
+        self.assertFalse(result)
+        self.assertNotIn(dismiss, self.taps(rt))
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], control[2])
+
+    def test_the_mail_page_after_the_close_may_take_a_moment_to_read_grey(self):
+        grey, lit = self.mail("disabled"), self.mail("enabled")
+        frames = self.claimed_frames()
+        # after the close: the page with its label unread, then still lit, then grey
+        frames = frames[:7] + [self.unlabelled("enabled"), lit] + frames[7:]
+        result, rt = self.lit_run(frames)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.pending().keys(), set())
+        # Another page there still stops at once (test_what_follows_the_claim_tap_must_be_the_layer_then_the_grey_
+        # mail_page covers the lit page past AFTER_DISMISS_WAIT).
+        del self.root
+        other = (page("邮件设置"), ARROW, np.zeros((720, 1280, 3), np.uint8))
+        result, rt = self.lit_run([lit] * 4 + [self.LAYER] * 3 + [lit, other, grey, grey])
+        self.assertFalse(result)
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], other[2])
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    def test_an_unread_label_on_the_second_grey_read_is_read_again(self):
+        self.stopped_claim()
+        grey = self.mail("disabled")
+        unl = self.unlabelled()
+        result, rt = self.play(DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, unl, self.UNREAD, grey,
+                                       grey, grey, grey, self.menu(), self.menu(), self.menu(), (HUD, {})])
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.pending().keys(), set())
+        # Never read: the record kept, nothing sent past the envelope; an unread label on a lit face stops at once.
+        for still, timed in ((unl, True), (self.unlabelled("enabled"), False)):
+            with self.subTest(timed=timed):
+                self.stopped_claim()
+                frames = DUCK + [self.menu(), self.menu(), self.menu(), grey, grey, still]
+                if timed:
+                    with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                        result, rt = self.play(frames)
+                else:
+                    result, rt = self.play(frames + [grey])
+                self.assertFalse(result)
+                self.assertEqual(len(rt.clicks), 2)
+                self.assertIs(rt.diagnostic.call_args.kwargs["image"], still[2])
+                self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})
+
+    # Unread frames as read_screen classifies them: the arrow (or the duck) matched and lit, so neither a transition
+    # (pages.nothing_recognised) nor a fading page (pages.fading); only a half_read source lets them through.
+    UNREAD_LIT = (Screen("unknown", reason=actions.TITLE_UNREAD),
+                  {**ARROW, actions.BACK_ARROW_LIT: hit([37, 22, 40, 40])})
+    HUD_UNREAD_LIT = (Screen("unknown", reason=actions.HUD_TEXT_UNREAD),
+                      {actions.HUD_DUCK: hit([30, 18, 54, 54]), actions.HUD_DUCK_LIT: hit([30, 18, 54, 54])})
+
+    def test_lit_unread_frames_are_waited_through_or_decided_again_on_the_way_in_and_back(self):
+        grey = self.mail("disabled")
+        frames = DUCK + [
+            self.HUD_UNREAD_LIT, self.UNREAD_LIT, self.menu(),  # the menu wait: the HUD row, then the title, unread
+            self.UNREAD_LIT, self.menu(), self.menu(),  # the envelope tap: its deciding frame with the title unread
+            grey, grey,  # the mail page wait, the first look (nothing recorded: one read)
+            self.UNREAD_LIT, grey, grey, grey,  # the way back's look with the title unread, then the arrow
+            self.UNREAD_LIT, self.menu(),  # the wait for the mail page to leave: the title unread, then the menu
+            self.menu(), self.menu(), (HUD, {})]  # the menu's arrow, then the HUD
+        result, rt = self.play(frames)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50), (37, 22, 40, 40), (37, 22, 40, 40)])
+        self.assertEqual(len(rt.served), len(frames))
+        rt.diagnostic.assert_not_called()
+
+    def test_each_guard_of_the_way_back_stops_on_its_frame_though_good_frames_follow(self):
+        grey = self.mail("disabled")
+        unlabelled = self.unlabelled()
+        layered = (self.UNREAD[0], {**ARROW, mailbox.LAYER_TITLE: hit([560, 160, 160, 40], "恭喜获得")},
+                   np.zeros((720, 1280, 3), np.uint8))
+        armless = (page("邮件7/300 i"), {}, self.frame_with_button("enabled"))  # lit, no arrow, no label read
+        # (name, the way back's frames before the good ones, the guarded frame, monotonic patched)
+        for name, back, guarded, timed in (
+                ("a lit face with its label unread at the look", [self.unlabelled("enabled")], None, False),
+                ("the label still unread when the look's time runs out", [unlabelled] * 8, unlabelled, True),
+                ("a layer beside an unread title on the arrow's confirming frame", [grey, grey, layered], layered,
+                 False),
+                ("a lit face, no arrow and no label on the arrow's confirming frame", [grey, grey, armless], armless,
+                 False)):
+            with self.subTest(name):
+                guarded = guarded or back[0]
+                frames = DUCK + [self.menu(), self.menu(), self.menu(), grey, grey] + back + [grey] * 3 + [
+                    self.menu()] * 3 + [(HUD, {})]
+                if timed:  # the look reads at most 6 frames within pages.SETTLE_LOOK (0.5 s per reading)
+                    with patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                        result, rt = self.play(frames)
+                else:
+                    result, rt = self.play(frames)
+                self.assertFalse(result)
+                self.assertEqual(self.taps(rt), [(70, 58), (530, 645, 55, 50)])  # no back arrow
+                self.assertIs(rt.diagnostic.call_args_list[0].kwargs["image"], guarded[2])
+
+    def test_a_claim_tap_frame_whose_label_moved_within_the_face_stops_at_once(self):
+        lit = self.mail("enabled")
+        moved = (lit[0], {**self.MAIL_NODES, mailbox.CLAIM_ALL: hit([290, 655, 100, 30], "领取全部")},
+                 self.frame_with_button("enabled"))  # its tap pixel (339, 669): inside the face, 37 px from the first
+        result, rt = self.lit_run([lit, lit, lit, moved, lit, lit] + self.claimed_frames()[4:])
+        self.assertFalse(result)
+        self.assertNotIn(self.CLAIM, self.taps(rt))
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], moved[2])
+        self.assertEqual(self.pending().keys(), set())  # nothing went down: taken back
+
+    def test_one_layer_text_beside_another_close_mark_is_no_flicker(self):
+        from android import redeem
+        lit = self.mail("enabled")
+        closing = (self.LAYER[0], {mailbox.LAYER_HINT: self.LAYER[1][mailbox.LAYER_HINT],
+                                   actions.MODAL_CLOSE: hit([929, 177, 36, 36])}, np.zeros((720, 1280, 3), np.uint8))
+        result, rt = self.lit_run([lit] * 4 + [self.LAYER, closing, self.LAYER, self.LAYER]
+                                  + self.claimed_frames()[7:])
+        self.assertFalse(result)
+        self.assertNotIn(tuple(redeem.DISMISS_POINT), self.taps(rt))
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], closing[2])
+        self.assertEqual(self.pending().keys(), {mailbox.CLAIM_KEY})  # the claim went down: kept
+
 
 def priced(text="100", box=(170, 86, 40, 20)):
     """The weekly test's counterexample (test_android_weekly, Codex sync review round 2, finding 2): a bare 「100」 at
@@ -959,14 +1246,16 @@ class HudEntryTests(unittest.TestCase):
         # The confirming frame is not classified again (its screen is not read), but read_screen's quit-dialog and
         # modal vetoes still run there (actions.confirm_shortcut; Codex refit review round 1, finding 1): with the
         # banner check and the shortcut itself passing on that frame, 退出游戏 and 取消 readable refuse it, and the run
-        # stops with that frame, nothing sent, never deciding again. The same frame without the dialog is tapped.
+        # stops with that frame, nothing sent, never deciding again (the frame is classified only after the refusal, as
+        # what it is: not the HUD, so tap_shortcut does not read again). The same frame without the dialog is tapped.
         plan = actions.Plan([785, 30, 30, 30], "label", True, "奇迹之旅", 800)
         quit_nodes = {actions.QUIT_TITLE: hit([560, 180, 160, 40], "退出游戏"),
                       actions.QUIT_CANCEL: hit([459, 461, 72, 40], "取消")}
-        for nodes, refused in ((quit_nodes, True), ({actions.MODAL_CLOSE: hit([929, 177, 36, 36])}, True),
-                               ({}, False)):
+        popup = Screen("unknown", reason="画面上有弹窗，但认不出是哪一个（没有确认过它的关闭按钮）")
+        for nodes, refused, shown in ((quit_nodes, True, QUIT), ({actions.MODAL_CLOSE: hit([929, 177, 36, 36])}, True,
+                                                                popup), ({}, False, HUD)):
             with self.subTest(nodes=sorted(nodes)):
-                rt = Rt([(HUD, {}), (HUD, nodes)])
+                rt = Rt([(HUD, {}), (shown, nodes)])
                 with scripted(rt) as read, patch.object(pages.actions, "plan_tap", return_value=plan), \
                         patch.object(pages.actions, "top_banner", return_value=""), \
                         patch.object(pages.actions, "shortcut_exposed", return_value=(plan.target, None)) as exposed:
@@ -975,12 +1264,13 @@ class HudEntryTests(unittest.TestCase):
                             pages.tap_shortcut(rt, "monthly")
                     else:
                         self.assertTrue(pages.tap_shortcut(rt, "monthly"))
-                self.assertEqual(read.call_count, 1)  # the deciding frame only
+                # the deciding frame, and a refusing confirming frame once after its refusal
+                self.assertEqual(read.call_count, 2 if refused else 1)
                 if refused:
                     exposed.assert_not_called()  # refused by the veto, before the shortcut is looked at
                     self.assertEqual(rt.clicks, [])
                     self.assertIs(caught.exception.frame, rt.served[1][0])
-                    self.assertIsNone(caught.exception.screen)
+                    self.assertIs(caught.exception.screen, shown)
                     self.assertNotIn("退出游戏", str(caught.exception))
                 else:
                     self.assertEqual(rt.clicks, [("Click", plan.target)])

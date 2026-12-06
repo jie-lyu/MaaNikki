@@ -346,12 +346,13 @@ class Stop(Exception):
         self.detail = f"{reason}（读到「{detail}」）" if detail is not None else reason
 
 
-def wait_until(rt, what, done, source=lambda screen, frame, recognize: False, seconds=OPEN_WAIT):
+def wait_until(rt, what, done, source=lambda screen, frame, recognize: False, seconds=OPEN_WAIT, fade=0):
     """Poll fresh frames until ``done(screen, frame, recognize)`` returns something other than None/False and return
     it with the frame: ``(value, screen, frame, recognize)``. Frames for which ``source`` holds (the state being left)
     are waited through up to ``seconds``; a frame on which nothing at all is recognised (pages.nothing_recognised)
-    only within TRANSITION_ALLOWANCE; any other frame, or the time running out, saves that frame and stops. None when
-    the run stopped."""
+    only within TRANSITION_ALLOWANCE; a page or the HUD fading (pages.fading) only within ``fade`` seconds of the
+    start (none by default); any other frame, or the time running out, saves that frame and stops. None when the run
+    stopped."""
     start = time.monotonic()
     while not rt.stopped:
         screen, frame, recognize = pages.screen_now(rt)
@@ -363,12 +364,25 @@ def wait_until(rt, what, done, source=lambda screen, frame, recognize: False, se
                 return value, screen, frame, recognize
             elapsed = time.monotonic() - start
             transition = pages.nothing_recognised(screen, recognize) and elapsed <= TRANSITION_ALLOWANCE
-            if not (transition or source(screen, frame, recognize)):
+            faded = fade > 0 and elapsed <= fade and pages.fading(screen, recognize)
+            if not (transition or faded or source(screen, frame, recognize)):
                 raise Stop(f"{what}时出现了不该出现的画面", [frame])
             if elapsed >= seconds:
                 raise Stop(f"{what}超时", [frame])
         rt.pause(.4)
     return None
+
+
+def wait_or_last(rt, what, done, source, seconds, last):
+    """wait_until; when its time runs out after a frame that was only waited through because its reading may still
+    be OCR flicker (a misread field, an unclassified banner), ``last[0]`` (the Stop that reading would have raised,
+    with its frame and what was read) is raised instead of the plain timeout."""
+    try:
+        return wait_until(rt, what, done, source, seconds=seconds)
+    except Stop as error:
+        if last[0] is not None and str(error) == f"{what}超时":
+            raise last[0] from None
+        raise
 
 
 def _modal_field(state=None, *, focused=None):
@@ -399,6 +413,31 @@ def _banner_shown(screen, frame, recognize) -> bool:
     return banner(screen, frame, recognize) is not None or banner_fading(screen, frame, recognize)
 
 
+def _modal_body(screen, frame, recognize) -> bool:
+    """The 兑换奖励 modal's field (its placeholder or its clear X) read on a frame that is not the quit dialog, whether
+    or not the modal itself was recognised on it (its title or ✕ not read beside a scene particle). Not settled yet:
+    waited through or read again where a step allows it, never tapped on."""
+    return _not_quit(screen, recognize) and (actions._hit(recognize(PLACEHOLDER)) or actions._hit(recognize(CLEAR)))
+
+
+def _modal_quiet(screen, frame, recognize) -> bool:
+    """The modal (recognised, or only its field read: _modal_body) with no banner by colour."""
+    return quiet(frame) and (is_modal(screen) or _modal_body(screen, frame, recognize))
+
+
+def _partial_layer(screen, recognize) -> bool:
+    """A frame on which nothing else is recognised (pages.nothing_recognised) and exactly one of the 「恭喜获得」 layer's
+    two texts is read: the layer appearing or going, or one of its texts flickering. Never tapped on."""
+    return pages.nothing_recognised(screen, recognize) and (
+        actions._hit(recognize(LAYER_TITLE)) != actions._hit(recognize(LAYER_HINT)))
+
+
+def _settings_unread(screen, recognize) -> bool:
+    """The 设置 page (exactly that title) with neither the 图像 tab's header nor the 其他 tab's 「兑换码」 read: which tab it
+    shows is not read yet (or it is a third tab, which a later frame cannot change)."""
+    return settings_page(screen) and not image_content(recognize) and not actions._hit(recognize(ROW_LABEL))
+
+
 # ---- the way in and out ----
 
 # The 美鸭梨 menu by one strict duck tap (shared with the mail task): any other screen stops with that frame.
@@ -411,6 +450,18 @@ def _left(title):
     return lambda s, f, r: s.kind == "hud" or (s.kind == "page" and not pages.same_title(s.title, title))
 
 
+def _look_unsettled(screen, frame, recognize) -> bool:
+    """to_hud's look that is not settled yet: a transition (nothing recognised; not the 「恭喜获得」 layer, which stops),
+    a page or the HUD whose text OCR did not read (pages.half_read), the modal's field read with neither the modal
+    nor a banner recognised (_modal_body: no banner decision on it), or 设置 with neither tab's content read. A banner
+    showing or fading (its frame has nothing else recognised) is decided on: the step waits for it to go."""
+    if screen.kind == "hud" or is_reward_layer(screen, recognize) or _banner_shown(screen, frame, recognize):
+        return False
+    return (pages.nothing_recognised(screen, recognize) or pages.half_read(screen)
+            or _settings_unread(screen, recognize)
+            or (not is_modal(screen) and _modal_body(screen, frame, recognize)))
+
+
 def to_hud(rt, what, *, any_page=False, attempts=6) -> bool:
     """Back to the HUD from where this task leaves the game, one strict step at a time, each step waited out before
     the next: a result banner fades (nothing is tapped while it shows), the 兑换奖励 modal closes by its ✕, 设置 (only on
@@ -420,7 +471,14 @@ def to_hud(rt, what, *, any_page=False, attempts=6) -> bool:
     anything else stops the task with that frame. Reaching the HUD after the last allowed step succeeds.
 
     Not pages.to_hud(single=True): that one stops on the 兑换奖励 modal (a leftover modal must be closed here) and
-    taps the back arrow of any 设置 tab (here only 其他)."""
+    taps the back arrow of any 设置 tab (here only 其他).
+
+    A look that is not settled yet (_look_unsettled: a transition, a page or the HUD whose text OCR did not read, the
+    modal's field read with neither the modal nor a banner recognised, 设置 with neither tab's content read) is read
+    again on fresh frames within OPEN_WAIT before the step is decided; the ✕ and the 设置 back arrow are decided again
+    while their refused tap frame is that state not settled yet (pages.until_settled), and the waits after them wait
+    through it. A title that is not exactly 「设置」, another 设置 tab read (图像), the quit dialog or a popup still stop
+    at once."""
     for step in range(attempts + 1):
         screen, frame, recognize = pages.screen_now(rt)
         if frame is None:
@@ -428,33 +486,51 @@ def to_hud(rt, what, *, any_page=False, attempts=6) -> bool:
         if not rt._frame_still_valid(frame):
             rt.pause(.4)
             continue
+        settle_until = time.monotonic() + OPEN_WAIT
+        while _look_unsettled(screen, frame, recognize) and time.monotonic() < settle_until:
+            if not rt.pause(pages.SETTLE_STEP):
+                return False
+            fresh = pages.screen_now(rt)
+            if fresh[1] is None:
+                return False
+            if rt._frame_still_valid(fresh[1]):
+                screen, frame, recognize = fresh
         if screen.kind == "hud":
             return True
         if step == attempts:
             break
         if _banner_shown(screen, frame, recognize):
             found = wait_until(rt, f"{what}：等兑换结果的提示条消失", lambda s, f, r: is_modal(s) and quiet(f),
-                               _banner_shown, seconds=BANNER_WAIT)
+                               lambda s, f, r: _banner_shown(s, f, r) or _modal_body(s, f, r), seconds=BANNER_WAIT)
         elif is_modal(screen):
-            if not pages.tap_on_page(rt, MODAL, actions.MODAL_CLOSE, kind="modal", retry=False,
-                                     accept=lambda f, r: quiet(f)):
+            if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, MODAL, actions.MODAL_CLOSE, kind="modal",
+                                                                     retry=False, accept=lambda f, r: quiet(f)),
+                                       lambda s, f, r: _modal_body(s, f, r) and quiet(f), OPEN_WAIT):
                 return False
-            found = wait_until(rt, f"{what}：关闭兑换奖励弹窗", _other, lambda s, f, r: is_modal(s))
+            found = wait_until(rt, f"{what}：关闭兑换奖励弹窗", _other,
+                               lambda s, f, r: is_modal(s) or _modal_body(s, f, r)
+                               or (settings_page(s) and not image_content(r)))
         elif pages.is_page(screen, SETTINGS):
             if screen.title != SETTINGS:  # e.g. 「设置 控制」: which tab this is cannot be told from the title
                 raise Stop(f"{what}时设置页面的标题认不准是哪个页签", [frame], screen.title)
             if not other_view(screen, recognize):
                 raise Stop(f"{what}时设置页面不在「其他」页签", [frame])
-            if not pages.tap_on_page(rt, SETTINGS, actions.BACK_ARROW, retry=False, exact=True,
-                                     accept=lambda f, r: actions._hit(r(ROW_LABEL))):
+            if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, SETTINGS, actions.BACK_ARROW, retry=False,
+                                                                     exact=True,
+                                                                     accept=lambda f, r: actions._hit(r(ROW_LABEL))),
+                                       lambda s, f, r: settings_page(s) and not image_content(r), OPEN_WAIT):
                 return False
-            found = wait_until(rt, f"{what}：离开设置", _left(SETTINGS), _other)
+            found = wait_until(rt, f"{what}：离开设置", _left(SETTINGS),
+                               lambda s, f, r: (settings_page(s) and not image_content(r)) or pages.half_read(s))
         elif screen.kind == "page" and (pages.is_exactly(screen, MENU) or any_page):
             # Left by its whole observed title (whitespace aside), named in messages without it.
             title = screen.title
-            if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True, place=pages.LEAVING):
+            if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False,
+                                                                     exact=True, place=pages.LEAVING),
+                                       lambda s, f, r: pages.unread_title(s), OPEN_WAIT):
                 return False
-            found = wait_until(rt, f"{what}：离开当前页面", _left(title), lambda s, f, r: pages.is_exactly(s, title))
+            found = wait_until(rt, f"{what}：离开当前页面", _left(title),
+                               lambda s, f, r: pages.is_exactly(s, title) or pages.half_read(s))
         else:
             raise Stop(f"{what}时画面不是能安全退回的页面（{screen.reason or screen.kind}）", [frame])
         if found is None:
@@ -463,22 +539,32 @@ def to_hud(rt, what, *, any_page=False, attempts=6) -> bool:
 
 
 def open_settings(rt) -> bool:
+    """HUD -> 美鸭梨 (the duck) -> 设置 (the gear) -> the 其他 tab (open_other). Frames not settled yet are waited through
+    or the tap decided again on fresh ones: the menu fading in (within pages.FADE_ALLOWANCE) or with its title not
+    read (pages.half_read), the gear's tap frames with the menu's title not read, 设置 with neither tab's content read
+    yet. Another page or tab read, a popup or the quit dialog still stop at once."""
     if not tap_duck(rt):
         return False
     if wait_until(rt, "打开美鸭梨菜单", lambda s, f, r: pages.is_exactly(s, MENU),
-                  lambda s, f, r: s.kind == "hud") is None:
+                  lambda s, f, r: s.kind == "hud" or pages.half_read(s), fade=pages.FADE_ALLOWANCE) is None:
         return False
-    if not pages.tap_on_page(rt, MENU, MENU_SETTINGS, retry=False, exact=True):
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, MENU, MENU_SETTINGS, retry=False, exact=True),
+                               lambda s, f, r: pages.is_exactly(s, MENU) or pages.unread_title(s), OPEN_WAIT):
         return False
-    found = wait_until(rt, "打开设置", lambda s, f, r: pages.is_page(s, SETTINGS),
-                      lambda s, f, r: pages.is_exactly(s, MENU))
+    # Done on 设置 showing a tab's content (or on a 设置-like title that is not exactly 「设置」, which open_other refuses
+    # with its title); 设置 with neither tab's content read yet is waited through.
+    found = wait_until(rt, "打开设置", lambda s, f, r: (pages.is_page(s, SETTINGS) and not settings_page(s))
+                       or (settings_page(s) and (other_view(s, r) or image_view(s, r))),
+                       lambda s, f, r: pages.is_exactly(s, MENU) or _settings_unread(s, r) or pages.unread_title(s))
     return found is not None and open_other(rt, found)
 
 
 def open_other(rt, found) -> bool:
     """The 其他 tab: already showing, or switched to from 图像 (the tab 设置 opens on), judged on ``found``, the first
-    设置 frame after the gear, then on both tap frames and on every frame waited through; any other tab, or a title
-    that is not exactly 「设置」, stops on its first frame."""
+    设置 frame after the gear, then on both tap frames and on every frame waited through; another tab read (图像 where
+    其他 is expected, 其他 on a tab tap frame), or a title that is not exactly 「设置」, stops on its first frame. A 设置
+    frame on which neither tab's content is read (a third tab looks the same) is waited through within OPEN_WAIT
+    (open_settings), and the tab tap decided again on it."""
     _value, screen, frame, recognize = found
     if not settings_page(screen):
         raise Stop("设置页面的标题认不准是哪个页签", [frame], screen.title)
@@ -486,9 +572,13 @@ def open_other(rt, found) -> bool:
         return True
     if not image_view(screen, recognize):
         raise Stop("设置页面打开在认不出的页签上", [frame])
-    if not pages.tap_on_page(rt, SETTINGS, OTHER_TAB, retry=False, exact=True, accept=lambda f, r: image_content(r)):
+    # Decided again while a refused tap frame is 设置 without the 其他 tab's content (the tab label or the 图像 header not
+    # read on it); the switch is waited out on 设置 frames (the old tab, or neither tab's content read yet).
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, SETTINGS, OTHER_TAB, retry=False, exact=True,
+                                                             accept=lambda f, r: image_content(r)),
+                               lambda s, f, r: settings_page(s) and not actions._hit(r(ROW_LABEL)), OPEN_WAIT):
         return False
-    return wait_until(rt, "切换到「其他」", _other, lambda s, f, r: image_view(s, r)) is not None
+    return wait_until(rt, "切换到「其他」", _other, lambda s, f, r: settings_page(s)) is not None
 
 
 def open_modal(rt) -> bool:
@@ -526,7 +616,9 @@ def open_modal(rt) -> bool:
                                                              accept=lambda f, r: row_use(r) is not None),
                                _row_unsettled, OPEN_WAIT):
         return False
-    return wait_until(rt, "打开兑换奖励弹窗", lambda s, f, r: is_modal(s), _other) is not None
+    # Waited through: 设置 still (its content read or not) and the modal's field read before the modal is recognised.
+    return wait_until(rt, "打开兑换奖励弹窗", lambda s, f, r: is_modal(s),
+                      lambda s, f, r: settings_page(s) or _modal_body(s, f, r)) is not None
 
 
 def _row_unsettled(screen, frame, recognize) -> bool:
@@ -546,45 +638,71 @@ def _modal_accept(state, focused=None):
 
 def fill(rt, code) -> bool:
     """The modal (after the previous result's banner has gone) with its field empty, focused, then holding exactly
-    ``code`` (read back by OCR, logged). Stop on anything else: a field that reads other text is never submitted."""
+    ``code`` (read back by OCR, logged). Stop on anything else: a field that reads other text is never submitted.
+
+    Not settled yet, never decided on: the modal's field read without the modal recognised (_modal_body), a field
+    neither empty nor filled, and a read-back of other text (read again within FIELD_WAIT; stopped with that reading
+    at the deadline). The clear X, the field and the text input are decided again on fresh frames within FIELD_WAIT
+    while their refused frame is the quiet modal in a state not yet read (pages.until_settled); a field that reads the
+    other state (empty for the X, filled for the field), the strip in the wrong state or a banner stop at once."""
     def settled(state):
         def check(screen, frame, recognize):
             field = _modal_field(state)(screen, frame, recognize)
             return None if field is None or field[0] == "unknown" else (field[0], strip_open(frame))
         return check
-    found = wait_until(rt, "等兑换奖励弹窗停稳", settled(None), _banner_shown, seconds=BANNER_WAIT)
+    found = wait_until(rt, "等兑换奖励弹窗停稳", settled(None),
+                       lambda s, f, r: _banner_shown(s, f, r) or _modal_body(s, f, r), seconds=BANNER_WAIT)
     if found is None:
         return False
     state, focused = found[0]
     if state == "filled":
-        if not pages.tap_on_page(rt, MODAL, CLEAR, kind="modal", retry=False, accept=_modal_accept("filled")):
+        # Decided again while a refused tap frame is the quiet modal (or its field) not read empty: the X, the title or
+        # the field flickering. A field read empty on it differs from what was decided: that stops at once.
+        if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, MODAL, CLEAR, kind="modal", retry=False,
+                                                                 accept=_modal_accept("filled")),
+                                   lambda s, f, r: _modal_quiet(s, f, r) and read_field(f, r)[0] != "empty",
+                                   FIELD_WAIT):
             return False
-        found = wait_until(rt, "清空兑换码输入框", settled("empty"), _modal_field("filled"), seconds=FIELD_WAIT)
+        found = wait_until(rt, "清空兑换码输入框", settled("empty"), _modal_quiet, seconds=FIELD_WAIT)
         if found is None:
             return False
         focused = found[0][1]
     if not focused:
-        if not pages.tap_on_page(rt, MODAL, PLACEHOLDER, kind="modal", retry=False,
-                                 accept=_modal_accept("empty", focused=False)):
+        # Likewise while the quiet, unfocused modal's field is not read filled (a focused or filled field differs).
+        if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, MODAL, PLACEHOLDER, kind="modal", retry=False,
+                                                                 accept=_modal_accept("empty", focused=False)),
+                                   lambda s, f, r: _modal_quiet(s, f, r) and read_field(f, r)[0] != "filled"
+                                   and not strip_open(f), FIELD_WAIT):
             return False
         if wait_until(rt, "点开兑换码输入框", _modal_field("empty", focused=True),
-                      _modal_field("empty", focused=False), seconds=FIELD_WAIT) is None:
+                      lambda s, f, r: _modal_quiet(s, f, r) and read_field(f, r)[0] != "filled",
+                      seconds=FIELD_WAIT) is None:
             return False
-    if not pages.input_text_on_screen(rt, code, "兑换奖励弹窗上已点开的空输入框",
-                                      lambda s, f, r: _modal_field("empty", focused=True)(s, f, r) is not None):
+    # The text input likewise while the quiet, focused modal's field is not read filled.
+    if not pages.until_settled(rt, lambda: pages.input_text_on_screen(
+            rt, code, "兑换奖励弹窗上已点开的空输入框",
+            lambda s, f, r: _modal_field("empty", focused=True)(s, f, r) is not None),
+            lambda s, f, r: _modal_quiet(s, f, r) and read_field(f, r)[0] != "filled" and strip_open(f),
+            FIELD_WAIT):
         return False
+
+    misread = [None]
 
     def typed(screen, frame, recognize):
         field = _modal_field()(screen, frame, recognize)
         if field is not None and field[0] == "filled":
-            if field[1] != code:
-                raise Stop(f"输入框读回的不是兑换码「{code}」，没有提交", [frame], field[1])
+            if field[1] != code:  # read again within FIELD_WAIT (OCR flicker); never submitted
+                misread[0] = Stop(f"输入框读回的不是兑换码「{code}」，没有提交", [frame], field[1])
+                return None
             return True
         return None
-    # Waited through: the field still empty, or between empty and filled (_field_updating); done only once it reads
-    # filled with exactly the code.
-    if wait_until(rt, "输入兑换码", typed, lambda s, f, r: _modal_field("empty")(s, f, r) is not None
-                  or _field_updating(s, f, r), seconds=FIELD_WAIT) is None:
+    # Waited through: the field still empty, between empty and filled (_field_updating), or filled with other text
+    # (read again; at the deadline that reading stops the task); the strip open with the modal's title not read and
+    # the field not read filled. Done only once it reads filled with exactly the code.
+    if wait_or_last(rt, "输入兑换码", typed, lambda s, f, r: _modal_field("empty")(s, f, r) is not None
+                    or _modal_field("filled")(s, f, r) is not None or _field_updating(s, f, r)
+                    or (_modal_body(s, f, r) and quiet(f) and strip_open(f) and read_field(f, r)[0] != "filled"),
+                    FIELD_WAIT, misread) is None:
         return False
     rt.log(f"兑换码输入框读回「{code}」，与兑换码一致。")
     return True
@@ -593,15 +711,27 @@ def fill(rt, code) -> bool:
 def submit(rt, code, binding):
     """One tap on the modal's 使用 (both tap frames: the account of ``binding`` still holds, the recognised modal, no
     banner, the field reads exactly ``code``, 使用 gold), then ``(outcome, banner text, frame)`` from the first banner
-    whose text the PC's classification knows. Never repeated; anything else stops with its frame."""
+    whose text the PC's classification knows. Never repeated; anything else stops with its frame.
+
+    The tap is decided again within FIELD_WAIT only when a refused tap frame shows everything but 使用 itself in place.
+    After it, a banner whose text is not classified or under which the field is misread is read again until
+    RESULT_WAIT (that reading stops the task then); the modal's field without the modal recognised and transitions
+    are waited through. Prices or another close mark beside a banner, the layer with a banner, and any other screen
+    stop at once."""
     def accept(frame, recognize):
         # The binding on both tap frames, as daily and monthly check theirs (P4 review round 1, finding 2): a loss
         # seen while the code was typed or during the cooldown wait means no submit.
         return (binding.valid(rt) and quiet(frame) and read_field(frame, recognize) == ("filled", code)
                 and use_gold(frame) >= USE_GOLD and banner_text(frame, recognize) is None)
-    if not pages.tap_on_page(rt, MODAL, USE, kind="modal", retry=False, accept=accept):
+    # Decided again only while a refused tap frame shows everything the tap needs but 使用 itself in place (its text
+    # flickering): the recognised quiet modal, exactly the code, 使用 gold, the account still told. Nothing is sent on
+    # any other refusal; once sent, a submit is never repeated (until_settled returns what the sending attempt gave).
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, MODAL, USE, kind="modal", retry=False,
+                                                             accept=accept),
+                               lambda s, f, r: is_modal(s) and quiet(f) and read_field(f, r) == ("filled", code)
+                               and use_gold(f) >= USE_GOLD and binding.valid(rt), FIELD_WAIT):
         return None
-    start, frame = time.monotonic(), None
+    start, frame, unsure = time.monotonic(), None, None
     while not rt.stopped:
         screen, frame, recognize = pages.screen_now(rt)
         if frame is None:
@@ -616,21 +746,28 @@ def submit(rt, code, binding):
                 other = foreign(screen, recognize)
                 if other is not None:
                     raise Stop(f"提交兑换码「{code}」之后的提示条旁边{other[0]}，没有记录", [frame], other[1])
+                # A misread field or a banner text not classified (partly read) is read again until RESULT_WAIT; that
+                # reading stops the task at the deadline.
                 field = read_field(frame, recognize)
-                if field != ("filled", code):
-                    raise Stop(f"提示条出现时输入框里不是刚提交的「{code}」，没有记录", [frame], field[1])
                 kind = classify(text)
-                if kind is None:
-                    raise Stop(f"提交兑换码「{code}」之后的提示条认不出", [frame], text)
-                return kind, text, frame
-            if not (is_modal(screen) or banner_fading(screen, frame, recognize)
-                    or pages.nothing_recognised(screen, recognize)):
+                if field != ("filled", code):
+                    unsure = Stop(f"提示条出现时输入框里不是刚提交的「{code}」，没有记录", [frame], field[1])
+                elif kind is None:
+                    unsure = Stop(f"提交兑换码「{code}」之后的提示条认不出", [frame], text)
+                else:
+                    return kind, text, frame
+            # Waited through: the modal, a banner showing or fading, the modal's field without the modal recognised,
+            # and a transition (which also covers the 「恭喜获得」 layer partly read: _partial_layer).
+            elif not (is_modal(screen) or banner_fading(screen, frame, recognize)
+                      or _modal_body(screen, frame, recognize) or pages.nothing_recognised(screen, recognize)):
                 raise Stop(f"提交兑换码「{code}」之后出现了认不出的画面", [frame])
             if time.monotonic() - start >= RESULT_WAIT:
                 break
         rt.pause(.3)
     if rt.stopped:
         return None
+    if unsure is not None:
+        raise unsure
     raise Stop(f"提交兑换码「{code}」之后没有看到认得的提示条", [frame])
 
 
@@ -646,29 +783,46 @@ def confirm_success(rt, code) -> bool:
     DISMISS_POINT (pages.tap_on_layer: the layer recognised, no text around the point, no input strip, on both tap
     frames; no second attempt), then the next settled frame must be the 兑换奖励 modal with the field reading exactly
     ``code`` (the layer belonged to this submit). Anything else stops with that frame; the caller records nothing
-    then."""
+    then. Not settled yet: a tap frame with the layer's texts partly read or text read around the point (decided again
+    within AFTER_DISMISS_WAIT), the layer partly read or the modal's field without the modal while it closes, and a
+    field filled with other text (read again until the deadline, then that reading stops the task)."""
     def accept(screen, recognize):
         return is_reward_layer(screen, recognize) and blank_at_dismiss(recognize)
     try:
-        if not pages.tap_on_layer(rt, "兑换成功后的「恭喜获得」奖励层", accept, DISMISS_POINT,
-                                  verify=lambda frame: not strip_open(frame)):
+        # Decided again within AFTER_DISMISS_WAIT while a refused tap frame shows the layer (one of its texts read, not
+        # the quit dialog) with no input strip: a text of the layer or around the point flickering. The strip, the
+        # quit dialog or anything without the layer's texts stops at once; both tap frames still need it all.
+        if not pages.until_settled(rt, lambda: pages.tap_on_layer(rt, "兑换成功后的「恭喜获得」奖励层", accept,
+                                                                  DISMISS_POINT,
+                                                                  verify=lambda frame: not strip_open(frame)),
+                                   lambda s, f, r: _not_quit(s, r) and not strip_open(f)
+                                   and (actions._hit(r(LAYER_TITLE)) or actions._hit(r(LAYER_HINT))),
+                                   AFTER_DISMISS_WAIT):
             return False
     except pages.LayerMismatch as mismatch:
         raise Stop(f"兑换码「{code}」的奖励层在点空白处之前变了，没有记录", [mismatch.frame]) from None
+
+    misread = [None]
 
     def settled(screen, frame, recognize):
         if is_reward_layer(screen, recognize):  # the layer still showing, even with the modal readable under it
             return None
         field = _modal_field()(screen, frame, recognize)
-        return None if field is None or field[0] == "unknown" else field
+        if field is None or field[0] == "unknown":
+            return None
+        if field[0] == "filled" and field[1] != code:  # read again until the deadline (OCR flicker)
+            misread[0] = Stop(f"关掉奖励层后输入框里不是刚提交的「{code}」，没有记录", [frame], field[1])
+            return None
+        return field
 
     def leaving(screen, frame, recognize):
         return is_reward_layer(screen, recognize) or banner_fading(screen, frame, recognize) or (
-            is_modal(screen) and settled(screen, frame, recognize) is None)
-    found = wait_until(rt, "关闭「恭喜获得」奖励层", settled, leaving, seconds=AFTER_DISMISS_WAIT)
+            is_modal(screen) and settled(screen, frame, recognize) is None) or _partial_layer(screen, recognize) \
+            or _modal_body(screen, frame, recognize)
+    found = wait_or_last(rt, "关闭「恭喜获得」奖励层", settled, leaving, AFTER_DISMISS_WAIT, misread)
     if found is None:
         return False
-    if found[0] != ("filled", code):
+    if found[0] != ("filled", code):  # the field read empty: not this submit's modal
         raise Stop(f"关掉奖励层后输入框里不是刚提交的「{code}」，没有记录", [found[2]], found[0][1])
     return True
 
