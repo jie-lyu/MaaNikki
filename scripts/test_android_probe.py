@@ -1542,6 +1542,58 @@ class GuardedTapTests(unittest.TestCase):
                                           "forbidden word"),
         }, ("点击领取今日奖励", SECRET))
 
+    # the second state after one tap on the prompt (05:05:34, four frames): the monthly subscription's daily return
+    SIGNIN_OPENED = [("闪闪宝藏罐已开启", [462, 166, 484, 74]), ("90", [714, 345, 20, 11]),
+                     ("满月回馈剩余58天", [620, 414, 178, 26]), ("点击领取今日奖励", [569, 573, 140, 18])]
+
+    def signin_opened(self, change=None, drop=(), blocks=(), **kw):
+        rows = {i: row for i, row in enumerate(self.SIGNIN_OPENED)}
+        rows.update(change or {})
+        shown = [row for i, row in rows.items() if i not in drop]
+        return self.signin_frame(blocks=[*shown, *blocks], **kw)
+
+    def test_signin_taps_the_prompt_on_the_opened_jar(self):
+        frames = [self.signin_opened(), self.signin_opened(change={2: ("满月回馈剩余57天", [621, 413, 178, 26])})]
+        self.assertEqual(self.layertap(frames, ["--signin"], "signin opened"), 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 569 + 69, 573 + 8, 0)])
+        self.assert_no_ocr_text("点击领取今日奖励", "闪闪宝藏罐已开启", "满月回馈")
+        frame = self.signin_opened()
+        self.assertEqual(probe._android().signin.read(frame.screen, frame)[0], "opened")
+        frame = self.signin_frame()
+        self.assertEqual(probe._android().signin.read(frame.screen, frame)[0], "closed")
+
+    def test_signin_opened_refused_on_either_frame(self):
+        once, place = "not read once each", "not at their places"
+        self.run_refusals(self.signin_opened, lambda frames, name: self.layertap(frames, ["--signin"], name), {
+            "no jar text": (dict(drop=(0,)), once),
+            "no days text": (dict(drop=(2,)), once),
+            "no number": (dict(drop=(1,)), once),
+            "two numbers": (dict(blocks=[("30", [400, 345, 20, 11])]), once),
+            "the jar text twice": (dict(blocks=[("闪闪宝藏罐已开启", [462, 300, 484, 74])]), once),
+            "the days text twice": (dict(blocks=[("满月回馈剩余3天", [620, 470, 178, 26])]), once),
+            "the jar text elsewhere": (dict(change={0: ("闪闪宝藏罐已开启", [462, 230, 484, 74])}), place),
+            "the days text elsewhere": (dict(change={2: ("满月回馈剩余58天", [620, 470, 178, 26])}), place),
+            "the number elsewhere": (dict(change={1: ("90", [714, 420, 20, 11])}), place),
+            "the number not digits": (dict(change={1: ("90钻", [714, 345, 30, 11])}), once),
+            "the days text other": (dict(change={2: ("满月回馈已结束", [620, 414, 178, 26])}), once),
+            "the jar text with more": (dict(change={0: ("闪闪宝藏罐已开启了", [462, 166, 500, 74])}), once),
+            "no prompt": (dict(drop=(3,)), "prompt is not read exactly once"),
+            "a renewal offer": (dict(blocks=[("续费", [600, 480, 80, 30])]), "purchase, renewal or price"),
+            "a subscription offer": (dict(blocks=[("开通满月回馈", [560, 480, 160, 30])]), "purchase, renewal or price"),
+            "a price": (dict(blocks=[("¥30", [600, 480, 60, 30])]), "purchase, renewal or price"),
+            "a price in 元": (dict(blocks=[("30元", [600, 480, 60, 30])]), "purchase, renewal or price"),
+            "a top-up": (dict(blocks=[("充值", [600, 480, 60, 30])]), "purchase, renewal or price"),
+            "other text": (dict(blocks=[("第2天", [600, 300, 60, 30])]), "other text is read"),
+            "a close mark": (dict(nodes={self.actions.MODAL_CLOSE: [929, 177, 36, 36]}), self.actions.MODAL_CLOSE),
+        }, ("点击领取今日奖励", "闪闪宝藏罐已开启", "满月回馈", SECRET))
+
+    def test_signin_closed_refuses_purchase_wording(self):
+        row = self.SIGNIN_ROW
+        self.run_refusals(self.signin_frame, lambda frames, name: self.layertap(frames, ["--signin"], name), {
+            "a renewal offer": (dict(blocks=[row, ("续费", [600, 480, 80, 30])]), "purchase, renewal or price"),
+            "a price": (dict(blocks=[row, ("¥30", [600, 480, 60, 30])]), "purchase, renewal or price"),
+        }, ("点击领取今日奖励", SECRET))
+
     def test_dig_confirm_over_the_dig_page_itself(self):
         # The choice modal may read over the dig page titled exactly so (and nothing else).
         frames = [self.choice(kind="page", title="美鸭梨挖掘"), self.choice(kind="page", title="美 鸭梨挖掘")]
