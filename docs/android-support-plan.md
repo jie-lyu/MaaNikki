@@ -528,6 +528,19 @@
   - 触点 1 按两次（或三次）时，只要满足下面几条，论证不变：每次按下和抬起都严格在触点 0 按住期间；同一时刻触点 1 只有一个按下；两次之间不和触点 0 同时按下或抬起；触点 0 最后抬起；提前收尾仍先抬触点 1 再抬触点 0。
   - 形状规则要从「触点 1 最多一对」改成「触点 1 最多 N 对、互不重叠、都在触点 0 里面」，`not_after`、上限、抬起确认都不变。
   - 风险：漂浮如果要求摇杆抬起之后再按跳跃（触点 0 已经抬起），那一下的抬起就是 `ACTION_UP`，必须拆成单独的手势，各自确认。
+## 页面线：第三十任，交接（2026-12-07 04:1x）
+
+**交接（写给下一任页面线）**：
+- **基点**：单元 ⑥ 已推送：`origin android-on-upstream` = `942cfdc1`（走路线 `2f235151` 之上 16 个提交；两个 fork 工作流的结果见协调者的消息）。本地 `p8-pages` 在它上面只有这条交接。
+- **单元 ⑥ 有什么**：兑换码「使用」那一步、同一类弱点的排查（`pages.until_settled`、`pages.half_read`，8 个任务和共用步骤，清单在下面）、性能日志计数 `settle.retry`、预览包启动器换 `HOME`；审查 `.build/reviews/p8-unit6-r1*`、`p8-unit6-r2-fixcheck*`；风险 333–347。
+- **验收**：第六次整套经客户端 03:13–03:19 八个任务全部成功（表在下面）。
+- **下一步，按顺序**：
+  1. **每周免费礼包（真的领）**：游戏日在本机 **05:00** 换（服务器 04:00，UTC+8），以商城自己的状态为准（不再「售罄」）。向协调者要窗口（每个礼包约 10 分钟）。先做开跑前检查（大世界、没有触点、账号按拒绝名单第 2 条：`.build/l30/which_account.py <拒绝名单> <帧>`）。用运行器单跑：`.build/l30/rr.sh MaaNikki_Android_WeeklyFreeGifts "<目的>"`（共用 runner-data）。详情页这一路**从没在手机上见过**：任务只在同一张帧上读到「免费」和「合计0」才点「确认」，多半会停在第一张没见过的画面上并存帧；然后按帧拟合、用审过的目标退出，再跑下一个礼包（三个礼包，本周三次机会）。详情页上有不是 0 的价格或任何付费的东西：什么都不点，报告。
+  2. **新游戏日再跑一次整套**（协调者建议：心愿、能量、领取都是新的，任务真有事做），除非维护者要自己跑。客户端：`SKIP_CONNECT=1 zsh .build/l25/client/run2.sh`（快照 `.build/l25/snap` 用 `git -C .build/l25/snap checkout --detach <提交>` 换；客户端进程 pid 在 `.build/l25/client/client.pid`）；看消息 `zsh .build/l30/msgs.sh 20`，每个任务的计数 `zsh .build/l30/perf.sh <开跑前截的帧>`。
+  3. **给维护者的包**（我的第 5 项，没开始构建）：协调者 03:3x 同意下载（npm、PyPI，按锁文件和 requirements；用本机已有的 CPython 3.12，不下载解释器；不上传、不发布、不打标签；要登录、私有源或签名身份就停下告诉协调者）。启动器换 `HOME` 已经做了（`0b463075`）。构建：`scripts/android/package_macos_android.sh --out .build/android-package --python <本机 CPython 3.12 目录>`（cargo release 和 `pnpm build:app` 是重活：在锁下、不和设备运行同时）。验证：无窗口启动、看到安卓控制器、8 个任务和预设；连 `127.0.0.1:5555` 并经它的接口截一张图（不发输入）要协调者给窗口。说明文字（中文）写进计划文档和给协调者的消息：应用在哪、怎么启动、怎么连 BlueStacks、预设逐个任务做什么、两个会花东西的开关（幻境「注入活跃能量」、挖掘「收获后再次挖掘」：默认关、我们从没跑过、第一次打开时任务会点一下然后停在第一张没见过的画面上并存帧）、还没有的（每日晶体和铃以外的星海卡片、家园、巅峰赛、启动游戏）、停下时要发回什么（任务的消息和存下的帧的路径）。
+- **锁**：`.build/l30/heavy.sh LABEL CMD...`（只认 `mkdir` 锁，每段 ≤115 秒）；测试文件逐个跑 `.build/l30/suite.sh FILE[:CLASSES]...`；子代理不跑测试。
+- **工具**（`.build/l30/`）：`mutate_row.py`、`mutate_pages.py`、`mutate_daily_settle.py`、`mutate_monthly_settle.py`、`mutate_dig_realm.py`（`MUT_FIRST`/`MUT_COUNT` 分段）、`mutate_redeem_mail_shop.py PART START END`、`mutate_daily_start.py`、`mutate_pkg.py`（都按 ≤2 分钟一段在锁下跑，跑前备份被改的文件，被超时打断就从备份恢复）；`halfread_pass.py`（离线过帧）、`rowuse_raw.py`；`d1/`（第六次整套的开跑前和结束帧，有 UID，不外传）。
+
 ## 页面线：第三十任（2026-12-07 00:57 起，分支 `p8-pages`，工作目录 `android-pages`）
 
 接第二十七任。开始时工作树干净，`p8-pages` = `c93c80e4`（`cacc61b6` 之上一条交接）。
