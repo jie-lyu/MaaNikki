@@ -1471,6 +1471,20 @@ LOADING_GLYPH = re.compile(r"\S|[0-9A-Za-z]{2}")  # one character of any kind, o
 ARRIVAL_BANNER_ZONE = (440, 110, 840, 200)  # x0, y0, x1, y1: the banner row inside, its centre within 40 px of x 640
 
 
+def place_names() -> frozenset:
+    """Every point name of resource/navigation/checkpoints.json (point_name), the names a place-name banner shows."""
+    from android.paths import RESOURCE_ROOT
+    data = json.loads((RESOURCE_ROOT / "resource" / "navigation" / "checkpoints.json").read_text(encoding="utf-8"))
+    return frozenset(point_name(record["name"]) for points in data["maps"].values() for record in points)
+
+
+def banner_row(box) -> bool:
+    """``box`` lies inside ARRIVAL_BANNER_ZONE, centred on the screen (within 40 px of x 640)."""
+    x0, y0, x1, y1 = ARRIVAL_BANNER_ZONE
+    x, y, w, h = box
+    return x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1 and abs(x + w / 2 - 640) <= 40
+
+
 def arrival_banner(recognize, destination) -> bool:
     """A HUD frame showing the arrival's place-name banner: a full-OCR row outside the HUD's text regions reading
     exactly ``destination`` (point_name), inside ARRIVAL_BANNER_ZONE and centred on the screen. Such a frame is waited
@@ -1479,13 +1493,8 @@ def arrival_banner(recognize, destination) -> bool:
     result = recognize(SCREEN_TEXT)
     if result is None:
         return False
-    x0, y0, x1, y1 = ARRIVAL_BANNER_ZONE
-    for text, box in read_rows(result).outside:
-        x, y, w, h = box
-        if point_name(text) == point_name(destination) and x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1 \
-                and abs(x + w / 2 - 640) <= 40:
-            return True
-    return False
+    return any(point_name(text) == point_name(destination) and banner_row(box)
+               for text, box in read_rows(result).outside)
 
 
 def loading_screen(rows) -> bool:

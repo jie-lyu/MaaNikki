@@ -524,6 +524,25 @@ class ClassifyTests(unittest.TestCase):
                 self.assertTrue(reason)
                 self.assertFalse(any(text in reason for text, _box in rows))  # no OCR text for the user
 
+    def test_a_place_name_banner_is_waited_through_like_a_remark(self):
+        # 12-06 18:09: walking into 无界枢纽's area showed 3.0's place-name banner (as on arriving by 传送); the walk
+        # stopped on it as text outside the HUD. Exactly a checkpoint's name, in the arrival banner's zone, centred.
+        hub = ("无界枢纽", [592, 143, 96, 26])
+        self.assertEqual(hud_with(hub, *HUD_TEXT), ("narration", ""))
+        self.assertEqual(hud_with(("星梦群屿·主岛", [556, 141, 168, 28]), *BELL, *HUD_TEXT), ("narration", ""))
+        cases = {
+            "not a place name": (("获得新的服装", [500, 140, 280, 40]),),
+            "a place name with more": (("前往无界枢纽", [570, 143, 140, 26]),),
+            "off centre": (("无界枢纽", [450, 143, 96, 26]),),
+            "out of the zone": (("无界枢纽", [592, 300, 96, 26]),),
+            "two banners": (hub, ("晶簇之谷", [592, 170, 96, 26])),
+            "a banner and a tap prompt": (hub, ("点击屏幕继续", [520, 640, 240, 24])),
+            "a banner and a misread HUD label": (hub, *[r if r[0] != "任务" else ("任努", r[1]) for r in LABEL_ROW]),
+        }
+        for name, rows in cases.items():
+            with self.subTest(name):
+                self.assertIn(hud_with(*rows, *HUD_TEXT)[0], NO_MOVE)
+
     def test_an_ocr_that_could_not_run_or_another_screen_stops(self):
         from android.actions import Screen
         self.assertEqual(hud_with(ocr_fails=True)[0], "other")

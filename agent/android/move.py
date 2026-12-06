@@ -1828,7 +1828,9 @@ def classify(screen, recognize, frame=None) -> Verdict:
         if rows.outside or labels:
             return Verdict("other", "交互提示之外还有别的文字（可能是旁白、提示、横幅或按钮）", regions, blocks)
     if rows.outside:
-        why = narration_verdict(rows.outside) if not rows.misread else "大世界的界面文字读错了，同时还有别的文字"
+        outside = without_place_banner(rows.outside)
+        why = (narration_verdict(outside) if outside else "") if not rows.misread \
+            else "大世界的界面文字读错了，同时还有别的文字"
         return Verdict("narration", "", regions, blocks, quest_distance=rows.quest_distance,
                        world_labels=labels) if not why else Verdict("other", why, regions, blocks)
     if rows.misread:  # the distance read on it still counts for the far-bar checks (later_frame_rule)
@@ -1836,6 +1838,16 @@ def classify(screen, recognize, frame=None) -> Verdict:
                        quest_distance=rows.quest_distance)
     return Verdict("hud_prompt" if prompts else "hud", "", regions, blocks, name_only_tracker(rows, frame), prompts,
                    rows.fragments, rows.quest_distance, labels)
+
+
+def without_place_banner(outside):
+    """``outside`` (text, box) rows less one place-name banner: a row reading exactly a point name of
+    checkpoints.json, inside the arrival banner's zone and centred (teleport.banner_row). Game 3.0 shows it on arriving
+    by 传送 and also when the character walks into a place's area (12-06 18:09, 「无界枢纽」 on the tree walk's second
+    step); the walk pauses while it shows, as for an ambient remark (classify). Two such rows: none is taken away."""
+    from android.teleport import banner_row, place_names, point_name
+    banners = [row for row in outside if banner_row(row[1]) and point_name(row[0]) in place_names()]
+    return [row for row in outside if row is not banners[0]] if len(banners) == 1 else list(outside)
 
 
 class RuntimeIo:
