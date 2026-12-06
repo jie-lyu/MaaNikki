@@ -543,6 +543,42 @@ class ClassifyTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn(hud_with(*rows, *HUD_TEXT)[0], NO_MOVE)
 
+    def test_the_tree_notice_at_the_top_is_waited_through(self):
+        # orchestrator 12-06 18:4x (B): 12-06 18:36, landing at 无界枢纽 (with the place banner and the bell remark)
+        notice = ("星忆晶树暂无可凝结的星光结晶", [444, 111, 356, 30])
+        self.assertEqual(hud_with(notice, *HUD_TEXT), ("narration", ""))
+        self.assertEqual(hud_with(("星忆晶树暂无可凝结的星光结晶……", [444, 111, 380, 30]), *HUD_TEXT)[0], "narration")
+        self.assertEqual(hud_with(notice, ("无界枢纽", [592, 145, 96, 24]), *BELL, *HUD_TEXT), ("narration", ""))
+        cases = {
+            "another notice there": (("星忆晶树可收获星光结晶", [444, 111, 356, 30]),),
+            "the notice elsewhere": (("星忆晶树暂无可凝结的星光结晶", [444, 300, 356, 30]),),
+            "off centre": (("星忆晶树暂无可凝结的星光结晶", [420, 111, 300, 30]),),
+            "two notices": (notice, ("星忆晶树暂无可凝结的星光结晶", [444, 125, 356, 28])),
+            "the notice and a tap prompt": (notice, ("点击屏幕继续", [520, 640, 240, 24])),
+        }
+        for name, rows in cases.items():
+            with self.subTest(name):
+                self.assertIn(hud_with(*rows, *HUD_TEXT)[0], NO_MOVE)
+
+    def test_the_bell_reminder_fading_without_its_speaker_is_narration(self):
+        # orchestrator 12-06 18:4x (C): 12-06 18:37 by 无界枢纽, 「大喵」 not read while the line faded
+        self.assertEqual(hud_with(("暖暖，星之铃似乎在闪烁呢！摇动它试试", [401, 559, 432, 27]), *HUD_TEXT),
+                         ("narration", ""))
+        self.assertEqual(hud_with(("暖暖，星之铃似乎在闪烁呢！摇动它试试吧？", [398, 558, 466, 27]), *HUD_TEXT)[0],
+                         "narration")
+        cases = {
+            "too short a start": (("暖暖，星之铃", [401, 559, 120, 27]),),
+            "another line": (("暖暖，星之铃已经响过了", [401, 559, 300, 27]),),
+            "not the start": (("星之铃似乎在闪烁呢！摇动它试试", [430, 559, 400, 27]),),
+            "out of place": (("暖暖，星之铃似乎在闪烁呢！摇动它试试", [401, 300, 432, 27]),),
+            "with a tap prompt": (("暖暖，星之铃似乎在闪烁呢！摇动它试试", [401, 559, 432, 27]),
+                                  ("点击屏幕继续", [520, 640, 240, 24])),
+            "an unknown speaker": (("莉莉", [608, 504, 61, 36]), ("暖暖，星之铃似乎在闪烁呢！摇动它试试", [401, 559, 432, 27])),
+        }
+        for name, rows in cases.items():
+            with self.subTest(name):
+                self.assertIn(hud_with(*rows, *HUD_TEXT)[0], NO_MOVE)
+
     def test_an_ocr_that_could_not_run_or_another_screen_stops(self):
         from android.actions import Screen
         self.assertEqual(hud_with(ocr_fails=True)[0], "other")
@@ -1478,10 +1514,20 @@ class WorldLabelTests(unittest.TestCase):
         # 12-06 18:33 by the 星忆晶树: 「直亮」 on one capture of three stopped the tree walk as text beyond the HUD
         v = verdict_with(*HUD_30, *self.BAR, ("直亮", [941, 135, 27, 14]))
         self.assertEqual((v.kind, v.world_labels), ("hud", ((941, 135, 968, 149),)))
-        for rows in ((("直亮", [941, 135, 41, 14]),), (("直亮", [941, 135, 27, 14]), self.HUB_LABEL),
-                     (("真亮", [941, 135, 27, 14]),)):
+        for rows in ((("直亮", [941, 135, 41, 14]),), (("真亮", [941, 135, 27, 14]),)):
             with self.subTest(rows=rows):
                 self.assertEqual(verdict_with(*HUD_30, *self.BAR, *rows).kind, "other")
+
+    def test_up_to_three_labels_each_kept_for_the_clearances(self):
+        # orchestrator 12-06 18:4x (A): around the hub and the tree several crystal figures carry a label each
+        labels = (self.HUB_LABEL, self.ISLAND_LABEL, ("直亮", [941, 135, 27, 14]))
+        v = verdict_with(*HUD_30, *self.BAR, *labels)
+        self.assertEqual(v.kind, "hud")
+        self.assertEqual(len(v.world_labels), 3)
+        self.assertEqual(verdict_with(*HUD_30, *self.BAR, *labels[:2]).kind, "hud")
+        near = Observation(Frame(1, (0, 0)), "hud", 0.0,
+                           world_labels=((957, 209, 986, 226), (585, 271, 616, 287), (250, 540, 280, 556)))
+        self.assertFalse(move.contacts_clear(near))  # the third, by the joystick, keeps the step from going out
 
     def test_with_the_bell_remark_it_pauses_as_the_remark_alone_does(self):
         v = verdict_with(*HUD_30, *self.BAR, self.ISLAND_LABEL, *self.REMARK)
@@ -1490,7 +1536,8 @@ class WorldLabelTests(unittest.TestCase):
 
     def test_anything_else_with_it_or_another_shape_stops(self):
         cases = {
-            "two labels": (self.HUB_LABEL, self.ISLAND_LABEL),
+            "four labels": (self.HUB_LABEL, self.ISLAND_LABEL, ("点亮", [700, 200, 30, 16]), ("直亮", [800, 220, 27, 14])),
+            "three labels, one too wide": (self.HUB_LABEL, self.ISLAND_LABEL, ("点亮", [700, 200, 41, 16])),
             "with other text": (self.ISLAND_LABEL, ("开始挑战", [500, 300, 100, 30])),
             "another word": (("点燃", [957, 209, 29, 17]),),
             "more than the word": (("点亮星灯", [957, 209, 40, 17]),),

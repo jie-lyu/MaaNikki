@@ -938,6 +938,9 @@ WORLD_LABEL = "点亮"
 # 「直亮」 [941,135,27,14] on one capture of three, 「点亮」 or nothing on the others); same size and place rules.
 WORLD_LABEL_READINGS = (WORLD_LABEL, "直亮")
 WORLD_LABEL_MAX = (40, 24)  # w, h
+# Up to this many world labels on one frame (orchestrator 12-06 18:4x, A: around 无界枢纽 and the 星忆晶树 several
+# crystal figures carry one each); every one within the size rule and kept for the contact clearances; more stops.
+WORLD_LABELS_MAX = 3
 
 
 # A pickup notice (12-06 00:56, walking the 星忆晶树 approach: 「星光结晶×1」 [66,508,99,22] at the bottom left, the
@@ -1220,7 +1223,7 @@ class Verdict:
     prompts: tuple = ()  # "hud_prompt": the prompt's extent (prompt_verdict)
     fragments: tuple = ()  # Rows.fragments: OCR text the noise filters dropped, judged near gesture contacts
     quest_distance: int | None = None  # Rows.quest_distance (on "hud" and "hud_prompt" verdicts only)
-    world_labels: tuple = ()  # Rows.world_labels as extents (x0, y0, x1, y1), at most one (WORLD_LABEL)
+    world_labels: tuple = ()  # Rows.world_labels as extents (x0, y0, x1, y1), at most WORLD_LABELS_MAX
 
 
 def _inside(box, region) -> bool:
@@ -1762,6 +1765,18 @@ def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recaptu
     return "ok", ""
 
 
+# 大喵's bell reminder (until the bell is rung on that game day): read without its speaker while it fades (12-06
+# 18:37 by 无界枢纽: 「暖暖，星之铃似乎在闪烁呢！摇动它试试」, 「大喵」 not read). The line or its start, at least
+# BELL_REMINDER_MIN characters, at the narration place, counts as narration then (orchestrator 12-06 18:4x, C).
+BELL_REMINDER = "暖暖星之铃似乎在闪烁呢摇动它试试吧"
+BELL_REMINDER_MIN = 10
+
+
+def bell_reminder(joined) -> bool:
+    text = re.sub(r"[\s，。！？、,.!?…]", "", str(joined))
+    return len(text) >= BELL_REMINDER_MIN and BELL_REMINDER.startswith(text)
+
+
 def narration_verdict(rows) -> str:
     """"" when ``rows`` (text outside the HUD regions, at least one) are one ambient remark; otherwise why not (a fixed
     Chinese text, no OCR text)."""
@@ -1774,7 +1789,8 @@ def narration_verdict(rows) -> str:
     joined = "".join(re.sub(r"\s", "", text) for _x, _y, text, _b in line)  # the line as one text: 现在点 + 击屏幕
     if any(word in text for text in (joined, *(text for text, _box in labels)) for word in NARRATION_DENY):
         return "画面下方像是要点击的提示、对话、任务或指引的文字"
-    if len(labels) != 1 or labels[0][0].strip() not in AMBIENT_SPEAKERS:
+    speakerless = not labels and bell_reminder(joined)  # its speaker not read (fading): orchestrator 12-06, C
+    if not speakerless and (len(labels) != 1 or labels[0][0].strip() not in AMBIENT_SPEAKERS):
         return "画面下方的文字没有已知的旁白说话人（可能是对话）"
     if not line:
         return "画面下方的文字不像一行环境旁白"
@@ -1784,7 +1800,7 @@ def narration_verdict(rows) -> str:
         if second[0] - (first[0] + first[2]) > LINE_GAP_PX:
             return "画面下方的文字分成了几块（可能是选项）"
     centre = sum(y for _x, y, _t, _b in line) / len(line)
-    if not LINE_Y[0] <= centre < LINE_Y[1] or labels[0][1][1] + labels[0][1][3] / 2 >= centre:
+    if not LINE_Y[0] <= centre < LINE_Y[1] or (labels and labels[0][1][1] + labels[0][1][3] / 2 >= centre):
         return "画面下方的文字不在环境旁白的位置"
     if len(joined) > LINE_MAX_CHARS:
         return "画面下方的文字太长，不像一句环境旁白"
@@ -1817,8 +1833,8 @@ def classify(screen, recognize, frame=None) -> Verdict:
         return Verdict("other", "画面（左下角 UID 的位置之外还读到了像 UID 的文字）", regions, blocks)
     prompts = ()
     labels = tuple((box[0], box[1], box[0] + box[2], box[1] + box[3]) for _text, box in rows.world_labels)
-    if len(labels) > 1:
-        return Verdict("other", "大世界里同时有两个以上的小标签", regions, blocks)
+    if len(labels) > WORLD_LABELS_MAX:
+        return Verdict("other", f"大世界里同时有 {WORLD_LABELS_MAX} 个以上的小标签", regions, blocks)
     if rows.pickups:  # a pickup notice: paused while it shows (pickup_notice's note)
         if rows.column or len(rows.pickups) > PICKUP_MAX or rows.misread \
                 or (rows.outside and narration_verdict(rows.outside)):
@@ -1831,7 +1847,7 @@ def classify(screen, recognize, frame=None) -> Verdict:
         if rows.outside or labels:
             return Verdict("other", "交互提示之外还有别的文字（可能是旁白、提示、横幅或按钮）", regions, blocks)
     if rows.outside:
-        outside = without_place_banner(rows.outside)
+        outside = without_top_notice(without_place_banner(rows.outside))
         why = (narration_verdict(outside) if outside else "") if not rows.misread \
             else "大世界的界面文字读错了，同时还有别的文字"
         return Verdict("narration", "", regions, blocks, quest_distance=rows.quest_distance,
@@ -1851,6 +1867,28 @@ def without_place_banner(outside):
     from android.teleport import banner_row, place_names, point_name
     banners = [row for row in outside if banner_row(row[1]) and point_name(row[0]) in place_names()]
     return [row for row in outside if row is not banners[0]] if len(banners) == 1 else list(outside)
+
+
+# The top-notification place (orchestrator 12-06 18:4x, B): one example seen, 12-06 18:36 on landing at 无界枢纽 with
+# nothing to collect: 「星忆晶树暂无可凝结的星光结晶……」 [444,111,356,30] (the dots not read), centred under the
+# shortcut bar. Exactly that notice there is waited through (a pause, never decided on); anything else there stops.
+TOP_NOTICE_TEXT = "星忆晶树暂无可凝结的星光结晶"
+TOP_NOTICE_ZONE = (400, 95, 880, 155)  # x0, y0, x1, y1; centred within 40 px of x 640
+TOP_NOTICE_DOTS = "…．.。·"
+
+
+def top_notice(text, box) -> bool:
+    x, y, w, h = box
+    x0, y0, x1, y1 = TOP_NOTICE_ZONE
+    return re.sub(r"\s", "", str(text)).rstrip(TOP_NOTICE_DOTS) == TOP_NOTICE_TEXT and x0 <= x and y0 <= y \
+        and x + w <= x1 and y + h <= y1 and abs(x + w / 2 - 640) <= 40
+
+
+def without_top_notice(outside):
+    """``outside`` less its first top notice (top_notice); any further row, a second notice included, stays (and stops
+    the frame: classify)."""
+    notice = next((row for row in outside if top_notice(*row)), None)
+    return [row for row in outside if row is not notice]
 
 
 class RuntimeIo:
