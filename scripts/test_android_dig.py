@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
@@ -2101,7 +2100,7 @@ assert controller.post_connection().wait().succeeded
 tasker = Tasker()
 assert tasker.bind(resource, controller)
 entry = {"Judge": {"recognition": "DirectHit", "action": "Custom", "custom_action": "judge", "next": []}}
-for name, frame in frames.items():
+for name, frame in _selected(frames).items():
     current.update(name=name, frame=frame)
     tasker.post_task("Judge", entry).wait()
 print(json.dumps(results, ensure_ascii=False))
@@ -2113,21 +2112,19 @@ class FrameworkTests(unittest.TestCase):
     """The real nodes and OCR, both layers loaded, on frames composed from UID-free crops of the saved menu and dig
     frames (in a fresh interpreter, as in test_android_actions.py)."""
 
-    def test_the_menu_entry_dig_page_queue_and_guard(self):
-        if not (ROOT / "resource_android").is_dir():
-            self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
-            return
-        env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
-        # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
+    # Each group is one child (scripts/android/framework_state.py), under the per-test limit on a slow CI runner.
+    GROUPS = {"menu_and_page": ["menu", "dig", "dig slot 1 filled"], "queue": ["dig running", "dig finished"]}
+
+    def run_group(self, group):
         sys.path.insert(0, str(ROOT / "scripts" / "android"))
         import framework_state  # noqa: E402
-        result_ = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
-                                  FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
-                                 capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
-                                 cwd=tempfile.gettempdir())
-        self.assertEqual(result_.returncode, 0, result_.stderr[-2000:])
-        outcome = json.loads(result_.stdout.strip().splitlines()[-1])
-        state = framework_state.describe(result_.stderr)
+        return framework_state.run_group(self, ROOT, FRAMEWORK_CHECK, self.GROUPS, group)
+
+    def test_group_menu_and_page(self):
+        got = self.run_group("menu_and_page")
+        if got is None:
+            return
+        outcome, state = got
         menu, page, filled = outcome["menu"], outcome["dig"], outcome["dig slot 1 filled"]
         # The menu: exactly 美鸭梨, the entry's label found where the saved frame shows it, nothing in the way.
         self.assertEqual((menu["kind"], menu["title"]), ("page", "美鸭梨"), state)
@@ -2160,6 +2157,12 @@ class FrameworkTests(unittest.TestCase):
         self.assertFalse(filled["view"][4])
         self.assertEqual(page["queue"], ["empty", None, None])
         self.assertEqual(page["harvest"], [None, "检查不了要点的地方附近有没有危险按钮", False, False, False])
+
+    def test_group_queue(self):
+        got = self.run_group("queue")
+        if got is None:
+            return
+        outcome, _state = got
         # The 3.0.1 queue still digging: four times left under the slots, the longest 19:10:52; no harvest anywhere.
         digging, done = outcome["dig running"], outcome["dig finished"]
         self.assertEqual(digging["view"][:3], [4, 4, []])

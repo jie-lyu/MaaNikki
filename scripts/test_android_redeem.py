@@ -10,7 +10,6 @@ import math
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -1234,7 +1233,7 @@ assert controller.post_connection().wait().succeeded
 tasker = Tasker()
 assert tasker.bind(resource, controller)
 entry = {"Judge": {"recognition": "DirectHit", "action": "Custom", "custom_action": "judge", "next": []}}
-for name, frame in frames.items():
+for name, frame in _selected(frames).items():
     current.update(name=name, frame=frame)
     tasker.post_task("Judge", entry).wait()
 print(json.dumps(results, ensure_ascii=False))
@@ -1246,34 +1245,49 @@ class FrameworkTests(unittest.TestCase):
     """The real nodes and OCR, both layers loaded, on frames composed from UID-free crops of the saved 设置 and 兑换奖励
     frames (in a fresh interpreter, as in test_android_weekly.py)."""
 
-    def test_the_nodes_targets_and_guards_on_composed_frames(self):
-        if not (ROOT / "resource_android").is_dir():
-            self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
-            return
-        env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw")}
-        # -X utf8: the child prints Chinese text, and -I ignores PYTHONUTF8 (Windows consoles default to cp1252).
+    # Each group is one child (scripts/android/framework_state.py), under the per-test limit on a slow CI runner.
+    GROUPS = {"settings": ["menu", "settings image", "other faded", "other scrolled", "reset under the row"],
+              "modal_and_layers": ["modal empty", "modal focused", "modal typed", "modal banner", "success layer",
+                                   "layer"]}
+    KINDS = {"menu": ("page", "美鸭梨"), "settings image": ("page", "设置"),
+             "other faded": ("page", "设置"), "other scrolled": ("page", "设置"),
+             "reset under the row": ("page", "设置"), "modal empty": ("modal", "兑换奖励"),
+             "modal focused": ("modal", "兑换奖励"), "modal typed": ("modal", "兑换奖励"),
+             "modal banner": ("unknown", ""), "success layer": ("unknown", ""),
+             "layer": ("unknown", "")}
+
+    def run_group(self, group):
         sys.path.insert(0, str(ROOT / "scripts" / "android"))
         import framework_state  # noqa: E402
-        completed = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
-                                    FRAMEWORK_CHECK + framework_state.CHILD, str(ROOT)],
-                                   capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
-                                   cwd=tempfile.gettempdir())
-        self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
-        out = json.loads(completed.stdout.strip().splitlines()[-1])
-        state = framework_state.describe(completed.stderr)
+        return framework_state.run_group(self, ROOT, FRAMEWORK_CHECK, self.GROUPS, group)
+
+    def check_every_frame(self, out, state):
+        """The checks over every frame, on the frames of one group (each frame is in exactly one group): which frames
+        show the gear, 图像, a result banner, a reward layer, and the dismissal point on the success layer and the
+        frames beneath it."""
+        only = lambda names: [name for name in names if name in out]  # noqa: E731
         kinds = {name: (value["kind"], value["title"]) for name, value in out.items()}
-        self.assertEqual(kinds, {"menu": ("page", "美鸭梨"), "settings image": ("page", "设置"),
-                                 "other faded": ("page", "设置"), "other scrolled": ("page", "设置"),
-                                 "reset under the row": ("page", "设置"), "modal empty": ("modal", "兑换奖励"),
-                                 "modal focused": ("modal", "兑换奖励"), "modal typed": ("modal", "兑换奖励"),
-                                 "modal banner": ("unknown", ""), "success layer": ("unknown", ""),
-                                 "layer": ("unknown", "")}, state)
-        # The gear only on the menu, where the survey tapped (633,668).
+        self.assertEqual(kinds, {name: self.KINDS[name] for name in out}, state)
+        # The gear only on the menu; 图像's content only on 图像.
+        self.assertEqual([name for name, value in out.items() if value["gear"]], only(["menu"]))
+        self.assertEqual([name for name, value in out.items() if value["image"]], only(["settings image"]))
+        self.assertEqual([name for name, value in out.items() if value["banner"]], only(["modal banner"]))
+        self.assertEqual([name for name, value in out.items() if value["layer"]], only(["success layer", "layer"]))
+        # The success layer of device run 2: its dismissal point blank on it and on the modal and 其他 frames beneath.
+        for name in only(("success layer", "modal empty", "modal banner", "other scrolled")):
+            self.assertTrue(out[name]["blank"], name)
+            self.assertIsNone(out[name]["dismiss"], name)
+
+    def test_group_settings(self):
+        got = self.run_group("settings")
+        if got is None:
+            return
+        out, state = got
+        self.check_every_frame(out, state)
+        # The gear where the survey tapped (633,668).
         self.assertEqual(out["menu"]["gear"], [[633, 667], None])
-        self.assertEqual([name for name, value in out.items() if value["gear"]], ["menu"])
         # 其他: its content only on that tab; the tab label tappable on 图像.
         self.assertFalse(out["settings image"]["other_view"])
-        self.assertEqual([name for name, value in out.items() if value["image"]], ["settings image"])
         self.assertEqual(out["settings image"]["other_tab"][1], None)
         self.assertTrue(out["other faded"]["other_view"] and out["other scrolled"]["other_view"])
         # The row's 使用: not lined up while the list is faded (one swipe first), lined up after it; refused once a
@@ -1286,6 +1300,13 @@ class FrameworkTests(unittest.TestCase):
         self.assertLessEqual(max(abs(tap[0] - 987), abs(tap[1] - 588)), 8)  # phase A tapped (987,588)
         self.assertIsNone(refused)
         self.assertEqual(out["reset under the row"]["row_use"][1], "全部恢复默认")
+
+    def test_group_modal_and_layers(self):
+        got = self.run_group("modal_and_layers")
+        if got is None:
+            return
+        out, state = got
+        self.check_every_frame(out, state)
         # The modal: field states, focus by the strip, the gold 使用 once filled, no hint, targets and guards.
         empty, focused, typed = out["modal empty"], out["modal focused"], out["modal typed"]
         self.assertEqual((empty["field"], empty["strip"], empty["gold"]), (["empty", ""], False, 0.0))
@@ -1302,14 +1323,8 @@ class FrameworkTests(unittest.TestCase):
             self.assertEqual(value["close"][1], None)
         self.assertTrue(out["layer"]["layer"])
         # The result banner (device run 1): read over the modal's body, the field still holding the code.
-        self.assertEqual([name for name, value in out.items() if value["banner"]], ["modal banner"])
         self.assertEqual(out["modal banner"]["banner"], "兑换码已使用")
         self.assertEqual(out["modal banner"]["field"], ["filled", "拾光二载暖赴新章"])
-        self.assertEqual([name for name, value in out.items() if value["layer"]], ["success layer", "layer"])
-        # The success layer of device run 2: its dismissal point blank on it and on the modal and 其他 frames beneath.
-        for name in ("success layer", "modal empty", "modal banner", "other scrolled"):
-            self.assertTrue(out[name]["blank"], name)
-            self.assertIsNone(out[name]["dismiss"], name)
 
 
 if __name__ == "__main__":

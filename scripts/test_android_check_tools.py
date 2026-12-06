@@ -314,6 +314,49 @@ class FrameworkStateTests(unittest.TestCase):
         self.assertEqual(completed.stdout.strip(), "ok")
 
 
+    def select(self, frames, groups, run):
+        code = (framework_state.SELECT + "import json, sys\nframes = dict.fromkeys(json.loads(sys.argv[1]))\n"
+                "print(json.dumps(list(_selected(frames))))\n")
+        with tempfile.TemporaryDirectory() as folder:
+            return subprocess.run([sys.executable, "-I", "-B", "-c", code, json.dumps(frames),
+                                   json.dumps({"groups": groups, "run": run})], capture_output=True, text=True,
+                                  encoding="utf-8", timeout=120, cwd=folder)
+
+    def test_a_group_child_judges_only_its_frames_in_the_scripts_order(self):
+        completed = self.select(["a", "b", "c", "d"], {"one": ["c", "a"], "two": ["b", "d"]}, "one")
+        self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
+        self.assertEqual(json.loads(completed.stdout), ["a", "c"])
+
+    def test_groups_that_miss_or_repeat_a_frame_stop_the_child(self):
+        for groups in ({"one": ["a"], "two": ["b"]}, {"one": ["a", "b", "c"], "two": ["c"]},
+                       {"one": ["a", "b", "c", "x"]}):
+            with self.subTest(groups=groups):
+                completed = self.select(["a", "b", "c"], groups, "one")
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertIn("do not name every frame exactly once", completed.stderr)
+                self.assertEqual(completed.stdout, "")
+
+
+    def test_run_group_returns_the_groups_results_and_refuses_any_other_frame(self):
+        check = ("import json, sys\nframes = {'a': 1, 'b': 2, 'c': 3}\nextra = sys.argv[2]\n"
+                 "out = {name: [value, extra] for name, value in _selected(frames).items()}\n"
+                 "out.update({'b': 0} if extra == 'more' else {})\nprint(json.dumps(out))\n")
+        groups = {"one": ["a", "c"], "two": ["b"]}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "resource_android").mkdir()
+            results, state = framework_state.run_group(self, root, check, groups, "one", "x")
+            self.assertEqual(results, {"a": [1, "x"], "c": [3, "x"]})
+            self.assertIn("framework state", state)
+            with self.assertRaises(AssertionError):  # a frame of another group in the results
+                framework_state.run_group(self, root, check, groups, "one", "more")
+            (root / "resource_android").rmdir()
+            self.assertIsNone(framework_state.run_group(self, root, check, groups, "one", "x"))  # no Git here
+            (root / ".git").mkdir()
+            with self.assertRaises(AssertionError):  # a checkout must have resource_android/
+                framework_state.run_group(self, root, check, groups, "one", "x")
+
+
 class CpuInferenceTests(unittest.TestCase):
     """check_cpu_inference: the tests' real-framework children run recognition on the CPU (a CI runner's virtual GPU
     once hung macOS CI unkillably, a hypothesis); device tools keep MaaFramework's default device."""
