@@ -245,6 +245,11 @@ def _cjk(text: str) -> int:
     return sum("一" <= ch <= "鿿" for ch in text)
 
 
+# read_screen's reasons for a lit HUD duck or a lit back arrow whose text OCR did not read on that frame (pages.half_read).
+HUD_TEXT_UNREAD = "看到了大世界的鸭子图标，但读不出快捷栏的文字（文字识别可能不可用）"
+TITLE_UNREAD = "看到了返回箭头，但读不出页面标题（文字识别可能不可用）"
+
+
 def read_screen(recognize) -> Screen:
     """Classify one frame. ``recognize(node, override=None)`` runs a node on that same frame and returns a result
     with ``hit``, ``box`` and ``best_result`` (None when the recognition could not run: the screen is then
@@ -275,7 +280,7 @@ def read_screen(recognize) -> Screen:
         if not _hit(recognize(HUD_DUCK_LIT, {"roi": _box(duck)})):  # the matched icon itself, not a fixed place
             return Screen("unknown", reason="大世界的鸭子图标被压暗了，前面可能有认不出的弹窗")
         if not _hit(recognize(HUD_LABEL, {"expected": HUD_ROW_TEXT})):
-            return Screen("unknown", reason="看到了大世界的鸭子图标，但读不出快捷栏的文字（文字识别可能不可用）")
+            return Screen("unknown", reason=HUD_TEXT_UNREAD)
         banner = top_banner(recognize)
         if banner:
             return Screen("unknown", reason=banner)
@@ -285,7 +290,7 @@ def read_screen(recognize) -> Screen:
             return Screen("unknown", reason="返回箭头被压暗了，前面可能有认不出的弹窗")
         page_title = recognize(PAGE_TITLE)
         if not _hit(page_title) or _cjk(_text(page_title)) < 2:
-            return Screen("unknown", reason="看到了返回箭头，但读不出页面标题（文字识别可能不可用）")
+            return Screen("unknown", reason=TITLE_UNREAD)
         return Screen("page", {"back": _box(arrow)}, title=_text(page_title))
     return Screen("unknown", reason="认不出当前画面（既不是大世界也不是带返回箭头的页面）")
 

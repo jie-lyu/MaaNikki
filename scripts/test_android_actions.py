@@ -633,10 +633,14 @@ class ExposedTests(unittest.TestCase):
         self.assertEqual(actions.confirm_tap(plan, actions.read_screen(steady), ShiftedDuck(2)), [68, 56])
         self.assertIsNone(actions.confirm_tap(plan, actions.read_screen(steady), ShiftedDuck(4)))
         rt = FrameRt([Scripted(duck=True), Scripted(duck=True), ShiftedDuck(4)])
-        with self.assertRaises(pages.LayerMismatch) as caught:
-            pages.tap_duck(rt)
+        with self.assertRaises(pages.LayerMismatch) as caught, patch.object(pages, "SETTLE_LOOK", 0):
+            pages.tap_duck(rt)  # one attempt: the duck moved between its tap frames
         self.assertEqual(rt.clicks, [])
         self.assertIs(caught.exception.frame, rt.served[-1])
+        rt = FrameRt([Scripted(duck=True), Scripted(duck=True), ShiftedDuck(4)])
+        self.assertTrue(pages.tap_duck(rt))  # within SETTLE_LOOK: decided afresh where it now stays, on three frames
+        self.assertEqual(len(rt.clicks), 1)
+        self.assertGreaterEqual(len(rt.served), 6)
 
     def test_the_map_is_not_covered(self):
         # The minimap tap is still under risk 158: a covered duck or shortcut does not change it.
@@ -655,7 +659,8 @@ class ExposedTests(unittest.TestCase):
                                         ("shortcut", "calendar", {"dim_icons": True}),
                                         ("shortcut", "shop", {"texts": [("领取", [647, 66, 20, 18])]})):
             for refusing in (0, 1):
-                with self.subTest(helper=helper, options=options, refusing=refusing):
+                with self.subTest(helper=helper, options=options, refusing=refusing), \
+                        patch.object(pages, "SETTLE_LOOK", .2):  # read again until then (the refusal repeats)
                     frames = [Scripted(duck=True)] * refusing + [Scripted(duck=True, **options)]
                     if helper == "duck":
                         frames.insert(0, Scripted(duck=True))  # tap_duck's own first look
@@ -668,6 +673,80 @@ class ExposedTests(unittest.TestCase):
             rt = FrameRt([Scripted(duck=True)])
             self.assertTrue(pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "dress"))
             self.assertEqual(len(rt.clicks), 1)
+
+
+class SettleTests(unittest.TestCase):
+    """The shared steps read a frame again while its HUD row, page title or control flickered (pages.half_read, the
+    duck or shortcut not found exposed on a HUD frame) within SETTLE_LOOK; nothing is sent on such a frame and both
+    tap frames still need everything (client run 5, 2026-12-07: OCR flicker beside a scene particle)."""
+
+    def test_a_hud_control_unread_once_is_tapped_on_the_next_two_frames(self):
+        for helper, action, options in (("duck", "menu", {"covered": {actions.DUCK_EXPOSED}}),
+                                        ("duck", "menu", {"labels": {}}),  # the HUD row unread: half_read
+                                        ("shortcut", "monthly", {"covered": {actions.SHORTCUT_ICONS["monthly"].node}}),
+                                        ("shortcut", "monthly", {"labels": {}})):
+            for refusing in (0, 1):  # the deciding or the confirming frame
+                with self.subTest(helper=helper, options=options, refusing=refusing):
+                    frames = [Scripted(duck=True)] * refusing + [Scripted(duck=True, **options), Scripted(duck=True)]
+                    if helper == "duck":
+                        frames.insert(0, Scripted(duck=True))
+                    rt = FrameRt(frames)
+                    self.assertTrue(pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, action))
+                    self.assertEqual(len(rt.clicks), 1)
+
+    def test_another_screen_still_refuses_at_once(self):
+        for helper in ("duck", "shortcut"):
+            for other in (Scripted(arrow=True), Scripted(quit=True, cancel=True, duck=True)):
+                with self.subTest(helper=helper, other=other.fixed[actions.PAGE_TITLE]):
+                    frames = [other, Scripted(duck=True)]
+                    rt = FrameRt(frames)
+                    with self.assertRaises(pages.FrameMismatch):
+                        pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "monthly")
+                    self.assertEqual((rt.clicks, len(rt.served)), ([], 1))
+
+    def test_to_hud_reads_an_unread_title_or_a_transition_again_before_the_back_arrow(self):
+        page = Scripted(arrow=True, title="美鸭梨")
+        for first, then, clicks in ((Scripted(arrow=True, title=""), [page, page, page], 1), (Scripted(), [page] * 3, 1),
+                                    (Scripted(duck=True, labels={}), [], 0)):
+            with self.subTest(first=first.fixed[actions.BACK_ARROW], clicks=clicks):
+                rt = StopRt([first, *then, Scripted(duck=True)])
+                self.assertTrue(pages.to_hud(rt, single=True))
+                self.assertEqual(len(rt.clicks), clicks)
+
+    def test_to_hud_rejects_what_stays_unread_and_a_dimmed_page_at_once(self):
+        with patch.object(pages, "SETTLE_LOOK", .2):
+            rt, rejected = StopRt([Scripted(arrow=True, title="")]), Mock()
+            self.assertFalse(pages.to_hud(rt, rejected=rejected, single=True))
+            self.assertEqual(rt.clicks, [])
+            rejected.assert_called_once()
+        rt, rejected = StopRt([Scripted(arrow=True, lit=False), Scripted(duck=True)]), Mock()
+        self.assertFalse(pages.to_hud(rt, rejected=rejected, single=True))
+        self.assertEqual((rt.clicks, len(rt.served)), ([], 1))
+
+    def test_a_back_arrow_tap_frame_with_the_title_unread_is_decided_again(self):
+        page, unread = Scripted(arrow=True, title="美鸭梨"), Scripted(arrow=True, title="")
+        for frames in ([page, unread, page, page], [page, page, unread, page, page]):  # deciding / confirming
+            with self.subTest(frames=len(frames)):
+                rt = StopRt(frames + [Scripted(duck=True)])
+                self.assertTrue(pages.to_hud(rt, single=True))
+                self.assertEqual(len(rt.clicks), 1)
+        rt, rejected = StopRt([page, Scripted(arrow=True, title="商城"), page, page]), Mock()  # another title
+        self.assertFalse(pages.to_hud(rt, rejected=rejected, single=True))
+        self.assertEqual(rt.clicks, [])
+
+    def test_left_page_waits_through_unread_text(self):
+        rt = StopRt([Scripted(arrow=True, title=""), Scripted(duck=True, labels={}), Scripted(duck=True)])
+        state, _frame, screen = pages.left_page(rt, "美鸭梨", seconds=60)
+        self.assertEqual((state, screen.kind), ("left", "hud"))
+        rt = StopRt([Scripted(arrow=True, title=""), Scripted(modal=True, arrow=True)])
+        self.assertEqual(pages.left_page(rt, "美鸭梨", seconds=60)[0], "other")
+
+    def test_back_through_reads_an_unread_title_again(self):
+        page = Scripted(arrow=True, title="奇迹之旅")
+        rt = StopRt([Scripted(arrow=True, title=""), page, Scripted(arrow=True, title=""), page, page,
+                     Scripted(duck=True)])
+        self.assertTrue(pages.back_through(rt, ("奇迹之旅",)))
+        self.assertEqual(len(rt.clicks), 1)
 
 
 class ShortcutConfirmTests(unittest.TestCase):
@@ -1214,7 +1293,8 @@ class RuntimeKeyTests(FreshAndroidState):
     def test_the_strict_shortcut_tap_stops_under_a_top_banner_on_either_frame(self):
         # pages.tap_shortcut (MonthlyPass, WeeklyFreeGifts): the banner on the deciding or only on the confirming
         # frame stops with that frame, nothing sent; the plain HUD still gets its one tap above 奇迹之旅. The deciding
-        # frame's screen says why; the confirming frame is not classified (actions.confirm_shortcut), its message does.
+        # frame's screen says why; the confirming frame is classified only after its refusal (actions.confirm_shortcut
+        # decides the tap; the screen read afterwards lets tap_shortcut tell a flicker from another screen).
         banner = Scripted(duck=True, banner=(BANNER_TEXT, [350, 4, 520, 52]))
         for screens, refusing in (([banner], 0), ([Scripted(duck=True), banner], 1)):
             with self.subTest(refusing=refusing):
@@ -1225,7 +1305,7 @@ class RuntimeKeyTests(FreshAndroidState):
                 rt.context.run_action_direct.assert_not_called()
                 self.assertIs(caught.exception.frame, self.frames[refusing][0])
                 if refusing:
-                    self.assertIsNone(caught.exception.screen)
+                    self.assertEqual(caught.exception.screen.kind, "unknown")  # not the HUD: no second decision
                     self.assertIn("横幅", str(caught.exception))
                     self.assertNotIn(BANNER_TEXT, str(caught.exception))
                 else:

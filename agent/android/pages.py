@@ -570,6 +570,23 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
 
 
 SETTLE_STEP = .4  # seconds between two fresh tap frames while a target is not settled yet (until_settled)
+SETTLE_LOOK = 3.0  # seconds the shared steps below read again a frame whose HUD row or page title OCR did not read
+
+
+def unread_title(screen) -> bool:
+    """A lit back arrow (no dimming, no popup recognised) whose page title OCR did not read on this frame."""
+    return screen is not None and screen.kind == "unknown" and screen.reason == actions.TITLE_UNREAD
+
+
+def unread_hud(screen) -> bool:
+    """The lit HUD duck (no dimming, no popup recognised) with the shortcut row's text not read on this frame."""
+    return screen is not None and screen.kind == "unknown" and screen.reason == actions.HUD_TEXT_UNREAD
+
+
+def half_read(screen) -> bool:
+    """unread_title or unread_hud: a page or the HUD whose text flickered, not settled yet; never tapped on. A title
+    that reads as another one is not this (it cannot be told from another page)."""
+    return unread_title(screen) or unread_hud(screen)
 
 
 def until_settled(rt, attempt, unsettled, seconds: float, step: float = SETTLE_STEP):
@@ -593,7 +610,7 @@ def until_settled(rt, attempt, unsettled, seconds: float, step: float = SETTLE_S
             if time.monotonic() >= deadline or error.screen is None or error.frame is None \
                     or not unsettled(error.screen, error.frame, error.recognize):
                 raise
-        if rt.stopped or not rt.pause(step):
+        if getattr(rt, "stopped", False) or not rt.pause(step):
             return False
 
 
@@ -646,11 +663,19 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
     ``first``: the caller's own fresh ``(screen, frame, recognize)`` of the start, judged here as the first look
     instead of a new capture (a refusal seen only on that frame still refuses, with that frame)."""
     for _ in range(attempts):
-        screen, frame, _ = first if first is not None else screen_now(rt)
+        screen, frame, recognize = first if first is not None else screen_now(rt)
         first = None
+        settle_until = time.monotonic() + SETTLE_LOOK
+        while frame is not None:  # a look whose HUD row or page title is not read yet, or a transition: read again
+            refuse_duplicate_login(screen, frame)  # the caller's own first look too
+            if not (rt._frame_still_valid(frame) and (half_read(screen) or nothing_recognised(screen, recognize))
+                    and time.monotonic() < settle_until):
+                break
+            if not rt.pause(SETTLE_STEP):
+                return False
+            screen, frame, recognize = screen_now(rt)
         if frame is None:
             return False
-        refuse_duplicate_login(screen, frame)  # the caller's own first look too
         if not rt._frame_still_valid(frame):
             reason = "焦点变了，这张截图作废"
         elif screen.kind == "hud":
@@ -660,8 +685,10 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
             try:
                 extra = {} if accept is None else {
                     "accept": lambda frame, recognize, title=title: accept(title, frame, recognize)}
-                if not tap_on_page(rt, title, actions.BACK_ARROW, retry=not single, exact=True, place=LEAVING,
-                                   **extra):
+                # A tap frame of that page whose title is not read yet: read again (a misread title still stops).
+                if not until_settled(rt, lambda title=title, extra=extra: tap_on_page(
+                        rt, title, actions.BACK_ARROW, retry=not single, exact=True, place=LEAVING, **extra),
+                        lambda s, f, r: unread_title(s), SETTLE_LOOK):
                     return False
             except GuardRefusal:
                 raise
@@ -696,7 +723,8 @@ def left_page(rt, title: str, seconds: float | None = None, step: float = .3):
     shows the HUD or a page with another title (whitespace aside: OCR spacing alone is the same page); ``("other",
     frame, screen)`` on the first one that shows anything else recognised (the quit dialog, a modal, an unknown
     screen with a close mark, duck or back arrow: not proof that the page went); ``("timeout", frame, screen)`` when the time runs out first (the last valid frame); frames
-    of that page and frames on which nothing at all is recognised yet are waited through. ``(None, None, None)``
+    of that page, frames on which nothing at all is recognised yet and frames whose HUD row or page title is not read
+    (half_read: neither proof of leaving nor of anything else) are waited through. ``(None, None, None)``
     when the run stopped."""
     import time
     seconds = LEAVE_PAGE_WAIT if seconds is None else seconds
@@ -709,7 +737,7 @@ def left_page(rt, title: str, seconds: float | None = None, step: float = .3):
             last = frame, screen
             if screen.kind == "hud" or (screen.kind == "page" and not same_title(screen.title, title)):
                 return "left", frame, screen
-            if not (screen.kind == "page" or nothing_recognised(screen, recognize)):
+            if not (screen.kind == "page" or half_read(screen) or nothing_recognised(screen, recognize)):
                 return "other", frame, screen
         if time.monotonic() >= deadline:
             return ("timeout", *last) if last[0] is not None else ("timeout", frame, screen)
@@ -718,6 +746,15 @@ def left_page(rt, title: str, seconds: float | None = None, step: float = .3):
 
 
 def tap_shortcut(rt, action: str, *, delay: float = .35, words: str | None = None) -> bool:
+    """_tap_shortcut_once, decided again on fresh frames for SETTLE_LOOK while the tap frame it refused on is the HUD
+    (or the lit HUD with its row unread: unread_hud) with the shortcut not found in place on it (OCR flicker of the
+    row, a particle in the icon box); a tap frame that is anything else (a page, the quit dialog, a popup's close
+    mark, a top banner) still stops at once."""
+    return until_settled(rt, lambda: _tap_shortcut_once(rt, action, delay=delay, words=words),
+                         lambda s, f, r: s.kind == "hud" or unread_hud(s), SETTLE_LOOK)
+
+
+def _tap_shortcut_once(rt, action: str, *, delay: float = .35, words: str | None = None) -> bool:
     """One tap on the HUD shortcut ``action`` (actions.HUD_SHORTCUTS), only from the HUD: decided on a fresh frame
     that is the HUD with the shortcut found (actions.read_screen, actions.plan_tap), confirmed on a fresh frame by
     what the tap needs (actions.confirm_shortcut: no quit dialog or modal close mark, no top banner, the shortcut
@@ -762,7 +799,9 @@ def tap_shortcut(rt, action: str, *, delay: float = .35, words: str | None = Non
         if target is None:
             if reason == actions.DUPLICATE_LOGIN_STOP:  # confirm_shortcut read the dialog's header on this frame
                 raise DuplicateLogin(confirming)
-            raise FrameMismatch(f"确认时{reason}", None, confirming, recognize_b)
+            # The confirming frame classified only now (nothing is sent after a refusal, so the deadline no longer
+            # matters): tap_shortcut reads the HUD again when the shortcut flickered, and stops on anything else.
+            raise FrameMismatch(f"确认时{reason}", actions.read_screen(recognize_b), confirming, recognize_b)
         word = forbidden_word_near(recognize_b, target, words)
         if word:
             raise GuardRefusal(f"「{name}」快捷入口旁边有危险按钮，没有点，任务停止", confirming, word)
@@ -783,6 +822,15 @@ def tap_shortcut(rt, action: str, *, delay: float = .35, words: str | None = Non
 
 
 def tap_duck(rt, *, words=None, check=None) -> bool:
+    """_tap_duck_once, decided again on fresh frames for SETTLE_LOOK while the frame it refused on is the HUD (or the
+    lit HUD with its row unread) on which ``check`` holds: the duck not yet found exposed in place, e.g. a particle
+    over it. Any other screen, or a failed ``check``, still stops at once."""
+    return until_settled(rt, lambda: _tap_duck_once(rt, words=words, check=check),
+                         lambda s, f, r: (s.kind == "hud" or unread_hud(s)) and (check is None or bool(check(s, r))),
+                         SETTLE_LOOK)
+
+
+def _tap_duck_once(rt, *, words=None, check=None) -> bool:
     """The 美鸭梨 menu from the HUD by one strict tap on the duck (tap_on_layer: the HUD with the duck exposed
     (actions.duck_exposed) on both tap frames and its tap point, on its verified artwork, in the same place; no
     forbidden label within FORBIDDEN_MARGIN of the whole duck on either, read as the named action reads it,
@@ -823,13 +871,20 @@ def back_through(rt, titles, attempts: int = 3) -> bool:
     """The way back after a task: the back arrow, tapped only on pages whose title starts with one of ``titles``
     (both tap frames, with the forbidden-label check); any other screen stops input."""
     for _ in range(attempts):
-        screen, frame, _ = screen_now(rt)
-        if frame is None or not rt._frame_still_valid(frame):
-            return False
+        settle_until = time.monotonic() + SETTLE_LOOK
+        while True:  # a page whose title is not read yet is read again
+            screen, frame, _ = screen_now(rt)
+            if frame is None or not rt._frame_still_valid(frame):
+                return False
+            if not (half_read(screen) and time.monotonic() < settle_until):
+                break
+            if not rt.pause(SETTLE_STEP):
+                return False
         if screen.kind == "hud":
             return True
         title = next((title for title in titles if is_page(screen, title)), None)
-        if title is None or not tap_on_page(rt, title, actions.BACK_ARROW):
+        if title is None or not until_settled(rt, lambda: tap_on_page(rt, title, actions.BACK_ARROW),
+                                              lambda s, f, r: unread_title(s), SETTLE_LOOK):
             return False
     return False
 
