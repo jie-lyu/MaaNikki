@@ -1612,7 +1612,10 @@ def tracker_name_denied(name: str, quest_distance) -> bool:
 # one 奇迹大陆 frame whose drawn 「1040米」 OCR missed (m2-rl10b t18) 0.22. A busier background refuses (the safe side).
 TRACKER_NAME_MIN_CJK = 4
 DISTANCE_AREA = (-16, 1, 76, 27)  # x0, y0 from the name box's left and bottom; x1, y1 likewise
-DISTANCE_EDGE_MAX = 0.08
+# 0.08 until 12-06 19:5x; then 0.14 (orchestrator, risk 410): by the 星忆晶树 on the round platform the empty row
+# read 0.092 and 0.0995 (the platform's floor stripes; tonight's other empty backgrounds 0-0.0773), while drawn
+# distances read 0.148-0.236 and the drawn-but-unread one 0.22. A busier ground may still refuse (the safe side).
+DISTANCE_EDGE_MAX = 0.14
 
 
 def distance_area(name_box):

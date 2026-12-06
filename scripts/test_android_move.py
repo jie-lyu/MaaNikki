@@ -2008,6 +2008,15 @@ class NameOnlyTrackerTests(unittest.TestCase):
         shore = _tracker_frame("move_tracker_starsea_shore.jpg")
         self.assertEqual(tracker_verdict(shore, ("登上鸣鸣列车", [144, 231, 106, 23], 0.913))[2], True)
 
+    def test_the_tree_platforms_floor_is_still_an_empty_row(self):
+        # 12-06 19:46: the floor stripes of the round platform by the 星忆晶树 behind the empty row (0.0995) stopped
+        # the walk at point 5; the threshold 0.14 (orchestrator) passes them and still refuses a drawn distance
+        floor = _tracker_frame("move_tracker_starsea_tree_platform.jpg")
+        edges = move.edge_fraction(floor, move.distance_area([144, 231, 108, 23]))
+        self.assertTrue(0.08 < edges <= move.DISTANCE_EDGE_MAX, edges)
+        self.assertTrue(tracker_verdict(floor, ("·寻找唱诗蓝龙", [144, 231, 108, 23], 0.95))[2])
+        self.assertLess(move.DISTANCE_EDGE_MAX, 0.148)  # the lowest drawn distance on the saved frames
+
     def test_an_unread_distance_is_not_an_empty_row(self):
         frame = _tracker_frame("move_tracker_distance_unread.jpg")
         self.assertEqual(tracker_verdict(frame, ("·登上呜鸣列车", [134, 227, 120, 28], 0.872)),
