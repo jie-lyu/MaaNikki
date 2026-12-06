@@ -608,6 +608,11 @@ def compose(name, x, y):
 
 frames = {"calendar": compose("realm_calendar.jpg", 560, 80), "hub": compose("realm_hub.png", 200, 490),
           "bless": compose("realm_bless.jpg", 600, 120), "dialog": compose("realm_dialog.jpg", 430, 80)}
+# The 困难 tab's tile (realm.BLESS_HARD_SELECTED's roi) from device slot 3 (2026-12-06 17:28): lit (困难 selected) and
+# unlit (普通 selected), each pasted over the bless page.
+for name, tile in (("bless_on", "realm_hard_on.png"), ("bless_off", "realm_hard_off.png")):
+    frames[name] = frames["bless"].copy()
+    frames[name][316:406, 1012:1104] = crop(tile)
 current, results = {}, {}
 
 class Frame(CustomController):
@@ -696,6 +701,15 @@ class FrameworkTests(unittest.TestCase):
         self.assertIs(bless["labels"][realm.BLESS_HARD], True)
         self.assertIs(bless["labels"][realm.BLESS_QUICK], True)  # its cost label in place
         self.assertIsNone(bless["trial"])
+        # 困难 selected (risk 314): lit on the slot 2 crop (cut 4 px short of the roi's right edge) and the slot 3 tile;
+        # the tile with 普通 selected does not count, and 快速挑战 is then refused
+        on, off = out["bless_on"], out["bless_off"]
+        self.assertEqual(len(bless[realm.BLESS_HARD_SELECTED]), 1)
+        self.assertEqual(len(on[realm.BLESS_HARD_SELECTED]), 1)
+        self.assertEqual(off[realm.BLESS_HARD_SELECTED], [])
+        self.assertIs(on["labels"][realm.BLESS_QUICK], True)
+        self.assertIs(off["labels"][realm.BLESS_QUICK], False)
+        self.assertIs(off["labels"][realm.BLESS_HARD], True)
         values, per, cancel, commit, guards = dialog["trial"][0], dialog["trial"][1], *dialog["trial"][2:4], \
             dialog["trial"][4:]
         self.assertEqual(values, [1, 40, 1, [227, 350], [3, 3]])
@@ -707,7 +721,7 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(out["bless"][realm.TRIAL_MAX], [])
         self.assertEqual(dialog["quit"], "unknown")  # its 取消 alone is no quit dialog
         self.assertIs(dialog["quit_cancel"], True)  # ... although it matches the quit dialog's 取消 node
-        for name in ("calendar", "hub", "bless"):
+        for name in ("calendar", "hub", "bless", "bless_on", "bless_off"):
             self.assertIsNone(out[name]["trial"], name)
 
 
