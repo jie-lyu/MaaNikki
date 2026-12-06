@@ -889,7 +889,8 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
             if frame is None:
                 return False
             if not (rt._frame_still_valid(frame) and time.monotonic() < settle_until
-                    and (pages.half_read(screen) or unread_tab(screen, frame, recognize))):
+                    and (pages.half_read(screen) or (expected is None and unread_tab(screen, frame, recognize)))):
+                # (once 每日灵感 was left it may not show again: such a frame goes to the checks below at once)
                 break
             if not rt.pause(.4):
                 return False

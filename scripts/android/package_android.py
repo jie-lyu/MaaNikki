@@ -90,7 +90,7 @@ NOTES_TEXT = """MaaNikki 安卓模拟器预览包（{version}）
 - 新用户引导的气泡里多一个「跳过（DEV）」按钮。
 - 不上报任何数据：设置 → 常规 里「帮助改进」的四个开关（错误与运行诊断、路线与坐标调优、祝福闪光统计、任务统计）强制关闭并变灰；包里的接口也去掉了上报地址。
 
-数据目录：预览包把自己的配置、日志和记录放在 ~/Library/Application Support/MaaNikki-Android-Preview/home 里（启动时把 HOME 换到这里，别的环境不变），和正式版的 ~/Library/Application Support/MXU 分开，两边互不改写。删掉这个文件夹，预览包就回到第一次打开的样子。
+数据目录：预览包把自己的配置、日志和记录放在 ~/Library/Application Support/MaaNikki-Android-Preview/home 里（启动时把 HOME 换到这里，别的环境不变），和正式版的 ~/Library/Application Support/MXU 分开，两边互不改写。删掉这个文件夹，预览包的配置、日志和记录就回到第一次打开的样子（界面的少数显示偏好存在 WebKit 数据里，见下）。
 
 - 预览包连接模拟器时用这个目录里的 adb 密钥。BlueStacks 可能弹出一次「允许 USB 调试」，点允许是预期的；本机已经有在运行的 adb 服务时会直接用它。
 - 界面的 WebKit 数据目录可能仍在真实用户目录下的 ~/Library/WebKit/mxu（由系统决定，不跟 HOME 走）。

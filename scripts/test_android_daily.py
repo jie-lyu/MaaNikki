@@ -1696,6 +1696,14 @@ class SettleTests(RecordsMixin, unittest.TestCase):
                     self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
                 rt.action.assert_not_called()
                 self.assertIs(rejected[0][0], flicker[1])
+        # Once 每日灵感 was left (奇想日历 after its arrow), 每日灵感 again with its tab unread is refused at once
+        # (Codex p8-unit6-r2, 1), even with the HUD next.
+        rt, rejected = self.runtime(), []
+        with patch.object(pages, "screen_now", side_effect=[zhaoxi, zhaoxi, zhaoxi, CALENDAR, flicker, HUD_SCREEN]), \
+                patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
+        self.assertEqual(rt.action.call_count, 1)
+        self.assertIs(rejected[0][0], flicker[1])
         rt, rejected = self.runtime(), []  # another page on a tap frame still refuses at once
         with patch.object(pages, "screen_now", side_effect=[zhaoxi, flicker, SHOP] + [zhaoxi] * 10 + rest), \
                 patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
