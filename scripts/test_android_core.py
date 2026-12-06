@@ -872,8 +872,11 @@ class ParentExitTests(FreshAndroidState):
 
             def log(self, text):
                 logged.append(text)
+        from android import signin
         device_input().mark_client_stop()
-        with patch.object(task_actions, "_runtime", return_value=Runtime()):
+        # the flow's own exception handling (the sign-in look before it has its tests in test_android_signin.py)
+        with patch.object(task_actions, "_runtime", return_value=Runtime()), \
+                patch.object(signin, "take", return_value=True):
             self.assertFalse(task_actions._gameplay(object(), Mock(side_effect=RuntimeError("cut"))))
         self.assertEqual(logged, [])
 

@@ -14,6 +14,9 @@ same exception handling as the old action around it (the realm task, new on Andr
   wrapper, as it reached the old wrapper.
 
 The parameter is not read (the old kinds and modes are fixed by the action's name; the entries carry none).
+
+Before each flow, android.signin.take looks at one fresh frame: the game's daily sign-in screen (the first entry of a
+game day) is taken there (orchestrator 2026-12-07); any other frame sends nothing and the flow starts as before.
 """
 from __future__ import annotations
 
@@ -40,9 +43,10 @@ def _runtime(context):
 
 def _gameplay(context, flow) -> bool:
     """``flow(runtime) and not runtime.stopped`` with the old nikki.gameplay action's exception handling (Android)."""
+    from android import signin
     runtime = _runtime(context)
     try:
-        return bool(flow(runtime)) and not runtime.stopped
+        return bool(signin.take(runtime) and flow(runtime)) and not runtime.stopped
     except TaskStopped:
         raise
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, cv2.error) as error:
@@ -97,9 +101,9 @@ class RealmAction(CustomAction):
 
 def _daily(context, mode) -> bool:
     """The old nikki.daily_tasks action on the Android target: daily.run(runtime, mode) and not runtime.stopped."""
-    from android import daily
+    from android import daily, signin
     runtime = _runtime(context)
-    return daily.run(runtime, mode) and not runtime.stopped
+    return bool(signin.take(runtime) and daily.run(runtime, mode)) and not runtime.stopped
 
 
 @android_action(ZHAOXI_ACTION)

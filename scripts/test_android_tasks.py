@@ -56,6 +56,14 @@ def call(cls_name, runtime):
 
 
 class ActionMapTests(unittest.TestCase):
+    def setUp(self):
+        # Each action first looks for the daily sign-in screen (android.signin.take, tested in test_android_signin.py,
+        # which also holds every action to calling it first); here it lets the flow start.
+        from android import signin
+        patcher = patch.object(signin, "take", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_each_action_calls_exactly_its_old_function_with_the_runtime(self):
         from importlib import import_module
         for cls_name, _name, module, extra in TASKS:
