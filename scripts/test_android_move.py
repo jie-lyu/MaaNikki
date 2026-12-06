@@ -1759,9 +1759,25 @@ class Game30LinkTests(unittest.TestCase):
         # link round 1, finding 3: a name row centred in the tracker region but outside the bar's place is no bar
         flat = _tracker_frame("move_tracker_starsea.jpg")
         self.assertTrue(tracker_verdict(flat, (STARSEA_NAME[0], [126, 231, 126, 23]))[2])
-        for box in ([32, 190, 126, 23], [126, 250, 126, 23], [160, 231, 126, 23], [126, 231, 280, 23]):
+        for box in ([32, 190, 126, 23], [126, 250, 126, 23], [159, 231, 126, 23], [119, 231, 126, 23],
+                    [126, 231, 280, 23]):
             with self.subTest(box=box):
                 self.assertFalse(tracker_verdict(flat, (STARSEA_NAME[0], box))[2])
+
+    def test_a_name_only_row_read_late_on_a_bright_background_still_counts(self):
+        # 12-06 17:56 by 无界枢纽 in daylight: the walk started on the bar read at x 144-146; on its second frame the
+        # name's OCR box started at 153 (move_tracker_starsea_hub_day.jpg, cut from that frame), past BAR_NAME_X0,
+        # and the walk stopped on "the tracker changed". The name-only evidence takes NAME_ONLY_X0 (up to 158).
+        day = _tracker_frame("move_tracker_starsea_hub_day.jpg")
+        self.assertEqual(tracker_verdict(day, ("·寻找唱诗蓝龙", [153, 232, 96, 19], 0.95)),
+                         ("hud", ("寻找唱诗蓝龙",), True))
+        self.assertTrue(tracker_verdict(day, ("·寻找唱诗蓝龙", [158, 232, 96, 19], 0.95))[2])
+        self.assertFalse(tracker_verdict(day, ("·寻找唱诗蓝龙", [159, 232, 96, 19], 0.95))[2])
+        # the far bar's structure keeps BAR_NAME_X0: a name line at 153 with a distance under it is no far bar
+        self.assertIsNone(move.quest_bar([(232, 153, "寻找唱诗蓝龙", [153, 232, 96, 19], "寻找唱诗蓝龙"),
+                                          (256, 150, move.TRACKER_DISTANCE, [150, 256, 70, 20], "1018米")]))
+        self.assertIsNotNone(move.quest_bar([(232, 145, "寻找唱诗蓝龙", [145, 232, 96, 19], "寻找唱诗蓝龙"),
+                                             (256, 142, move.TRACKER_DISTANCE, [142, 256, 70, 20], "1018米")]))
 
     def test_an_unconfirmed_linkage_ends_with_its_arrival_wait(self):
         rt = self.linked_rt(confirm=False)

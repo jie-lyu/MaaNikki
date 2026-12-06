@@ -860,6 +860,11 @@ TRACKER_DISTANCE = "#"  # how a distance row appears in Verdict.regions
 # top 1-4 px above the first line's bottom; distance x0 128-140, its top 0-1 px above the last name line's bottom. On
 # 2.11 (one line): name x0 ~140, y0 ~231; distance x0 129-146, its top ~1 px below the name's bottom.
 BAR_NAME_X0 = (120, 152)
+# A one-row name-only bar's left edge (name_only_tracker): the name's OCR box starts later on a bright, busy
+# background (12-06 17:56 by 无界枢纽 in daylight: 153 on the walk's second frame, where the walk had started on
+# 144-146; 129 with the bar's icon read in). Wider than BAR_NAME_X0 for this evidence only; the far bar's
+# structure (quest_bar, whose name skips the deny list) keeps BAR_NAME_X0.
+NAME_ONLY_X0 = (120, 158)
 BAR_NAME_Y0 = (222, 242)
 BAR_WRAP_RIGHT = (360, 392)  # a wrapped name's first line ends within this (seen 373-376)
 BAR_WRAP_X0 = 14  # the second line's left edge within this of the first's
@@ -1367,11 +1372,11 @@ def _bar_covered(tracker, raw) -> bool:
     return any(_overlaps(other, box) for _text, other in raw if not any(other is b for b in own))
 
 
-def _bar_names_fit(names) -> bool:
-    """The quest bar's name lines (rows as in quest_bar): one at the bar's place, or two when the first reaches the
-    wrap width and the second starts right under it; no line wider than the bar."""
+def _bar_names_fit(names, x0=BAR_NAME_X0) -> bool:
+    """The quest bar's name lines (rows as in quest_bar): one at the bar's place (its left edge within ``x0``), or
+    two when the first reaches the wrap width and the second starts right under it; no line wider than the bar."""
     first, last = names[0][3], names[-1][3]
-    if not (BAR_NAME_X0[0] <= first[0] <= BAR_NAME_X0[1] and BAR_NAME_Y0[0] <= first[1] <= BAR_NAME_Y0[1]):
+    if not (x0[0] <= first[0] <= x0[1] and BAR_NAME_Y0[0] <= first[1] <= BAR_NAME_Y0[1]):
         return False
     if any(row[3][0] + row[3][2] > BAR_WRAP_RIGHT[1] for row in names):
         return False
@@ -1607,7 +1612,7 @@ def name_only_tracker(rows, frame) -> bool:
         [box for text, box in rows.raw if _inside(box, tracker) and tracker_name(text) == name]
     if len(own) != 1:
         return False
-    if rows.bar_last is None and not _bar_names_fit([(None, None, name, own[0])]):  # one row: at the bar's place
+    if rows.bar_last is None and not _bar_names_fit([(None, None, name, own[0])], NAME_ONLY_X0):  # at the bar's place
         return False
     area = distance_area(own[0])
     if any(_overlaps(box, area) for _text, box in rows.raw if box is not own[0]):
