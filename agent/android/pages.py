@@ -610,6 +610,11 @@ def until_settled(rt, attempt, unsettled, seconds: float, step: float = SETTLE_S
             if time.monotonic() >= deadline or error.screen is None or error.frame is None \
                     or not unsettled(error.screen, error.frame, error.recognize):
                 raise
+            # The performance log: how often a tap or swipe was decided again, and on what (the refusal's fixed
+            # message: a place and a node name, never OCR'd text).
+            from performance import count
+            count("settle.retry")
+            count(f"settle.retry:{error}")
         if getattr(rt, "stopped", False) or not rt.pause(step):
             return False
 
@@ -671,6 +676,8 @@ def to_hud(rt, attempts: int = 4, *, rejected=None, single: bool = False, accept
             if not (rt._frame_still_valid(frame) and (half_read(screen) or nothing_recognised(screen, recognize))
                     and time.monotonic() < settle_until):
                 break
+            from performance import count
+            count("settle.look:to_hud")
             if not rt.pause(SETTLE_STEP):
                 return False
             screen, frame, recognize = screen_now(rt)
