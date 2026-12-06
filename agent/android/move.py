@@ -558,7 +558,7 @@ class Walker:
     def _look(self) -> Observation:
         """A frame that is the open-world HUD and nothing else, or one with allowed narration waited through; any
         other screen ends the walk on its first frame, saved. A failed or blank capture is tried again once."""
-        narration_since, blanks, misread, retried = None, 0, False, False
+        narration_since, blanks, misread, retries = None, 0, False, 0
         while True:
             self._check_stop()
             obs = self.io.observe()
@@ -571,11 +571,11 @@ class Walker:
                 read = {"kind": obs.kind, "tracker": list(obs.regions), "name_only": obs.name_only,
                         "first_tracker": shape.name if shape is not None else None,
                         "first_name_only": shape.name_only if shape is not None else None}
-                if reason in TEXT_CLASS_LATER and not retried:  # text class: never decided on, captured once more
-                    retried = self._text_recapture(obs, reason, TEXT_CLASS_LATER.index(reason), read)
+                if reason in TEXT_CLASS_LATER and retries < TEXT_RECAPTURES:  # text class: never decided on
+                    retries += self._text_recapture(obs, reason, TEXT_CLASS_LATER.index(reason), read)
                     continue
-                self._fail("screen", reason, obs, details={**read, "recaptured": retried})
-            if misread and obs.kind not in MOVE_KINDS:  # after a misread frame only a frame that passes fully goes on
+                self._fail("screen", reason, obs, details={**read, "recaptured": retries})
+            if misread and obs.kind not in MOVE_KINDS and obs.kind != "misread" and getattr(obs, "text", None) is None:  # after a misread frame only a frame that passes fully goes on
                 self._fail("screen", "大世界常驻界面的文字连续两次没有按原样读出，已停止所有输入", obs)
             if self._bar_distance is not None and obs.kind in MOVE_KINDS and obs.quest_distance is None:
                 # The far quest bar's distance must be read on the frame of every step: one recapture, then stop.
@@ -592,10 +592,10 @@ class Walker:
                 # Only a permanent-HUD block's string differs, its blocks where the first frame had them: an OCR
                 # misread. The frame is kept, nothing is decided on it, and one fresh frame must pass fully (its fix
                 # included: self._after_misread). Without the saved frame there is no recapture.
-                if self._blocks is None or retried:  # a misread is of the text class: one re-capture in all
+                if self._blocks is None or retries >= TEXT_RECAPTURES:  # a misread is of the text class
                     self._fail("screen", "大世界常驻界面的文字没有按原样读出，已停止所有输入", obs,
-                               details={"recaptured": retried})
-                misread = retried = True
+                               details={"recaptured": retries})
+                misread, retries = True, retries + 1
                 self._recaptures.append("misread")
                 saved = self.io.save("android_move_misread", "大世界常驻界面的文字没有按原样读出，不在这张图上走，重新截一张",
                                      obs.frame, {"position": self.position, "steps": len(self.steps)})
@@ -609,7 +609,7 @@ class Walker:
             if obs.kind in MOVE_KINDS:
                 if narration_since is not None:
                     self.io.log("环境旁白已消失，继续移动。")
-                self._after_misread = misread or retried
+                self._after_misread = misread or retries > 0
                 return self._moving_on(obs)
             if obs.kind == "blank":
                 blanks += 1
@@ -621,22 +621,22 @@ class Walker:
                     self.io.log("画面上有一行环境旁白，暂停移动，等它消失。")
                 elif self.clock() - narration_since >= NARRATION_MAX_S:
                     self._fail("screen", f"环境旁白 {NARRATION_MAX_S:.0f} 秒没有消失，已停止", obs)
-            elif getattr(obs, "text", None) is not None and not retried:  # text class: captured once more
-                retried = self._text_recapture(obs, f"移动时出现了{obs.reason}", "outside",
-                                               {"text": [list(row) for row in obs.text]})
+            elif getattr(obs, "text", None) is not None and retries < TEXT_RECAPTURES:  # text class: captured again
+                retries += self._text_recapture(obs, f"移动时出现了{obs.reason}", "outside",
+                                                {"text": [list(row) for row in obs.text]})
                 continue
             else:
                 text = getattr(obs, "text", None)
                 self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs,
                            details=None if text is None else {"text": [list(row) for row in text],
-                                                              "recaptured": retried})
+                                                              "recaptured": retries})
             self._check_deadline(obs)
             self._pause(POLL_S, obs)
 
     def _text_recapture(self, obs, reason, kind, read) -> bool:
         """A deciding frame stopped only for a text-class reason (orchestrator 12-06 19:4x): nothing is decided on it;
         it is saved with what it read, counted for the next step's record, and one more frame is captured (the
-        caller's loop judges it whole; a second text-class stop stops). Returns True (the one re-capture is used)."""
+        caller's loop judges it whole; after TEXT_RECAPTURES of them the next text-class frame stops). Returns 1."""
         names = {0: "tracker", 1: "name_only", 2: "hud_block"}
         self._recaptures.append(names.get(kind, kind))
         saved = self.io.save("android_move_text_recapture", f"{reason}；不在这张图上做决定，重新截一张", obs.frame,
@@ -647,7 +647,7 @@ class Walker:
         self._detail(f"a text-class reason ({names.get(kind, kind)}): frame saved, captured once more")
         self._check_deadline(obs)
         self._pause(POLL_S, obs)
-        return True
+        return 1
 
     def _settled(self, obs) -> bool:
         return self._lift_at is None or obs.at - self._lift_at >= SETTLE_S
@@ -1777,6 +1777,9 @@ NAME_ONLY_LOST = "任务栏距离那一行不能再确认是空的（追踪的�
 NEW_HUD_BLOCK = "大世界常驻界面上出现了开始时没有的文字块，已停止所有输入"
 # later_frame_rule's reasons of the text class (orchestrator 12-06 19:4x): the walk captures once more before stopping
 TEXT_CLASS_LATER = (TRACKER_CHANGED, NAME_ONLY_LOST, NEW_HUD_BLOCK)
+# Re-captures in a row for text-class reasons before the walk stops (orchestrator 12-06 20:0x: three frames in all; at
+# 19:54 by the tree the bar read empty, then without its first character, on two frames running)
+TEXT_RECAPTURES = 2
 
 
 def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recapture=False):
