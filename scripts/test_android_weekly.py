@@ -2514,9 +2514,9 @@ class ResourceTests(unittest.TestCase):
         task = overlay_task("MaaNikki_Android_WeeklyFreeGifts")
         self.assertEqual(task["controller"], ["nikki_android"])  # the old list's "experimental"
         note = task["description"]
-        # The claim is written from the PC flow and has never run on the phone: the note must say so plainly.
+        # The claim ran on the phone once (2026-12-07, all three gifts): the note says so and that another screen stops.
         self.assertTrue(note.startswith("领取虹迹赠礼、芳馨赠礼、星实置业之礼"), note)
-        for words in ("合计0", "手机上的商品详情和领取后的画面还从没见过", "会停下", "不点任何价格或购买按钮"):
+        for words in ("合计0", "2026-12-07 三个礼包都真的领到了", "会停下", "不点任何价格或购买按钮"):
             self.assertIn(words, note)
         self.assertTrue(task["label"].endswith("（预览）"))  # verified only after device runs
         if not (ROOT / "resource_android").is_dir():  # the release source archive does not list it (plan risk 13)
