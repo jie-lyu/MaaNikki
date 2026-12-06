@@ -222,6 +222,13 @@ SETTLE_SECONDS = 5
 # dialog, a popup's close mark, the HUD, another page, another 商城 tab) stops at once with that frame saved.
 TRANSITION_ALLOWANCE = 2.0
 SHIFT_STRIP = (520, 640)  # rows of the earlier frame looked for in the later one to measure a swipe's movement
+# OCR flicker (the whole-preset client run 5 of 2026-12-07: a label not read beside a scene particle). A tap or swipe
+# on the 商城 page whose own frame is the page titled exactly 商城 with everything it needs but the 甄选礼包 label read
+# (tab_state "absent") is decided again on fresh frames within UNREAD_WAIT (pages.until_settled); both of its frames
+# still need everything. A card read "unknown" on a settled frame (its counter not read) is read again on up to
+# UNKNOWN_REREADS more settled frames before it stops the task; a card read "not_free" stops at once.
+UNREAD_WAIT = 3.0
+UNKNOWN_REREADS = 3
 
 
 class Stop(Exception):
@@ -311,6 +318,12 @@ def tab_state(frame, recognize):
     if len(boxes) > 1:
         return "twice"
     return "selected" if tab_look(frame, boxes[0]) else "unselected"
+
+
+def label_unread(screen, frame, recognize) -> bool:
+    """A frame of the page titled exactly 商城 on which the 甄选礼包 label is not read (the recognition ran and found
+    none, tab_state "absent"): on 甄选礼包 itself, OCR flicker; never tapped or swiped on, read again (until_settled)."""
+    return pages.is_exactly(screen, TITLE) and tab_state(frame, recognize) == "absent"
 
 
 def in_rail(box) -> bool:
@@ -691,7 +704,7 @@ SHOP_VIEWS = ("gifts", "unselected", "absent")
 
 
 def watch(rt, what, done, source=(), seconds=SETTLE_SECONDS, settle=None, *, fade=0.0, source_until=None,
-          loading=0.0, page_fade=None):
+          loading=0.0, page_fade=None, half_read=False):
     """Poll fresh frames until one shows a view in ``done`` (with ``settle``, a function of two frames such as
     list_diff: two in a row that differ by less than UNCHANGED_DIFF) and return ``(frame, recognize)``. Times are
     taken when a frame is requested (it is captured after that), from the start of the wait; a frame requested at or
@@ -700,8 +713,10 @@ def watch(rt, what, done, source=(), seconds=SETTLE_SECONDS, settle=None, *, fad
     HUD fading (pages.fading) only within ``fade``, those of a page fading (a back arrow, no duck) within ``page_fade``
     when given; "pending" frames, and "absent" ones (the 商城 page with its 甄选礼包 label not read) when not
     expected, only within TRANSITION_ALLOWANCE in a row, or with ``loading`` within that many seconds of the start
-    (the shop's loading screen); any other frame, or the time running out, stops with that frame saved. ``(None,
-    None)`` when the run stopped."""
+    (the shop's loading screen); any other frame, or the time running out, stops with that frame saved. With
+    ``half_read``, a lit HUD whose shortcut row is not read or a lit back arrow whose title is not read
+    (pages.half_read: OCR flicker, neither the HUD nor another page yet) counts as "pending" too. ``(None, None)``
+    when the run stopped."""
     start, pending_since, previous = time.monotonic(), None, None
     while not rt.stopped:
         requested = time.monotonic()
@@ -714,6 +729,8 @@ def watch(rt, what, done, source=(), seconds=SETTLE_SECONDS, settle=None, *, fad
         if rt._frame_still_valid(frame):  # a frame voided by a focus change shows nothing either way
             view = shop_view(screen, frame, recognize)
             if view == "absent" and view not in done and view not in source:
+                view = "pending"
+            if view == "other" and half_read and pages.half_read(screen):
                 view = "pending"
             if view == "other" and elapsed <= max(fade, page_fade or 0) and pages.fading(screen, recognize) and (
                     elapsed <= fade or not actions._hit(recognize(actions.HUD_DUCK))):
@@ -746,13 +763,17 @@ def settled(rt, what, source=()):
     return watch(rt, what, ("gifts",), source, SETTLE_SECONDS, settle=list_diff)
 
 
-def swipe(rt, begin, end, ms, accept) -> bool:
+def swipe(rt, begin, end, ms, accept, unsettled=None) -> bool:
     """pages.swipe_on_page on the 商城 page; a tap frame that is not the expected state stops with that frame. Both
     callers' ``accept`` check the start point's pixels on both frames (blank list background, a dark column gap), so
-    the swipe takes actions.SWIPE_CONFIRM_DEADLINE_S."""
-    try:
+    the swipe takes actions.SWIPE_CONFIRM_DEADLINE_S. ``unsettled(screen, frame, recognize)``, when given: a refusing
+    swipe frame it takes is not settled yet and the swipe is decided again on fresh frames within UNREAD_WAIT
+    (pages.until_settled); any other refusal still stops at once."""
+    def attempt():
         return pages.swipe_on_page(rt, TITLE, begin, end, duration=ms, accept=accept, exact=True,
                                    deadline=actions.SWIPE_CONFIRM_DEADLINE_S)
+    try:
+        return pages.until_settled(rt, attempt, unsettled or (lambda screen, frame, recognize: False), UNREAD_WAIT)
     except pages.SwipeMismatch as error:
         raise Stop(str(error), [error.frame]) from error
 
@@ -778,7 +799,14 @@ def swipe_column(rt, frame, recognize, number, state):
     def same_column(frame, recognize):
         return (column_state(frame, recognize) == state and column_diff(reference, frame) < UNCHANGED_DIFF
                 and column_points_clear(frame, recognize, begin, end))
-    if not swipe(rt, begin, end, COLUMN_SWIPE_MS, same_column):
+
+    def label_flicker(screen, frame, recognize):
+        # From "below": the label read on the frame the stroke was decided on, not read on this one, the column in the
+        # same place and both points still clear: OCR flicker, decided again. (From "absent" such a frame passes
+        # same_column itself.)
+        return (label_unread(screen, frame, recognize) and column_diff(reference, frame) < UNCHANGED_DIFF
+                and column_points_clear(frame, recognize, begin, end))
+    if not swipe(rt, begin, end, COLUMN_SWIPE_MS, same_column, label_flicker):
         return None
     frame, recognize = watch(rt, "滑动商城左栏", SHOP_VIEWS, seconds=SETTLE_SECONDS, settle=column_diff)
     if frame is None:
@@ -832,7 +860,9 @@ def open_gifts(rt) -> bool:
         box, zones = gifts_tab(recognize), price_zones(recognize)
         return (box is not None and not tab_look(frame, box) and tab_reachable(box) and zones is not None
                 and not any(_overlaps(box, zone) for zone in zones))
-    if not pages.tap_on_page(rt, TITLE, GIFTS_TAB, accept=unselected, retry=False, exact=True):
+    # A tap frame of the 商城 page with the label not read (label_unread) is decided again within UNREAD_WAIT.
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, TITLE, GIFTS_TAB, accept=unselected, retry=False,
+                                                             exact=True), label_unread, UNREAD_WAIT):
         return False
     frame, _recognize = settled(rt, "点了「甄选礼包」", source=("unselected",))
     return frame is not None
@@ -841,13 +871,18 @@ def open_gifts(rt) -> bool:
 def leave(rt) -> bool:
     """Back to the HUD: only from a fresh frame of the 商城 page still on 甄选礼包, by the back arrow (both tap frames
     on 甄选礼包 with the arrow clear of every price zone, arrow_clear; no second attempt), then the HUD must follow
-    (watch; a fading page or HUD forgiven within pages.FADE_ALLOWANCE); anything else stops with that frame saved."""
+    (watch; a fading page or HUD forgiven within pages.FADE_ALLOWANCE, and a HUD or page whose text is not read yet,
+    pages.half_read, as a frame not recognised yet); anything else stops with that frame saved. A tap frame of the
+    商城 page with the 甄选礼包 label not read (label_unread) is decided again within UNREAD_WAIT; a price zone by the
+    arrow still stops at once (arrow_clear)."""
     frame, _recognize = watch(rt, "离开之前确认商城", ("gifts",), seconds=TRANSITION_ALLOWANCE)
     if frame is None:
         return False
     try:
-        if not pages.tap_on_page(rt, TITLE, actions.BACK_ARROW, accept=lambda frame, recognize: (
-                on_gifts(frame, recognize) and arrow_clear(frame, recognize)), retry=False, exact=True):
+        if not pages.until_settled(rt, lambda: pages.tap_on_page(
+                rt, TITLE, actions.BACK_ARROW, accept=lambda frame, recognize: (
+                    on_gifts(frame, recognize) and arrow_clear(frame, recognize)), retry=False, exact=True),
+                label_unread, UNREAD_WAIT):
             return False
     except pages.FrameMismatch as error:  # the tap frame that was not the 商城 page on 甄选礼包
         raise Stop(f"离开商城时：{error}", [error.frame]) from error
@@ -856,30 +891,43 @@ def leave(rt) -> bool:
     except pages.PageMismatch as error:  # no stable frame (the focus kept changing): no frame decided anything
         raise Stop(f"离开商城时：{error}", [frame_now(rt)]) from error
     frame, _recognize = watch(rt, "点了商城的返回箭头", ("hud",), source=("gifts",), seconds=LEAVE_WAIT,
-                              fade=pages.FADE_ALLOWANCE)
+                              fade=pages.FADE_ALLOWANCE, half_read=True)
     return frame is not None
 
 
 def scan(rt, told=None):
     """Each free gift's card as first read wholly on a settled frame, by name; a claimable one claimed there and then
     (claim_gift: its Card then has the state "claimed"), the list read again on the frame it settled on after the
-    claim. A sold-out card clears a claim recorded for it (clear_landed). None when the run stopped."""
+    claim. A sold-out card clears a claim recorded for it (clear_landed). A frame on which a card not yet decided
+    reads "unknown" (its counter not read, say) is replaced by the next settled frame, at most UNKNOWN_REREADS times
+    in a row; a card read "not_free" stops at once. None when the run stopped."""
     frame, recognize = settled(rt, "打开「甄选礼包」")
     if frame is None:
         return None
-    cards, swipes, unchanged, last_begin = {}, 0, 0, None
+    cards, swipes, unchanged, last_begin, rereads = {}, 0, 0, None, 0
     while True:
         try:
             gifts = read_gifts(recognize)
         except Stop as error:  # read on this frame
             raise Stop(str(error), error.frames or [frame], error.read) from error
+        fresh = {name: card for name, card in gifts.items() if name not in cards}
+        for name, card in fresh.items():
+            if card.state == "not_free":  # a price band that is not 「免费」: never read again
+                raise Stop(f"「{name}」的卡片价格栏不是「免费」", [frame],
+                           f"价格栏「{card.band}」，已售罄标记 {card.sold_out_pill}，本周限购 {card.limit}")
+        if rereads < UNKNOWN_REREADS and any(card.state not in ("sold_out", "claimable") for card in fresh.values()):
+            rereads += 1  # nothing was decided on this frame: the next settled one is read instead
+            frame, recognize = settled(rt, "再读一次礼包卡片")
+            if frame is None:
+                return None
+            continue
+        rereads = 0
         claimed = False
         for name, card in gifts.items():
             if name in cards:
                 continue
             if card.state not in ("sold_out", "claimable"):
-                what = "价格栏不是「免费」" if card.state == "not_free" else "认不出是否已售罄"
-                raise Stop(f"「{name}」的卡片{what}", [frame],
+                raise Stop(f"「{name}」的卡片认不出是否已售罄", [frame],
                            f"价格栏「{card.band}」，已售罄标记 {card.sold_out_pill}，本周限购 {card.limit}")
             if card.state == "sold_out":
                 clear_landed(rt, told, name)
@@ -911,7 +959,12 @@ def scan(rt, told=None):
         def same_list(frame, recognize, reference=reference, begin=begin, end=end, end_blank=end_blank):
             return (on_gifts(frame, recognize) and list_diff(reference, frame) < UNCHANGED_DIFF
                     and points_clear(frame, recognize, begin, end, end_blank=end_blank))
-        if not swipe(rt, begin, end, stroke_ms(begin, end), same_list):
+
+        def label_flicker(screen, frame, recognize, reference=reference, begin=begin, end=end, end_blank=end_blank):
+            # Everything same_list needs but the 甄选礼包 label read: OCR flicker, decided again (price zones strict).
+            return (label_unread(screen, frame, recognize) and list_diff(reference, frame) < UNCHANGED_DIFF
+                    and points_clear(frame, recognize, begin, end, end_blank=end_blank))
+        if not swipe(rt, begin, end, stroke_ms(begin, end), same_list, label_flicker):
             return None
         swipes, last_begin = swipes + 1, begin
         what = f"每周免费礼包：第 {swipes} 次滑动礼包列表 {begin}→{end}" + ("" if end_blank else "（终点不在空白处）")
@@ -1168,6 +1221,22 @@ def wait_detail(rt, name):
     return None
 
 
+def partial_layer(screen, recognize) -> bool:
+    """A frame of the 「恭喜获得」 layer with only part of it read (OCR flicker): unrecognised, no 「重复登录提醒」, the
+    quit-title, 取消, modal-close, duck and back-arrow checks all ran and found nothing, one or both of the layer's title
+    and hint read, but not the whole layer (mailbox.is_claim_layer). A whole layer refused for anything else (text
+    around the point, the input strip, the account) is no such frame."""
+    from android import mailbox
+    if screen is None or screen.kind != "unknown" or actions.duplicate_login(recognize) is not False:
+        return False
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE, actions.HUD_DUCK, actions.BACK_ARROW):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return False
+    read = [actions._hit(recognize(node)) for node in (mailbox.LAYER_TITLE, mailbox.LAYER_HINT)]
+    return any(read) and not all(read)
+
+
 def after_claim(rt, name, told):
     """After 确认: the 「恭喜获得」 layer (mailbox.is_claim_layer) closed with one tap at redeem.DISMISS_POINT on two
     tap frames that both show the layer, nothing read around the point, its pixels plain, no input strip, the account
@@ -1190,7 +1259,8 @@ def after_claim(rt, name, told):
             view = shop_view(screen, frame, recognize)
             if view == "gifts":
                 break
-            if view != "pending" and not detail_started(recognize):
+            # "absent": the 商城 page with the 甄选礼包 label not read (OCR flicker), waited through like "pending".
+            if view not in ("pending", "absent") and not detail_started(recognize):
                 raise Stop(f"点了「{name}」的「确认」之后出现了不该出现的画面（手机上还没见过）", [frame])
         rt.pause(.3)
     if rt.stopped:
@@ -1198,9 +1268,14 @@ def after_claim(rt, name, told):
     if layer:
         def accept(screen, recognize):
             return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and told.valid(rt)
+
+        def dismiss():
+            return pages.tap_on_layer(rt, f"领取「{name}」后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+                                      verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame))
         try:
-            if not pages.tap_on_layer(rt, f"领取「{name}」后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
-                                      verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame)):
+            # A tap frame showing only part of the layer (partial_layer) with the account still told is decided again.
+            if not pages.until_settled(rt, dismiss, lambda screen, frame, recognize: (
+                    partial_layer(screen, recognize) and told.valid(rt)), UNREAD_WAIT):
                 return None
         except pages.FrameMismatch as error:
             raise Stop(f"领取「{name}」之后：{error}", [error.frame]) from error
@@ -1272,17 +1347,28 @@ def claim_gift(rt, frame, name, told):
     frame, recognize = after if after else (None, None)
     if frame is None:
         return None
-    for again in (False, True):
+    # The first read after the claim waits through the card still claimable (the list not updated yet) or not read
+    # whole (its title or counter not read: card None or "unknown") on fresh settled frames within AFTER_LAYER_WAIT;
+    # the second, a confirmation of a sold-out card, waits through an unread card only: claimable there contradicts it.
+    for again, waiting in ((False, (None, "unknown", "claimable")), (True, (None, "unknown"))):
         if again:
             if not rt.pause(SOLD_AGAIN_S):
                 return None
             frame, recognize = settled(rt, f"领取「{name}」之后再看一次")
             if frame is None:
                 return None
-        box = card_box(recognize, name)
-        card = read_card(recognize, name, box) if box is not None else None
-        if card is None or card.state != "sold_out":
-            raise Stop(f"领取「{name}」之后没有看到它售罄，没有再点", [frame])
+        deadline = time.monotonic() + AFTER_LAYER_WAIT
+        while True:
+            box = card_box(recognize, name)
+            card = read_card(recognize, name, box) if box is not None else None
+            state = card.state if card is not None else None
+            if state == "sold_out":
+                break
+            if state not in waiting or time.monotonic() >= deadline:
+                raise Stop(f"领取「{name}」之后没有看到它售罄，没有再点", [frame])
+            frame, recognize = settled(rt, f"领取「{name}」之后等它售罄")
+            if frame is None:
+                return None
     if not told.valid(rt):
         raise Stop("领取之后焦点变过，没法确认还是同一个账号", [frame])
     clear_landed(rt, told, name)

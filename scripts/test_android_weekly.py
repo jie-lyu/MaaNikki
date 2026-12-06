@@ -926,6 +926,397 @@ class ClaimTests(unittest.TestCase):
         self.assertFalse(accept(frame, game.recognize))
 
 
+def no_tab(recognize):
+    """``recognize`` with the 甄选礼包 label not read (OCR flicker beside a scene particle; the recognition ran)."""
+    return lambda node, override=None: MISS if node == shop.GIFTS_TAB else recognize(node, override)
+
+
+def no_counter(recognize):
+    """A card read with neither its counter nor its pill (read_card: "unknown")."""
+    return lambda node, override=None: MISS if node in (shop.WEEKLY_LIMIT, shop.SOLD_OUT) else recognize(node, override)
+
+
+def still_claimable(recognize):
+    """Every card read with a counter left and no pill (the list not updated yet after a claim)."""
+    def changed(node, override=None):
+        if node == shop.WEEKLY_LIMIT and override:
+            return result([row("本周限购1/1", override["roi"])])
+        return MISS if node == shop.SOLD_OUT else recognize(node, override)
+    return changed
+
+
+def half_layer(recognize):
+    """The 「恭喜获得」 layer with its bottom hint not read."""
+    return lambda node, override=None: MISS if node == mailbox.LAYER_HINT else recognize(node, override)
+
+
+def script(game, count, pattern, change=no_tab):
+    """From the moment ``count`` inputs (the shortcut included; a string: right after that touch, e.g. "confirm")
+    were sent, the successive frames the game shows are changed by ``change`` (their recogniser) where ``pattern``
+    says True; ``pattern`` is consumed, so what is left of it afterwards tells how far the run read. An entry that is
+    a frame tuple is shown instead."""
+    original = game.screen_now
+
+    def now():
+        if isinstance(count, str):
+            return bool(game.touches) and game.touches[-1] == count
+        return len(game.touches) + game.shortcuts == count
+
+    def screen_now(rt):
+        shown = original(rt)
+        if now() and pattern:
+            entry = pattern.pop(0)
+            if isinstance(entry, tuple):
+                return entry
+            if entry:
+                return shown[0], shown[1], change(shown[2])
+        return shown
+    game.screen_now = screen_now
+    return pattern
+
+
+class SettleTests(unittest.TestCase):
+    """OCR flicker on the 商城 page (whole-preset client run 5, 2026-12-07: a label not read beside a scene particle):
+    a tap or swipe frame with the 甄选礼包 label unread is read again within shop.UNREAD_WAIT and the input sent only on
+    two frames that read everything; past the deadline nothing is sent; another screen still stops at once."""
+    run_claim = ClaimTests.run_claim
+
+    def test_the_tab_tap_waits_out_an_unread_label_and_taps_on_two_frames_that_read_it(self):
+        # [the opening's two settling frames, then tap frames]: the deciding frame twice, then the confirming frame.
+        for pattern in ([False, False, True, True, False, False], [False, False, False, True, False, False]):
+            with self.subTest(pattern):
+                game = Game()
+                script(game, 1, list(pattern))
+                outcome, rt = play(game)
+                self.assertTrue(outcome, rt.logs)
+                self.assertEqual(game.touches.count("tab"), 1)
+                self.assertEqual(game.touches[0], "tab")
+                self.assertEqual(stop_diagnostics(rt), [])
+
+    def test_a_label_that_stays_unread_stops_the_tab_tap_within_the_wait(self):
+        game = Game()
+        left = script(game, 1, [False, False] + [True] * 60)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))
+        self.assertEqual(len(stop_diagnostics(rt)), 1)
+        self.assertGreater(len(left), 30)  # stopped at UNREAD_WAIT, not after every frame
+
+    def test_another_screen_on_a_tab_tap_frame_after_an_unread_label_stops_at_once(self):
+        game = Game()
+        script(game, 1, [False, False, True, QUIT])
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual((game.touches, game.shortcuts), ([], 1))
+        saved, = stop_diagnostics(rt)
+        self.assertIs(saved.kwargs["image"], QUIT[1])
+
+    def test_the_back_arrow_waits_out_an_unread_label(self):
+        # [settled after the tab (2), the scan's settling (2), the check before leaving, then tap frames]
+        game = Game(ALL_VISIBLE)
+        script(game, 2, [False] * 5 + [True, False, True, False, False])
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, ["tab", "back"])
+        self.assertEqual(stop_diagnostics(rt), [])
+        game = Game(ALL_VISIBLE)
+        left = script(game, 2, [False] * 5 + [True] * 60)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["tab"])
+        self.assertGreater(len(left), 30)
+        self.assertTrue(any("离开商城时" in line for line in rt.logs), rt.logs)
+        game = Game(ALL_VISIBLE)
+        unselected = (SHOP, list_frame(0, selected=False), game.recognize)
+        script(game, 2, [False] * 5 + [True, unselected])
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["tab"])
+        self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], unselected[1])
+
+    def test_a_price_by_the_arrow_on_a_frame_after_an_unread_label_still_stops_at_once(self):
+        price = row("100", [170, 86, 40, 20])
+        game = Game(ALL_VISIBLE)
+
+        def priced(node, override=None):
+            return result([price]) if node == shop.PRICE_GUARD else game.recognize(node, override)
+        script(game, 2, [False] * 5 + [True, (SHOP, list_frame(0), priced)])
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["tab"])
+        self.assertEqual(stop_diagnostics(rt)[0].args[1], shop.ARROW_IN_PRICE_ZONE)
+
+    def test_the_hud_or_a_page_whose_text_is_not_read_yet_after_the_back_arrow_is_waited_through(self):
+        game = Game()
+        play(game)  # the plain run, to count its inputs
+        count = len(game.touches) + game.shortcuts
+        lit = {actions.HUD_DUCK: result([row("", [30, 18, 54, 54])]),
+               actions.HUD_DUCK_LIT: result([row("", [30, 18, 54, 54])])}
+        hud_unread = (Screen("unknown", reason=actions.HUD_TEXT_UNREAD), *unknown_frame(lit)[1:])
+        arrow = {actions.BACK_ARROW: result([row("", BACK_BOX)]), actions.BACK_ARROW_LIT: result([row("", BACK_BOX)])}
+        title_unread = (Screen("unknown", reason=actions.TITLE_UNREAD), *unknown_frame(arrow)[1:])
+        for shown in (hud_unread, title_unread):
+            with self.subTest(shown[0].reason):
+                game = Game(screens={count: [shown] * 3})
+                outcome, rt = play(game)
+                self.assertTrue(outcome, rt.logs)
+                self.assertEqual(stop_diagnostics(rt), [])
+                # Not read for longer than TRANSITION_ALLOWANCE in a row: stopped, as any frame not recognised yet.
+                game = Game(screens={count: [shown] * 20})
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertIn("一直认不出", stop_diagnostics(rt)[0].args[1])
+        # The same lit duck without that reason (a popup's dimming checked out, something else unread) still stops.
+        lit_duck = unknown_frame(lit)
+        game = Game(screens={count: [lit_duck]})
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], lit_duck[1])
+
+    def test_a_list_swipe_waits_out_an_unread_label_and_swipes_on_two_frames_that_read_it(self):
+        # After list swipe 1: [the settling frames (2), then swipe frames]
+        game = Game()
+        script(game, 3, [False, False, True, False, True, False, False])
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.offset, game.end)
+        self.assertEqual(stop_diagnostics(rt), [])
+        game = Game()
+        left = script(game, 3, [False, False] + [True] * 60)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.swipes, 1)
+        self.assertGreater(len(left), 30)
+        self.assertEqual(len(stop_diagnostics(rt)), 1)
+
+    def test_a_swipe_frame_with_the_label_unread_and_anything_else_wrong_stops_at_once(self):
+        game = Game()
+        begin, _end = shop.choose_swipe(list_frame(300), game.recognize)
+        covered = list_frame(300)  # a card edge drawn over the begin point: not blank
+        covered[begin[1] - 10:begin[1] + 10, begin[0] - 10:begin[0] + 10] = (60, 90, 120)
+        # (An unselected tab is not placed here: this script's position falls in the wait before the stroke, which
+        # takes 「甄选礼包」 unselected as a view of the page, so the frame never reaches the swipe.)
+        for label, entry in (("the list moved", (SHOP, list_frame(420), no_tab(game.recognize))),
+                             ("the begin not blank", (SHOP, covered, no_tab(game.recognize))), ("quit", QUIT)):
+            with self.subTest(label):
+                game = Game()
+                script(game, 3, [False, False, True, entry])
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.swipes, 1)
+                saved, = stop_diagnostics(rt)
+                self.assertIs(saved.kwargs["image"], entry[1])
+
+    def test_a_column_swipe_from_below_waits_out_an_unread_label(self):
+        # Stroke 1 brings 甄选礼包 to y 625-651, read but below TAB_TAP_ZONE (column_state "below"); stroke 2's frames: [the settling frames (2), then swipe frames]
+        game = Game(opening="column", column_step=125)
+        script(game, 2, [False, False, True, False, True, False, False])
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(len(column_swipes(game)), 2)
+        self.assertEqual(game.touches[2], "tab")
+        game = Game(opening="column", column_step=125)
+        left = script(game, 2, [False, False] + [True] * 60)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(len(column_swipes(game)), 1)
+        self.assertGreater(len(left), 30)
+        game = Game(opening="column", column_step=125)
+        moved = (SHOP, column_frame(185), no_tab(game.recognize))  # the column elsewhere: not the same state
+        script(game, 2, [False, False, True, moved])
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(len(column_swipes(game)), 1)
+        self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], moved[1])
+
+    def test_a_card_read_unknown_is_read_again_on_settled_frames(self):
+        # [settled after the tab (2), then the scan's settled frames]: the scan's frame and one re-read unknown.
+        game = Game(ALL_VISIBLE)
+        script(game, 2, [False, False, False, True, False, True, False, False], change=no_counter)
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, ["tab", "back"])
+        self.assertEqual(stop_diagnostics(rt), [])
+        game = Game(ALL_VISIBLE)  # unknown on every frame: the scan's and UNKNOWN_REREADS more, then the stop
+        left = script(game, 2, [False, False] + [True] * 30, change=no_counter)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["tab"])
+        self.assertEqual(len(left), 30 - 2 * (1 + shop.UNKNOWN_REREADS))
+        self.assertTrue(any("认不出是否已售罄" in line for line in rt.logs), rt.logs)
+
+    def test_a_card_read_not_free_stops_at_once_even_if_later_frames_read_free(self):
+        game = Game(ALL_VISIBLE)
+
+        def priced(recognize):
+            return lambda node, override=None: (result([row("¥6", override["roi"])]) if node == shop.CARD_TEXT
+                                                and override else recognize(node, override))
+        left = script(game, 2, [False, False, False, True] + [False] * 10, change=priced)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(len(left), 10)
+        self.assertTrue(any("价格栏不是「免费」" in line for line in rt.logs), rt.logs)
+
+    def test_the_list_with_the_label_unread_after_the_confirm_is_waited_through(self):
+        game = ClaimGame(claimable_week(), "芳馨赠礼", layer=False)
+        script(game, "confirm", [True, True, True])  # right after 确认
+        outcome, rt, left = self.run_claim(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual([t for t in game.touches if isinstance(t, str)], ["tab", "card", "confirm", "back"])
+        self.assertEqual(left, set())
+
+    def test_the_layer_dismissal_waits_out_a_partly_read_layer(self):
+        # [after_claim's look, then dismissal tap frames]: the deciding frame, then the confirming frame
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        script(game, "confirm", [False, True, False, True, False, False], change=half_layer)
+        outcome, rt, left = self.run_claim(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual([t for t in game.touches if isinstance(t, str)], ["tab", "card", "confirm", "dismiss", "back"])
+        self.assertEqual(left, set())
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        rest = script(game, "confirm", [False] + [True] * 60, change=half_layer)
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches[-1], "confirm")
+        self.assertEqual(left, {"fangxin"})  # sent: kept
+        self.assertGreater(len(rest), 30)
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        script(game, "confirm", [False, True, QUIT], change=half_layer)
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches[-1], "confirm")
+        self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], QUIT[1])
+
+    def test_a_partly_read_layer_once_the_account_no_longer_holds_stops_at_once(self):
+        from android import account
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        told = account.Binding(ACCOUNT_KEY, np.zeros((1, 1, 3), np.uint8))
+        told.valid = lambda rt: "confirm" not in game.touches
+        rest = script(game, "confirm", [False] + [True] * 20, change=half_layer)
+        outcome, rt, left = self.run_claim(game, told=told)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches[-1], "confirm")
+        self.assertEqual(len(rest), 19)  # the first partly read frame
+
+    def test_the_card_still_claimable_right_after_the_claim_is_read_again_until_sold_out(self):
+        # After the dismissal: [the watch's two settling frames, then settled pairs]
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        script(game, "dismiss", [True] * 4 + [False] * 4, change=still_claimable)
+        outcome, rt, left = self.run_claim(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertIn("每周免费礼包：领取了「芳馨赠礼」（点了一次「确认」，之后看到它已售罄）。", rt.logs)
+        self.assertEqual(left, set())
+        # Read sold out, then claimable on the confirming read: a contradiction, stopped at once with the record kept.
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        rest = script(game, "dismiss", [False, False] + [True] * 12, change=still_claimable)
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertEqual(left, {"fangxin"})
+        self.assertEqual(len(rest), 10)
+        self.assertTrue(any("没有看到它售罄" in line for line in rt.logs), rt.logs)
+        # Unread (no counter, no pill) on the confirming read: read again.
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        script(game, "dismiss", [False, False, True, True, False, False], change=no_counter)
+        outcome, rt, left = self.run_claim(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(left, set())
+        # Still claimable past AFTER_LAYER_WAIT: stopped within it, the record kept.
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        rest = script(game, "dismiss", [True] * 80, change=still_claimable)
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertEqual(left, {"fangxin"})
+        self.assertGreater(len(rest), 50)
+
+    def test_a_column_swipe_frame_with_the_label_unread_and_the_column_changed_stops_at_once(self):
+        # Stroke 2 (from "below"): its deciding frame with the label unread is read again; then a frame with the label
+        # unread, both stroke points still in their dark gaps, but the column's content changed everywhere else: not
+        # the column the stroke was decided on, so it stops there (the swipe never sent).
+        probe = Game(opening="column", column_step=125)
+        probe.where, probe.column = "column", 125
+        (begin_x, begin_y), (end_x, end_y) = shop.choose_column_swipe(column_frame(125), probe.recognize)
+        changed = column_frame(125)
+        x, top, w, h = shop.COLUMN
+        for y in range(top, top + h):
+            if abs(y - begin_y) > 30 and abs(y - end_y) > 30:
+                changed[y, x:x + w] = (200, 200, 200)
+        game = Game(opening="column", column_step=125)
+        guarded = (SHOP, changed, no_tab(game.recognize))
+        self.assertTrue(shop.column_points_clear(changed, game_at(game, 125), (begin_x, begin_y), (end_x, end_y)))
+        self.assertGreaterEqual(shop.column_diff(column_frame(125), changed), shop.UNCHANGED_DIFF)
+        left = script(game, 2, [False, False, True, guarded, False, False])
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(len(column_swipes(game)), 1)
+        self.assertEqual(len(left), 2)  # stopped on that frame
+        self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], changed)
+
+    def test_the_unknown_rereads_start_again_after_a_decided_frame(self):
+        # 虹迹赠礼 in view at first, read unknown on the scan's frame and on the re-reads until the last one allowed,
+        # which decides it; after the one list swipe the other two come into view and read unknown once: read again
+        # (the count started again on the decided frame), then decided.
+        gifts = {"虹迹赠礼": gift(300, 608), "芳馨赠礼": gift(880, 839), "星实置业之礼": gift(880, 377)}
+        game = Game(gifts)
+        # [settled after the tab (2), the scan's settled pair and UNKNOWN_REREADS - 1 re-read pairs unknown, the last
+        # re-read pair decided]
+        before = script(game, 2, [False, False] + [False, True] * shop.UNKNOWN_REREADS + [False, False],
+                        change=no_counter)
+        # after the swipe: [settled (2): the second unknown, then one re-read (2)]
+        after = script(game, 3, [False, True, False, False], change=no_counter)
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual((game.touches[0], game.touches[-1], game.swipes), ("tab", "back", 1))
+        self.assertEqual((before, after, stop_diagnostics(rt)), ([], [], []))
+
+    def layer_guard(self, entry, change=None):
+        """The claim with the dismissal's deciding frame ``entry`` (a frame tuple, or True with ``change``), good layer
+        frames after it: must stop on it, the 确认 sent, its record kept."""
+        game = ClaimGame(claimable_week(), "芳馨赠礼")
+        rest = script(game, "confirm", [False, entry, False, False], change=change or half_layer)
+        outcome, rt, left = self.run_claim(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches[-1], "confirm")
+        self.assertEqual(left, {"fangxin"})
+        self.assertEqual(len(rest), 2)  # stopped on that frame: no dismissal on the good ones after it
+
+    def test_a_whole_layer_refused_for_text_at_the_point_is_no_partial_layer(self):
+        from android import redeem
+
+        def texted(recognize):
+            def changed(node, override=None):
+                if node == actions.PAGE_TITLE and override and list(override.get("roi") or []) == list(
+                        redeem.DISMISS_CLEAR):
+                    return result([row("前往查看", [560, 690, 90, 30])])
+                return recognize(node, override)
+            return changed
+        self.layer_guard(True, texted)
+
+    def test_one_layer_text_on_a_recognised_screen_is_no_partial_layer(self):
+        hint = result([row("点击空白区域继续", [569, 638, 141, 20])])
+        modal = (Screen("modal", {"close": [929, 177, 36, 36]}, title="恭喜获得"), LAYER_FRAME.copy(),
+                 lambda node, override=None: hint if node == mailbox.LAYER_HINT else MISS)
+        self.layer_guard(modal)
+
+    def test_one_layer_text_beside_a_close_mark_is_no_partial_layer(self):
+        hint = result([row("点击空白区域继续", [569, 638, 141, 20])])
+        close = result([row("", [929, 177, 36, 36])])
+        marked = (Screen("unknown", reason="认不出当前画面"), LAYER_FRAME.copy(),
+                  lambda node, override=None: {mailbox.LAYER_HINT: hint, actions.MODAL_CLOSE: close}.get(node, MISS))
+        self.layer_guard(marked)
+
+
+def game_at(game, column):
+    """``game``'s recogniser as it reads with the column at ``column`` (the game's own state left as it was)."""
+    def recognize(node, override=None):
+        saved = game.where, game.column
+        game.where, game.column = "column", column
+        try:
+            return game.recognize(node, override)
+        finally:
+            game.where, game.column = saved
+    return recognize
+
+
 class OpeningTests(unittest.TestCase):
     """Game 3.0's way into 甄选礼包: the dimmed HUD and the loading screen waited through, the left column swiped on
     its dark gaps until 甄选礼包 can be tapped. Each scripted frame is requested 0.25 s after the previous one."""
