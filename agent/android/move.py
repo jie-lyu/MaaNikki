@@ -934,6 +934,9 @@ MOVE_KINDS = ("hud", "hud_prompt")  # the classes a step may be decided on
 # not go out (contacts_clear, android.teleport.prompt_clear); two of them, or one with any other text beyond the HUD
 # but one ambient remark (classify: that pauses as the remark alone does), stop.
 WORLD_LABEL = "点亮"
+# Its readings taken as the label: the text and the OCR misreading seen on the device (12-06 18:33 by the 星忆晶树:
+# 「直亮」 [941,135,27,14] on one capture of three, 「点亮」 or nothing on the others); same size and place rules.
+WORLD_LABEL_READINGS = (WORLD_LABEL, "直亮")
 WORLD_LABEL_MAX = (40, 24)  # w, h
 
 
@@ -954,7 +957,7 @@ def pickup_notice(squashed: str, box) -> bool:
 
 
 def world_label(squashed: str, box) -> bool:
-    return squashed == WORLD_LABEL and box[2] <= WORLD_LABEL_MAX[0] and box[3] <= WORLD_LABEL_MAX[1]
+    return squashed in WORLD_LABEL_READINGS and box[2] <= WORLD_LABEL_MAX[0] and box[3] <= WORLD_LABEL_MAX[1]
 
 # ---- the interaction-prompt column ----
 # The game's interaction prompt (查看, 拾取; an NPC's name and other labels appear in the same place) on the 11 saved

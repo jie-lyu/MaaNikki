@@ -1474,6 +1474,15 @@ class WorldLabelTests(unittest.TestCase):
                 self.assertEqual(v.world_labels, ((x, y, x + w, y + h),))
                 self.assertEqual(start_rule(v)[0], "ok")
 
+    def test_its_seen_misreading_is_the_label_too(self):
+        # 12-06 18:33 by the 星忆晶树: 「直亮」 on one capture of three stopped the tree walk as text beyond the HUD
+        v = verdict_with(*HUD_30, *self.BAR, ("直亮", [941, 135, 27, 14]))
+        self.assertEqual((v.kind, v.world_labels), ("hud", ((941, 135, 968, 149),)))
+        for rows in ((("直亮", [941, 135, 41, 14]),), (("直亮", [941, 135, 27, 14]), self.HUB_LABEL),
+                     (("真亮", [941, 135, 27, 14]),)):
+            with self.subTest(rows=rows):
+                self.assertEqual(verdict_with(*HUD_30, *self.BAR, *rows).kind, "other")
+
     def test_with_the_bell_remark_it_pauses_as_the_remark_alone_does(self):
         v = verdict_with(*HUD_30, *self.BAR, self.ISLAND_LABEL, *self.REMARK)
         self.assertEqual(v.kind, "narration")
