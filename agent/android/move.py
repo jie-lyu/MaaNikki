@@ -526,6 +526,7 @@ class Walker:
             obs = self.io.observe()
             if obs is None:
                 raise Halt(WalkResult("stopped", STOPPED))
+            obs = joystick_wait(obs)
             if obs.kind == "blank":
                 blanks += 1
                 if blanks > BLANK_RETRIES:
@@ -541,7 +542,7 @@ class Walker:
                 if len(burst) < START_FRAMES:
                     self._pause(POLL_S, obs)
                     continue
-                obs, judged = settle_start(rt, burst, rule)
+                obs, judged = settle_start(rt, burst, rule, expected_name(linked_bar(rt, self.map_id)))
                 burst = []
             verdict, reason, shape = judged
             if verdict == "stop":
@@ -571,13 +572,6 @@ class Walker:
                          "nothing tapped")
         return obs
 
-    def _tracker_kept(self, obs) -> bool:
-        """The quest tracker still shows the first frame's quest name exactly (after tracker_name's 呜/鸣 and
-        punctuation), at most its distance besides (none at all when the first frame showed the name alone: a distance
-        appearing is a change), nothing else."""
-        return tracker_kept(obs, Shape(self._regions, self._blocks or (), self._name_only, self._bar_distance,
-                                       self._lines))
-
     def _look(self) -> Observation:
         """A frame a step may be decided on (classify: the HUD positively recognised and exposed, no blocking
         structure, the joystick clear; the quest bar kept: later_frame_rule); a transition is waited through up to
@@ -590,6 +584,7 @@ class Walker:
             obs = self.io.observe()
             if obs is None:
                 raise Halt(WalkResult("stopped", STOPPED))
+            obs = joystick_wait(obs)
             shape = Shape(self._regions, self._blocks, self._name_only, self._bar_distance, self._lines) \
                 if self._regions is not None else None
             verdict, reason = later_frame_rule(obs, self.reader, shape, self._last_distance, distance_recapture=True)
@@ -625,7 +620,7 @@ class Walker:
                     self._fail("screen", "连续两次没有拿到可用的截图，已停止所有输入", obs)
             elif obs.kind == TRANSITION:
                 if transition_since is None:
-                    transition_since = self.clock()
+                    transition_since = obs.at  # from the first transition frame's capture (Codex u4-r1 finding 7)
                     self._detail(f"transition ({obs.reason}): waiting up to {HUD_WAIT_S:.0f} s, nothing decided")
                 elif self.clock() - transition_since >= HUD_WAIT_S:
                     self._fail("screen", HUD_WAIT_STOP, obs, details={"reason": obs.reason})
@@ -639,7 +634,7 @@ class Walker:
         """A deciding frame stopped only for a text-class reason (orchestrator 12-06 19:4x): nothing is decided on it;
         it is saved with what it read, counted for the next step's record, and one more frame is captured (the
         caller's loop judges it whole; after TEXT_RECAPTURES of them the next text-class frame stops). Returns 1."""
-        names = {0: "tracker", 1: "name_only", 2: "hud_block"}
+        names = {0: "tracker", 1: "name_only"}
         self._recaptures.append(names.get(kind, kind))
         saved = self.io.save("android_move_text_recapture", f"{reason}；不在这张图上做决定，重新截一张", obs.frame,
                              {"position": self.position, "steps": len(self.steps), **read})
@@ -1509,6 +1504,14 @@ def bar_ledger(rt, obs):
     metres = getattr(obs, "quest_distance", None)
     names = [entry for entry in getattr(obs, "regions", ()) if entry != TRACKER_DISTANCE]
     last = getattr(rt, "android_quest_bar", None)
+    if names == [GLYPH_MISMATCH]:
+        # the name pixels did not match the run's reference (bar_glyph): the frame rules decide (TRACKER_CHANGED with
+        # its re-captures on a later frame, GLYPH_START_MISMATCH on a first one; Codex p7-float-u4-r1 finding 3); a
+        # distance read on it still answers to the ledger, and nothing is kept from it
+        if last is not None and metres is not None and (
+                metres < QUEST_MIN_DISTANCE_M or abs(metres - last[1]) > QUEST_DISTANCE_STEP_M):
+            return replace(obs, kind="other", reason="画面（任务栏的距离不到 200 米或跳变了）")
+        return obs
     if last is not None and names and shown_name(obs) != last[0]:  # once one is kept, any other name (round 3, 1)
         return replace(obs, kind="other", reason="画面（任务栏换了任务）")
     if metres is None or len(names) != 1 or not tracker_name_denied(names[0], None):
@@ -1749,13 +1752,16 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
         return "wait", "没有拿到截图", None
     if obs.kind == TRANSITION:  # the HUD not fully exposed yet (classify): waited through, never decided on
         return "wait", obs.reason or HUD_HIDDEN, None
-    if obs.kind == "misread":  # no layout to compare with yet: a misread at the start is never waited through
-        return "stop", "开始时大世界常驻界面的文字没有按原样读出，没有开始移动", None
-    if obs.kind not in (*MOVE_KINDS, "narration"):
+    # (classify gives no "misread" or "narration" since 2026-12-07: those are the old rule's, in shadow only)
+    if obs.kind not in MOVE_KINDS:
         return "stop", f"开始时画面不是干净的大世界（{obs.reason or '认不出的画面'}），没有开始移动", None
     if not reader.present(obs.frame):
         return "stop", "没有在默认位置认出小地图（界面布局可能改过，或被挡住了），没有开始移动", None
     names, distances = tracker_parts(obs)
+    if GLYPH_MISMATCH in names:
+        # the run's glyph reference does not match (bar_glyph): never decided on; waited through like a text-class
+        # frame within the caller's start wait, then refused (Codex p7-float-u4-r1 finding 3; risk 430)
+        return "wait", GLYPH_START_MISMATCH, None
     quest_distance = getattr(obs, "quest_distance", None) if distances == 1 else None
     shown, evidence = shown_name(obs), bool(getattr(obs, "name_only", False))
     # linked: linked_bar for map_id (the caller's run). On that map a distance row stops (the bar is not the one the
@@ -1765,8 +1771,6 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
         linked = recorded  # the far-bar record for the map-opening tap (android.far_bar; the third narrowing)
     if linked is not None and distances:
         return "stop", LINKED_DISTANCE, None
-    if linked is not None and obs.kind == "narration" and "".join(names) == linked[0]:
-        return "wait", "开始时画面上有一行环境旁白，等它消失", None
     if linked is not None and obs.kind in MOVE_KINDS and evidence and shown == linked[0]:
         # the recorded far bar's exact name: its words are not judged (accepted as a far bar where its distance was
         # read; the narrowing's second part)
@@ -1815,7 +1819,7 @@ def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recaptu
     QUEST_DISTANCE_STEP_M from ``last_distance`` (the last one read in this walk; the shape's own when None), and for a
     frame a step could be decided on with no distance read, unless ``distance_recapture`` (the walker: one recapture,
     then stop)."""
-    if obs.kind not in (*MOVE_KINDS, "narration", "misread"):
+    if obs.kind not in MOVE_KINDS:  # the caller goes by the kind (no "narration"/"misread" from classify any more)
         return "ok", ""
     if not reader.present(obs.frame):
         return "stop", "小地图上的位置标记不见了（可能有东西挡住了大世界），已停止所有输入"
@@ -2045,11 +2049,18 @@ def classify(screen, recognize, frame=None) -> Verdict:
     if rows.column:
         why, found = prompt_verdict(rows.column, frame)
         prompts = () if why else found  # another shape: world text, judged by its rows near the contacts only
-    verdict = Verdict("hud_prompt" if prompts else "hud", "", name_only=name_only_tracker(rows, frame),
-                      prompts=prompts, **common)
-    if not contacts_clear(verdict):
-        return replace(verdict, kind=TRANSITION, reason=JOYSTICK_TEXT, prompts=prompts)
-    return verdict
+    return Verdict("hud_prompt" if prompts else "hud", "", name_only=name_only_tracker(rows, frame),
+                   prompts=prompts, **common)
+
+
+def joystick_wait(obs):
+    """The walker's view of ``obs``: a frame a step could be decided on (MOVE_KINDS) with something readable within the
+    joystick's clearance (contacts_clear: the contact of every step) is a transition (JOYSTICK_TEXT: waited through
+    up to HUD_WAIT_S, nothing decided; a pickup notice fades). Only the walker applies it: the map flow's taps and
+    the bell pairs check their own contact's clearance (teleport.prompt_clear; Codex p7-float-u4-r1 finding 6)."""
+    if obs.kind in MOVE_KINDS and not contacts_clear(obs):
+        return replace(obs, kind=TRANSITION, reason=JOYSTICK_TEXT)
+    return obs
 
 
 def note_shadow(rt, frame, verdict, where) -> None:
@@ -2057,7 +2068,8 @@ def note_shadow(rt, frame, verdict, where) -> None:
     kind; old: accept) is saved UID-masked (Runtime.diagnostic, android_move_shadow) with both verdicts and the old
     rule's reading, at most SHADOW_SAVES per run (rt.android_shadow_saved), then only logged."""
     shadow = getattr(verdict, "shadow", None)
-    if rt is None or shadow is None or (verdict.kind in MOVE_KINDS) == bool(shadow.get("accept")):
+    if rt is None or shadow is None or (verdict.kind in MOVE_KINDS and contacts_clear(verdict)) == bool(
+            shadow.get("accept")):
         return
     count = getattr(rt, "android_shadow_saved", 0)
     details = {"where": where, "new": {"kind": verdict.kind, "reason": verdict.reason}, "old": shadow,
@@ -2105,6 +2117,7 @@ GLYPH_MIN_PX = 40
 GLYPH_CONTRAST = 20.0
 GLYPH_RING_PX = 2
 GLYPH_MISMATCH = "≠"  # the name entry of a frame whose name pixels do not match the run's reference
+GLYPH_START_MISMATCH = "任务栏的名字和这一轮开始时读对的任务名字形对不上（可能换了任务，或被挡住了）"
 START_NOT_EXACT = (f"开始时连续 {START_FRAMES} 张图里任务栏的名字读对的不到 {START_EXACT} 张，"
                    "也没有这个账号存下的任务名字形可以核对，没有开始移动")
 
@@ -2226,11 +2239,21 @@ def bar_glyph(rt, obs):
         and not any(_overlaps(box, area) and not _inside(box, name_window) for _text, box in obs.raw) \
         and not any(_glyph(text) for text, box in obs.raw if _overlaps(box, tracker)) \
         and edges is not None and edges <= DISTANCE_EDGE_MAX
-    return replace(obs, regions=tuple(ref.lines) + tuple(extra) + (TRACKER_DISTANCE,) * distances,
+    # a far bar (its distance row read) shows its name joined, as read_rows gives a recognised bar (quest_bar); a
+    # name-only bar its rows (a wrapped one joined only under the same-run linkage: first_frame_rule, Shape.lines)
+    names = (ref.name,) if distances else tuple(ref.lines)
+    return replace(obs, regions=names + tuple(extra) + (TRACKER_DISTANCE,) * distances,
                    name_only=name_only, glyph=info)
 
 
-def settle_start(rt, burst, rule):
+def expected_name(linked=None, recorded=None):
+    """The quest name settle_start's exact reads of a name-only bar must equal: the same-run linkage's
+    (linked_bar), else the account's far-bar record the caller passes to first_frame_rule; None without either."""
+    pair = linked if linked is not None else recorded
+    return pair[0] if pair is not None else None
+
+
+def settle_start(rt, burst, rule, expected=None):
     """The run's start (no glyph reference yet): ``burst`` is START_FRAMES ``(obs, (verdict, reason, shape))`` of
     open-world frames (move kinds) judged by ``rule`` (first_frame_rule as the caller applies it). With at least
     START_EXACT "ok" of one name, the run's reference is built from them (glyph_reference; the account's stored glyph
@@ -2241,7 +2264,10 @@ def settle_start(rt, burst, rule):
     from android import far_bar
     exact = {}
     for obs, (verdict, _reason, shape) in burst:
-        if verdict == "ok":
+        # ``expected``: the name of the record or linkage the caller's rule applies to a name-only bar (expected_name):
+        # a name-only read of another name is not an exact read against it, even where the rule's general branch
+        # passes it (Codex p7-float-u4-r1 finding 2); a far bar read with its distance stands on the 200 m rule
+        if verdict == "ok" and (expected is None or not shape.name_only or shape.name == expected):
             exact.setdefault(shape.name, []).append(obs)
     name, frames = max(exact.items(), key=lambda item: len(item[1]), default=(None, []))
     ref = glyph_reference(frames, name) if len(frames) >= START_EXACT else None

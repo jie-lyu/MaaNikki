@@ -353,6 +353,8 @@ def stub_classify(screen, recognize, frame=None):
                             text=(("直亮", [353, 187, 25, 18]),))
     if screen.reason == "transition":  # the HUD not fully exposed (the 2026-12-07 rule)
         return move.Verdict(move.TRANSITION, move.HUD_HIDDEN + "（duck）", ("登上鸣鸣列车",), ())
+    if screen.reason == "banner":  # the arrival's place-name banner: world text, logged (the 2026-12-07 rule)
+        return move.Verdict("hud", "", ("登上鸣鸣列车",), (), True, world=((MAIN["name"], [556, 141, 168, 28]),))
     if screen.reason == "tracker prompt":  # a tracker reading 点击继续 (the walker refuses it)
         return move.Verdict("hud", "", ("点击继续",), (), False)
     return move.Verdict("hud", "", ("登上鸣鸣列车",), (), True)
@@ -444,8 +446,9 @@ class Game:
             banner = Row(MAIN["name"], [556, 141, 168, 28])
             result = SimpleNamespace(hit=True, box=banner.box, best_result=banner, filtered_results=[banner],
                                      all_results=[banner])
-            # (stub_classify refuses it as text beyond the HUD, as the real classify does)
-            return PROMPT_HUD, frame, lambda node, override=None: result if node == move.SCREEN_TEXT else MISS
+            # (world text under the 2026-12-07 rule: stub_classify gives the HUD with it in Verdict.world)
+            return Screen("hud", {"duck": [30, 18, 54, 54]}, reason="banner"), frame, \
+                lambda node, override=None: result if node == move.SCREEN_TEXT else MISS
         if where in ("hud", "prompt", "tracker prompt", "misread", "text", "transition"):
             return {"hud": HUD, "prompt": PROMPT_HUD, "tracker prompt": TRACKER_PROMPT_HUD,
                     "misread": MISREAD_HUD, "text": TEXT_HUD, "transition": TRANSITION_HUD}[where], frame, \
@@ -554,9 +557,11 @@ class HudIo:
 
     def confirm_capture(self):
         import time
-        valid, touch_clear, present = self.confirms.pop(0) if self.confirms else (True, True, True)
+        entry = self.confirms.pop(0) if self.confirms else (True, True, True)
+        valid, touch_clear, present = entry[:3]  # a fourth item: the HUD elements hidden on it (walk_hud.missing)
         at = time.monotonic()
-        frame = Frame(view=None, zoom=None, where="hud", index=len(self.frames), confirming=True) if present else None
+        frame = Frame(view=None, zoom=None, where="hud", index=len(self.frames), confirming=True,
+                      hidden=tuple(entry[3]) if len(entry) > 3 else ()) if present else None
         if frame is not None:
             self.frames.append(frame)
         return at, time.monotonic(), frame, valid, touch_clear
@@ -657,29 +662,17 @@ class LoadingScreenTests(unittest.TestCase):
 
 
 class ArrivalBannerTests(unittest.TestCase):
-    def banner(self, *rows, destination="星梦群屿·主岛"):
-        result = SimpleNamespace(hit=True, box=rows[0][1], best_result=None,
-                                 filtered_results=[Row(t, b) for t, b in rows], all_results=[Row(t, b) for t, b in rows])
-        return teleport.arrival_banner(lambda node, override=None: result, destination)
-
-    def test_the_destinations_name_centred_at_the_top_is_the_arrival_banner(self):
-        # 12-06 00:02, the arrival on 星梦群屿·主岛 (with 大喵's bell remark under it)
-        remark = (("大喵", [609, 504, 60, 36]), ("暖暖，星之铃似乎在闪烁呢！摇动它试试吧？", [398, 555, 468, 31]))
-        self.assertTrue(self.banner(("星梦群屿·主岛", [556, 141, 168, 28]), *remark))
-        self.assertTrue(self.banner(("无界枢纽", [590, 141, 100, 28]), destination="无界枢纽"))
-        for rows in ((("无界枢纽", [590, 141, 100, 28]),),  # another point's name
-                     (("星梦群屿·主岛", [200, 141, 168, 28]),),  # out of the zone
-                     (("星梦群屿·主岛", [450, 141, 168, 28]),),  # in the zone, off centre
-                     (("星梦群屿·主岛", [556, 300, 168, 28]),),  # too low
-                     (("前往星梦群屿·主岛", [540, 141, 200, 28]),)):  # not exactly the name
-            with self.subTest(rows=rows):
-                self.assertFalse(self.banner(*rows))
-
-    def test_the_arrival_wait_waits_through_it(self):
-        game = Game(zoom="max", view=(1394.5, 1010.4), after_teleport=("loading", "banner", "hud"))
+    def test_the_arrival_banner_is_world_text_the_arrival_is_decided_by_the_screen_rule(self):
+        # since 2026-12-07 the banner is world text (Codex p7-float-u4-r1 finding 8): the banner frame itself goes
+        # through hud_verdict, which accepts the HUD with it; no shortcut waits on it any more
+        self.assertFalse(hasattr(teleport, "arrival_banner"))
+        game = Game(zoom="max", view=(1394.5, 1010.4), after_teleport=("loading", "banner"))
         result, _rt, error = transport(game)
         self.assertIsNone(error)
         self.assertEqual(result, (MAIN["x"], MAIN["y"]))
+        game = Game(zoom="max", view=(1394.5, 1010.4), after_teleport=("loading", "prompt"))  # still stops at once
+        _result, _rt, error = transport(game)
+        self.assertIsInstance(error, teleport.Stop)
 
 
 class ConfirmMinimapTests(unittest.TestCase):
@@ -757,6 +750,16 @@ class ConfirmMinimapTests(unittest.TestCase):
             teleporter(rt, io=io).open_map("starsea")
         self.assertEqual(game.taps, [])
         self.assertFalse(any(getattr(frame, "confirming", False) for frame in io.frames))
+
+    def test_the_hud_templates_failing_on_the_confirming_frame_decide_again(self):
+        # Codex p7-float-u4-r1 finding 1: the confirming frame must show the HUD's elements too
+        look, game, error = self.open_with(io=HudIo(confirms=[(True, True, True, ("jump",)), (True, True, True)]))
+        self.assertIsNone(error)
+        self.assertEqual(game.taps, ["minimap"])
+        self.assertEqual(game.calls[0]["source"].hidden, ())
+        _look, game, error = self.open_with(io=HudIo(confirms=[(True, True, True, ("jump",))] * 3))
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(game.taps, [])
 
     def test_a_blank_or_voided_confirmation_decides_again_on_new_frames(self):
         look, game, error = self.open_with(io=HudIo(confirms=[(False, True, True), (True, True, False)]))
@@ -977,8 +980,8 @@ class TeleportFlowTests(unittest.TestCase):
                 self.assertIsInstance(error, Stop)
                 self.assertEqual(game.taps, [])
         game = Game()
-        result, _rt, error = transport(game, io=HudIo(kinds=["narration", "narration"]))
-        self.assertIsNone(error)  # an ambient remark is waited through
+        result, _rt, error = transport(game, io=HudIo(kinds=[move.TRANSITION, move.TRANSITION]))
+        self.assertIsNone(error)  # a transition (the HUD not fully exposed) is waited through
         self.assertEqual(game.taps[0], "minimap")
 
     def test_a_far_quest_bar_pair_keeps_its_distance_across_a_restart(self):
@@ -991,7 +994,7 @@ class TeleportFlowTests(unittest.TestCase):
             (["hud"], [150], False),  # under 200 m on the deciding frame
             (["blank", "hud"], [None, 8943], True),  # a blank capture waited through, then decided
             (["hud"], [8943], True),
-            (["narration", "hud"], [8943, 8943], True),
+            ([move.TRANSITION, "hud"], [8943, 8943], True),
         )
         for kinds, distances, taps in cases:
             with self.subTest(kinds=kinds, distances=distances):
@@ -1095,8 +1098,8 @@ class TeleportFlowTests(unittest.TestCase):
         _look, game, error = self.open_on(HudIo(regions=[alone] * 4))
         self.assertIsNone(error)  # a name-only tracker on 星海, its evidence on both frames
         self.assertEqual(game.taps, ["minimap"])
-        _look, game, error = self.open_on(HudIo(kinds=["narration", "hud"]), None)
-        self.assertIsNone(error)  # a remark on the deciding side is waited through; the tap carries the confirming frame
+        _look, game, error = self.open_on(HudIo(kinds=[move.TRANSITION, "hud"]), None)
+        self.assertIsNone(error)  # a transition on the deciding side is waited through; the tap carries the confirming frame
         self.assertTrue(game.calls[0]["source"].confirming)
         self.assertEqual(game.calls[0]["source"].index, 2)
 
@@ -1230,6 +1233,59 @@ class TeleportFlowTests(unittest.TestCase):
             teleporter(rt, io=io).open_map()
         self.assertIn(move.START_NOT_EXACT, str(caught.exception))
         self.assertEqual((len(io.frames), game.taps), (move.START_FRAMES, []))
+
+    def test_without_a_glyph_reference_the_frame_in_hand_is_judged_by_structure_only(self):
+        # Codex p7-float-u4-r1 finding 5: before the run has a glyph reference, the frame in hand stops on structure
+        # (a stop screen, a blocking word) at once, but its quest name is read by open_map's start burst, not here
+        game = Game()
+        game.queue = ["prompt"]
+        rt = scripted_rt(game)
+        del rt.android_bar_glyph
+        io = HudIo()
+        with patched(game), self.assertRaises(Stop) as caught:
+            teleporter(rt, io=io).transport(MAIN)
+        self.assertEqual((caught.exception.frames[0].where, io.frames, game.taps), ("prompt", [], []))
+        game = Game()
+        game.queue = ["tracker prompt"]  # its name alone would be refused on this one frame
+        rt = scripted_rt(game)
+        del rt.android_bar_glyph
+        io = HudIo()
+        with patched(game), patch.object(teleport.Teleport, "hud_verdict", side_effect=AssertionError("judged")), \
+                self.assertRaises(Stop) as caught:
+            teleporter(rt, io=io).transport(MAIN)
+        self.assertIn(move.START_NOT_EXACT, str(caught.exception))  # the burst ran (no pixels: no reference)
+        self.assertEqual((len(io.frames), game.taps), (move.START_FRAMES, []))
+
+    def test_a_transition_row_is_timed_from_its_first_frame_whatever_the_gaps(self):
+        # Codex p7-float-u4-r1 finding 7: transition frames 3.2 s apart are still one row; any other frame ends it
+        game = Game()
+        rt = scripted_rt(game)
+        tp = teleporter(rt)
+        hidden = move.Verdict(move.TRANSITION, move.HUD_HIDDEN + "（duck）", ("登上鸣鸣列车",), ())
+        clean = move.Verdict("hud", "", ("登上鸣鸣列车",), (), True)
+
+        def look(at):
+            return teleport.Look(at, HUD, Frame(view=None, zoom=None, where="hud"), lambda n, override=None: MISS, "hud")
+        with patched(game):
+            self.assertEqual(tp.hud_verdict(look(0.0), "测试", verdict=hidden), "wait")
+            self.assertEqual(tp.hud_verdict(look(3.2), "测试", verdict=hidden), "wait")
+            with self.assertRaises(Stop):
+                tp.hud_verdict(look(6.4), "测试", verdict=hidden)
+            tp._transition = None
+            self.assertEqual(tp.hud_verdict(look(10.0), "测试", verdict=hidden), "wait")
+            self.assertEqual(tp.hud_verdict(look(13.0), "测试", verdict=clean), "ok")
+            self.assertEqual(tp.hud_verdict(look(14.0), "测试", verdict=hidden), "wait")  # a new row
+            self.assertEqual(tp.hud_verdict(look(18.9), "测试", verdict=hidden), "wait")
+
+    def test_the_bell_s_own_reading_in_world_text_does_not_refuse_the_bell(self):
+        # Codex p7-float-u4-r1 finding 6: 「Q」 over the bell icon (m2-fb10) reaches Verdict.world
+        bell = (crystal_route.BELL_POINT, move.BELL_RADIUS_PX)
+
+        def obs(*world):
+            return move.Observation(None, "hud", 0.0, world=tuple(world))
+        self.assertTrue(teleport.prompt_clear(obs(("Q", [598, 595, 30, 35])), *bell, contact="bell"))
+        self.assertFalse(teleport.prompt_clear(obs(("好", [560, 560, 20, 20])), *bell, contact="bell"))
+        self.assertFalse(teleport.prompt_clear(obs(("确定", [596, 600, 40, 24])), *bell, contact="bell"))
 
     def test_a_transition_after_the_map_is_waited_through_then_stops(self):
         # the 2026-12-07 rule: a HUD frame not fully exposed (the duck fading in after the map) is never decided on;
@@ -1768,12 +1824,13 @@ class BellTests(unittest.TestCase):
         self.assertIn("没有完整露出", str(error))
         self.assertEqual(calls, [])
 
-    def test_narration_is_waited_through_and_restarts_the_pair(self):
-        result, calls, _error, _states, _final = self.ring(kinds=["narration", "narration"])
+    def test_a_transition_is_waited_through_and_restarts_the_pair(self):
+        # (narration, which these frames were before 2026-12-07, is world text now: the waited kind is a transition)
+        result, calls, _error, _states, _final = self.ring(kinds=[move.TRANSITION, move.TRANSITION])
         self.assertTrue(result)
         self.assertEqual(len(calls), 1)
-        # Review round 2, finding 13: narration on the confirming frame: decided again once it clears.
-        result, calls, _error, _states, _final = self.ring(kinds=["hud", "narration", "hud", "hud"])
+        # Review round 2, finding 13: a transition on the confirming frame: decided again once it clears.
+        result, calls, _error, _states, _final = self.ring(kinds=["hud", move.TRANSITION, "hud", "hud"])
         self.assertTrue(result)
         self.assertEqual(calls[0][2], 3)  # the confirming frame of the second pair (frames 2 and 3)
 

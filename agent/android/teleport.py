@@ -165,7 +165,6 @@ UNKNOWN_WAIT = 20  # a frame with nothing recognised but text (not a known loadi
 HUD_SETTLE_S = 5.0  # a touch on the HUD waits this long for a clean frame (a remark going, the distance read)
 MAX_COLLAPSES = 3
 STEP = .4
-TRANSITION_GAP_S = 3.0  # hud_verdict: transition frames further apart than this are not one row
 
 
 class Stop(Exception):
@@ -650,8 +649,10 @@ def prompt_clear(obs, centre, radius, *, contact=None) -> bool:
     move.CONTROL_CLEAR_PX of a target drawn as a disc of ``radius`` around ``centre`` (move.clear_of: the walker's
     rule for its own controls); with ``contact`` (the name of the gesture's control: "bell"), nothing readable there
     at all beyond the HUD's own text (move.fragments_clear over Verdict.fragments, as move.contacts_clear)."""
-    from android.move import clear_of, fragments_clear
-    world = tuple((b[0], b[1], b[0] + b[2], b[1] + b[3]) for _text, b in getattr(obs, "world", ()) or ())
+    from android.move import clear_of, fragments_clear, icon_reading
+    world = tuple(extent for extent, text in (((b[0], b[1], b[0] + b[2], b[1] + b[3]), t)
+                                              for t, b in getattr(obs, "world", ()) or ())
+                  if not icon_reading(extent, text))  # the bell's own 「Q」 (Codex p7-float-u4-r1 finding 6)
     if not all(clear_of(extent, centre, radius)
                for extent in (*obs.prompts, *getattr(obs, "world_labels", ()), *world)):
         return False
@@ -931,7 +932,8 @@ class Teleport:
         without input up to move.STARTUP_WAIT_S; a frame it refuses, or a prompt near the target, stops with that
         frame. ``map_unknown_ok``: move.first_frame_rule's (open_map only); ``contact``: the target is a gesture's
         control ("bell"): no dropped text near it either beyond its own icon's reading (prompt_clear). None when the run stopped."""
-        from android.move import MOVE_KINDS, START_FRAMES, STARTUP_WAIT_S, first_frame_rule, linked_bar, settle_start
+        from android.move import (MOVE_KINDS, START_FRAMES, STARTUP_WAIT_S, expected_name, first_frame_rule, linked_bar,
+                                  settle_start)
         start, burst = time.monotonic(), []
 
         def rule(seen):
@@ -950,7 +952,8 @@ class Teleport:
                     if not self.rt.pause(STEP):
                         return None
                     continue
-                obs, judged = settle_start(self.rt, burst, rule)
+                obs, judged = settle_start(self.rt, burst, rule, expected_name(
+                    linked_bar(self.rt, map_id), _recorded(self.rt, map_id, map_unknown_ok)))
                 burst = []
             verdict, reason, shape = judged
             if verdict == "ok" and not prompt_clear(obs, *disc, contact=contact):
@@ -1007,6 +1010,14 @@ class Teleport:
             raise Stop(f"确认{what}时{why}", [frame])
         if not self.reader.present(frame):
             raise Stop(f"确认{what}时小地图不在默认位置（可能有东西挡住了大世界），没有点", [frame])
+        from android import walk_hud
+        hidden = walk_hud.missing(frame)
+        if hidden:
+            # the HUD's templates must pass on the confirming frame too (the 2026-12-07 screen rule; Codex
+            # p7-float-u4-r1 finding 1): a transition here voids the pair, decided again on new frames (open_map's
+            # attempts; clean_hud waits through transitions)
+            self.rt.log(f"确认{what}时大世界的界面没有完整露出（{'、'.join(hidden)}），重新判断", detail=True)
+            return Confirming(at, captured, frame, False)
         guard(recognize, box, frame)
         return Confirming(at, captured, frame, True)
 
@@ -1041,9 +1052,9 @@ class Teleport:
                     return None
                 continue
             transition_since = None
-            if second.kind in ("narration", "blank"):
+            if second.kind == "blank":  # a capture that returned no image (no "narration" from classify any more)
                 if time.monotonic() - start >= NARRATION_MAX_S:
-                    raise Stop(f"确认{what}时旁白一直没有消失，没有点", [second.frame])
+                    raise Stop(f"确认{what}时一直没有拿到截图，没有点", [second.frame])
                 if not self.rt.pause(STEP):
                     return None
                 continue
@@ -1353,16 +1364,27 @@ class Teleport:
         if result == "stop":
             raise Stop(f"{what}大世界上{reason}", [look.frame])
         # a transition (the HUD not fully exposed) is waited through up to move.HUD_WAIT_S from its first frame in a row
-        # (a row: the previous transition frame judged here at most TRANSITION_GAP_S before this one)
+        # (a row: the caller's wait, await_hud or leave, from its first transition frame until any other frame; Codex
+        # p7-float-u4-r1 finding 7: no gap rule)
         if obs.kind == TRANSITION:
-            since, last = getattr(self, "_transition", None) or (look.at, look.at)
-            since = since if look.at - last <= TRANSITION_GAP_S else look.at
-            self._transition = (since, look.at)
+            since = getattr(self, "_transition", None)
+            since = look.at if since is None else since
+            self._transition = since
             if look.at - since >= HUD_WAIT_S:
                 raise Stop(f"{what}大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出", [look.frame])
         else:
             self._transition = None
         return result
+
+    def entry_structure(self, look, what):
+        """A HUD Look judged by the screen rule alone (move.classify): a stop screen or blocking structure ("other")
+        stops with it; a frame a step could be decided on or a transition passes (the quest bar is judged by the
+        start burst that follows: open_map). Nothing is decided on it."""
+        from android.move import MOVE_KINDS, TRANSITION, classify, note_shadow
+        verdict = classify(look.screen, look.recognize, look.frame)
+        note_shadow(self.rt, look.frame, verdict, "entry")
+        if verdict.kind not in (*MOVE_KINDS, TRANSITION):
+            raise Stop(f"{what}大世界上画面不是干净的大世界（{verdict.reason or '认不出的画面'}）", [look.frame])
 
     def await_hud(self, what, seconds, destination=None):
         """Wait, without input, for a HUD frame the walker would start on (hud_verdict) after 传送 (``destination``:
@@ -1373,14 +1395,15 @@ class Teleport:
         popup, another page or panel, a HUD the walker refuses, and text that reads as a prompt (a NARRATION_DENY
         word or an overlay glyph) on a frame with nothing recognised. Returns that HUD Look; None when stopped."""
         start, unknown_since = time.monotonic(), None
+        self._transition = None
         while not self.rt.stopped:
             look = self.capture()
             if look is None:
                 return None
             elapsed = time.monotonic() - start
-            if look.state == "hud" and destination is not None and arrival_banner(look.recognize, destination):
-                pass  # the arrival's place-name banner over the HUD: waited through, nothing decided on this frame
-            elif look.state == "hud":
+            if look.state != "hud":
+                self._transition = None  # a transition row ends on any other frame
+            if look.state == "hud":  # a place-name banner is world text (Codex p7-float-u4-r1 finding 8)
                 if self.hud_verdict(look, what) == "ok":
                     return look
             elif look.state in ("map", "panel") and destination is not None and elapsed <= MAP_LINGER:
@@ -1425,8 +1448,14 @@ class Teleport:
                     return None
             if entry.state == "hud":
                 # the frame in hand is judged first (route review round 3, finding 4): a HUD the walker refuses (a
-                # tracker with 点击继续, a popup, ...) stops with it; the map is not known here (open_map's rule)
-                self.hud_verdict(entry, f"要传送到「{name}」时", None, map_unknown_ok=True)
+                # tracker with 点击继续, a popup, ...) stops with it; the map is not known here (open_map's rule).
+                # Before the run has a glyph reference of the quest bar its name is not judged on this one frame:
+                # open_map's start burst reads it on three (move.settle_start, with the stored glyph as fallback;
+                # Codex p7-float-u4-r1 finding 5); stop screens and blocking structure still stop here.
+                if getattr(self.rt, "android_bar_glyph", None) is None:
+                    self.entry_structure(entry, f"要传送到「{name}」时")
+                else:
+                    self.hud_verdict(entry, f"要传送到「{name}」时", None, map_unknown_ok=True)
                 entry = self.open_map()
                 if entry is None:
                     return None
@@ -1505,11 +1534,14 @@ class Teleport:
         if not self.send("点地图的返回箭头", back):
             return None
         start, left = time.monotonic(), False
+        self._transition = None
         while not self.rt.stopped:
             look = self.capture()
             if look is None:
                 return None
             elapsed = time.monotonic() - start
+            if look.state != "hud":
+                self._transition = None  # a transition row ends on any other frame
             if look.state == "hud":
                 left = True
                 if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok) == "ok":
@@ -1557,16 +1589,6 @@ def banner_row(box) -> bool:
     return x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1 and abs(x + w / 2 - 640) <= 40
 
 
-def arrival_banner(recognize, destination) -> bool:
-    """A HUD frame showing the arrival's place-name banner: a full-OCR row outside the HUD's text regions reading
-    exactly ``destination`` (point_name), inside ARRIVAL_BANNER_ZONE and centred on the screen. Such a frame is waited
-    through (Teleport.await_hud), never decided on; what else it shows is judged on the next frames."""
-    from android.move import SCREEN_TEXT, read_rows
-    result = recognize(SCREEN_TEXT)
-    if result is None:
-        return False
-    return any(point_name(text) == point_name(destination) and banner_row(box)
-               for text, box in read_rows(result).outside)
 
 
 def loading_screen(rows) -> bool:

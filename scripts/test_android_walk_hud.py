@@ -178,12 +178,22 @@ class ClassifyTests(unittest.TestCase):
                 self.assertTrue(verdict.reason.startswith(move.HUD_HIDDEN))
                 self.assertNotIn(verdict.kind, move.MOVE_KINDS)
 
-    def test_text_by_the_joystick_is_a_transition_the_hud_s_own_text_is_not(self):
+    def test_text_by_the_joystick_is_a_transition_for_the_walker_only(self):
+        # Codex p7-float-u4-r1 finding 6: classify leaves the frame a HUD (the map flow's taps and the bell pairs
+        # check their own contact); the walker's view (joystick_wait) makes it a transition
+        def walker_view(verdict):
+            return move.joystick_wait(move.observation_of(hud_frame(), 0.0, verdict))
         verdict = judge(hud_frame(), *HUD_TEXT, ("星光结晶×1", [66, 508, 99, 22]))
-        self.assertEqual((verdict.kind, verdict.reason), (move.TRANSITION, move.JOYSTICK_TEXT))
+        self.assertEqual(verdict.kind, "hud")
+        self.assertEqual((walker_view(verdict).kind, walker_view(verdict).reason), (move.TRANSITION, move.JOYSTICK_TEXT))
         verdict = judge(hud_frame(), *HUD_TEXT, ("口", [200, 560, 14, 14], 0.3))  # any score
-        self.assertEqual(verdict.kind, move.TRANSITION)
-        self.assertEqual(judge(hud_frame(), *HUD_TEXT).kind, "hud")  # the UID row is the HUD's own
+        self.assertEqual(walker_view(verdict).kind, move.TRANSITION)
+        verdict = judge(hud_frame(), *HUD_TEXT)
+        self.assertEqual((verdict.kind, walker_view(verdict).kind), ("hud", "hud"))  # the UID row is the HUD's own
+        # the minimap tap is not held up by the pickup notice by the joystick (its own clearance only)
+        from android import teleport
+        verdict = judge(hud_frame(), *HUD_TEXT, ("星光结晶×1", [66, 508, 99, 22]))
+        self.assertTrue(teleport.prompt_clear(move.observation_of(hud_frame(), 0.0, verdict), *teleport.minimap_disc()))
 
     def test_world_text_by_the_jump_key_or_the_bell_refuses_those_contacts(self):
         verdict = judge(hud_frame(), *HUD_TEXT, ("标签", [900, 600, 40, 20]))
@@ -300,6 +310,72 @@ class GlyphTests(unittest.TestCase):
         # pages and frames without pixels are left alone
         self.assertEqual(move.bar_glyph(rt, bar_obs(None)).regions, ("寻找唱诗蓝龙",))
         self.assertEqual(move.bar_glyph(rt, bar_obs(bar_frame(2), kind="other")).regions, ("寻找唱诗蓝龙",))
+
+    def test_a_glyph_mismatch_is_never_a_name_to_start_on_and_goes_to_the_frame_rules(self):
+        # Codex p7-float-u4-r1 finding 3: a far bar whose name pixels do not match the run's reference
+        rt = SimpleNamespace(android_bar_glyph=move.glyph_reference([bar_obs(bar_frame(1))] * 2, "寻找唱诗蓝龙"))
+        other = move.bar_glyph(rt, bar_obs(bar_frame(2), distance=8000))
+        self.assertEqual(other.regions, (move.GLYPH_MISMATCH, move.TRACKER_DISTANCE))
+        reader = SimpleNamespace(present=lambda frame: True)
+        self.assertEqual(move.first_frame_rule(other, reader, "starsea")[:2], ("wait", move.GLYPH_START_MISMATCH))
+        # with the far bar kept by the ledger: the mismatch is not turned into an immediate stop (later_frame_rule's
+        # TRACKER_CHANGED with its re-captures decides), but a distance violation on it still is
+        ledger = SimpleNamespace(android_quest_bar=("寻找唱诗蓝龙", 8000))
+        self.assertEqual(move.bar_ledger(ledger, other).kind, "hud")
+        self.assertEqual(ledger.android_quest_bar, ("寻找唱诗蓝龙", 8000))
+        for metres in (150, 8020):
+            with self.subTest(metres=metres):
+                self.assertEqual(move.bar_ledger(ledger, replace(other, quest_distance=metres)).kind, "other")
+        shape = move.Shape("寻找唱诗蓝龙", (), False, 8000)
+        self.assertEqual(move.later_frame_rule(other, reader, shape, 8000), ("stop", move.TRACKER_CHANGED))
+
+    def test_a_wrapped_far_bar_keeps_its_joined_name_after_the_glyph_match(self):
+        # Codex p7-float-u4-r1 finding 4: two name rows and a distance row; read_rows joins a recognised bar's name
+        lines = (("寻找唱诗", [130, 228, 70, 25]), ("蓝龙计划", [130, 254, 70, 25]))
+        frame = bar_frame(1)
+
+        def wrapped(distance):
+            rows = list(lines) + ([(move.TRACKER_DISTANCE, [128, 282, 60, 20])] if distance else [])
+            return move.Observation(frame, "hud", 0.0, regions=("寻找唱诗蓝龙计划",) + (
+                (move.TRACKER_DISTANCE,) if distance else ()), tracker_rows=tuple(rows), raw=tuple(lines),
+                quest_distance=distance)
+        ref = move.glyph_reference([wrapped(8940)] * 2, "寻找唱诗蓝龙计划")
+        self.assertEqual(ref.lines, ("寻找唱诗", "蓝龙计划"))
+        rt = SimpleNamespace(android_bar_glyph=ref)
+        read = move.bar_glyph(rt, wrapped(8940))
+        self.assertEqual(read.regions, ("寻找唱诗蓝龙计划", move.TRACKER_DISTANCE))
+        reader = SimpleNamespace(present=lambda frame: True)
+        verdict, _reason, shape = move.first_frame_rule(read, reader, "starsea")
+        self.assertEqual((verdict, shape.name), ("ok", "寻找唱诗蓝龙计划"))
+        self.assertEqual(move.later_frame_rule(read, reader, shape, 8940), ("ok", ""))
+        # a name-only bar keeps its rows (joined only under the linkage: Shape.lines)
+        self.assertEqual(move.bar_glyph(rt, wrapped(None)).regions, ("寻找唱诗", "蓝龙计划"))
+
+    def test_exact_reads_of_a_name_only_bar_must_be_the_expected_name(self):
+        # Codex p7-float-u4-r1 finding 2: the record names 寻找唱诗蓝龙; three agreeing reads of another name-only
+        # bar that the rule's general branch passes build no reference
+        def generic(obs):
+            names = [entry for entry in obs.regions if entry != move.TRACKER_DISTANCE]
+            return "ok", "", move.Shape(names[0], (), True)
+        rt = SimpleNamespace(log=lambda *a, **k: None, android_account_key=None)
+        burst = [(o, generic(o)) for o in [bar_obs(bar_frame(2), name="登上鸣鸣列车")] * 3]
+        with patch("android.far_bar.stored_glyph", return_value=None):
+            _obs, judged = move.settle_start(rt, burst, generic, "寻找唱诗蓝龙")
+        self.assertEqual(judged, ("stop", move.START_NOT_EXACT, None))
+        self.assertIsNone(getattr(rt, "android_bar_glyph", None))
+        with patch("android.far_bar.note_glyph", return_value=False):
+            _obs, judged = move.settle_start(rt, burst, generic, None)  # no record or linkage: as before
+        self.assertEqual(judged[0], "ok")
+        # a far bar read with its distance stands on the 200 m rule, whatever the record names
+        rt = SimpleNamespace(log=lambda *a, **k: None)
+        far = [(o, ("ok", "", move.Shape("登上鸣鸣列车", (), False, 8000)))
+               for o in [bar_obs(bar_frame(2), name="登上鸣鸣列车", distance=8000)] * 3]
+        with patch("android.far_bar.note_glyph", return_value=False):
+            _obs, judged = move.settle_start(rt, far, lambda o: far[0][1], "寻找唱诗蓝龙")
+        self.assertEqual(judged[0], "ok")
+        self.assertEqual(move.expected_name(("甲", 9000), ("乙", 9000)), "甲")
+        self.assertEqual(move.expected_name(None, ("乙", 9000)), "乙")
+        self.assertIsNone(move.expected_name())
 
     def rule(self, obs):
         names = [entry for entry in obs.regions if entry != move.TRACKER_DISTANCE]

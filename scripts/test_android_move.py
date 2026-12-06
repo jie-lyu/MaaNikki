@@ -1012,11 +1012,12 @@ class ReviewRound3Tests(unittest.TestCase):
         self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
         self.assertEqual(io.saved[0][2].number, 2)
 
-    def test_3_an_ambient_remark_at_the_start_is_waited_for_not_refused(self):
+    def test_3_the_old_rules_narration_kind_at_the_start_is_refused(self):
+        # since 2026-12-07 classify never gives "narration" (world text is logged and ignored; the old rule keeps the
+        # kind in shadow): a frame of that kind is not a start (Codex p7-float-u4-r1, dead branches removed)
         walk, io = walker(World((0, 0), yaw=0.0), kinds=["narration", "narration", "hud"])
         result = walk.walk([Goal(0, -6)], (0, 0), 60)
-        self.assertTrue(result.ok, result.message)
-        self.assertEqual(io.steps[0]["frame"].number, 3)
+        self.assertEqual((result.outcome, io.steps), ("refused", []))
         walk, io = walker(World((0, 0)), kinds=["narration"] * 50)
         result = walk.walk([Goal(0, -6)], (0, 0), 60)
         self.assertEqual((result.outcome, io.steps), ("refused", []))
@@ -1555,7 +1556,7 @@ class Game30WalkTests(unittest.TestCase):
         # Round 1, finding 1: a distance read on a narration or misread frame counts.
         v = verdict_with(*HUD_30, *BAR_30, *WIND)
         self.assertEqual((v.kind, v.quest_distance), ("narration", 8940))
-        self.assertEqual(start_rule(v)[0], "wait")  # an ambient remark over a far bar is waited through
+        self.assertEqual(start_rule(v)[0], "stop")  # the old rule's kind: never a start since 2026-12-07
         v = verdict_with(*HUD_30, ("限时", [657, 47, 27, 13]), *BAR_30)
         self.assertEqual((v.kind, v.quest_distance), ("misread", 8940))
         walk, io = self._walker([8943, 199, 8943], kinds=["hud", "narration", "hud"])
@@ -1709,9 +1710,9 @@ class Game30LinkTests(unittest.TestCase):
         same = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=(BAR_NAME_30, "#"), quest_distance=8944)
         self.assertEqual(move.first_frame_rule(same, reader, "starsea", linked=link)[:2],
                          ("stop", move.LINKED_DISTANCE))
-        # narration over the linked bar is waited through, not refused
+        # "narration" is the old rule's kind (in shadow only since 2026-12-07; classify never gives it): refused
         self.assertEqual(move.first_frame_rule(self.name_only(kind="narration", evidence=False), reader, "starsea",
-                                               linked=link)[0], "wait")
+                                               linked=link)[0], "stop")
 
     def test_a_distance_appearing_on_the_new_map_stops_through_the_ledger(self):
         from types import SimpleNamespace
@@ -2755,17 +2756,22 @@ class PromptColumnTests(unittest.TestCase):
                 self.assertFalse(clear(rows, **contacts))
 
     def test_the_walker_stops_on_text_by_a_contact_it_would_touch(self):
-        for name, fragment, goal, options in (
-                ("确认 over the jump button, the step jumps", ((940, 525, 986, 549), "确认"), Goal(0, -5, jump=True),
-                 {"allow_jump": True}),
-                ("a character by the joystick", ((300, 600, 312, 620), "1"), Goal(0, -12), {})):
-            with self.subTest(name):
-                walk, io = walker(World((0, 0), yaw=0.0), **options)
-                io.fragments = lambda n, fragment=fragment: (fragment,)
-                result = walk.walk([goal], (0, 0), 60)
-                self.assertEqual((result.outcome, io.steps), ("screen", []))
-                self.assertEqual(io.saved[0][2].number, 1)
-                self.assertIn("文字", result.message)
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        io.fragments = lambda n: (((940, 525, 986, 549), "确认"),)  # over the jump button, the step jumps
+        result = walk.walk([Goal(0, -5, jump=True)], (0, 0), 60)
+        self.assertEqual((result.outcome, io.steps), ("screen", []))
+        self.assertEqual(io.saved[0][2].number, 1)
+        self.assertIn("文字", result.message)
+        # text by the joystick (every step's contact) is a transition (joystick_wait): waited through, never decided
+        # on; it never clears here, so the start refuses with nothing sent (accepted departure 2, 12-07 02:10)
+        walk, io = walker(World((0, 0), yaw=0.0))
+        io.fragments = lambda n: (((300, 600, 312, 620), "1"),)
+        result = walk.walk([Goal(0, -12)], (0, 0), 60)
+        self.assertEqual((result.outcome, io.steps), ("refused", []))
+        # once it clears the walk goes on
+        walk, io = walker(World((0, 0), yaw=0.0))
+        io.fragments = lambda n: (((300, 600, 312, 620), "1"),) if n <= 2 else ()
+        self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
         walk, io = walker(World((0, 0), yaw=0.0))
         io.fragments = lambda n: (((940, 525, 986, 549), "确认"),)  # by the jump button, the step does not jump
         self.assertTrue(walk.walk([Goal(0, -5)], (0, 0), 60).ok)
@@ -2796,11 +2802,14 @@ class PromptWalkTests(unittest.TestCase):
         for name, extent, goal, options in (
                 ("over the jump button, the step jumps", (900, 500, 1010, 560), Goal(0, -5, jump=True),
                  {"allow_jump": True}),
-                ("on the joystick ring", (250, 540, 300, 600), Goal(0, -12), {})):
+                ("on the joystick ring (a transition: never decided on)", (250, 540, 300, 600), Goal(0, -12), {})):
             with self.subTest(name):
                 walk, io = walker(World((0, 0), yaw=0.0), kinds=["hud_prompt"], **options)
                 io.prompts = lambda n, extent=extent: (extent,)
                 result = walk.walk([goal], (0, 0), 60)
+                if "joystick" in name:
+                    self.assertEqual((result.outcome, io.steps), ("refused", []))
+                    continue
                 self.assertEqual((result.outcome, io.steps), ("screen", []))
                 self.assertEqual(io.saved[0][2].number, 1)
                 self.assertIn("按键", result.message)
