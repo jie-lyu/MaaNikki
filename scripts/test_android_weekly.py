@@ -1918,6 +1918,61 @@ class CardTests(unittest.TestCase):
             shop.read_gifts(twice)
 
 
+class DetailPanelTests(unittest.TestCase):
+    """The first 商品详情 seen on the phone (2026-12-07 05:25, 虹迹赠礼, the runner's stop frame, rows as OCR read
+    them on the whole frame, the currency counters and the left rail's English lines left out): the popup's own rows
+    inside DETAIL_PANEL, the shop beneath showing through left and right of it."""
+
+    POPUP = [("商品详情", [581, 97, 111, 34]), ("本周限购1/1", [373, 161, 117, 24]),
+             ("映射虹光的礼包，内含服装虹染道具。", [520, 161, 293, 22]), ("6日", [438, 187, 59, 24]),
+             ("3", [608, 300, 18, 18]), ("3", [726, 300, 18, 18]), ("虹迹赠礼", [328, 391, 104, 33]),
+             ("免费", [350, 443, 63, 36]), ("合计0", [604, 506, 65, 31]), ("确认", [600, 546, 72, 40])]
+    BENEATH = [("商城", [89, 23, 64, 36]), ("购物车", [254, 25, 87, 27]), ("当季新选", [9, 88, 99, 24]),
+               ("晶", [186, 223, 30, 21]), ("67%", [154, 235, 58, 44]), ("本周限购1/", [1102, 369, 98, 22]),
+               ("6日", [1162, 394, 47, 24]), ("虹迹赠礼", [1073, 510, 88, 28]), ("50%", [156, 528, 57, 41]),
+               ("甄选礼包", [25, 540, 84, 27]), ("免费", [1093, 547, 52, 31]), ("不", [1172, 620, 41, 43])]
+
+    def confirm(self, popup=None, beneath=None):
+        rows = [*(self.POPUP if popup is None else popup), *(self.BENEATH if beneath is None else beneath)]
+
+        def recognize(node, override=None):
+            if node == shop.DETAIL_TEXT:
+                found = result(row(t, b) for t, b in rows)
+                found.all_results = [SimpleNamespace(text=t, box=list(b)) for t, b in rows]
+                return found
+            return MISS  # no reward layer
+        return shop.detail_confirm(Screen("unknown", reason="认不出当前画面"), recognize, "虹迹赠礼")
+
+    def test_the_device_reading_confirms(self):
+        self.assertEqual(self.confirm(), [600, 546, 72, 40])
+        self.assertEqual(self.confirm(beneath=[]), [600, 546, 72, 40])
+
+    def test_what_still_refuses(self):
+        popup, beneath = self.POPUP, self.BENEATH
+        cases = {
+            "a second 免费 in the popup": dict(popup=[*popup, ("免费", [600, 443, 63, 36])]),
+            "a second name in the popup": dict(popup=[*popup, ("虹迹赠礼", [600, 391, 104, 33])]),
+            "the name only beneath": dict(popup=[r for r in popup if r[0] != "虹迹赠礼"]),
+            "免费 only beneath": dict(popup=[r for r in popup if r[0] != "免费"]),
+            "the title beneath only": dict(popup=[r for r in popup if r[0] != "商品详情"],
+                                           beneath=[*beneath, ("商品详情", [1000, 97, 111, 34])]),
+            "确认 outside the panel": dict(popup=[r for r in popup if r[0] != "确认"],
+                                         beneath=[*beneath, ("确认", [1000, 546, 72, 40])]),
+            "a price beneath": dict(beneath=[*beneath, ("¥30", [1100, 620, 49, 26])]),
+            "a purchase word beneath": dict(beneath=[*beneath, ("购买", [1100, 450, 60, 26])]),
+            "a total not 0 beneath": dict(beneath=[*beneath, ("合计30", [1100, 450, 80, 26])]),
+            "a total not 0 in the popup": dict(popup=[*[r for r in popup if r[0] != "合计0"], ("合计30", [604, 506, 80, 31])]),
+            "a second total beneath": dict(beneath=[*beneath, ("合计0", [1100, 450, 70, 26])]),
+            "a second title beneath": dict(beneath=[*beneath, ("商品详情", [1000, 97, 111, 34])]),
+            "a second 确认 beneath": dict(beneath=[*beneath, ("确认", [1100, 600, 72, 40])]),
+            "a row just over the panel's edge": dict(popup=[*[r for r in popup if r[0] != "免费"],
+                                                            ("免费", [290, 443, 63, 36])]),
+        }
+        for name, kw in cases.items():
+            with self.subTest(case=name):
+                self.assertIsNone(self.confirm(**kw))
+
+
 class ClaimableCardTests(unittest.TestCase):
     """The first claimable card seen on the phone (2026-12-07 05:10, 虹迹赠礼, the runner's stop frame, read with the
     product's nodes): the band read 「免费」 and a low-score glyph at the card's corner, the counter only as the raw

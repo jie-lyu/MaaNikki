@@ -1484,7 +1484,7 @@ class GuardedTapTests(unittest.TestCase):
         argv = ["layertap", *extra]
         args = probe.build_parser().parse_args(argv + ["--purpose", "t", "--out", "x"])
         mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
-                else "signin" if args.signin else "reward")
+                else "signin" if args.signin else "detail-close" if args.detail_close else "reward")
         spec = probe.LayerTap(mode, args.point)
         return self.run_tap(argv, spec, frames, readings)
 
@@ -1593,6 +1593,50 @@ class GuardedTapTests(unittest.TestCase):
             "a renewal offer": (dict(blocks=[row, ("续费", [600, 480, 80, 30])]), "purchase, renewal or price"),
             "a price": (dict(blocks=[row, ("¥30", [600, 480, 60, 30])]), "purchase, renewal or price"),
         }, ("点击领取今日奖励", SECRET))
+
+    # -- the weekly gift's 商品详情 popup's close mark (lead 32, 2026-12-07 05:25, one frame)
+
+    DETAIL = [("商品详情", [581, 97, 111, 34]), ("虹迹赠礼", [328, 391, 104, 33]), ("免费", [350, 443, 63, 36]),
+              ("合计0", [604, 506, 65, 31]), ("确认", [600, 546, 72, 40]), ("商城", [89, 23, 64, 36]),
+              ("虹迹赠礼", [1073, 510, 88, 28])]
+
+    def detail_popup(self, kind="unknown", rows=None, close=(1022, 96, 36, 36), nodes=None, **kw):
+        a, shop = self.actions, probe._android().shop
+        return FakeFrame(a.Screen(kind, {}, title="商城" if kind == "page" else ""),
+                         rows={shop.DETAIL_TEXT: self.DETAIL if rows is None else rows},
+                         nodes={a.MODAL_CLOSE: list(close) if close else None, **(nodes or {})}, **kw)
+
+    def test_detail_close_taps_the_popups_close_mark(self):
+        frames = [self.detail_popup(), self.detail_popup(close=(1024, 97, 36, 36))]
+        self.assertEqual(self.layertap(frames, ["--detail-close"], "detail close"), 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 1024 + 17, 97 + 17, 0)])
+        self.assertEqual(self.record["args"], {"mode": "detail-close"})
+        self.assert_no_ocr_text("商品详情", "虹迹赠礼")
+        # over the 商城 page read beneath (its title and back arrow read through the dim)
+        frames = [self.detail_popup(kind="page"), self.detail_popup(kind="page")]
+        self.assertEqual(self.layertap(frames, ["--detail-close"], "detail close over the page"), 0, self.stderr)
+
+    def test_detail_close_refused_on_either_frame(self):
+        a, dig = self.actions, probe._android().dig
+        title = "not read exactly once inside its panel"
+        detail = self.DETAIL
+        self.run_refusals(self.detail_popup, lambda frames, name: self.layertap(frames, ["--detail-close"], name), {
+            "no title": (dict(rows=detail[1:]), title),
+            "the title twice": (dict(rows=[*detail, ("商品详情", [581, 300, 111, 34])]), title),
+            "the title outside the panel": (dict(rows=[("商品详情", [1000, 97, 111, 34]), *detail[1:]]), title),
+            "no close mark": (dict(close=None), "close mark is not at its place"),
+            "the close mark elsewhere": (dict(close=(929, 177, 36, 36)), "close mark is not at its place"),
+            "the HUD": (dict(kind="hud"), "recognised as a hud"),
+            "the quit dialog": (dict(kind="quit_dialog"), "recognised as a quit_dialog"),
+            "the duplicate-login screen": (dict(kind=a.DUPLICATE_LOGIN_KIND), "recognised as a duplicate_login"),
+            "the duplicate-login header": (dict(nodes={a.DUPLICATE_LOGIN: [500, 150, 280, 40]}), "duplicate-login"),
+            "the quit title": (dict(nodes={a.QUIT_TITLE: [560, 200, 160, 40]}), "quit dialog"),
+            "the quit 取消": (dict(nodes={a.QUIT_CANCEL: [446, 483, 72, 41]}), "quit dialog"),
+            "the redeem modal": (dict(nodes={a.REDEEM_TITLE: [560, 160, 160, 40]}), "redeem modal"),
+            "a reward layer": (dict(nodes={dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "the text check failed": (dict(failed={probe._android().shop.DETAIL_TEXT}), "could not run"),
+            "a forbidden word by the mark": (dict(word=f"{SECRET}购买"), ("guard", "购买")),
+        }, ("商品详情", "虹迹赠礼", SECRET))
 
     def test_dig_confirm_over_the_dig_page_itself(self):
         # The choice modal may read over the dig page titled exactly so (and nothing else).

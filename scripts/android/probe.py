@@ -1484,9 +1484,9 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from android import actions, daily, dig, monthly, pages, redeem, signin, target, touch_point
+    from android import actions, daily, dig, monthly, pages, redeem, shop, signin, target, touch_point
     return SimpleNamespace(actions=actions, daily=daily, dig=dig, monthly=monthly, pages=pages, redeem=redeem,
-                           signin=signin, target=target, touch_point=touch_point)
+                           shop=shop, signin=signin, target=target, touch_point=touch_point)
 
 
 def guard_label(found) -> str | None:
@@ -1950,6 +1950,45 @@ def signin_row(screen, recognize) -> tuple[list[int] | None, str | None, str | N
         return None, refusal, None
     if near_uid_corner(box):
         return None, "the prompt lies at the edge of the unread UID corner", None
+    return box, None, guard_label(m.pages._forbidden_near(recognize, box))
+
+
+# The 商品详情 popup's close mark as seen on the phone (2026-12-07 05:25, one frame): ModalClose at [1022,96,36,36]
+# (0.97), right of the title 「商品详情」 [581,97,111,34] on its row.
+DETAIL_CLOSE_PLACE = (1022, 96, 36, 36)
+
+
+def detail_close(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
+    """``(target, refusal, guard)`` for the 商品详情 popup's close mark on one frame: read_screen does not take the
+    frame for the HUD, the quit dialog or the 重复登录提醒; the 重复登录提醒, the quit dialog (title or 取消), the
+    兑换奖励 modal and the reward layer are not read; 「商品详情」 is read exactly once on the whole frame, inside
+    shop.DETAIL_PANEL; ModalClose is hit within CHOICE_PLACE_TOLERANCE of DETAIL_CLOSE_PLACE. The guard: no shared
+    forbidden word near the close mark."""
+    m = _android()
+    a = m.actions
+    if screen.kind in ("hud", "quit_dialog", a.DUPLICATE_LOGIN_KIND):
+        return None, f"the frame is recognised as a {screen.kind}", None
+    seen = a.duplicate_login(recognize)
+    if seen is not False:
+        return None, "the duplicate-login stop screen is read (or its check could not run)", None
+    for node, name in ((a.QUIT_TITLE, "quit dialog"), (a.QUIT_CANCEL, "quit dialog"), (a.REDEEM_TITLE, "redeem modal")):
+        result = recognize(node)
+        if result is None or a._hit(result):
+            return None, f"part of the {name} is read (or its check could not run)", None
+    if m.dig.layer_evidence(recognize):
+        return None, "a reward layer is read on the frame (or its check could not run)", None
+    rows = m.shop.detail_rows(recognize)
+    if rows is None:
+        return None, "the whole-frame text check could not run", None
+    titles = [box for text, box in rows if text == m.shop.DETAIL_TITLE]
+    px, py, pw, ph = m.shop.DETAIL_PANEL
+    if len(titles) != 1 or not (px <= titles[0][0] and titles[0][0] + titles[0][2] <= px + pw
+                                and py <= titles[0][1] and titles[0][1] + titles[0][3] <= py + ph):
+        return None, "the detail popup's title is not read exactly once inside its panel", None
+    close = recognize(a.MODAL_CLOSE)
+    if close is None or not a._hit(close) or not _at_place(list(close.box), DETAIL_CLOSE_PLACE):
+        return None, "the popup's close mark is not at its place", None
+    box = list(close.box)
     return box, None, guard_label(m.pages._forbidden_near(recognize, box))
 
 
@@ -2516,7 +2555,7 @@ class LayerTap:
     Only kinds, the target, fixed labels and the pixel check's numbers are recorded."""
 
     command = "layertap"
-    MODES = ("dig-confirm", "reward", "realm-cancel", "signin")
+    MODES = ("dig-confirm", "reward", "realm-cancel", "signin", "detail-close")
 
     def __init__(self, mode: str, point=None):
         if mode not in self.MODES:
@@ -2545,6 +2584,8 @@ class LayerTap:
             target, refusal, guard = realm_cancel(screen, recognize)
         elif self.mode == "signin":
             target, refusal, guard = signin_row(screen, recognize)
+        elif self.mode == "detail-close":
+            target, refusal, guard = detail_close(screen, recognize)
         else:
             target, refusal, guard = dig_choice(screen, recognize)
         if refusal:
@@ -2801,7 +2842,7 @@ def cmd_pagetap(args) -> int:
 
 def cmd_layertap(args) -> int:
     mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
-            else "signin" if args.signin else "reward")
+            else "signin" if args.signin else "detail-close" if args.detail_close else "reward")
     return _guarded_command(args, LayerTap(mode, args.point))
 
 
@@ -3081,6 +3122,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="the daily sign-in screen's prompt 点击领取今日奖励 (android.signin.target: read exactly once "
                             "at its place, no other CJK text, no stop screen, dialog, layer, close mark or forbidden "
                             "word on the frame), no forbidden word near it")
+    group.add_argument("--detail-close", action="store_true",
+                       help="the weekly gift's 商品详情 popup's close mark (its title read once inside the popup's "
+                            "panel, the close mark at its place, no stop screen, quit dialog, layer or 确认 tapped), "
+                            "no forbidden word near it")
     p.add_argument("--point", type=parse_point, help="X,Y for --reward: one of the tasks' dismissal points, 600,705 "
                                                      "(redeem, the default), 800,705 (daily), 480,660 (monthly)")
     p.set_defaults(func=cmd_layertap)

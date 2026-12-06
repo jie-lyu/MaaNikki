@@ -1051,6 +1051,12 @@ DETAIL_DANGER = re.compile("[¥￥]|充值|购买|开通")
 # Where 确认's tap point may lie (x0, y0, x1, y1): the middle of the screen, clear of the bottom-left corner that may
 # show the UID and of the screen edges (upstream's PC 确认: [505,495,275,70]).
 CONFIRM_REGION = (300, 250, 980, 680)
+# The 商品详情 popup's panel (x, y, w, h), game 3.0 (2026-12-07 05:25, the first one seen on the phone, 虹迹赠礼, one
+# frame): the popup's rows lay within x 328-813, y 97-586 (商品详情, 本周限购1/1 and the description, the item counts,
+# the gift's name, 「免费」, 「合计0」, 「确认」), and the shop beneath showed through left and right of it (the left
+# rail, and the claimed card's own 「虹迹赠礼」 and 「免费」 at x 1073-1145). The popup's own texts are counted only
+# inside this panel; the danger words and every 合计 row are still checked on the whole frame (detail_refused).
+DETAIL_PANEL = (300, 85, 680, 530)
 # The card tap: on the gift's title, read exactly once; the point inside the list area right of the rail and above the
 # bottom-left corner (x >= 150, LIST_TOP < y <= CARD_TAP_BOTTOM).
 CARD_TAP_LEFT, CARD_TAP_BOTTOM = 150, 640
@@ -1157,8 +1163,9 @@ def _below(box, other) -> bool:
 
 def detail_confirm(screen, recognize, name):
     """The 确认 box of 「name」's 商品详情 read whole on this frame, else None: the screen neither the HUD nor the quit
-    dialog, no reward layer, and among all rows read on the whole frame exactly one 「商品详情」, exactly one 「name」
-    below it, exactly one 「免费」 below it, every 合计 row exactly 「合计0」 and exactly one of them, below the name,
+    dialog, no reward layer, nothing detail_refused on the whole frame, and among all rows read on the whole frame
+    exactly one 「商品详情」 (wholly inside DETAIL_PANEL), exactly one 「name」 below it and exactly one 「免费」 below
+    it among the rows wholly inside DETAIL_PANEL (the shop beneath shows both too), every 合计 row exactly 「合计0」 and exactly one of them, below the name,
     exactly one row holding 确认 and it exactly 「确认」, below the total, its centre inside CONFIRM_REGION, and no
     DETAIL_DANGER word on any row."""
     from android import mailbox
@@ -1167,12 +1174,17 @@ def detail_confirm(screen, recognize, name):
     rows = detail_rows(recognize)
     if not rows or detail_refused(recognize):
         return None
+    px, py, pw, ph = DETAIL_PANEL
+
+    def in_panel(box):
+        return px <= box[0] and box[0] + box[2] <= px + pw and py <= box[1] and box[1] + box[3] <= py + ph
     titles = [box for text, box in rows if text == DETAIL_TITLE]
-    if len(titles) != 1:
+    if len(titles) != 1 or not in_panel(titles[0]):
         return None
     title = titles[0]
-    names = [box for text, box in rows if text == name and _below(box, title)]
-    frees = [box for text, box in rows if text == FREE_LABEL and _below(box, title)]
+    # Only the gift's name and 「免费」 also show on the shop beneath: those two are counted inside the panel.
+    names = [box for text, box in rows if text == name and _below(box, title) and in_panel(box)]
+    frees = [box for text, box in rows if text == FREE_LABEL and _below(box, title) and in_panel(box)]
     totals = [(text, box) for text, box in rows if text.startswith("合计")]
     confirms = [(text, box) for text, box in rows if CONFIRM_LABEL in text]
     if len(names) != 1 or len(frees) != 1 or len(totals) != 1 or len(confirms) != 1:
