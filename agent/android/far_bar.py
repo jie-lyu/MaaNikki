@@ -103,6 +103,8 @@ def refresh(rt, now=None) -> bool:
     except OSError:
         return False  # not written: a later run on another map refuses as without a record
     rt.android_far_written = (entry, now)
+    if not getattr(rt, "android_glyph_written", False):
+        note_glyph(rt, getattr(rt, "android_bar_glyph", None), now)  # the run's own exact-read glyph, same name only
     return True
 
 
@@ -154,6 +156,85 @@ def unknown_map_bar(rt):
     if record is None or record[2] == STARSEA_MAP:
         return None
     return record[0], record[1]
+
+
+# The quest name's stored glyph (the 2026-12-07 screen rule's fallback, move.settle_start): written beside the record
+# only by a run that started with move.START_EXACT exact reads of the record's own name (move.BarGlyph source "run"),
+# its pixels only (the name's bright glyph pixels, the rest pure green; nothing of either UID area: the window lies in
+# the quest tracker). Used only while the record is valid (recorded: same account, not expired, not future-dated) and
+# names the same quest, and the glyph itself is at most EXPIRY_DAYS old: it expires and is voided with the record.
+GLYPH_NAME = "far_quest_bar_glyph.json"
+GLYPH_IMAGE = "far_quest_bar_glyph.png"
+
+
+def note_glyph(rt, ref, now=None) -> bool:
+    """Store ``ref`` (move.BarGlyph built from this run's exact reads) when the account's valid record names the same
+    quest. True when written."""
+    if ref is None or getattr(ref, "source", None) != "run":
+        return False
+    record = recorded(rt, now)
+    key, path = _path(rt)
+    if record is None or path is None or record[0] != ref.name:
+        return False
+    import cv2
+    import numpy as np
+    image = ref.median.copy()
+    image[~ref.mask] = (0, 255, 0)
+    clash = ref.mask & np.all(image == np.array((0, 255, 0), np.uint8), axis=2)
+    image[clash, 1] = 254
+    ok, data = cv2.imencode(".png", image)
+    if not ok:
+        return False
+    now = now or _now()
+    from file_io import write_json
+    try:
+        (path.parent / GLYPH_IMAGE).write_bytes(data.tobytes())
+        write_json(path.parent / GLYPH_NAME, {"schema_version": 1, "scope": "android_game_account", "account": key,
+                                              "name": ref.name, "lines": list(ref.lines),
+                                              "origin": [int(v) for v in ref.origin],
+                                              "last": [int(v) for v in ref.last],
+                                              "at": now.isoformat(timespec="seconds")})
+    except OSError:
+        return False
+    rt.android_glyph_written = True
+    return True
+
+
+def stored_glyph(rt, now=None):
+    """The account's stored glyph (move.BarGlyph, source "record") while the record is valid and names the same quest
+    and the glyph is at most EXPIRY_DAYS old; None otherwise (anything missing or unreadable)."""
+    record = recorded(rt, now)
+    key, path = _path(rt)
+    if record is None or path is None:
+        return None
+    try:
+        data = json.loads((path.parent / GLYPH_NAME).read_text(encoding="utf-8-sig"))
+        at = datetime.fromisoformat(data["at"])
+        name, lines, origin, last = data["name"], data["lines"], data["origin"], data["last"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    now = now or _now()
+    if not (data.get("schema_version") == 1 and data.get("account") == key and name == record[0]
+            and isinstance(lines, list) and lines and "".join(map(str, lines)) == name
+            and isinstance(origin, list) and len(origin) == 2 and isinstance(last, list) and len(last) == 4
+            and at.tzinfo is not None) \
+            or at > now + timedelta(seconds=FUTURE_SLACK_S) or now - at > timedelta(days=EXPIRY_DAYS):
+        return None
+    import cv2
+    import numpy as np
+    try:
+        raw = np.fromfile(str(path.parent / GLYPH_IMAGE), dtype=np.uint8)
+    except OSError:
+        return None
+    image = cv2.imdecode(raw, cv2.IMREAD_COLOR) if raw.size else None
+    if image is None:
+        return None
+    mask = ~np.all(image == np.array((0, 255, 0), np.uint8), axis=2)
+    from android.move import GLYPH_MIN_PX, BarGlyph
+    if int(mask.sum()) < GLYPH_MIN_PX:
+        return None
+    return BarGlyph(name, tuple(map(str, lines)), (int(origin[0]), int(origin[1])), image, mask,
+                    tuple(int(v) for v in last), "record")
 
 
 # Game 3.0's 西西亚 map: upstream names its regions in agent/map_mask/service.py (UNSUPPORTED_REGIONS["cicia"], copied

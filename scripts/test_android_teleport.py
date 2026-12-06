@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import numpy as np  # noqa: E402
 
-from android import account, actions, crystal_route, move, pages, teleport, teleport_look  # noqa: E402
+from android import account, actions, crystal_route, move, pages, teleport, teleport_look, walk_hud  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android.teleport import Card, Pose, Stop  # noqa: E402
 
@@ -301,6 +301,7 @@ PROMPT_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="prompt")  # the s
 TRACKER_PROMPT_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="tracker prompt")
 MISREAD_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="misread")
 TEXT_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="text")  # text beyond the HUD, of the text class
+TRANSITION_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="transition")  # the HUD not fully exposed
 LOADING = Screen("unknown", reason="认不出当前画面")
 
 
@@ -350,6 +351,8 @@ def stub_classify(screen, recognize, frame=None):
     if screen.reason == "text":  # classify's text-class "other" (Verdict.text set)
         return move.Verdict("other", "大世界以外的文字（可能是提示、横幅、任务或交互按钮）", ("登上鸣鸣列车",), (),
                             text=(("直亮", [353, 187, 25, 18]),))
+    if screen.reason == "transition":  # the HUD not fully exposed (the 2026-12-07 rule)
+        return move.Verdict(move.TRANSITION, move.HUD_HIDDEN + "（duck）", ("登上鸣鸣列车",), ())
     if screen.reason == "tracker prompt":  # a tracker reading 点击继续 (the walker refuses it)
         return move.Verdict("hud", "", ("点击继续",), (), False)
     return move.Verdict("hud", "", ("登上鸣鸣列车",), (), True)
@@ -443,9 +446,9 @@ class Game:
                                      all_results=[banner])
             # (stub_classify refuses it as text beyond the HUD, as the real classify does)
             return PROMPT_HUD, frame, lambda node, override=None: result if node == move.SCREEN_TEXT else MISS
-        if where in ("hud", "prompt", "tracker prompt", "misread", "text"):
+        if where in ("hud", "prompt", "tracker prompt", "misread", "text", "transition"):
             return {"hud": HUD, "prompt": PROMPT_HUD, "tracker prompt": TRACKER_PROMPT_HUD,
-                    "misread": MISREAD_HUD, "text": TEXT_HUD}[where], frame, \
+                    "misread": MISREAD_HUD, "text": TEXT_HUD, "transition": TRANSITION_HUD}[where], frame, \
                 lambda node, override=None: MISS
         if where in ("loading", "loading text", "loading prompt"):
             return LOADING, frame, self.recognize_for(where)
@@ -562,12 +565,24 @@ class HudIo:
 READER = SimpleNamespace(present=lambda frame: True)
 
 
+_missing = walk_hud.missing
+
+
+def _fake_missing(frame, **options):
+    """The fake frames carry no pixels: the HUD's pixel check passes on them (real images go through walk_hud)."""
+    return _missing(frame, **options) if hasattr(frame, "shape") else tuple(getattr(frame, "hidden", ()))
+
+
+walk_hud.missing = _fake_missing
+
+
 def scripted_rt(game):
     rt = SimpleNamespace(stopped=False, logs=[], _frame_still_valid=Mock(return_value=True),
                          pause=Mock(return_value=True),
                          diagnostic=Mock(return_value={"image_status": "saved"}), TOUCH_KEY_ATTEMPTS=3, action=game.action,
                          _recognizer_on=lambda frame: (lambda node, override=None: MISS))
     rt.log = lambda text, detail=False: rt.logs.append(text)
+    rt.android_bar_glyph = object()  # the start burst's glyph reference: inert on frames without pixels
     return rt
 
 
@@ -1206,44 +1221,32 @@ class TeleportFlowTests(unittest.TestCase):
                     teleporter(rt).leave()
                 self.assertEqual(caught.exception.frames[0].where, after[0])
 
-    def test_text_class_frames_after_the_map_are_captured_again(self):
-        # orchestrator 12-06 19:1x, 19:4x, 20:0x; Codex p7-float-u3-r1 finding 1: the walk's text-class rule on the
-        # first HUD frames after the map (19:10, one OCR flicker on the shortcut bar stopped the tree walk there):
-        # each such frame saved and never decided on, up to TEXT_RECAPTURES more, each judged on its own
-        for after in (["misread", "hud"], ["misread", "misread", "hud"], ["text", "misread", "hud"]):
-            with self.subTest(after=after):
-                game = Game(where="map")
-                game.after_back = after
-                rt = scripted_rt(game)
-                with patched(game):
-                    look = teleporter(rt).leave()
-                self.assertEqual(look.frame.where, "hud")
-                self.assertEqual(rt.diagnostic.call_count, len(after) - 1)
-                self.assertEqual([call.kwargs["image"].where for call in rt.diagnostic.call_args_list], after[:-1])
-                self.assertEqual(game.taps, ["back"])
-        # the third text-class frame stops on itself; a structural reason after a re-capture stops at once
-        for after, at in ((["misread", "text", "misread", "hud"], 2), (["misread", "prompt", "hud"], 1)):
-            with self.subTest(after=after):
-                game = Game(where="map")
-                game.after_back = after
-                rt = scripted_rt(game)
-                with patched(game), self.assertRaises(Stop) as caught:
-                    teleporter(rt).leave()
-                self.assertEqual(caught.exception.frames[0].where, after[at])
-                self.assertEqual(game.taps, ["back"])
-                if at == 2:  # the third text-class frame's reading is kept (orchestrator 12-06 21:3x)
-                    last = rt.diagnostic.call_args_list[-1]
-                    self.assertEqual((last.args[0], last.kwargs["image"].where, last.kwargs["details"]["kind"]),
-                                     ("android_map_leave_stop", "misread", "misread"))
-                    self.assertEqual(rt.diagnostic.call_args_list[1].kwargs["details"]["text"],
-                                     [["直亮", [353, 187, 25, 18]]])
-        # a re-capture whose frame was not saved stops
-        game = Game(where="map")
-        game.after_back = ["misread", "hud"]
+    def test_the_map_opening_tap_starts_with_three_frames_without_a_glyph_reference(self):
+        game = Game()
         rt = scripted_rt(game)
-        rt.diagnostic.return_value = {"image_status": "failed"}
-        with patched(game), self.assertRaises(Stop):
+        del rt.android_bar_glyph  # the run's start: the fake frames carry no pixels, so no reference can be built
+        io = HudIo()
+        with patched(game), self.assertRaises(Stop) as caught:
+            teleporter(rt, io=io).open_map()
+        self.assertIn(move.START_NOT_EXACT, str(caught.exception))
+        self.assertEqual((len(io.frames), game.taps), (move.START_FRAMES, []))
+
+    def test_a_transition_after_the_map_is_waited_through_then_stops(self):
+        # the 2026-12-07 rule: a HUD frame not fully exposed (the duck fading in after the map) is never decided on;
+        # waited through up to move.HUD_WAIT_S in a row (it replaces the text-class re-captures of 12-06)
+        game = Game(where="map")
+        game.after_back = ["transition", "transition", "hud"]
+        rt = scripted_rt(game)
+        with patched(game):
+            look = teleporter(rt).leave()
+        self.assertEqual((look.frame.where, game.taps, rt.diagnostic.call_count), ("hud", ["back"], 0))
+        game = Game(where="map")
+        game.after_back = ["transition"] * 80
+        rt = scripted_rt(game)
+        with patched(game), self.assertRaises(Stop) as caught:
             teleporter(rt).leave()
+        self.assertIn("没有完整露出", str(caught.exception))
+        self.assertEqual(game.taps, ["back"])
 
     def test_the_card_needs_two_agreeing_frames_and_stops_when_unreadable(self):
         for card, kind in ((NOT_RUNG, "not_rung"), (("1/3", "5/30", "9/100"), "rung")):
@@ -1693,6 +1696,7 @@ class BellTests(unittest.TestCase):
         rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), TOUCH_KEY_ATTEMPTS=3,
                              _frame_still_valid=Mock(side_effect=valid or (lambda frame: True)))
         rt.log = lambda text, detail=False: rt.logs.append(text)
+        rt.android_bar_glyph = object()  # the start burst's glyph reference: inert on frames without pixels
         rt._recognizer_on = lambda frame: (lambda node, override=None: hit(list(bell_box))
                                            if node == teleport.HUD_BELL and bell_box else MISS)
         reader = Mock()
@@ -1747,6 +1751,22 @@ class BellTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(calls, [([616, 613], 4.0, 1)])  # the confirming (second, latest) frame
         self.assertEqual((states, final), (["pressing"], "pressed"))
+
+    def test_the_bell_itself_must_be_exposed_for_its_press(self):
+        # the 2026-12-07 rule: the bell's own template (walk_hud.BELL) is required for a bell press only
+        with patch.object(walk_hud, "missing", lambda frame, bell=False, **k: ("bell",) if bell else ()):
+            _result, calls, error, _states, final = self.ring()
+        self.assertIsInstance(error, Stop)
+        self.assertIn("铃铛按钮没有完整露出", str(error))
+        self.assertEqual((calls, final), ([], None))
+
+    def test_a_transition_on_a_frame_of_the_pair_waits_then_stops(self):
+        result, calls, error, _states, _final = self.ring(kinds=["hud", move.TRANSITION, "hud", "hud"])
+        self.assertEqual((result, error, len(calls)), (True, None, 1))
+        _result, calls, error, _states, _final = self.ring(kinds=["hud"] + [move.TRANSITION, "hud"] * 40)
+        self.assertIsInstance(error, Stop)
+        self.assertIn("没有完整露出", str(error))
+        self.assertEqual(calls, [])
 
     def test_narration_is_waited_through_and_restarts_the_pair(self):
         result, calls, _error, _states, _final = self.ring(kinds=["narration", "narration"])

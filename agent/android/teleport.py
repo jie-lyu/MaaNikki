@@ -165,6 +165,7 @@ UNKNOWN_WAIT = 20  # a frame with nothing recognised but text (not a known loadi
 HUD_SETTLE_S = 5.0  # a touch on the HUD waits this long for a clean frame (a remark going, the distance read)
 MAX_COLLAPSES = 3
 STEP = .4
+TRANSITION_GAP_S = 3.0  # hud_verdict: transition frames further apart than this are not one row
 
 
 class Stop(Exception):
@@ -644,12 +645,15 @@ def minimap_disc():
 
 
 def prompt_clear(obs, centre, radius, *, contact=None) -> bool:
-    """No interaction prompt of a "hud_prompt" frame within move.CONTROL_CLEAR_PX of a target drawn as a disc of
-    ``radius`` around ``centre`` (move.clear_of: the walker's rule for its own controls); with ``contact`` (the name
-    of the gesture's control: "bell"), no text the noise filters dropped there either beyond the
-    HUD's own readings (move.fragments_clear, as move.contacts_clear)."""
+    """No interaction prompt of a "hud_prompt" frame and no world text the screen rule let through (move.classify's
+    Verdict.world: counted rows beyond the HUD regions, which the old rule stopped on anywhere) within
+    move.CONTROL_CLEAR_PX of a target drawn as a disc of ``radius`` around ``centre`` (move.clear_of: the walker's
+    rule for its own controls); with ``contact`` (the name of the gesture's control: "bell"), nothing readable there
+    at all beyond the HUD's own text (move.fragments_clear over Verdict.fragments, as move.contacts_clear)."""
     from android.move import clear_of, fragments_clear
-    if not all(clear_of(extent, centre, radius) for extent in (*obs.prompts, *getattr(obs, "world_labels", ()))):
+    world = tuple((b[0], b[1], b[0] + b[2], b[1] + b[3]) for _text, b in getattr(obs, "world", ()) or ())
+    if not all(clear_of(extent, centre, radius)
+               for extent in (*obs.prompts, *getattr(obs, "world_labels", ()), *world)):
         return False
     return contact is None or fragments_clear(getattr(obs, "fragments", ()), [(centre, radius)])
 
@@ -657,11 +661,8 @@ def prompt_clear(obs, centre, radius, *, contact=None) -> bool:
 def observation(look, verdict):
     """A move.Observation of a Look classified by move.classify (for move.first_frame_rule on frames the map flow
     captured)."""
-    from android.move import Observation
-    return Observation(look.frame, verdict.kind, look.at, verdict.reason, regions=verdict.regions,
-                       blocks=verdict.blocks, name_only=verdict.name_only, prompts=verdict.prompts,
-                       fragments=verdict.fragments, quest_distance=verdict.quest_distance,
-                       world_labels=verdict.world_labels)
+    from android.move import observation_of
+    return observation_of(look.frame, look.at, verdict)
 
 
 def _recorded(rt, map_id, map_unknown_ok):
@@ -930,15 +931,28 @@ class Teleport:
         without input up to move.STARTUP_WAIT_S; a frame it refuses, or a prompt near the target, stops with that
         frame. ``map_unknown_ok``: move.first_frame_rule's (open_map only); ``contact``: the target is a gesture's
         control ("bell"): no dropped text near it either beyond its own icon's reading (prompt_clear). None when the run stopped."""
-        from android.move import STARTUP_WAIT_S, first_frame_rule, linked_bar
-        start = time.monotonic()
+        from android.move import MOVE_KINDS, START_FRAMES, STARTUP_WAIT_S, first_frame_rule, linked_bar, settle_start
+        start, burst = time.monotonic(), []
+
+        def rule(seen):
+            return first_frame_rule(seen, self.reader, map_id, map_unknown_ok=map_unknown_ok,
+                                    linked=linked_bar(self.rt, map_id),
+                                    recorded=_recorded(self.rt, map_id, map_unknown_ok))
         while not self.rt.stopped:
             obs = self.io.observe()
             if obs is None:
                 return None
-            verdict, reason, shape = first_frame_rule(obs, self.reader, map_id, map_unknown_ok=map_unknown_ok,
-                                                      linked=linked_bar(self.rt, map_id),
-                                                      recorded=_recorded(self.rt, map_id, map_unknown_ok))
+            judged = rule(obs)
+            # the run's start (no glyph reference of the quest bar yet): START_FRAMES frames, move.settle_start
+            if getattr(self.rt, "android_bar_glyph", None) is None and obs.kind in MOVE_KINDS:
+                burst.append((obs, judged))
+                if len(burst) < START_FRAMES:
+                    if not self.rt.pause(STEP):
+                        return None
+                    continue
+                obs, judged = settle_start(self.rt, burst, rule)
+                burst = []
+            verdict, reason, shape = judged
             if verdict == "ok" and not prompt_clear(obs, *disc, contact=contact):
                 raise Stop(f"要{what}时要点的地方旁边有交互提示，没有点", [obs.frame])
             if verdict == "ok":
@@ -1004,8 +1018,9 @@ class Teleport:
         misread included: a touch is never decided on its recapture). ``locate(obs)`` returns the target box (raising
         Stop or GuardRefusal itself). Returns ``(first, second, target)``, the target as found on the second. None
         when the run stopped."""
-        from android.move import MOVE_KINDS, NARRATION_MAX_S, later_frame_rule
+        from android.move import HUD_WAIT_S, MOVE_KINDS, NARRATION_MAX_S, TRANSITION, later_frame_rule
         start = time.monotonic()  # a far quest bar's distance history across restarts: move.bar_ledger (the io's)
+        transition_since = None
         while not self.rt.stopped:
             found = self.clean_hud(what, map_id, disc, map_unknown_ok=map_unknown_ok, contact=contact)
             if found is None:
@@ -1018,6 +1033,14 @@ class Teleport:
             verdict, reason = later_frame_rule(second, self.reader, shape)
             if verdict == "stop":
                 raise Stop(f"确认{what}时画面变了（{reason}）", [second.frame])
+            if second.kind == TRANSITION:  # the HUD not fully exposed (move.classify): the pair starts again
+                transition_since = transition_since or time.monotonic()
+                if time.monotonic() - transition_since >= HUD_WAIT_S:
+                    raise Stop(f"确认{what}时大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出，没有点", [second.frame])
+                if not self.rt.pause(STEP):
+                    return None
+                continue
+            transition_since = None
             if second.kind in ("narration", "blank"):
                 if time.monotonic() - start >= NARRATION_MAX_S:
                     raise Stop(f"确认{what}时旁白一直没有消失，没有点", [second.frame])
@@ -1317,16 +1340,29 @@ class Teleport:
         the frame, then move.first_frame_rule on 星海), ``"wait"`` for what the walker waits through; anything it refuses stops here with
         that frame (a prompt, a tracker with 点击继续, a misread before a clean frame, ...). ``verdict``: classify's
         on this very Look when the caller already has it (not classified twice)."""
-        from android.move import bar_ledger, classify, confirm_link, first_frame_rule, linked_bar
+        from android.move import (HUD_WAIT_S, TRANSITION, bar_glyph, bar_ledger, classify, confirm_link,
+                                  first_frame_rule, linked_bar, note_shadow)
         confirm_link(self.rt, map_id, look.frame, self.reader)  # the run's own teleport to map_id, its arrival
-        verdict, reason, _shape = first_frame_rule(
-            bar_ledger(self.rt, observation(look, verdict or classify(look.screen, look.recognize, look.frame))),
-            self.reader,
+        verdict = verdict or classify(look.screen, look.recognize, look.frame)
+        note_shadow(self.rt, look.frame, verdict, "hud_verdict")
+        obs = bar_ledger(self.rt, bar_glyph(self.rt, observation(look, verdict)))
+        result, reason, _shape = first_frame_rule(
+            obs, self.reader,
             map_id, map_unknown_ok=map_unknown_ok, linked=linked_bar(self.rt, map_id),
             recorded=_recorded(self.rt, map_id, map_unknown_ok))
-        if verdict == "stop":
+        if result == "stop":
             raise Stop(f"{what}大世界上{reason}", [look.frame])
-        return verdict
+        # a transition (the HUD not fully exposed) is waited through up to move.HUD_WAIT_S from its first frame in a row
+        # (a row: the previous transition frame judged here at most TRANSITION_GAP_S before this one)
+        if obs.kind == TRANSITION:
+            since, last = getattr(self, "_transition", None) or (look.at, look.at)
+            since = since if look.at - last <= TRANSITION_GAP_S else look.at
+            self._transition = (since, look.at)
+            if look.at - since >= HUD_WAIT_S:
+                raise Stop(f"{what}大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出", [look.frame])
+        else:
+            self._transition = None
+        return result
 
     def await_hud(self, what, seconds, destination=None):
         """Wait, without input, for a HUD frame the walker would start on (hud_verdict) after 传送 (``destination``:
@@ -1455,8 +1491,8 @@ class Teleport:
         """The map page left by its back arrow (one tap: the map with nothing over it on both tap frames, the arrow
         guarded by full OCR boxes). Frames of the map page and loading frames are waited through up to
         pages.LEAVE_PAGE_WAIT; the very first frame that is anything else must be a HUD the walker would start on
-        (hud_verdict on ``map_id``, with ``map_unknown_ok``; a remark is waited through, up to CLEAN_HUD_WAIT; a misread
-        is captured once more, as the walk does), else it is saved and the task stops. Returns the HUD Look; None when
+        (hud_verdict on ``map_id``, with ``map_unknown_ok``; a transition is waited through, up to move.HUD_WAIT_S in a
+        row and CLEAN_HUD_WAIT in all), else it is saved and the task stops. Returns the HUD Look; None when
         the run stopped."""
         def back(look):
             if look.state != "map" or not pages.is_exactly(look.screen, MAP_TITLE):
@@ -1468,8 +1504,7 @@ class Teleport:
             return {"target": actions._box(result)}
         if not self.send("点地图的返回箭头", back):
             return None
-        from android.move import TEXT_RECAPTURES, classify, frame_reading, text_class_start
-        start, left, recaptured = time.monotonic(), False, 0
+        start, left = time.monotonic(), False
         while not self.rt.stopped:
             look = self.capture()
             if look is None:
@@ -1477,26 +1512,7 @@ class Teleport:
             elapsed = time.monotonic() - start
             if look.state == "hud":
                 left = True
-                # the walk's text-class rule (orchestrator 12-06 19:1x, 19:4x, 20:0x; Codex p7-float-u3-r1 finding 1):
-                # a frame refused only for text (a misread, text beyond the HUD) is never decided on; it is saved with
-                # its reading and captured again, up to TEXT_RECAPTURES times, each frame judged on its own
-                verdict = classify(look.screen, look.recognize, look.frame)
-                if recaptured < TEXT_RECAPTURES and text_class_start(verdict):
-                    recaptured += 1
-                    saved = self.rt.diagnostic(
-                        "android_map_leave_recapture",
-                        f"离开地图后的大世界画面{verdict.reason or '文字没有按原样读出'}；不在这张图上做决定，重新截一张",
-                        image=look.frame, details={**frame_reading(verdict), "recaptured": recaptured})
-                    if not (isinstance(saved, dict) and saved.get("image_status") == "saved"):
-                        raise Stop("离开地图后的大世界画面不能用来决定，截图也没能保存", [look.frame])
-                    self.rt.pause(STEP)
-                    continue
-                if text_class_start(verdict):  # the third in a row: hud_verdict stops on it; what it read is kept
-                    self.rt.diagnostic("android_map_leave_stop",
-                                       f"离开地图后的大世界画面{verdict.reason or '文字没有按原样读出'}，连续三张都不能用来决定",
-                                       image=look.frame, details={**frame_reading(verdict), "recaptured": recaptured})
-                if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok,
-                                    verdict=verdict) == "ok":
+                if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok) == "ok":
                     return look
             elif look.state != "invalid":
                 waiting = not left and (look.state == "map" or (

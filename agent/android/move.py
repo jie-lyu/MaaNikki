@@ -3,26 +3,23 @@
 Every step is decided on a frame captured just before it and sent as one gesture (android.gesture.joystick_step,
 the only touch this module sends; the bell press, off by default, is the one other gesture):
 
-1. Look: capture a frame and classify it (Io.observe, classify). Move only when the frame is the open-world HUD and
-   nothing else: the HUD positively recognised (android.actions.read_screen), the frame's focus mark current and
-   no contact held when it was captured, and full-frame OCR reading no text outside the HUD's own text regions, each
-   region showing only what it may (HUD_REGIONS: the label row's labels, the 心誓 bar, the masked UID and ping, the
-   icon badges' numbers, and the quest tracker as it was on the walk's first frame). The first frame must be such a
-   clean HUD, its tracker showing a quest name and its distance, or (a quest tracked in another map, as on 星海) a
-   name alone with the distance row positively empty (name_only_tracker; on 星海 only, NAME_ONLY_MAPS), or nothing
-   is sent; later frames keep that shape and that evidence (first_frame_rule / later_frame_rule, the same rules for
-   teleport's touches on the HUD). The one exception is ambient narration: a known companion's label (AMBIENT_SPEAKERS)
-   over one short plain line in the subtitle band, no marker, no word of NARRATION_DENY: it pauses without input until
-   it goes (logged), up to NARRATION_MAX_S. The other exception is the game's interaction prompt (查看, 拾取, an NPC's
-   name): one row in the prompt column (PROMPT_COLUMN) with the shape seen on the saved frames (the label's box, the
-   hexagon icon before it, the gold line above it; prompt_verdict, by position and shape, never by its words) and
-   nothing else beyond the HUD makes the frame "hud_prompt": the walk starts and goes on as on a clean HUD (logged
-   per step), never taps the prompt (nothing in this module taps; a prompt is tapped only by a task step that names
-   the prompt it expects, on a current frame), and stops, frame saved, if a prompt lies on or next to a control the
-   walk uses (controls_clear). Anything else (a prompt-column row of another shape, a banner, a quest or interaction
-   button, an overlay glyph, a missing minimap chevron, another page, a dialog, the quit confirmation, an unrecognised
-   or dark screen) ends the walk on that first frame, saved, with nothing tapped. Only a capture that returned no
-   image is tried again, once.
+1. Look: capture a frame and classify it (Io.observe, classify). Since 2026-12-07 (the maintainer adopted the
+   replacement of the old "any text outside the known HUD stops" rule: "采用"; that rule is classify_text, kept as
+   classify's shadow and written into every step record) a step is decided only on a frame where: the open-world HUD
+   is positively recognised as present and exposed without OCR (android.actions.read_screen's "hud", the masked pixel
+   templates of android.walk_hud, the minimap's cyan chevron at its pivot; a frame failing only those is a
+   transition, waited through up to HUD_WAIT_S); no recognised blocking structure shows (read_screen's stop screens,
+   quit dialog, popup close mark, back arrow and skip banner; an overlay glyph beyond the HUD; an action word,
+   ACTION_WORDS, anywhere but the quest tracker: stop at once); nothing readable lies within the clearance of the
+   gesture's contact points (contacts_clear over the one full-frame OCR pass; text by the joystick makes the frame a
+   transition); and the quest bar keeps the walk's first frame's shape: first_frame_rule / later_frame_rule, the
+   name read by its glyph pixels against the run's reference once the run has one (bar_glyph; the run's start reads
+   START_FRAMES frames: settle_start). The first frame must show a quest name and its distance, or (a quest tracked in
+   another map, as on 星海) a name alone with the distance row positively empty (on 星海 only, NAME_ONLY_MAPS). World
+   text elsewhere (labels, narration, toasts, place banners, pickup notices, interaction prompts) is logged and
+   ignored; nothing in this module taps it. Anything else ends the walk on its frame, saved, with nothing sent. Only a
+   capture that returned no image is tried again, once; a quest-bar refusal is captured again up to TEXT_RECAPTURES
+   times.
 2. Fix: the minimap position (android.minimap). The first fix needs a caller-supplied hint inside the map (later
    the teleport point's coordinates); no hint, or a hinted match under the score floor or far from the hint, refuses
    before any input, and so does a fix outside a route's start radius (the first fix and the one that authorises the
@@ -65,6 +62,7 @@ the computed bearing within a few degrees on the device).
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import json
 import math
 import re
 import time
@@ -177,6 +175,11 @@ class Observation:
     world_labels: tuple = ()  # Verdict.world_labels
     text: tuple | None = None  # Verdict.text
     misread_rows: tuple = ()  # Verdict.misread_rows
+    shadow: dict | None = None  # Verdict.shadow: the old rule's verdict on the same OCR pass
+    world: tuple = ()  # Verdict.world: world text beyond the HUD, logged and ignored
+    tracker_rows: tuple = ()  # Verdict.tracker_rows
+    raw: tuple = ()  # Verdict.raw
+    glyph: dict | None = None  # bar_glyph's reading of the quest bar's name pixels (diagnostics)
 
     def __post_init__(self):
         if self.captured is None:
@@ -394,7 +397,11 @@ class Walker:
                       "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
                       "angle": round(angle, 1), "seconds": round(seconds, 3), "jump_at": jump_at,
                       "expected": round(expected_distance(seconds), 2), "decision_age": round(age, 3),
-                      "confirmed": False, "recaptures": list(self._recaptures)}
+                      "confirmed": False, "recaptures": list(self._recaptures), "old": obs.shadow}
+            if obs.world:
+                record["world"] = [list(row) for row in obs.world]  # world text, logged and ignored
+            if obs.glyph:
+                record["glyph"] = obs.glyph
             self._recaptures = []
             if obs.prompts:
                 record["prompts"] = [list(extent) for extent in obs.prompts]
@@ -506,9 +513,14 @@ class Walker:
         distance row is positively empty (Observation.name_only: a quest tracked in another map) on NAME_ONLY_MAPS (星海,
         the map this was observed on; self.map_id, else the reader's); first_frame_rule decides. That
         shape and name are what later frames must keep showing. While an allowed ambient remark is on screen, or the
-        tracker's distance is neither read nor shown to be absent, the walk waits (STARTUP_WAIT_S, within the
-        deadline) for such a frame; anything else, or no clean frame in time, refuses with nothing sent."""
-        since, blanks, logged, retries = self.clock(), 0, False, 0
+        tracker's distance is neither read nor shown to be absent, or the HUD is not fully exposed yet (a transition),
+        the walk waits (STARTUP_WAIT_S, within the deadline) for such a frame; anything else, or no clean frame in
+        time, refuses with nothing sent. While the run has no glyph reference of the quest bar yet, the start reads
+        START_FRAMES open-world frames and settles on them (settle_start: at least START_EXACT exact reads, or the
+        account's stored glyph); its last frame, judged again with the name read by pixels, is the one decided on."""
+        since, blanks, logged = self.clock(), 0, False
+        rt = getattr(self.io, "rt", None)
+        burst = []
         while True:
             self._check_stop()
             obs = self.io.observe()
@@ -520,15 +532,20 @@ class Walker:
                     self._fail("refused", "连续两次没有拿到可用的截图，没有开始移动", obs)
                 self._pause(POLL_S, obs)
                 continue
-            verdict, reason, shape = first_frame_rule(obs, self.reader, self.map_id,
-                                                      linked=linked_bar(getattr(self.io, "rt", None), self.map_id))
-            if verdict == "stop":
-                if text_class_start(obs) and retries < TEXT_RECAPTURES:  # text class: never decided on (risk 411)
-                    retries += self._text_recapture(obs, reason, "misread" if obs.kind == "misread" else "outside",
-                                                    frame_reading(obs))
+
+            def rule(seen):
+                return first_frame_rule(seen, self.reader, self.map_id, linked=linked_bar(rt, self.map_id))
+            judged = rule(obs)
+            if rt is not None and getattr(rt, "android_bar_glyph", None) is None and obs.kind in MOVE_KINDS:
+                burst.append((obs, judged))
+                if len(burst) < START_FRAMES:
+                    self._pause(POLL_S, obs)
                     continue
-                self._fail("refused", reason, obs, details={**frame_reading(obs), "recaptured": retries}
-                           if text_class_start(obs) else ({"recaptured": retries} if retries else None))
+                obs, judged = settle_start(rt, burst, rule)
+                burst = []
+            verdict, reason, shape = judged
+            if verdict == "stop":
+                self._fail("refused", reason, obs, details={"glyph": obs.glyph} if obs.glyph else None)
             if verdict == "ok":
                 self._regions, self._blocks, self._name_only = shape.name, shape.blocks, shape.name_only
                 self._lines = shape.lines
@@ -540,11 +557,11 @@ class Walker:
                 if shape.name_only:
                     self.io.log("任务栏只显示任务名、没有距离（追踪的任务不在这张地图），之后每张图都要保持这样。")
                 return self._moving_on(obs)
-            if obs.kind == "narration" and not logged:
+            if obs.kind == TRANSITION and not logged:
                 logged = True
-                self.io.log("开始时画面上有一行环境旁白，等它消失再走。")
+                self.io.log("开始时大世界的界面还没有完整露出，等一下再走。")
             if self.clock() - since >= STARTUP_WAIT_S:
-                self._fail("refused", "开始时一直没有等到干净的大世界画面（任务栏没有显示任务名和距离，或旁白没有消失），"
+                self._fail("refused", "开始时一直没有等到干净的大世界画面（界面没有完整露出，或任务栏没有显示任务名和距离），"
                                       "没有开始移动", obs)
             self._pause(POLL_S, obs)
 
@@ -562,9 +579,12 @@ class Walker:
                                        self._lines))
 
     def _look(self) -> Observation:
-        """A frame that is the open-world HUD and nothing else, or one with allowed narration waited through; any
-        other screen ends the walk on its first frame, saved. A failed or blank capture is tried again once."""
-        narration_since, blanks, misread, retries, distance_missed = None, 0, False, 0, False
+        """A frame a step may be decided on (classify: the HUD positively recognised and exposed, no blocking
+        structure, the joystick clear; the quest bar kept: later_frame_rule); a transition is waited through up to
+        HUD_WAIT_S from its first frame in a row; any other screen ends the walk on its first frame, saved. A failed
+        or blank capture is tried again once; a text-class refusal (the quest bar) is captured again up to
+        TEXT_RECAPTURES times."""
+        transition_since, blanks, retries, distance_missed = None, 0, 0, False
         while True:
             self._check_stop()
             obs = self.io.observe()
@@ -576,14 +596,13 @@ class Walker:
             if verdict == "stop":  # before any exception; what the frame read, for the diagnosis (no OCR text shown)
                 read = {"kind": obs.kind, "tracker": list(obs.regions), "name_only": obs.name_only,
                         "first_tracker": shape.name if shape is not None else None,
-                        "first_name_only": shape.name_only if shape is not None else None}
+                        "first_name_only": shape.name_only if shape is not None else None, "glyph": obs.glyph}
                 if reason in TEXT_CLASS_LATER and retries < TEXT_RECAPTURES:  # text class: never decided on
                     retries += self._text_recapture(obs, reason, TEXT_CLASS_LATER.index(reason), read)
                     continue
                 self._fail("screen", reason, obs, details={**read, "recaptured": retries})
-            # After a misread every frame goes by its own verdict below (Codex p7-float-u3-r1 finding 2): a stop screen
-            # stops with its own reason, a remark is waited through, a text-class frame shares the re-capture count;
-            # the step's fix must still be trustworthy (self._after_misread).
+            # After a re-capture every frame goes by its own verdict below (Codex p7-float-u3-r1 finding 2); the
+            # step's fix must still be trustworthy (self._after_misread).
             if self._bar_distance is not None and obs.kind in MOVE_KINDS and obs.quest_distance is None:
                 # The far quest bar's distance must be read on the frame of every step: one recapture, then stop.
                 if distance_missed:
@@ -595,49 +614,24 @@ class Walker:
                 continue
             if obs.quest_distance is not None and self._bar_distance is not None:
                 self._last_distance = obs.quest_distance
-            if obs.kind == "misread":
-                # Only a permanent-HUD block's string differs, its blocks where the first frame had them: an OCR
-                # misread. The frame is kept, nothing is decided on it, and one fresh frame must pass fully (its fix
-                # included: self._after_misread). Without the saved frame there is no recapture.
-                if self._blocks is None or retries >= TEXT_RECAPTURES:  # a misread is of the text class
-                    self._fail("screen", "大世界常驻界面的文字没有按原样读出，已停止所有输入", obs,
-                               details={**frame_reading(obs), "recaptured": retries})
-                misread, retries = True, retries + 1
-                self._recaptures.append("misread")
-                saved = self.io.save("android_move_misread", "大世界常驻界面的文字没有按原样读出，不在这张图上走，重新截一张",
-                                     obs.frame, {"position": self.position, "steps": len(self.steps),
-                                                 **frame_reading(obs)})
-                self._check_stop()
-                if not saved:
-                    self._fail("screen", "大世界常驻界面的文字没有按原样读出，截图也没能保存，已停止所有输入", obs)
-                self._detail("a permanent-HUD text block misread: frame saved, captured once more")
-                self._check_deadline(obs)
-                self._pause(POLL_S, obs)
-                continue
             if obs.kind in MOVE_KINDS:
-                if narration_since is not None:
-                    self.io.log("环境旁白已消失，继续移动。")
-                self._after_misread = misread or retries > 0 or distance_missed
+                if transition_since is not None:
+                    self._detail("the HUD is exposed again: moving on")
+                self._after_misread = retries > 0 or distance_missed
                 return self._moving_on(obs)
             if obs.kind == "blank":
                 blanks += 1
                 if blanks > BLANK_RETRIES:
                     self._fail("screen", "连续两次没有拿到可用的截图，已停止所有输入", obs)
-            elif obs.kind == "narration":
-                if narration_since is None:
-                    narration_since = self.clock()
-                    self.io.log("画面上有一行环境旁白，暂停移动，等它消失。")
-                elif self.clock() - narration_since >= NARRATION_MAX_S:
-                    self._fail("screen", f"环境旁白 {NARRATION_MAX_S:.0f} 秒没有消失，已停止", obs)
-            elif getattr(obs, "text", None) is not None and retries < TEXT_RECAPTURES:  # text class: captured again
-                retries += self._text_recapture(obs, f"移动时出现了{obs.reason}", "outside",
-                                                {"text": [list(row) for row in obs.text]})
-                continue
+            elif obs.kind == TRANSITION:
+                if transition_since is None:
+                    transition_since = self.clock()
+                    self._detail(f"transition ({obs.reason}): waiting up to {HUD_WAIT_S:.0f} s, nothing decided")
+                elif self.clock() - transition_since >= HUD_WAIT_S:
+                    self._fail("screen", HUD_WAIT_STOP, obs, details={"reason": obs.reason})
             else:
-                text = getattr(obs, "text", None)
                 self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs,
-                           details=None if text is None else {"text": [list(row) for row in text],
-                                                              "recaptured": retries})
+                           details={"recaptured": retries} if retries else None)
             self._check_deadline(obs)
             self._pause(POLL_S, obs)
 
@@ -773,6 +767,9 @@ class Walker:
                 self._check_start(obs, fix, *self._start)
             if self.clock() - obs.at > MAX_DECISION_AGE_S:  # the same age rule as a step: decide again
                 return (*self._refix(self._look(), fix), False)
+            from android import walk_hud  # the 2026-12-07 rule: the bell itself positively present and exposed
+            if walk_hud.BELL in walk_hud.missing(obs.frame, bell=True):
+                self._fail("screen", "铃铛按钮没有完整露出，没有按铃", obs)
             self._check_controls(obs, bell=getattr(self.io, "BELL_POINT", None))
             self._check_stop()
             try:
@@ -1273,6 +1270,12 @@ class Verdict:
     # "misread" only: the permanent-HUD blocks that did not read as themselves, (region, text, box), for the
     # diagnostics; a block in the UID corner is listed by its box only, its text never kept (orchestrator 12-06 21:3x)
     misread_rows: tuple = ()
+    # classify only: the old rule's verdict on the same OCR pass (classify_text and the joystick clearance it used):
+    # {"kind", "reason", "accept", "text_class"}; written into every step record, a disagreement saved (note_shadow)
+    shadow: dict | None = None
+    world: tuple = ()  # classify only: (text, box) rows beyond the HUD regions, never the UID corner's (logged)
+    tracker_rows: tuple = ()  # Rows.tracker_rows: ((entry, box), ...) top to bottom, entry as in regions
+    raw: tuple = ()  # Rows.raw: every OCR row with a box, at any score (bar_glyph's distance-row evidence)
 
 
 def _inside(box, region) -> bool:
@@ -1335,6 +1338,8 @@ class Rows:
     world_labels: tuple = ()  # [(text, box)] world labels (world_label) outside the HUD regions and prompt column
     pickups: tuple = ()  # [(text, box)] pickup notices (pickup_notice)
     misread_rows: tuple = ()  # (region, text, box) of the misread blocks; the UID corner's without its text
+    tracker_rows: tuple = ()  # ((entry, box), ...): the tracker region's counted rows, top to bottom
+    hud_own: tuple = ()  # boxes (the raw rows' own objects) of the rows read as a HUD region's own text in its form
 
 
 def read_rows(result) -> Rows:
@@ -1343,7 +1348,7 @@ def read_rows(result) -> Rows:
     not in its exact form; Walker gives such a frame one recapture when nothing else differs from the first frame)."""
     from android import actions, pages
     outside, tracker, blocks, labels, covered, misread, raw, column, dropped = [], [], [], 0, 0, 0, [], [], []
-    world, pickups, misread_rows = [], [], []
+    world, pickups, misread_rows, own = [], [], [], []
     read_labels, uid_read, foreign_uid = set(), False, 0
     if result is not None and actions._hit(result):
         for row in pages._rows(result):
@@ -1392,18 +1397,22 @@ def read_rows(result) -> Rows:
             badge = region == "labels" and shop_badge(squashed, box)
             blocks.append((region, box[0], box[0] + box[2], cy, ping or badge))  # transient blocks: ping, badge
             if badge:
+                own.append(box)
                 continue  # never a label, never covering one
             span = label_span(text, box) if region == "labels" else None
             if span is not None:
                 labels += span[1] - span[0] + 1
                 read_labels.update(range(span[0], span[1] + 1))
+                own.append(box)
             elif region == "uid" and UID_FORM.fullmatch(text.strip()):
                 if uid_read or not in_uid_slot(box):  # one UID, in its slot (account review round 2, finding 7)
                     foreign_uid += 1
+                else:
+                    own.append(box)
                 uid_read = True
             elif (region == "hearts" and (HEARTS_FORM.fullmatch(squashed) or hearts_bar(squashed, box))) \
                     or (region == "uid" and ping):
-                pass  # a ping only at its place
+                own.append(box)  # a ping only at its place
             else:
                 misread += 1
                 misread_rows.append((region, "" if region == "uid" else text, list(box)))
@@ -1418,7 +1427,8 @@ def read_rows(result) -> Rows:
     # its two rows stay separate (bar_last marks the shape; joined only under a same-run linkage, first_frame_rule)
     return Rows(outside, regions, labels + covered, tuple(sorted(blocks)), misread, tuple(raw), tuple(column),
                 merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None,
-                wrapped[1] if wrapped else None, tuple(world), tuple(pickups), tuple(misread_rows))
+                wrapped[1] if wrapped else None, tuple(world), tuple(pickups), tuple(misread_rows),
+                tuple((row[2], row[3]) for row in tracker), tuple(own) + tuple(row[3] for row in tracker))
 
 
 def _bar_covered(tracker, raw) -> bool:
@@ -1690,13 +1700,6 @@ def _slots():
 HUD_SLOTS = _slots()  # (region, x0, x1, cy, False): where the permanent text always is on the saved frames
 
 
-def same_blocks(blocks, first) -> bool:
-    """No block of ``blocks`` is new against ``first`` (the walk's first frame) and the fixed HUD_SLOTS: each
-    overlaps one of them in the same region and row (real overlap: the half-open x ranges [x0, x1) share at least one
-    pixel; see BLOCK_PX), or is the ping at its place."""
-    allowed = tuple(first) + HUD_SLOTS
-    return all(ping or any(region == r and x0 < fx1 and fx0 < x1 and abs(y - fy) <= BLOCK_PX
-                           for r, fx0, fx1, fy, _ping in allowed) for region, x0, x1, y, ping in blocks)
 
 
 # ---- the walk's screen rules, shared with every touch decided on the open world (android.teleport) ----
@@ -1744,6 +1747,8 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
     fixed text."""
     if obs.kind == "blank":
         return "wait", "没有拿到截图", None
+    if obs.kind == TRANSITION:  # the HUD not fully exposed yet (classify): waited through, never decided on
+        return "wait", obs.reason or HUD_HIDDEN, None
     if obs.kind == "misread":  # no layout to compare with yet: a misread at the start is never waited through
         return "stop", "开始时大世界常驻界面的文字没有按原样读出，没有开始移动", None
     if obs.kind not in (*MOVE_KINDS, "narration"):
@@ -1787,30 +1792,15 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
 
 TRACKER_CHANGED = "大世界界面上的任务栏文字变了（可能出现了新的提示或任务），已停止所有输入"
 NAME_ONLY_LOST = "任务栏距离那一行不能再确认是空的（追踪的任务可能出现在这张地图上），已停止所有输入"
-NEW_HUD_BLOCK = "大世界常驻界面上出现了开始时没有的文字块，已停止所有输入"
 # later_frame_rule's reasons of the text class (orchestrator 12-06 19:4x): the walk captures once more before stopping
-TEXT_CLASS_LATER = (TRACKER_CHANGED, NAME_ONLY_LOST, NEW_HUD_BLOCK)
+TEXT_CLASS_LATER = (TRACKER_CHANGED, NAME_ONLY_LOST)
 # Re-captures in a row for text-class reasons before the walk stops (orchestrator 12-06 20:0x: three frames in all; at
 # 19:54 by the tree the bar read empty, then without its first character, on two frames running)
 TEXT_RECAPTURES = 2
 
 
-def frame_reading(obs) -> dict:
-    """What a frame refused for a text-class reason read, for its saved diagnostic (orchestrator 12-06 21:3x): its
-    kind, the rows beyond the HUD (Verdict.text: never the UID corner's) and the misread blocks (Verdict.misread_rows:
-    the UID corner's by box only)."""
-    return {"kind": obs.kind, "text": [list(row) for row in getattr(obs, "text", None) or ()],
-            "misread": [list(row) for row in getattr(obs, "misread_rows", None) or ()]}
 
 
-def text_class_start(obs) -> bool:
-    """Whether first_frame_rule refused ``obs`` (an Observation or a Verdict) for a text-class reason only: a misread,
-    or a frame classify judged "other" for text (Verdict.text not None). Such a frame is captured again, up to
-    TEXT_RECAPTURES times, at the walk's start and on the first HUD frame after leaving the map (Codex p7-float-u3-r1
-    finding 1), never before the minimap tap; structural reasons (stop screens, tap markers, a UID-shaped block, a
-    page) never are."""
-    return obs.kind == "misread" or (obs.kind not in (*MOVE_KINDS, "narration")
-                                     and getattr(obs, "text", None) is not None)
 
 
 def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recapture=False):
@@ -1833,8 +1823,6 @@ def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recaptu
         return "stop", TRACKER_CHANGED
     if shape is not None and shape.name_only and obs.kind in MOVE_KINDS and not obs.name_only:
         return "stop", NAME_ONLY_LOST
-    if shape is not None and shape.blocks is not None and not same_blocks(obs.blocks, shape.blocks):
-        return "stop", NEW_HUD_BLOCK
     if shape is not None and shape.distance is not None:
         metres = getattr(obs, "quest_distance", None)
         last = shape.distance if last_distance is None else last_distance
@@ -1898,8 +1886,9 @@ def narration_verdict(rows) -> str:
     return ""
 
 
-def classify(screen, recognize, frame=None) -> Verdict:
-    """The Verdict for one frame, from android.actions.read_screen's ``screen`` and ``recognize`` on it: "hud"
+def classify_text(screen, recognize, frame=None) -> Verdict:
+    """The old screen rule (until 2026-12-07; since then only the shadow of classify, run on the same OCR pass).
+    The Verdict for one frame, from android.actions.read_screen's ``screen`` and ``recognize`` on it: "hud"
     when the HUD is positively recognised and no text is read outside the HUD's own text regions (each region matching
     its pattern); "hud_prompt" when the only other text is one interaction prompt in its column with the seen shape on
     ``frame`` (prompt_verdict; never without the frame); "narration" when the only such text is one ambient remark
@@ -1916,7 +1905,12 @@ def classify(screen, recognize, frame=None) -> Verdict:
     result = recognize(SCREEN_TEXT)
     if result is None:
         return Verdict("other", "画面（画面文字的检查没能完成）")
-    rows = read_rows(result)
+    return text_verdict(read_rows(result), frame)
+
+
+def text_verdict(rows, frame=None) -> Verdict:
+    """classify_text's decision on a "hud" frame's full-frame OCR rows (read_rows), the old rule's part after
+    read_screen."""
     regions, blocks = rows.regions, rows.blocks
     if rows.labels < MIN_LABELS:  # positive evidence from this pass itself, not only read_screen's label check
         return Verdict("other", "画面（全画面文字里没有在原位读到大世界的快捷栏）", regions, blocks, text=())
@@ -1954,6 +1948,321 @@ def classify(screen, recognize, frame=None) -> Verdict:
                    rows.fragments, rows.quest_distance, labels)
 
 
+# ---- the walk's screen rule since 2026-12-07 (the maintainer: "采用", 00:55) ----
+# It replaces the reviewed guard "any text outside the known HUD stops" (move review round 1 and its later
+# narrowings; that rule is classify_text, kept as the shadow). A frame is good for a step when:
+# 1. the open-world HUD is positively recognised as present and exposed without OCR: read_screen's "hud" (the
+#    duck lit, the label row, no stop screen, quit dialog, popup close mark, back arrow or skip banner), the masked
+#    pixel templates of android.walk_hud (the duck, the three minimap-side buttons, the jump key, the five shortcut
+#    icons; the bell only for a bell press: Walker._check_controls, crystal_route) and the minimap's cyan chevron at
+#    its pivot. A frame failing only the pixels is a transition (in the air, an element fading in): waited through
+#    up to HUD_WAIT_S, never decided on;
+# 2. no recognised blocking structure: read_screen's (above), an overlay glyph (continue/tap marker) beyond the HUD
+#    regions, and an action word (ACTION_WORDS) anywhere but the quest tracker, read by the full-frame pass at any
+#    score, adjacent pieces joined (merge_fragments): stop at once, structural (never re-captured);
+# 3. nothing readable within the clearance of the gesture's contact points (contacts_clear: the joystick ring; the
+#    jump key when the step jumps; the bell point for a bell press; teleport.prompt_clear for the map flow's taps):
+#    the OCR pass is the walk's one full-frame pass (SCREEN_TEXT): every row it returned with a box, at any score,
+#    adjacent ones merged (Verdict.fragments), except the rows read as a HUD region's own text in its form (the label
+#    row's labels in place, the 心誓 bar, the UID in its slot, the ping, the 2ND badge, the quest tracker's rows:
+#    Rows.hud_own) and, as before, the 心誓 bar's dropped pieces and the HUD icons' own readings (fragments_clear);
+#    plus an interaction prompt's drawn extent. Text there on the joystick (the contact of every step) makes the
+#    frame a transition (a pickup notice fades); the jump key's and the bell's are checked before the gesture
+#    (Walker._check_controls: stop);
+# 4. the quest bar: first_frame_rule / later_frame_rule as before, the name read by its glyph pixels against the
+#    run's reference once the run has one (bar_glyph, establish_glyph).
+# World text elsewhere (labels such as 点亮, narration, toasts, place banners, pickup notices, interaction prompts)
+# is logged (Verdict.world) and ignored.
+ACTION_WORDS = ("点击", "点按", "继续", "跳过", "领取", "确认", "选择", "对话", "开始", "完成")
+ACTION_REASON = "画面上有要人点的文字（点击、继续、跳过、领取、确认一类）"
+TRANSITION = "transition"
+HUD_WAIT_S = 5.0  # a transition is waited through this long (from its first frame in a row), then the walk stops
+HUD_HIDDEN = "大世界的界面没有完整露出"
+# The full-frame pass is seen working on the frame itself when it reads at least this many of the label row's labels
+# in place (Rows.read_labels): nothing read near a contact means something only from a pass that reads. The old rule
+# needed MIN_LABELS (7 of 9); one is enough evidence that the pass ran on this image.
+PASS_LABELS = 1
+PASS_SILENT = "画面（全画面文字识别没有在原位读到大世界快捷栏的任何文字，不能确认触点旁边没有文字）"
+JOYSTICK_TEXT = "移动要用的摇杆旁边有文字"
+HUD_WAIT_STOP = f"大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出（可能在空中、界面正在淡入，或有东西盖住了界面），已停止所有输入"
+
+
+def _region_of(box):
+    return next((name for name, area in HUD_REGIONS if _inside(box, area)), None)
+
+
+def shadow_of(verdict) -> dict:
+    """The old rule's verdict for the step records: its kind and reason, and whether it would have let a step be
+    decided (a move kind with the joystick clear by its own fragments, as Walker._check_controls judged it), and
+    whether its refusal was of the text class (re-captured, never decided on)."""
+    accept = verdict.kind in MOVE_KINDS and contacts_clear(verdict)
+    return {"kind": verdict.kind, "reason": verdict.reason, "accept": bool(accept),
+            "text_class": verdict.text is not None}  # the old rule would have captured again (12-06 19:4x)
+
+
+def classify(screen, recognize, frame=None) -> Verdict:
+    """The walk's screen rule (see the note above): "hud" / "hud_prompt" (a step may be decided on it; hud_prompt:
+    an interaction prompt of the seen shape, its extent in ``prompts``), "transition" (wait, nothing decided) or
+    "other" (stop, ``reason`` a fixed Chinese text; ``text`` is never set: no text-class re-capture comes from here).
+    The old rule (classify_text) runs on the same OCR pass; its verdict is ``shadow``. ``frame``: the image OCR read
+    (without it the HUD cannot be recognised: a transition)."""
+    from android import actions, pages, walk_hud
+    from android.minimap import chevron_at_pivot
+    if screen.kind == actions.DUPLICATE_LOGIN_KIND:
+        verdict = Verdict("other", screen.reason)
+        return replace(verdict, shadow=shadow_of(verdict))
+    if screen.kind != "hud":
+        what = pages.SCREEN_KINDS.get(screen.kind, "认不出的画面")
+        verdict = Verdict("other", f"{what}（{screen.reason}）" if screen.reason else what)
+        return replace(verdict, shadow=shadow_of(verdict))
+    result = recognize(SCREEN_TEXT)
+    if result is None:
+        verdict = Verdict("other", "画面（画面文字的检查没能完成）")
+        return replace(verdict, shadow=shadow_of(verdict))
+    rows = read_rows(result)
+    old = text_verdict(rows, frame)
+    if len(rows.read_labels) < PASS_LABELS:  # the pass itself must be seen working: clause 3 rests on what it read
+        return Verdict("other", PASS_SILENT, rows.regions, rows.blocks, shadow=shadow_of(old))
+    beyond = [(text, box) for text, box in rows.raw if text.strip() and _region_of(box) is None]
+    own = rows.hud_own
+    fragments = merge_fragments([(text, box) for text, box in rows.raw
+                                 if text.strip() and not any(box is mine for mine in own)])
+    common = dict(regions=rows.regions, blocks=rows.blocks, quest_distance=rows.quest_distance,
+                  shadow=shadow_of(old), world=shown_rows(beyond), tracker_rows=rows.tracker_rows, raw=rows.raw,
+                  fragments=fragments)
+    if any(_glyph(text) and _region_of(box) is None for text, box in rows.outside):
+        return Verdict("other", GLYPH_REASON, **common)
+    tracker = dict(HUD_REGIONS)["tracker"]
+    words = merge_fragments([(text, box) for text, box in rows.raw if text.strip() and not _inside(box, tracker)])
+    if any(word in text for _extent, text in words for word in ACTION_WORDS):
+        return Verdict("other", ACTION_REASON, **common)
+    hidden = walk_hud.missing(frame) if _usable(frame) else ("frame",)
+    if not hidden and not chevron_at_pivot(frame):
+        hidden = ("minimap",)
+    if hidden:
+        return Verdict(TRANSITION, f"{HUD_HIDDEN}（{'、'.join(hidden)}）", **common)
+    prompts = ()
+    if rows.column:
+        why, found = prompt_verdict(rows.column, frame)
+        prompts = () if why else found  # another shape: world text, judged by its rows near the contacts only
+    verdict = Verdict("hud_prompt" if prompts else "hud", "", name_only=name_only_tracker(rows, frame),
+                      prompts=prompts, **common)
+    if not contacts_clear(verdict):
+        return replace(verdict, kind=TRANSITION, reason=JOYSTICK_TEXT, prompts=prompts)
+    return verdict
+
+
+def note_shadow(rt, frame, verdict, where) -> None:
+    """A frame on which the new rule and the old one (Verdict.shadow) disagree about deciding a step (new: a move
+    kind; old: accept) is saved UID-masked (Runtime.diagnostic, android_move_shadow) with both verdicts and the old
+    rule's reading, at most SHADOW_SAVES per run (rt.android_shadow_saved), then only logged."""
+    shadow = getattr(verdict, "shadow", None)
+    if rt is None or shadow is None or (verdict.kind in MOVE_KINDS) == bool(shadow.get("accept")):
+        return
+    count = getattr(rt, "android_shadow_saved", 0)
+    details = {"where": where, "new": {"kind": verdict.kind, "reason": verdict.reason}, "old": shadow,
+               "world": [list(row) for row in getattr(verdict, "world", ()) or ()]}
+    if count >= SHADOW_SAVES:
+        rt.log(f"android move shadow (not saved, {SHADOW_SAVES} already): "
+               f"{json.dumps(details, ensure_ascii=False, default=str)}", detail=True)
+        return
+    save = getattr(rt, "diagnostic", None)
+    if save is None:
+        return
+    rt.android_shadow_saved = count + 1
+    save("android_move_shadow", "新旧画面规则对这张图的判断不一样（只记录，按新规则走）", image=frame,
+                  details=details)
+
+
+SHADOW_SAVES = 30
+
+
+# ---- the quest bar's name by its glyph pixels (the 2026-12-07 rule, clause 4) ----
+# At the run's start three frames are read (START_FRAMES); at least START_EXACT must pass first_frame_rule with one
+# name exactly (against the per-account far-bar record or the run's linkage where those apply: first_frame_rule
+# itself; the record and the 200 m rule unchanged). From those frames the run's glyph reference is built (BarGlyph:
+# the name rows' bright pixels, GLYPH_BRIGHT, that stay within GLYPH_STABLE on every one of them); every later frame
+# of the run reads the name by those pixels (bar_glyph: the best offset within GLYPH_SEARCH, at most GLYPH_MAX), the
+# OCR reading only logged. Lead 28's evidence (12-06): the exact reads of 「寻找唱诗蓝龙」 score at most 18.6, the 12
+# open-world frames OCR read short of characters 3.8-8.9, other quest names at least 34.1; at 无界枢纽 the bar sits
+# ~13 px further left (hence the wide search). The distance row keeps its rules (the edge ratio on a name-only map at
+# the matched place, the reading and the 13 m ledger where a distance shows). Fewer than START_EXACT exact reads (the
+# bright ground by the 星忆晶树): the glyph stored with the account's far-bar record (android.far_bar, written only by
+# a run that started with START_EXACT exact reads, expiring and voided with the record) must match on START_EXACT of
+# the three frames; else nothing is sent.
+START_FRAMES = 3
+START_EXACT = 2
+GLYPH_PAD_PX = 6
+GLYPH_BRIGHT = 200
+GLYPH_STABLE = 20
+GLYPH_SEARCH = (16, 4)  # dx, dy
+GLYPH_MAX = 25.0
+GLYPH_MIN_PX = 40
+# The glyph must also stand out at the matched place: its pixels' mean brightness (max channel) at least GLYPH_CONTRAST
+# above the ring around them (the mask dilated by GLYPH_RING_PX, less the mask). The score alone only asks the glyph
+# pixels to be bright: a uniform white panel over the bar matched 9 of 13 references (lead 29's pass, 12-07); the real
+# matches (score <= GLYPH_MAX) stood at least 38 above their ring, other names p50 14, the white panel 0.
+GLYPH_CONTRAST = 20.0
+GLYPH_RING_PX = 2
+GLYPH_MISMATCH = "≠"  # the name entry of a frame whose name pixels do not match the run's reference
+START_NOT_EXACT = (f"开始时连续 {START_FRAMES} 张图里任务栏的名字读对的不到 {START_EXACT} 张，"
+                   "也没有这个账号存下的任务名字形可以核对，没有开始移动")
+
+
+@dataclass(frozen=True)
+class BarGlyph:
+    name: str  # the quest name (tracker_name form; a wrapped name joined)
+    lines: tuple  # the name's rows as the tracker shows them (one, or two for a wrapped name)
+    origin: tuple  # (x0, y0) of the window on the frames it was built from
+    median: object  # HxWx3 uint8
+    mask: object  # HxW bool
+    last: tuple  # the last name row's box relative to origin (x, y, w, h): where its distance row is (distance_area)
+    source: str = "run"  # "run": this run's exact reads; "record": the account's stored glyph (android.far_bar)
+
+
+def name_rows(obs):
+    """``[(entry, box)]`` of ``obs``'s tracker name rows (Verdict.tracker_rows), top to bottom."""
+    return [(entry, box) for entry, box in getattr(obs, "tracker_rows", ()) or () if entry != TRACKER_DISTANCE]
+
+
+def glyph_reference(observations, name, source="run"):
+    """The glyph reference of ``name`` from ``observations`` (at least START_EXACT frames whose tracker name rows
+    read ``name`` exactly): the window is the union of their name rows' boxes padded by GLYPH_PAD_PX; the mask the
+    pixels bright in the median (max channel at least GLYPH_BRIGHT) and within GLYPH_STABLE of it on every frame.
+    None when a frame lacks those rows or fewer than GLYPH_MIN_PX pixels qualify."""
+    import numpy as np
+    rows = [name_rows(obs) for obs in observations]
+    if len(observations) < START_EXACT or any(not r or "".join(e for e, _b in r) != name for r in rows) \
+            or not all(_usable(obs.frame) for obs in observations):
+        return None
+    boxes = [box for r in rows for _entry, box in r]
+    x0, y0 = max(0, min(b[0] for b in boxes) - GLYPH_PAD_PX), max(0, min(b[1] for b in boxes) - GLYPH_PAD_PX)
+    x1 = min(1280, max(b[0] + b[2] for b in boxes) + GLYPH_PAD_PX)
+    y1 = min(720, max(b[1] + b[3] for b in boxes) + GLYPH_PAD_PX)
+    stack = np.stack([obs.frame[y0:y1, x0:x1] for obs in observations]).astype(np.int16)
+    median = np.median(stack, axis=0)
+    deviation = np.abs(stack - median[None]).max(axis=3).max(axis=0)
+    mask = (median.max(axis=2) >= GLYPH_BRIGHT) & (deviation <= GLYPH_STABLE)
+    if int(mask.sum()) < GLYPH_MIN_PX:
+        return None
+    last = rows[0][-1][1]
+    return BarGlyph(name, tuple(e for e, _b in rows[0]), (x0, y0), median.astype(np.uint8), mask,
+                    (last[0] - x0, last[1] - y0, last[2], last[3]), source)
+
+
+def glyph_score(frame, ref):
+    """``(score, dx, dy)``: the mean over ``ref``'s mask of the largest channel difference, the best offset within
+    GLYPH_SEARCH; score inf when no offset fits the frame."""
+    import numpy as np
+    best = (float("inf"), 0, 0)
+    if not _usable(frame):
+        return best
+    h, w = ref.mask.shape
+    median = ref.median.astype(np.int16)
+    for dy in range(-GLYPH_SEARCH[1], GLYPH_SEARCH[1] + 1):
+        for dx in range(-GLYPH_SEARCH[0], GLYPH_SEARCH[0] + 1):
+            x0, y0 = ref.origin[0] + dx, ref.origin[1] + dy
+            if x0 < 0 or y0 < 0 or x0 + w > 1280 or y0 + h > 720:
+                continue
+            value = float(np.abs(frame[y0:y0 + h, x0:x0 + w].astype(np.int16) - median).max(axis=2)[ref.mask].mean())
+            if value < best[0]:
+                best = (value, dx, dy)
+    return best
+
+
+def glyph_contrast(frame, ref, dx, dy) -> float:
+    """The glyph pixels' mean brightness minus their ring's at ``ref``'s window shifted by (dx, dy) (GLYPH_CONTRAST)."""
+    import cv2
+    import numpy as np
+    h, w = ref.mask.shape
+    x0, y0 = ref.origin[0] + dx, ref.origin[1] + dy
+    window = frame[y0:y0 + h, x0:x0 + w].max(axis=2).astype(np.float32)
+    size = 2 * GLYPH_RING_PX + 1
+    ring = cv2.dilate(ref.mask.astype(np.uint8), np.ones((size, size), np.uint8)).astype(bool) & ~ref.mask
+    if not ring.any():
+        return 0.0
+    return float(window[ref.mask].mean() - window[ring].mean())
+
+
+def glyph_match(frame, ref):
+    """``(matched, score, dx, dy, contrast)``: the best offset's score at most GLYPH_MAX and its contrast at least
+    GLYPH_CONTRAST."""
+    value, dx, dy = glyph_score(frame, ref)
+    if not value <= GLYPH_MAX:
+        return False, value, dx, dy, None
+    contrast = glyph_contrast(frame, ref, dx, dy)
+    return contrast >= GLYPH_CONTRAST, value, dx, dy, contrast
+
+
+def bar_glyph(rt, obs):
+    """``obs`` with its quest bar's name read by pixels once the run has a glyph reference (rt.android_bar_glyph),
+    on an open-world frame (a move kind or a transition). Its name pixels matching (glyph_match: the score at most GLYPH_MAX,
+    standing GLYPH_CONTRAST above their ring):
+    the tracker's name rows are the reference's (Observation.regions), a counted tracker row away from the matched
+    name stays as read (the bar changed), the distance row stays OCR's (TRACKER_DISTANCE, quest_distance), and the
+    name-only evidence is taken at the matched place (no distance row read, no OCR row at any score in the distance
+    row's area outside the name's window, its edge fraction at most DISTANCE_EDGE_MAX). Not matching: the name is
+    GLYPH_MISMATCH (later_frame_rule's TRACKER_CHANGED; first_frame_rule refuses). ``Observation.glyph`` keeps the
+    score, the offset and what OCR read (diagnostics only). Unchanged without a reference or a usable frame."""
+    ref = getattr(rt, "android_bar_glyph", None) if rt is not None else None
+    if ref is None or obs.kind not in (*MOVE_KINDS, TRANSITION) or not _usable(obs.frame):
+        return obs
+    matched, value, dx, dy, contrast = glyph_match(obs.frame, ref)
+    read = [entry for entry in obs.regions if entry != TRACKER_DISTANCE]
+    distances = len(obs.regions) - len(read)
+    info = {"score": round(value, 1), "dx": dx, "dy": dy, "read": read, "source": ref.source,
+            "contrast": None if contrast is None else round(contrast, 1)}
+    if not matched:
+        return replace(obs, regions=(GLYPH_MISMATCH,) + (TRACKER_DISTANCE,) * distances, name_only=False,
+                       glyph=info)
+    h, w = ref.mask.shape
+    x0, y0 = ref.origin[0] + dx, ref.origin[1] + dy
+    name_window = (x0, y0, x0 + w, y0 + h)
+    extra = [entry for entry, box in name_rows(obs) if not _overlaps(box, name_window)]
+    area = distance_area((x0 + ref.last[0], y0 + ref.last[1], ref.last[2], ref.last[3]))
+    tracker = dict(HUD_REGIONS)["tracker"]
+    edges = edge_fraction(obs.frame, area)
+    name_only = distances == 0 and not extra \
+        and not any(_overlaps(box, area) and not _inside(box, name_window) for _text, box in obs.raw) \
+        and not any(_glyph(text) for text, box in obs.raw if _overlaps(box, tracker)) \
+        and edges is not None and edges <= DISTANCE_EDGE_MAX
+    return replace(obs, regions=tuple(ref.lines) + tuple(extra) + (TRACKER_DISTANCE,) * distances,
+                   name_only=name_only, glyph=info)
+
+
+def settle_start(rt, burst, rule):
+    """The run's start (no glyph reference yet): ``burst`` is START_FRAMES ``(obs, (verdict, reason, shape))`` of
+    open-world frames (move kinds) judged by ``rule`` (first_frame_rule as the caller applies it). With at least
+    START_EXACT "ok" of one name, the run's reference is built from them (glyph_reference; the account's stored glyph
+    written when its record names that quest: android.far_bar.note_glyph); else the account's stored glyph
+    (android.far_bar.stored_glyph) must match on START_EXACT of the frames (the run then starts on it, logged). The
+    last frame is judged again with the name read by pixels and returned: ``(obs, (verdict, reason, shape))``; no
+    reference: the last frame with its own verdict when that was a stop, else START_NOT_EXACT."""
+    from android import far_bar
+    exact = {}
+    for obs, (verdict, _reason, shape) in burst:
+        if verdict == "ok":
+            exact.setdefault(shape.name, []).append(obs)
+    name, frames = max(exact.items(), key=lambda item: len(item[1]), default=(None, []))
+    ref = glyph_reference(frames, name) if len(frames) >= START_EXACT else None
+    if ref is not None:
+        far_bar.note_glyph(rt, ref)
+    else:
+        stored = far_bar.stored_glyph(rt)
+        if stored is not None and sum(1 for obs, _r in burst if glyph_match(obs.frame, stored)[0]) >= START_EXACT:
+            ref = stored
+            rt.log(f"开始时 {START_FRAMES} 张图里任务栏的名字读对的不到 {START_EXACT} 张，按这个账号存下的任务名字形核对后开始。")
+    last, judged = burst[-1]
+    if ref is None:
+        rt.log(f"start burst: exact {[len(v) for v in exact.values()]}, no glyph reference", detail=True)
+        return last, judged if judged[0] == "stop" else ("stop", START_NOT_EXACT, None)
+    rt.android_bar_glyph = ref
+    rt.log(f"start burst: glyph reference of the quest bar from {ref.source} "
+           f"({int(ref.mask.sum())} px, exact reads {len(frames)})", detail=True)
+    again = bar_glyph(rt, last)
+    return again, rule(again)
+
+
 def without_place_banner(outside):
     """``outside`` (text, box) rows less one place-name banner: a row reading exactly a point name of
     checkpoints.json, inside the arrival banner's zone and centred (teleport.banner_row). Game 3.0 shows it on arriving
@@ -1984,6 +2293,14 @@ def without_top_notice(outside):
     the frame: classify)."""
     notice = next((row for row in outside if top_notice(*row)), None)
     return [row for row in outside if row is not notice]
+
+
+def observation_of(frame, at, verdict, captured=None) -> Observation:
+    """The Observation of ``verdict`` (classify's) on ``frame``, every field carried."""
+    return Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions, verdict.blocks,
+                       verdict.name_only, verdict.prompts, verdict.fragments, verdict.quest_distance,
+                       verdict.world_labels, verdict.text, verdict.misread_rows, verdict.shadow, verdict.world,
+                       verdict.tracker_rows, verdict.raw)
 
 
 class RuntimeIo:
@@ -2019,10 +2336,8 @@ class RuntimeIo:
             return Observation(frame, "other", at, "画面（截图时设备上有按住的触点，或读不出触摸状态）", captured)
         recognize = self.rt._recognizer_on(frame)
         verdict = classify(actions.read_screen(recognize), recognize, frame)
-        return bar_ledger(self.rt, Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions,
-                                               verdict.blocks, verdict.name_only, verdict.prompts, verdict.fragments,
-                                               verdict.quest_distance, verdict.world_labels, verdict.text,
-                                               verdict.misread_rows))
+        note_shadow(self.rt, frame, verdict, "observe")
+        return bar_ledger(self.rt, bar_glyph(self.rt, observation_of(frame, at, verdict, captured)))
 
     def confirm_capture(self):
         """A fresh frame for a tap's light confirmation (android.teleport.Teleport.confirm_minimap), nothing

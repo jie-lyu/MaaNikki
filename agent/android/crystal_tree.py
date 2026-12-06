@@ -228,10 +228,10 @@ class TreeRun:
         the 星海 reader. Nothing is sent. ``(fix, frame)``, else None. A frame the walker would stop on ("other": a
         stop screen such as 「重复登录提醒」, a dialog, a page) stops here with that frame (unit 1+2 review, finding 1:
         it must not fall through to the teleport branch and be forgotten if it clears). A frame the walker waits
-        through (an ambient remark: 大喵's bell reminder shows at the hub until the bell is rung; a misread or blank
-        capture) is waited through up to move.NARRATION_MAX_S, then stops with it (12-06 18:01: such a frame fell
-        through to the teleport, which cannot tap the pillar under the character's own marker)."""
-        from android.move import LINK_RADIUS_U, MOVE_KINDS, NARRATION_MAX_S, POLL_S, TRACK_SEARCH, _distance
+        through (since 2026-12-07 a transition, the HUD not fully exposed: up to move.HUD_WAIT_S; a blank capture) is
+        waited through, then stops with it (12-06 18:01: such a frame fell through to the teleport, which cannot tap
+        the pillar under the character's own marker)."""
+        from android.move import HUD_WAIT_S, LINK_RADIUS_U, MOVE_KINDS, POLL_S, TRACK_SEARCH, _distance
         from android.teleport import STARSEA_MAP, Stop
         from navigation.models import NavigationError
         reader = self.map.reader
@@ -247,9 +247,8 @@ class TreeRun:
                            [obs.frame])
             if obs.kind in MOVE_KINDS:
                 break
-            if time.monotonic() - since >= NARRATION_MAX_S:
-                raise Stop(f"晶树任务开始时画面上的旁白或读错的文字 {NARRATION_MAX_S:.0f} 秒没有消失；什么都没有发",
-                           [obs.frame])
+            if time.monotonic() - since >= HUD_WAIT_S:
+                raise Stop(f"晶树任务开始时大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出；什么都没有发", [obs.frame])
             if not self.rt.pause(POLL_S):
                 return None
         point = (float(hub["x"]), float(hub["y"]))

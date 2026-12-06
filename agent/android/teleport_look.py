@@ -147,11 +147,12 @@ def _look(rt, tp, name, point, map_id) -> bool:
                   "screen": look.screen.kind, "state": look.state,
                   "frame": save_image(folder / f"{index:02d}-look.png", masked_frame(look.frame)).name}
         if verdict is not None:
-            obs = move.bar_ledger(rt, observation(look, verdict))
+            obs = move.bar_ledger(rt, move.bar_glyph(rt, observation(look, verdict)))
             rule = move.first_frame_rule(obs, tp.reader, map_id, linked=move.linked_bar(rt, map_id))
             fix = tp.reader.fix(look.frame, point, 40.0)
             record.update(kind=obs.kind, reason=obs.reason, tracker=list(obs.regions), name_only=obs.name_only,
-                          quest_distance=obs.quest_distance, first_frame_rule=list(rule[:2]),
+                          quest_distance=obs.quest_distance, first_frame_rule=list(rule[:2]), old=obs.shadow,
+                          glyph=obs.glyph,
                           linked=move.linked_bar(rt, map_id) is not None, fix=fix.log())
         with (folder / "look.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")

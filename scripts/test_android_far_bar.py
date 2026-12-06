@@ -37,6 +37,7 @@ class Frame:
 def runtime(**fields):
     rt = SimpleNamespace(stopped=False, logs=[])
     rt.log = lambda text, detail=False: rt.logs.append(text)
+    rt.android_bar_glyph = object()  # the start burst's glyph reference: inert on frames without pixels
     for name, value in fields.items():
         setattr(rt, name, value)
     return rt

@@ -247,6 +247,9 @@ class Run:
             box = actions._box(result)
             if not actions._near(box, BELL_POINT):  # actions.CONFIRM_TOLERANCE (8 px) on each axis
                 raise Stop("铃铛按钮不在平常的位置，没有按铃", [obs.frame])
+            from android import walk_hud  # the 2026-12-07 screen rule: the bell itself exposed for its press
+            if walk_hud.BELL in walk_hud.missing(obs.frame, bell=True):
+                raise Stop("铃铛按钮没有完整露出，没有按铃", [obs.frame])
             guard(recognize, box, obs.frame)
             return box
         return locate

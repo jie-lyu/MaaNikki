@@ -2967,7 +2967,7 @@ def cmd_fix(args) -> int:
 
     def judge(recognizer, name, _image=None):
         verdict = recognizer.on_one_frame(
-            lambda recognize: move.classify(actions.read_screen(recognize), recognize))
+            lambda recognize: move.classify(actions.read_screen(recognize), recognize, recognizer.last_frame))
         frame = recognizer.last_frame
         fix = reader.fix(frame, tuple(args.hint), args.search)
         print(json.dumps({"frame": str(name), "screen": verdict.kind, "reason": verdict.reason,

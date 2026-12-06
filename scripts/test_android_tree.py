@@ -339,25 +339,26 @@ class CaseBTests(unittest.TestCase):
                      self.tree_with(fix=self.good(), map_id="miraland"), self.tree_with(raises=True)):
             self.assertIsNone(tree.at_hub(self.HUB))
 
-    def test_a_remark_or_a_misread_at_the_start_is_waited_through_not_taken_for_elsewhere(self):
+    def test_a_transition_at_the_start_is_waited_through_not_taken_for_elsewhere(self):
         # 12-06 18:01: 大喵's bell reminder at the hub made at_hub answer "not at the hub"; the run went for the
-        # teleport and stopped on the pillar under the character's own marker
+        # teleport and stopped on the pillar under the character's own marker. Since 2026-12-07 the remark is world
+        # text (the frame is "hud"); what at_hub waits through is a transition (the HUD not fully exposed) or a blank
         from android.teleport import Stop
         fix = self.good()
-        tree = self.tree_with(kind=["narration", "misread", "blank", "hud"], fix=fix)
+        tree = self.tree_with(kind=["transition", "transition", "blank", "hud"], fix=fix)
         self.assertEqual(tree.at_hub(self.HUB)[0], fix)
         self.assertEqual(len(tree.rt.pauses), 3)
-        tree = self.tree_with(kind=["narration", "other"], fix=fix)
+        tree = self.tree_with(kind=["transition", "other"], fix=fix)
         with self.assertRaises(Stop):
             tree.at_hub(self.HUB)
-        # a remark that never clears: a stop with its frame after NARRATION_MAX_S, never the teleport
-        tree = self.tree_with(kind="narration", fix=fix)
-        clock = iter(range(0, 100, 5))
+        # a transition that never clears: a stop with its frame after move.HUD_WAIT_S, never the teleport
+        tree = self.tree_with(kind="transition", fix=fix)
+        clock = iter(x / 2 for x in range(0, 100))
         with patch.object(crystal_tree.time, "monotonic", side_effect=lambda: float(next(clock))):
             with self.assertRaises(Stop) as caught:
                 tree.at_hub(self.HUB)
-        self.assertIn("没有消失", str(caught.exception))
-        self.assertEqual(len(tree.rt.pauses), 3)  # started at 0; waited at 5, 10, 15 s; at 20 s it stops
+        self.assertIn("没有完整露出", str(caught.exception))
+        self.assertEqual(len(tree.rt.pauses), 9)  # started at 0; waited at 0.5 .. 4.5 s; at 5 s it stops
         # a stop request while waiting: None, nothing more
         tree = self.tree_with(kind="narration", fix=fix)
         tree.rt.pause = lambda seconds: False
