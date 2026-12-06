@@ -1231,6 +1231,12 @@ class TeleportFlowTests(unittest.TestCase):
                     teleporter(rt).leave()
                 self.assertEqual(caught.exception.frames[0].where, after[at])
                 self.assertEqual(game.taps, ["back"])
+                if at == 2:  # the third text-class frame's reading is kept (orchestrator 12-06 21:3x)
+                    last = rt.diagnostic.call_args_list[-1]
+                    self.assertEqual((last.args[0], last.kwargs["image"].where, last.kwargs["details"]["kind"]),
+                                     ("android_map_leave_stop", "misread", "misread"))
+                    self.assertEqual(rt.diagnostic.call_args_list[1].kwargs["details"]["text"],
+                                     [["直亮", [353, 187, 25, 18]]])
         # a re-capture whose frame was not saved stops
         game = Game(where="map")
         game.after_back = ["misread", "hud"]

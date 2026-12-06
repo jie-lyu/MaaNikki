@@ -1165,6 +1165,39 @@ class MisreadRuleTests(unittest.TestCase):
         walk, io = self.walker(["hud", ("misread", "读错"), ("misread", "读错"), "hud"])
         self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
 
+    def test_misread_frames_keep_what_they_read_never_the_uid_corners_text(self):
+        # orchestrator 12-06 21:3x (B of the u3 fix check): the misread blocks are on every saved misread frame and on
+        # the stopping one; a block in the UID corner by its box only
+        misread_row = ("奇迹之旅活动人厅奇想日历无限之心", [761, 62, 284, 22])
+        rows = [row for row in HUD_TEXT if row[0] != "奇迹之旅活动大厅奇想日历无限之心"] + [misread_row]
+        v = verdict_with(*rows)
+        self.assertEqual((v.kind, v.misread_rows), ("misread", (("labels", misread_row[0], misread_row[1]),)))
+        v = verdict_with(*HUD_TEXT, ("23Gms", [80, 700, 40, 18]))
+        self.assertEqual((v.kind, v.misread_rows), ("misread", (("uid", "", [80, 700, 40, 18]),)))
+        self.assertEqual(verdict_with(*HUD_TEXT).misread_rows, ())
+        walk, io = self.walker(["hud", ("misread", "读错"), ("misread", "读错"), ("misread", "读错")])
+        observe = io.observe
+
+        def with_rows():
+            obs = observe()
+            if obs.kind == "misread":
+                obs.misread_rows = (("labels", "奇想日厉", [900, 62, 60, 22]), ("uid", "", [80, 700, 40, 18]))
+            return obs
+        io.observe = with_rows
+        result = walk.walk([Goal(0, -20)], (0, 0), 60)
+        self.assertEqual(result.outcome, "screen")
+        self.assertEqual(len(io.details), 3)  # two re-captures and the stopping frame
+        for details in io.details:
+            self.assertEqual(details["misread"], [["labels", "奇想日厉", [900, 62, 60, 22]], ["uid", "", [80, 700, 40, 18]]])
+        self.assertEqual(io.details[-1]["recaptured"], 2)
+        # at the start too: the third text-class frame refuses with its reading
+        walk, io = walker(World((0, 0)), kinds=[("misread", "读错"), ("misread", "读错"),
+                                                ("other", "大世界以外的文字", (("直亮", [353, 187, 25, 18]),))])
+        result = walk.walk([Goal(0, -6)], (0, 0), 60)
+        self.assertEqual(result.outcome, "refused")
+        self.assertEqual((io.details[-1]["kind"], io.details[-1]["text"], io.details[-1]["recaptured"]),
+                         ("other", [["直亮", [353, 187, 25, 18]]], 2))
+
     def test_after_a_misread_each_frame_goes_by_its_own_verdict(self):
         # Codex p7-float-u3-r1 finding 2: a remark after a misread is waited through, a blank capture tried again;
         # neither is decided on, and the walk goes on from the next frame that passes fully

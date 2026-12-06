@@ -176,6 +176,7 @@ class Observation:
     quest_distance: int | None = None  # Verdict.quest_distance
     world_labels: tuple = ()  # Verdict.world_labels
     text: tuple | None = None  # Verdict.text
+    misread_rows: tuple = ()  # Verdict.misread_rows
 
     def __post_init__(self):
         if self.captured is None:
@@ -524,10 +525,10 @@ class Walker:
             if verdict == "stop":
                 if text_class_start(obs) and retries < TEXT_RECAPTURES:  # text class: never decided on (risk 411)
                     retries += self._text_recapture(obs, reason, "misread" if obs.kind == "misread" else "outside",
-                                                    {"kind": obs.kind,
-                                                     "text": [list(row) for row in getattr(obs, "text", None) or ()]})
+                                                    frame_reading(obs))
                     continue
-                self._fail("refused", reason, obs, details={"recaptured": retries} if retries else None)
+                self._fail("refused", reason, obs, details={**frame_reading(obs), "recaptured": retries}
+                           if text_class_start(obs) else ({"recaptured": retries} if retries else None))
             if verdict == "ok":
                 self._regions, self._blocks, self._name_only = shape.name, shape.blocks, shape.name_only
                 self._lines = shape.lines
@@ -600,11 +601,12 @@ class Walker:
                 # included: self._after_misread). Without the saved frame there is no recapture.
                 if self._blocks is None or retries >= TEXT_RECAPTURES:  # a misread is of the text class
                     self._fail("screen", "大世界常驻界面的文字没有按原样读出，已停止所有输入", obs,
-                               details={"recaptured": retries})
+                               details={**frame_reading(obs), "recaptured": retries})
                 misread, retries = True, retries + 1
                 self._recaptures.append("misread")
                 saved = self.io.save("android_move_misread", "大世界常驻界面的文字没有按原样读出，不在这张图上走，重新截一张",
-                                     obs.frame, {"position": self.position, "steps": len(self.steps)})
+                                     obs.frame, {"position": self.position, "steps": len(self.steps),
+                                                 **frame_reading(obs)})
                 self._check_stop()
                 if not saved:
                     self._fail("screen", "大世界常驻界面的文字没有按原样读出，截图也没能保存，已停止所有输入", obs)
@@ -1268,6 +1270,9 @@ class Verdict:
     # corner's), possibly none; None for every other verdict (orchestrator 12-06 19:4x: such a frame is captured once
     # more, never decided on)
     text: tuple | None = None
+    # "misread" only: the permanent-HUD blocks that did not read as themselves, (region, text, box), for the
+    # diagnostics; a block in the UID corner is listed by its box only, its text never kept (orchestrator 12-06 21:3x)
+    misread_rows: tuple = ()
 
 
 def _inside(box, region) -> bool:
@@ -1329,6 +1334,7 @@ class Rows:
     bar_last: list | None = None  # a name-only bar wrapped onto two rows (wrapped_name): its last row's box
     world_labels: tuple = ()  # [(text, box)] world labels (world_label) outside the HUD regions and prompt column
     pickups: tuple = ()  # [(text, box)] pickup notices (pickup_notice)
+    misread_rows: tuple = ()  # (region, text, box) of the misread blocks; the UID corner's without its text
 
 
 def read_rows(result) -> Rows:
@@ -1337,7 +1343,7 @@ def read_rows(result) -> Rows:
     not in its exact form; Walker gives such a frame one recapture when nothing else differs from the first frame)."""
     from android import actions, pages
     outside, tracker, blocks, labels, covered, misread, raw, column, dropped = [], [], [], 0, 0, 0, [], [], []
-    world, pickups = [], []
+    world, pickups, misread_rows = [], [], []
     read_labels, uid_read, foreign_uid = set(), False, 0
     if result is not None and actions._hit(result):
         for row in pages._rows(result):
@@ -1400,6 +1406,7 @@ def read_rows(result) -> Rows:
                 pass  # a ping only at its place
             else:
                 misread += 1
+                misread_rows.append((region, "" if region == "uid" else text, list(box)))
                 if region == "labels":  # the labels whose places the misread block covers
                     covered += sum(1 for _label, x in LABEL_CENTRES if box[0] <= x <= box[0] + box[2])
     tracker.sort(key=lambda row: (row[0], row[1]))
@@ -1411,7 +1418,7 @@ def read_rows(result) -> Rows:
     # its two rows stay separate (bar_last marks the shape; joined only under a same-run linkage, first_frame_rule)
     return Rows(outside, regions, labels + covered, tuple(sorted(blocks)), misread, tuple(raw), tuple(column),
                 merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None,
-                wrapped[1] if wrapped else None, tuple(world), tuple(pickups))
+                wrapped[1] if wrapped else None, tuple(world), tuple(pickups), tuple(misread_rows))
 
 
 def _bar_covered(tracker, raw) -> bool:
@@ -1788,6 +1795,14 @@ TEXT_CLASS_LATER = (TRACKER_CHANGED, NAME_ONLY_LOST, NEW_HUD_BLOCK)
 TEXT_RECAPTURES = 2
 
 
+def frame_reading(obs) -> dict:
+    """What a frame refused for a text-class reason read, for its saved diagnostic (orchestrator 12-06 21:3x): its
+    kind, the rows beyond the HUD (Verdict.text: never the UID corner's) and the misread blocks (Verdict.misread_rows:
+    the UID corner's by box only)."""
+    return {"kind": obs.kind, "text": [list(row) for row in getattr(obs, "text", None) or ()],
+            "misread": [list(row) for row in getattr(obs, "misread_rows", None) or ()]}
+
+
 def text_class_start(obs) -> bool:
     """Whether first_frame_rule refused ``obs`` (an Observation or a Verdict) for a text-class reason only: a misread,
     or a frame classify judged "other" for text (Verdict.text not None). Such a frame is captured again, up to
@@ -1934,7 +1949,7 @@ def classify(screen, recognize, frame=None) -> Verdict:
             Verdict("other", why, regions, blocks, text=None if why == GLYPH_REASON else shown_rows(rows.outside))
     if rows.misread:  # the distance read on it still counts for the far-bar checks (later_frame_rule)
         return Verdict("misread", "大世界常驻界面的文字没有按原样读出", regions, blocks,
-                       quest_distance=rows.quest_distance)
+                       quest_distance=rows.quest_distance, misread_rows=rows.misread_rows)
     return Verdict("hud_prompt" if prompts else "hud", "", regions, blocks, name_only_tracker(rows, frame), prompts,
                    rows.fragments, rows.quest_distance, labels)
 
@@ -2006,7 +2021,8 @@ class RuntimeIo:
         verdict = classify(actions.read_screen(recognize), recognize, frame)
         return bar_ledger(self.rt, Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions,
                                                verdict.blocks, verdict.name_only, verdict.prompts, verdict.fragments,
-                                               verdict.quest_distance, verdict.world_labels, verdict.text))
+                                               verdict.quest_distance, verdict.world_labels, verdict.text,
+                                               verdict.misread_rows))
 
     def confirm_capture(self):
         """A fresh frame for a tap's light confirmation (android.teleport.Teleport.confirm_minimap), nothing

@@ -1468,7 +1468,7 @@ class Teleport:
             return {"target": actions._box(result)}
         if not self.send("点地图的返回箭头", back):
             return None
-        from android.move import TEXT_RECAPTURES, classify, text_class_start
+        from android.move import TEXT_RECAPTURES, classify, frame_reading, text_class_start
         start, left, recaptured = time.monotonic(), False, 0
         while not self.rt.stopped:
             look = self.capture()
@@ -1486,12 +1486,15 @@ class Teleport:
                     saved = self.rt.diagnostic(
                         "android_map_leave_recapture",
                         f"离开地图后的大世界画面{verdict.reason or '文字没有按原样读出'}；不在这张图上做决定，重新截一张",
-                        image=look.frame, details={"kind": verdict.kind, "recaptured": recaptured,
-                                                   "text": [list(row) for row in verdict.text or ()]})
+                        image=look.frame, details={**frame_reading(verdict), "recaptured": recaptured})
                     if not (isinstance(saved, dict) and saved.get("image_status") == "saved"):
                         raise Stop("离开地图后的大世界画面不能用来决定，截图也没能保存", [look.frame])
                     self.rt.pause(STEP)
                     continue
+                if text_class_start(verdict):  # the third in a row: hud_verdict stops on it; what it read is kept
+                    self.rt.diagnostic("android_map_leave_stop",
+                                       f"离开地图后的大世界画面{verdict.reason or '文字没有按原样读出'}，连续三张都不能用来决定",
+                                       image=look.frame, details={**frame_reading(verdict), "recaptured": recaptured})
                 if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok,
                                     verdict=verdict) == "ok":
                     return look
