@@ -445,9 +445,10 @@ WALK_MESSAGE = ("开发验证（tree=walk）：不论读数，先在无界枢纽
 # 2026-12-06 game day (its 17:20 JST message: the approach route, the bell at its end, the lap), from 17:00 JST that
 # day to the game day's end, the 04:00 UTC+8 reset (account_state.game_day). The 12-05/06 night's window (until
 # 02:00 JST, 00:55 approval) has passed; absolute times both ends (unit 1+2 review, finding 3: an hour-of-day window
-# reopened at noon).
+# reopened at noon). Extended by the orchestrator on 2026-12-07 03:24 JST to the 12-07 game day's end (12-08 04:00
+# UTC+8) for the new screen rule's first device sessions (still a dev option, tree=walk only).
 WALK_LAP_FROM = datetime(2026, 12, 6, 17, 0, tzinfo=timezone(timedelta(hours=9)))
-WALK_LAP_UNTIL = datetime(2026, 12, 7, 4, 0, tzinfo=timezone(timedelta(hours=8)))
+WALK_LAP_UNTIL = datetime(2026, 12, 8, 4, 0, tzinfo=timezone(timedelta(hours=8)))
 
 
 def lap_allowed(now) -> bool:

@@ -235,16 +235,17 @@ class FlowTests(unittest.TestCase):
 
     def test_the_lap_only_inside_the_approved_window(self):
         # review finding 3: an hour-of-day window reopened the lap at noon; the approval is for one window only
-        # (orchestrator 2026-12-06 17:20: the 12-06 game day's verification, until the 04:00 UTC+8 reset)
+        # (orchestrator 2026-12-06 17:20: the 12-06 game day's verification; extended 12-07 03:24 to 12-08 04:00 UTC+8)
         from datetime import datetime, timedelta, timezone
         jst, cst = timezone(timedelta(hours=9)), timezone(timedelta(hours=8))
         for allowed in (datetime(2026, 12, 6, 17, 0, tzinfo=jst), datetime(2026, 12, 6, 23, 0, tzinfo=jst),
-                        datetime(2026, 12, 7, 3, 59, tzinfo=cst), datetime(2026, 12, 7, 4, 59, tzinfo=jst),
+                        datetime(2026, 12, 7, 3, 59, tzinfo=cst), datetime(2026, 12, 7, 12, 0, tzinfo=jst),
+                        datetime(2026, 12, 8, 3, 59, tzinfo=cst), datetime(2026, 12, 8, 4, 59, tzinfo=jst),
                         datetime(2026, 12, 6, 8, 0, tzinfo=timezone.utc)):
             self.assertTrue(crystal_tree.lap_allowed(allowed), allowed)
         for refused in (datetime(2026, 12, 6, 1, 59, tzinfo=jst), datetime(2026, 12, 6, 16, 59, tzinfo=jst),
-                        datetime(2026, 12, 7, 4, 0, tzinfo=cst), datetime(2026, 12, 7, 5, 0, tzinfo=jst),
-                        datetime(2026, 12, 7, 12, 0, tzinfo=jst), datetime(2026, 12, 6, 18, 0)):  # naive: refused
+                        datetime(2026, 12, 8, 4, 0, tzinfo=cst), datetime(2026, 12, 8, 5, 0, tzinfo=jst),
+                        datetime(2026, 12, 8, 12, 0, tzinfo=jst), datetime(2026, 12, 6, 18, 0)):  # naive: refused
             self.assertFalse(crystal_tree.lap_allowed(refused), refused)
 
     def test_at_the_hub_already_no_teleport_case_b(self):
