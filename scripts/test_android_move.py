@@ -90,9 +90,10 @@ class FakeIo:
         at = self.clock()
         self.clock.t += self.CAPTURE_S
         kind = self.kinds.pop(0) if self.kinds else "hud"
-        reason = ""
+        reason, text = "", None
         if isinstance(kind, tuple):
-            kind, reason = kind
+            kind, reason, *more = kind
+            text = more[0] if more else None  # Verdict.text: an "other" of the text class
         x, y = self.world.position
         if self.world.lag and self.lift_at is not None and at - self.lift_at < move.SETTLE_S:
             bx, by = self.world.before
@@ -105,7 +106,8 @@ class FakeIo:
         self.kinds_seen[frame.number] = kind
         return Observation(frame, kind, at, reason, self.clock(), self.regions(self.observed),
                            name_only=self.name_only(self.observed), prompts=self.prompts(self.observed),
-                           fragments=self.fragments(self.observed), quest_distance=self.quest_distance(self.observed))
+                           fragments=self.fragments(self.observed), quest_distance=self.quest_distance(self.observed),
+                           text=text)
 
     BELL_S = 4.0
 
@@ -149,6 +151,7 @@ class FakeIo:
 
     def save(self, stage, reason, frame, details=None):
         self.saved.append((stage, reason, frame))
+        self.details = getattr(self, "details", []) + [details or {}]
         return True
 
     def log(self, text, *, detail=False):
@@ -811,13 +814,13 @@ class ReviewRound2Tests(unittest.TestCase):
                 walk, io = walker(World((0, 0)))
                 io.regions = lambda n, changed=changed: TRACKER if n == 1 else changed
                 result = walk.walk([Goal(0, -20)], (0, 0), 60)
-                self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
-                self.assertEqual(io.saved[0][2].number, 2)
+                self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))  # one text-class re-capture
+                self.assertEqual([(s[0], s[2].number) for s in io.saved], [("android_move_text_recapture", 2), ("android_move_screen", 3)])
         walk, io = walker(World((0, 0)))
         io.regions = lambda n: TRACKER if n == 1 else ("登上鸣鸣列车", "任务开始")
         result = walk.walk([Goal(0, -20)], (0, 0), 60)
-        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
-        self.assertEqual(io.saved[0][2].number, 2)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))  # one text-class re-capture
+        self.assertEqual([(s[0], s[2].number) for s in io.saved], [("android_move_text_recapture", 2), ("android_move_screen", 3)])
 
     # 2: narration only from a known ambient speaker, one plain line
     def test_2_codexs_dialogue_and_instruction_cases_stop(self):
@@ -1174,8 +1177,8 @@ class MisreadRuleTests(unittest.TestCase):
                 walk, io = self.walker(["hud", ("misread", "读错"), "hud"],
                                        blocks=lambda n, layout=layout: HUD_BLOCKS if n == 1 else layout)
                 result = walk.walk([Goal(0, -20)], (0, 0), 60)
-                self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
-                self.assertEqual(io.saved[0][0], "android_move_screen")
+                self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))  # one text-class re-capture
+                self.assertEqual([s[0] for s in io.saved], ["android_move_text_recapture", "android_move_screen"])
 
     def test_classify_marks_only_in_place_misreads_and_still_counts_covered_labels(self):
         misread_row = (("奇迹之旅活动人厅奇想日历无限之心", [761, 62, 284, 22]),)
@@ -1219,8 +1222,8 @@ class ReviewRound4Tests(unittest.TestCase):
         walk, io = self._blocks_walker(lambda n: HUD_BLOCKS + (PING,) if n == 1
                                        else HUD_BLOCKS + (PING, ("uid", 168.0, 197.0, 709.0, False)))
         result = walk.walk([Goal(0, -20)], (0, 0), 60)
-        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
-        self.assertEqual(io.saved[0][2].number, 2)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))  # one text-class re-capture
+        self.assertEqual([(s[0], s[2].number) for s in io.saved], [("android_move_text_recapture", 2), ("android_move_screen", 3)])
 
     def test_1_a_misread_at_the_start_is_saved_and_refused(self):
         walk, io = walker(World((0, 0)), kinds=[("misread", "读错"), ("misread", "读错"), "hud"])  # c05 a, b, b-hud
@@ -1245,8 +1248,8 @@ class ReviewRound4Tests(unittest.TestCase):
         walk, io = self._blocks_walker(
             lambda n: HUD_BLOCKS if n == 1 else HUD_BLOCKS + (("uid", 100.0, 108.0, 709.0, False),))
         result = walk.walk([Goal(0, -20)], (0, 0), 60)  # a plain hud frame with a new block: stop on it
-        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
-        self.assertEqual(io.saved[0][2].number, 2)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))  # one text-class re-capture
+        self.assertEqual([(s[0], s[2].number) for s in io.saved], [("android_move_text_recapture", 2), ("android_move_screen", 3)])
 
     def test_3_the_recapture_after_a_misread_must_have_a_trusted_fix(self):
         world = World((0, 0), yaw=0.0)
@@ -1863,6 +1866,73 @@ class Game30LinkTests(unittest.TestCase):
         self.assertIsNotNone(move.linked_bar(rt, "starsea"))
 
 
+class TextRecaptureTests(unittest.TestCase):
+    """Orchestrator 12-06 19:4x: a deciding frame whose only reasons to stop are of the text class (text beyond the
+    HUD, the tracker reading as changed, the name-only evidence gone, a new HUD block, a misread) is never decided on:
+    one re-capture, the whole verdict again; a second text-class stop stops with both frames saved. Structural reasons
+    stop at once."""
+    OUTSIDE = ("other", "大世界以外的文字（可能是提示、横幅、任务或交互按钮）", (("点高", [740, 150, 30, 16]),))
+
+    def steps_records(self, io):
+        return [record for kind, record in io.records if kind == "step"]
+
+    def test_one_outside_text_flicker_is_captured_again_and_the_walk_goes_on(self):
+        walk, io = walker(World((0, 0), yaw=0.0), kinds=["hud", self.OUTSIDE, "hud"])
+        self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
+        self.assertEqual(io.saved[0][0], "android_move_text_recapture")
+        self.assertEqual(io.saved[0][2].number, 2)
+        self.assertTrue(all(step["frame"].number != 2 for step in io.steps))  # nothing decided on the flicker
+        self.assertIn(["outside"], [record["recaptures"] for record in self.steps_records(io)])
+
+    def test_one_tracker_flicker_is_captured_again(self):
+        walk, io = walker(World((0, 0), yaw=0.0))
+        io.regions = lambda n: TRACKER if n != 2 else ("登上鸣鸣列车", "任务开始")
+        self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
+        self.assertIn(["tracker"], [record["recaptures"] for record in self.steps_records(io)])
+
+    def test_two_text_class_frames_stop_with_both_saved_and_what_they_read(self):
+        walk, io = walker(World((0, 0), yaw=0.0), kinds=["hud", self.OUTSIDE, self.OUTSIDE, "hud"])
+        result = walk.walk([Goal(0, -20)], (0, 0), 60)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))
+        self.assertEqual([(s[0], s[2].number) for s in io.saved],
+                         [("android_move_text_recapture", 2), ("android_move_screen", 3)])
+        self.assertEqual(io.details[1]["text"], [["点高", [740, 150, 30, 16]]])
+        self.assertEqual(io.details[0]["text"], [["点高", [740, 150, 30, 16]]])
+        # a misread and an outside text are both of the class: one re-capture in all
+        walk, io = walker(World((0, 0), yaw=0.0), kinds=["hud", ("misread", "读错"), self.OUTSIDE, "hud"])
+        result = walk.walk([Goal(0, -20)], (0, 0), 60)
+        self.assertEqual((result.outcome, io.observed), ("screen", 3))
+        walk, io = walker(World((0, 0), yaw=0.0), kinds=["hud", self.OUTSIDE, ("misread", "读错"), "hud"])
+        result = walk.walk([Goal(0, -20)], (0, 0), 60)
+        self.assertEqual((result.outcome, io.observed), ("screen", 3))
+
+    def test_a_structural_reason_stops_at_once(self):
+        for kind in (("other", "画面上有弹窗"), ("other", move.GLYPH_REASON)):
+            with self.subTest(kind=kind):
+                walk, io = walker(World((0, 0), yaw=0.0), kinds=["hud", kind, "hud"])
+                result = walk.walk([Goal(0, -20)], (0, 0), 60)
+                self.assertEqual((result.outcome, io.observed), ("screen", 2))
+                self.assertEqual([s[0] for s in io.saved], ["android_move_screen"])
+        walk2, io2 = walker(World((0, 0), yaw=0.0), kinds=["hud", "hud"])
+        io2.regions = lambda n: TRACKER
+        self.assertTrue(walk2.walk([Goal(0, -12)], (0, 0), 60).ok)
+
+    def test_classify_marks_the_text_class_and_its_rows_never_the_uid_corner(self):
+        from android.actions import Screen
+
+        def verdict(*rows):
+            return move.classify(Screen("hud", {"duck": [30, 18, 54, 54]}),
+                                 lambda node, override=None: Ocr([Row(*row) for row in rows]))
+        v = verdict(*HUD_TEXT, ("点高", [740, 150, 30, 16]))
+        self.assertEqual((v.kind, v.text), ("other", (("点高", [740, 150, 30, 16]),)))
+        v = verdict(*HUD_TEXT, ("▼", [740, 560, 16, 16]))  # a tap marker: structural
+        self.assertEqual(v.kind, "other")
+        self.assertIsNone(v.text)
+        self.assertEqual(verdict(*HUD_TEXT).text, None)  # a clean HUD: not of the class
+        self.assertEqual(move.shown_rows((("123456789", [10, 700, 90, 18]), ("点高", [740, 150, 30, 16]))),
+                         (("点高", [740, 150, 30, 16]),))
+
+
 class JumpModeTests(unittest.TestCase):
     """upstream's jump_mode (3.0 jump cushions): the phone hops once; a walk that would glide is refused."""
 
@@ -2002,8 +2072,8 @@ class NameOnlyTrackerTests(unittest.TestCase):
                 io.regions = lambda n, changed=changed: ("登上鸣鸣列车",) if n == 1 else changed
                 io.name_only = lambda n: True
                 result = walk.walk([Goal(0, -20)], (0, 0), 60)
-                self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
-                self.assertEqual(io.saved[0][2].number, 2)
+                self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))  # one text-class re-capture
+                self.assertEqual([(s[0], s[2].number) for s in io.saved], [("android_move_text_recapture", 2), ("android_move_screen", 3)])
 
     def test_the_name_only_shape_is_only_for_starsea(self):
         # Route review round 2, finding 6: off 星海 (or with the map unknown) a name-only tracker never starts a walk.
@@ -2040,15 +2110,15 @@ class NameOnlyTrackerTests(unittest.TestCase):
         io.regions = lambda n: ("登上鸣鸣列车",) if n == 1 else ("登上鸣鸣列车", move.TRACKER_DISTANCE)
         io.name_only = lambda n: n == 1
         result = walk.walk([Goal(0, -20)], (0, 0), 60)
-        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
-        self.assertEqual(io.saved[0][2].number, 2)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))  # one text-class re-capture
+        self.assertEqual([(s[0], s[2].number) for s in io.saved], [("android_move_text_recapture", 2), ("android_move_screen", 3)])
 
     def test_the_empty_distance_evidence_is_rechecked_on_every_later_frame(self):
         # Route review round 2, finding 6: the distance row must stay positively empty, not merely unread.
         walk, io = walker(World((0, 0)), map_id="starsea")
         io.regions, io.name_only = (lambda n: ("登上鸣鸣列车",)), (lambda n: n == 1)
         result = walk.walk([Goal(0, -20)], (0, 0), 60)
-        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 2))
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))  # one text-class re-capture
         self.assertIn("距离那一行", result.message)
 
     def test_a_name_only_first_frame_without_the_evidence_or_too_short_never_steps(self):

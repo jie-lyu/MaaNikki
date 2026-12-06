@@ -175,6 +175,7 @@ class Observation:
     fragments: tuple = ()  # Verdict.fragments
     quest_distance: int | None = None  # Verdict.quest_distance
     world_labels: tuple = ()  # Verdict.world_labels
+    text: tuple | None = None  # Verdict.text
 
     def __post_init__(self):
         if self.captured is None:
@@ -273,6 +274,7 @@ class Walker:
         self._last_distance = None  # the quest bar's distance on the last frame that showed one
         self._blocks = None  # the first frame's permanent-HUD text block layout (Verdict.blocks)
         self._after_misread = False  # the frame just returned follows a misread one: its fix must hold, no retry
+        self._recaptures = []  # the text-class re-captures before the next step (its record's "recaptures")
         self._fixed = (None, None)  # (frame, fix) of the last minimap reading: a step's yaw must be that frame's own
 
     # -- entry --
@@ -391,7 +393,8 @@ class Walker:
                       "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
                       "angle": round(angle, 1), "seconds": round(seconds, 3), "jump_at": jump_at,
                       "expected": round(expected_distance(seconds), 2), "decision_age": round(age, 3),
-                      "confirmed": False}
+                      "confirmed": False, "recaptures": list(self._recaptures)}
+            self._recaptures = []
             if obs.prompts:
                 record["prompts"] = [list(extent) for extent in obs.prompts]
             try:  # the frame's expiry travels to the last check before contact-down (Runtime._dispatch_touch)
@@ -555,7 +558,7 @@ class Walker:
     def _look(self) -> Observation:
         """A frame that is the open-world HUD and nothing else, or one with allowed narration waited through; any
         other screen ends the walk on its first frame, saved. A failed or blank capture is tried again once."""
-        narration_since, blanks, misread = None, 0, False
+        narration_since, blanks, misread, retried = None, 0, False, False
         while True:
             self._check_stop()
             obs = self.io.observe()
@@ -565,10 +568,13 @@ class Walker:
                 if self._regions is not None else None
             verdict, reason = later_frame_rule(obs, self.reader, shape, self._last_distance, distance_recapture=True)
             if verdict == "stop":  # before any exception; what the frame read, for the diagnosis (no OCR text shown)
-                self._fail("screen", reason, obs, details={
-                    "kind": obs.kind, "tracker": list(obs.regions), "name_only": obs.name_only,
-                    "first_tracker": shape.name if shape is not None else None,
-                    "first_name_only": shape.name_only if shape is not None else None})
+                read = {"kind": obs.kind, "tracker": list(obs.regions), "name_only": obs.name_only,
+                        "first_tracker": shape.name if shape is not None else None,
+                        "first_name_only": shape.name_only if shape is not None else None}
+                if reason in TEXT_CLASS_LATER and not retried:  # text class: never decided on, captured once more
+                    retried = self._text_recapture(obs, reason, TEXT_CLASS_LATER.index(reason), read)
+                    continue
+                self._fail("screen", reason, obs, details={**read, "recaptured": retried})
             if misread and obs.kind not in MOVE_KINDS:  # after a misread frame only a frame that passes fully goes on
                 self._fail("screen", "大世界常驻界面的文字连续两次没有按原样读出，已停止所有输入", obs)
             if self._bar_distance is not None and obs.kind in MOVE_KINDS and obs.quest_distance is None:
@@ -586,9 +592,11 @@ class Walker:
                 # Only a permanent-HUD block's string differs, its blocks where the first frame had them: an OCR
                 # misread. The frame is kept, nothing is decided on it, and one fresh frame must pass fully (its fix
                 # included: self._after_misread). Without the saved frame there is no recapture.
-                if self._blocks is None:
-                    self._fail("screen", "大世界常驻界面的文字没有按原样读出，已停止所有输入", obs)
-                misread = True
+                if self._blocks is None or retried:  # a misread is of the text class: one re-capture in all
+                    self._fail("screen", "大世界常驻界面的文字没有按原样读出，已停止所有输入", obs,
+                               details={"recaptured": retried})
+                misread = retried = True
+                self._recaptures.append("misread")
                 saved = self.io.save("android_move_misread", "大世界常驻界面的文字没有按原样读出，不在这张图上走，重新截一张",
                                      obs.frame, {"position": self.position, "steps": len(self.steps)})
                 self._check_stop()
@@ -601,7 +609,7 @@ class Walker:
             if obs.kind in MOVE_KINDS:
                 if narration_since is not None:
                     self.io.log("环境旁白已消失，继续移动。")
-                self._after_misread = misread
+                self._after_misread = misread or retried
                 return self._moving_on(obs)
             if obs.kind == "blank":
                 blanks += 1
@@ -613,10 +621,33 @@ class Walker:
                     self.io.log("画面上有一行环境旁白，暂停移动，等它消失。")
                 elif self.clock() - narration_since >= NARRATION_MAX_S:
                     self._fail("screen", f"环境旁白 {NARRATION_MAX_S:.0f} 秒没有消失，已停止", obs)
+            elif getattr(obs, "text", None) is not None and not retried:  # text class: captured once more
+                retried = self._text_recapture(obs, f"移动时出现了{obs.reason}", "outside",
+                                               {"text": [list(row) for row in obs.text]})
+                continue
             else:
-                self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs)
+                text = getattr(obs, "text", None)
+                self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs,
+                           details=None if text is None else {"text": [list(row) for row in text],
+                                                              "recaptured": retried})
             self._check_deadline(obs)
             self._pause(POLL_S, obs)
+
+    def _text_recapture(self, obs, reason, kind, read) -> bool:
+        """A deciding frame stopped only for a text-class reason (orchestrator 12-06 19:4x): nothing is decided on it;
+        it is saved with what it read, counted for the next step's record, and one more frame is captured (the
+        caller's loop judges it whole; a second text-class stop stops). Returns True (the one re-capture is used)."""
+        names = {0: "tracker", 1: "name_only", 2: "hud_block"}
+        self._recaptures.append(names.get(kind, kind))
+        saved = self.io.save("android_move_text_recapture", f"{reason}；不在这张图上做决定，重新截一张", obs.frame,
+                             {"position": self.position, "steps": len(self.steps), **read})
+        self._check_stop()
+        if not saved:
+            self._fail("screen", f"{reason}，截图也没能保存，已停止所有输入", obs)
+        self._detail(f"a text-class reason ({names.get(kind, kind)}): frame saved, captured once more")
+        self._check_deadline(obs)
+        self._pause(POLL_S, obs)
+        return True
 
     def _settled(self, obs) -> bool:
         return self._lift_at is None or obs.at - self._lift_at >= SETTLE_S
@@ -1227,6 +1258,10 @@ class Verdict:
     fragments: tuple = ()  # Rows.fragments: OCR text the noise filters dropped, judged near gesture contacts
     quest_distance: int | None = None  # Rows.quest_distance (on "hud" and "hud_prompt" verdicts only)
     world_labels: tuple = ()  # Rows.world_labels as extents (x0, y0, x1, y1), at most WORLD_LABELS_MAX
+    # "other" for a text-class reason only (TEXT_CLASS): the offending rows [(text, box)] beyond the HUD (never the UID
+    # corner's), possibly none; None for every other verdict (orchestrator 12-06 19:4x: such a frame is captured once
+    # more, never decided on)
+    text: tuple | None = None
 
 
 def _inside(box, region) -> bool:
@@ -1734,6 +1769,13 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
     return "wait", "开始时一直没有等到干净的大世界画面（任务栏没有显示任务名和距离，或旁白没有消失），没有开始移动", None
 
 
+TRACKER_CHANGED = "大世界界面上的任务栏文字变了（可能出现了新的提示或任务），已停止所有输入"
+NAME_ONLY_LOST = "任务栏距离那一行不能再确认是空的（追踪的任务可能出现在这张地图上），已停止所有输入"
+NEW_HUD_BLOCK = "大世界常驻界面上出现了开始时没有的文字块，已停止所有输入"
+# later_frame_rule's reasons of the text class (orchestrator 12-06 19:4x): the walk captures once more before stopping
+TEXT_CLASS_LATER = (TRACKER_CHANGED, NAME_ONLY_LOST, NEW_HUD_BLOCK)
+
+
 def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recapture=False):
     """What Walker._look stops on at first sight on a frame after the first (``shape``: first_frame_rule's; None
     before there is one): ``("stop", reason)`` for an open-world frame (MOVE_KINDS, narration, misread) whose minimap
@@ -1751,11 +1793,11 @@ def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recaptu
     if not reader.present(obs.frame):
         return "stop", "小地图上的位置标记不见了（可能有东西挡住了大世界），已停止所有输入"
     if shape is not None and not tracker_kept(obs, shape):
-        return "stop", "大世界界面上的任务栏文字变了（可能出现了新的提示或任务），已停止所有输入"
+        return "stop", TRACKER_CHANGED
     if shape is not None and shape.name_only and obs.kind in MOVE_KINDS and not obs.name_only:
-        return "stop", "任务栏距离那一行不能再确认是空的（追踪的任务可能出现在这张地图上），已停止所有输入"
+        return "stop", NAME_ONLY_LOST
     if shape is not None and shape.blocks is not None and not same_blocks(obs.blocks, shape.blocks):
-        return "stop", "大世界常驻界面上出现了开始时没有的文字块，已停止所有输入"
+        return "stop", NEW_HUD_BLOCK
     if shape is not None and shape.distance is not None:
         metres = getattr(obs, "quest_distance", None)
         last = shape.distance if last_distance is None else last_distance
@@ -1780,13 +1822,22 @@ def bell_reminder(joined) -> bool:
     return len(text) >= BELL_REMINDER_MIN and BELL_REMINDER.startswith(text)
 
 
+GLYPH_REASON = "画面上有继续或点击的标记"  # a tap marker: structural (no re-capture), not of the text class
+
+
+def shown_rows(rows) -> tuple:
+    """(text, box) rows for a text-class verdict's diagnostic: never one overlapping the UID corner (HUD_REGIONS)."""
+    uid = dict(HUD_REGIONS)["uid"]
+    return tuple((str(text), list(box)) for text, box in rows if not _overlaps(box, uid))
+
+
 def narration_verdict(rows) -> str:
     """"" when ``rows`` (text outside the HUD regions, at least one) are one ambient remark; otherwise why not (a fixed
     Chinese text, no OCR text)."""
     if not all(_inside(box, SUBTITLE_BAND) for _text, box in rows):
         return "大世界以外的文字（可能是提示、横幅、任务或交互按钮）"
     if any(_glyph(text) for text, _box in rows):
-        return "画面上有继续或点击的标记"
+        return GLYPH_REASON
     labels = [(text, box) for text, box in rows if _inside(box, LABEL_ZONE) and box[3] <= 45]
     line = sorted(((box[0], box[1] + box[3] / 2, text, box) for text, box in rows if (text, box) not in labels))
     joined = "".join(re.sub(r"\s", "", text) for _x, _y, text, _b in line)  # the line as one text: 现在点 + 击屏幕
@@ -1831,30 +1882,34 @@ def classify(screen, recognize, frame=None) -> Verdict:
     rows = read_rows(result)
     regions, blocks = rows.regions, rows.blocks
     if rows.labels < MIN_LABELS:  # positive evidence from this pass itself, not only read_screen's label check
-        return Verdict("other", "画面（全画面文字里没有在原位读到大世界的快捷栏）", regions, blocks)
+        return Verdict("other", "画面（全画面文字里没有在原位读到大世界的快捷栏）", regions, blocks, text=())
     if rows.foreign_uid:  # never an allowed block of the walk's first frame, never waited through as a misread
         return Verdict("other", "画面（左下角 UID 的位置之外还读到了像 UID 的文字）", regions, blocks)
     prompts = ()
     labels = tuple((box[0], box[1], box[0] + box[2], box[1] + box[3]) for _text, box in rows.world_labels)
     if len(labels) > WORLD_LABELS_MAX:
-        return Verdict("other", f"大世界里同时有 {WORLD_LABELS_MAX} 个以上的小标签", regions, blocks)
+        return Verdict("other", f"大世界里同时有 {WORLD_LABELS_MAX} 个以上的小标签", regions, blocks,
+                       text=shown_rows(rows.world_labels))
     if rows.pickups:  # a pickup notice: paused while it shows (pickup_notice's note)
         if rows.column or len(rows.pickups) > PICKUP_MAX or rows.misread \
                 or (rows.outside and narration_verdict(rows.outside)):
-            return Verdict("other", "拾取提示之外还有别的文字（可能是提示、横幅或按钮）", regions, blocks)
+            return Verdict("other", "拾取提示之外还有别的文字（可能是提示、横幅或按钮）", regions, blocks,
+                           text=shown_rows((*rows.outside, *rows.column)))
         return Verdict("narration", "", regions, blocks, quest_distance=rows.quest_distance, world_labels=labels)
     if rows.column:  # the interaction-prompt column: one prompt of the seen shape, and nothing else beyond the HUD
         why, prompts = prompt_verdict(rows.column, frame)
         if why:
             return Verdict("other", why, regions, blocks)
         if rows.outside or labels:
-            return Verdict("other", "交互提示之外还有别的文字（可能是旁白、提示、横幅或按钮）", regions, blocks)
+            return Verdict("other", "交互提示之外还有别的文字（可能是旁白、提示、横幅或按钮）", regions, blocks,
+                           text=shown_rows((*rows.outside, *rows.world_labels)))
     if rows.outside:
         outside = without_top_notice(without_place_banner(rows.outside))
         why = (narration_verdict(outside) if outside else "") if not rows.misread \
             else "大世界的界面文字读错了，同时还有别的文字"
         return Verdict("narration", "", regions, blocks, quest_distance=rows.quest_distance,
-                       world_labels=labels) if not why else Verdict("other", why, regions, blocks)
+                       world_labels=labels) if not why else \
+            Verdict("other", why, regions, blocks, text=None if why == GLYPH_REASON else shown_rows(rows.outside))
     if rows.misread:  # the distance read on it still counts for the far-bar checks (later_frame_rule)
         return Verdict("misread", "大世界常驻界面的文字没有按原样读出", regions, blocks,
                        quest_distance=rows.quest_distance)
@@ -1929,7 +1984,7 @@ class RuntimeIo:
         verdict = classify(actions.read_screen(recognize), recognize, frame)
         return bar_ledger(self.rt, Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions,
                                                verdict.blocks, verdict.name_only, verdict.prompts, verdict.fragments,
-                                               verdict.quest_distance, verdict.world_labels))
+                                               verdict.quest_distance, verdict.world_labels, verdict.text))
 
     def confirm_capture(self):
         """A fresh frame for a tap's light confirmation (android.teleport.Teleport.confirm_minimap), nothing
