@@ -353,7 +353,9 @@ class ReportTests(unittest.TestCase):
 
     def test_hard_must_show_selected_on_both_tap_frames_of_the_quick_challenge(self):
         # after 困难 (touch 4): the wait's frame, then 快速挑战's deciding frame, then its confirming frame
-        for name, frames in (("deciding", lambda g: [g.frozen("bless")] + [g.frozen("bless", hard=False)] * 40),
+        # the deciding case: lit wait, unlit decision, then lit frames (Codex p8-unit4-r1, 4: only that frame refuses)
+        for name, frames in (("deciding", lambda g: [g.frozen("bless"), g.frozen("bless", hard=False)]
+                              + [g.frozen("bless")] * 40),
                              ("confirming", lambda g: [g.frozen("bless")] * 2 + [g.frozen("bless", hard=False)] * 40)):
             with self.subTest(name):
                 game = Game()
