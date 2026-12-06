@@ -284,7 +284,9 @@ class Binding:
         self.key, self.frame = key, frame
 
     def valid(self, rt) -> bool:
-        """The focus generation and device epoch of the binding frame are still the current ones; inputs sent since do
+        """The focus generation and device account epoch of the binding frame are still the current ones (the account
+        epoch moves with the device epoch except for a failed focus reading that its immediate re-read confirmed:
+        DeviceInputState.account_epoch, orchestrator 2026-12-06, option C); inputs sent since do
         not matter (step P4, docs/android-p4-comparison.md: since step P2 rt._frame_still_valid also requires no input
         since the frame, which voided every binding at the first tap after it). The binding frame never authorises a
         touch; in-game taps do not change the account; an account change needs either a restart of the game's process,
@@ -300,7 +302,7 @@ class Binding:
             return True
         from android.device import device_input
         state = device_input()
-        return state.marks_of(self.frame) == (getattr(rt, "_focus_generation", None), state.epoch)
+        return state.account_marks_of(self.frame) == (getattr(rt, "_focus_generation", None), state.account_epoch)
 
 
 def identify(rt):

@@ -73,7 +73,14 @@ class DeviceInputState:
       (phase B5) it takes the same owner lock and only then removes touch.json, never the lock file: the
       recovery boundary. Any storage error refuses the touch.
     - epoch: advanced by every observed loss of device focus (AndroidTarget records its own negative readings,
-      under this lock); a frame captured before it is stale.
+      under this lock); a frame captured before it is stale. Why it moved is kept for failure records only
+      (epoch_causes: a count per cause, epoch_recent: the latest EPOCH_RECENT advances with their times); nothing
+      decides on them.
+    - account_epoch: advanced with the epoch by every cause except one: a focus reading whose shell call failed and
+      whose immediate re-read in the same locked step named the game and the same process instance
+      (AndroidTarget._read_focus; orchestrator 2026-12-06, option C). Such a reading still makes every earlier frame
+      stale (the epoch moves); it no longer voids an account binding (android.account.Binding.valid compares this
+      one, recorded with each frame's mark).
     - marks: (focus generation, epoch) per captured frame, recorded only if the epoch the capture started with is
       still current.
     - halted: this process saw an unconfirmed touch; nothing more is sent by it at all.
@@ -110,6 +117,9 @@ class DeviceInputState:
         self.root = root
         self.halted = False
         self.epoch = 0
+        self.account_epoch = 0
+        self.epoch_causes = {}
+        self.epoch_recent = []
         self.inputs = 0
         self.last_gesture = 0  # ``inputs`` right after the latest gesture was sent
         self.captures = 0
@@ -248,9 +258,34 @@ class DeviceInputState:
         self.client_stopped = True
         self.parent_exited = True
 
-    def observed_loss(self):
+    EPOCH_RECENT = 8
+
+    def _advance(self, cause, account=True):
+        """One epoch step (and one account_epoch step unless ``account`` is False), with its cause noted for failure
+        records (epoch_details)."""
+        import datetime as _dt
+        self.epoch += 1
+        if account:
+            self.account_epoch += 1
+        self.epoch_causes[cause] = self.epoch_causes.get(cause, 0) + 1
+        when = _dt.datetime.now().astimezone().isoformat(timespec="milliseconds")
+        self.epoch_recent = (self.epoch_recent + [{"epoch": self.epoch, "cause": cause, "time": when}])[
+            -self.EPOCH_RECENT:]
+
+    def observed_loss(self, cause="loss", *, account=True):
+        """``cause``: why, for failure records only: "focus_unreadable" (a focus reading that could not be read and
+        was not confirmed by its re-read), "focus_other" (one that named another package or none), "focus_reread"
+        (a failed reading whose re-read confirmed the game and its process: ``account`` False, frames only),
+        "unreachable" (ADB did not answer repeatedly), "not_ready" (a Runtime's own negative reading), "loss"
+        (anything else)."""
         with self.lock:
-            self.epoch += 1
+            self._advance(cause, account)
+
+    def epoch_details(self) -> dict:
+        """The epochs, the count per cause and the latest advances (no device data, no UID): for failure records."""
+        with self.lock:
+            return {"epoch": self.epoch, "account_epoch": self.account_epoch, "causes": dict(self.epoch_causes),
+                    "recent": list(self.epoch_recent)}
 
     def observed_instance(self, instance):
         """The game's process instance as just read (None: unreadable, changes nothing): a different one than last
@@ -260,8 +295,9 @@ class DeviceInputState:
             return
         with self.lock:
             if instance != self.game_instance:
+                first = self.game_instance is None
                 self.game_instance = instance
-                self.epoch += 1
+                self._advance("instance_first" if first else "instance")
 
     def mark_if_unchanged(self, frame, generation, epoch, touch=None, inputs=None, capture=None) -> bool:
         """Record the frame's (focus generation, epoch), the device's touch reading taken right before it was
@@ -273,9 +309,11 @@ class DeviceInputState:
             if self.epoch != epoch:
                 return False
             self._marks = {key: value for key, value in self._marks.items() if value[0]() is not None}
+            # account_epoch now is the one the capture started with: it never moves without the epoch moving too.
             self._marks[id(frame)] = (weakref.ref(frame), (generation, epoch), touch,
                                       self.inputs if inputs is None else inputs,
-                                      self.completed_capture() if capture is None else capture)
+                                      self.completed_capture() if capture is None else capture,
+                                      (generation, self.account_epoch))
             return True
 
     def completed_capture(self) -> int:
@@ -323,6 +361,11 @@ class DeviceInputState:
     def marks_of(self, frame):
         entry = self._marks.get(id(frame)) if frame is not None else None
         return entry[1] if entry is not None and entry[0]() is frame else None
+
+    def account_marks_of(self, frame):
+        """(focus generation, account_epoch) recorded with ``frame``'s mark, or None (no mark)."""
+        entry = self._marks.get(id(frame)) if frame is not None else None
+        return entry[5] if entry is not None and entry[0]() is frame else None
 
     def touch_of(self, frame):
         """The device's touch reading taken right before ``frame`` was captured, or None."""

@@ -1706,9 +1706,11 @@ class BellTests(unittest.TestCase):
         self.accounts = accounts
         calls, states, outcomes = [], [], list(outcomes)
         # stop_request: android.device.android_user_stop reads it (the old one answered False in a test process,
-        # off the Android backend, without reading the state); marks_of/epoch: account.Binding.valid reads them when
-        # the runtime calls the binding frame not current (these frames carry no marks: not current either)
-        device = SimpleNamespace(inputs=0, stop_request=lambda: None, client_stopped=False, marks_of=lambda frame: None, epoch=0)
+        # off the Android backend, without reading the state); account_marks_of/account_epoch: account.Binding.valid
+        # reads them when the runtime calls the binding frame not current (these frames carry no marks: not current
+        # either)
+        device = SimpleNamespace(inputs=0, stop_request=lambda: None, client_stopped=False, marks_of=lambda frame: None, epoch=0,
+                                 account_marks_of=lambda frame: None, account_epoch=0)
         times = iter(clock) if clock is not None else None
 
         self.deadlines = []

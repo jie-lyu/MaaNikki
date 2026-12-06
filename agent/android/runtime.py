@@ -852,7 +852,7 @@ class AndroidRuntime:
         target = inputs if inputs is not None else self._sessionless_target()
         focused = bool(target.foreground())
         if not focused:
-            device_input().observed_loss()
+            device_input().observed_loss("not_ready")
         return focused
 
     def _device_focus_ready(self):
@@ -867,7 +867,7 @@ class AndroidRuntime:
             target = self._sessionless_target()
             if target.foreground():
                 return True
-            device_input().observed_loss()  # frames captured before this are stale
+            device_input().observed_loss("not_ready")  # frames captured before this are stale
             if not target.exists():
                 from navigation.models import GameWindowClosed
                 raise GameWindowClosed("模拟器里的游戏已经退出。")
@@ -875,7 +875,7 @@ class AndroidRuntime:
             return False
         if inputs.foreground():
             return True
-        device_input().observed_loss()
+        device_input().observed_loss("not_ready")
         inputs.check(require_foreground=True)
         return False
 

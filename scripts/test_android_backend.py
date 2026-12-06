@@ -312,10 +312,13 @@ class UnreachableDeviceTests(FreshAndroidState):
         target = AndroidTarget(INFO, controller)
         self.assertTrue(target.foreground())
         controller.outputs.clear()  # the ADB server stops answering
+        # The limit counts shell calls in a row; a failed focus reading is read again once at once (option C,
+        # 2026-12-06), so the second reading's first call is the third failed call.
         self.assertFalse(target.foreground())
-        self.assertFalse(target.foreground())
+        self.assertEqual(len(controller.commands), 3)
         with self.assertRaises(device.DeviceUnreachable) as caught:
             target.foreground()
+        self.assertEqual(len(controller.commands), 4)
         self.assertIn("adb kill-server", str(caught.exception))
         controller.outputs["mCurrentFocus"] = FOCUS_GAME
         self.assertTrue(target.foreground())  # a success starts the count again

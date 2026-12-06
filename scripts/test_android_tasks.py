@@ -623,6 +623,204 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
             self.assertEqual([p for p in Path(root).rglob("*") if p.is_file()], [])  # A's records untouched
 
 
+class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
+    """The whole-preset client run of 2026-12-06 18:25: eight tasks in one agent process; task 5 (奇迹之旅) stopped
+    before a lit claim with 「开始时认出游戏账号之后焦点变过」 while its stop record showed focus generation 0. The client's
+    controller log holds exactly one failed shell call in the whole run: the focus reading posted at 18:28:07.400 (one
+    of 1,445), between task 5's binding and its claim; the session's wait only read again (no pause, the generation
+    stayed 0), but the failed reading had advanced the device epoch, which voided the binding. The state earlier tasks
+    leave in the process was not at fault.
+
+    Option C (orchestrator, 2026-12-06): a reading whose shell call failed is read again at once in the same locked
+    step; a re-read naming the game and the same process instance keeps the binding (the frame epoch still moves);
+    anything else is a loss as before. Each case runs with one device state for the process and a new session, target
+    and runtime per task (as android.registration builds them)."""
+
+    PID_OUTPUT = "1234\n__exit=0\n"
+
+    class Controller:
+        """FOCUS_READING answers from ``focus`` in order (None: the shell call fails, as the adb child's error return
+        at 18:28:07.697 did); pidof (AndroidTarget.exists) always finds the game."""
+
+        def __init__(self, focus):
+            self.focus, self.failed, self.readings = iter(focus), 0, 0
+
+        def post_shell(self, command, timeout):
+            if "mCurrentFocus" in command:
+                output = next(self.focus)
+                self.readings += 1
+            else:
+                output = ClientRunFocusReadTests.PID_OUTPUT
+            self.failed += output is None
+            return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=output is not None, get=lambda: output))
+
+    def run_task(self, root, focus):
+        """One task: a wait (two readings), the binding told on a fresh frame, three taps each with a wait after it,
+        then the 奇迹之旅 claim on a lit 一键领取 (the claim tap is a stand-in that sends nothing). ``focus`` scripts the
+        task's focus readings in order. Returns what reached the claim tap (or the Stop), the session's generation,
+        the failed shell calls and the readings taken."""
+        from android import monthly
+        from android.session import AndroidSession
+        from android.target import AndroidTarget
+        from test_android_backend import INFO
+        controller = self.Controller(focus)
+        target = AndroidTarget(INFO, controller)
+        session = AndroidSession(SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_task=Mock()))
+        adapter = SimpleNamespace(target=target, foreground=target.foreground, stopped=lambda: False)
+        rt = self.runtime()
+        session.wait(adapter)
+        self.pending = monthly.PendingClaims(root, self.told())
+        for _tap in range(3):  # the shortcut, the card, the tab
+            self.state.sent_input()
+            session.wait(adapter)
+        view = monthly.View(monthly.TASK, "enabled", .9)
+        frame = np.zeros((4, 4, 3), np.uint8)
+        with patch.object(monthly, "look", return_value=("view", view, frame, None, None)):
+            try:
+                reached = self.reach(monthly, lambda: monthly.claim(rt, monthly.TASK, self.pending))
+            except monthly.Stop as stop:
+                reached = stop
+        session.context.run_task.assert_not_called()  # no pause notice: the session never paused
+        self.assertIsNone(next(controller.focus, None))  # every scripted reading was taken
+        return reached, session.generation, controller.failed, controller.readings
+
+    @staticmethod
+    def game(pid=1234, start=800):
+        return GameInstanceTests.focus(pid, start)
+
+    def four_tasks(self, root):
+        for _task in range(4):
+            self.run_task(root, [self.game()] * 8)
+
+    def assert_claimed(self, outcome, failed, readings):
+        from android import monthly
+        self.assertEqual(outcome, ([(monthly.CLAIM_ALL, True, True)], 0, failed, readings))
+
+    def assert_voided(self, outcome, failed, readings):
+        from android import monthly
+        reached, generation, failed_here, readings_here = outcome
+        self.assertIsInstance(reached, monthly.Stop)
+        self.assertTrue(str(reached).startswith("开始时认出游戏账号之后焦点变过"))
+        self.assertEqual((generation, failed_here, readings_here), (0, failed, readings))
+        self.assertEqual(self.pending.tabs(), set())  # nothing recorded, no claim tap reached
+
+    def test_five_tasks_in_one_process_keep_each_binding_when_every_reading_is_good(self):
+        with tempfile.TemporaryDirectory() as root:
+            for task in range(5):
+                with self.subTest(task=task + 1):
+                    self.assert_claimed(self.run_task(root, [self.game()] * 8), 0, 8)
+            self.assertEqual((self.state.epoch, self.state.account_epoch), (1, 1))  # the first sight, in task 1
+
+    def test_one_failed_reading_after_the_binding_is_read_again_and_the_claim_goes_out(self):
+        with tempfile.TemporaryDirectory() as root, patch("android.target.count") as counted:
+            self.four_tasks(root)
+            # Task 5, the 18:28:07 case: the second reading of the wait after the first tap fails; its re-read
+            # confirms the game and the process, so the wait returns with no further reading.
+            self.assert_claimed(self.run_task(root, [self.game()] * 3 + [None] + [self.game()] * 5), 1, 9)
+        self.assertEqual((self.state.epoch, self.state.account_epoch), (2, 1))  # frames stale, the account kept
+        self.assertEqual(self.state.epoch_causes, {"instance_first": 1, "focus_reread": 1})
+        self.assertEqual([c.args for c in counted.call_args_list], [("focus.reread",), ("focus.reread_confirmed",)])
+
+    def test_two_failed_readings_in_a_row_void_the_binding(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.four_tasks(root)
+            # The re-read fails too: a loss as before; the wait reads twice more (both good) and returns.
+            self.assert_voided(self.run_task(root, [self.game()] * 3 + [None, None] + [self.game()] * 6), 2, 11)
+        self.assertEqual(self.state.epoch_causes, {"instance_first": 1, "focus_unreadable": 2})
+
+    def test_the_stop_record_names_why_the_epoch_moved(self):
+        from android.session import AndroidEvidence
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as data:
+            self.four_tasks(root)
+            reached, *_rest = self.run_task(root, [self.game()] * 3 + [None, None] + [self.game()] * 6)
+            with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": data}):
+                AndroidEvidence().save("android_monthly_stop_0", str(reached), image=np.zeros((720, 1280, 3), np.uint8))
+            records = list(Path(data).rglob("*.json"))
+            self.assertEqual(len(records), 1)
+            epoch = json.loads(records[0].read_text(encoding="utf-8"))["device_epoch"]
+        self.assertEqual({key: epoch[key] for key in ("epoch", "account_epoch", "causes")},
+                         {"epoch": 3, "account_epoch": 3, "causes": {"instance_first": 1, "focus_unreadable": 2}})
+        self.assertEqual([(entry["epoch"], entry["cause"]) for entry in epoch["recent"]],
+                         [(1, "instance_first"), (2, "focus_unreadable"), (3, "focus_unreadable")])
+
+    def test_a_reading_of_another_package_voids_the_binding_at_once_without_a_re_read(self):
+        from test_android_backend import FOCUS_LAUNCHER
+        launcher = FOCUS_LAUNCHER + "__pidof=0:1234\n__stat=1234:" + GameInstanceTests.stat(1234, 800) + "\n"
+        with tempfile.TemporaryDirectory() as root, patch("android.target.count") as counted:
+            self.four_tasks(root)
+            self.assert_voided(self.run_task(root, [self.game()] * 3 + [launcher] + [self.game()] * 6), 0, 10)
+        counted.assert_not_called()
+        self.assertEqual(self.state.epoch_causes, {"instance_first": 1, "focus_other": 1})
+
+    def test_a_re_read_that_does_not_confirm_the_same_process_voids_the_binding(self):
+        from test_android_backend import FOCUS_GAME
+        cases = (("another process", self.game(4321, 900), [self.game(4321, 900)] * 4,
+                  {"instance_first": 1, "focus_unreadable": 1, "instance": 1}),
+                 ("the same pid restarted", self.game(1234, 801), [self.game(1234, 801)] * 4,
+                  {"instance_first": 1, "focus_unreadable": 1, "instance": 1}),
+                 ("no instance line", FOCUS_GAME, [self.game()] * 4, {"instance_first": 1, "focus_unreadable": 1}),
+                 ("another package", "  mCurrentFocus=null\n", [self.game()] * 6,
+                  {"instance_first": 1, "focus_unreadable": 1, "focus_other": 1}))
+        for name, again, rest, causes in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as data:
+                self.state = self.fresh_state(Path(data))  # a process of its own (its own owner lock)
+                with patch("android.device._DEVICE_INPUT", self.state):
+                    self.four_tasks(root)
+                    outcome = self.run_task(root, [self.game()] * 3 + [None, again] + rest)
+                    self.assert_voided(outcome, 1, 5 + len(rest))
+                    self.assertEqual(self.state.epoch_causes, causes)
+
+    def test_a_failed_reading_before_the_binding_or_in_an_earlier_task_changes_nothing_later(self):
+        with tempfile.TemporaryDirectory() as root:
+            for task, focus, failed, readings in ((1, [self.game()] * 8, 0, 8),
+                                                  (2, [self.game(), None, None] + [self.game()] * 8, 2, 11),
+                                                  (3, [self.game()] * 8, 0, 8)):
+                with self.subTest(task=task):
+                    self.assert_claimed(self.run_task(root, focus), failed, readings)
+
+    def test_a_confirmed_re_read_still_makes_earlier_frames_stale_for_taps(self):
+        from android.target import AndroidTarget
+        from test_android_backend import INFO
+        target = AndroidTarget(INFO, self.Controller([self.game(), None, self.game()]))
+        rt = self.runtime()
+        self.assertTrue(target.foreground())  # the first sight of the game
+        binding = self.told()
+        self.assertTrue(rt._frame_still_valid(binding.frame))
+        self.assertTrue(target.foreground())  # failed, re-read: the game, the same process
+        self.assertTrue(binding.valid(rt))
+        self.assertFalse(rt._frame_still_valid(binding.frame))  # the frame-and-touch side is as strict as before
+        self.assertNotEqual(self.state.marks_of(binding.frame), (0, self.state.epoch))
+
+    def test_a_frame_whose_capture_meets_a_confirmed_re_read_is_discarded(self):
+        # The focus reading as the screencap completes fails and its re-read confirms the game: the frame is still
+        # captured again (as for any failed reading before), only the account epoch is kept.
+        from android.runtime import AndroidRuntime
+        from android.target import AndroidTarget
+        from test_android_backend import INFO, SETTLED
+        good = self.game()
+        # Per capture: the reading before it, the one as it completes, the one after it. Capture 1 is discarded by
+        # the first sight of the game; capture 2's middle reading fails and is re-read; capture 3 is kept.
+        target = AndroidTarget(INFO, self.Controller([good] * 3 + [good, None, good, good] + [good] * 3))
+        frames = iter([np.full((720, 1280, 3), value, np.uint8) for value in range(1, 9)])
+        rt = AndroidRuntime.__new__(AndroidRuntime)
+        rt.controller = SimpleNamespace(post_screencap=Mock(side_effect=lambda: SimpleNamespace(
+            wait=lambda: None, succeeded=True, get=lambda frame=next(frames): frame)))
+        rt.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+        rt.navigation_halted, rt._focus_generation = False, 0
+        rt.check_focus, rt.invalidate_frame, rt.validate_frame = Mock(), Mock(), Mock()
+        rt.observation_generation = Mock(return_value=0)
+        rt._evidence = SimpleNamespace(remember_frame=Mock())
+        rt._active_inputs = Mock(return_value=SimpleNamespace(foreground=target.foreground, check=Mock(),
+                                                               window_only=False))
+        rt._device_target = SimpleNamespace(touch_snapshot=Mock(return_value=SETTLED))
+        with android_run(), patch("android.runtime.active_session", return_value=None):
+            image = rt._capture()
+        self.assertEqual(int(image[0, 0, 0]), 3)
+        self.assertEqual(rt.controller.post_screencap.call_count, 3)
+        self.assertEqual((self.state.epoch, self.state.account_epoch), (2, 1))
+        self.assertIsNone(next(target.controller.focus, None))
+
+
 class DeviceFocusReadingTests(unittest.TestCase):
     """The focus reading's real output, read once from the emulator (2026-12-04, BlueStacks Air, the game in front,
     one process; the only command run on the device: android.target.FOCUS_READING)."""
@@ -737,7 +935,7 @@ class FocusReadingShellTests(BindingHelpers, FreshAndroidState):
                 self.assertNotEqual(self.run_reading(command)[0], 0)
                 target = AndroidTarget(INFO, Controller(command))
                 epoch = self.state.epoch
-                self.assertFalse(target.foreground())
+                # Two failed calls: the reading and its re-read (option C); the next reading's call is the third.
                 self.assertFalse(target.foreground())
                 with self.assertRaises(DeviceUnreachable):
                     target.foreground()

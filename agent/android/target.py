@@ -19,7 +19,7 @@ import re
 import threading
 
 from navigation.models import NavigationError
-from performance import measure
+from performance import count, measure
 
 
 class UnsupportedInput(Exception):
@@ -389,7 +389,7 @@ class AndroidTarget:
             if self._shell_failures < self.SHELL_FAILURE_LIMIT:
                 return None
             self._shell_failures = 0
-            state.observed_loss()
+            state.observed_loss("unreachable")
             raise DeviceUnreachable(f"安卓模拟器 {self.serial} 连续 {self.SHELL_FAILURE_LIMIT} 次没有回应 ADB 命令，任务已停止："
                                     "请重启 ADB server（adb kill-server; adb start-server），确认模拟器还在，再重试。")
 
@@ -414,9 +414,27 @@ class AndroidTarget:
             # that the owner never sees. Raises UnsupportedInput when another agent owns it.
             state.claim()
             output = self._shell(FOCUS_READING)
+            if output is None:
+                # A failed shell call is no observation (orchestrator 2026-12-06, option C: one such failure in the
+                # 18:25 client run voided the account binding and the 奇迹之旅 claim). Read again at once, in this
+                # locked step, so nothing is sent in between: only a re-read naming the game and the process
+                # instance last seen counts as confirmed. The epoch moves even then (earlier frames, and one being
+                # captured, stay stale exactly as before); only the account epoch is kept. Anything else is the old
+                # path: the failed reading is a loss, and the re-read is then taken as an ordinary reading.
+                count("focus.reread")
+                again = self._shell(FOCUS_READING)
+                if (again is not None and focused_package(again) == GAME_PACKAGE
+                        and state.game_instance is not None and game_instance(again) == state.game_instance):
+                    count("focus.reread_confirmed")
+                    state.observed_loss("focus_reread", account=False)
+                    state.focus_reads += 1
+                    state.instance_read = state.game_instance
+                    return GAME_PACKAGE
+                state.observed_loss("focus_unreadable")
+                output = again
             package = focused_package(output)
             if package != GAME_PACKAGE:
-                state.observed_loss()
+                state.observed_loss("focus_unreadable" if output is None else "focus_other")
             # A different game process (a restart: another account may be logged in) makes earlier frames stale.
             instance = game_instance(output)
             state.observed_instance(instance)

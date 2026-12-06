@@ -67,6 +67,16 @@ def active_session():
     return _ACTIVE.get()
 
 
+def _epoch_details():
+    """The device epochs and why they moved (DeviceInputState.epoch_details: counts and times, no device data, no UID)
+    for a failure record; None when unavailable (a record is never worth failing for)."""
+    try:
+        from android.device import device_input
+        return device_input().epoch_details()
+    except Exception:
+        return None
+
+
 def _redact(value):
     from android.account import scrub
     return scrub(value)
@@ -157,7 +167,8 @@ class AndroidEvidence(FailureEvidence):
                           "frame_age_ms": round((wall_time.monotonic() - frame_at) * 1000)
                           if image is None and frame_at is not None else None,
                           "focus_generation": observed_generation,
-                          "focus_changed": generation is not None and generation != observed_generation}
+                          "focus_changed": generation is not None and generation != observed_generation,
+                          "device_epoch": _epoch_details()}
                 if frame is not None and getattr(frame, "size", 0):
                     height, width = frame.shape[:2]
                     record["frame_size"] = [width, height]
