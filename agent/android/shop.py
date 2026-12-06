@@ -175,6 +175,18 @@ BAND = (-100, 28, 200, 58)
 PILL = (-80, -85, 160, 65)
 LIMIT = (-20, -190, 150, 80)
 LIMIT_TEXT = re.compile(r"本周限购\s*(\d+)\s*/\s*(\d+)")
+# Game 3.0, 2026-12-07 05:10 (the first claimable card seen on the phone, 虹迹赠礼, one frame): besides 「免费」 the
+# band reads one low-score glyph at the card's bottom-right corner (an icon only the claimable card showed: 「天」 at
+# [1162,618,52,40] beside 「免费」 at [1091,617,57,31]; the paid cards' corners there match it at 0.01-0.02), and the
+# weekly counter reads 「本周限购1/」 with its denominator cut (a raw candidate only, so no hit of WEEKLY_LIMIT).
+# band_text leaves one such glyph out (corner_glyph: one CJK character, no price character, wholly right of the only
+# 「免费」 by CORNER_GAP and on its row); a counter cut so (COUNTER_CUT, read exactly once among the raw candidates
+# when no whole counter is read) gives (n, None), and n above WEEKLY_MAX reads as impossible. Every other band text
+# still makes the card not free; claiming still needs the whole 商品详情 with 「免费」 and 「合计0」.
+CORNER_GAP = 8
+PRICE_CHARS = re.compile(r"[\d¥￥$元币钻券折购买]")
+COUNTER_CUT = re.compile(r"本周限购(\d+)/")
+WEEKLY_MAX = 1  # each free gift's weekly limit (本周限购 n/1)
 
 # Swipe candidates: begin points on a grid over the whole list, lowest first and right to left within a row, each
 # swiped straight up by one of SWIPE_DISTANCES. The begin (the finger-down point) must always be empty list background
@@ -617,12 +629,12 @@ def read_card(recognize, name, title_box):
                          recognize(WEEKLY_LIMIT, {"roi": limit_roi}))
     if band is None or pill is None or limit is None:
         raise Stop(f"「{name}」这张卡片的文字识别没能完成")
-    band_text = "".join(text for text, _box in sorted(_rows(band), key=lambda row: row[1][0]))
-    band_text = re.sub(r"\s+", "", band_text)
+    band_text = band_reading(_rows(band))
     sold = actions._hit(pill)
     match = next((LIMIT_TEXT.search(text) for text, _box in _rows(limit) if LIMIT_TEXT.search(text)), None)
-    counter = (int(match.group(1)), int(match.group(2))) if match else None
-    impossible = counter is not None and (counter[1] == 0 or counter[0] > counter[1])
+    counter = (int(match.group(1)), int(match.group(2))) if match else cut_counter(limit)
+    impossible = counter is not None and (
+        counter[0] > WEEKLY_MAX if counter[1] is None else (counter[1] == 0 or counter[0] > counter[1]))
     if band_text != "免费":
         state = "not_free"
     elif impossible:  # e.g. 「本周限购1/0」: a misread, which says nothing either way
@@ -636,6 +648,35 @@ def read_card(recognize, name, title_box):
     else:
         state = "unknown"
     return Card(name, state, band_text, sold, counter)
+
+
+def corner_glyph(row, free_box) -> bool:
+    """The claimable card's corner icon as OCR reads it in the band (see CORNER_GAP)."""
+    text, (x, y, w, h) = row
+    fx, fy, fw, fh = free_box
+    return (len(text) == 1 and bool(re.match(r"[\u4e00-\u9fff]", text)) and not PRICE_CHARS.search(text)
+            and x >= fx + fw + CORNER_GAP and abs((y + h / 2) - (fy + fh / 2)) <= max(h, fh) / 2)
+
+
+def band_reading(rows) -> str:
+    """The price band's text, left to right without whitespace, with the corner icon's glyph left out when the band
+    reads exactly 「免费」 and that one glyph."""
+    rows = sorted(((re.sub(r"\s+", "", text), box) for text, box in rows), key=lambda row: row[1][0])
+    frees = [row for row in rows if row[0] == FREE_LABEL]
+    if len(rows) == 2 and len(frees) == 1:
+        other = rows[1] if rows[0] is frees[0] else rows[0]
+        if corner_glyph(other, frees[0][1]):
+            return FREE_LABEL
+    return "".join(text for text, _box in rows)
+
+
+def cut_counter(result):
+    """``(n, None)`` from the weekly counter read with its denominator cut (COUNTER_CUT, whole, exactly once among
+    the raw candidates), else None."""
+    texts = [re.sub(r"\s+", "", str(getattr(row, "text", "") or "")) for row in getattr(result, "all_results", None) or []]
+    cuts = [COUNTER_CUT.fullmatch(text) for text in texts]
+    cuts = [match for match in cuts if match]
+    return (int(cuts[0].group(1)), None) if len(cuts) == 1 else None
 
 
 def read_gifts(recognize) -> dict:
@@ -1379,7 +1420,8 @@ def report(rt, cards) -> None:
     """One line per gift."""
     for name in GIFTS:
         card = cards[name]
-        counter = f"本周限购 {card.limit[0]}/{card.limit[1]}" if card.limit else "限购数没读出"
+        counter = (f"本周限购 {card.limit[0]}/{'?' if card.limit[1] is None else card.limit[1]}" if card.limit
+                   else "限购数没读出")
         if card.state == "claimed":
             rt.log(f"每周免费礼包：领取了「{name}」（点了一次「确认」，之后看到它已售罄）。")
         else:

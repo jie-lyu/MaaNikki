@@ -1899,6 +1899,76 @@ class CardTests(unittest.TestCase):
             shop.read_gifts(twice)
 
 
+class ClaimableCardTests(unittest.TestCase):
+    """The first claimable card seen on the phone (2026-12-07 05:10, 虹迹赠礼, the runner's stop frame, read with the
+    product's nodes): the band read 「免费」 and a low-score glyph at the card's corner, the counter only as the raw
+    candidate 「本周限购1/」."""
+
+    TITLE = [1074, 582, 85, 25]
+    FREE, GLYPH = ("免费", [1091, 617, 57, 31]), ("天", [1162, 618, 52, 40])
+    CUT = ("本周限购1/", [1099, 437, 108, 25])
+
+    def read(self, band=None, limit=None, raw=None, pill=False):
+        band = [self.FREE, self.GLYPH] if band is None else band
+        raw = [self.CUT] if raw is None else raw
+
+        def recognize(node, override=None):
+            if node == shop.CARD_TEXT:
+                return result(row(t, b) for t, b in band)
+            if node == shop.SOLD_OUT:
+                return result([row("已售罄", [1090, 515, 65, 27])] if pill else [])
+            if node == shop.WEEKLY_LIMIT:
+                found = result(row(t, b) for t, b in (limit or []))
+                found.all_results = [SimpleNamespace(text=t, box=list(b), score=1.0) for t, b in [*(limit or []), *raw]]
+                return found
+            raise AssertionError(node)
+        return shop.read_card(recognize, "虹迹赠礼", self.TITLE)
+
+    def test_the_device_reading_is_claimable(self):
+        card = self.read()
+        self.assertEqual((card.state, card.band, card.limit), ("claimable", "免费", (1, None)))
+        self.assertIn("1/?", self.report_line(card))
+
+    def report_line(self, card):
+        lines = []
+        rt = SimpleNamespace(log=lines.append)
+        others = {name: shop.Card(name, "sold_out", "免费", True, (0, 1)) for name in shop.GIFTS}
+        shop.report(rt, {**others, "虹迹赠礼": shop.Card("虹迹赠礼", "sold_out", "免费", False, card.limit)})
+        return " ".join(lines)
+
+    def test_the_corner_glyph_is_left_out_only_so(self):
+        free, glyph = self.FREE, self.GLYPH
+        cases = {
+            "a digit": [free, ("1", glyph[1])],
+            "a price": [free, ("¥", glyph[1])],
+            "元": [free, ("元", glyph[1])],
+            "钻": [free, ("钻", glyph[1])],
+            "two characters": [free, ("天天", glyph[1])],
+            "latin": [free, ("x", glyph[1])],
+            "overlapping 免费": [free, ("天", [1140, 618, 52, 40])],
+            "left of 免费": [("天", [1020, 618, 52, 40]), free],
+            "another row": [free, ("天", [1162, 660, 52, 40])],
+            "two glyphs": [free, glyph, ("天", [1200, 618, 10, 40])],
+            "no 免费": [("免", [1091, 617, 30, 31]), glyph],
+            "免费 twice": [free, ("免费", [1162, 618, 52, 40])],
+        }
+        for name, band in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.read(band=band).state, "not_free")
+        self.assertEqual(self.read(band=[free]).state, "claimable")
+
+    def test_the_cut_counter(self):
+        self.assertEqual(self.read(raw=[("本周限购0/", self.CUT[1])]).state, "sold_out")
+        self.assertEqual(self.read(raw=[("本周限购2/", self.CUT[1])]).state, "unknown")  # above the weekly limit
+        self.assertEqual(self.read(raw=[]).state, "unknown")
+        self.assertEqual(self.read(raw=[self.CUT, ("本周限购1/", [1099, 470, 108, 25])]).state, "unknown")  # twice
+        self.assertEqual(self.read(raw=[("本周限购1/9", self.CUT[1])]).state, "unknown")  # not whole: no cut
+        self.assertEqual(self.read(raw=[("x本周限购1/", self.CUT[1])]).state, "unknown")
+        self.assertEqual(self.read(pill=True).state, "unknown")  # the pill and one left contradict
+        # a whole counter read wins over a cut one
+        self.assertEqual(self.read(limit=[("本周限购0/1", self.CUT[1])]).limit, (0, 1))
+
+
 # Game 3.0's 甄选礼包 list at its end, as OCR read it on device session 3e's after-capture (2026-12-01; recorded with
 # scripts/android/replay.py, the bottom-left corner left out): the 花露礼包 row (100 and 150 diamonds, 芳馨赠礼 sold out)
 # and 支援礼包's one card (星实置业之礼 sold out, a faint large 「x 10000」 behind its pill, read as 「XT0000」), the
