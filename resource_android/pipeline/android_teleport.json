@@ -14,7 +14,7 @@
   },
   "MaaNikki_Android_MapCardText": {
     "recognition": "OCR",
-    "roi": [992, 116, 248, 96],
+    "roi": [992, 116, 248, 184],
     "expected": ".+",
     "action": "DoNothing"
   },

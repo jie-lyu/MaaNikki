@@ -504,19 +504,39 @@ def message_text(text) -> str | None:
     return "".join(ch for ch in text if not ch.isspace() and ch not in MESSAGE_PUNCTUATION)
 
 
+# CARD_TEXT reads the card's whole height (to y 300) since 12-06: the rung card on 3.0 (18:57, after the day's bell)
+# has three counter rows and a tree-status row 「星忆晶树寻回中」 (y 223-284) under the not-rung message's place.
+CARD_MESSAGE_BOTTOM = 212  # the not-rung message's rows lie above this (CARD_TEXT's old bottom edge)
+CARD_TREE_ROWS = ("星忆晶树寻回中",)
+CARD_ICON_X = (1015, 1075)  # the counters' icons: a single character read there is the icon
+
+
+def card_icon(text, box) -> bool:
+    return len(text) == 1 and CARD_ICON_X[0] <= box[0] and box[0] + box[2] <= CARD_ICON_X[1]
+
+
 def card_state(recognize) -> Card:
     """The card's state, positively both ways and from the card's whole message area: every row read there must
     belong to one known state. "not_rung": exactly the two rows of NOT_RUNG_MESSAGE, top to bottom, no digit or slash
     in either; "rung": exactly three rows, the counters of 星之魄 (/3), 星光结晶 (/30) and 星光微尘 (/100) in ASCII digits
-    once each (the PC card; not seen on the phone yet); any other text, a contradictory row, a misread counter or a
-    row missing: "unknown"."""
+    once each (the PC card; on 3.0 also a tree-status row and the icons read as single characters, see CARD_TREE_ROWS);
+    any other text, a contradictory row, a misread counter or a row missing: "unknown"."""
     result = recognize(CARD_TEXT)
     if result is None:
         return Card("unknown")
-    texts = [squash(text) for text, _box in sorted(_rows(result), key=lambda row: (row[1][1:2], row[1][:1]))
-             if squash(text)]
-    if [message_text(text) for text in texts] == list(NOT_RUNG_MESSAGE):
+    rows = [(squash(text), box) for text, box in sorted(_rows(result), key=lambda row: (row[1][1:2], row[1][:1]))
+            if squash(text)]
+    # the not-rung message: judged on the card's upper part only, as before CARD_TEXT grew (map text may lie below)
+    if [message_text(text) for text, box in rows if box[1] + box[3] / 2 < CARD_MESSAGE_BOTTOM] \
+            == list(NOT_RUNG_MESSAGE):
         return Card("not_rung")
+    # rung (3.0, 12-06 18:57): the three counters, at most one tree-status row exactly CARD_TREE_ROWS', and
+    # single-character readings of the counters' own icons in their column; anything else: unknown
+    rows = [(text, box) for text, box in rows if not card_icon(text, box)]
+    status = [text for text, _box in rows if text in CARD_TREE_ROWS]
+    texts = [text for text, _box in rows if text not in CARD_TREE_ROWS]
+    if len(status) > 1:
+        return Card("unknown")
     counters = [COUNTER.fullmatch(text) for text in texts]
     if len(texts) == len(TOTALS) and all(counters):
         values = {int(match.group(2)): int(match.group(1)) for match in counters}

@@ -192,6 +192,29 @@ class LookTests(unittest.TestCase):
                 self.assertEqual(card_of(*texts).kind, "unknown")
         self.assertEqual(teleport.card_state(lambda node, override=None: None).kind, "unknown")
 
+    def test_the_rung_card_on_3_0(self):
+        # 12-06 18:57, after the day's bell: the three counters, a tree-status row and the 星之魄 icon read as 「资」
+        def card(*rows_):
+            return teleport.card_state(lambda node, override=None: rows(*rows_) if node == teleport.CARD_TEXT else MISS)
+        seen = (("资", [1030, 132, 32, 29]), ("0/3", [1094, 130, 46, 31]), ("0/30", [1088, 182, 58, 28]),
+                ("0/100", [1083, 223, 68, 28]), ("星忆晶树寻回中", [1037, 257, 147, 27]))
+        rung = card(*seen)
+        self.assertEqual((rung.kind, rung.crystals, rung.counters), ("rung", 0, ((3, 0), (30, 0), (100, 0))))
+        self.assertEqual(card(*seen[1:4]).kind, "rung")
+        for name, rows_ in {
+            "two status rows": (*seen, ("星忆晶树寻回中", [1037, 285, 147, 10])),
+            "another status": (*seen[:4], ("星忆晶树可收获", [1037, 257, 147, 27])),
+            "a character outside the icon column": (*seen, ("资", [1150, 200, 20, 20])),
+            "a counter missing": (seen[0], seen[1], seen[2], seen[4]),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(card(*rows_).kind, "unknown")
+        # the not-rung message is judged on the card's upper part (text below, the map's, as before not read)
+        message = (("今日尚未进行召唤摇铃", [1023, 137, 176, 20]), ("快前往流转之枢吧", [1038, 162, 146, 23]))
+        self.assertEqual(card(*message).kind, "not_rung")
+        self.assertEqual(card(*message, ("繁星之滨", [1100, 250, 80, 20])).kind, "not_rung")
+        self.assertEqual(card(*message, ("1/3", [1094, 185, 46, 20])).kind, "unknown")
+
     def test_digits_and_slashes_are_never_normalised_into_the_message(self):
         # Review round 2, finding 5: a counter glued to a message row; full-width digits; other punctuation.
         for texts in (("今日尚未进行召唤摇铃１／３０", "快前往流转之枢吧"), ("今日尚未进行召唤摇铃1/30", "快前往流转之枢吧"),
