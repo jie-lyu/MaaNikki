@@ -392,7 +392,7 @@ class TreeRun:
         if not self.rt.pause(AFTER_BELL_PAUSE):
             return False
         if mode == "walk" and not lap_allowed(datetime.now(timezone.utc)):
-            announce(self.rt, "开发验证：已过 02:00，不再绕树，停在前往路线终点。")
+            announce(self.rt, "开发验证：不在批准绕树的时间里（12-06 17:00 到 12-07 04:00 北京时间），不再绕树，停在前往路线终点。")
             return not stopping(self.rt)
         say(self.rt, "正在绕树收集落地结晶。")
         lap = self.walk(loop, (end.x, end.y), "绕树收集")
@@ -404,15 +404,20 @@ class TreeRun:
         return lap.ok
 
 
-WALK_MESSAGE = "开发验证（tree=walk）：不论读数，走前往路线，在终点按铃一次（这个账号今天没按过时），02:00 之前再绕树一圈。"
-# The lap of tree=walk only before 02:00 on 2026-12-06 JST, the verification session the orchestrator approved at
-# 00:55 that night; an absolute time (unit 1+2 review, finding 3: an hour-of-day window reopened at noon).
-WALK_LAP_UNTIL = datetime(2026, 12, 6, 2, 0, tzinfo=timezone(timedelta(hours=9)))
+WALK_MESSAGE = ("开发验证（tree=walk）：不论读数，走前往路线，在终点按铃一次（这个账号今天没按过时），"
+                "在 12-07 04:00（北京时间）之前再绕树一圈。")
+# The lap of tree=walk only inside one absolute window: the verification session the orchestrator approved for the
+# 2026-12-06 game day (its 17:20 JST message: the approach route, the bell at its end, the lap), from 17:00 JST that
+# day to the game day's end, the 04:00 UTC+8 reset (account_state.game_day). The 12-05/06 night's window (until
+# 02:00 JST, 00:55 approval) has passed; absolute times both ends (unit 1+2 review, finding 3: an hour-of-day window
+# reopened at noon).
+WALK_LAP_FROM = datetime(2026, 12, 6, 17, 0, tzinfo=timezone(timedelta(hours=9)))
+WALK_LAP_UNTIL = datetime(2026, 12, 7, 4, 0, tzinfo=timezone(timedelta(hours=8)))
 
 
 def lap_allowed(now) -> bool:
     """``now`` an aware datetime; a naive one is refused (no lap)."""
-    return now.tzinfo is not None and now < WALK_LAP_UNTIL
+    return now.tzinfo is not None and WALK_LAP_FROM <= now < WALK_LAP_UNTIL
 
 
 OFF_ROUTE = ("角色在无界枢纽附近（10 单位以内），但不在前往晶树的路线附近：从这里传送不了（地图上角色的标记会盖住枢纽的传送点），"

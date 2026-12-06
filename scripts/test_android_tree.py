@@ -215,7 +215,7 @@ class FlowTests(unittest.TestCase):
                                  ("keep", "bell-after"), ("walk", "xinghai_crystal_tree_loop")])
         result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=AT_HUB, lap=False)
         self.assertTrue(result, rt.logs)
-        self.assertNotIn(("walk", "xinghai_crystal_tree_loop"), calls)  # after 02:00: no lap
+        self.assertNotIn(("walk", "xinghai_crystal_tree_loop"), calls)  # outside the approved window: no lap
         # the bell attempt already recorded today: no press, no walk (as collect)
         result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), attempt={"state": "pressed"})
         self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
@@ -223,14 +223,18 @@ class FlowTests(unittest.TestCase):
         result, rt, calls = self.run_tree("collect", ("counts", {"stored": 0, "ready": 0}))
         self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
 
-    def test_the_lap_only_before_02_00_on_the_verification_night(self):
-        # review finding 3: an hour-of-day window reopened the lap at noon; the approval was for that night only
+    def test_the_lap_only_inside_the_approved_window(self):
+        # review finding 3: an hour-of-day window reopened the lap at noon; the approval is for one window only
+        # (orchestrator 2026-12-06 17:20: the 12-06 game day's verification, until the 04:00 UTC+8 reset)
         from datetime import datetime, timedelta, timezone
-        jst = timezone(timedelta(hours=9))
-        self.assertTrue(crystal_tree.lap_allowed(datetime(2026, 12, 6, 1, 59, tzinfo=jst)))
-        self.assertTrue(crystal_tree.lap_allowed(datetime(2026, 12, 5, 16, 59, tzinfo=timezone.utc)))
-        for refused in (datetime(2026, 12, 6, 2, 0, tzinfo=jst), datetime(2026, 12, 6, 12, 0, tzinfo=jst),
-                        datetime(2026, 12, 7, 1, 0, tzinfo=jst), datetime(2026, 12, 6, 1, 0)):  # naive: refused
+        jst, cst = timezone(timedelta(hours=9)), timezone(timedelta(hours=8))
+        for allowed in (datetime(2026, 12, 6, 17, 0, tzinfo=jst), datetime(2026, 12, 6, 23, 0, tzinfo=jst),
+                        datetime(2026, 12, 7, 3, 59, tzinfo=cst), datetime(2026, 12, 7, 4, 59, tzinfo=jst),
+                        datetime(2026, 12, 6, 8, 0, tzinfo=timezone.utc)):
+            self.assertTrue(crystal_tree.lap_allowed(allowed), allowed)
+        for refused in (datetime(2026, 12, 6, 1, 59, tzinfo=jst), datetime(2026, 12, 6, 16, 59, tzinfo=jst),
+                        datetime(2026, 12, 7, 4, 0, tzinfo=cst), datetime(2026, 12, 7, 5, 0, tzinfo=jst),
+                        datetime(2026, 12, 7, 12, 0, tzinfo=jst), datetime(2026, 12, 6, 18, 0)):  # naive: refused
             self.assertFalse(crystal_tree.lap_allowed(refused), refused)
 
     def test_at_the_hub_already_no_teleport_case_b(self):
