@@ -1483,9 +1483,64 @@ class GuardedTapTests(unittest.TestCase):
         self.out = self.root / name
         argv = ["layertap", *extra]
         args = probe.build_parser().parse_args(argv + ["--purpose", "t", "--out", "x"])
-        mode = "dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel else "reward"
+        mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
+                else "signin" if args.signin else "reward")
         spec = probe.LayerTap(mode, args.point)
         return self.run_tap(argv, spec, frames, readings)
+
+    # -- the daily sign-in screen (lead 32, 2026-12-07: one frame, game 3.0, 05:00:05)
+
+    SIGNIN_ROW = ("点击领取今日奖励", [568, 571, 142, 23])
+    SIGNIN_GRAPHIC = ("NNN", [730, 158, 100, 131])  # the large graphic's glyphs as OCR read them
+
+    def signin_frame(self, kind="unknown", blocks=None, nodes=None, **kw):
+        """The sign-in screen as the device frame read: the prompt at its place and the graphic's non-CJK glyphs."""
+        a = self.actions
+        shown = [self.SIGNIN_ROW, self.SIGNIN_GRAPHIC] if blocks is None else blocks
+        return FakeFrame(a.Screen(kind, {}), blocks=shown, nodes={a.HUD_DUCK: None, **(nodes or {})}, **kw)
+
+    def test_signin_taps_the_prompt(self):
+        status = self.layertap([self.signin_frame(), self.signin_frame()], ["--signin"], "signin ok")
+        self.assertEqual(status, 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 568 + 70, 571 + 11, 0)])
+        self.assertEqual((self.record["args"], self.record["guard"]), ({"mode": "signin"}, [None, None]))
+        self.assert_no_ocr_text("点击领取今日奖励")
+        # within the place tolerance on the confirming frame (OCR boxes vary by a few pixels)
+        moved = self.signin_frame(blocks=[("点击领取今日奖励", [572, 569, 138, 25]), self.SIGNIN_GRAPHIC])
+        self.assertEqual(self.layertap([self.signin_frame(), moved], ["--signin"], "signin moved a little"), 0,
+                         self.stderr)
+
+    def test_signin_refused_on_either_frame(self):
+        a, dig = self.actions, probe._android().dig
+        once = "not read exactly once at its place"
+        row = self.SIGNIN_ROW
+        self.run_refusals(self.signin_frame, lambda frames, name: self.layertap(frames, ["--signin"], name), {
+            "no prompt": (dict(blocks=[self.SIGNIN_GRAPHIC]), once),
+            "nothing read": (dict(blocks=[]), "could not run or read nothing"),
+            "the prompt twice": (dict(blocks=[row, ("点击领取今日奖励", [568, 400, 142, 23])]), once),
+            "the prompt elsewhere": (dict(blocks=[("点击领取今日奖励", [568, 620, 142, 23])]), once),
+            "the prompt with more": (dict(blocks=[("点击领取今日奖励1", [568, 571, 150, 23])]), once),
+            "a second day's text": (dict(blocks=[row, ("第2天", [600, 300, 60, 30])]), "other text is read"),
+            "an offer": (dict(blocks=[row, ("限时礼包", [600, 300, 120, 30])]), "other text is read"),
+            "the HUD": (dict(kind="hud"), "recognised as hud"),
+            "a page": (dict(kind="page"), "recognised as page"),
+            "a modal": (dict(kind="modal"), "recognised as modal"),
+            "the duplicate-login screen": (dict(kind=a.DUPLICATE_LOGIN_KIND), "recognised as duplicate_login"),
+            "the duplicate-login header": (dict(nodes={a.DUPLICATE_LOGIN: [500, 150, 280, 40]}), "duplicate-login"),
+            "a close mark": (dict(nodes={a.MODAL_CLOSE: [929, 177, 36, 36]}), a.MODAL_CLOSE),
+            "a back arrow": (dict(nodes={a.BACK_ARROW: [37, 22, 40, 40]}), a.BACK_ARROW),
+            "the duck": (dict(nodes={a.HUD_DUCK: DUCK}), a.HUD_DUCK),
+            "the quit title": (dict(nodes={a.QUIT_TITLE: [560, 200, 160, 40]}), a.QUIT_TITLE),
+            "the quit 取消": (dict(nodes={a.QUIT_CANCEL: [446, 483, 72, 41]}), a.QUIT_CANCEL),
+            "the redeem modal": (dict(nodes={a.REDEEM_TITLE: [560, 160, 160, 40]}), a.REDEEM_TITLE),
+            "a reward layer": (dict(nodes={dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "购买 anywhere": (dict(word=f"{SECRET}购买"), "forbidden word"),
+            "a check that could not run": (dict(failed={a.MODAL_CLOSE}), "could not run"),
+            "the duplicate-login check could not run": (dict(failed={a.DUPLICATE_LOGIN}), "duplicate-login"),
+            # far from the prompt: the guard around it is clear, the frame-wide check still refuses
+            "a forbidden word far away": (dict(rows={probe._android().pages.FORBIDDEN: [("购买", [100, 100, 60, 30])]}),
+                                          "forbidden word"),
+        }, ("点击领取今日奖励", SECRET))
 
     def test_dig_confirm_over_the_dig_page_itself(self):
         # The choice modal may read over the dig page titled exactly so (and nothing else).

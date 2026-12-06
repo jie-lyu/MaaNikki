@@ -1484,9 +1484,9 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from android import actions, daily, dig, monthly, pages, redeem, target, touch_point
+    from android import actions, daily, dig, monthly, pages, redeem, signin, target, touch_point
     return SimpleNamespace(actions=actions, daily=daily, dig=dig, monthly=monthly, pages=pages, redeem=redeem,
-                           target=target, touch_point=touch_point)
+                           signin=signin, target=target, touch_point=touch_point)
 
 
 def guard_label(found) -> str | None:
@@ -1939,6 +1939,18 @@ def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str |
         if not guard and danger_near(guarded, box):
             guard = REALM_GUARD
     return cancel, None, guard
+
+
+def signin_row(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
+    """``(target, refusal, guard)`` for the daily sign-in screen's prompt on one frame: android.signin.target (the
+    product's own recognition), the forbidden-word guard around the prompt's box."""
+    m = _android()
+    box, refusal = m.signin.target(screen, recognize)
+    if refusal:
+        return None, refusal, None
+    if near_uid_corner(box):
+        return None, "the prompt lies at the edge of the unread UID corner", None
+    return box, None, guard_label(m.pages._forbidden_near(recognize, box))
 
 
 def dismiss_points() -> dict:
@@ -2504,7 +2516,7 @@ class LayerTap:
     Only kinds, the target, fixed labels and the pixel check's numbers are recorded."""
 
     command = "layertap"
-    MODES = ("dig-confirm", "reward", "realm-cancel")
+    MODES = ("dig-confirm", "reward", "realm-cancel", "signin")
 
     def __init__(self, mode: str, point=None):
         if mode not in self.MODES:
@@ -2531,6 +2543,8 @@ class LayerTap:
                 result["patch"] = {"std": patch["std"], "edges": patch["edges"]}
         elif self.mode == "realm-cancel":
             target, refusal, guard = realm_cancel(screen, recognize)
+        elif self.mode == "signin":
+            target, refusal, guard = signin_row(screen, recognize)
         else:
             target, refusal, guard = dig_choice(screen, recognize)
         if refusal:
@@ -2786,7 +2800,8 @@ def cmd_pagetap(args) -> int:
 
 
 def cmd_layertap(args) -> int:
-    mode = "dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel else "reward"
+    mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
+            else "signin" if args.signin else "reward")
     return _guarded_command(args, LayerTap(mode, args.point))
 
 
@@ -3062,6 +3077,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="the 试炼奖励 dialog's 取消 (what 快速挑战 opens): its title, line, 取消 and 注入活跃能量 each "
                             f"read once at their places, no other dialog wording, 注入活跃能量 and any badge at least "
                             f"{REALM_CONFIRM_CLEAR} px from the tap, no realm or forbidden word near it")
+    group.add_argument("--signin", action="store_true",
+                       help="the daily sign-in screen's prompt 点击领取今日奖励 (android.signin.target: read exactly once "
+                            "at its place, no other CJK text, no stop screen, dialog, layer, close mark or forbidden "
+                            "word on the frame), no forbidden word near it")
     p.add_argument("--point", type=parse_point, help="X,Y for --reward: one of the tasks' dismissal points, 600,705 "
                                                      "(redeem, the default), 800,705 (daily), 480,660 (monthly)")
     p.set_defaults(func=cmd_layertap)
