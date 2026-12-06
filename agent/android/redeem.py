@@ -385,6 +385,15 @@ def _modal_field(state=None, *, focused=None):
     return check
 
 
+def _field_updating(screen, frame, recognize) -> bool:
+    """The modal, no banner, the input strip open, and neither the placeholder nor the clear X read: the field between
+    empty and filled right after a text input (the whole-preset client run of 2026-12-06 19:26: code 11's first frame,
+    ~0.7 s after the text was sent, showed the text in the field with no clear X yet and 使用 still grey; a later frame
+    read it filled with exactly that code). Only waited through (fill's ``typed`` wait); nothing is decided on it."""
+    return (is_modal(screen) and quiet(frame) and strip_open(frame)
+            and not actions._hit(recognize(PLACEHOLDER)) and not actions._hit(recognize(CLEAR)))
+
+
 def _banner_shown(screen, frame, recognize) -> bool:
     return banner(screen, frame, recognize) is not None or banner_fading(screen, frame, recognize)
 
@@ -556,7 +565,10 @@ def fill(rt, code) -> bool:
                 raise Stop(f"输入框读回的不是兑换码「{code}」，没有提交", [frame], field[1])
             return True
         return None
-    if wait_until(rt, "输入兑换码", typed, _modal_field("empty"), seconds=FIELD_WAIT) is None:
+    # Waited through: the field still empty, or between empty and filled (_field_updating); done only once it reads
+    # filled with exactly the code.
+    if wait_until(rt, "输入兑换码", typed, lambda s, f, r: _modal_field("empty")(s, f, r) is not None
+                  or _field_updating(s, f, r), seconds=FIELD_WAIT) is None:
         return False
     rt.log(f"兑换码输入框读回「{code}」，与兑换码一致。")
     return True

@@ -98,7 +98,7 @@ class Game:
     def __init__(self, results=(), *, field="", typed=None, forbidden=(), screens=None, stop_on=None, start="hud",
                  banner_reads=2, tab="settings", settle_after=None, close_to="scrolled", fade_reads=0,
                  result_field=None, with_banner=None, layer_stays=False, dismiss_field=None, layer_text=False,
-                 layer_strip=False):
+                 layer_strip=False, typed_lag=0, lag_strip=True, lag_modal=True):
         self.where, self.field, self.focused, self.banner, self.banner_left = start, field, False, "", 0
         self.results, self.typed, self.forbidden = list(results), typed, list(forbidden)
         self.screens, self.stop_on, self.banner_reads, self.tab = dict(screens or {}), stop_on, banner_reads, tab
@@ -110,11 +110,16 @@ class Game:
         # strip still open under the layer).
         self.layer_stays, self.dismiss_field, self.layer_text, self.layer_strip = (layer_stays, dismiss_field,
                                                                                    layer_text, layer_strip)
+        # ``typed_lag``: frames after a text input on which the field shows the text with neither the placeholder nor
+        # the clear X yet (the client run of 2026-12-06 19:26, code 11); ``lag_left`` counts them down.
+        # lag_strip: the strip open then; lag_modal: the frames read as the modal (else another dialog)
+        self.typed_lag, self.lag_left, self.lag_strip, self.lag_modal = typed_lag, 0, lag_strip, lag_modal
+        self.in_lag = False  # the frame being shown is one of them
 
     def frame(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
         if self.where in ("modal", "banner", "fade"):
-            if self.focused:
+            if self.focused and (self.lag_strip or not self.in_lag):
                 frame[665:720, :] = 255
             if self.field:
                 x, y, w, h = redeem.USE_FACE
@@ -162,9 +167,9 @@ class Game:
         if node == redeem.ROW_USE:
             return result({"other": [row("使用", ROW_USE_FADED)], "scrolled": [row("使用", ROW_USE)]}.get(where, []))
         if node == redeem.PLACEHOLDER:
-            return result([row("点击此处输入兑换码", PLACEHOLDER)]) if body and not self.field else MISS
+            return result([row("点击此处输入兑换码", PLACEHOLDER)]) if body and not self.field and not self.in_lag else MISS
         if node == redeem.CLEAR:
-            return result([row("", CLEAR)]) if body and self.field else MISS
+            return result([row("", CLEAR)]) if body and self.field and not self.in_lag else MISS
         if node == redeem.FIELD:
             return result([row(self.field, FIELD)]) if body and self.field else MISS
         if node == redeem.USE:
@@ -200,6 +205,11 @@ class Game:
             return None, None, None
         if self.screens.get(len(self.touches)):
             return self.screens[len(self.touches)].pop(0)
+        self.in_lag = self.lag_left > 0
+        if self.in_lag:
+            self.lag_left -= 1
+            shown = self.snapshot(self.where)
+            return shown if self.lag_modal else (UNKNOWN, *shown[1:])
         if self.where == "other":
             self.other_reads += 1
             if self.settle_after is not None and self.other_reads > self.settle_after:
@@ -268,6 +278,7 @@ class Game:
         assert isinstance(not_after, float) and math.isfinite(not_after)
         self.texts.append(text)
         self.field = self.typed or text
+        self.lag_left = self.typed_lag
         return True
 
 
@@ -414,6 +425,34 @@ class FlowTests(unittest.TestCase):
         self.assertFalse(outcome)
         self.assertEqual((game.touches.count("use"), rt.record), (1, {}))
         self.assertIn("确认游戏账号之后焦点变过（可能换了账号），兑换码「A」的结果没有记录", rt.logs[-1])
+
+    def test_the_field_between_empty_and_filled_after_the_text_is_waited_through(self):
+        # The client run of 2026-12-06 19:26 stopped on code 11's first frame after the text: the text in the field,
+        # neither the placeholder nor the clear X read yet, the strip open. Such frames are waited through; the code
+        # is read back and submitted once.
+        game = Game(["already_used", "already_used"], typed_lag=3)
+        outcome, rt = play(game, ("USED1", "USED2"))
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches.count("use"), 2)
+        self.assertEqual(stops(rt), [])
+        # Still that state when FIELD_WAIT runs out: stopped, nothing submitted.
+        game = Game(["already_used"], typed_lag=60)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("use", game.touches)
+        self.assertEqual([c.args[1] for c in stops(rt)], ["输入兑换码超时"])
+        # The same field with the strip closed is no field being typed into: it stops at once, nothing submitted.
+        game = Game(["already_used"], typed_lag=3, lag_strip=False)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("use", game.touches)
+        self.assertEqual([c.args[1] for c in stops(rt)], ["输入兑换码时出现了不该出现的画面"])
+        # Nor is a frame that is not the recognised modal (another dialog over it), strip or not.
+        game = Game(["already_used"], typed_lag=3, lag_modal=False)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("use", game.touches)
+        self.assertEqual([c.args[1] for c in stops(rt)], ["输入兑换码时出现了不该出现的画面"])
 
     def test_a_focus_change_while_the_code_is_typed_stops_before_the_submit(self):
         # P4 review round 1, finding 2: the binding checked before filling, lost while filling: the 使用 tap's frames
