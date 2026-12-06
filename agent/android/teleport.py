@@ -1453,8 +1453,9 @@ class Teleport:
         """The map page left by its back arrow (one tap: the map with nothing over it on both tap frames, the arrow
         guarded by full OCR boxes). Frames of the map page and loading frames are waited through up to
         pages.LEAVE_PAGE_WAIT; the very first frame that is anything else must be a HUD the walker would start on
-        (hud_verdict on ``map_id``, with ``map_unknown_ok``; a remark is waited through, up to CLEAN_HUD_WAIT), else it
-        is saved and the task stops. Returns the HUD Look; None when the run stopped."""
+        (hud_verdict on ``map_id``, with ``map_unknown_ok``; a remark is waited through, up to CLEAN_HUD_WAIT; a misread
+        is captured once more, as the walk does), else it is saved and the task stops. Returns the HUD Look; None when
+        the run stopped."""
         def back(look):
             if look.state != "map" or not pages.is_exactly(look.screen, MAP_TITLE):
                 return None
@@ -1465,7 +1466,8 @@ class Teleport:
             return {"target": actions._box(result)}
         if not self.send("点地图的返回箭头", back):
             return None
-        start, left = time.monotonic(), False
+        from android.move import classify
+        start, left, recaptured = time.monotonic(), False, False
         while not self.rt.stopped:
             look = self.capture()
             if look is None:
@@ -1473,6 +1475,12 @@ class Teleport:
             elapsed = time.monotonic() - start
             if look.state == "hud":
                 left = True
+                # the walk's own misread rule (orchestrator 12-06 19:1x): a frame whose permanent HUD text does not
+                # read as itself is never decided on; one re-capture, judged on its own; a second misread stops
+                if not recaptured and classify(look.screen, look.recognize, look.frame).kind == "misread":
+                    recaptured = True
+                    self.rt.pause(STEP)
+                    continue
                 if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok) == "ok":
                     return look
             elif look.state != "invalid":

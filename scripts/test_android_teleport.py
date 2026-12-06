@@ -299,6 +299,7 @@ NOT_RUNG = ("今日尚未进行召唤摇铃", "快前往流转之枢吧")
 HUD = Screen("hud", {"duck": [30, 18, 54, 54]})
 PROMPT_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="prompt")  # the stub classifier reads a prompt on it
 TRACKER_PROMPT_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="tracker prompt")
+MISREAD_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="misread")
 LOADING = Screen("unknown", reason="认不出当前画面")
 
 
@@ -343,6 +344,8 @@ class SeaWorld(FakeWorld):
 def stub_classify(screen, recognize, frame=None):
     if screen.reason == "prompt":
         return move.Verdict("other", "大世界以外的文字（可能是提示、横幅、任务或交互按钮）")
+    if screen.reason == "misread":  # a permanent-HUD block read otherwise (one OCR flicker)
+        return move.Verdict("misread", "大世界常驻界面的文字没有按原样读出", ("登上鸣鸣列车",), ())
     if screen.reason == "tracker prompt":  # a tracker reading 点击继续 (the walker refuses it)
         return move.Verdict("hud", "", ("点击继续",), (), False)
     return move.Verdict("hud", "", ("登上鸣鸣列车",), (), True)
@@ -436,8 +439,9 @@ class Game:
                                      all_results=[banner])
             # (stub_classify refuses it as text beyond the HUD, as the real classify does)
             return PROMPT_HUD, frame, lambda node, override=None: result if node == move.SCREEN_TEXT else MISS
-        if where in ("hud", "prompt", "tracker prompt"):
-            return {"hud": HUD, "prompt": PROMPT_HUD, "tracker prompt": TRACKER_PROMPT_HUD}[where], frame, \
+        if where in ("hud", "prompt", "tracker prompt", "misread"):
+            return {"hud": HUD, "prompt": PROMPT_HUD, "tracker prompt": TRACKER_PROMPT_HUD,
+                    "misread": MISREAD_HUD}[where], frame, \
                 lambda node, override=None: MISS
         if where in ("loading", "loading text", "loading prompt"):
             return LOADING, frame, self.recognize_for(where)
@@ -1196,6 +1200,25 @@ class TeleportFlowTests(unittest.TestCase):
                 with patched(game), self.assertRaises(Stop) as caught:
                     teleporter(rt).leave()
                 self.assertEqual(caught.exception.frames[0].where, after[0])
+
+    def test_a_misread_after_the_map_is_captured_once_more(self):
+        # orchestrator 12-06 19:1x: the walk's misread rule on the first HUD frame after the map (19:10, one OCR
+        # flicker on the shortcut bar stopped the tree walk there)
+        game = Game(where="map")
+        game.after_back = ["misread", "hud"]
+        rt = scripted_rt(game)
+        with patched(game):
+            look = teleporter(rt).leave()
+        self.assertEqual(look.frame.where, "hud")
+        for after in (["misread", "misread", "hud"], ["misread", "prompt", "hud"]):
+            with self.subTest(after=after):
+                game = Game(where="map")
+                game.after_back = after
+                rt = scripted_rt(game)
+                with patched(game), self.assertRaises(Stop) as caught:
+                    teleporter(rt).leave()
+                self.assertEqual(caught.exception.frames[0].where, after[1])
+                self.assertEqual(game.taps, ["back"])
 
     def test_the_card_needs_two_agreeing_frames_and_stops_when_unreadable(self):
         for card, kind in ((NOT_RUNG, "not_rung"), (("1/3", "5/30", "9/100"), "rung")):
