@@ -120,16 +120,21 @@ CIRCLE_HALF = 26  # CIRCLE_LIT's region around a circle's centre
 # no star is. Only the 500 place has shown the sparkle so far.
 SCORE_DIGITS_LEFT = 1086
 POINTER_ROW_SLACK = 10
-# The reward preview a tap on a circle opens left of it (game 3.0, device session 3c: three item tiles in a dark frame
-# ~[925,399,245,88] beside the claimed 100 circle at y 429, left open after the claim and the layer). Its frame is
-# told by three thin light lines, each pixel PREVIEW_LINE brighter than both pixels 3 px away across the line: the top
-# (y = circle + PREVIEW_TOP) and the bottom (circle + PREVIEW_BOTTOM) along x PREVIEW_SPAN, the right (x PREVIEW_RIGHT)
-# along y top + 5 to bottom - 4; each searched PREVIEW_SLACK px either way. Session 3c's two frames: top 0.80-0.82,
-# bottom 1.00, right 0.90-1.00 of the line (the left side, 0.47-0.50, shows the background through and is not used);
-# the 15 每日灵感 frames of session 2 without a preview: no row of y 385-500 reaches 0.3, no column of x 910-1185 0.45.
-# Only the 100 circle's preview has been seen; the others are assumed at the same offsets.
-PREVIEW_TOP, PREVIEW_BOTTOM, PREVIEW_RIGHT, PREVIEW_SPAN = -30, 57, 1169, (932, 1160)
-PREVIEW_LINE, PREVIEW_SHARE, PREVIEW_SLACK = 25, .6, 2
+# The reward preview a tap on a circle opens left of it, its item tiles in a dark frame, left open after the claim and
+# the layer. Seen twice: game 3.0 device session 3c (朝夕心愿, three tiles, ~[925,399,245,88] beside the claimed 100
+# circle at y 429: the top at circle - 30) and the whole-preset client run of 2026-12-06 19:04 (星海拾光, two tiles,
+# ~[1000,385,170,88] beside the claimed 100 circle: the top at circle - 44). The same height and right edge; the top at
+# another offset and the left edge by the number of tiles. Its frame is told by three thin light lines, each pixel
+# PREVIEW_LINE brighter than both pixels PREVIEW_GAP px away across the line (2: above the 19:04 preview the background
+# is bright 3 px out, but the line's own dark rim lies 1-2 px either side): the top, searched at every y from circle +
+# PREVIEW_TOPS[0] to circle + PREVIEW_TOPS[1], and the bottom PREVIEW_HEIGHT below it (PREVIEW_SLACK px either way),
+# both along x PREVIEW_SPAN (the part both previews cover); the right (x PREVIEW_RIGHT, PREVIEW_SLACK either way) along
+# y top + 5 to bottom - 4. Session 3c's crop: top 1.00 (y 398), bottom 1.00 (486), right 0.97; the 19:04 frame (a JPEG
+# failure record): top 0.78 (386), bottom 1.00 (472), right 1.00 (the left sides show the background through and are
+# not used). Only the 100
+# circle's preview has been seen; the others are assumed at the same offsets.
+PREVIEW_TOPS, PREVIEW_HEIGHT, PREVIEW_RIGHT, PREVIEW_SPAN = (-50, -24), 87, 1169, (1012, 1160)
+PREVIEW_LINE, PREVIEW_SHARE, PREVIEW_SLACK, PREVIEW_GAP = 25, .6, 2, 2
 LOCKED, LIT, CLAIMED, UNKNOWN = "locked", "lit", "claimed", "unknown"
 # The card scan (朝夕心愿 only; upstream DailyRun.scan reads each card's description by clicking the card and reading
 # detail_roi [350,595,685,75], classified by agent/daily/planner.py, copied as wish_rules). On the phone the panel shows
@@ -250,29 +255,36 @@ def circle_look(frame, index) -> str:
     return UNKNOWN
 
 
-def _line_share(value, horizontal, at, span) -> float:
-    """The best share, within PREVIEW_SLACK of ``at``, of a line's pixels brighter by PREVIEW_LINE than both pixels 3 px
-    away across it (a row at y ``at`` over x ``span``, or a column at x ``at`` over y ``span``)."""
+def _line_share(value, horizontal, at, span, slack=PREVIEW_SLACK) -> float:
+    """The best share, within ``slack`` of ``at``, of a line's pixels brighter by PREVIEW_LINE than both pixels
+    PREVIEW_GAP px away across it (a row at y ``at`` over x ``span``, or a column at x ``at`` over y ``span``)."""
     best = 0.
-    for pos in range(at - PREVIEW_SLACK, at + PREVIEW_SLACK + 1):
+    for pos in range(at - slack, at + slack + 1):
         if horizontal:
-            line, before, after = (value[y, span[0]:span[1]] for y in (pos, pos - 3, pos + 3))
+            line, before, after = (value[y, span[0]:span[1]] for y in (pos, pos - PREVIEW_GAP, pos + PREVIEW_GAP))
         else:
-            line, before, after = (value[span[0]:span[1], x] for x in (pos, pos - 3, pos + 3))
+            line, before, after = (value[span[0]:span[1], x] for x in (pos, pos - PREVIEW_GAP, pos + PREVIEW_GAP))
         best = max(best, float((line - np.maximum(before, after) >= PREVIEW_LINE).mean()))
     return best
 
 
 def preview_measures(frame, index):
-    """``(top, bottom, right)``: the shares of the reward preview's frame lines beside circle ``index``."""
+    """``(top, bottom, right)``: the shares of the reward preview's frame lines beside circle ``index``, for the top
+    line's position (searched over PREVIEW_TOPS) where the weaker of top and bottom is strongest."""
     y = CIRCLE_YS[index]
-    top, bottom = y + PREVIEW_TOP, y + PREVIEW_BOTTOM
-    y0, x0 = top - PREVIEW_SLACK - 3, PREVIEW_SPAN[0]  # a band around the frame lines, in its own coordinates
-    band = frame[y0:bottom + PREVIEW_SLACK + 4, x0:PREVIEW_RIGHT + PREVIEW_SLACK + 4]
+    first, last = y + PREVIEW_TOPS[0], y + PREVIEW_TOPS[1]
+    y0, x0 = first - PREVIEW_SLACK - 3, PREVIEW_SPAN[0]  # a band around the frame lines, in its own coordinates
+    band = frame[y0:last + PREVIEW_HEIGHT + PREVIEW_SLACK + 4, x0:PREVIEW_RIGHT + PREVIEW_SLACK + 4]
     value = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)[..., 2].astype(int)
     span = (0, PREVIEW_SPAN[1] - x0)
-    return (_line_share(value, True, top - y0, span), _line_share(value, True, bottom - y0, span),
-            _line_share(value, False, PREVIEW_RIGHT - x0, (top + 5 - y0, bottom - 4 - y0)))
+    best = None
+    for top in range(first - y0, last - y0 + 1):
+        lines = (_line_share(value, True, top, span, slack=0), _line_share(value, True, top + PREVIEW_HEIGHT, span))
+        if best is None or min(lines) > min(best[1]):
+            best = (top, lines)
+    top, (top_share, bottom_share) = best
+    right = _line_share(value, False, PREVIEW_RIGHT - x0, (top + 5, top + PREVIEW_HEIGHT - 4))
+    return top_share, bottom_share, right
 
 
 def preview_open(frame, index) -> bool:

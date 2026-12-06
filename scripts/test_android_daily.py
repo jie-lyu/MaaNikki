@@ -45,7 +45,8 @@ PLACES = {"daily_title.png": (0, 0), "daily_tabs_zhaoxi.jpg": (15, 100), "daily_
           "daily_column_zhaoxi_30.png": (1086, 100), "daily_column_xinghai_30.png": (1086, 100),
           "daily_column_xinghai_2nd.png": (1086, 100),
           "daily_circle0_claimed.png": (1173, 404), "daily_title_fading_30.png": (0, 0),
-          "daily_column_zhaoxi_30_claimed_preview.png": (880, 340)}
+          "daily_column_zhaoxi_30_claimed_preview.png": (880, 340),
+          "daily_column_xinghai_claimed_preview.png": (880, 340)}
 # The reward column is game 3.0's (device session 2: 朝夕心愿 at 100 with the 100 circle lit and the score pointer
 # beside it, 星海拾光 at 0 with no pointer; the band x < 1181, y 285-340 blacked out of the crops); the tabs and the
 # description panel are 2.11 crops, which read the same as on the 3.0 frames. "zhaoxi claimed" puts device run 2's
@@ -55,6 +56,9 @@ PLACES = {"daily_title.png": (0, 0), "daily_tabs_zhaoxi.jpg": (15, 100), "daily_
 # with its reward preview open over the score's digits and pointer. "xinghai 500" is device session 7's 星海拾光 column
 # (2026-12-05, the same place and blacked-out band): every circle claimed, 「500」 beside the 500 circle with 星海拾光's
 # own pointer (a white and lavender four-point sparkle, not 朝夕心愿's gold star; daily_score_pointer_xinghai.png).
+# "xinghai claimed preview" is the whole-preset client run's failure record (2026-12-06 19:04, x 880-1280, y 340-500 of
+# the JPEG, below its masked band): 星海拾光's claimed 100 circle with a two-tile reward preview open over the pointer,
+# 14 px higher than session 3c's three-tile one.
 PAGES = {
     # session 2 (100 lit), device run 1 (the 立即前往 wish selected), the claimed circle (composed), 星海拾光 at 0
     "zhaoxi lit": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_left_zhaoxi.jpg",
@@ -70,6 +74,9 @@ PAGES = {
                 "daily_right_xinghai.jpg"),
     "xinghai 500": ("daily_tabs_xinghai.jpg", "daily_column_xinghai_2nd.png", "daily_left_xinghai.jpg",
                     "daily_right_xinghai.jpg"),
+    "xinghai claimed preview": ("daily_tabs_xinghai.jpg", "daily_column_xinghai_30.png",
+                                "daily_column_xinghai_claimed_preview.png", "daily_left_xinghai.jpg",
+                                "daily_right_xinghai.jpg"),
     # Codex p7-fit review round 1, finding 1: 朝夕心愿's tab and panel over 星海拾光's 500 column (a switch half drawn):
     # 星海拾光's pointer in the column: no score and no view for 朝夕心愿 (classify: "mixed")
     "zhaoxi over xinghai 500": ("daily_tabs_zhaoxi.jpg", "daily_column_xinghai_2nd.png", "daily_left_zhaoxi.jpg",
@@ -148,7 +155,7 @@ def page_recognizer(name, score, *, words=(), lit=None, pointer=None, refresh=Tr
     as game 3.0 shows it: no pointer at 0; else the pointer beside the circle the score names (beside the 100 circle
     for a text that is no score, e.g. 「1OO」) and ``score`` read as its digits. The pointer is the page's own tab's
     unless ``pointer`` names the tab whose pointer the column shows."""
-    tab = daily.XINGHAI if name in ("xinghai", "xinghai 500") else daily.ZHAOXI
+    tab = daily.XINGHAI if name in ("xinghai", "xinghai 500", "xinghai claimed preview", "xinghai lit") else daily.ZHAOXI
     lit = (name.startswith("zhaoxi lit")) if lit is None else lit
     row = daily.CIRCLE_YS[score // 100 - 1] if isinstance(score, int) and 100 <= score <= 500 else daily.CIRCLE_YS[0]
     nodes = {actions.BACK_ARROW: hit(BACK), **{node: hit(TAB_BOXES[mode]) for mode, node in daily.TAB_NODES.items()}}
@@ -157,7 +164,7 @@ def page_recognizer(name, score, *, words=(), lit=None, pointer=None, refresh=Tr
     if score != 0:
         nodes[daily.POINTERS[pointer or tab]] = hit([1138, row - 15, 32, 32])
         nodes[daily.SCORE] = hit([1094, row - 14, 42, 28], str(score))
-    if name in ("xinghai", "xinghai 500", "mixed"):
+    if name in ("xinghai", "xinghai 500", "xinghai claimed preview", "xinghai lit", "mixed"):
         nodes[daily.SHOP_LABEL] = hit([37, 668, 75, 22], "星光小铺")
     if words:
         nodes[daily.DAILY_WORDS] = rows(*words)
@@ -174,6 +181,14 @@ def daily_page(name, score, **kwargs):
 
 
 PREVIEW_PAGE = daily_page("zhaoxi claimed preview", 0)  # no pointer found (under the preview)
+XINGHAI_PREVIEW_PAGE = daily_page("xinghai claimed preview", 0)
+# 星海拾光 at 100 with the 100 circle lit (never seen on the device: composed, 朝夕心愿's lit circle put into 星海拾光's
+# column, the sparkle pointer beside it); the claim's page before the tap.
+FRAMES["xinghai lit"] = FRAMES["xinghai"].copy()
+FRAMES["xinghai lit"][daily.CIRCLE_YS[0] - 26:daily.CIRCLE_YS[0] + 27, daily.CIRCLE_X - 26:daily.CIRCLE_X + 27] = \
+    FRAMES["zhaoxi lit"][daily.CIRCLE_YS[0] - 26:daily.CIRCLE_YS[0] + 27, daily.CIRCLE_X - 26:daily.CIRCLE_X + 27]
+XINGHAI_LIT_PAGE = (Screen("page", {"back": BACK}, title=daily.TITLE), FRAMES["xinghai lit"],
+                    page_recognizer("xinghai lit", 100, lit=True))
 # 朝夕心愿's tab and panel over 星海拾光's 500 column, its sparkle found (Codex p7-fit review rounds 1 and 2)
 MIXED = daily_page("zhaoxi over xinghai 500", 500, pointer=daily.XINGHAI)
 # Review round 3: 星海拾光's tab over navy circles with 朝夕心愿's pointer; the claimed 100 circle's preview over the
@@ -329,10 +344,26 @@ class LookTests(unittest.TestCase):
         self.assertTrue(daily.preview_open(frame, 0))
         self.assertEqual([daily.preview_open(frame, i) for i in range(1, 5)], [False] * 4)
         for name, other in FRAMES.items():
-            if name != "zhaoxi claimed preview":
+            if name not in ("zhaoxi claimed preview", "xinghai claimed preview"):
                 with self.subTest(page=name):
                     self.assertEqual([daily.preview_open(other, i) for i in range(5)], [False] * 5)
         self.assertFalse(daily.preview_open(XINGHAI_OPEN[1], 0))
+        # The client run of 2026-12-06 19:04: 星海拾光's two-tile preview, 14 px higher, read by the same check (its
+        # top line 2 px off a bright background); its view's score is covered, not 0.
+        xinghai = FRAMES["xinghai claimed preview"]
+        top, bottom, right = daily.preview_measures(xinghai, 0)
+        self.assertGreaterEqual(min(top, bottom, right), .75, (top, bottom, right))
+        self.assertEqual([daily.preview_open(xinghai, i) for i in range(5)], [True] + [False] * 4)
+        self.assertEqual(daily.read_view(xinghai, XINGHAI_PREVIEW_PAGE[2]),
+                         daily.View(daily.XINGHAI, None, (daily.CLAIMED,) + (daily.LOCKED,) * 4, 0))
+        # Each of the three lines is needed: the same frame with one of them painted over is no preview.
+        for line, (y0, y1, x0, x1) in {"top": (382, 390, 990, 1180), "bottom": (468, 477, 990, 1180),
+                                       "right": (380, 480, 1164, 1175)}.items():
+            with self.subTest(painted=line):
+                painted = xinghai.copy()
+                painted[y0:y1, x0:x1] = painted[y0 - 12:y0 - 12 + (y1 - y0), x0:x1] if line != "right" else \
+                    painted[y0:y1, x0 - 30:x0 - 30 + (x1 - x0)]
+                self.assertFalse(daily.preview_open(painted, 0), daily.preview_measures(painted, 0))
         # No pointer found under it: the score is covered (None), not 0, and such a view never agrees.
         view = daily.read_view(frame, PREVIEW_PAGE[2])
         self.assertEqual(view, daily.View(daily.ZHAOXI, None, (daily.CLAIMED,) + (daily.LOCKED,) * 4, 0))
@@ -539,6 +570,40 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         game = Game(after_claim=[lit_preview, lit_preview, "layer"])
         result, rt = play(game)
         self.assert_claimed(result, rt, game)
+
+    def test_a_xinghai_claim_lands_with_its_preview_open(self):
+        # The client run of 2026-12-06 19:04 stopped here: after the claim on 星海拾光 (the layer, its one blank tap) the
+        # claimed 100 circle showed its two-tile preview over the pointer, read then as score 0. It is the claim landed.
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=[BLANK, "layer"])
+        result, rt = play(game)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "claim", "dismiss", "back", "back"])
+        self.assertTrue(any("星海拾光 100 分的奖励已领取" in text for text in rt.logs), rt.logs)
+        rt.diagnostic.assert_not_called()
+        from android.account import record_path
+        record = json.loads(record_path(daily.data_root(), KEY, daily.PENDING_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(record["pending"], {})  # seen landed: the claim's record cleared
+
+    def test_the_stopped_xinghai_claim_is_cleared_on_the_next_run_and_not_sent_again(self):
+        # What the 19:04 stop left: 「xinghai:0」 pending. The next run finds the circle claimed: the record is cleared,
+        # nothing is tapped on the page.
+        from android.account import record_path
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=[BLANK, "layer"])
+        play(game)
+        path = record_path(daily.data_root(), KEY, daily.PENDING_NAME)
+        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")),
+                                    "pending": {"xinghai:0": {"sent_at": "2026-12-06T10:04:12+00:00"}}}),
+                        encoding="utf-8")
+        claimed = (XINGHAI_PREVIEW_PAGE[0], FRAMES["xinghai"].copy(), page_recognizer("xinghai claimed preview", 100))
+        # reopened: no preview, the claimed circle with the pointer beside it
+        claimed[1][daily.CIRCLE_YS[0] - 26:daily.CIRCLE_YS[0] + 27, daily.CIRCLE_X - 26:daily.CIRCLE_X + 27] = \
+            FRAMES["zhaoxi claimed"][daily.CIRCLE_YS[0] - 26:daily.CIRCLE_YS[0] + 27,
+                                     daily.CIRCLE_X - 26:daily.CIRCLE_X + 27]
+        game = Game(daily.XINGHAI, page=claimed)
+        result, rt = play(game, fresh=False)
+        self.assertTrue(result, rt.logs)
+        self.assertNotIn("claim", game.taps)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["pending"], {})
 
     def test_an_unexplained_score_after_the_claim_stops(self):
         # Session 3c's stop, now only without a preview: the claimed circle with no pointer and nothing covering its
@@ -1483,6 +1548,8 @@ class FrameworkTests(unittest.TestCase):
                           "zhaoxi claimed preview": ["zhaoxi", None, [C, N, N, N, N], 0],
                           "xinghai": ["xinghai", 0, [N] * 5, None], "zhaoxi none": ["zhaoxi", 0, [N] * 5, None],
                           "xinghai 500": ["xinghai", 500, [C] * 5, None],
+                          # the client run of 2026-12-06 19:04: 星海拾光's two-tile preview over the pointer
+                          "xinghai claimed preview": ["xinghai", None, [C, N, N, N, N], 0],
                           "zhaoxi over xinghai 500": None,
                           "mixed": None}, state)
         for name in PAGES:
@@ -1513,12 +1580,13 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual({name: out[name]["score"] for name in PAGES},
                          {"zhaoxi lit": 100, "zhaoxi lit go": 100, "zhaoxi claimed": 100, "xinghai": 0,
                           "zhaoxi none": 0, "mixed": 0, "zhaoxi claimed preview": 0, "xinghai 500": 500,
-                          "zhaoxi over xinghai 500": None})
+                          "zhaoxi over xinghai 500": None, "xinghai claimed preview": 0})
         # Each tab's pointer is found only on its own column: the gold star on 朝夕心愿's, the sparkle on 星海拾光's.
         self.assertEqual({name: out[name]["pointers"] for name in PAGES},
                          {name: ["zhaoxi"] if name.startswith("zhaoxi lit") or name == "zhaoxi claimed" else
                           ["xinghai"] if name.endswith("xinghai 500") else [] for name in PAGES})
         self.assertIsNone(out["zhaoxi claimed preview"]["pointer"])  # under the preview
+        self.assertIsNone(out["xinghai claimed preview"]["pointer"])  # under 星海拾光's preview (19:04)
         px, py, pw, ph = out["zhaoxi lit"]["pointer"]
         self.assertLessEqual(max(abs(px - 1138), abs(py + ph / 2 - 430)), 3)
         self.assertIsNone(out["xinghai"]["pointer"])
@@ -1537,7 +1605,7 @@ class FrameworkTests(unittest.TestCase):
                          {"zhaoxi lit": "zhaoxi", "zhaoxi lit go": "zhaoxi", "zhaoxi claimed": "zhaoxi",
                           "zhaoxi none": "zhaoxi", "zhaoxi claimed preview": "zhaoxi",
                           "xinghai": "xinghai", "xinghai 500": "xinghai", "mixed": None,
-                          "zhaoxi over xinghai 500": "zhaoxi"})
+                          "zhaoxi over xinghai 500": "zhaoxi", "xinghai claimed preview": "xinghai"})
         for name, over in (("zhaoxi", ["zhaoxi"]), ("xinghai", ["xinghai"]), ("monthly", []), ("redeem", [])):
             with self.subTest(layer=name):
                 layer = out[f"layer {name}"]
