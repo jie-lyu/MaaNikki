@@ -217,7 +217,8 @@ def claim(rt, state, held) -> bool:
             return True
         if outcome == "layer":
             def layer(screen, recognize):
-                return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and held.valid(rt)
+                return (mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize)
+                        and not danger_seen(recognize) and held.valid(rt))  # Codex p8-unit7-r2, finding 6
             if not pages.tap_on_layer(rt, "签到后的「恭喜获得」奖励层", layer, redeem.DISMISS_POINT,
                                       verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame)):
                 return False

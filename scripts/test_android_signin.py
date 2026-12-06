@@ -226,6 +226,19 @@ class SigninTests(unittest.TestCase):
                 self.stopped_with(game, signin.take(game), "画面没有变" if name == "opened stays" else "退回了上一步")
                 self.assertEqual(len(game.clicks), 1)
 
+    def test_the_layer_close_refuses_purchase_wording_on_either_tap_frame(self):
+        # Codex p8-unit7-r2, finding 6: the layer read clean after the tap, then 续费 beside it on a close-tap frame
+        def offered():
+            image = layer()
+            image.spec["rows"] = [("续费", [600, 480, 80, 30])]
+            return image
+        for stage, frames, words in (("deciding", [layer(), offered()], "当前画面不是"),
+                                     ("confirming", [layer(), layer(), offered()], "确认时画面已经不是")):
+            with self.subTest(stage=stage):
+                game = Game({0: [closed()], 1: frames})
+                self.stopped_with(game, signin.take(game), words)
+                self.assertEqual(len(game.clicks), 1)  # the prompt only, never the layer
+
     def test_after_the_layer_anything_but_the_open_world_stops(self):
         game = Game({0: [closed()], 1: [layer()], 2: [frame(kind="page")]})
         self.stopped_with(game, signin.take(game), "没见过的画面")

@@ -254,6 +254,9 @@ with patch.object(AndroidTarget, "touch_snapshot", side_effect=lambda timeout_s=
             seen["runtime"] = type(rt).__name__
             state.screen = Scripted(duck=True)
             return rt.key("menu", 0)
+        # The open world when the action starts: the previous action's failure path left the 「重复登录提醒」 up, on
+        # which every task action now stops before its flow (android.signin.take's first look).
+        state.screen = Scripted(duck=True)
         sent_before = len(state.sent)
         with patch.dict(os.environ, env), patch.object(flow, "run", stand_in):
             main = cls().run(context_for(INFO), argv)

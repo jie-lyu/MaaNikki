@@ -1569,6 +1569,13 @@ class GuardedTapTests(unittest.TestCase):
         self.assert_refused(status, "confirm", None)
         self.assertIn("state changed", self.record["outcome"])
         self.assertEqual(self.clicks(), [])
+        # both states come from one reading of each frame (Codex p8-unit7-r2): the signin_row result carries it
+        frame = self.signin_opened()
+        self.assertEqual(probe.signin_row(frame.screen, frame)[3], "opened")
+        frame = self.signin_frame()
+        self.assertEqual(probe.signin_row(frame.screen, frame)[3], "closed")
+        frame = self.signin_frame(kind="hud")
+        self.assertEqual(probe.signin_row(frame.screen, frame)[1:], ("the frame is recognised as hud", None, None))
 
     def test_signin_opened_refused_on_either_frame(self):
         once, place = "not read once each", "not at their places"
