@@ -1297,10 +1297,18 @@ SURVEY_LABELS = {
     "祝福闪光幻境": ("幻境挑战",),  # upstream MaaNikki_Bless_Entrance
     "福鸣之井": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Level (BlessTarget's default, Well)
     "困难": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Difficulty
+    # Another difficulty tab (page track, lead 25, for plan risk 314: frames of 困难 not selected, then selected).
+    # 简单/普通/困难 sit at [724|878|1032,347] on the saved page frames; a tab tap changes the selection only.
+    "普通": ("祝福闪光幻境",),
     "快速挑战": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Quick: opens the dialog whose 确认 spends (never tapped)
     # The 乐园构想 survey (page track, lead 20; no task code taps it yet): the entry at the 奇迹之旅 page's bottom left,
     # inside the corner pagetap --text otherwise never reads (paradise_label).
     "乐园构想": ("奇迹之旅",),  # upstream MaaNikki_Monthly_ToParadise
+    # The 乐园构想 page's 乐园纪事 tab (page track, lead 25; upstream MaaNikki_Monthly_ParadiseTaskTab), left column
+    # [24,291,85,28] on the saved frames, where upstream's claims live. The page opens on 构想契约, a paid offer
+    # (「立即获得」 at ~[201,437], a price): the tab is checked like the realm labels (DANGER_CHECKED), so a REALM_DANGER
+    # row (立即, 购买, 领取, ...) within the margin refuses.
+    "乐园纪事": ("乐园构想",),
 }
 # 乐园构想 sits in the bottom-left corner pagetap --text otherwise never reads. The game 3.0 奇迹之旅 page (12-01 frames)
 # shows 「⇌ 乐园构想」 at ~[61,637,109,36], a season timer right of it (x >= 254) and the UID row below it (boxes from
@@ -1325,7 +1333,10 @@ PARADISE_ICON, PARADISE_ICON_CHARS = [0, 636, 86, 54], 2
 # energy-shortage answer to 快速挑战 may offer instead of the count dialog (upstream confirm_unavailable reads
 # 「(活跃)?能量(不足|不够)|体力(不足|不够)」; a restore with an item or a currency: 补充, 恢复, 钻石, 水晶, 花露, 使用, 获取, 开通).
 # The same list guards --realm-cancel's 取消.
-REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "快速挑战"})
+REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "普通", "快速挑战"})
+PARADISE_TAB = "乐园纪事"
+# Labels tapped only on the page titled exactly so and checked by realm_check on both frames.
+DANGER_CHECKED = REALM_LABELS | {PARADISE_TAB}
 REALM_DANGER = re.compile("挑战|确认|确定|注入|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
 REALM_GUARD = "REALM_DANGER"
 # A row that holds a REALM_DANGER word but is no control: the 活跃能量 refill timer the game 3.0 calendar shows right
@@ -1503,12 +1514,12 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     redeem.row_use: a row cut by the list's fade is refused, never swiped here); the 兑换奖励 modal's ✕ only where that
     modal's ✕ matches (redeem.MODAL_CLOSE_BOX, as redeem.foreign tells another popup's close mark) and with no result
     banner (redeem.quiet, as to_hud closes it); dig.MENU_DIG as dig.guarded taps it (dig_guard); DIG_HARVEST_ALL
-    by harvest_check (``target``: its label box); a REALM_LABELS ``label`` by realm_check. A back arrow: back_check."""
+    by harvest_check (``target``: its label box); a DANGER_CHECKED ``label`` by realm_check. A back arrow: back_check."""
     m = _android()
     redeem, dig = m.redeem, m.dig
     if back:
         return back_check(screen, image, recognize, target)
-    if label in REALM_LABELS:
+    if label in DANGER_CHECKED:
         return realm_check(recognize, label, target)
     if label == PARADISE_LABEL and dig.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
@@ -2425,8 +2436,8 @@ class PageTap:
         pages = _android().pages
         if self.node in SURVEY_MODALS:
             return pages.is_modal(screen, self.title)
-        # The realm labels and 乐园构想 only on the page titled exactly so.
-        exact = self.node or self.label in REALM_LABELS or self.label == PARADISE_LABEL
+        # The realm labels, 乐园纪事 and 乐园构想 only on the page titled exactly so.
+        exact = self.node or self.label in DANGER_CHECKED or self.label == PARADISE_LABEL
         return pages.is_exactly(screen, self.title) if exact else pages.is_page(screen, self.title)
 
     def _checked(self, result: dict, screen, image, recognize, target, stage: str) -> dict:

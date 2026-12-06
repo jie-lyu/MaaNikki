@@ -1638,6 +1638,49 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(probe.REALM_LABELS, {label for label, titles in probe.SURVEY_LABELS.items()
                                               if any("幻境" in t for t in titles) or label == "幻境挑战"})
 
+    def test_difficulty_tab_and_paradise_tab_are_danger_checked_on_their_exact_page(self):
+        # lead 25: 普通 on 祝福闪光幻境 (risk 314's frames) and 乐园纪事 on 乐园构想 (its claims tab); the 构想契约 tab
+        # beside it is a paid offer (「立即获得」 at ~[201,437], a price)
+        normal, chronicle = [878, 335, 52, 26], [24, 291, 85, 28]
+        for name, title, label, box, blocks, page, outcome in (
+                ("普通 clear", "祝福闪光幻境", "普通", normal, [("困难", [1032, 335, 52, 26])], None, "tap"),
+                ("普通 with 开始挑战 near", "祝福闪光幻境", "普通", normal, [("开始挑战", [878, 380, 110, 30])], None,
+                 probe.REALM_GUARD),
+                ("普通 on a prefixed page", "祝福闪光幻境", "普通", normal, [], "祝福闪光幻境商城", "title"),
+                ("普通 with a dialog open", "祝福闪光幻境", "普通", normal, [("取消", [440, 400, 120, 40])], None, "dialog"),
+                ("乐园纪事 clear", "乐园构想", "乐园纪事", chronicle,
+                 [("构想契约", [26, 183, 83, 24]), ("构想百货", [25, 403, 85, 29]), ("立即获得", [201, 437, 120, 30]),
+                  ("680", [300, 500, 60, 30])], None, "tap"),
+                ("乐园纪事 with 立即获得 near", "乐园构想", "乐园纪事", chronicle, [("立即获得", [120, 291, 100, 28])],
+                 None, probe.REALM_GUARD),
+                ("乐园纪事 with 领取 near", "乐园构想", "乐园纪事", chronicle, [("一键领取", [24, 330, 100, 28])], None,
+                 probe.REALM_GUARD),
+                ("乐园纪事 with 购买等级 near", "乐园构想", "乐园纪事", chronicle, [("购买等级", [130, 300, 100, 28])], None,
+                 probe.REALM_GUARD),
+                ("乐园纪事 on a prefixed page", "乐园构想", "乐园纪事", chronicle, [], "乐园构想商城", "title"),
+                ("乐园纪事 with a 确认 open", "乐园构想", "乐园纪事", chronicle, [("确认", [720, 400, 120, 40])], None,
+                 "dialog"),
+                ("乐园纪事 under a reward layer", "乐园构想", "乐园纪事", chronicle, [], None, "layer")):
+            with self.subTest(case=name):
+                self.out = self.root / f"tabs-{name}"
+                nodes = {probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]} if outcome == "layer" else {}
+                frame = self.page(title=page or title, blocks=[(label, box), *blocks], nodes=nodes)
+                status = self.pagetap([frame, frame], ["--text", label], title=title)
+                if outcome == "tap":
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", box[0] + (box[2] - 1) // 2, box[1] + (box[3] - 1) // 2, 0)])
+                elif outcome in ("title", "dialog", "layer"):
+                    self.assert_refused(status, "decide")
+                    self.assertIn({"title": "not the page with that title", "dialog": "a dialog's button",
+                                   "layer": "reward layer"}[outcome], self.record["outcome"])
+                else:
+                    self.assert_refused(status, "decide", outcome)
+                self.assert_no_ocr_text("立即获得", "开始挑战", "领取", "购买", "680")
+        for label, wrong in (("普通", "幻境挑战"), ("乐园纪事", "奇迹之旅"), ("乐园纪事", "乐园")):
+            with self.subTest(label=label, title=wrong), self.assertRaises(probe.ProbeError):
+                probe.PageTap(wrong, False, label)
+        self.assertEqual(probe.DANGER_CHECKED, probe.REALM_LABELS | {"乐园纪事"})
+
     def test_quick_challenge_passes_only_its_own_cost_label(self):
         # Device slot 1 (12-05): 快速挑战 at [706,648,129,34], 「收取奖励消耗：40」 at [805,603,196,27] above and right of it;
         # the maintainer allowed one look behind 快速挑战 (21:45). Only that one row, at that place, exactly so, passes.
