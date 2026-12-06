@@ -201,6 +201,11 @@ class LookTests(unittest.TestCase):
         rung = card(*seen)
         self.assertEqual((rung.kind, rung.crystals, rung.counters), ("rung", 0, ((3, 0), (30, 0), (100, 0))))
         self.assertEqual(card(*seen[1:4]).kind, "rung")
+        live = (("s", [992, 250, 41, 40]), ("養", [1024, 126, 42, 40]), ("米", [1029, 185, 29, 25]),
+                ("星忆晶树寻回中", [1040, 259, 142, 26]), ("0/100", [1084, 225, 66, 28]), ("0/30", [1090, 185, 54, 26]),
+                ("0/3", [1096, 133, 42, 28]))  # 19:08, the same card on lossless captures
+        self.assertEqual(card(*live).kind, "rung")
+        self.assertEqual(card(*live, ("s", [970, 250, 41, 40])).kind, "unknown")  # left of the icon column
         for name, rows_ in {
             "two status rows": (*seen, ("星忆晶树寻回中", [1037, 285, 147, 10])),
             "another status": (*seen[:4], ("星忆晶树可收获", [1037, 257, 147, 27])),

@@ -508,7 +508,8 @@ def message_text(text) -> str | None:
 # has three counter rows and a tree-status row 「星忆晶树寻回中」 (y 223-284) under the not-rung message's place.
 CARD_MESSAGE_BOTTOM = 212  # the not-rung message's rows lie above this (CARD_TEXT's old bottom edge)
 CARD_TREE_ROWS = ("星忆晶树寻回中",)
-CARD_ICON_X = (1015, 1075)  # the counters' icons: a single character read there is the icon
+CARD_ICON_X = (985, 1075)  # the rows' icons: a single character read there is the icon (seen 「资」 「養」 「米」 at
+#   x 1024-1066 by the counters, 「s」 [992,250,41,40] by the tree-status row; 12-06 18:57 and 19:08)
 
 
 def card_icon(text, box) -> bool:
