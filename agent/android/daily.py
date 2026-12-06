@@ -139,7 +139,12 @@ LOCKED, LIT, CLAIMED, UNKNOWN = "locked", "lit", "claimed", "unknown"
 # float. Reading the other four needs a tap per bottle, which has never been tried on the phone (a bottle is never
 # selected here), so the scan reports the selected wish and what the score leaves, and says the rest is not read.
 WISH_DETAIL = [340, 588, 880, 72]
-WISH_READS = 4  # fresh frames tried for two agreeing reads of the selected wish
+# Fresh frames tried for two agreeing reads of the selected wish. An agreeing pair that no rule classifies does not
+# end the scan (risk 320: once at 17:28 on 12-06 the same wish was "unknown", classified at 18:27; the circles' settle
+# does not cover the panel, which may still be changing); when the frames run out on such a pair, one of its frames is
+# kept as a local failure record (UIDs masked) and the report says the wish was not recognised.
+WISH_READS = 6
+WISH_UNKNOWN_STAGE = "android_wish_unknown_0"
 # A claim sent and not yet seen to land survives a stop (review p7-daily-r1, 1; claim_records): per game account
 # (told on the HUD before the shortcut), the keys "<tab>:<circle index>" in PENDING_NAME, written right before the
 # claim tap, taken back only when the input count proves the tap did not go out, cleared when that circle is seen
@@ -926,10 +931,11 @@ def wish_signature(text):
 
 def scan_wish(rt, mode, view) -> str:
     """The card scan's report for 朝夕心愿 (WISH_DETAIL): the selected wish read the same on two of up to WISH_READS
-    fresh frames showing this tab's settled view, classified; what the score leaves to 500; and that the other wishes
-    are not read. Read only: no tap depends on it, and a frame that is not the view is skipped, not acted on (the
-    claims after it check their own frames)."""
-    previous = None
+    fresh frames showing this tab's settled view, classified (an agreeing pair no rule classifies is reported only
+    when no later pair classifies, with one of its frames kept as a local failure record); what the score leaves to
+    500; and that the other wishes are not read. Read only: no tap depends on it, and a frame that is not the view is
+    skipped, not acted on (the claims after it check their own frames)."""
+    previous, card, unknown = None, None, None
     for index in range(WISH_READS):
         if index and not rt.pause(.5):
             return ""
@@ -942,21 +948,29 @@ def scan_wish(rt, mode, view) -> str:
         text = read_wish(recognize)
         found = wish_signature(text) if text else None
         if found is not None and previous is not None and found[1] == previous[1]:
-            card, text = found[0], found[0].text
-            if card.rule is None:
-                what = "认不出是哪一种心愿"
-            else:
-                what = f"「{card.rule.label}」（{card.rule.score} 分）"
-            stated = not re.search(r"\d+\s*[/／]\s*\d+", text)  # a target written out, no progress fraction
-            if card.rule is not None and card.rule.key == "energy" and card.remaining and stated:
-                progress = f"，要求消耗 {card.remaining} 活跃能量（这是心愿写的要求，已经用掉多少没读到）"
-            else:
-                progress = ("，已完成" if card.remaining == 0 else f"，还差 {card.remaining}" if card.remaining is not None
-                            else "，没有读到进度数字")
-            break
+            if found[0].rule is not None:
+                card = found[0]
+                break
+            unknown = (found[0], frame)  # read on: a later agreeing pair may classify (risk 320)
         previous = found
-    else:
+    if card is None and unknown is not None:
+        card = unknown[0]
+        rt.diagnostic(WISH_UNKNOWN_STAGE, f"{NAMES[mode]}的心愿说明连着读到一样的文字，但上游的规则认不出是哪一种"
+                                          "（只为诊断存一张帧，任务照常继续）", image=unknown[1])
+    if card is None:
         what, progress = "读不稳", ""
+    else:
+        text = card.text
+        if card.rule is None:
+            what = "认不出是哪一种心愿"
+        else:
+            what = f"「{card.rule.label}」（{card.rule.score} 分）"
+        stated = not re.search(r"\d+\s*[/／]\s*\d+", text)  # a target written out, no progress fraction
+        if card.rule is not None and card.rule.key == "energy" and card.remaining and stated:
+            progress = f"，要求消耗 {card.remaining} 活跃能量（这是心愿写的要求，已经用掉多少没读到）"
+        else:
+            progress = ("，已完成" if card.remaining == 0 else f"，还差 {card.remaining}" if card.remaining is not None
+                        else "，没有读到进度数字")
     short = max(0, 500 - view.score) if view.score is not None else None
     left = f"离 500 分还差 {short} 分" if short else "已满 500 分"
     return (f"{NAMES[mode]}的心愿：当前选中的心愿{what}{progress}；{left}。其余心愿的内容要逐个点开心愿瓶才看得到，"

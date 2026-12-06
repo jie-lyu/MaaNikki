@@ -1564,11 +1564,21 @@ class WishScanTests(unittest.TestCase):
             answers.append((kind, view, np.zeros((1, 1, 3), np.uint8), None, recognize))
         return answers
 
-    def scan(self, answers, score=100):
-        rt = SimpleNamespace(stopped=False, pause=Mock(return_value=True))
+    def scan(self, answers, score=100, saved=None):
+        """The report; ``saved`` (a list) receives the rt.diagnostic calls (stage, reason, image). Every answer must be
+        used up (WISH_READS frames, or fewer when a pair classifies)."""
+        diagnostic = Mock(return_value=None)
+        rt = SimpleNamespace(stopped=False, pause=Mock(return_value=True), diagnostic=diagnostic)
         view = daily.View(daily.ZHAOXI, score, (daily.CLAIMED,) + (daily.LOCKED,) * 4)
-        with patch.object(daily, "look", side_effect=answers):
-            return daily.scan_wish(rt, daily.ZHAOXI, view)
+        answers = list(answers)
+        with patch.object(daily, "look", side_effect=answers) as look:
+            report = daily.scan_wish(rt, daily.ZHAOXI, view)
+        if saved is not None:
+            saved.extend((c.args[0], c.args[1], c.kwargs.get("image")) for c in diagnostic.call_args_list)
+        else:
+            diagnostic.assert_not_called()
+        self.assertLessEqual(look.call_count, daily.WISH_READS)
+        return report
 
     def test_the_selected_wish_is_classified_with_upstreams_rules(self):
         report = self.scan(self.frames(self.DONE, self.DONE))
@@ -1582,15 +1592,35 @@ class WishScanTests(unittest.TestCase):
         self.assertIn("「消耗活跃能量」（200 分），要求消耗 150 活跃能量（这是心愿写的要求，已经用掉多少没读到）", report)
         report = self.scan(self.frames(("消耗活跃能量（40/150）",), ("消耗活跃能量（40/150）",)))
         self.assertIn("「消耗活跃能量」（200 分），还差 110", report)
-        report = self.scan(self.frames(("一段新的描述",), ("一段新的描述",)))
+        saved = []
+        answers = self.frames(*[("一段新的描述",)] * daily.WISH_READS)
+        report = self.scan(answers, saved=saved)
         self.assertIn("认不出是哪一种心愿", report)
+        # Read on to the last frame (risk 320); one frame of the last agreeing pair is kept as a local record.
+        self.assertEqual([(stage, image is answers[-1][2]) for stage, _reason, image in saved],
+                         [(daily.WISH_UNKNOWN_STAGE, True)])
+
+    def test_an_unrecognised_pair_does_not_end_the_scan(self):
+        # Risk 320: the same wish read "unknown" twice, then classified on later frames (the panel was changing).
+        new = ("一段新的描述",)
+        report = self.scan(self.frames(new, new, None, None, self.DONE, self.DONE))
+        self.assertIn("当前选中的心愿「捕虫」（200 分）", report)
+        saved = []
+        answers = self.frames(new, new, None, ("x",), new, None)
+        report = self.scan(answers, saved=saved)
+        self.assertIn("当前选中的心愿认不出是哪一种心愿，没有读到进度数字", report)
+        self.assertEqual([(stage, image is answers[1][2]) for stage, _reason, image in saved],
+                         [(daily.WISH_UNKNOWN_STAGE, True)])
+        self.assertNotIn("一段新的描述", saved[0][1])  # the panel's text is never written down
 
     def test_two_reads_must_agree_on_a_view_of_the_tab(self):
-        cases = {"different": self.frames(self.DONE, ("用美鸭梨挖掘0/1次材料试试吧",), self.DONE[:1], ("x",)),
-                 "nothing read": self.frames(None, None, None, None),
-                 "a bell notice": self.frames(("星之铃似乎在闪烁",),) * 4,
+        cases = {"different": self.frames(self.DONE, ("用美鸭梨挖掘0/1次材料试试吧",), self.DONE[:1], ("x",), self.DONE,
+                                          ("y",)),
+                 "nothing read": self.frames(*[None] * daily.WISH_READS),
+                 "a bell notice": self.frames(("星之铃似乎在闪烁",),) * daily.WISH_READS,
                  "another screen": self.frames(self.DONE, kind="other") + self.frames(self.DONE, kind="other")
-                 + self.frames(self.DONE) + self.frames(self.DONE, tab=daily.XINGHAI)}
+                 + self.frames(self.DONE) + self.frames(self.DONE, tab=daily.XINGHAI)
+                 + self.frames(self.DONE, kind="other") + self.frames(self.DONE)}
         for name, answers in cases.items():
             with self.subTest(name):
                 self.assertIn("当前选中的心愿读不稳", self.scan(answers))
