@@ -1165,12 +1165,26 @@ class MisreadRuleTests(unittest.TestCase):
         walk, io = self.walker(["hud", ("misread", "读错"), ("misread", "读错"), "hud"])
         self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
 
-    def test_a_misread_followed_by_narration_or_another_failure_stops(self):
-        for after in ("narration", "blank", ("other", "另一个页面")):
+    def test_after_a_misread_each_frame_goes_by_its_own_verdict(self):
+        # Codex p7-float-u3-r1 finding 2: a remark after a misread is waited through, a blank capture tried again;
+        # neither is decided on, and the walk goes on from the next frame that passes fully
+        for after in ("narration", "blank"):
             with self.subTest(after=after):
                 walk, io = self.walker(["hud", ("misread", "读错"), after, "hud"])
+                self.assertTrue(walk.walk([Goal(0, -12)], (0, 0), 60).ok)
+                self.assertNotIn(2, [step["frame"].number for step in io.steps])
+                self.assertNotIn(3, [step["frame"].number for step in io.steps])
+        # a structural stop after a misread stops at once, with its own reason (a stop screen keeps its message)
+        for reason in ("另一个页面", "游戏账号在别处登录"):
+            with self.subTest(reason=reason):
+                walk, io = self.walker(["hud", ("misread", "读错"), ("other", reason), "hud"])
                 result = walk.walk([Goal(0, -20)], (0, 0), 60)
                 self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))
+                self.assertIn(reason, result.message)
+        # the shared count: misread, text-class other, misread stops on the third
+        walk, io = self.walker(["hud", ("misread", "读错"), ("other", "大世界以外的文字", ()), ("misread", "读错")])
+        result = walk.walk([Goal(0, -20)], (0, 0), 60)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 4))
 
     def test_an_added_or_moved_block_stops_at_once(self):
         for name, layout in (("added", HUD_BLOCKS + (("uid", 140.0, 180.0, 709.0, False),)),  # not a ping there
@@ -1228,11 +1242,28 @@ class ReviewRound4Tests(unittest.TestCase):
         self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 4))  # two text-class re-captures (TEXT_RECAPTURES)
         self.assertEqual([(s[0], s[2].number) for s in io.saved], [("android_move_text_recapture", 2), ("android_move_text_recapture", 3), ("android_move_screen", 4)])
 
-    def test_1_a_misread_at_the_start_is_saved_and_refused(self):
+    def test_1_a_misread_at_the_start_is_saved_and_captured_again(self):
+        # Codex p7-float-u3-r1 finding 1 (risk 411): text-class frames at the start are saved and never decided on;
+        # up to TEXT_RECAPTURES more frames, each judged on its own; the walk starts on the first clean one
         walk, io = walker(World((0, 0)), kinds=[("misread", "读错"), ("misread", "读错"), "hud"])  # c05 a, b, b-hud
         result = walk.walk([Goal(0, -6)], (0, 0), 60)
-        self.assertEqual((result.outcome, io.steps, io.observed), ("refused", [], 1))
-        self.assertEqual(io.saved[0][2].number, 1)
+        self.assertTrue(result.ok)
+        self.assertEqual([(stage, frame.number) for stage, _reason, frame in io.saved][:2],
+                         [("android_move_text_recapture", 1), ("android_move_text_recapture", 2)])
+        self.assertNotIn(1, [step["frame"].number for step in io.steps])
+        self.assertNotIn(2, [step["frame"].number for step in io.steps])
+        # three text-class frames at the start refuse, all three saved, nothing sent
+        walk, io = walker(World((0, 0)), kinds=[("misread", "读错"), ("other", "大世界以外的文字", ()),
+                                                ("misread", "读错"), "hud"])
+        result = walk.walk([Goal(0, -6)], (0, 0), 60)
+        self.assertEqual((result.outcome, io.steps, io.observed), ("refused", [], 3))
+        self.assertEqual([frame.number for _stage, _reason, frame in io.saved], [1, 2, 3])
+        # a structural reason at the start refuses at once (no re-capture), also after a re-capture
+        for kinds in ([("other", "画面上有继续或点击的标记")], [("misread", "读错"), ("other", "重复登录提醒")]):
+            with self.subTest(kinds=kinds):
+                walk, io = walker(World((0, 0)), kinds=kinds + ["hud"])
+                result = walk.walk([Goal(0, -6)], (0, 0), 60)
+                self.assertEqual((result.outcome, io.steps, io.observed), ("refused", [], len(kinds)))
 
     def _blocks_walker(self, layout):
         walk, io = walker(World((0, 0), yaw=0.0))
@@ -1615,6 +1646,21 @@ class Game30WalkTests(unittest.TestCase):
         walk, io = self._walker([8943, None, None, 8940])
         result = walk.walk([Goal(0, -20)], (0, 0), 60)
         self.assertEqual((result.outcome, len(io.steps), io.observed), ("screen", 1, 3))
+
+    def test_after_a_frame_without_the_distance_the_next_fix_must_hold(self):
+        # the frame after the distance recapture must pass fully, its fix too (no wider retry), as after a misread;
+        # kept apart from the misread flag since Codex p7-float-u3-r1 finding 2
+        def run(distances, bad_at):
+            world = World((0, 0), yaw=0.0)
+            reader = FakeReader(world, bad={bad_at: Fix(0, -9.0, 0.3, None, 0.0, False)})
+            walk, io = walker(world, reader=reader)
+            io.regions = lambda n: (BAR_NAME_30, move.TRACKER_DISTANCE)
+            io.quest_distance = lambda n: distances[n - 1] if n - 1 < len(distances) else distances[-1]
+            return walk.walk([Goal(0, -12)], (0, 0), 60), io
+        result, io = run([8943, None, 8942, 8941, 8940, 8939], 3)
+        self.assertEqual((result.outcome, len(io.steps), io.observed), ("lost", 1, 3))
+        result, io = run([8943, 8942, 8941, 8940, 8939, 8938], 2)  # the same bad fix without the recapture: retried
+        self.assertTrue(result.ok)
 
     def test_a_near_or_jumping_distance_stops(self):
         for distances in ([8943, 199], [8943, 8900], [8943, 8990], [210, 205, 199]):

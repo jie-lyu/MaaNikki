@@ -300,6 +300,7 @@ HUD = Screen("hud", {"duck": [30, 18, 54, 54]})
 PROMPT_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="prompt")  # the stub classifier reads a prompt on it
 TRACKER_PROMPT_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="tracker prompt")
 MISREAD_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="misread")
+TEXT_HUD = Screen("hud", {"duck": [30, 18, 54, 54]}, reason="text")  # text beyond the HUD, of the text class
 LOADING = Screen("unknown", reason="认不出当前画面")
 
 
@@ -346,6 +347,9 @@ def stub_classify(screen, recognize, frame=None):
         return move.Verdict("other", "大世界以外的文字（可能是提示、横幅、任务或交互按钮）")
     if screen.reason == "misread":  # a permanent-HUD block read otherwise (one OCR flicker)
         return move.Verdict("misread", "大世界常驻界面的文字没有按原样读出", ("登上鸣鸣列车",), ())
+    if screen.reason == "text":  # classify's text-class "other" (Verdict.text set)
+        return move.Verdict("other", "大世界以外的文字（可能是提示、横幅、任务或交互按钮）", ("登上鸣鸣列车",), (),
+                            text=(("直亮", [353, 187, 25, 18]),))
     if screen.reason == "tracker prompt":  # a tracker reading 点击继续 (the walker refuses it)
         return move.Verdict("hud", "", ("点击继续",), (), False)
     return move.Verdict("hud", "", ("登上鸣鸣列车",), (), True)
@@ -439,9 +443,9 @@ class Game:
                                      all_results=[banner])
             # (stub_classify refuses it as text beyond the HUD, as the real classify does)
             return PROMPT_HUD, frame, lambda node, override=None: result if node == move.SCREEN_TEXT else MISS
-        if where in ("hud", "prompt", "tracker prompt", "misread"):
+        if where in ("hud", "prompt", "tracker prompt", "misread", "text"):
             return {"hud": HUD, "prompt": PROMPT_HUD, "tracker prompt": TRACKER_PROMPT_HUD,
-                    "misread": MISREAD_HUD}[where], frame, \
+                    "misread": MISREAD_HUD, "text": TEXT_HUD}[where], frame, \
                 lambda node, override=None: MISS
         if where in ("loading", "loading text", "loading prompt"):
             return LOADING, frame, self.recognize_for(where)
@@ -560,7 +564,8 @@ READER = SimpleNamespace(present=lambda frame: True)
 
 def scripted_rt(game):
     rt = SimpleNamespace(stopped=False, logs=[], _frame_still_valid=Mock(return_value=True),
-                         pause=Mock(return_value=True), diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.action,
+                         pause=Mock(return_value=True),
+                         diagnostic=Mock(return_value={"image_status": "saved"}), TOUCH_KEY_ATTEMPTS=3, action=game.action,
                          _recognizer_on=lambda frame: (lambda node, override=None: MISS))
     rt.log = lambda text, detail=False: rt.logs.append(text)
     return rt
@@ -1201,24 +1206,38 @@ class TeleportFlowTests(unittest.TestCase):
                     teleporter(rt).leave()
                 self.assertEqual(caught.exception.frames[0].where, after[0])
 
-    def test_a_misread_after_the_map_is_captured_once_more(self):
-        # orchestrator 12-06 19:1x: the walk's misread rule on the first HUD frame after the map (19:10, one OCR
-        # flicker on the shortcut bar stopped the tree walk there)
-        game = Game(where="map")
-        game.after_back = ["misread", "hud"]
-        rt = scripted_rt(game)
-        with patched(game):
-            look = teleporter(rt).leave()
-        self.assertEqual(look.frame.where, "hud")
-        for after in (["misread", "misread", "hud"], ["misread", "prompt", "hud"]):
+    def test_text_class_frames_after_the_map_are_captured_again(self):
+        # orchestrator 12-06 19:1x, 19:4x, 20:0x; Codex p7-float-u3-r1 finding 1: the walk's text-class rule on the
+        # first HUD frames after the map (19:10, one OCR flicker on the shortcut bar stopped the tree walk there):
+        # each such frame saved and never decided on, up to TEXT_RECAPTURES more, each judged on its own
+        for after in (["misread", "hud"], ["misread", "misread", "hud"], ["text", "misread", "hud"]):
+            with self.subTest(after=after):
+                game = Game(where="map")
+                game.after_back = after
+                rt = scripted_rt(game)
+                with patched(game):
+                    look = teleporter(rt).leave()
+                self.assertEqual(look.frame.where, "hud")
+                self.assertEqual(rt.diagnostic.call_count, len(after) - 1)
+                self.assertEqual([call.kwargs["image"].where for call in rt.diagnostic.call_args_list], after[:-1])
+                self.assertEqual(game.taps, ["back"])
+        # the third text-class frame stops on itself; a structural reason after a re-capture stops at once
+        for after, at in ((["misread", "text", "misread", "hud"], 2), (["misread", "prompt", "hud"], 1)):
             with self.subTest(after=after):
                 game = Game(where="map")
                 game.after_back = after
                 rt = scripted_rt(game)
                 with patched(game), self.assertRaises(Stop) as caught:
                     teleporter(rt).leave()
-                self.assertEqual(caught.exception.frames[0].where, after[1])
+                self.assertEqual(caught.exception.frames[0].where, after[at])
                 self.assertEqual(game.taps, ["back"])
+        # a re-capture whose frame was not saved stops
+        game = Game(where="map")
+        game.after_back = ["misread", "hud"]
+        rt = scripted_rt(game)
+        rt.diagnostic.return_value = {"image_status": "failed"}
+        with patched(game), self.assertRaises(Stop):
+            teleporter(rt).leave()
 
     def test_the_card_needs_two_agreeing_frames_and_stops_when_unreadable(self):
         for card, kind in ((NOT_RUNG, "not_rung"), (("1/3", "5/30", "9/100"), "rung")):

@@ -507,7 +507,7 @@ class Walker:
         shape and name are what later frames must keep showing. While an allowed ambient remark is on screen, or the
         tracker's distance is neither read nor shown to be absent, the walk waits (STARTUP_WAIT_S, within the
         deadline) for such a frame; anything else, or no clean frame in time, refuses with nothing sent."""
-        since, blanks, logged = self.clock(), 0, False
+        since, blanks, logged, retries = self.clock(), 0, False, 0
         while True:
             self._check_stop()
             obs = self.io.observe()
@@ -522,7 +522,12 @@ class Walker:
             verdict, reason, shape = first_frame_rule(obs, self.reader, self.map_id,
                                                       linked=linked_bar(getattr(self.io, "rt", None), self.map_id))
             if verdict == "stop":
-                self._fail("refused", reason, obs)
+                if text_class_start(obs) and retries < TEXT_RECAPTURES:  # text class: never decided on (risk 411)
+                    retries += self._text_recapture(obs, reason, "misread" if obs.kind == "misread" else "outside",
+                                                    {"kind": obs.kind,
+                                                     "text": [list(row) for row in getattr(obs, "text", None) or ()]})
+                    continue
+                self._fail("refused", reason, obs, details={"recaptured": retries} if retries else None)
             if verdict == "ok":
                 self._regions, self._blocks, self._name_only = shape.name, shape.blocks, shape.name_only
                 self._lines = shape.lines
@@ -558,7 +563,7 @@ class Walker:
     def _look(self) -> Observation:
         """A frame that is the open-world HUD and nothing else, or one with allowed narration waited through; any
         other screen ends the walk on its first frame, saved. A failed or blank capture is tried again once."""
-        narration_since, blanks, misread, retries = None, 0, False, 0
+        narration_since, blanks, misread, retries, distance_missed = None, 0, False, 0, False
         while True:
             self._check_stop()
             obs = self.io.observe()
@@ -575,13 +580,14 @@ class Walker:
                     retries += self._text_recapture(obs, reason, TEXT_CLASS_LATER.index(reason), read)
                     continue
                 self._fail("screen", reason, obs, details={**read, "recaptured": retries})
-            if misread and obs.kind not in MOVE_KINDS and obs.kind != "misread" and getattr(obs, "text", None) is None:  # after a misread frame only a frame that passes fully goes on
-                self._fail("screen", "大世界常驻界面的文字连续两次没有按原样读出，已停止所有输入", obs)
+            # After a misread every frame goes by its own verdict below (Codex p7-float-u3-r1 finding 2): a stop screen
+            # stops with its own reason, a remark is waited through, a text-class frame shares the re-capture count;
+            # the step's fix must still be trustworthy (self._after_misread).
             if self._bar_distance is not None and obs.kind in MOVE_KINDS and obs.quest_distance is None:
                 # The far quest bar's distance must be read on the frame of every step: one recapture, then stop.
-                if misread:
+                if distance_missed:
                     self._fail("screen", "连续两张图都没有读到追踪任务的距离，已停止所有输入", obs)
-                misread = True
+                distance_missed = True
                 self._detail("no quest distance read on a frame a step would be decided on: captured once more")
                 self._check_deadline(obs)
                 self._pause(POLL_S, obs)
@@ -609,7 +615,7 @@ class Walker:
             if obs.kind in MOVE_KINDS:
                 if narration_since is not None:
                     self.io.log("环境旁白已消失，继续移动。")
-                self._after_misread = misread or retries > 0
+                self._after_misread = misread or retries > 0 or distance_missed
                 return self._moving_on(obs)
             if obs.kind == "blank":
                 blanks += 1
@@ -1780,6 +1786,16 @@ TEXT_CLASS_LATER = (TRACKER_CHANGED, NAME_ONLY_LOST, NEW_HUD_BLOCK)
 # Re-captures in a row for text-class reasons before the walk stops (orchestrator 12-06 20:0x: three frames in all; at
 # 19:54 by the tree the bar read empty, then without its first character, on two frames running)
 TEXT_RECAPTURES = 2
+
+
+def text_class_start(obs) -> bool:
+    """Whether first_frame_rule refused ``obs`` (an Observation or a Verdict) for a text-class reason only: a misread,
+    or a frame classify judged "other" for text (Verdict.text not None). Such a frame is captured again, up to
+    TEXT_RECAPTURES times, at the walk's start and on the first HUD frame after leaving the map (Codex p7-float-u3-r1
+    finding 1), never before the minimap tap; structural reasons (stop screens, tap markers, a UID-shaped block, a
+    page) never are."""
+    return obs.kind == "misread" or (obs.kind not in (*MOVE_KINDS, "narration")
+                                     and getattr(obs, "text", None) is not None)
 
 
 def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recapture=False):

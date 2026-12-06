@@ -1312,14 +1312,16 @@ class Teleport:
 
     # -- arrival --
 
-    def hud_verdict(self, look, what, map_id=STARSEA_MAP, *, map_unknown_ok=False):
+    def hud_verdict(self, look, what, map_id=STARSEA_MAP, *, map_unknown_ok=False, verdict=None):
         """A HUD Look on 星海 judged by the walker: ``"ok"`` when it passes the walker's first-frame rule (classify with
         the frame, then move.first_frame_rule on 星海), ``"wait"`` for what the walker waits through; anything it refuses stops here with
-        that frame (a prompt, a tracker with 点击继续, a misread before a clean frame, ...)."""
+        that frame (a prompt, a tracker with 点击继续, a misread before a clean frame, ...). ``verdict``: classify's
+        on this very Look when the caller already has it (not classified twice)."""
         from android.move import bar_ledger, classify, confirm_link, first_frame_rule, linked_bar
         confirm_link(self.rt, map_id, look.frame, self.reader)  # the run's own teleport to map_id, its arrival
         verdict, reason, _shape = first_frame_rule(
-            bar_ledger(self.rt, observation(look, classify(look.screen, look.recognize, look.frame))), self.reader,
+            bar_ledger(self.rt, observation(look, verdict or classify(look.screen, look.recognize, look.frame))),
+            self.reader,
             map_id, map_unknown_ok=map_unknown_ok, linked=linked_bar(self.rt, map_id),
             recorded=_recorded(self.rt, map_id, map_unknown_ok))
         if verdict == "stop":
@@ -1466,8 +1468,8 @@ class Teleport:
             return {"target": actions._box(result)}
         if not self.send("点地图的返回箭头", back):
             return None
-        from android.move import classify
-        start, left, recaptured = time.monotonic(), False, False
+        from android.move import TEXT_RECAPTURES, classify, text_class_start
+        start, left, recaptured = time.monotonic(), False, 0
         while not self.rt.stopped:
             look = self.capture()
             if look is None:
@@ -1475,13 +1477,23 @@ class Teleport:
             elapsed = time.monotonic() - start
             if look.state == "hud":
                 left = True
-                # the walk's own misread rule (orchestrator 12-06 19:1x): a frame whose permanent HUD text does not
-                # read as itself is never decided on; one re-capture, judged on its own; a second misread stops
-                if not recaptured and classify(look.screen, look.recognize, look.frame).kind == "misread":
-                    recaptured = True
+                # the walk's text-class rule (orchestrator 12-06 19:1x, 19:4x, 20:0x; Codex p7-float-u3-r1 finding 1):
+                # a frame refused only for text (a misread, text beyond the HUD) is never decided on; it is saved with
+                # its reading and captured again, up to TEXT_RECAPTURES times, each frame judged on its own
+                verdict = classify(look.screen, look.recognize, look.frame)
+                if recaptured < TEXT_RECAPTURES and text_class_start(verdict):
+                    recaptured += 1
+                    saved = self.rt.diagnostic(
+                        "android_map_leave_recapture",
+                        f"离开地图后的大世界画面{verdict.reason or '文字没有按原样读出'}；不在这张图上做决定，重新截一张",
+                        image=look.frame, details={"kind": verdict.kind, "recaptured": recaptured,
+                                                   "text": [list(row) for row in verdict.text or ()]})
+                    if not (isinstance(saved, dict) and saved.get("image_status") == "saved"):
+                        raise Stop("离开地图后的大世界画面不能用来决定，截图也没能保存", [look.frame])
                     self.rt.pause(STEP)
                     continue
-                if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok) == "ok":
+                if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok,
+                                    verdict=verdict) == "ok":
                     return look
             elif look.state != "invalid":
                 waiting = not left and (look.state == "map" or (
