@@ -27,6 +27,7 @@ ENTRY = "MaaNikki_AndroidWalkProbe"
 KIND = "android_walk_probe"
 MAX_TIMEOUT_S = 120.0
 MAX_LEASH_U = 20.0
+MAX_OBSERVE_S = 10.0  # the float mode's frames-only time after its one gesture
 RADIUS_RANGE = (0.5, 3.0)
 
 
@@ -57,6 +58,15 @@ class Params:
         self.jump = options.get("jump")
         if self.jump not in (None, "single"):  # the phone has a single hop only (move.Goal.jump_mode)
             raise ValueError("走路探针的参数 jump 只能是 single（单跳）")
+        # float=2|3: the float measurements (plan doc «走路线：第二十四任», items 1-6): the walk's first step is one
+        # float gesture (android.gesture.float_step) instead of a joystick step, then frames only, nothing more sent
+        self.float = options.get("float")
+        if self.float is not None and (type(self.float) is not int or self.float not in (2, 3)):
+            raise ValueError("走路探针的参数 float 只能是 2 或 3（按跳跃键的次数）")
+        if self.float is not None and self.jump is not None:
+            raise ValueError("走路探针的参数 float 和 jump 不能同时用")
+        self.float_at = number("float_at", 0.35, 0.05, 0.6)
+        self.observe = number("observe", 6.0, 1.0, MAX_OBSERVE_S)
 
 
 class DiagnosticIo(RuntimeIo):
@@ -82,6 +92,73 @@ class DiagnosticIo(RuntimeIo):
         return path
 
 
+class FloatSent(Exception):
+    """The float mode's one gesture went out (raised inside the walk, ends it as a move.Halt)."""
+
+
+class FloatIo(DiagnosticIo):
+    """The float mode (Params.float): the walker decides its first step as always (a clean HUD, the fix and the
+    yaw read on that very frame, the decision's age, the joystick ring clear); this sends it as ONE float gesture
+    (``presses`` jump presses from ``float_at`` s), the jump button also clear of any prompt or text on the deciding
+    frame, records the host's step timings (gesture.LAST_TIMINGS), then only captures frames for ``observe`` s (each
+    saved UID-masked with its time; no recognition, no decision) and ends the walk. Nothing else is ever sent."""
+
+    def __init__(self, rt, folder, presses, float_at, observe):
+        super().__init__(rt, folder)
+        self.presses, self.float_at, self.observe_s = presses, float_at, observe
+        self.last, self.sent = None, False
+
+    def observe(self):
+        self.last = super().observe()
+        return self.last
+
+    def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
+        from android import gesture
+        from android.move import Halt, WalkResult, contacts_clear, controls_clear
+        obs = self.last
+        if self.sent or obs is None or obs.frame is not frame or jump_at is not None:
+            raise Halt(WalkResult("refused", "漂浮跳测量：这一步不是在刚判断过的那张图上决定的，什么都没有发。"))
+        if not all(controls_clear(extent, jump=True) for extent in obs.prompts) or not contacts_clear(obs, jump=True):
+            raise Halt(WalkResult("screen", "漂浮跳测量：跳跃键上或旁边有提示或文字，什么都没有发。"))
+        end = self.float_at + gesture.FLOAT_PRESSES[self.presses][-1][1] + gesture.JUMP_TAP_S
+        if seconds < end:
+            raise Halt(WalkResult("refused", f"漂浮跳测量：这一步只有 {seconds:.2f} 秒，按完 {self.presses} 次要 {end:.2f} 秒"
+                                             "（目标再远一点），什么都没有发。"))
+        self.sent = True
+        self.record("float", {"angle": round(angle, 1), "seconds": round(seconds, 3), "presses": self.presses,
+                              "float_at": self.float_at}, None)
+        mistimed = None
+        try:
+            done = gesture.float_step(self.rt, frame, angle, 1.0, seconds, self.presses, self.float_at,
+                                      not_after=not_after)
+        except gesture.GestureMistimed as error:
+            done, mistimed = True, str(error)
+        self.record("float_result", {"confirmed": bool(done), "mistimed": mistimed,
+                                     "timings": list(gesture.LAST_TIMINGS)}, None)
+        if not done:
+            raise Halt(WalkResult("stopped", "已停止。"))
+        self.frames_only()
+        raise Halt(WalkResult("float_sent", "漂浮跳测量：发了一次漂浮跳，设备确认已抬起；之后只截图。"
+                              + ("（有一次按键没按准时间，提前抬起了）" if mistimed else "")))
+
+    def frames_only(self):
+        """Captures only (no recognition, no input) for observe_s seconds after the lift, as fast as they come."""
+        from android.session import masked_frame
+        from diagnostics import save_image
+        start = time.monotonic()
+        index = 0
+        while time.monotonic() - start < self.observe_s and not self.stopped():
+            at = time.monotonic() - start
+            frame = self.rt._fresh_device_frame()
+            done = time.monotonic() - start
+            if frame is None:
+                continue
+            name = save_image(self.folder / f"air-{index:02d}.png", masked_frame(frame)).name
+            self.record("air", {"index": index, "requested": round(at, 3), "captured": round(done, 3),
+                                "file": name}, None)
+            index += 1
+
+
 def run(rt, options: dict) -> bool:
     """The walk; True when the target was reached. Android only (refused before anything else elsewhere)."""
     from android.paths import android_output_dir
@@ -93,9 +170,11 @@ def run(rt, options: dict) -> bool:
         rt.log(f"{error}，没有执行。")
         return False
     folder = android_output_dir("android_walk", datetime.now().strftime("%Y%m%d-%H%M%S"))
-    io = DiagnosticIo(rt, folder)
+    io = DiagnosticIo(rt, folder) if params.float is None else \
+        FloatIo(rt, folder, params.float, params.float_at, params.observe)
     io.record("start", {"map": params.map, "hint": params.hint, "target": params.target, "timeout": params.timeout,
-                        "leash": params.leash, "radius": params.radius, "jump": params.jump}, None)
+                        "leash": params.leash, "radius": params.radius, "jump": params.jump, "float": params.float,
+                        "float_at": params.float_at, "observe": params.observe}, None)
     jumps = params.jump is not None
     walker = Walker(io, MinimapReader(params.map), leash=(*params.hint, params.leash), map_id=params.map,
                     allow_jump=jumps)
@@ -130,7 +209,7 @@ def run(rt, options: dict) -> bool:
             from android.registration import write_message
             write_message(text, None, report=text)
     _show(rt, text)  # shown only now: both rechecks passed immediately before it
-    return decided[0] == "arrived" and not io.stopped()
+    return decided[0] in ("arrived", "float_sent") and not io.stopped()
 
 
 def _show(rt, text):

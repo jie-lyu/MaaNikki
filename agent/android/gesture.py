@@ -96,6 +96,9 @@ FLOAT_MAX_PRESSES = 3
 # is no safety matter: the gesture ends early with every contact lifted (MISTIMED). On the host's own clock the
 # schedule holds to a few ms (the poll sleeps to the due time); the device-side spread is to be measured.
 PRESS_TOLERANCE_S = 0.03
+# The last perform()'s steps as the host saw them, seconds after its start: due, the post's return and the job seen
+# done (a diagnostic for the float measurements, plan doc «走路线：第二十四任» item 6; read by the dev walk probe only).
+LAST_TIMINGS: list = []
 
 
 @dataclass(frozen=True)
@@ -304,6 +307,7 @@ def perform(controller, gesture: Gesture, abort, keep_queue=None, not_after=None
     (time.monotonic): the deciding frame's expiry, checked immediately before the first post_touch_down: past it,
     EXPIRED and nothing posted (route review round 3, finding 5)."""
     start = time.monotonic()
+    del LAST_TIMINGS[:]
     cap_end = start + cap_for(gesture)
     late_end = cap_end + OVERRUN_S
     held = {}  # contact -> the job of an up posted for it and not yet reported done (None: no up posted)
@@ -358,6 +362,9 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
             job = controller.post_touch_move(*step.point, step.contact, 1)
         else:
             job = held[step.contact] = controller.post_touch_up(step.contact)
+        timing = {"step": index, "kind": step.kind, "contact": step.contact, "due": round(step.at, 4),
+                  "posted": round(time.monotonic() - start, 4)}
+        LAST_TIMINGS.append(timing)
         if not lifting:
             pending.append((job, ordinary_complete_by))
         if time.monotonic() > submit_by:  # the post itself returned late: not known to be on the controller in time
@@ -365,6 +372,7 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
         stopped = _await(job, complete_by, abort)
         if stopped:
             return _mistimed(stopped) if timed else stopped
+        timing["done"] = round(time.monotonic() - start, 4)
         if lifting:
             del held[step.contact]
         else:

@@ -2175,6 +2175,89 @@ class DevEntryTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 Params({**good, **change})
 
+    def test_the_float_parameters(self):
+        from android.walk_probe import Params
+        good = {"map": "starsea", "hint": [835.0, 1018.0], "target": [841.0, 1018.0]}
+        self.assertIsNone(Params(good).float)
+        self.assertEqual((Params({**good, "float": 2}).float, Params({**good, "float": 3}).float), (2, 3))
+        self.assertEqual((Params(good).float_at, Params(good).observe), (0.35, 6.0))
+        for change in ({"float": 1}, {"float": 4}, {"float": "2"}, {"float": True}, {"float": 2.0},
+                       {"float": 2, "jump": "single"}, {"float": 2, "float_at": 0.01}, {"float": 2, "float_at": 0.9},
+                       {"float": 2, "observe": 11}, {"float": 2, "observe": 0.5}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                Params({**good, **change})
+
+    def float_io(self, folder, presses=2, float_at=0.35, sends=(True,), prompts=(), fragments=()):
+        import numpy as np
+        from types import SimpleNamespace
+        from android import walk_probe
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        rt = SimpleNamespace(_fresh_device_frame=lambda: np.zeros((720, 1280, 3), np.uint8), stopped=False)
+        io = walk_probe.FloatIo(rt, Path(folder), presses, float_at, 0.05)
+        io.last = move.Observation(frame, "hud", 0.0, prompts=tuple(prompts), fragments=tuple(fragments))
+        io.stopped = lambda: False
+        return io, frame
+
+    def test_the_float_mode_sends_one_float_then_frames_only(self):
+        from unittest.mock import patch
+        from android import gesture
+        with tempfile.TemporaryDirectory() as folder:
+            io, frame = self.float_io(folder, presses=3, float_at=0.2)
+            with patch.object(gesture, "float_step", return_value=True) as sent, \
+                    patch.object(gesture, "LAST_TIMINGS", [{"step": 0, "kind": "down"}]):
+                with self.assertRaises(move.Halt) as caught:
+                    io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(caught.exception.result.outcome, "float_sent")
+            sent.assert_called_once()
+            self.assertEqual(sent.call_args.args[1:7], (frame, 214.0, 1.0, 1.3, 3, 0.2))
+            self.assertEqual(sent.call_args.kwargs, {"not_after": 99.0})
+            lines = [json.loads(line) for line in (Path(folder) / "walk.jsonl").read_text(encoding="utf-8").splitlines()]
+            kinds = [line["kind"] for line in lines]
+            self.assertEqual(kinds[:2], ["float", "float_result"])
+            self.assertEqual(lines[1]["timings"], [{"step": 0, "kind": "down"}])
+            self.assertTrue(set(kinds[2:]) == {"air"} and len(kinds) > 2)
+            with self.assertRaises(move.Halt) as again:  # never a second gesture
+                io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(again.exception.result.outcome, "refused")
+
+    def test_the_float_mode_refuses_before_sending(self):
+        from unittest.mock import patch
+        from android import gesture
+        cases = {
+            "another frame": dict(frame_changed=True),
+            "a prompt by the jump button": dict(prompts=((930, 500, 1000, 560),)),
+            "a fragment on the jump button": dict(fragments=(((930, 527, 1000, 547), "点击继续"),)),
+            "too short for two presses": dict(seconds=0.9),
+            "too short for three": dict(presses=3, seconds=1.3),
+            "a single hop asked": dict(jump_at=0.35),
+        }
+        for name, case in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                io, frame = self.float_io(folder, presses=case.get("presses", 2), prompts=case.get("prompts", ()),
+                                          fragments=case.get("fragments", ()))
+                with patch.object(gesture, "float_step") as sent, self.assertRaises(move.Halt) as caught:
+                    io.step(object() if case.get("frame_changed") else frame, 214.0, case.get("seconds", 1.3),
+                            case.get("jump_at"), not_after=99.0)
+                sent.assert_not_called()
+                self.assertIn(caught.exception.result.outcome, ("refused", "screen"))
+
+    def test_the_float_mode_on_a_mistimed_press_or_a_stop(self):
+        from unittest.mock import patch
+        from android import gesture
+        with tempfile.TemporaryDirectory() as folder:
+            io, frame = self.float_io(folder)
+            with patch.object(gesture, "float_step", side_effect=gesture.GestureMistimed("x")), \
+                    self.assertRaises(move.Halt) as caught:
+                io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(caught.exception.result.outcome, "float_sent")
+            self.assertIn("没按准", caught.exception.result.message)
+        with tempfile.TemporaryDirectory() as folder:
+            io, frame = self.float_io(folder)
+            with patch.object(gesture, "float_step", return_value=False), self.assertRaises(move.Halt) as caught:
+                io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(caught.exception.result.outcome, "stopped")
+            self.assertFalse(list(Path(folder).glob("air-*.png")))  # no frames after a stop
+
     def test_without_the_runners_switch_it_refuses_before_anything_else(self):
         # The old «off Android» refusal is structural now (this package runs only in the Android agent); the switch
         # is what refuses here, before the map is loaded or anything is captured.
