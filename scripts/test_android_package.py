@@ -8,6 +8,7 @@ isDebugVersion is run on the generated version in scripts/test_android_frontend.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -140,7 +141,13 @@ def fake_app(folder: Path) -> Path:
     write(binary / "maatouch" / "universal" / "maatouch", b"maatouch")
     write(binary / "minitouch" / "x86_64" / "minitouch", b"minitouch")
     write(app / "Contents" / "Info.plist", b"<plist/>\n")
+    write(app / "Contents" / "MacOS" / "MaaNikki", UPSTREAM_LAUNCHER)
     return app
+
+
+# What upstream's scripts/package_macos.sh writes as the bundle's launcher.
+UPSTREAM_LAUNCHER = (b'#!/bin/sh\n# Pass a normalised absolute path: the client derives its root from it and rejects "..".\n'
+                     b'dir="$(cd "$(dirname "$0")/../Resources/app" && pwd -P)"\nexec "$dir/MaaNikki" "$@"\n')
 
 
 def fake_manifest() -> dict:
@@ -322,6 +329,11 @@ class AssembleTests(unittest.TestCase):
             notes = (out / package_android.NOTES).read_text(encoding="utf-8")
             self.assertIn(f"{UPSTREAM_VERSION}-android.2", notes)
             self.assertIn("帮助改进", notes)
+            self.assertIn(package_android.PREVIEW_HOME, notes)
+            launcher = target / package_android.LAUNCHER
+            self.assertEqual(launcher.read_text(encoding="utf-8"), package_android.LAUNCHER_TEXT)
+            if os.name != "nt":
+                self.assertTrue(os.access(launcher, os.X_OK))
             android = {p.relative_to(ROOT / "resource_android").as_posix()
                        for p in (ROOT / "resource_android").rglob("*") if p.is_file()}
             copied = {p.relative_to(staged / "resource_android").as_posix()
@@ -330,9 +342,9 @@ class AssembleTests(unittest.TestCase):
             rest = {name: digest for name, digest in tree(target).items()
                     if not name.startswith(("Contents/Resources/app/resource_android/",
                                             "Contents/Resources/app/maafw/MaaAgentBinary/"))
-                    and name != "Contents/Resources/app/interface.json"}
+                    and name not in ("Contents/Resources/app/interface.json", "Contents/MacOS/MaaNikki")}
             self.assertEqual(rest, {name: digest for name, digest in before.items()
-                                    if name != "Contents/Resources/app/interface.json"})
+                                    if name not in ("Contents/Resources/app/interface.json", "Contents/MacOS/MaaNikki")})
             package_android.assemble(app, out, 2)  # a marked output may be replaced
 
     def test_refusals_happen_before_anything_is_written(self):
@@ -341,6 +353,7 @@ class AssembleTests(unittest.TestCase):
             "another interface": lambda staged: (staged / "interface.json").write_bytes(b"{}\n"),
             "no maatouch": lambda staged: (staged / "python" / "lib" / "python3.12" / "site-packages" /
                                            "MaaAgentBinary" / "maatouch" / "universal" / "maatouch").unlink(),
+            "no launcher": lambda staged: (staged.parents[1] / "MacOS" / "MaaNikki").unlink(),
         }
         for name, damage in cases.items():
             with self.subTest(case=name), tempfile.TemporaryDirectory() as folder:
@@ -354,6 +367,35 @@ class AssembleTests(unittest.TestCase):
             app = fake_app(Path(folder))
             with self.assertRaises(ValueError):
                 package_android.assemble(app, app / "Contents", 1)  # inside upstream's app (and not empty)
+
+
+class LauncherTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "the launcher is a POSIX sh script for the macOS app")
+    def test_the_launcher_switches_only_home_and_creates_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / "MaaNikki.app"
+            launcher = app / package_android.LAUNCHER
+            write(launcher, package_android.LAUNCHER_TEXT.encode("utf-8"))
+            launcher.chmod(0o755)
+            client = app / "Contents" / "Resources" / "app" / "MaaNikki"  # prints its HOME and environment
+            write(client, b'#!/bin/sh\nenv | LC_ALL=C sort > "$OUT"\n')
+            client.chmod(0o755)
+            real = Path(folder) / "real home"  # a space, as in "Application Support"
+            real.mkdir()
+            out = Path(folder) / "env.txt"
+            env = {"HOME": str(real), "PATH": "/usr/bin:/bin", "OUT": str(out), "KEEP": "same"}
+            subprocess.run(["/bin/sh", str(launcher)], env=env, check=True, timeout=30)
+            seen = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines() if "=" in line)
+            preview = real / package_android.PREVIEW_HOME
+            self.assertEqual(seen["HOME"], str(preview))
+            self.assertTrue(preview.is_dir())
+            for key in ("PATH", "OUT", "KEEP"):
+                self.assertEqual(seen[key], env[key])
+            self.assertEqual(set(seen) - {"PWD", "SHLVL", "_", "OLDPWD"}, set(env))
+            subprocess.run(["/bin/sh", str(launcher)], env=env, check=True, timeout=30)  # existing folder: fine
+            result = subprocess.run(["/bin/sh", str(launcher)], env={"PATH": "/usr/bin:/bin", "OUT": str(out)},
+                                    capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)  # no HOME: refused, nothing started
 
 
 class VerifyTests(unittest.TestCase):
@@ -407,6 +449,10 @@ class VerifyTests(unittest.TestCase):
                 package_android.verify(out, manifest=manifest)
         with tempfile.TemporaryDirectory() as folder:
             out, _archive, _sums = self.package(Path(folder), notes=False)
+            with self.assertRaises(ValueError):
+                package_android.verify(out, manifest=fake_manifest())
+        with tempfile.TemporaryDirectory() as folder:  # upstream's launcher left in the zip (shared HOME)
+            out, _archive, _sums = self.package(Path(folder), drop=("Contents/MacOS/MaaNikki",))
             with self.assertRaises(ValueError):
                 package_android.verify(out, manifest=fake_manifest())
 

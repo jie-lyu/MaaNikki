@@ -45,6 +45,22 @@ ADB_UNIT = "libMaaAdbControlUnit.dylib"
 ANDROID_TAG = "android"
 MARKER = ".maanikki-android-package"
 NOTES = "README-android-preview.txt"
+# The preview's own data directory (orchestrator 2026-12-07 03:3x): the client derives every data path from $HOME
+# (get_app_data_dir: $HOME/Library/Application Support/MXU), so the package's launcher switches HOME to this folder
+# under the real home before starting the client, creating it when missing, and changes nothing else in the environment.
+PREVIEW_HOME = "Library/Application Support/MaaNikki-Android-Preview/home"
+LAUNCHER = Path("Contents/MacOS/MaaNikki")
+LAUNCHER_TEXT = f"""#!/bin/sh
+# MaaNikki Android preview: its own data directory, apart from any official install (the client keeps its data under
+# $HOME). Only HOME changes; an adb server already running keeps serving (it listens on its port, not under HOME).
+[ -n "$HOME" ] || {{ echo "HOME is not set" >&2; exit 1; }}
+HOME="$HOME/{PREVIEW_HOME}"
+mkdir -p "$HOME" || exit 1
+export HOME
+# Pass a normalised absolute path: the client derives its root from it and rejects "..".
+dir="$(cd "$(dirname "$0")/../Resources/app" && pwd -P)"
+exec "$dir/MaaNikki" "$@"
+"""
 STAMP = Path(".build") / "android-package-client.json"
 TARGET_DIR = Path("client/src-tauri/target")  # where upstream's scripts/package_macos.sh takes the executable from
 CLIENT_BIN = TARGET_DIR / "release" / "mxu"
@@ -74,14 +90,11 @@ NOTES_TEXT = """MaaNikki 安卓模拟器预览包（{version}）
 - 新用户引导的气泡里多一个「跳过（DEV）」按钮。
 - 不上报任何数据：设置 → 常规 里「帮助改进」的四个开关（错误与运行诊断、路线与坐标调优、祝福闪光统计、任务统计）强制关闭并变灰；包里的接口也去掉了上报地址。
 
-警告：预览包和正式版的 Mac 客户端用同一个配置目录（~/Library/Application Support/MXU），两边会改掉对方写的东西：
+数据目录：预览包把自己的配置、日志和记录放在 ~/Library/Application Support/MaaNikki-Android-Preview/home 里（启动时把 HOME 换到这里，别的环境不变），和正式版的 ~/Library/Application Support/MXU 分开，两边互不改写。删掉这个文件夹，预览包就回到第一次打开的样子。
 
-- 用过预览包之后再打开正式版：正式版不认识安卓的控制器和任务，会把安卓配置里的安卓任务删掉，并把这个配置的控制器换成列表里的第一个控制器；之后一保存就写回，安卓的设置就丢了，回到预览包要重新配置。
-- 用过较新的正式版之后再打开预览包：预览包会删掉它不认识的（正式版新加的）任务，一保存同样写回，正式版里这些任务的设置也就没了。
-- 用过预览包之后，正式版里这四个「帮助改进」开关也会是关着的；如果需要，请在正式版的 设置 → 常规 里重新打开。
-- 界面的 WebKit 数据目录也是共用的：预览包、开发客户端和正式版都把界面的本地数据写在真实用户目录下的 ~/Library/WebKit/mxu 里。
-
-可以放心的是：正式版里的任何东西都不会在模拟器上运行（正式版没有安卓控制器，也没有安卓任务）。
+- 预览包连接模拟器时用这个目录里的 adb 密钥。BlueStacks 可能弹出一次「允许 USB 调试」，点允许是预期的；本机已经有在运行的 adb 服务时会直接用它。
+- 界面的 WebKit 数据目录可能仍在真实用户目录下的 ~/Library/WebKit/mxu（由系统决定，不跟 HOME 走）。
+- 用过预览包之后，正式版的配置不受影响；正式版里的任何东西都不会在模拟器上运行（正式版没有安卓控制器，也没有安卓任务）。
 
 另外请注意：
 
@@ -324,6 +337,8 @@ def assemble(app: Path, out: Path, build: int, root: Path = ROOT) -> Path:
             raise ValueError(f"the staged maafw/ has no {name} (the Android emulator needs the ADB control unit)")
     if out == app or app in out.parents or out in app.parents:
         raise ValueError(f"{out} overlaps upstream's staged app {app}")
+    if not (app / LAUNCHER).is_file():
+        raise ValueError(f"upstream's staged app has no launcher {LAUNCHER}")
     source_binary = agent_binary(app)
     upstream_version = json.loads((root / "interface.json").read_text(encoding="utf-8-sig"))["version"]
     interface = package_interface(upstream_version, build)  # all checks before the first write
@@ -337,6 +352,9 @@ def assemble(app: Path, out: Path, build: int, root: Path = ROOT) -> Path:
     (bin_dir / "interface.json").write_text(render(interface), encoding="utf-8", newline="\n")
     shutil.copytree(root / "resource_android", bin_dir / "resource_android", symlinks=False)
     shutil.copytree(source_binary, bin_dir / "maafw" / "MaaAgentBinary", symlinks=False)
+    launcher = target / LAUNCHER
+    launcher.write_text(LAUNCHER_TEXT, encoding="utf-8", newline="\n")
+    launcher.chmod(0o755)
     (out / NOTES).write_text(NOTES_TEXT.format(version=interface["version"]), encoding="utf-8", newline="\n")
     return target
 
@@ -374,6 +392,8 @@ def verify(out: Path, root: Path = ROOT, manifest: dict | None = None) -> dict:
                    if prefix + path not in names]
         packed_text = bundle.read(prefix + "interface.json").decode("utf-8")
         notes = bundle.read(NOTES).decode("utf-8") if NOTES in names else ""
+        launcher_name = "MaaNikki.app/" + LAUNCHER.as_posix()
+        launcher = bundle.read(launcher_name).decode("utf-8") if launcher_name in names else ""
     if mismatched or missing:
         raise ValueError(f"the zip lacks or differs from the committed {(mismatched + missing)[:5]}")
     packed = json.loads(packed_text)
@@ -388,8 +408,10 @@ def verify(out: Path, root: Path = ROOT, manifest: dict | None = None) -> dict:
     overlay = json.loads((Path(root) / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
     if "nikki_android" not in controllers or android_tasks != [task["name"] for task in overlay["task"]]:
         raise ValueError(f"the zip's interface has controllers {controllers} and Android tasks {android_tasks}")
-    if version not in notes or "帮助改进" not in notes:
+    if version not in notes or "帮助改进" not in notes or PREVIEW_HOME not in notes:
         raise ValueError(f"the zip has no {NOTES} for {version}")
+    if launcher != LAUNCHER_TEXT:
+        raise ValueError(f"the zip's {LAUNCHER} is not the preview launcher with its own HOME")
     return {"version": version, "zip": archive.name, "sha256": expected, "committed_files": len(manifest),
             "controllers": controllers, "android_tasks": android_tasks}
 

@@ -124,7 +124,7 @@ Rust 侧（`telemetry.rs` `is_blocked_by_build`）：客户端启动时不初始
 
 **预览包打开较新的正式版写的配置**：同一套规则反过来——预览包的接口里没有的新任务被移除、下一次保存写回，正式版之后就看不到这些任务的配置了；新任务的选项值同样只保留接口里有的；正式版会把这些任务再标成「新任务」。控制器只要还在（`nikki_windows`、`nikki_macos`）不受影响。
 
-**最小的补救**：现在先靠说明（包里的 README 已写：用预览包期间不要打开正式版）。如果要隔开，上游已经认的只有 `HOME`：数据目录完全由 `$HOME` 决定，包装脚本可以让预览包的启动器（`Contents/MacOS/MaaNikki` 那两行）先把 `HOME` 换成单独的目录再启动。代价：所有按 `HOME` 找东西的都跟着换——adb 的密钥（`~/.android/adbkey`，模拟器可能要重新授权调试）、Python 和 agent 用的 `~`、日志目录；好处是配置、日志、触摸标记和 `owner.lock` 都和正式版分开（顺带解决风险 R5）。没有做，等协调者定。
+**最小的补救**：现在先靠说明（包里的 README 已写：用预览包期间不要打开正式版）。如果要隔开，上游已经认的只有 `HOME`：数据目录完全由 `$HOME` 决定，包装脚本可以让预览包的启动器（`Contents/MacOS/MaaNikki` 那两行）先把 `HOME` 换成单独的目录再启动。代价：所有按 `HOME` 找东西的都跟着换——adb 的密钥（`~/.android/adbkey`，模拟器可能要重新授权调试）、Python 和 agent 用的 `~`、日志目录；好处是配置、日志、触摸标记和 `owner.lock` 都和正式版分开（顺带解决风险 R5）。**协调者 2026-12-07 03:3x 定：做**（第三十任）：`scripts/android/package_android.py` 把包里的启动器换成先把 `HOME` 换到 `~/Library/Application Support/MaaNikki-Android-Preview/home`（没有就建，别的环境不变，没有 `HOME` 就不启动）再启动客户端；`verify` 检查 zip 里的启动器就是这一份；包里的说明写了数据在哪、删掉这个文件夹就重置、BlueStacks 可能问一次允许调试。已经在运行的 adb 服务照样用（它按端口服务，不看 `HOME`）。测试 `scripts/test_android_package.py`（启动器在临时目录里真跑一次，只换了 `HOME`），变异 6 种抓到 5 种（漏的「没有 HOME 也启动」等价：那时 `mkdir` 在 `/Library` 下失败，同样不启动）。
 
 ## 10. Codex 第二轮（`.build/reviews/p6-r2.out.md`，最后一轮）之后改的
 
