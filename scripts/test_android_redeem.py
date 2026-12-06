@@ -98,7 +98,7 @@ class Game:
     def __init__(self, results=(), *, field="", typed=None, forbidden=(), screens=None, stop_on=None, start="hud",
                  banner_reads=2, tab="settings", settle_after=None, close_to="scrolled", fade_reads=0,
                  result_field=None, with_banner=None, layer_stays=False, dismiss_field=None, layer_text=False,
-                 layer_strip=False, typed_lag=0, lag_strip=True, lag_modal=True):
+                 layer_strip=False, typed_lag=0, lag_strip=True, lag_modal=True, row_reads=()):
         self.where, self.field, self.focused, self.banner, self.banner_left = start, field, False, "", 0
         self.results, self.typed, self.forbidden = list(results), typed, list(forbidden)
         self.screens, self.stop_on, self.banner_reads, self.tab = dict(screens or {}), stop_on, banner_reads, tab
@@ -115,6 +115,9 @@ class Game:
         # lag_strip: the strip open then; lag_modal: the frames read as the modal (else another dialog)
         self.typed_lag, self.lag_left, self.lag_strip, self.lag_modal = typed_lag, 0, lag_strip, lag_modal
         self.in_lag = False  # the frame being shown is one of them
+        # ``row_reads``: for the successive frames of 其他 (faded or swiped), whether the row's 使用 is read (False: OCR
+        # flicker, as on client run 5's tap frame, which read 「使用.」); every later frame reads it.
+        self.row_reads = list(row_reads)
 
     def frame(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
@@ -136,7 +139,7 @@ class Game:
     def recognize(self, node, override=None):
         where = self.where
         modal, body = where in ("modal", "fade"), where in ("modal", "banner", "fade")
-        settings = where in ("settings", "control", "other", "scrolled") or body
+        settings = where in ("settings", "control", "other", "scrolled", "flicker", "oflicker") or body
         if node == pages.FORBIDDEN:
             rows = list(self.forbidden) + ([("全部恢复默认", RESET)] if settings else [])
             if where == "banner" and self.with_banner == "price":
@@ -154,7 +157,8 @@ class Game:
         if node == actions.DUCK.tap:  # its tap region, on its artwork
             return result([row("", [60, 50, 20, 16])]) if where == "hud" else MISS
         if node == actions.BACK_ARROW:
-            return result([row("", BACK)]) if where in ("menu", "settings", "control", "other", "scrolled") else MISS
+            return result([row("", BACK)]) if where in ("menu", "settings", "control", "other", "scrolled", "flicker",
+                                                        "oflicker") else MISS
         if node == redeem.MENU_SETTINGS:
             return result([row("", GEAR)]) if where == "menu" else MISS
         if node == redeem.OTHER_TAB:
@@ -162,8 +166,9 @@ class Game:
         if node == redeem.IMAGE_CONTENT:
             return result([row("基础设置", IMAGE_HEADER)]) if where == "settings" else MISS
         if node == redeem.ROW_LABEL:
-            return result({"other": [row("兑换码", HEADER)],
-                           "scrolled": [row("兑换码", HEADER_SCROLLED), row("兑换码", ROW_LABEL)]}.get(where, []))
+            return result({"other": [row("兑换码", HEADER)], "oflicker": [row("兑换码", HEADER)],
+                           "scrolled": [row("兑换码", HEADER_SCROLLED), row("兑换码", ROW_LABEL)],
+                           "flicker": [row("兑换码", HEADER_SCROLLED), row("兑换码", ROW_LABEL)]}.get(where, []))
         if node == redeem.ROW_USE:
             return result({"other": [row("使用", ROW_USE_FADED)], "scrolled": [row("使用", ROW_USE)]}.get(where, []))
         if node == redeem.PLACEHOLDER:
@@ -188,7 +193,8 @@ class Game:
         saved, self.where = self.where, where
         try:
             screen = {"hud": HUD, "menu": MENU, "settings": SETTINGS, "control": SETTINGS, "other": SETTINGS,
-                      "scrolled": SETTINGS, "modal": MODAL, "fade": MODAL}.get(where, UNKNOWN)
+                      "scrolled": SETTINGS, "flicker": SETTINGS, "oflicker": SETTINGS, "modal": MODAL,
+                      "fade": MODAL}.get(where, UNKNOWN)
             return screen, self.frame(), (lambda w: lambda node, override=None: self._at(w, node, override))(where)
         finally:
             self.where = saved
@@ -223,6 +229,8 @@ class Game:
             if self.fade_left <= 0:
                 self.where = "modal"
             self.fade_left -= 1
+        if self.where in ("other", "scrolled") and self.row_reads and not self.row_reads.pop(0):
+            return self.snapshot({"other": "oflicker", "scrolled": "flicker"}[self.where])
         return self.snapshot(self.where)
 
     def touched(self, what):
@@ -558,6 +566,41 @@ class FlowTests(unittest.TestCase):
         outcome, rt = play(game)
         self.assertTrue(outcome, rt.logs)
         self.assertEqual(game.touches[:5], ["duck", "gear", "other", "row", "field"])
+
+    def test_a_row_use_unread_on_tap_frames_is_read_again_and_tapped_only_on_two_frames_that_read_it(self):
+        # Client run 5 (2026-12-07 00:55): the swiped row's 使用 read 「使用.」 beside a scene particle on the tap frame.
+        # [the tab switch's wait, 其他 first look, swipe decide, swipe confirm, settle wait, row decide, row confirm, ...]
+        for reads in ([True, True, True, True, True, False, False],  # the row tap's deciding frame twice
+                      [True, True, True, True, True, True, False],  # its confirming frame
+                      [True, True, True, True, False, False, True, False, True, False],  # the wait, then both kinds
+                      [True, False, True, True, False, True, True]):  # the first look, the swipe's confirming frame
+            game = Game(["already_used"], row_reads=reads)
+            outcome, rt = play(game)
+            self.assertTrue(outcome, (reads, rt.logs))
+            self.assertEqual(game.touches[:6], ENTRY, reads)
+            self.assertEqual(stops(rt), [])
+
+    def test_a_row_use_that_never_reads_stops_within_the_wait_without_the_row_tap(self):
+        game = Game(["already_used"], row_reads=[True] * 5 + [False] * 200)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ENTRY[:4])
+        self.assertEqual(len(stops(rt)), 1)
+        self.assertGreater(len(game.row_reads), 150)  # stopped within the wait, not after reading every frame
+        game = Game(["already_used"], row_reads=[False] * 200)  # the unswiped row never read: no swipe either
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ENTRY[:3])
+        self.assertEqual(len(stops(rt)), 1)
+
+    def test_another_screen_while_the_row_is_unread_still_stops_at_once(self):
+        game = Game(["already_used"])  # after the swipe: the settled row, then the row tap's frames
+        game.screens[4] = [game.snapshot("scrolled"), game.snapshot("flicker"), QUIT]
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ENTRY[:4])
+        self.assertEqual(len(stops(rt)), 1)
+        self.assertIs(stops(rt)[0].kwargs["image"], QUIT[1])
 
     def test_another_settings_tab_stops_on_its_first_frame(self):
         game = Game(["already_used"], tab="control")

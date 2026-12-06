@@ -82,6 +82,7 @@ MODAL_CLOSE_BOX = (929, 177, 36, 36)  # where the 兑换奖励 modal's ✕ match
 PRICES = "[¥￥]|购买|充值|开通|兑换钻石"  # text of a paid popup: never under a result banner
 USE_COOLDOWN_SECONDS = 3.2  # the PC spacing between two submits (daily/redeem_codes.py)
 OPEN_WAIT = 5
+LIST_SETTLE = 3  # seconds for the swiped list to show the row lined up (its 使用 read beside its label)
 TRANSITION_ALLOWANCE = 1.5
 FIELD_WAIT = 4  # the field showing what was typed / cleared, or the strip opening
 RESULT_WAIT = 6
@@ -493,17 +494,25 @@ def open_other(rt, found) -> bool:
 def open_modal(rt) -> bool:
     """From the 其他 tab to the 兑换奖励 modal: one guarded list swipe while the row is cut by the list's fade (both swipe
     frames must show that), then the row's 使用 (both tap frames must show it lined up with its label), then wait for
-    the modal. A swipe frame on which the row has already settled leads to the row tap, decided afresh."""
-    found = wait_until(rt, "确认「其他」页签", _other)
+    the modal. A swipe frame on which the row has already settled leads to the row tap, decided afresh.
+
+    A frame of the 其他 tab on which the row's 使用 is not read (or not yet lined up) is not settled yet, never a wrong
+    screen: the first look, both swipe frames and both row tap frames are read again on fresh frames within OPEN_WAIT
+    (pages.until_settled), the list's settling within LIST_SETTLE (client run 5, 2026-12-07 00:55: a scene particle
+    beside 使用 made OCR read 「使用.」 on the tap frame). What a tap or swipe needs on its own two frames is unchanged."""
+    found = wait_until(rt, "确认「其他」页签", lambda s, f, r: other_view(s, r) and (row_use(r) is not None
+                                                                              or faded_row(r)), _other)
     if found is None:
         return False
     _value, _screen, frame, recognize = found
     if row_use(recognize) is None:
-        if not faded_row(recognize):
-            raise Stop("「其他」页签上认不出兑换码这一行", [frame])
+        def swipe():
+            return pages.swipe_on_page(rt, SETTINGS, *LIST_SWIPE, duration=SWIPE_MS,
+                                       accept=lambda f, r: actions._hit(r(ROW_LABEL)) and faded_row(r))
         try:
-            if not pages.swipe_on_page(rt, SETTINGS, *LIST_SWIPE, duration=SWIPE_MS,
-                                       accept=lambda f, r: actions._hit(r(ROW_LABEL)) and faded_row(r)):
+            # Re-decided only on a 其他 frame with neither the faded row nor the settled row read (OCR flicker).
+            if not pages.until_settled(rt, swipe, lambda s, f, r: other_view(s, r) and row_use(r) is None
+                                       and not faded_row(r), OPEN_WAIT):
                 return False
             swiped = True
         except pages.SwipeMismatch as mismatch:
@@ -511,12 +520,19 @@ def open_modal(rt) -> bool:
                 raise
             swiped = False
         if swiped and wait_until(rt, "滑动设置列表", lambda s, f, r: other_view(s, r) and row_use(r) is not None,
-                                 lambda s, f, r: other_view(s, r) and faded_row(r), seconds=3) is None:
+                                 _other, seconds=LIST_SETTLE) is None:
             return False
-    if not pages.tap_on_page(rt, SETTINGS, ROW_USE, retry=False, exact=True,
-                             accept=lambda f, r: row_use(r) is not None):
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, SETTINGS, ROW_USE, retry=False, exact=True,
+                                                             accept=lambda f, r: row_use(r) is not None),
+                               _row_unsettled, OPEN_WAIT):
         return False
     return wait_until(rt, "打开兑换奖励弹窗", lambda s, f, r: is_modal(s), _other) is not None
+
+
+def _row_unsettled(screen, frame, recognize) -> bool:
+    """A row tap frame that is the 其他 tab (title exactly 设置, its 「兑换码」 label read) on which the row's 使用 is not
+    read lined up with its label: not settled yet (read again), never tapped on."""
+    return other_view(screen, recognize) and row_use(recognize) is None
 
 
 # ---- one code ----

@@ -569,6 +569,34 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
     raise PageMismatch(f"在「{title}」页面上连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要滑动的位置（焦点在变）")
 
 
+SETTLE_STEP = .4  # seconds between two fresh tap frames while a target is not settled yet (until_settled)
+
+
+def until_settled(rt, attempt, unsettled, seconds: float, step: float = SETTLE_STEP):
+    """``attempt()`` (a single-attempt tap or swipe: tap_on_page or tap_on_layer with retry=False, swipe_on_page) again
+    on fresh frames while the frame it refused on is not settled yet: a FrameMismatch (nothing was sent) whose frame
+    ``unsettled(screen, frame, recognize)`` takes, typically the same page in the same state with the target, or the
+    state the tap needs, not read on that frame (OCR flicker beside a moving scene particle: the whole-preset client
+    run 5 of 2026-12-07 read the 兑换码 row's 使用 as 「使用.」 on its tap frame). Until ``seconds`` after the first
+    attempt; then that FrameMismatch is raised as before, and so is one whose frame ``unsettled`` does not take
+    (another page, a popup, the target's page with something else wrong). A guard refusal, the 「重复登录提醒」 or
+    anything else ``attempt`` raises propagates at once. Every attempt keeps its own rules: both tap frames must show
+    the target (and its accept/verify) or nothing is sent. Returns what ``attempt`` returns; False when the run
+    stopped while waiting."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return attempt()
+        except GuardRefusal:
+            raise
+        except FrameMismatch as error:
+            if time.monotonic() >= deadline or error.screen is None or error.frame is None \
+                    or not unsettled(error.screen, error.frame, error.recognize):
+                raise
+        if rt.stopped or not rt.pause(step):
+            return False
+
+
 LEAVE_PAGE_WAIT = 5  # seconds a page may stay on screen after its back arrow was tapped (single-attempt to_hud)
 
 
