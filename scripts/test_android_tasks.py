@@ -778,6 +778,20 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
                 with self.subTest(task=task):
                     self.assert_claimed(self.run_task(root, focus), failed, readings)
 
+    def test_no_re_read_after_the_users_stop(self):
+        # The framework's stop fails controller reads (the 19:04 client run's 奇迹之旅 counted one re-read for it):
+        # after a stop the failed reading is a loss as before, read once, nothing counted.
+        from android.target import AndroidTarget
+        from test_android_backend import INFO
+        controller = self.Controller([self.game(), None, self.game()])
+        target = AndroidTarget(INFO, controller)
+        self.assertTrue(target.foreground())
+        with patch("android.target.user_stop", return_value=True), patch("android.target.count") as counted:
+            self.assertFalse(target.foreground())
+        counted.assert_not_called()
+        self.assertEqual((controller.readings, self.state.epoch, self.state.account_epoch), (2, 2, 2))
+        self.assertEqual(self.state.epoch_causes, {"instance_first": 1, "focus_unreadable": 1})
+
     def test_a_confirmed_re_read_still_makes_earlier_frames_stale_for_taps(self):
         from android.target import AndroidTarget
         from test_android_backend import INFO

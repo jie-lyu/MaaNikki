@@ -414,7 +414,10 @@ class AndroidTarget:
             # that the owner never sees. Raises UnsupportedInput when another agent owns it.
             state.claim()
             output = self._shell(FOCUS_READING)
-            if output is None:
+            # Not after the user's stop: the framework's stop fails controller reads itself (_shell), so a re-read
+            # would only fail too and count as one in the performance log (the 19:04 client run's 奇迹之旅); the
+            # failed reading is then a loss as before, the stricter side.
+            if output is None and not user_stop():
                 # A failed shell call is no observation (orchestrator 2026-12-06, option C: one such failure in the
                 # 18:25 client run voided the account binding and the 奇迹之旅 claim). Read again at once, in this
                 # locked step, so nothing is sent in between: only a re-read naming the game and the process
