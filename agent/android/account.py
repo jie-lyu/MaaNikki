@@ -60,7 +60,7 @@ UID_TEXT = re.compile(UID_PREFIX + r"([0-9]+)")
 # walker's UID slot (in_slot; a UID-shaped block elsewhere is foreign text to it). The account's own read is SLOT's.
 UID_BOX_X0 = (0, 4)
 UID_BOX_Y0 = (694, 706)
-UID_BOX_H = (12, 22)
+UID_BOX_H = (12, 26)  # 22 until 12-06: over the bright bushes by the 星忆晶树 the row read [0,694,89,25] (20:05)
 UID_BOX_X1 = (78, 96)
 # The UID's own read (read_slot): its slot cut from the frame (x0, y0, x1, y1: the UID row lies at y 703-714 and ends
 # by x 96 on the saved frames; the ping starts at x >= 118), enlarged at each of SCALES and OCR'd on its own; every

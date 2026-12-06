@@ -461,8 +461,11 @@ class PatternTests(unittest.TestCase):
         for box in (UID_BOX, [0, 700, 40, 18], [2, 702, 60, 14]):
             self.assertTrue(account.in_slot(box), box)
         self.assertFalse(account.in_footer([0, 700, 40, 18]))
-        for box in ([185, 702, 30, 14], [10, 700, 80, 18], [0, 680, 88, 18], [0, 700, 100, 18]):
+        for box in ([185, 702, 30, 14], [10, 700, 80, 18], [0, 680, 88, 18], [0, 700, 100, 18], [0, 694, 89, 27]):
             self.assertFalse(account.in_slot(box), box)
+        # 12-06 20:05 by the 星忆晶树: the row over bright bushes read 25 px tall; it stopped the tree task as a
+        # "UID-shaped block outside the slot" (two runs, nothing sent)
+        self.assertTrue(account.in_slot([0, 694, 89, 25]))
 
 
 class KeyTests(unittest.TestCase):
