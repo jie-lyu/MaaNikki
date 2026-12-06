@@ -95,14 +95,16 @@ class Game:
     """A scripted game: HUD -> 奇想日历 -> 幻境挑战 -> 祝福闪光幻境 -> the 「试炼奖励」 dialog. ``energy``: the calendar's,
     ``dialog_energy``: the dialog's, ``count``: the stepper's, ``max_count``: what >| sets, ``extra``: rows added per
     place (or "all"), ``drop``: texts removed per place, ``hits``: node -> places where it hits (QUIT_TITLE, ...),
-    ``level``: whether the level heading reads, ``screens``: frames shown instead, keyed by the touch count."""
+    ``level``: whether the level heading reads, ``hard``: whether 困难 shows selected on the page, ``selects``: whether
+    a 困难 tap selects it, ``screens``: frames shown instead, keyed by the touch count."""
 
     def __init__(self, *, energy=192, dialog_energy=227, count=1, max_count=None, extra=None, drop=None, hits=None,
-                 level=True, screens=None, stop_on=None):
+                 level=True, hard=True, selects=True, screens=None, stop_on=None):
         self.where, self.energy, self.dialog_energy, self.count = "hud", energy, dialog_energy, count
         self.max_count = dialog_energy // 40 if max_count is None else max_count
         self.extra, self.drop, self.hits = dict(extra or {}), dict(drop or {}), dict(hits or {})
         self.level, self.screens, self.stop_on = level, dict(screens or {}), stop_on
+        self.hard, self.selects = hard, selects
         self.touches, self.sends, self.sent, self.rt, self.last_frame = [], [], 0, None, None
         self.on_tap, self.max_box = None, list(realm.MAX_BOX)
         self.now = datetime.fromisoformat(NOON)
@@ -136,14 +138,17 @@ class Game:
         saved = {key: getattr(self, key) for key in changes}
         for key, value in changes.items():
             setattr(self, key, value)
-        rows = self.rows(where)
+        rows, hard = self.rows(where), self.hard
         for key, value in saved.items():
             setattr(self, key, value)
         screen, frame, _recognize = self.snapshot(where)
-        return screen, frame, lambda node, override=None: self.recognize(where, node, override, rows)
+        return screen, frame, lambda node, override=None: self.recognize(where, node, override, rows, hard)
 
-    def recognize(self, where, node, override, fixed=None):
+    def recognize(self, where, node, override, fixed=None, hard=None):
         rows_of = (lambda _where: fixed) if fixed is not None else self.rows
+        if node == realm.BLESS_HARD_SELECTED:  # a ColorMatch: the lit 困难 tile, on the page only
+            lit = self.hard if hard is None else hard
+            return result([row("", [1012, 316, 92, 90])]) if where == "bless" and lit else MISS
         if node in self.hits:
             return result([row("x", [500, 200, 100, 40])]) if where in self.hits[node] or "all" in self.hits[node] \
                 else MISS
@@ -187,6 +192,8 @@ class Game:
             self.on_tap(what)
         self.touches.append(what)
         self.sent += 1
+        if what == "hard" and self.selects:
+            self.hard = True
         self.where = where
         if self.stop_on == what:
             self.rt.stopped = True
@@ -328,6 +335,33 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(outcome)
         self.assertEqual(game.touches, ["calendar", "card", "bless", "hard"])
         self.assertTrue(stops(rt))
+
+    def test_hard_must_show_selected_before_the_quick_challenge(self):
+        # risk 314 (device 12-06 17:28: 普通 then 困难 tapped): 困难 starts unselected and the tap selects it (the page
+        # with the old tab lit is waited through): the run goes on; a tap the game ignores stops before 快速挑战
+        game = Game(hard=False)
+        game.screens = {4: [game.frozen("bless")] * 2}  # two frames still showing the old difficulty, then 困难 lit
+        outcome, rt = play(game)
+        self.assertTrue(outcome)
+        self.assertEqual(game.touches, TO_DIALOG + ["cancel"] + HOME)
+        game = Game(hard=False, selects=False)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless", "hard"])
+        self.assertTrue(stops(rt))
+        self.assertIn("点了「困难」超时", rt.logs[-1] + "".join(stops(rt)))
+
+    def test_hard_must_show_selected_on_both_tap_frames_of_the_quick_challenge(self):
+        # after 困难 (touch 4): the wait's frame, then 快速挑战's deciding frame, then its confirming frame
+        for name, frames in (("deciding", lambda g: [g.frozen("bless")] + [g.frozen("bless", hard=False)] * 40),
+                             ("confirming", lambda g: [g.frozen("bless")] * 2 + [g.frozen("bless", hard=False)] * 40)):
+            with self.subTest(name):
+                game = Game()
+                game.screens = {4: frames(game)}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertNotIn("quick", game.touches)
+                self.assertEqual(game.touches[:4], ["calendar", "card", "bless", "hard"])
 
     def test_the_refill_timer_is_inert_only_on_the_calendar(self):
         game = Game(extra={"bless": [("13:07:38后全部恢复", [1000, 380, 204, 27])]})

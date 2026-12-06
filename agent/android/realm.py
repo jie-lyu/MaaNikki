@@ -52,12 +52,16 @@ CALENDAR_CARD = "MaaNikki_Android_CalendarRealmCard"  # 「幻境挑战」 on �
 HUB_BLESS = "MaaNikki_Android_RealmBlessCard"  # 「祝福闪光幻境」 on 幻境挑战
 BLESS_LEVEL = "MaaNikki_Android_BlessLevel"  # the selected level's heading 「福鸣之井试炼」
 BLESS_HARD = "MaaNikki_Android_BlessHard"  # 「困难」
+# 「困难」 selected (risk 314, device 12-06 17:28): the selected tab's tile is lit in a warm colour. In the tab's region
+# [1012,316,92,90] the pixels of that colour (HSV 8-25, 70-210, 125-230) number 2,116-2,230 on the 28 saved 祝福闪光幻境 frames
+# with 困难 selected and 961-1,151 on the 6 with 普通 selected (0 under the dialog's dim); the node asks for 1,700 and is read only on that page.
+BLESS_HARD_SELECTED = "MaaNikki_Android_BlessHardSelected"
 BLESS_QUICK = "MaaNikki_Android_BlessQuick"  # 「快速挑战」
 TRIAL_COUNT = "MaaNikki_Android_TrialCount"  # the stepper's count
 TRIAL_ENERGY = "MaaNikki_Android_TrialEnergy"  # 「227/350+」 in the dialog
 TRIAL_MAX = "MaaNikki_Android_TrialMax"  # the stepper's >|, by its pixels (trial_max.png)
-NODES = (CALENDAR_ENERGY, CALENDAR_CARD, HUB_BLESS, BLESS_LEVEL, BLESS_HARD, BLESS_QUICK, TRIAL_COUNT, TRIAL_ENERGY,
-         TRIAL_MAX)
+NODES = (CALENDAR_ENERGY, CALENDAR_CARD, HUB_BLESS, BLESS_LEVEL, BLESS_HARD, BLESS_HARD_SELECTED, BLESS_QUICK,
+         TRIAL_COUNT, TRIAL_ENERGY, TRIAL_MAX)
 LABELS = {CALENDAR_CARD: "幻境挑战", HUB_BLESS: "祝福闪光幻境", BLESS_HARD: "困难", BLESS_QUICK: "快速挑战"}
 LEVEL = "福鸣之井试炼"
 ENERGY_TEXT = re.compile(r"^(\d{1,4})[/／](\d{2,4})\+?$")
@@ -197,7 +201,8 @@ def quick_cost_row(rows, target):
 def label_guard(node):
     """tap_on_page's ``accept`` for a realm label ``node`` on one tap frame: no reward layer read; the frame's rows read
     and not empty (these pages always show text); no dialog button (取消, 确认, 确定 as a whole row) anywhere; the
-    label's own row exactly LABELS[node]; for 困难 and 快速挑战 the selected level's heading 「福鸣之井试炼」; and, as the guard (GuardRefusal with the frame), no REALM_DANGER row within
+    label's own row exactly LABELS[node]; for 困难 and 快速挑战 the selected level's heading 「福鸣之井试炼」; for 快速挑战
+    困难 selected (BLESS_HARD_SELECTED); and, as the guard (GuardRefusal with the frame), no REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of the label but its own (and, for 快速挑战, its cost label in place)."""
     from android import dig
     label = LABELS[node]
@@ -208,6 +213,8 @@ def label_guard(node):
             return False
         if node in (BLESS_HARD, BLESS_QUICK) and not actions._hit(recognize(BLESS_LEVEL)):
             return False  # the selected level 福鸣之井试炼 on both tap frames (Codex p8-unit2-r1, 3)
+        if node == BLESS_QUICK and not _hard_selected(recognize):
+            return False  # 困难 selected on both tap frames of 快速挑战 (risk 314)
         target = actions._box(result)
         rows = frame_rows(recognize)
         if not rows or any(DIALOG_BUTTON.match(row[0]) for row in rows) or in_uid_corner(target):
@@ -365,6 +372,11 @@ def max_guard(screen, recognize) -> str | None:
 def _bless_page(screen, recognize) -> bool:
     """The 祝福闪光幻境 page (title exactly so) with the selected level's heading 「福鸣之井试炼」 read."""
     return pages.is_exactly(screen, BLESS) and actions._hit(recognize(BLESS_LEVEL))
+
+
+def _hard_selected(recognize) -> bool:
+    """The 困难 tab lit as the selected one (BLESS_HARD_SELECTED)."""
+    return actions._hit(recognize(BLESS_HARD_SELECTED))
 
 
 def _titled(title):
@@ -560,10 +572,11 @@ def open_dialog(rt):
     for node in (BLESS_HARD, BLESS_QUICK):
         if not pages.tap_on_page(rt, BLESS, node, accept=label_guard(node), retry=False, exact=True) or rt.stopped:
             return None
-        # After 困难 (its touch confirmed by the device inside tap_on_page) the next page frame must show the page with
-        # 「福鸣之井试炼」 again: only transition frames are waited through (the orchestrator, 12-06, risk 314).
-        if node == BLESS_HARD and wait(rt, "点了「困难」", lambda s, f, r: _bless_page(s, r),
-                                       lambda s, f, r: False) is None:
+        # After 困难 (its touch confirmed by the device inside tap_on_page) the page must show 「福鸣之井试炼」 with 困难
+        # selected (risk 314): the page with another difficulty still lit and transition frames are waited through
+        # within OPEN_WAIT, anything else stops with its frame.
+        if node == BLESS_HARD and wait(rt, "点了「困难」", lambda s, f, r: _bless_page(s, r) and _hard_selected(r),
+                                       lambda s, f, r: _bless_page(s, r)) is None:
             return None
     frame = wait_dialog(rt)
     return None if frame is None or rt.stopped else (energy, frame)

@@ -29,6 +29,15 @@
     "expected": "^困难$",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_BlessHardSelected": {
+    "recognition": "ColorMatch",
+    "roi": [1012, 316, 92, 90],
+    "method": 40,
+    "lower": [8, 70, 125],
+    "upper": [25, 210, 230],
+    "count": 1700,
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_BlessQuick": {
     "recognition": "OCR",
     "roi": [680, 630, 180, 70],
