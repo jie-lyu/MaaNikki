@@ -1674,6 +1674,35 @@ class SettleTests(RecordsMixin, unittest.TestCase):
         self.assertFalse(result)
         self.assertIs(saved(rt)[0], SHOP[1])
 
+    def test_the_tab_unread_at_the_start_is_read_again(self):
+        # Codex p8-unit6-r1, 2: a run started where a stopped one left 每日灵感 (to_hud before the task).
+        zhaoxi = daily_page("zhaoxi none", 0)
+        flicker = unread(zhaoxi, daily.TAB_NODES[daily.ZHAOXI])
+        rest = [CALENDAR] * 4 + [HUD_SCREEN]
+        for frames in ([flicker, flicker] + [zhaoxi] * 3, [zhaoxi, flicker, zhaoxi, zhaoxi],
+                       [zhaoxi, zhaoxi, flicker, zhaoxi, zhaoxi]):
+            with self.subTest(frames=len(frames), first=frames[0] is zhaoxi):
+                rt, rejected = self.runtime(), []
+                with patch.object(pages, "screen_now", side_effect=frames + rest), \
+                        patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                    self.assertTrue(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
+                self.assertEqual((rt.action.call_count, rejected), (2, []))
+                self.assertIs(rt.action.call_args_list[0].kwargs["source_frame"], zhaoxi[1])
+        for frames in ([flicker] * 40, [zhaoxi] + [flicker] * 40):  # unread past OPEN_WAIT: refused, no arrow
+            with self.subTest(persistent=len(frames)):
+                rt, rejected = self.runtime(), []
+                with patch.object(pages, "screen_now", side_effect=frames), \
+                        patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                    self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
+                rt.action.assert_not_called()
+                self.assertIs(rejected[0][0], flicker[1])
+        rt, rejected = self.runtime(), []  # another page on a tap frame still refuses at once
+        with patch.object(pages, "screen_now", side_effect=[zhaoxi, flicker, SHOP] + [zhaoxi] * 10 + rest), \
+                patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            self.assertFalse(daily.to_hud(rt, lambda frame, reason: rejected.append((frame, reason))))
+        rt.action.assert_not_called()
+        self.assertIs(rejected[0][0], SHOP[1])
+
     def test_the_tab_unread_on_the_way_back_is_read_again(self):
         zhaoxi = daily_page("zhaoxi none", 0)
         flicker = unread(zhaoxi, daily.TAB_NODES[daily.ZHAOXI])  # no tab told

@@ -879,10 +879,20 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
     shows it gone must be 奇想日历 or the HUD, and after 奇想日历's arrow (also on a start there) the HUD; anything else
     is rejected with that first frame (reviews p7-daily-r1, 3 and r2, 1)."""
     expected = None  # once 每日灵感 was left: the page titles the way back may still show (the HUD always)
+
+    def unread_tab(screen_, frame_, recognize_):  # 每日灵感 with no tab read yet, not mixed (Codex p8-unit6-r1, 2)
+        return titled(screen_, TITLE) and not mixed_column(frame_, recognize_) and shown_tab(frame_, recognize_) is None
     for _ in range(attempts):
-        screen, frame, recognize = pages.screen_now(rt)
-        if frame is None:
-            return False
+        settle_until = time.monotonic() + OPEN_WAIT
+        while True:  # the look: a half-read page or 每日灵感 with its tab unread is read again within OPEN_WAIT
+            screen, frame, recognize = pages.screen_now(rt)
+            if frame is None:
+                return False
+            if not (rt._frame_still_valid(frame) and time.monotonic() < settle_until
+                    and (pages.half_read(screen) or unread_tab(screen, frame, recognize))):
+                break
+            if not rt.pause(.4):
+                return False
         tab = None
         if not rt._frame_still_valid(frame):
             reason = "焦点变了，这张截图作废"
@@ -898,9 +908,13 @@ def to_hud(rt, rejected, attempts: int = 4) -> bool:
 
             def on_tab(frame_, recognize_, tab=tab):
                 return on_own_column(frame_, recognize_, tab)
+            def unsettled(screen_, frame_, recognize_, tab=tab):  # the same tab not read on a tap frame
+                return tab is not None and titled(screen_, TITLE) and not mixed_column(frame_, recognize_) \
+                    and shown_tab(frame_, recognize_) in (None, tab)
             try:
-                if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True,
-                                         accept=guarded_accept(actions.BACK_ARROW, on_tab if tab else None)):
+                if not pages.until_settled(rt, lambda title=title, on_tab=on_tab, tab=tab: pages.tap_on_page(
+                        rt, title, actions.BACK_ARROW, retry=False, exact=True,
+                        accept=guarded_accept(actions.BACK_ARROW, on_tab if tab else None)), unsettled, OPEN_WAIT):
                     return False
             except pages.FrameMismatch as error:
                 frame, reason = error.frame, str(error)
