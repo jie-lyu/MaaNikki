@@ -413,6 +413,22 @@ class Game:
                 lambda node, override=None: MISS
         if where in ("loading", "loading text", "loading prompt"):
             return LOADING, frame, self.recognize_for(where)
+        if where.startswith("fade"):  # 3.0's cross-fade after 传送 (12-06 17:36): page title gone, panel fading
+            title = "星梦群屿·海滩" if where == "fade wrong" else MAIN["name"]
+
+            def fading(node, override=None):
+                if node == actions.BACK_ARROW:
+                    return hit(BACK)
+                if node == teleport.PANEL_CLOSE and where != "fade no close":
+                    return hit(CLOSE_BOX)
+                if node == teleport.PANEL_TITLE:
+                    return rows((title, [177, 481, 177, 28]))
+                if node == teleport.PANEL_BUTTONS:
+                    return rows(("传送", BUTTON_BOXES["传送"]), ("冈", [330, 655, 22, 22]), ("详情", BUTTON_BOXES["详情"]))
+                if node == teleport.MAP_WORDS and where == "fade word":
+                    return rows(("立即前往", BUTTON_BOXES["立即前往"]))
+                return MISS
+            return Screen("unknown", reason=""), frame, fading
         if where == "other":
             return Screen("unknown", reason="画面上有弹窗"), frame, \
                 lambda node, override=None: hit([900, 100, 40, 40]) if node == actions.MODAL_CLOSE else MISS
@@ -842,6 +858,24 @@ class TeleportFlowTests(unittest.TestCase):
         result, _rt, error = transport(game)
         self.assertIsNone(error)
         self.assertEqual(result, (MAIN["x"], MAIN["y"]))
+
+    def test_arrival_waits_through_the_cross_fade_into_the_destination(self):
+        # 12-06 17:36: the frame after 传送 showed the panel fading over the destination's scene (no page title, a
+        # stray 「冈」 among the buttons); the arrival wait stopped on it although the teleport went through
+        game = Game(after_teleport=["fade", "fade", "loading", "hud"])
+        result, _rt, error = transport(game)
+        self.assertIsNone(error)
+        self.assertEqual(result, (MAIN["x"], MAIN["y"]))
+        for sequence in (["fade wrong", "hud"], ["fade word", "hud"], ["fade no close", "hud"]):
+            with self.subTest(sequence=sequence):
+                game = Game(after_teleport=sequence)
+                _result, _rt, error = transport(game)
+                self.assertIsInstance(error, Stop)
+                self.assertEqual(game.taps[-1], "teleport")
+        # only within MAP_LINGER
+        with patch.object(teleport, "MAP_LINGER", -1):
+            _result, _rt, error = transport(Game(after_teleport=["fade", "hud"]))
+            self.assertIsInstance(error, Stop)
 
     def test_arrival_stops_at_the_first_recognised_unexpected_screen(self):
         # Review round 1, finding 5: a wrong panel, a HUD with a prompt, a popup.

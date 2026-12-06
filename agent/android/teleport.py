@@ -599,6 +599,15 @@ def panel_ok(panel: Panel, name: str) -> bool:
             and not pages._within_margin(panel.detail, panel.teleport))
 
 
+def fading_panel(recognize, name) -> bool:
+    """A frame of 3.0's cross-fade after 传送 (12-06 17:36, the teleport to 无界枢纽 from another map): the map page
+    and the point panel fading out over the destination's scene, so the page title is not read and the panel's
+    buttons read with strays (「冈」), yet its ✕ is found, its title reads exactly ``name`` and no map word is on it.
+    Waited through inside the arrival wait's MAP_LINGER only (Teleport.await_hud), never decided on."""
+    return actions._hit(recognize(PANEL_CLOSE)) and read_panel(recognize).title == point_name(name) \
+        and not read_panel(recognize).words
+
+
 def province_header(box) -> bool:
     """A province header's name (星海 [888,100,57,32]; 心愿原野 [886,97], 伊赞之土 [888,620]) rather than a region
     row's (纪念山地 [841,161], 花愿镇 [842,252]): the headers' names start ~45 px further right, after their emblem."""
@@ -1318,6 +1327,9 @@ class Teleport:
             elif look.state in ("map", "panel") and destination is not None and elapsed <= MAP_LINGER:
                 if look.state == "panel" and not panel_ok(read_panel(look.recognize), destination):
                     raise Stop(f"{what}出现了别的地点的详情", [look.frame])
+            elif look.state == "other" and destination is not None and elapsed <= MAP_LINGER \
+                    and fading_panel(look.recognize, destination):
+                pass  # 3.0's cross-fade from the map into the destination: waited through, nothing decided on it
             elif look.state == "transition":
                 kind = transition_text(look.recognize)
                 if kind == "prompt":
