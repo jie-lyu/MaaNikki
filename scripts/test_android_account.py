@@ -8,6 +8,7 @@ frames locally; its counts are kept in scripts/fixtures/android/uid_reader_count
 from __future__ import annotations
 
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -28,6 +29,13 @@ from android import account, crystal_route, move, pages, redeem  # noqa: E402
 from android.actions import Screen  # noqa: E402
 
 UID_A = "123456789"  # the documented fake UID (scripts/check_uid_literals.py)
+CLOCK = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(?:[+-]\d{2}:\d{2}|Z)?|\d{8}-\d{6}-\d{6}")
+
+
+def without_clock(text: str) -> str:
+    """``text`` less its timestamps and on_error file-name stamps: a run at 12:34:5x wrote ...-123454-... and its
+    digits contain the fake UID's first five (Windows CI 12-06 21:34 JST); the UID checks look at the rest."""
+    return CLOCK.sub("<clock>", text)
 UID_B = UID_A[::-1]  # a second made-up one, derived from it
 UID_BOX = [0, 700, 90, 18]  # where the device frames read the UID (move's tests and the saved sequences)
 SLOT_BOX = {3: [0, 33, 265, 37], 2: [0, 22, 174, 24]}  # the UID row in the enlarged slot (real OCR, synthetic slot)
@@ -652,7 +660,7 @@ class ScrubTests(unittest.TestCase):
                 written, shown = self.boundaries(uid_text)
                 self.assertTrue(written and shown)
                 for text in (*written, *shown):
-                    self.assertNotIn(UID_A[:5], text)
+                    self.assertNotIn(UID_A[:5], without_clock(text))
 
 
     # Riding review, finding 3: an underscore between the label and the digits, and OCR's lone label D in lower case.
@@ -694,7 +702,7 @@ class ScrubTests(unittest.TestCase):
                 written, shown = self.boundaries(uid_text)
                 self.assertTrue(written and shown)
                 for text in (*written, *shown):
-                    self.assertNotIn(UID_A[:5], text)
+                    self.assertNotIn(UID_A[:5], without_clock(text))
 
     def test_underscored_and_d_labels_are_masked_in_the_live_payload_and_the_session_step(self):
         for uid_text in self.UNDERSCORED:
@@ -704,7 +712,7 @@ class ScrubTests(unittest.TestCase):
                 self.assertEqual(steps, [])
                 self.assertTrue(all("[[LIVE]]" in payload for payload in shown))
                 for text in (*shown, *steps, *written):
-                    self.assertNotIn(UID_A[:5], text)
+                    self.assertNotIn(UID_A[:5], without_clock(text))
 
     # Riding review round 2, finding 3: whitespace between a standalone label and the underscore (an OCR row).
     SPACED = (f"UID _{UID_A}", f"uid  _{UID_A}", f"Lid\t_ {UID_A}", f"读到 UID _{UID_A}", f"/l/uId _{UID_A}/x.json")
@@ -723,12 +731,12 @@ class ScrubTests(unittest.TestCase):
                 written, shown = self.boundaries(uid_text)
                 self.assertTrue(written and shown)
                 for text in (*written, *shown):
-                    self.assertNotIn(UID_A[:5], text)
+                    self.assertNotIn(UID_A[:5], without_clock(text))
                 shown, steps, written = self.live_log(uid_text)
                 self.assertTrue(shown and written)
                 self.assertEqual(steps, [])
                 for text in (*shown, *steps, *written):
-                    self.assertNotIn(UID_A[:5], text)
+                    self.assertNotIn(UID_A[:5], without_clock(text))
 
 
 class ExceptionOutputTests(unittest.TestCase):
@@ -743,7 +751,7 @@ class ExceptionOutputTests(unittest.TestCase):
         except PermissionError as error:
             line = f"probe 未完成：{error}。"
         shown = registration._android_redacted(line)
-        self.assertNotIn(UID_A[:5], shown)
+        self.assertNotIn(UID_A[:5], without_clock(shown))
         self.assertIn(account.UID_MASK, shown)
 
     def test_underscored_and_d_labels_in_the_exception_line_are_masked_on_android(self):
@@ -756,7 +764,7 @@ class ExceptionOutputTests(unittest.TestCase):
                 line = f"probe 未完成：{error}。"
             with self.subTest(part=len(part)):
                 shown = registration._android_redacted(line)
-                self.assertNotIn(UID_A[:5], shown)
+                self.assertNotIn(UID_A[:5], without_clock(shown))
                 self.assertIn(account.UID_MASK, shown)
 
     def test_registration_tracebacks_are_masked_on_android(self):
