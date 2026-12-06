@@ -93,6 +93,7 @@ class Game:
     ``buttons``: the 一键领取 state per tab. ``after_claim``: per tab, the frames shown (one per capture) after a
     claim tap before the page shows again; "layer" there means the reward layer stays until a tap on blank space.
     ``tabs_switch``: whether a tab tap changes the tab. ``dismiss_closes``: whether that blank tap closes the layer.
+    ``sources``: the frame each tap was sent with (its confirming frame).
     ``script``: frames shown before the state, one per capture (e.g. a page still settling); ``after_entry``,
     ``after_tab`` and ``after_dismiss``: frames shown after the 奇迹之旅 shortcut, a tab tap or the blank tap."""
 
@@ -103,7 +104,7 @@ class Game:
         self.after_entry, self.after_tab, self.after_dismiss = list(after_entry), list(after_tab), list(after_dismiss)
         self.buttons = {monthly.TASK: "none", monthly.TREASURE: "none", **(buttons or {})}
         self.after_claim, self.tabs_switch, self.dismiss_closes = after_claim or {}, tabs_switch, dismiss_closes
-        self.extra, self.queue, self.taps, self.served = extra or {}, list(script), [], []
+        self.extra, self.queue, self.taps, self.served, self.sources = extra or {}, list(script), [], [], []
 
     def frame(self):
         """The next capture, kept in ``served`` (which capture refused: its index there)."""
@@ -142,6 +143,7 @@ class Game:
     def click(self, name, target, source_frame, _not_after=None):  # _not_after: the confirmation's deadline
         assert name == "Click"
         Game.sent += 1
+        self.sources.append(source_frame)
         if self.on_tap is not None:
             self.on_tap(next((tap for tap, box in self.boxes().items() if box == target), None))
         if target == list(monthly.DISMISS_POINT):
@@ -368,8 +370,10 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         rt.diagnostic.assert_called()
 
     def test_the_first_unexpected_frame_after_a_claim_stops_with_nothing_more_sent(self):
-        # Review round 1: claim -> another page -> reward layer must not get the dismissal tap.
-        for frames in ([UNKNOWN, "layer"], [SHOP, "layer"], [view(monthly.TASK, "none"), UNKNOWN],
+        # Review round 1: claim -> another page -> reward layer must not get the dismissal tap. (A frame on which
+        # nothing at all is recognised is not settled yet and is waited through: SettleTests.)
+        popup = other(Screen("unknown", reason="画面上有弹窗"), {actions.MODAL_CLOSE: hit([929, 177, 36, 36])})
+        for frames in ([popup, "layer"], [SHOP, "layer"], [view(monthly.TASK, "none"), popup],
                        [view(monthly.TREASURE, "none")]):
             with self.subTest(frames=frames):
                 self.reset_records()
@@ -468,19 +472,21 @@ class FlowTests(RecordsMixin, unittest.TestCase):
                 rt.diagnostic.assert_called()
 
     def test_the_claim_needs_the_whole_view_on_both_tap_frames(self):
-        # Review round 1: the first look is a valid enabled view, then the tab content is gone on the tap frames.
+        # Review round 1: the first look is a valid enabled view, then the tab content is gone on the tap frames (the
+        # face still gold: not settled yet, read again within OPEN_WAIT; client run 5, 2026-12-07): gone for longer,
+        # no claim, the last refusing frame saved.
         nocontent = view(monthly.TASK, "enabled", content=False)
         game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
-                    script=["", "", view(monthly.TASK, "enabled"), view(monthly.TASK, "enabled"), nocontent])
+                    script=["", "", view(monthly.TASK, "enabled"), view(monthly.TASK, "enabled")] + [nocontent] * 40)
         result, rt = self.run_game(game)
         self.assertFalse(result)
         self.assertNotIn("claim", game.taps)
         self.assertIs(rt.diagnostic.call_args.kwargs["image"], nocontent[1])
-        # Captures: the start, the page opened, the tab check, the claim's look, its deciding frame (refused).
-        self.assertEqual(len(game.served), 5)
-        self.assertIs(game.served[-1], nocontent)
-        # Review round 3: gone (or 商城) only on the confirming frame: no second attempt, that frame is saved.
-        for wrong in (nocontent, SHOP):
+        # Captures: the start, the page opened, the tab check, the claim's look, its deciding frames (all refused).
+        self.assertGreater(len(game.served), 6)
+        self.assertTrue(all(frame is nocontent for frame in game.served[4:]))
+        # Review round 3: 商城 only on the confirming frame: no second attempt, that frame is saved.
+        for wrong in (SHOP,):
             with self.subTest(confirming=wrong[0].title):
                 game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
                             script=["", "", view(monthly.TASK, "enabled"), view(monthly.TASK, "enabled"),
@@ -707,7 +713,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
     def test_a_claim_tap_that_was_not_sent_takes_its_record_back(self):
         nocontent = view(monthly.TASK, "enabled", content=False)
         game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
-                    script=["", "", view(monthly.TASK, "enabled"), view(monthly.TASK, "enabled"), nocontent])
+                    script=["", "", view(monthly.TASK, "enabled"), view(monthly.TASK, "enabled"), nocontent, SHOP])
         result, _rt = self.run_game(game)
         self.assertFalse(result)
         self.assertNotIn("claim", game.taps)
@@ -788,6 +794,310 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         with patch.object(pages, "screen_now", return_value=SHOP), patch.object(pages, "tap_on_page") as tap:
             self.assertFalse(pages.back_through(rt, (monthly.TITLE,)))
         tap.assert_not_called()
+
+
+def unread(page_, *nodes):
+    """``page_`` (a screen tuple) with ``nodes`` not read on a copy of its frame: the same state with some text OCR
+    flickered on (a scene particle beside it; client run 5, 2026-12-07)."""
+    screen, frame, recognize = page_
+    return screen, frame.copy(), lambda node, override=None: MISS if node in nodes else recognize(node, override)
+
+
+POPUP = other(Screen("unknown", reason="画面上有弹窗"), {actions.MODAL_CLOSE: hit([929, 177, 36, 36])})
+
+
+class SettleTests(RecordsMixin, unittest.TestCase):
+    """A frame of the expected state with the needed text unread is not settled yet: each tap is decided again on
+    fresh frames within its own wait and still goes out only on two frames that read the whole state; a flicker that
+    outlasts the wait stops with nothing sent; another screen stops at once (client run 5, 2026-12-07)."""
+
+    run_game = FlowTests.run_game
+
+    def saved(self, rt):
+        return [call.kwargs["image"] for call in rt.diagnostic.call_args_list]
+
+    def test_the_page_unsettled_is_waited_through_for_the_whole_wait(self):
+        # Past TRANSITION_ALLOWANCE while the page opens and while a tab settles: waited through.
+        treasure = view(monthly.TREASURE, "none", content=False)
+        task = view(monthly.TASK, "none", content=False)
+        for game in (Game(after_entry=[treasure] * 6), Game(after_tab=[task] * 6)):
+            with self.subTest(entry=bool(game.after_entry)):
+                result, rt = self.run_game(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, [monthly.TASK, monthly.TREASURE, "back"])
+        # Past OPEN_WAIT: stop with that frame, nothing (more) tapped.
+        for game, taps in ((Game(after_entry=[treasure] * 40), []), (Game(after_tab=[task] * 40), [monthly.TASK])):
+            with self.subTest(entry_for_long=bool(game.after_entry)):
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, taps)
+                self.assertIs(self.saved(rt)[0], (treasure if game.after_entry else task)[1])
+                self.assertTrue(any("超时" in text for text in rt.logs), rt.logs)
+        # Another screen after unsettled frames stops at once.
+        for game, taps in ((Game(after_entry=[treasure, treasure, SHOP]), []),
+                           (Game(after_tab=[task, task, SHOP]), [monthly.TASK])):
+            with self.subTest(other_after_entry=bool(game.after_entry)):
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, taps)
+                self.assertIs(self.saved(rt)[0], SHOP[1])
+
+    def test_the_tab_label_or_view_unread_on_a_tap_frame_is_read_again(self):
+        # Captures after the shortcut: the page opened, the tab check, then the tab tap's deciding and confirming.
+        source = view(monthly.TREASURE, "none")
+        label = unread(source, monthly.TAB_NODES[monthly.TASK])
+        content = unread(source, monthly.CONTENT_NODES[monthly.TREASURE])  # no view
+        for flicker in ([label], [source, label], [content], [source, content], [label, source, content]):
+            with self.subTest(frames=len(flicker), label=flicker[-1] is label):
+                frames = [source, source] + flicker + [source] * 2
+                game = Game(after_entry=frames)
+                result, rt = self.run_game(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, [monthly.TASK, monthly.TREASURE, "back"])
+                self.assertIs(game.sources[0], source[1])
+        game = Game(after_entry=[source, source] + [label] * 40)
+        result, rt = self.run_game(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, [])
+        self.assertIs(self.saved(rt)[0], label[1])
+        # The asked tab already selected, or another page, on a tap frame stops at once.
+        target = view(monthly.TASK, "none")
+        for wrong in (target, SHOP):
+            for frames in ([source, source, label, wrong], [source, source, source, wrong]):
+                with self.subTest(wrong=wrong[0].title, confirming=frames[2] is source):
+                    game = Game(after_entry=frames + [source] * 4)
+                    result, rt = self.run_game(game)
+                    self.assertFalse(result)
+                    self.assertEqual(game.taps, [])
+                    self.assertIs(self.saved(rt)[0], wrong[1])
+
+    def claim_game(self, frames, **kwargs):
+        # Captures after the shortcut: the page opened, the tab check (already 旅行任务), the claim's first look,
+        # then the claim tap's deciding and confirming frames.
+        enabled = view(monthly.TASK, "enabled")
+        return Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
+                    after_entry=[enabled] * 3 + list(frames), **kwargs), enabled
+
+    def test_the_claim_label_or_view_unread_on_a_tap_frame_is_read_again(self):
+        enabled = view(monthly.TASK, "enabled")
+        label = view(monthly.TASK, "unlabelled")  # the gold face, 「键领取」 not read
+        content = view(monthly.TASK, "enabled", content=False)  # the gold face, no view
+        for flicker in ([label], [enabled, label], [content], [enabled, content], [label, enabled, content]):
+            with self.subTest(frames=len(flicker), label=flicker[-1] is label):
+                self.reset_records()
+                game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
+                            after_entry=[enabled] * 3 + flicker + [enabled] * 2)
+                result, rt = self.run_game(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, ["claim", monthly.TREASURE, "back"])
+                self.assertIs(game.sources[0], enabled[1])
+                self.assertEqual(self.pending(), set())
+        for flicker in (label, content):
+            with self.subTest(persistent=flicker is label):
+                self.reset_records()
+                game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
+                            after_entry=[enabled] * 3 + [flicker] * 40)
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, [])
+                self.assertIs(self.saved(rt)[0], flicker[1])
+                self.assertEqual(self.pending(), set())  # nothing went out: taken back
+        # The face off (claimed elsewhere), the other tab, or another page on a tap frame stops at once.
+        for wrong in (view(monthly.TASK, "none"), view(monthly.TREASURE, "enabled"), SHOP):
+            for frames in ([label, wrong], [enabled, wrong]):
+                with self.subTest(wrong=wrong[0].title, button=wrong[2](monthly.CLAIM_ALL).hit,
+                                  confirming=frames[0] is enabled):
+                    self.reset_records()
+                    game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
+                                after_entry=[enabled] * 3 + frames + [enabled] * 4)
+                    result, rt = self.run_game(game)
+                    self.assertFalse(result)
+                    self.assertEqual(game.taps, [])
+                    self.assertIs(self.saved(rt)[0], wrong[1])
+                    self.assertEqual(self.pending(), set())
+        # The account binding void (a focus change right after the record was written): the deciding frame refuses
+        # and nothing is read again (captures: the start, the page opened, the tab check, the look, the deciding).
+        self.reset_records()
+        told = self.identify.side_effect(None)
+        self.identify.side_effect = lambda rt: told
+        valid = {"account": True}
+        original_mark = monthly.PendingClaims.mark
+
+        def mark_then_focus_change(record, tab):
+            original_mark(record, tab)
+            valid["account"] = False
+        game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"})
+        with patch.object(monthly.PendingClaims, "mark", mark_then_focus_change):
+            result, rt = self.run_game(game, still_valid=lambda f: f is not told.frame or valid["account"])
+        self.assertFalse(result)
+        self.assertEqual(game.taps, [])
+        self.assertEqual(len(game.served), 5)
+
+    def test_the_first_look_reads_a_button_not_drawn_yet_again(self):
+        enabled, off = view(monthly.TASK, "enabled"), view(monthly.TASK, "none")
+        unknown, unsettled = view(monthly.TASK, "unlabelled"), view(monthly.TASK, "enabled", content=False)
+        # Captures after the shortcut: the page opened, the tab check (already 旅行任务), then the first look.
+        for look in ([off], [unsettled, unsettled], [unknown, unknown], [off, unknown, off], [off, unsettled, off]):
+            with self.subTest(look=len(look), first_off=look[0] is off):
+                self.reset_records()
+                game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"}, after_entry=[enabled] * 2 + look)
+                result, rt = self.run_game(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, ["claim", monthly.TREASURE, "back"])
+        # Off on two frames SETTLE_SECONDS apart: nothing to claim.
+        game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"}, after_entry=[enabled] * 2 + [off] * 2)
+        result, rt = self.run_game(game)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps, [monthly.TREASURE, "back"])
+        self.assertIn("旅行任务没有可领取的奖励。", rt.logs)
+        # Not settled for longer than OPEN_WAIT, or the other tab at once: stop with that frame, nothing tapped.
+        for look, words in (([unsettled] * 40, "没有停稳"), ([unknown] * 40, "状态认不出"),
+                            ([unsettled, view(monthly.TREASURE, "none")], "没有停稳"), ([unsettled, SHOP], "没有停稳")):
+            with self.subTest(words=words, last=look[-1][0].title):
+                self.reset_records()
+                game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
+                            after_entry=[enabled] * 2 + look + [enabled] * 4)
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, [])
+                self.assertIs(self.saved(rt)[0], look[-1][1])
+                self.assertTrue(any(words in text for text in rt.logs), rt.logs)
+        # Off read once as the time runs out (four unknown faces, 1 s each on the test clock, then off): not nothing to
+        # claim, and no claim either.
+        game = Game(tab=monthly.TASK, buttons={monthly.TASK: "enabled"},
+                    after_entry=[enabled] * 2 + [unknown] * 4 + [off] + [enabled] * 4)
+        result, rt = self.run_game(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, [])
+        self.assertIs(self.saved(rt)[0], off[1])
+        self.assertTrue(any("一直没有停稳" in text for text in rt.logs), rt.logs)
+
+    def test_nothing_to_claim_needs_captures_a_second_apart(self):
+        # Two off frames captured 0.40 s apart (the second read slowly, 0.70 s) are not enough; a third captured later
+        # is (SETTLE_SECONDS from the end of the first one's reading to the request of the later one).
+        clock = {"now": 0.}
+        reads = iter([.06, .70, .06, .06])
+        looks = []
+        off = monthly.View(monthly.TASK, "none", 0.)
+
+        def look(rt_):
+            looks.append(clock["now"])
+            clock["now"] += next(reads)
+            return "view", off, np.zeros((720, 1280, 3), np.uint8), None, None
+
+        def pause(seconds):
+            clock["now"] += seconds
+            return True
+        rt = SimpleNamespace(stopped=False, pause=pause)
+        with patch.object(monthly, "look", side_effect=look), patch("time.monotonic", side_effect=lambda: clock["now"]):
+            kind, view_, _frame, settled = monthly.first_look(rt, monthly.TASK)
+        self.assertEqual((kind, view_, settled), ("view", off, True))
+        self.assertEqual(len(looks), 3)
+        self.assertGreaterEqual(looks[2] - (looks[0] + .06), monthly.SETTLE_SECONDS)
+
+    def test_a_layer_text_unread_is_waited_through_and_never_tapped_on(self):
+        title_only, hint_only = unread(REWARD_LAYER, monthly.LAYER_HINT), unread(REWARD_LAYER, monthly.LAYER_TITLE)
+        self.assertTrue(monthly.partial_layer(title_only[0], title_only[2]))
+        self.assertTrue(monthly.partial_layer(hint_only[0], hint_only[2]))
+        self.assertFalse(monthly.partial_layer(*REWARD_LAYER[::2]))  # both read: the layer itself
+        elsewhere = unread(LAYER_ELSEWHERE, monthly.LAYER_HINT)
+        self.assertFalse(monthly.partial_layer(*elsewhere[::2]))  # no 奇迹之旅 beneath
+        one_mark = unread(title_only, monthly.LAYER_OVER_MONTHLY[1])
+        self.assertFalse(monthly.partial_layer(*one_mark[::2]))
+        for node, result in ((actions.MODAL_CLOSE, hit([929, 177, 36, 36])), (actions.QUIT_TITLE, None)):
+            changed = (lambda node_, override=None, node=node, result=result:
+                       result if node_ == node else title_only[2](node_, override))
+            self.assertFalse(monthly.partial_layer(title_only[0], changed))
+        self.assertFalse(monthly.partial_layer(Screen("page", title="奇迹之旅"), title_only[2]))
+        cases = {"deciding": ([REWARD_LAYER, hint_only, "layer"], ()),
+                 "confirming": ([REWARD_LAYER, REWARD_LAYER, title_only, "layer"], ()),
+                 "before the tap": ([title_only, hint_only, title_only, "layer"], ()),
+                 "after the tap": (["layer"], [hint_only, title_only, hint_only])}
+        for name, (after_claim, after_dismiss) in cases.items():
+            with self.subTest(case=name):
+                self.reset_records()
+                game = Game(buttons={monthly.TASK: "enabled"}, after_claim={monthly.TASK: after_claim},
+                            after_dismiss=after_dismiss)
+                result, rt = self.run_game(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, [monthly.TASK, "claim", "dismiss", monthly.TREASURE, "back"])
+                self.assertIs(game.sources[2], REWARD_LAYER[1])
+                self.assertFalse(self.marker.exists())
+        # Unread past the dismissal's wait: no blank tap, the marker taken back, the claim's record kept, that frame
+        # saved; and past the claim's wait before the layer showed whole.
+        for after_claim, words in (([REWARD_LAYER] + [hint_only] * 40, "在点之前变了"),
+                                   ([hint_only] * 40, "没有回到")):
+            with self.subTest(words=words):
+                self.reset_records()
+                game = Game(buttons={monthly.TASK: "enabled"}, after_claim={monthly.TASK: after_claim})
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, [monthly.TASK, "claim"])
+                self.assertIs(self.saved(rt)[0], hint_only[1])
+                self.assertTrue(any(words in text for text in rt.logs), rt.logs)
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(self.pending(), {monthly.TASK})
+        # Another screen on a tap frame, or the layer's text over another page, stops at once.
+        for after_claim, stop in (([REWARD_LAYER, hint_only, SHOP, "layer"], SHOP[1]),
+                                  ([hint_only, elsewhere, "layer"], elsewhere[1])):
+            with self.subTest(stop=len(after_claim)):
+                self.reset_records()
+                game = Game(buttons={monthly.TASK: "enabled"}, after_claim={monthly.TASK: after_claim})
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, [monthly.TASK, "claim"])
+                self.assertIs(self.saved(rt)[0], stop)
+
+    def test_the_page_not_settled_after_the_claim_is_waited_for_until_the_deadline(self):
+        unsettled = view(monthly.TASK, "none", content=False)
+        for frames in ([unsettled] * 6, [UNKNOWN] * 6, [UNKNOWN, unsettled] * 3):
+            with self.subTest(first=frames[0][0].kind, frames=len(frames)):
+                self.reset_records()
+                game = Game(buttons={monthly.TASK: "enabled"}, after_claim={monthly.TASK: frames})
+                result, rt = self.run_game(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, [monthly.TASK, "claim", monthly.TREASURE, "back"])
+        # Settling starts over: one off frame, then an unsettled one, then off again needs two more off frames.
+        off = view(monthly.TASK, "none")
+        game = Game(buttons={monthly.TASK: "enabled"}, after_claim={monthly.TASK: [off, unsettled, off, POPUP]})
+        result, rt = self.run_game(game)
+        self.assertFalse(result)
+        self.assertIs(self.saved(rt)[0], POPUP[1])
+        for frames in ([unsettled] * 40, [UNKNOWN] * 40):
+            with self.subTest(persistent=frames[0][0].kind):
+                self.reset_records()
+                game = Game(buttons={monthly.TASK: "enabled"}, after_claim={monthly.TASK: frames})
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, [monthly.TASK, "claim"])
+                self.assertIs(self.saved(rt)[0], frames[0][1])
+                self.assertTrue(any("没有回到" in text for text in rt.logs), rt.logs)
+                self.assertEqual(self.pending(), {monthly.TASK})
+        for wrong in (POPUP, SHOP, LAYER_ELSEWHERE):
+            with self.subTest(wrong=wrong[0].reason or wrong[0].title):
+                self.reset_records()
+                game = Game(buttons={monthly.TASK: "enabled"}, after_claim={monthly.TASK: [UNKNOWN, unsettled, wrong]})
+                result, rt = self.run_game(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, [monthly.TASK, "claim"])
+                self.assertIs(self.saved(rt)[0], wrong[1])
+
+    def test_a_start_on_the_layer_with_a_text_unread_reads_it_again(self):
+        title_only = unread(REWARD_LAYER, monthly.LAYER_HINT)
+        game = Game(start="page", script=[title_only, title_only, "layer"])
+        result, rt = self.run_game(game)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps, ["dismiss", "back", monthly.TASK, monthly.TREASURE, "back"])
+        game = Game(start="page", script=[title_only] * 40)
+        result, rt = self.run_game(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, [])
+        self.assertIs(self.saved(rt)[0], title_only[1])
+        game = Game(start="page", script=[title_only, POPUP, "layer"])
+        result, rt = self.run_game(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, [])
+        self.assertIs(self.saved(rt)[0], POPUP[1])
 
 
 class LayerTests(unittest.TestCase):

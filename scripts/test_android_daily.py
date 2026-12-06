@@ -233,12 +233,15 @@ class Game:
     the claimed page ("layer": the layer over this tab stays until the blank tap); ``claimed``: the page after the
     claim; ``dismiss_closes``: whether the blank tap closes the layer; ``after_card``: frames before the page opens;
     ``after_back``: frames shown after the first back arrow, one per capture, before the page it leads to;
-    ``after_dismiss``: frames shown after the blank tap, one per capture, before the page (or the layer) again.
+    ``after_dismiss``: frames shown after the blank tap, one per capture, before the page (or the layer) again;
+    ``after_shortcut``: frames shown after the 奇想日历 shortcut, one per capture, before 奇想日历. ``sources``: the
+    frame each tap was sent with (its confirming frame).
     The page after the claim is session 3c's by default: the claimed circle with its preview over the pointer."""
 
     def __init__(self, tab=daily.ZHAOXI, *, page=None, claimed=None, after_claim=(), dismiss_closes=True,
-                 after_card=(), start=None, opens_on=None, after_back=None, after_dismiss=()):
-        self.where, self.tab, self.taps = "hud", tab, []
+                 after_card=(), start=None, opens_on=None, after_back=None, after_dismiss=(), after_shortcut=()):
+        self.where, self.tab, self.taps, self.sources = "hud", tab, [], []
+        self.after_shortcut = list(after_shortcut)
         self.page = page or daily_page("zhaoxi lit", 100)
         self.claimed = claimed or PREVIEW_PAGE
         self.other = daily_page("xinghai", 0) if tab == daily.ZHAOXI else daily_page("zhaoxi none", 0)
@@ -263,11 +266,14 @@ class Game:
         assert action == "calendar" and self.where == "hud" and words == daily.DAILY_PATTERN
         self.taps.append("calendar")
         self.where = "calendar"
+        if self.after_shortcut:
+            self.queue = list(self.after_shortcut)
         return True
 
     def click(self, name, target, source_frame, _not_after=None):  # _not_after: the confirmation's deadline
         assert name == "Click"
         self.sent += 1  # the input count (host.DeviceInputState.inputs) moves with every tap sent
+        self.sources.append(source_frame)
         if target == list(daily.DISMISS_POINT):
             self.taps.append("dismiss")
             if self.dismiss_closes:
@@ -1412,6 +1418,306 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         with patch("android.device.android_user_stop", return_value=True):
             self.assertFalse(daily.fail(rt, daily.ZHAOXI, "没能回到大世界"))
         rt.log.assert_not_called()
+
+
+def unread(page_, *nodes):
+    """``page_`` (a screen tuple) with ``nodes`` not read on a copy of its frame: the same page in the same state with
+    some text OCR flickered on (a scene particle beside it; client run 5, 2026-12-07)."""
+    screen, frame, recognize = page_
+    return screen, frame.copy(), lambda node, override=None: MISS if node in nodes else recognize(node, override)
+
+
+def queued(game, name, frames):
+    """Patch daily.``name`` so that ``frames`` are the next captures right after it returns."""
+    real = getattr(daily, name)
+
+    def wrapper(*args, **kwargs):
+        result = real(*args, **kwargs)
+        game.queue = list(frames)
+        return result
+    return patch.object(daily, name, wrapper)
+
+
+class SettleTests(RecordsMixin, unittest.TestCase):
+    """A frame of the expected page with the needed text unread is not settled yet: each tap is decided again on
+    fresh frames within its own wait and still goes out only on two frames that read everything; a flicker that
+    outlasts the wait stops with nothing sent; another screen stops at once (client run 5, 2026-12-07)."""
+
+    def runtime(self, valid=True):
+        return SimpleNamespace(stopped=False, _frame_still_valid=Mock(return_value=valid),
+                               pause=Mock(return_value=True), TOUCH_KEY_ATTEMPTS=3, action=Mock(return_value=True))
+
+    def test_the_card_label_unread_on_a_tap_frame_is_read_again(self):
+        flicker = unread(CALENDAR, daily.CARD_NODES[daily.XINGHAI])
+        for frames in ([CALENDAR, flicker, flicker], [CALENDAR, CALENDAR, flicker],
+                       [CALENDAR, flicker, CALENDAR, flicker]):
+            with self.subTest(frames=len(frames), confirming=frames[1] is CALENDAR):
+                game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), after_shortcut=frames)
+                result, rt = play(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "back", "back"])
+                self.assertIs(game.sources[0], CALENDAR[1])
+        # Unread for longer than OPEN_WAIT: no card tap, the last refusing frame saved.
+        game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), after_shortcut=[CALENDAR] + [flicker] * 40)
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar"])
+        self.assertIs(saved(rt)[0], flicker[1])
+        # Another page on a tap frame stops at once, though the calendar would follow.
+        for frames in ([CALENDAR, flicker, SHOP], [CALENDAR, CALENDAR, SHOP]):
+            with self.subTest(other_at=len(frames)):
+                game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), after_shortcut=frames)
+                result, rt = play(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, ["calendar"])
+                self.assertIs(saved(rt)[0], SHOP[1])
+
+    def test_the_tab_label_or_reading_unread_on_a_tap_frame_is_read_again(self):
+        # 星海拾光 asked, 每日灵感 opening on 朝夕心愿 (game.other): the 星海拾光 label unread, or the score's digits read
+        # 「1OO」, on the tab tap's deciding or confirming frame.
+        none = daily_page("zhaoxi none", 0)
+        label = unread(none, daily.TAB_NODES[daily.XINGHAI])
+        score = (none[0], FRAMES["zhaoxi none"].copy(), page_recognizer("zhaoxi none", "1OO"))
+        self.assertEqual(daily.classify(SimpleNamespace(_frame_still_valid=lambda f: True), *score)[0], "unsettled")
+        for frames in ([label], [none, label], [score], [none, score], [label, none, score]):
+            with self.subTest(frames=len(frames), first=frames[0] is none):
+                game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), opens_on=daily.ZHAOXI)
+                game.other = none
+                with queued(game, "open_page", frames):
+                    result, rt = play(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", f"tab {daily.XINGHAI}", "back",
+                                             "back"])
+                self.assertIs(game.sources[1], FRAMES["zhaoxi none"])
+        # The reading unread through more than TRANSITION_ALLOWANCE of the wait before the tab tap: waited through.
+        game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), opens_on=daily.ZHAOXI)
+        game.other = none
+        with queued(game, "open_page", [score] * 6):
+            result, rt = play(game)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps[2], f"tab {daily.XINGHAI}")
+        # Unread past OPEN_WAIT: no tab tap, that frame saved.
+        game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), opens_on=daily.ZHAOXI)
+        game.other = none
+        with queued(game, "open_page", [none] + [label] * 40):
+            result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
+        self.assertIs(saved(rt)[0], label[1])
+        # The page already showing the asked tab, or another page, on a tap frame stops at once.
+        for other, stop in ((daily_page("xinghai", 0), FRAMES["xinghai"]), (SHOP, SHOP[1])):
+            for frames in ([label, other], [none, other]):
+                with self.subTest(other=stop is SHOP[1], confirming=frames[0] is none):
+                    game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), opens_on=daily.ZHAOXI)
+                    game.other = none
+                    with queued(game, "open_page", frames):
+                        result, rt = play(game)
+                    self.assertFalse(result)
+                    self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
+                    self.assertIs(saved(rt)[0], stop)
+
+    def test_the_reading_unread_while_the_page_opens_is_waited_through(self):
+        score = (daily_page("xinghai", 0)[0], FRAMES["xinghai"].copy(), page_recognizer("xinghai", "1OO"))
+        game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), after_card=[score] * 6)
+        result, rt = play(game)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "back", "back"])
+        game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), after_card=[score] * 40)
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
+        self.assertIs(saved(rt)[0], score[1])
+        self.assertTrue(any("超时" in text for text in rt.logs), rt.logs)
+        game = Game(daily.XINGHAI, page=daily_page("xinghai", 0), after_card=[score, score, SHOP])
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertIs(saved(rt)[0], SHOP[1])
+
+    def claim_game(self, frames):
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=[BLANK, "layer"])
+        return game, queued(game, "settle", frames)
+
+    def test_the_reading_or_the_lit_face_unread_on_a_claim_tap_frame_is_read_again(self):
+        lit = XINGHAI_LIT_PAGE
+        score = (lit[0], FRAMES["xinghai lit"].copy(), page_recognizer("xinghai lit", "1OO", lit=True))
+        face = unread(lit, daily.CIRCLE_LIT)
+        for frames in ([score], [lit, score], [face], [lit, face], [score, lit, face]):
+            with self.subTest(frames=len(frames), face=frames[-1] is face):
+                game, patcher = self.claim_game(frames)
+                with patcher:
+                    result, rt = play(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "claim", "dismiss", "back", "back"])
+                self.assertIs(game.sources[1], FRAMES["xinghai lit"])
+                self.assertEqual(self.pending(), set())
+        # Unread past OPEN_WAIT: no claim, the record taken back, that frame saved.
+        for flicker in (score, face):
+            with self.subTest(persistent=flicker is face):
+                game, patcher = self.claim_game([flicker] * 40)
+                with patcher:
+                    result, rt = play(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
+                self.assertIs(saved(rt)[0], flicker[1])
+                self.assertEqual(self.pending(), set())
+        # A reading that differs from the settled one (claimed elsewhere: the claimed circle with its preview), the
+        # other tab or another page on a tap frame stops at once, though the lit page would follow.
+        for other, stop in ((XINGHAI_PREVIEW_PAGE, FRAMES["xinghai claimed preview"]),
+                            (daily_page("zhaoxi none", 0), FRAMES["zhaoxi none"]), (SHOP, SHOP[1])):
+            for frames in ([score, other], [lit, other]):
+                with self.subTest(stop=other[0].title, confirming=frames[0] is lit):
+                    game, patcher = self.claim_game(frames)
+                    with patcher:
+                        result, rt = play(game)
+                    self.assertFalse(result)
+                    self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
+                    self.assertIs(saved(rt)[0], stop)
+                    self.assertEqual(self.pending(), set())
+        # The account binding void (a focus change right after the record was written) on a frame of the flicker:
+        # stop at once with that frame, no claim, nothing read again.
+        from android import account
+        binding_frame = np.zeros((1, 1, 3), np.uint8)
+        valid = {"binding": True}
+        self.identify.side_effect = lambda rt_: account.Binding(KEY, binding_frame)
+        original_mark = daily.PendingClaims.mark
+
+        def mark_then_focus_change(record, key):
+            original_mark(record, key)
+            valid["binding"] = False
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=[BLANK, "layer"])
+        CURRENT[:] = [game]
+        rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), diagnostic=Mock(),
+                             TOUCH_KEY_ATTEMPTS=3, action=game.click,
+                             _frame_still_valid=lambda frame: valid["binding"] or frame is not binding_frame)
+        rt.log = rt.logs.append
+        with queued(game, "settle", [score, lit, lit]), \
+                patch.object(daily.PendingClaims, "mark", mark_then_focus_change), \
+                patch.object(pages, "screen_now", side_effect=game.screen_now), \
+                patch.object(pages, "tap_shortcut", side_effect=game.shortcut), \
+                patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            self.assertFalse(daily.run(rt, daily.XINGHAI))
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}"])
+        self.assertIs(saved(rt)[0], score[1])
+        self.assertEqual(self.pending(), set())  # nothing went out: taken back
+
+    def test_a_layer_text_unread_is_waited_through_and_never_tapped_on(self):
+        layer_ = LAYER_SCREENS["xinghai"]
+        title_only, hint_only = unread(layer_, daily.LAYER_HINT), unread(layer_, daily.LAYER_TITLE)
+        for frames in ([title_only], [hint_only]):
+            self.assertTrue(daily.partial_layer(*frames[0], daily.XINGHAI))
+        self.assertFalse(daily.partial_layer(*layer_, daily.XINGHAI))  # both read: the layer itself
+        self.assertFalse(daily.partial_layer(*unread(LAYER_SCREENS["monthly"], daily.LAYER_HINT), daily.XINGHAI))
+        self.assertFalse(daily.partial_layer(*unread(layer_, daily.LAYER_HINT), daily.ZHAOXI))
+        for node, result in ((actions.MODAL_CLOSE, hit([929, 177, 36, 36])), (actions.QUIT_TITLE, None)):
+            changed = (lambda node_, override=None, node=node, result=result:
+                       result if node_ == node else title_only[2](node_, override))
+            self.assertFalse(daily.partial_layer(title_only[0], title_only[1], changed, daily.XINGHAI))
+        cases = {"deciding": ([layer_, hint_only, "layer"], ()), "confirming": ([layer_, layer_, title_only, "layer"], ()),
+                 "both": ([layer_, title_only, layer_, hint_only, "layer"], ()),
+                 "before the tap": ([title_only, hint_only, title_only, "layer"], ()),
+                 "after the tap": (["layer"], [hint_only, title_only, hint_only])}
+        for name, (after_claim, after_dismiss) in cases.items():
+            with self.subTest(case=name):
+                game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=after_claim,
+                            after_dismiss=after_dismiss)
+                result, rt = play(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "claim", "dismiss", "back", "back"])
+                self.assertIs(game.sources[2], layer_[1])
+        # Unread past the dismissal's wait: no blank tap, the claim's record kept, that frame saved; and past the
+        # claim's wait before any layer showed whole.
+        for after_claim, words in (([layer_] + [hint_only] * 40, "在点之前变了"), ([hint_only] * 40, "没有看到它变成已领取")):
+            with self.subTest(words=words):
+                game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=after_claim)
+                result, rt = play(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "claim"])
+                self.assertIs(saved(rt)[0], hint_only[1])
+                self.assertTrue(any(words in text for text in rt.logs), rt.logs)
+                self.assertEqual(self.pending(), {"xinghai:0"})
+        # Another screen (nothing of the layer over the tab) on a tap frame stops at once.
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE,
+                    after_claim=[layer_, hint_only, SHOP, "layer"])
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "claim"])
+        self.assertIs(saved(rt)[0], SHOP[1])
+
+    def test_the_page_unsettled_after_the_claim_is_waited_for_until_the_deadline(self):
+        # The claimed page with its score's digits read 「1OO」 on two frames (past TRANSITION_ALLOWANCE on the test
+        # clock, within AFTER_DISMISS_WAIT): waited for.
+        claimed = (XINGHAI_PREVIEW_PAGE[0], FRAMES["xinghai claimed preview"].copy(),
+                   page_recognizer("xinghai claimed preview", "1OO"))
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=["layer"],
+                    after_dismiss=[claimed] * 2)
+        result, rt = play(game)
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "claim", "dismiss", "back", "back"])
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=["layer"],
+                    after_dismiss=[claimed] * 40)
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "claim", "dismiss"])
+        self.assertIs(saved(rt)[0], claimed[1])
+        self.assertTrue(any("没有看到它变成已领取" in text for text in rt.logs), rt.logs)
+        self.assertEqual(self.pending(), {"xinghai:0"})
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=["layer"],
+                    after_dismiss=[claimed, claimed, SHOP])
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.XINGHAI}", "claim", "dismiss"])
+        self.assertIs(saved(rt)[0], SHOP[1])
+        # Such a frame starts the settling over: claimed, unsettled, claimed is not yet two settled frames.
+        game = Game(daily.XINGHAI, page=XINGHAI_LIT_PAGE, claimed=XINGHAI_PREVIEW_PAGE, after_claim=["layer"],
+                    after_dismiss=[XINGHAI_PREVIEW_PAGE, claimed, XINGHAI_PREVIEW_PAGE, SHOP])
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertIs(saved(rt)[0], SHOP[1])
+
+    def test_the_tab_unread_on_the_way_back_is_read_again(self):
+        zhaoxi = daily_page("zhaoxi none", 0)
+        flicker = unread(zhaoxi, daily.TAB_NODES[daily.ZHAOXI])  # no tab told
+        rest = [CALENDAR] * 4 + [HUD_SCREEN]
+        for frames in ([flicker, flicker] + [zhaoxi] * 3, [zhaoxi, flicker, zhaoxi, zhaoxi],
+                       [zhaoxi, zhaoxi, flicker, zhaoxi, zhaoxi], [flicker, zhaoxi, flicker, zhaoxi, zhaoxi]):
+            with self.subTest(frames=len(frames), first=frames[0] is zhaoxi):
+                rt = self.runtime()
+                with patch.object(pages, "screen_now", side_effect=frames + rest), \
+                        patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+                    self.assertTrue(daily.back_home(rt, daily.ZHAOXI))
+                self.assertEqual(rt.action.call_count, 2)
+                self.assertIs(rt.action.call_args_list[0].kwargs["source_frame"], zhaoxi[1])
+        # Unread past OPEN_WAIT on the first look or on a tap frame: no arrow, that frame kept.
+        for frames, raised in (([flicker] * 40, daily.Stop), ([zhaoxi] + [flicker] * 40, pages.FrameMismatch)):
+            with self.subTest(raised=raised.__name__):
+                rt = self.runtime()
+                with patch.object(pages, "screen_now", side_effect=frames), \
+                        patch("time.monotonic", side_effect=itertools.count(0, .5).__next__), \
+                        self.assertRaises(raised) as caught:
+                    daily.back_home(rt, daily.ZHAOXI)
+                error = caught.exception
+                self.assertIs(error.frames[0] if raised is daily.Stop else error.frame, flicker[1])
+                rt.action.assert_not_called()
+        # The other tab after a flicker stops at once (first look, or a tap frame).
+        xinghai = daily_page("xinghai", 0)
+        for frames in ([flicker, xinghai], [zhaoxi, flicker, xinghai], [zhaoxi, zhaoxi, xinghai]):
+            with self.subTest(other_at=len(frames)):
+                rt = self.runtime()
+                with patch.object(pages, "screen_now", side_effect=frames + [zhaoxi] * 10 + rest), \
+                        patch("time.monotonic", side_effect=itertools.count(0, .5).__next__), \
+                        self.assertRaises((daily.Stop, pages.FrameMismatch)) as caught:
+                    daily.back_home(rt, daily.ZHAOXI)
+                error = caught.exception
+                self.assertIs(error.frames[0] if isinstance(error, daily.Stop) else error.frame, xinghai[1])
+                rt.action.assert_not_called()
+        # Frames voided by focus changes spend the attempts: no endless look, no arrow.
+        rt = self.runtime(valid=False)
+        with patch.object(pages, "screen_now", side_effect=[zhaoxi] * 10), \
+                patch("time.monotonic", side_effect=itertools.count(0, .5).__next__), \
+                self.assertRaises(daily.Stop) as caught:
+            daily.back_home(rt, daily.ZHAOXI)
+        self.assertIn("返回次数用完了", str(caught.exception))
+        rt.action.assert_not_called()
 
 
 class EntryTests(unittest.TestCase):

@@ -33,6 +33,14 @@ it by its back arrow and starts as from the HUD; any other start that is not the
 first frame included. On the HUD the account is told (account.identify) before the shortcut, so that a claim sent but
 never seen to land is not sent again on a later run (PENDING_NAME). The 旅行任务 claim before it was seen to land (the button read off on the live frames; no
 frame of that state is saved).
+
+A frame of the expected state whose needed text OCR did not read (a scene particle beside it: the whole-preset client
+run 5, 2026-12-07, read the redeem row's 使用 as 「使用.」) is not settled yet, never a wrong screen. The tab, claim and
+dismissal taps are decided again on fresh frames within their own wait (pages.until_settled; both tap frames still need
+the whole expected state), the waits read the page not settled until their deadline, the first look at a tab reads a
+button not drawn yet again (and "nothing to claim" only from two frames SETTLE_SECONDS apart), and the layer with one of
+its texts unread (partial_layer) is waited through, never tapped. Another page, a popup, another tab, a button face
+that is neither gold nor off where a claim is checked, a guard refusal and the 「重复登录提醒」 stop at once.
 """
 from __future__ import annotations
 
@@ -234,6 +242,22 @@ def layer_text(recognize) -> bool:
     return False
 
 
+def partial_layer(screen, recognize) -> bool:
+    """The reward layer over the 奇迹之旅 page with only one of its two texts read on this frame (OCR flicker): no page,
+    HUD, modal or quit dialog recognised (those checks ran), both of the page's landmarks beneath the dim
+    (LAYER_OVER_MONTHLY) found, exactly one of LAYER_TITLE and LAYER_HINT read. Not settled yet: waited through, never
+    tapped on (is_reward_layer needs both texts)."""
+    if screen is None or screen.kind != "unknown":
+        return False
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return False
+    if not all(actions._hit(recognize(node)) for node in LAYER_OVER_MONTHLY):
+        return False
+    return actions._hit(recognize(LAYER_TITLE)) != actions._hit(recognize(LAYER_HINT))
+
+
 def classify(rt, screen, frame, recognize):
     """``(kind, view)`` for one frame: "view" (the settled 奇迹之旅 page, ``view`` set), "unsettled" (the 奇迹之旅 page
     not settled on one tab with its content), "layer" (the reward layer over that page), "invalid" (voided by a focus
@@ -274,10 +298,12 @@ class Stop(Exception):
 
 def wait_state(rt, what, done, source):
     """Poll fresh frames until ``done(kind, view)`` holds and return that view. Frames for which ``source(screen,
-    kind, view)`` holds (the state being left) are waited through up to OPEN_WAIT; a frame on which nothing is
-    recognised yet (pages.nothing_recognised) or the 奇迹之旅 page between tabs only within TRANSITION_ALLOWANCE; any other
-    frame (another page, the quit title, an unknown popup's close mark, a reward layer's text, ...), or the time
-    running out, saves that frame and stops. None when the run stopped."""
+    kind, view)`` holds (the state being left) are waited through up to OPEN_WAIT, and so are frames of the 奇迹之旅
+    page not settled on one tab ("unsettled": between tabs, or a tab label or its content marker not read on that
+    frame, e.g. OCR flicker beside a scene particle: client run 5, 2026-12-07); a frame on which nothing is recognised
+    yet (pages.nothing_recognised) only within TRANSITION_ALLOWANCE; any other frame (another page, the quit title, an
+    unknown popup's close mark, a reward layer's text, ...), or the time running out, saves that frame and stops. None
+    when the run stopped."""
     start = time.monotonic()
     while not rt.stopped:
         kind, view, frame, screen, recognize = look(rt)
@@ -287,9 +313,9 @@ def wait_state(rt, what, done, source):
             if done(kind, view):
                 return view
             elapsed = time.monotonic() - start
-            transition = kind == "unsettled" or (kind == "other" and pages.nothing_recognised(screen, recognize)
-                                                 and not layer_text(recognize))
-            if not (source(screen, kind, view) or (transition and elapsed <= TRANSITION_ALLOWANCE)):
+            transition = kind == "other" and pages.nothing_recognised(screen, recognize) and not layer_text(recognize)
+            if not (source(screen, kind, view) or kind == "unsettled"
+                    or (transition and elapsed <= TRANSITION_ALLOWANCE)):
                 raise Stop(f"{what}时出现了不该出现的画面", [frame])
             if elapsed >= OPEN_WAIT:
                 raise Stop(f"{what}超时", [frame])
@@ -307,7 +333,12 @@ def open_tab(rt, tab) -> bool:
     if view.tab == tab:
         return True
     source = view.tab
-    if not pages.tap_on_page(rt, TITLE, TAB_NODES[tab], accept=expected(source), retry=False):
+    # The page still on the source tab (or not settled on one) with the label or the view not read on a tap frame is
+    # not settled yet: decided again within OPEN_WAIT. The other tab already selected, or another screen, stops.
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, TITLE, TAB_NODES[tab], accept=expected(source),
+                                                             retry=False),
+                               lambda s, f, r: pages.is_page(s, TITLE)
+                               and ((v := read_view(f, r)) is None or v.tab == source), OPEN_WAIT):
         return False
     view = wait_state(rt, f"切换到「{TAB_NAMES[tab]}」", lambda kind, v: kind == "view" and v.tab == tab,
                       lambda screen, kind, v: kind == "view" and v.tab == source)
@@ -334,7 +365,11 @@ def dismiss_layer(rt, tab=None) -> bool:
     marker.set()  # before the tap: a record that cannot be written sends nothing (RecordError)
     before = sent_inputs()
     try:
-        sent = pages.tap_on_layer(rt, "奇迹之旅页面上的「恭喜获得」奖励层", is_reward_layer, DISMISS_POINT)
+        # A tap frame of the layer over the page with one of its texts not read yet is decided again within
+        # AFTER_DISMISS_WAIT (partial_layer); any other refusing frame decides below at once.
+        sent = pages.until_settled(rt, lambda: pages.tap_on_layer(rt, "奇迹之旅页面上的「恭喜获得」奖励层", is_reward_layer,
+                                                                  DISMISS_POINT),
+                                   lambda s, f, r: partial_layer(s, r), AFTER_DISMISS_WAIT)
     except pages.LayerMismatch as mismatch:
         take_back_if_unsent(before, marker.clear)
         if rt.stopped:
@@ -362,18 +397,25 @@ def bound(rt, pending, name, frame=None):
 def claim(rt, tab, pending) -> bool:
     """Claim on the selected ``tab`` when 一键领取 is gold and no claim of it is pending in ``pending`` (PendingClaims:
     recorded before the tap, cleared once the button is seen off). True when there was nothing to claim or the claim
-    was seen to land (the same tab, settled, button off)."""
+    was seen to land (the same tab, settled, button off).
+
+    The first look (first_look) reads the page again within OPEN_WAIT while it is not settled or the button's face is
+    unknown on this tab, and takes "nothing to claim" only from two frames SETTLE_SECONDS apart."""
     name = TAB_NAMES[tab]
-    kind, view, frame, _screen, _recognize = look(rt)
-    if kind is None:
+    looked = first_look(rt, tab)
+    if looked is None:
         return False
+    kind, view, frame, settled = looked
     if kind != "view" or view.tab != tab:
         raise Stop(f"「{name}」页签没有停稳，认不出页面", [frame])
-    if view.button == "none":
+    if view.button == "none" and settled:
         bound(rt, pending, name, frame)  # seen off for the account told at the start, else kept
         pending.clear(tab)
         rt.log(f"{name}没有可领取的奖励。")
         return True
+    if view.button == "none":
+        raise Stop(f"「{name}」页签的「一键领取」按钮一直没有停稳（没能在相隔 {SETTLE_SECONDS:g} 秒的两张截图上"
+                   "都读到没有可领取的奖励）", [frame])
     if view.button != "enabled":
         raise Stop(f"「{name}」页签的「一键领取」按钮状态认不出（金色占比 {view.gold}）", [frame])
     if tab in pending.tabs():
@@ -386,8 +428,14 @@ def claim(rt, tab, pending) -> bool:
     gold = expected(tab, "enabled")
     before = sent_inputs()
     try:
-        sent = pages.tap_on_page(rt, TITLE, CLAIM_ALL, retry=False,
-                                 accept=lambda frame_, recognize_: pending.binding.valid(rt) and gold(frame_, recognize_))
+        # A tap frame of the page with the face still gold, on this tab or not settled on one, whose label or view is
+        # not read (OCR flicker) is decided again within OPEN_WAIT; a face that is not gold (off: claimed elsewhere),
+        # the other tab, another screen or a void account binding stops at once.
+        sent = pages.until_settled(
+            rt, lambda: pages.tap_on_page(rt, TITLE, CLAIM_ALL, retry=False, accept=lambda frame_, recognize_:
+                                          pending.binding.valid(rt) and gold(frame_, recognize_)),
+            lambda s, f, r: pages.is_page(s, TITLE) and pending.binding.valid(rt) and button_gold(f) >= ENABLED_GOLD
+            and ((v := read_view(f, r)) is None or v.tab == tab), OPEN_WAIT)
     except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
         take_back_if_unsent(before, lambda: pending.clear(tab))
         raise
@@ -396,11 +444,14 @@ def claim(rt, tab, pending) -> bool:
         return False
     # Every frame after the tap must be this tab's view with the button still gold (the claim has not shown yet) or
     # off (success once that holds on fresh frames at least SETTLE_SECONDS apart with nothing else between), or the
-    # reward layer over the page (one dismissal tap, no more). The first frame that is none of these stops the task
-    # there, with nothing more sent.
+    # reward layer over the page (one dismissal tap, no more). Frames not settled yet are waited through until the
+    # deadline, without any tap, and start the settling over: the page not settled on a tab, a frame on which nothing
+    # is recognised (no layer text either), the layer with one of its texts unread (partial_layer). The first frame
+    # that is none of these stops the task there, with nothing more sent; so does a button face that is neither gold
+    # nor off on this tab (the documented contract: an unseen face is never success).
     deadline, settled_at, settled_frames, dismissed, kind = time.monotonic() + CLAIM_WAIT, None, 0, False, None
     while not rt.stopped and time.monotonic() < deadline:
-        kind, view, frame, _screen, _recognize = look(rt)
+        kind, view, frame, screen, recognize = look(rt)
         if kind is None:
             return False
         if kind == "view" and view.tab == tab and view.button == "none":
@@ -423,6 +474,10 @@ def claim(rt, tab, pending) -> bool:
                     return False
                 deadline = max(deadline, time.monotonic() + AFTER_DISMISS_WAIT)
                 continue
+        elif kind == "unsettled" or (kind == "other" and (
+                (pages.nothing_recognised(screen, recognize) and not layer_text(recognize))
+                or partial_layer(screen, recognize))):
+            settled_at, settled_frames = None, 0  # not settled yet: waited for until the deadline
         elif kind != "invalid":  # a frame voided by a focus change shows nothing either way
             what = (f"按钮状态认不出（金色占比 {view.gold}）" if kind == "view" and view.tab == tab
                     else "认不出的画面（不是这个页签，也不是奇迹之旅上的奖励层）")
@@ -433,6 +488,36 @@ def claim(rt, tab, pending) -> bool:
     if kind == "layer" and dismissed:
         raise Stop(f"领取「{name}」后的「恭喜获得」奖励层点了一次空白处仍然没有关闭", [frame])
     raise Stop(f"领取「{name}」之后没有回到「一键领取」已熄灭的页签", [frame])
+
+
+def first_look(rt, tab):
+    """``(kind, view, frame, settled)`` of the first look at ``tab`` before its claim: fresh frames are read again within
+    OPEN_WAIT while the page is not settled on a tab ("unsettled") or shows ``tab`` with a button face that is unknown
+    (not drawn yet, or its label not read beside a gold face), and while it shows ``tab`` with the button off until that
+    is read on two frames at least SETTLE_SECONDS apart (``settled`` True; from the end of the first one's reading to
+    the request of the later one): a page whose button is not drawn yet must not read as nothing to claim. Any other
+    frame (the button gold, another tab, another screen) ends the look at once, as does the time running out (the last
+    frame, ``settled`` False). None when the run stopped."""
+    start, none_since = time.monotonic(), None
+    while True:
+        requested = time.monotonic()
+        kind, view, frame, _screen, _recognize = look(rt)
+        if kind is None:
+            return None
+        on_tab = kind == "view" and view.tab == tab
+        if on_tab and view.button == "none":
+            if none_since is None:
+                none_since = time.monotonic()  # the end of this frame's reading
+            elif requested - none_since >= SETTLE_SECONDS:
+                return kind, view, frame, True
+        elif kind == "unsettled" or (on_tab and view.button == "unknown"):
+            none_since = None  # not settled: the off face must be read again on two frames
+        elif kind != "invalid":
+            return kind, view, frame, False
+        if time.monotonic() - start >= OPEN_WAIT:
+            return kind, view, frame, False
+        if not rt.pause(.4):
+            return None
 
 
 def open_page(rt):
@@ -447,9 +532,15 @@ def open_page(rt):
     (account.identify, nothing sent; one that cannot be told stops before any input) and its record read, then the
     strict shortcut tap and the page."""
     from android import account
-    kind, _view, frame, screen, recognize = look(rt)
-    if kind is None:
-        return None
+    start = time.monotonic()
+    while True:  # the layer with one of its texts not read yet is read again within OPEN_WAIT (partial_layer)
+        kind, _view, frame, screen, recognize = look(rt)
+        if kind is None:
+            return None
+        if not (kind == "other" and partial_layer(screen, recognize) and time.monotonic() - start < OPEN_WAIT):
+            break
+        if not rt.pause(.4):
+            return None
     marker, first = LayerTapMarker(data_root()), (screen, frame, recognize)
     if kind == "layer":
         if marker.is_set():

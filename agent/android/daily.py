@@ -57,6 +57,12 @@ score cannot be read (shown_tab does not need the score); a frame showing the ta
 in its column ("mixed", classify) makes settling start over and stops after a claim. Every back arrow (the way back and the start's) is also
 guarded by DAILY_WORDS on both tap frames, and a start that left 每日灵感 may only go on to 奇想日历 and the HUD.
 
+A frame of the expected page whose needed text OCR did not read (a scene particle beside it: client run 5,
+2026-12-07, on the redeem row) is not settled yet, never a wrong screen: the card, tab, claim, dismissal and back arrow
+taps are decided again on fresh frames within their own wait (pages.until_settled; both tap frames still need the whole
+state), and the waits read 每日灵感 not settled, or the layer with one of its texts unread (partial_layer), until their
+deadline. Another page, a popup, another tab, a mixed column or a reading other than the one decided on stop at once.
+
 A claim sent and not yet seen to land survives a stop (PENDING_NAME per game account, claim_records): a circle found
 lit while its claim is pending is not tapped again (review p7-daily-r1, 1).
 """
@@ -445,6 +451,18 @@ def blank_at_dismiss(recognize) -> bool:
     return not any(len(str(getattr(row, "text", "") or "").strip()) >= 2 for row in rows if row is not None)
 
 
+def partial_layer(screen, frame, recognize, mode) -> bool:
+    """A frame of the 「恭喜获得」 layer over ``mode``'s tab (layer_over_tab) on which only one of its two texts is
+    read (OCR flicker): no page, HUD, modal or quit dialog recognised. Waited through, never tapped on."""
+    if screen is None or screen.kind != "unknown" or not layer_over_tab(frame, mode):
+        return False
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return False
+    return actions._hit(recognize(LAYER_TITLE)) != actions._hit(recognize(LAYER_HINT))
+
+
 def titled(screen, title) -> bool:
     """A page whose OCR'd title is ``title``, whitespace aside (actions.same_title: 「奇想 日历」 is 奇想日历; review
     p7-daily-r3). Every title comparison of this task goes through it or same_title."""
@@ -512,10 +530,11 @@ class Stop(Exception):
 
 def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False, mixed=False):
     """Poll fresh frames until ``done(kind, view)`` holds; returns that view (or True when it has none). Frames for
-    which ``source(screen, kind, view)`` holds are waited through up to ``seconds``; a frame on which nothing is
-    recognised yet or 每日灵感 not settled only within TRANSITION_ALLOWANCE; with ``fade``, so is a page fading in
-    (pages.fading), and with ``mixed`` a "mixed" frame (classify: waits for a page opening or a tab switch); any other
-    frame, or the time running out, saves that frame and stops. None when the run stopped."""
+    which ``source(screen, kind, view)`` holds are waited through up to ``seconds``, and so are frames of 每日灵感 not
+    settled ("unsettled": the page titled exactly so with some of its reading not read yet, e.g. OCR flicker on the
+    score or a tab label); a frame on which nothing is recognised yet only within TRANSITION_ALLOWANCE; with ``fade``,
+    so is a page fading in (pages.fading), and with ``mixed`` a "mixed" frame (classify: waits for a page opening or a
+    tab switch); any other frame, or the time running out, saves that frame and stops. None when the run stopped."""
     start = time.monotonic()
     while not rt.stopped:
         kind, view, frame, screen, recognize = look(rt)
@@ -525,9 +544,10 @@ def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False, mixed=Fals
             if done(kind, view):
                 return view if view is not None else True
             elapsed = time.monotonic() - start
-            transition = kind == "unsettled" or (mixed and kind == "mixed") or (kind == "other" and (
+            transition = (mixed and kind == "mixed") or (kind == "other" and (
                 pages.nothing_recognised(screen, recognize) or (fade and pages.fading(screen, recognize))))
-            if not (source(screen, kind, view) or (transition and elapsed <= TRANSITION_ALLOWANCE)):
+            if not (source(screen, kind, view) or kind == "unsettled"
+                    or (transition and elapsed <= TRANSITION_ALLOWANCE)):
                 raise Stop(f"{what}时出现了不该出现的画面", [frame])
             if elapsed >= seconds:
                 raise Stop(f"{what}超时", [frame])
@@ -550,8 +570,11 @@ def open_page(rt, mode) -> bool:
     if wait_state(rt, "打开奇想日历", lambda kind, v: kind == "calendar",
                   lambda screen, kind, v: screen is not None and screen.kind == "hud") is None:
         return False
-    if not pages.tap_on_page(rt, CALENDAR, CARD_NODES[mode], accept=guarded_accept(CARD_NODES[mode]), retry=False,
-                             exact=True):
+    # The calendar with the card's label not read yet is not settled: read again within OPEN_WAIT.
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, CALENDAR, CARD_NODES[mode],
+                                                             accept=guarded_accept(CARD_NODES[mode]), retry=False,
+                                                             exact=True),
+                               lambda s, f, r: titled(s, CALENDAR), OPEN_WAIT):
         return False
     # Game 3.0: ~0.6 s after the card tap 每日灵感 may still be fading in (its arrow dimmed; device session 2).
     return wait_state(rt, f"打开{NAMES[mode]}", lambda kind, v: kind == "view",
@@ -572,8 +595,12 @@ def open_tab(rt, mode) -> bool:
     def on_source(frame, recognize):  # the score must agree with the circles too (Codex refit review round 1, 3)
         current = read_view(frame, recognize)
         return current is not None and current.tab == source and current.consistent()
-    if not pages.tap_on_page(rt, TITLE, TAB_NODES[mode], accept=guarded_accept(TAB_NODES[mode], on_source),
-                             retry=False, exact=True):
+    # 每日灵感 still on the source tab (or no tab read) with its label or reading not read: read again.
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, TITLE, TAB_NODES[mode],
+                                                             accept=guarded_accept(TAB_NODES[mode], on_source),
+                                                             retry=False, exact=True),
+                               lambda s, f, r: titled(s, TITLE) and not mixed_column(f, r)
+                               and shown_tab(f, r) in (None, source), OPEN_WAIT):
         return False
     return wait_state(rt, f"切换到「{NAMES[mode]}」", lambda kind, v: kind == "view" and v.tab == mode,
                       lambda screen, kind, v: kind == "view" and v.tab == source, mixed=True) is not None \
@@ -622,11 +649,15 @@ def dismiss_layer(rt, mode, expected):
     "gone" (nothing was
     sent); anything else, a reward layer over anything else among them, saves it and stops. False when the run
     stopped."""
+    def tap():
+        return pages.tap_on_layer(rt, f"「{NAMES[mode]}」上的「恭喜获得」奖励层",
+                                  lambda screen, recognize: is_reward_layer(screen, recognize)
+                                  and blank_at_dismiss(recognize), DISMISS_POINT,
+                                  verify=lambda frame: layer_over_tab(frame, mode))
     try:
-        return "tapped" if pages.tap_on_layer(rt, f"「{NAMES[mode]}」上的「恭喜获得」奖励层",
-                                              lambda screen, recognize: is_reward_layer(screen, recognize)
-                                              and blank_at_dismiss(recognize), DISMISS_POINT,
-                                              verify=lambda frame: layer_over_tab(frame, mode)) else False
+        # A layer frame over this tab with one of its two texts not read yet: read again (partial_layer).
+        return "tapped" if pages.until_settled(rt, tap, lambda s, f, r: partial_layer(s, f, r, mode),
+                                               AFTER_DISMISS_WAIT) else False
     except pages.LayerMismatch as mismatch:
         if rt.stopped:
             return False
@@ -669,8 +700,20 @@ def claim(rt, mode, index, before, pending):
     pending.mark(key)  # before the tap: a record that cannot be written sends nothing (RecordError)
     before_inputs = sent_inputs()
     try:
-        sent = pages.tap_on_page(rt, TITLE, CIRCLE_LIT, override=roi, retry=False, exact=True, accept=guarded_accept(
-            CIRCLE_LIT, lambda frame_, recognize_: pending.binding.valid(rt) and same(frame_, recognize_), roi))
+        # 每日灵感 on this tab whose reading is not read yet (OCR flicker on the score or the tab), or reading exactly
+        # ``before`` with the lit face's colour match missed (a particle over the circle), is not settled: read again
+        # within OPEN_WAIT (client run 5, 2026-12-07). A reading that differs from ``before`` (a claim from another
+        # client), another tab, a mixed column or a void account binding still stops at once.
+        def unsettled(s, f, r):
+            if not (titled(s, TITLE) and pending.binding.valid(rt)):
+                return False
+            current = read_view(f, r)
+            return current == before if current is not None else \
+                not mixed_column(f, r) and shown_tab(f, r) in (None, mode)
+        sent = pages.until_settled(rt, lambda: pages.tap_on_page(
+            rt, TITLE, CIRCLE_LIT, override=roi, retry=False, exact=True, accept=guarded_accept(
+                CIRCLE_LIT, lambda frame_, recognize_: pending.binding.valid(rt) and same(frame_, recognize_), roi)),
+            unsettled, OPEN_WAIT)
     except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
         take_back_if_unsent(before_inputs, lambda: pending.clear(key))
         raise
@@ -718,8 +761,10 @@ def claim(rt, mode, index, before, pending):
                 continue
         elif kind == "unsettled" and shown_tab(frame, recognize) not in (None, mode):
             raise Stop(f"领取{what}之后每日灵感显示的是另一个页签（积分读不出）", [frame])
-        elif kind == "invalid" or ((kind == "unsettled" or (kind == "other" and pages.nothing_recognised(
-                screen, recognize))) and time.monotonic() - marked <= TRANSITION_ALLOWANCE):
+        elif kind == "unsettled" or (kind == "other" and partial_layer(screen, frame, recognize, mode)):
+            settled_at, settled_frames = None, 0  # not settled (some reading or a layer text unread): until deadline
+        elif kind == "invalid" or (kind == "other" and pages.nothing_recognised(screen, recognize)
+                                   and time.monotonic() - marked <= TRANSITION_ALLOWANCE):
             pass
         else:
             shown = (f"积分 {view.score_text()}；{view.describe()}" if kind == "view" else
@@ -779,11 +824,22 @@ def back_home(rt, mode, attempts: int = 3) -> bool:
 
     def on_tab(frame_, recognize_):
         return on_own_column(frame_, recognize_, mode)
+    def unsettled(screen_, frame_, recognize_):  # 每日灵感 with no tab (or this tab's column) read yet
+        return titled(screen_, TITLE) and not mixed_column(frame_, recognize_) \
+            and shown_tab(frame_, recognize_) in (None, mode)
     for _ in range(attempts):
-        screen, frame, _recognize = pages.screen_now(rt)
-        if frame is None:
-            return False
-        if not rt._frame_still_valid(frame):
+        start = time.monotonic()
+        while True:  # the first look: 每日灵感 not settled on this tab is read again within OPEN_WAIT
+            screen, frame, _recognize = pages.screen_now(rt)
+            if frame is None:
+                return False
+            if not (rt._frame_still_valid(frame) and titled(screen, TITLE)
+                    and not on_own_column(frame, _recognize, mode) and unsettled(screen, frame, _recognize)
+                    and time.monotonic() - start < OPEN_WAIT):
+                break
+            if not rt.pause(.4):
+                return False
+        if not rt._frame_still_valid(frame):  # a focus change: this attempt is spent (never an endless look)
             continue
         if screen.kind == "hud":
             return True
@@ -792,8 +848,10 @@ def back_home(rt, mode, attempts: int = 3) -> bool:
         title, daily_page = screen.title, titled(screen, TITLE)
         if daily_page and not on_own_column(frame, _recognize, mode):
             raise Stop(f"回大世界时每日灵感不在「{NAMES[mode]}」页签上", [frame])
-        if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True,
-                                 accept=guarded_accept(actions.BACK_ARROW, on_tab if daily_page else None)):
+        if not pages.until_settled(rt, lambda: pages.tap_on_page(
+                rt, title, actions.BACK_ARROW, retry=False, exact=True,
+                accept=guarded_accept(actions.BACK_ARROW, on_tab if daily_page else None)),
+                unsettled if daily_page else (lambda s, f, r: False), OPEN_WAIT):
             return False
         state, frame, after = left_page(rt, mode, title)
         if state is None:
