@@ -175,14 +175,14 @@ BAND = (-100, 28, 200, 58)
 PILL = (-80, -85, 160, 65)
 LIMIT = (-20, -190, 150, 80)
 LIMIT_TEXT = re.compile(r"本周限购\s*(\d+)\s*/\s*(\d+)")
-# Game 3.0, 2026-12-07 05:10 (the first claimable card seen on the phone, 虹迹赠礼, one frame): besides 「免费」 the
-# band reads one low-score glyph at the card's bottom-right corner (an icon only the claimable card showed: 「天」 at
-# [1162,618,52,40] beside 「免费」 at [1091,617,57,31]; the paid cards' corners there match it at 0.01-0.02), and the
-# weekly counter reads 「本周限购1/」 with its denominator cut (a raw candidate only, so no hit of WEEKLY_LIMIT).
-# band_text leaves one such glyph out (corner_glyph: one CJK character, no price character, wholly right of the only
-# 「免费」 by CORNER_GAP and on its row); a counter cut so (COUNTER_CUT, read exactly once among the raw candidates
-# when no whole counter is read) gives (n, None), and n above WEEKLY_MAX reads as impossible. Every other band text
-# still makes the card not free; claiming still needs the whole 商品详情 with 「免费」 and 「合计0」.
+# Game 3.0, 2026-12-07 05:10 (the first claimable card seen on the phone, 虹迹赠礼 in the last row's fifth column,
+# two runs' frames): its band reaches under the 回到顶部 floating button, whose icon the band's OCR reads as one
+# low-score glyph (「天」 at [1162,618,52,40] beside 「免费」 at [1091,617,57,31]; inside TOP_BUTTON), and the weekly
+# counter reads 「本周限购1/」 with its denominator cut (a raw candidate only, so no hit of WEEKLY_LIMIT).
+# band_text leaves one such glyph out (corner_glyph: one CJK character, no price character, wholly inside TOP_BUTTON,
+# right of the only 「免费」 by CORNER_GAP and on its row); a counter cut so (COUNTER_CUT, read exactly once among the
+# raw candidates when no whole counter is read) gives (n, None), and n above WEEKLY_MAX reads as impossible. Every
+# other band text still makes the card not free; claiming still needs the whole 商品详情 with 「免费」 and 「合计0」.
 CORNER_GAP = 8
 PRICE_CHARS = re.compile(r"[\d¥￥$元币钻券折购买]")
 COUNTER_CUT = re.compile(r"本周限购(\d+)/")
@@ -654,7 +654,9 @@ def corner_glyph(row, free_box) -> bool:
     """The claimable card's corner icon as OCR reads it in the band (see CORNER_GAP)."""
     text, (x, y, w, h) = row
     fx, fy, fw, fh = free_box
+    bx, by, bw, bh = TOP_BUTTON
     return (len(text) == 1 and bool(re.match(r"[\u4e00-\u9fff]", text)) and not PRICE_CHARS.search(text)
+            and bx <= x and x + w <= bx + bw and by <= y and y + h <= by + bh
             and x >= fx + fw + CORNER_GAP and abs((y + h / 2) - (fy + fh / 2)) <= max(h, fh) / 2)
 
 
@@ -1204,11 +1206,51 @@ def card_box(recognize, name):
     return boxes[0] if len(boxes) == 1 else None
 
 
+# Where a card is tapped (2026-12-07 05:15: 虹迹赠礼's title middle lay inside both the 回到顶部 zone and the zone of
+# the paid card beside it, whose price read 「¥298￥396+」, 138 px wide): the point nearest the title's middle that
+# clears every zone, inside upstream's own card click box (daily/shop.py card_click_box: from CARD_AIM_ABOVE above the
+# title's top through the title, the card's art above it), at least CARD_AIM_INSET from its edges and CARD_AIM_CLEAR
+# outside every zone, on a CARD_AIM_STEP grid. The zones themselves are unchanged (price_zones' rule: each price box BAND_HALF_WIDTH beyond both of its
+# edges, and 回到顶部, grown by the margin).
+CARD_AIM_INSET, CARD_AIM_STEP, CARD_AIM_ABOVE, CARD_AIM_CLEAR = 6, 2, 55, 6
+
+
+def card_zones(recognize, box):
+    """The no-touch zones for a tap on the card titled at ``box``: 回到顶部 and every price row but the card's own
+    「免费」, as price_zones bands them; None when the price check could not run."""
+    prices = recognize(PRICE_GUARD)
+    if prices is None:
+        return None
+    zones = [_grow(list(TOP_BUTTON), MARGIN)]
+    for text, (px, py, pw, ph) in _rows(prices):
+        if own_band_row(text, [px, py, pw, ph], box):
+            continue
+        left, right = px - BAND_HALF_WIDTH, px + pw + BAND_HALF_WIDTH
+        zones.append(_grow([left, py - 8, right - left, ph + 16], MARGIN))
+    return zones
+
+
+def card_point(box, zones):
+    """The tap point for the card titled at ``box`` (see CARD_AIM_ABOVE), or None when no point of that box clears
+    every zone and lies in the list right of the rail and above the bottom-left corner."""
+    x, y, w, h = box
+    x0, y0 = touch_point(box)
+    left, right = x + CARD_AIM_INSET, x + w - 1 - CARD_AIM_INSET
+    top, bottom = y - CARD_AIM_ABOVE + CARD_AIM_INSET, y + h - 1 - CARD_AIM_INSET
+    points = [(px, py) for px in range(left, right + 1, CARD_AIM_STEP) for py in range(top, bottom + 1, CARD_AIM_STEP)]
+    points.append((x0, y0))
+    for px, py in sorted(set(points), key=lambda p: ((p[0] - x0) ** 2 + (p[1] - y0) ** 2, -p[1], p[0])):
+        if CARD_TAP_LEFT <= px and LIST_TOP < py <= CARD_TAP_BOTTOM and \
+                not any(_overlaps([px, py, 1, 1], _grow(list(zone), CARD_AIM_CLEAR)) for zone in zones):
+            return [px, py]
+    return None
+
+
 def card_ready(rt, name, told):
     """tap_on_page's ``accept`` for the tap on a claimable card, on both tap frames: the 商城 page on 甄选礼包, the
-    card read whole and claimable (read_card), its title read exactly once, the tap point (its title's middle) in the
-    list right of the rail and above the bottom-left corner and clear of every price zone but the card's own 「免费」
-    band, and the account told at the start still holding. Opening the card claims nothing: 商品详情 asks for 确认."""
+    card read whole and claimable (read_card), its title read exactly once, a tap point on it (card_point: in the list
+    right of the rail and above the bottom-left corner, clear of every price zone but the card's own 「免费」 band),
+    and the account told at the start still holding. Opening the card claims nothing: 商品详情 asks for 确认."""
     def accept(frame, recognize):
         box = card_box(recognize, name)
         if box is None or not on_gifts(frame, recognize) or not bound(rt, told):
@@ -1216,20 +1258,17 @@ def card_ready(rt, name, told):
         card = read_card(recognize, name, box)
         if card is None or card.state != "claimable":
             return False
-        x, y = touch_point(box)
-        if not (CARD_TAP_LEFT <= x and LIST_TOP < y <= CARD_TAP_BOTTOM):
-            return False
-        prices = recognize(PRICE_GUARD)
-        if prices is None:
-            return False
-        zones = [_grow(list(TOP_BUTTON), MARGIN)]
-        for text, (px, py, pw, ph) in _rows(prices):
-            if own_band_row(text, [px, py, pw, ph], box):
-                continue
-            left, right = px - BAND_HALF_WIDTH, px + pw + BAND_HALF_WIDTH
-            zones.append(_grow([left, py - 8, right - left, ph + 16], MARGIN))
-        return not any(_overlaps([x, y, 1, 1], zone) for zone in zones)
+        zones = card_zones(recognize, box)
+        return zones is not None and card_point(box, zones) is not None
     return accept
+
+
+def card_aim(name):
+    """tap_on_page's ``aim`` for the card tap: card_point on that frame's reading of the title (None: refuse)."""
+    def aim(_frame, recognize, box):
+        zones = card_zones(recognize, box)
+        return card_point(box, zones) if zones is not None else None
+    return aim
 
 
 def wait_detail(rt, name):
@@ -1347,7 +1386,7 @@ def claim_gift(rt, frame, name, told):
                    "请在游戏里手动领取一次，之后会自动恢复", [frame])
     try:
         if not pages.tap_on_page(rt, TITLE, GIFT_TITLE, override={"expected": f"^{re.escape(name)}$"},
-                                 accept=card_ready(rt, name, told), retry=False, exact=True):
+                                 accept=card_ready(rt, name, told), retry=False, exact=True, aim=card_aim(name)):
             return None
     except pages.FrameMismatch as error:
         raise Stop(f"打开「{name}」时：{error}", [error.frame]) from error

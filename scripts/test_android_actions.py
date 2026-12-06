@@ -907,6 +907,43 @@ class StopRt(FrameRt):
         self.logs.append(text)
 
 
+class AimTests(unittest.TestCase):
+    """tap_on_page's ``aim`` (lead 32, the weekly gift card's tap point): the point inside the target found on each tap
+    frame; both must exist and agree within actions.CONFIRM_TOLERANCE; the tap goes to the confirming frame's."""
+
+    def run_tap(self, aims, retry=False):
+        page = Scripted(arrow=True)
+        rt, seen = StopRt([page]), []
+
+        def aim(frame, recognize, box):
+            seen.append(list(box))
+            return aims[min(len(seen) - 1, len(aims) - 1)]
+        return rt, seen, (lambda: pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=retry, aim=aim))
+
+    def test_the_tap_goes_to_the_confirming_frames_point(self):
+        rt, seen, tap = self.run_tap([[50, 40], [52, 41]])
+        self.assertTrue(tap())
+        self.assertEqual(rt.clicks, [("Click", [52, 41, 1, 1])])
+        self.assertEqual(seen, [[37, 22, 40, 40], [37, 22, 40, 40]])  # each frame's own box of the target
+
+    def test_without_aim_the_box_is_tapped_as_before(self):
+        rt = StopRt([Scripted(arrow=True)])
+        self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False))
+        self.assertEqual(rt.clicks, [("Click", [37, 22, 40, 40])])
+
+    def test_no_point_or_points_apart_send_nothing(self):
+        far = actions.CONFIRM_TOLERANCE + 2
+        for case, aims in (("none on the deciding frame", [None, [50, 40]]),
+                           ("none on the confirming frame", [[50, 40], None]),
+                           ("points apart", [[50, 40], [50 + far, 40]])):
+            for retry in (False, True):
+                with self.subTest(case=case, retry=retry):
+                    rt, _seen, tap = self.run_tap(aims * 8, retry=retry)  # each attempt decides and confirms so
+                    with self.assertRaises(pages.FrameMismatch):
+                        tap()
+                    self.assertEqual(rt.clicks, [])
+
+
 def duplicate(**options):
     """The game's 「重复登录提醒」 over a screen (device session 3f: over the dimmed 商城 page), with its ✕ where the modal
     close mark matched on that frame."""

@@ -399,7 +399,8 @@ def _shop_back_clear(node, screen, frame, recognize) -> bool:
 
 
 def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, verify=None, accept=None,
-                retry: bool = True, exact: bool = False, kind: str = "page", place: str | None = None) -> bool:
+                retry: bool = True, exact: bool = False, kind: str = "page", place: str | None = None,
+                aim=None) -> bool:
     """Tap ``node`` on the page titled ``title`` (decided and confirmed on fresh frames; ``kind="modal"``: on the
     recognised modal named ``title`` instead, e.g. 兑换奖励, with the same rules). ``verify(frame)`` and
     ``accept(frame, recognize)``, when given, must hold on both of them too (e.g. a button that is enabled, the whole
@@ -414,7 +415,10 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     (whitespace aside) on both frames, not only start with it (美鸭梨 and 美鸭梨挖掘; a page observed on screen and
     left by its own title). ``place``: how messages name the page (e.g. a page observed on screen, whose OCR'd title
     is not for the user). A back arrow on a frame whose own title is 商城-like also needs the shop's price check
-    (_shop_back_clear), after ``verify``/``accept``."""
+    (_shop_back_clear), after ``verify``/``accept``. ``aim(frame, recognize, box)``, when given, is the point inside
+    the target's box the tap goes to (None: no such point, as a target in the wrong state), found on each tap frame:
+    the two must lie within actions.CONFIRM_TOLERANCE of each other, and the tap goes to the confirming frame's
+    (by default the box's middle pixel)."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
     place = place or f"「{title}」{SCREEN_WORDS[kind]}"
@@ -430,8 +434,9 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         word = _forbidden_near(recognize, target)
         if word:
             raise GuardRefusal(GUARD_TAP, decided, word)
+        aimed = aim(decided, recognize, target) if aim is not None else None
         if (verify is not None and not verify(decided)) or (accept is not None and not accept(decided, recognize)) \
-                or not _shop_back_clear(node, screen, decided, recognize):
+                or not _shop_back_clear(node, screen, decided, recognize) or (aim is not None and aimed is None):
             raise FrameMismatch(f"{place}上要点的东西状态不对", screen, decided, recognize)
         if not rt._frame_still_valid(decided):
             continue
@@ -455,16 +460,19 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         word = _forbidden_near(recognize_b, confirmed)
         if word:
             raise GuardRefusal(GUARD_TAP, confirming, word)
+        point = aim(confirming, recognize_b, confirmed) if aim is not None else None
         if (verify is not None and not verify(confirming)) or \
                 (accept is not None and not accept(confirming, recognize_b)) or \
-                not _shop_back_clear(node, fresh, confirming, recognize_b):
+                not _shop_back_clear(node, fresh, confirming, recognize_b) or \
+                (aim is not None and (point is None or not actions._near(point, aimed))):
             if retry:
                 continue
             raise FrameMismatch(f"确认时{place}上要点的东西状态不对", fresh, confirming, recognize_b)
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         try:
-            if not rt.action("Click", target=confirmed, source_frame=confirming, _not_after=not_after):
+            if not rt.action("Click", target=confirmed if aim is None else _point_box(point), source_frame=confirming,
+                             _not_after=not_after):
                 return False
         except (ForegroundChanged, DecisionExpired):
             continue

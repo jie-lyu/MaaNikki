@@ -22,7 +22,7 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 import numpy as np  # noqa: E402
 
-from android import actions, mailbox, pages, shop  # noqa: E402
+from android import actions, mailbox, pages, shop, touch_point  # noqa: E402
 from android.actions import Screen  # noqa: E402
 
 BACKGROUND = (193, 226, 238)  # BGR of the empty gift list (saved frames)
@@ -625,6 +625,15 @@ def detail_rows(name, change=None):
     return change(rows) if change else rows
 
 
+def on_card(target, title):
+    """A tap target (a point's box) inside the card titled at ``title``: upstream's card click box, from 55 px above
+    the title through it (daily/shop.py card_click_box)."""
+    if title is None or target is None or len(target) != 4 or target[2:] != [1, 1]:
+        return False
+    x, y, w, h = title
+    return x <= target[0] < x + w and y - 55 <= target[1] < y + h
+
+
 class ClaimGame(Game):
     """Game with a claimable card that opens 商品详情 (``rows``: the rows read on it, per frame shown: a list of row
     lists used one after another, the last one kept), whose 确认 leads to the reward layer (``layer``) or straight
@@ -671,7 +680,7 @@ class ClaimGame(Game):
 
     def action(self, name, source_frame=None, **fields):
         target = fields.get("target")
-        if name == "Click" and self.where == "gifts" and target == self.titles().get(self.claim):
+        if name == "Click" and self.where == "gifts" and on_card(target, self.titles().get(self.claim)):
             fields.pop("_not_after")
             self.touches.append("card")
             self.where = "detail"
@@ -920,8 +929,18 @@ class ClaimTests(unittest.TestCase):
         frame = list_frame(game.offset)
         game.prices = [own]
         self.assertTrue(accept(frame, game.recognize))
-        game.prices = [own, row("60", [title[0] + 20, title[1] + 60, 30, 20])]  # another price just below the title
+        self.assertEqual(shop.card_aim("芳馨赠礼")(frame, game.recognize, title), touch_point(title))  # its middle
+        # another price just below the title: the tap aims above it, on the card's art (upstream's card click box),
+        # clear of that price's zone by CARD_AIM_CLEAR
+        game.prices = [own, row("60", [title[0] + 20, title[1] + 60, 30, 20])]
+        self.assertTrue(accept(frame, game.recognize))
+        point = shop.card_aim("芳馨赠礼")(frame, game.recognize, title)
+        self.assertTrue(on_card([*point, 1, 1], title))
+        self.assertLess(point[1], title[1] + 60 - 8 - shop.MARGIN - shop.CARD_AIM_CLEAR)
+        # a price whose zone covers the whole click box: no point, refused
+        game.prices = [own, row("60", [title[0] - 20, title[1] - 30, 30, 20])]
         self.assertFalse(accept(frame, game.recognize))
+        self.assertIsNone(shop.card_aim("芳馨赠礼")(frame, game.recognize, title))
         game.prices = [row("免费", [title[0], title[1] + 2, 60, 28])]  # a 免费 that is not in the card's own band
         self.assertFalse(accept(frame, game.recognize))
 
@@ -1956,6 +1975,44 @@ class ClaimableCardTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(self.read(band=band).state, "not_free")
         self.assertEqual(self.read(band=[free]).state, "claimable")
+
+    def test_the_glyph_only_inside_the_top_buttons_place(self):
+        # the same band moved left of 回到顶部 (title, 免费 and glyph shifted 200 px): the glyph is no longer the
+        # button's icon, so the band is not free
+        def shift(box):
+            return [box[0] - 200, *box[1:]]
+        title = shift(self.TITLE)
+
+        def recognize(node, override=None):
+            if node == shop.CARD_TEXT:
+                return result(row(t, shift(b)) for t, b in (self.FREE, self.GLYPH))
+            if node == shop.SOLD_OUT:
+                return MISS
+            if node == shop.WEEKLY_LIMIT:
+                found = MISS
+                return SimpleNamespace(**vars(found), all_results=[SimpleNamespace(text=self.CUT[0], box=shift(self.CUT[1]))])
+            raise AssertionError(node)
+        self.assertEqual(shop.read_card(recognize, "虹迹赠礼", title).state, "not_free")
+
+    def test_the_tap_aims_at_the_card_art_clear_of_both_zones(self):
+        # run 2's stop frame (05:15:53): the title under 回到顶部's zone and the paid neighbour's 「¥298￥396+」 zone
+        title = [1074, 587, 86, 26]
+        neighbour = [852, 626, 138, 25]
+        recognize = lambda node, override=None: result([row("免费", [1091, 622, 57, 31]), row("¥298￥396+", neighbour)]) \
+            if node == shop.PRICE_GUARD else MISS  # noqa: E731
+        zones = shop.card_zones(recognize, title)
+        self.assertTrue(any(shop._overlaps([*touch_point(title), 1, 1], zone) for zone in zones))  # its middle is not
+        point = shop.card_point(title, zones)
+        self.assertEqual(point, [1082, 570])
+        self.assertTrue(on_card([*point, 1, 1], title))
+        for zone in zones:
+            self.assertFalse(shop._overlaps([*point, 1, 1], shop._grow(list(zone), shop.CARD_AIM_CLEAR)))
+        # outside upstream's card click box nothing is chosen: a title whose whole box is covered
+        covered = [*zones, [1000, 500, 300, 200]]
+        self.assertIsNone(shop.card_point(title, covered))
+        # below the list's tap bottom or left of the rail: none
+        self.assertIsNone(shop.card_point([1074, 700, 86, 26], []))
+        self.assertIsNone(shop.card_point([60, 300, 80, 26], []))
 
     def test_the_cut_counter(self):
         self.assertEqual(self.read(raw=[("本周限购0/", self.CUT[1])]).state, "sold_out")
