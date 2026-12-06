@@ -711,7 +711,7 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
                     self.assert_claimed(self.run_task(root, [self.game()] * 8), 0, 8)
             self.assertEqual((self.state.epoch, self.state.account_epoch), (1, 1))  # the first sight, in task 1
 
-    def test_one_failed_reading_after_the_binding_is_read_again_and_the_claim_goes_out(self):
+    def test_one_failed_reading_after_the_binding_is_read_again_and_the_claim_tap_is_reached(self):
         with tempfile.TemporaryDirectory() as root, patch("android.target.count") as counted:
             self.four_tasks(root)
             # Task 5, the 18:28:07 case: the second reading of the wait after the first tap fails; its re-read
@@ -777,6 +777,21 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
                                                   (3, [self.game()] * 8, 0, 8)):
                 with self.subTest(task=task):
                     self.assert_claimed(self.run_task(root, focus), failed, readings)
+
+    def test_a_re_read_of_no_process_confirms_nothing(self):
+        # Codex p8-unit5-r1, 1: with no game process last seen (pidof confirmed none, the instance ()), a re-read
+        # naming the game window with no process again is not "the same instance": a loss as before.
+        from android.target import AndroidTarget
+        from test_android_backend import FOCUS_GAME, INFO
+        none = FOCUS_GAME + "__pidof=1:\n"
+        target = AndroidTarget(INFO, self.Controller([none, None, none]))
+        self.assertTrue(target.foreground())
+        self.assertEqual(self.state.game_instance, ())
+        account = self.state.account_epoch
+        with patch("android.target.count") as counted:
+            self.assertTrue(target.foreground())  # the re-read names the game window: returned as before
+        self.assertEqual([c.args for c in counted.call_args_list], [("focus.reread",)])
+        self.assertEqual(self.state.account_epoch, account + 1)
 
     def test_no_re_read_after_the_users_stop(self):
         # The framework's stop fails controller reads (the 19:04 client run's 奇迹之旅 counted one re-read for it):

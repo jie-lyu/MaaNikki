@@ -421,13 +421,14 @@ class AndroidTarget:
                 # A failed shell call is no observation (orchestrator 2026-12-06, option C: one such failure in the
                 # 18:25 client run voided the account binding and the 奇迹之旅 claim). Read again at once, in this
                 # locked step, so nothing is sent in between: only a re-read naming the game and the process
-                # instance last seen counts as confirmed. The epoch moves even then (earlier frames, and one being
-                # captured, stay stale exactly as before); only the account epoch is kept. Anything else is the old
-                # path: the failed reading is a loss, and the re-read is then taken as an ordinary reading.
+                # instance last seen (a real one: () is "no process", Codex p8-unit5-r1, 1) counts as confirmed.
+                # The epoch moves even then (earlier frames, and one being captured, stay stale exactly as before);
+                # only the account epoch is kept. Anything else is the old path: the failed reading is a loss, and
+                # the re-read is then taken as an ordinary reading.
                 count("focus.reread")
                 again = self._shell(FOCUS_READING)
                 if (again is not None and focused_package(again) == GAME_PACKAGE
-                        and state.game_instance is not None and game_instance(again) == state.game_instance):
+                        and state.game_instance and game_instance(again) == state.game_instance):
                     count("focus.reread_confirmed")
                     state.observed_loss("focus_reread", account=False)
                     state.focus_reads += 1

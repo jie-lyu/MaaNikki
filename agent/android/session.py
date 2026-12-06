@@ -148,6 +148,9 @@ class AndroidEvidence(FailureEvidence):
         from android.paths import android_output_dir
         try:
             reason, details = _redact(str(reason)), _redact(details)
+            # Before the evidence lock: epoch_details takes the device-input lock, which a frame's validation holds
+            # while it may save evidence here (Codex p8-unit5-r1, 4: no lock inversion).
+            epoch = _epoch_details()
             with self._lock:
                 frame = self.frame if image is None else image
                 frame_at, observed_generation = self.frame_at, self.generation
@@ -168,7 +171,7 @@ class AndroidEvidence(FailureEvidence):
                           if image is None and frame_at is not None else None,
                           "focus_generation": observed_generation,
                           "focus_changed": generation is not None and generation != observed_generation,
-                          "device_epoch": _epoch_details()}
+                          "device_epoch": epoch}
                 if frame is not None and getattr(frame, "size", 0):
                     height, width = frame.shape[:2]
                     record["frame_size"] = [width, height]
