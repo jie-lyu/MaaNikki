@@ -347,7 +347,8 @@ class FrameworkStateTests(unittest.TestCase):
             (root / "resource_android").mkdir()
             results, state = framework_state.run_group(self, root, check, groups, "one", "x")
             self.assertEqual(results, {"a": [1, "x"], "c": [3, "x"]})
-            self.assertIn("framework state", state)
+            self.assertEqual(json.loads(state.split(": ", 1)[1])["bundles"],
+                             {"resource": False, "resource_android": True})  # the child's own report
             with self.assertRaises(AssertionError):  # a frame of another group in the results
                 framework_state.run_group(self, root, check, groups, "one", "more")
             (root / "resource_android").rmdir()

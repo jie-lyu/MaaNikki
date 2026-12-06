@@ -27,6 +27,7 @@ class FrameworkTests(unittest.TestCase):
         if got is None:
             return
         outcome, state = got
+        self.assertEqual(set(outcome), {"hud with paid label over the shortcut", "hud 2nd with paid label over the shortcut"})  # the frames checked here, no other
         covered = outcome["hud with paid label over the shortcut"]
         covered_2nd = outcome["hud 2nd with paid label over the shortcut"]
         self.assertEqual(covered["refused"]["monthly"], "解锁悠远颂歌", state)
@@ -41,6 +42,7 @@ class FrameworkTests(unittest.TestCase):
         if got is None:
             return
         outcome, state = got
+        self.assertEqual(set(outcome), {"hud with 共鸣 moved right"})  # the frames checked here, no other
         shifted = outcome["hud with 共鸣 moved right"]
         self.assertLessEqual(abs(shifted["plans"]["monthly"][0] - 800), 6, state)  # the entry is still found ...
         self.assertEqual(shifted["refused"]["monthly"], "共鸣")              # ... and refused

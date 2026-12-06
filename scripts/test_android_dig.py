@@ -2181,5 +2181,16 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(done["refused"], {"back": [None, None]})
 
 
+
+class GroupTests(unittest.TestCase):
+    """Without the framework: every frame group of FrameworkTests has its test, and only one."""
+
+    def test_every_group_runs_once(self):
+        names = [name[len("test_group_"):] for name in vars(FrameworkTests) if name.startswith("test_group_")]
+        self.assertEqual(sorted(names), sorted(FrameworkTests.GROUPS))
+        listed = [frame for frames in FrameworkTests.GROUPS.values() for frame in frames]
+        self.assertEqual(len(listed), len(set(listed)))
+
+
 if __name__ == "__main__":
     unittest.main()

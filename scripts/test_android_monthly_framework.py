@@ -221,6 +221,7 @@ class FrameworkTests(unittest.TestCase):
         if got is None:
             return
         outcome, state = got
+        self.assertEqual(set(outcome), {"hud", "hud 2nd"})  # the frames checked here, no other
         hud, hud_2nd = outcome["hud"], outcome["hud 2nd"]
         self.assertEqual(hud["refused"], {"menu": None, "monthly": None, "shop": None}, state)  # 共鸣 not in the way
         # Every control exposed: planned on its verified artwork (the tap region's centre in the icon above the

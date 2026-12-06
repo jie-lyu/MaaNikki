@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from android import daily  # noqa: E402
-from test_android_daily_framework import GROUPS, check_pages, run  # noqa: E402
+from test_android_daily_framework import run  # noqa: E402
 
 
 @unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")
@@ -27,8 +27,7 @@ class FrameworkTests(unittest.TestCase):
         got = run(self, "xinghai")
         if got is None:
             return
-        out, state = got
-        check_pages(self, out, state, GROUPS["xinghai"])
+        out, _state = got
         self.assertEqual(out["xinghai"]["words"], ["星光小铺", "立即前往"])
         self.assertEqual(out["xinghai"]["beside_go"], "立即前往")
         self.assertIsNone(out["xinghai claimed preview"]["pointer"])  # under 星海拾光's preview (19:04)

@@ -142,7 +142,11 @@ SHOWN = {"zhaoxi lit": "zhaoxi", "zhaoxi lit go": "zhaoxi", "zhaoxi claimed": "z
 
 
 def run(test, group):
-    return framework_state.run_group(test, ROOT, FRAMEWORK_CHECK, GROUPS, group, COMPOSE)
+    """The group's results, after the checks every 每日灵感 page had on the pages among them (in whichever group)."""
+    got = framework_state.run_group(test, ROOT, FRAMEWORK_CHECK, GROUPS, group, COMPOSE)
+    if got is not None:
+        check_pages(test, *got, got[0])
+    return got
 
 
 def check_pages(test, out, state, names):
@@ -167,7 +171,7 @@ def check_pages(test, out, state, names):
     test.assertEqual({name: out[name]["score"] for name in names}, {name: SCORES[name] for name in names})
     test.assertEqual({name: out[name]["pointers"] for name in names}, {name: POINTERS[name] for name in names})
     # No page is a page fading in.
-    test.assertEqual({out[name]["fading"] for name in names}, {False})
+    test.assertEqual({out[name]["fading"] for name in names}, {False} if names else set())
     test.assertEqual({name: out[name]["shown"] for name in names}, {name: SHOWN[name] for name in names})
 
 
@@ -179,8 +183,7 @@ class FrameworkTests(unittest.TestCase):
         got = run(self, "zhaoxi")
         if got is None:
             return
-        out, state = got
-        check_pages(self, out, state, GROUPS["zhaoxi"])
+        out, _state = got
         self.assertEqual(out["zhaoxi lit go"]["words"], ["立即前往"])
         self.assertEqual(out["zhaoxi lit"]["words"], [])
         px, py, pw, ph = out["zhaoxi lit"]["pointer"]
@@ -190,8 +193,7 @@ class FrameworkTests(unittest.TestCase):
         got = run(self, "zhaoxi_other")
         if got is None:
             return
-        out, state = got
-        check_pages(self, out, state, GROUPS["zhaoxi_other"])
+        out, _state = got
         self.assertIsNone(out["zhaoxi claimed preview"]["pointer"])  # under the preview
 
 
@@ -207,6 +209,8 @@ class GroupTests(unittest.TestCase):
         listed = [frame for frames in GROUPS.values() for frame in frames]
         self.assertEqual(len(listed), len(set(listed)))
         self.assertTrue(set(PAGES) <= set(listed))
+        # run() checks the pages among any group's results; a page group with no page would check nothing new.
+        self.assertTrue(all(set(GROUPS[group]) & set(PAGES) for group in ("zhaoxi", "zhaoxi_other", "xinghai")))
 
 
 if __name__ == "__main__":
