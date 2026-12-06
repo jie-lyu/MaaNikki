@@ -311,8 +311,11 @@ class CaseBTests(unittest.TestCase):
             if raises:
                 raise NavigationError("x")
             return fix
+        kinds = iter(kind) if isinstance(kind, list) else None
         tree.map = SimpleNamespace(reader=SimpleNamespace(map_id=map_id, fix=fixed),
-                                   io=SimpleNamespace(observe=lambda: SimpleNamespace(kind=kind, frame=object())))
+                                   io=SimpleNamespace(observe=lambda: SimpleNamespace(
+                                       kind=next(kinds) if kinds else kind, frame=object(), reason="")))
+        tree.rt = SimpleNamespace(pauses=[], pause=lambda seconds: tree.rt.pauses.append(seconds) or True)
         return tree
 
     def good(self, dx=2.0, reliable=True):
@@ -323,9 +326,32 @@ class CaseBTests(unittest.TestCase):
         self.assertEqual(self.tree_with(fix=fix).at_hub(self.HUB)[0], fix)
         self.assertIsNotNone(self.tree_with(kind="hud_prompt", fix=self.good(9.9)).at_hub(self.HUB))
         for tree in (self.tree_with(fix=self.good(10.1)), self.tree_with(fix=self.good(reliable=False)),
-                     self.tree_with(kind="misread", fix=self.good()), self.tree_with(kind="narration", fix=self.good()),
                      self.tree_with(fix=self.good(), map_id="miraland"), self.tree_with(raises=True)):
             self.assertIsNone(tree.at_hub(self.HUB))
+
+    def test_a_remark_or_a_misread_at_the_start_is_waited_through_not_taken_for_elsewhere(self):
+        # 12-06 18:01: 大喵's bell reminder at the hub made at_hub answer "not at the hub"; the run went for the
+        # teleport and stopped on the pillar under the character's own marker
+        from android.teleport import Stop
+        fix = self.good()
+        tree = self.tree_with(kind=["narration", "misread", "blank", "hud"], fix=fix)
+        self.assertEqual(tree.at_hub(self.HUB)[0], fix)
+        self.assertEqual(len(tree.rt.pauses), 3)
+        tree = self.tree_with(kind=["narration", "other"], fix=fix)
+        with self.assertRaises(Stop):
+            tree.at_hub(self.HUB)
+        # a remark that never clears: a stop with its frame after NARRATION_MAX_S, never the teleport
+        tree = self.tree_with(kind="narration", fix=fix)
+        clock = iter(range(0, 100, 5))
+        with patch.object(crystal_tree.time, "monotonic", side_effect=lambda: float(next(clock))):
+            with self.assertRaises(Stop) as caught:
+                tree.at_hub(self.HUB)
+        self.assertIn("没有消失", str(caught.exception))
+        self.assertEqual(len(tree.rt.pauses), 3)  # started at 0; waited at 5, 10, 15 s; at 20 s it stops
+        # a stop request while waiting: None, nothing more
+        tree = self.tree_with(kind="narration", fix=fix)
+        tree.rt.pause = lambda seconds: False
+        self.assertIsNone(tree.at_hub(self.HUB))
 
     def test_a_stop_screen_at_the_start_stops_there_with_its_frame(self):
         # review finding 1: a 「重复登录提醒」 (an "other" verdict) fell through to the teleport branch as "not at the

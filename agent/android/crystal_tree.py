@@ -227,20 +227,31 @@ class TreeRun:
         walker's classes) with a reliable minimap fix hinted with the hub's point within move.LINK_RADIUS_U of it, on
         the 星海 reader. Nothing is sent. ``(fix, frame)``, else None. A frame the walker would stop on ("other": a
         stop screen such as 「重复登录提醒」, a dialog, a page) stops here with that frame (unit 1+2 review, finding 1:
-        it must not fall through to the teleport branch and be forgotten if it clears)."""
-        from android.move import LINK_RADIUS_U, MOVE_KINDS, TRACK_SEARCH, _distance
+        it must not fall through to the teleport branch and be forgotten if it clears). A frame the walker waits
+        through (an ambient remark: 大喵's bell reminder shows at the hub until the bell is rung; a misread or blank
+        capture) is waited through up to move.NARRATION_MAX_S, then stops with it (12-06 18:01: such a frame fell
+        through to the teleport, which cannot tap the pillar under the character's own marker)."""
+        from android.move import LINK_RADIUS_U, MOVE_KINDS, NARRATION_MAX_S, POLL_S, TRACK_SEARCH, _distance
         from android.teleport import STARSEA_MAP, Stop
         from navigation.models import NavigationError
         reader = self.map.reader
         if getattr(reader, "map_id", None) != STARSEA_MAP:
             return None
-        obs = self.map.io.observe()
-        if obs is None:
-            return None
-        if obs.kind == "other":
-            raise Stop(f"晶树任务开始时的画面不是可以开始的大世界：{obs.reason or '认不出的画面'}；什么都没有发", [obs.frame])
-        if obs.kind not in MOVE_KINDS:
-            return None
+        since = time.monotonic()
+        while True:
+            obs = self.map.io.observe()
+            if obs is None:
+                return None
+            if obs.kind == "other":
+                raise Stop(f"晶树任务开始时的画面不是可以开始的大世界：{obs.reason or '认不出的画面'}；什么都没有发",
+                           [obs.frame])
+            if obs.kind in MOVE_KINDS:
+                break
+            if time.monotonic() - since >= NARRATION_MAX_S:
+                raise Stop(f"晶树任务开始时画面上的旁白或读错的文字 {NARRATION_MAX_S:.0f} 秒没有消失；什么都没有发",
+                           [obs.frame])
+            if not self.rt.pause(POLL_S):
+                return None
         point = (float(hub["x"]), float(hub["y"]))
         try:
             fix = reader.fix(obs.frame, point, TRACK_SEARCH)
