@@ -564,8 +564,11 @@ class Walker:
             shape = Shape(self._regions, self._blocks, self._name_only, self._bar_distance, self._lines) \
                 if self._regions is not None else None
             verdict, reason = later_frame_rule(obs, self.reader, shape, self._last_distance, distance_recapture=True)
-            if verdict == "stop":  # before any exception
-                self._fail("screen", reason, obs)
+            if verdict == "stop":  # before any exception; what the frame read, for the diagnosis (no OCR text shown)
+                self._fail("screen", reason, obs, details={
+                    "kind": obs.kind, "tracker": list(obs.regions), "name_only": obs.name_only,
+                    "first_tracker": shape.name if shape is not None else None,
+                    "first_name_only": shape.name_only if shape is not None else None})
             if misread and obs.kind not in MOVE_KINDS:  # after a misread frame only a frame that passes fully goes on
                 self._fail("screen", "大世界常驻界面的文字连续两次没有按原样读出，已停止所有输入", obs)
             if self._bar_distance is not None and obs.kind in MOVE_KINDS and obs.quest_distance is None:
