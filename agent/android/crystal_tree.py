@@ -329,6 +329,42 @@ class TreeRun:
 
     # -- walking and the bell --
 
+    def bell(self, at, keep) -> bool:
+        """One bell press at ``at`` (crystal_route.Run.ring: the per-account record first, at most once a game day),
+        then a HUD the walker would start on (anything else stops with its frame), then AFTER_BELL_PAUSE. ``keep``:
+        a UID-masked frame before and after (tree=walk)."""
+        if keep:
+            self.keep_look("bell-before")
+        if not self.base.ring(at, self.day):
+            return False
+        after = self.map.await_hud("按铃之后", AFTER_BELL_WAIT)
+        if after is None:
+            return False
+        if keep:
+            self.keep_look("bell-after", after)
+        return self.rt.pause(AFTER_BELL_PAUSE)
+
+    def verify(self, approach, loop, hub, start, goals) -> bool:
+        """tree=walk (orchestrator 2026-12-06 18:4x, D): the bell first, at the hub on a quiet open-world frame, when
+        this account has no bell attempt today (the game's own reminder asks for it); then the approach route and the
+        lap, never a second bell (with an attempt already recorded: no bell, the walk and the lap as before)."""
+        from android.teleport import announce, stopping
+        from android import crystal_route as cr
+        if self.base.record.attempt(self.day) is None:
+            if not self.bell({"name": cr.HUB, "x": hub["x"], "y": hub["y"]}, keep=True):
+                return False
+        else:
+            announce(self.rt, "开发验证：这个账号今天已经按过一次铃，不再按；照样走前往路线和绕树。")
+        walked = self.walk(approach, start, "前往星忆晶树", goals)
+        if not walked.ok:
+            return False
+        if not lap_allowed(datetime.now(timezone.utc)):
+            announce(self.rt, "开发验证：不在批准绕树的时间里（12-06 17:00 到 12-07 04:00 北京时间），不再绕树，停在前往路线终点。")
+            return not stopping(self.rt)
+        end = approach.points[-1]
+        lap = self.walk(loop, (end.x, end.y), "绕树收集")
+        return lap.ok and not stopping(self.rt)
+
     def walk(self, route, hint, label, goals=None):
         """``goals``: the route's own goals unless given (case (B): approach_goals)."""
         from android.move import Walker, route_goals
@@ -382,6 +418,8 @@ class TreeRun:
         if step != "collect":
             return not stopping(self.rt)
         cr.same_day(self.day)
+        if mode == "walk":
+            return self.verify(approach, loop, hub, start, goals)
         if self.base.record.attempt(self.day) is not None:
             announce(self.rt, "这个账号今天已经按过一次铃（本工具每个账号每天最多按一次），没有再按，也就没有去绕树；"
                               "树上的结晶留到明天，或者手动摇铃后绕树捡。")
@@ -390,21 +428,8 @@ class TreeRun:
         if not walked.ok:
             return False
         end = approach.points[-1]
-        bell_at = {"name": TREE, "x": end.x, "y": end.y}
-        if mode == "walk":
-            self.keep_look("bell-before")
-        if not self.base.ring(bell_at, self.day):
+        if not self.bell({"name": TREE, "x": end.x, "y": end.y}, keep=False):
             return False
-        after = self.map.await_hud("按铃之后", AFTER_BELL_WAIT)
-        if after is None:
-            return False
-        if mode == "walk":
-            self.keep_look("bell-after", after)
-        if not self.rt.pause(AFTER_BELL_PAUSE):
-            return False
-        if mode == "walk" and not lap_allowed(datetime.now(timezone.utc)):
-            announce(self.rt, "开发验证：不在批准绕树的时间里（12-06 17:00 到 12-07 04:00 北京时间），不再绕树，停在前往路线终点。")
-            return not stopping(self.rt)
         say(self.rt, "正在绕树收集落地结晶。")
         lap = self.walk(loop, (end.x, end.y), "绕树收集")
         if stopping(self.rt):
@@ -415,8 +440,8 @@ class TreeRun:
         return lap.ok
 
 
-WALK_MESSAGE = ("开发验证（tree=walk）：不论读数，走前往路线，在终点按铃一次（这个账号今天没按过时），"
-                "在 12-07 04:00（北京时间）之前再绕树一圈。")
+WALK_MESSAGE = ("开发验证（tree=walk）：不论读数，先在无界枢纽按铃一次（这个账号今天没按过时），再走前往路线，"
+                "在 12-07 04:00（北京时间）之前再绕树一圈；不再按第二次铃。")
 # The lap of tree=walk only inside one absolute window: the verification session the orchestrator approved for the
 # 2026-12-06 game day (its 17:20 JST message: the approach route, the bell at its end, the lap), from 17:00 JST that
 # day to the game day's end, the 04:00 UTC+8 reset (account_state.game_day). The 12-05/06 night's window (until

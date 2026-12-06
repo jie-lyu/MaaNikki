@@ -206,19 +206,29 @@ class FlowTests(unittest.TestCase):
         self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
         self.assertTrue(any("最多按一次" in text for text in rt.logs), rt.logs)
 
-    def test_the_dev_walk_walks_rings_and_laps_whatever_the_counts(self):
-        # orchestrator 2026-12-06 00:55: a verification run (tree=walk), not the product's behaviour (quick mode)
+    def test_the_dev_walk_rings_at_the_hub_first_then_walks_and_laps_whatever_the_counts(self):
+        # orchestrator 2026-12-06 18:4x (D): a verification run (tree=walk), not the product's behaviour (quick
+        # mode): the bell first at the hub (the game's reminder asks for it), then the approach and the lap, no
+        # second bell
         result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=AT_HUB)
         self.assertTrue(result, rt.logs)
-        self.assertEqual(calls, ["identify", ("observe in place", False, "无界枢纽"), ("walk", "xinghai_crystal_tree"),
-                                 ("keep", "bell-before"), ("ring", "星忆晶树", 853.15, 1010.25), "hud",
-                                 ("keep", "bell-after"), ("walk", "xinghai_crystal_tree_loop")])
+        self.assertEqual(calls, ["identify", ("observe in place", False, "无界枢纽"), ("keep", "bell-before"),
+                                 ("ring", "无界枢纽", 834.327, 1019.073), "hud", ("keep", "bell-after"),
+                                 ("walk", "xinghai_crystal_tree"), ("walk", "xinghai_crystal_tree_loop")])
         result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=AT_HUB, lap=False)
         self.assertTrue(result, rt.logs)
         self.assertNotIn(("walk", "xinghai_crystal_tree_loop"), calls)  # outside the approved window: no lap
-        # the bell attempt already recorded today: no press, no walk (as collect)
+        self.assertIn(("walk", "xinghai_crystal_tree"), calls)
+        # the bell attempt already recorded today: no press, the walk and the lap all the same
         result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), attempt={"state": "pressed"})
-        self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
+        self.assertTrue(result, rt.logs)
+        self.assertFalse(any(isinstance(c, tuple) and c[0] == "ring" for c in calls), calls)
+        self.assertEqual([c for c in calls if isinstance(c, tuple) and c[0] == "walk"],
+                         [("walk", "xinghai_crystal_tree"), ("walk", "xinghai_crystal_tree_loop")])
+        # a failed bell: no walk
+        result, rt, calls = self.run_tree("walk", ("counts", {"stored": 0, "ready": 0}), at_hub=AT_HUB, ring=False)
+        self.assertFalse(result)
+        self.assertFalse(any(isinstance(c, tuple) and c[0] == "walk" for c in calls), calls)
         # collect keeps upstream's quick mode at 0/0
         result, rt, calls = self.run_tree("collect", ("counts", {"stored": 0, "ready": 0}))
         self.assertFalse(any(isinstance(c, tuple) and c[0] in ("walk", "ring") for c in calls), calls)
