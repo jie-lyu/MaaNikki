@@ -318,19 +318,27 @@ class ReportTests(unittest.TestCase):
 
     def test_the_level_must_show_on_the_tap_frames_of_hard_and_quick(self):
         # After the 祝福闪光幻境 card (touch 3): the page's wait, the two level reads, then 困难's deciding frame; after
-        # 困难 (touch 4): its wait, then 快速挑战's deciding frame. Only that deciding frame lacks the level heading.
+        # 困难 (touch 4): its wait, then 快速挑战's deciding frame. A heading that never reads there again within the
+        # wait stops without the tap (a few frames without it are read again: SettleTests).
         for touch, before, touches in ((3, 3, ["calendar", "card", "bless"]), (4, 1, ["calendar", "card", "bless", "hard"])):
             with self.subTest(touch):
                 game = Game()
-                game.screens = {touch: [game.frozen("bless")] * before + [game.frozen("bless", level=False)] * 3}
+                game.screens = {touch: [game.frozen("bless")] * before + [game.frozen("bless", level=False)] * 80}
                 outcome, rt = play(game)
                 self.assertFalse(outcome)
                 self.assertEqual(game.touches, touches)
                 self.assertTrue(stops(rt))
+                self.assertTrue(game.screens[touch])  # stopped within the wait, not after reading every frame
 
-    def test_the_page_after_hard_must_show_the_level_on_its_next_frame(self):
+    def test_the_page_after_hard_without_the_level_heading_is_waited_through(self):
+        # The page (title exactly 祝福闪光幻境, no layer) with its heading not read yet after 困难: not settled yet.
         game = Game()
-        game.screens = {4: [game.frozen("bless", level=False)] + [game.frozen("bless")] * 3}
+        game.screens = {4: [game.frozen("bless", level=False)] * 2 + [game.frozen("bless")] * 3}
+        outcome, rt = play(game)
+        self.assertTrue(outcome, rt.logs)
+        self.assertEqual(game.touches, TO_DIALOG + ["cancel"] + HOME)
+        game = Game()  # never read within the wait: stops before 快速挑战
+        game.screens = {4: [game.frozen("bless", level=False)] * 80}
         outcome, rt = play(game)
         self.assertFalse(outcome)
         self.assertEqual(game.touches, ["calendar", "card", "bless", "hard"])
@@ -411,6 +419,239 @@ class ReportTests(unittest.TestCase):
         screen, _frame, recognize = quit_too.snapshot("dialog")
         self.assertEqual(actions.read_screen(recognize).kind, "quit_dialog")  # its own title and its 取消
         self.assertIsNone(realm.trial_dialog(screen, recognize))
+
+
+def without(game, where, *texts):
+    """A frozen frame of ``where`` with the rows ``texts`` not read (OCR flicker beside a scene particle)."""
+    saved = game.drop
+    game.drop = {**saved, where: tuple(saved.get(where, ())) + texts}
+    try:
+        return game.frozen(where)
+    finally:
+        game.drop = saved
+
+
+def adding(game, where, *rows):
+    """A frozen frame of ``where`` with ``rows`` read too."""
+    saved = game.extra
+    game.extra = {**saved, where: list(saved.get(where, ())) + list(rows)}
+    try:
+        return game.frozen(where)
+    finally:
+        game.extra = saved
+
+
+def layered(shown):
+    """``shown`` with the 「恭喜获得」 layer's title read over it."""
+    screen, frame, recognize = shown
+    return screen, frame, lambda node, override=None: (result([row("恭喜获得", [560, 170, 160, 40])])
+                                                       if node == dig.LAYER_TITLE else recognize(node, override))
+
+
+class SettleTests(unittest.TestCase):
+    """A frame on which what a step needs is not read (OCR flicker beside a scene particle, the dialog drawing in) is
+    read again within the step's own wait; a tap still needs everything on both of its own frames; another screen, a
+    dialog, a layer or a guard refusal still stops at once; a flicker that outlasts the wait stops with nothing sent."""
+
+    def test_a_label_unread_on_tap_frames_is_read_again_and_tapped_on_two_frames_that_read_it(self):
+        # At touch 1 (奇想日历): its wait, the two energy reads, then the card's tap frames; at touch 2 (幻境挑战): its
+        # wait, then the 祝福闪光幻境 card's tap frames; at touch 3: its wait, two level reads, then 困难's tap frames.
+        cases = {"card": (1, "calendar", "幻境挑战", 3), "bless card": (2, "hub", "祝福闪光幻境", 1),
+                 "hard": (3, "bless", "困难", 3)}
+        for name, (touch, where, label, before) in cases.items():
+            with self.subTest(name):
+                game = Game()
+                good, flicker = game.frozen(where), without(game, where, label)
+                # deciding frame unread; then decided, confirming frame unread; then two frames that read it
+                game.screens = {touch: [good] * before + [flicker, good, flicker, good, good]}
+                outcome, rt = play(game)
+                self.assertTrue(outcome, (rt.logs, stops(rt)))
+                self.assertEqual(game.screens[touch], [])  # every frame read where it was meant to be
+                self.assertEqual(game.touches, TO_DIALOG + ["cancel"] + HOME)
+
+    def test_the_quick_challenge_unread_is_read_again_only_while_hard_shows_selected(self):
+        # At touch 4: the wait after 困难, then 快速挑战's tap frames.
+        game = Game()
+        good = game.frozen("bless")
+        game.screens = {4: [good, without(game, "bless", "快速挑战"), good, game.frozen("bless", level=False), good, good]}
+        outcome, rt = play(game)
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertEqual(game.screens[4], [])
+        self.assertEqual(game.touches, TO_DIALOG + ["cancel"] + HOME)
+
+    def test_a_label_that_never_reads_stops_within_the_wait_with_nothing_sent(self):
+        for name, where, label, touches in (("card", "calendar", "幻境挑战", ["calendar"]),
+                                            ("quick", "bless", "快速挑战", ["calendar", "card", "bless", "hard"])):
+            with self.subTest(name):
+                game = Game(drop={where: (label,)})
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, touches)
+                self.assertTrue(stops(rt))
+
+    def test_another_screen_layer_or_dialog_while_a_label_is_unread_still_stops_at_once(self):
+        cases = {"another page": lambda g: g.frozen("hub"),
+                 "a reward layer": lambda g: layered(without(g, "calendar", "幻境挑战")),
+                 "a dialog button": lambda g: adding(g, "calendar", ("确定", [600, 400, 80, 36]))}
+        for name, odd in cases.items():
+            with self.subTest(name):
+                game = Game()
+                good = game.frozen("calendar")
+                game.screens = {1: [good] * 3 + [without(game, "calendar", "幻境挑战"), odd(game)] + [good] * 6}
+                outcome, rt = play(game)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, ["calendar"])
+                self.assertEqual(len(game.screens[1]), 6)  # stopped on that frame
+                self.assertTrue(stops(rt))
+
+    def test_a_guard_refusal_while_reading_again_still_stops_all_input(self):
+        game = Game()
+        good = game.frozen("calendar")
+        near = adding(game, "calendar", ("立即前往", [601, 262, 100, 24]))
+        game.screens = {1: [good] * 3 + [without(game, "calendar", "幻境挑战"), near] + [good] * 6}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar"])
+        self.assertIn(pages.GUARD_TAP, rt.logs[-1])
+
+    def test_the_level_heading_unread_on_a_read_is_not_another_level(self):
+        # At touch 3: the page's wait, then the level reads (one frame without the heading between them).
+        game = Game()
+        good = game.frozen("bless")
+        game.screens = {3: [good, good, game.frozen("bless", level=False), good, good]}
+        outcome, rt = play(game)
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertEqual(game.touches, TO_DIALOG + ["cancel"] + HOME)
+
+    def test_another_level_read_on_two_frames_stops_at_once(self):
+        game = Game()
+        game.level = False
+        other = adding(game, "bless", ("愿望梦境仓库试炼", [684, 139, 200, 38]))  # in the heading's place
+        game.level = True
+        game.screens = {3: [other] * 3}  # the wait, then two reads; every later frame shows 福鸣之井试炼
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless"])
+        self.assertEqual(stops(rt), [realm.LEVEL_STOP])
+
+    def test_selected_level(self):
+        game = Game()
+        screen, _frame, recognize = game.snapshot("bless")
+        self.assertEqual(realm.selected_level(screen, recognize), realm.LEVEL)
+        self.assertEqual(realm.LEVEL_PLACE, tuple(NODES[realm.BLESS_LEVEL]["roi"]))
+        for text, expected in (("福鸣之井试炼.", None), ("愿望梦境仓库试炼", "other"), ("2", None)):
+            with self.subTest(text):
+                game = Game(level=False, extra={"bless": [(text, [684, 139, 200, 38])]})
+                screen, _frame, recognize = game.snapshot("bless")
+                self.assertEqual(realm.selected_level(screen, recognize), expected)
+        screen, _frame, recognize = Game(level=False).snapshot("bless")
+        self.assertIsNone(realm.selected_level(screen, recognize))
+        screen, _frame, recognize = Game().snapshot("hub")
+        self.assertIsNone(realm.selected_level(screen, recognize))
+
+    def test_the_wait_after_hard_stops_on_a_layer_over_the_page(self):
+        game = Game()
+        game.screens = {4: [layered(game.frozen("bless", level=False))] + [game.frozen("bless")] * 3}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless", "hard"])
+        self.assertTrue(stops(rt))
+
+    def test_the_dialog_not_read_whole_yet_is_waited_through_and_cancelled_on_two_whole_frames(self):
+        # At touch 5 (after 快速挑战): the dialog's wait, its two reads, 取消's first look, then its tap frames; at touch
+        # 6 (after 取消): the wait for the page.
+        game = Game()
+        full = game.frozen("dialog")
+        commit_unread, title_unread = without(game, "dialog", "注入活跃能量"), without(game, "dialog", "试炼奖励")
+        game.screens = {5: [commit_unread, title_unread, full,  # the dialog's wait
+                            full, full,  # its two reads
+                            title_unread, full,  # 取消's first look, read again
+                            commit_unread,  # a deciding frame not read whole
+                            full, title_unread,  # a confirming frame not read whole
+                            full, full],  # both tap frames whole: 取消
+                        6: [commit_unread, game.frozen("bless", level=False), game.frozen("bless")]}
+        outcome, rt = play(game)
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertEqual(game.screens, {5: [], 6: []})
+        self.assertEqual(game.touches, TO_DIALOG + ["cancel"] + HOME)
+
+    def test_a_dialog_never_read_whole_stops_with_nothing_sent(self):
+        game = Game()
+        full = game.frozen("dialog")
+        game.screens = {5: [full] * 3 + [without(game, "dialog", "注入活跃能量")] * 80}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, TO_DIALOG)
+        self.assertTrue(game.screens[5])
+        self.assertTrue(any("没有点「取消」" in reason for reason in stops(rt)), stops(rt))
+
+    def test_dialog_rows_read_as_the_page_are_no_partial_dialog(self):
+        # 取消's first look on a frame classified as the 祝福闪光幻境 page with the dialog not read whole: it stops there.
+        game = Game()
+        full = game.frozen("dialog")
+        _screen, frame, recognize = without(game, "dialog", "注入活跃能量")
+        odd = (Screen("page", {"back": BACK}, title=realm.BLESS), frame, recognize)
+        game.screens = {5: [full] * 3 + [odd] + [full] * 6}  # the dialog's wait, its two reads, then the first look
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, TO_DIALOG)
+        self.assertEqual(len(game.screens[5]), 6)
+        self.assertTrue(any("没有点「取消」" in reason for reason in stops(rt)), stops(rt))
+
+    def test_another_dialog_or_an_energy_shortage_still_stops_at_once(self):
+        cases = {"a 确定 row": ("确定", [700, 560, 80, 36]), "an energy shortage": ("活跃能量不足", [520, 300, 200, 30]),
+                 "the title out of place": ("试炼奖励", [581, 260, 116, 35]), "the quit title": None}
+        for name, extra in cases.items():
+            for when in ("the dialog's wait", "取消's first look", "the wait after 取消"):
+                if when == "the dialog's wait" and name == "the title out of place":
+                    continue  # a frame reading the title anywhere is the dialog drawing in there (wait_dialog)
+                with self.subTest(name, when=when):
+                    game = Game()
+                    full, partial = game.frozen("dialog"), without(game, "dialog", "注入活跃能量")
+                    # The dialog's wait already waits through any frame reading its title (drawing in): there the
+                    # odd frame reads the dialog's line, not its title.
+                    unread = ("注入活跃能量", "试炼奖励") if when == "the dialog's wait" else ("注入活跃能量",)
+                    saved = game.drop
+                    game.drop = {"dialog": unread}
+                    odd = game.frozen("dialog") if extra is None else adding(game, "dialog", extra)
+                    game.drop = saved
+                    if extra is None:  # the quit dialog's own title read too
+                        screen, frame, recognize = odd
+                        odd = (screen, frame, lambda node, override=None, r=recognize: (
+                            result([row("退出游戏", [560, 200, 160, 40])]) if node == actions.QUIT_TITLE
+                            else r(node, override)))
+                    if when == "the dialog's wait":
+                        game.screens = {5: [partial, odd] + [full] * 6}
+                        touches, touch = TO_DIALOG, 5
+                    elif when == "取消's first look":
+                        game.screens = {5: [full] * 3 + [partial, odd] + [full] * 6}
+                        touches, touch = TO_DIALOG, 5
+                    else:
+                        game.screens = {6: [partial, odd] + [game.frozen("bless")] * 6}
+                        touches, touch = TO_DIALOG + ["cancel"], 6
+                    outcome, rt = play(game)
+                    self.assertFalse(outcome)
+                    self.assertEqual(game.touches, touches)
+                    self.assertEqual(len(game.screens[touch]), 6)  # stopped on that frame
+                    self.assertTrue(stops(rt))
+
+    def test_trial_partial(self):
+        game = Game()
+        screen, _frame, recognize = game.snapshot("dialog")
+        self.assertTrue(realm.trial_partial(screen, recognize))  # a whole dialog reads as one too
+        for drop, expected in ((("注入活跃能量",), True), (("试炼奖励", "注入活跃能量换取试炼奖励"), True),
+                               (("试炼奖励", "注入活跃能量换取试炼奖励", "注入活跃能量"), False)):  # 取消 alone: no
+            with self.subTest(drop):
+                screen, _frame, recognize = Game(drop={"dialog": drop}).snapshot("dialog")
+                self.assertIs(realm.trial_partial(screen, recognize), expected)
+        for name, kwargs in (("a forbidden word", {"extra": {"dialog": [("充值", [1100, 650, 60, 30])]}}),
+                             ("a reward layer", {"hits": {dig.LAYER_HINT: ("dialog",)}}),
+                             ("the redeem modal", {"hits": {actions.REDEEM_TITLE: ("dialog",)}})):
+            with self.subTest(name):
+                screen, _frame, recognize = Game(**kwargs).snapshot("dialog")
+                self.assertFalse(realm.trial_partial(screen, recognize))
+        screen, _frame, recognize = game.snapshot("bless")  # a page is not this
+        self.assertFalse(realm.trial_partial(screen, recognize))
 
 
 class SpendTests(unittest.TestCase):

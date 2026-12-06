@@ -64,6 +64,9 @@ NODES = (CALENDAR_ENERGY, CALENDAR_CARD, HUB_BLESS, BLESS_LEVEL, BLESS_HARD, BLE
          TRIAL_COUNT, TRIAL_ENERGY, TRIAL_MAX)
 LABELS = {CALENDAR_CARD: "幻境挑战", HUB_BLESS: "祝福闪光幻境", BLESS_HARD: "困难", BLESS_QUICK: "快速挑战"}
 LEVEL = "福鸣之井试炼"
+LEVEL_PLACE = (660, 125, 250, 65)  # BLESS_LEVEL's roi: where the selected level's heading reads (selected_level)
+LEVEL_NAME = "福鸣之井"  # a heading holding it is this level read with a particle beside it, never another level
+LEVEL_STOP = f"祝福闪光幻境上选中的不是「{LEVEL}」（选别的关卡还没做），没有点"
 ENERGY_TEXT = re.compile(r"^(\d{1,4})[/／](\d{2,4})\+?$")
 MIN_ENERGY = 40  # upstream Gameplay.MIN_ENERGY["bless"]
 
@@ -90,6 +93,7 @@ TRIAL_ROWS = {TRIAL_TITLE: (581, 163, 116, 35), TRIAL_LINE: (482, 225, 304, 28),
               TRIAL_COMMIT: (697, 483, 188, 37)}
 TRIAL_TOLERANCE = 24
 TRIAL_OTHER = re.compile("取消|确认|确定|注入|试炼奖励|提示|退出")
+TRIAL_SHORT = re.compile("不足|不够")  # an energy shortage's wording (upstream confirm_unavailable): never trial_partial
 TRIAL_BADGE = re.compile(r"^\d+倍$")
 TRIAL_COST = re.compile(r"^消耗(\d{1,4})活跃能量[，,]领取奖励(\d{1,3})次$")
 TRIAL_COST_PLACE = (496, 422, 293, 28)
@@ -327,6 +331,32 @@ def trial_dialog(screen, recognize):
                  times_left)
 
 
+def trial_partial(screen, recognize) -> bool:
+    """The 「试炼奖励」 dialog not read whole on this frame yet (drawing in, or a row flickering beside a particle): an
+    unknown screen; the quit dialog's own title, the 兑换奖励 modal's title, a shared forbidden word and a reward layer
+    not read; among the frame's rows at least one of 「试炼奖励」, 「注入活跃能量换取试炼奖励」 and 「注入活跃能量」 exactly at
+    its TRIAL_ROWS place (取消 alone is no evidence: the quit dialog's matches it), no other row holding TRIAL_OTHER
+    wording (取消 counts only at its own place) and no energy shortage's wording (TRIAL_SHORT). Another dialog is not
+    this. A check that could not run: no. Waited through, never tapped on."""
+    if screen is None or screen.kind != "unknown":
+        return False
+    for node in (actions.QUIT_TITLE, actions.REDEEM_TITLE, pages.FORBIDDEN):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return False
+    if _layer(recognize):
+        return False
+    rows = frame_rows(recognize)
+    if not rows:
+        return False
+    own = [row for row in rows if row[0] in TRIAL_ROWS and all(_at(box, TRIAL_ROWS[row[0]], TRIAL_TOLERANCE)
+                                                               for box in row[2])]
+    if any((TRIAL_OTHER.search(row[0]) and not any(row is mine for mine in own)) or TRIAL_SHORT.search(row[0])
+           for row in rows):
+        return False
+    return any(row[0] in (TRIAL_TITLE, TRIAL_LINE, TRIAL_COMMIT) for row in own)
+
+
 def commit_guard(screen, recognize) -> str | None:
     """tap_on_layer's guard for 注入活跃能量 on one tap frame: a shared forbidden word, or a REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of the button (every box it was read at), the button's own row and the dialog's own cost
@@ -374,6 +404,12 @@ def _bless_page(screen, recognize) -> bool:
     return pages.is_exactly(screen, BLESS) and actions._hit(recognize(BLESS_LEVEL))
 
 
+def _layer(recognize) -> bool:
+    """The 「恭喜获得」 layer's texts read on the frame (dig.layer_evidence; a check that could not run counts)."""
+    from android import dig
+    return dig.layer_evidence(recognize)
+
+
 def _hard_selected(recognize) -> bool:
     """The 困难 tab lit as the selected one (BLESS_HARD_SELECTED)."""
     return actions._hit(recognize(BLESS_HARD_SELECTED))
@@ -383,16 +419,46 @@ def _titled(title):
     return lambda screen, frame, recognize: pages.is_exactly(screen, title)
 
 
+def _label_unsettled(page):
+    """``unsettled(screen, frame, recognize)`` for a label tap on ``page`` (pages.until_settled): a refusing tap frame
+    that is that page (title exactly so) with no reward layer and no dialog button row (取消, 确认, 确定) read, i.e. the
+    label, the level heading or the rows not read on that frame (OCR flicker beside a particle): read again. A guard
+    refusal, another page or a dialog still stop at once."""
+    def unsettled(screen, frame, recognize):
+        if not pages.is_exactly(screen, page) or _layer(recognize):
+            return False
+        rows = frame_rows(recognize)
+        return rows is not None and not any(DIALOG_BUTTON.match(row[0]) for row in rows)
+    return unsettled
+
+
+def selected_level(screen, recognize):
+    """The selected level on a 祝福闪光幻境 frame (title exactly so): LEVEL when its heading reads (BLESS_LEVEL);
+    "other" when the heading's place (LEVEL_PLACE) reads another level's name instead (a row centred there with at
+    least two CJK characters and without LEVEL_NAME); None when the heading is not read on this frame (not settled
+    yet: a particle beside it) or the frame is no such page."""
+    if not pages.is_exactly(screen, BLESS):
+        return None
+    if actions._hit(recognize(BLESS_LEVEL)):
+        return LEVEL
+    x, y, w, h = LEVEL_PLACE
+    for text, box, _every in frame_rows(recognize) or []:
+        cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+        if x <= cx <= x + w and y <= cy <= y + h and LEVEL_NAME not in text and actions._cjk(text) >= 2:
+            return "other"
+    return None
+
+
 def wait(rt, what, done, source):
     """pages.wait_screen within OPEN_WAIT, a page fading in allowed for pages.FADE_ALLOWANCE; FrameMismatch (with its
     frame) on anything else."""
     return pages.wait_screen(rt, what, done, source, OPEN_WAIT, fade=pages.FADE_ALLOWANCE)
 
 
-def settled(rt, what, read, key=lambda value: value):
+def settled(rt, what, read, key=lambda value: value, timeout=None):
     """Two fresh valid frames SETTLE_GAP apart on which ``read(screen, frame, recognize)`` gives values (not None)
-    with the same ``key``: ``(value of the second, frame)``. Within OPEN_WAIT; Stop with the last frame otherwise.
-    None when the run stopped."""
+    with the same ``key``: ``(value of the second, frame)``. Within OPEN_WAIT; Stop with the last frame otherwise
+    (``timeout``: its text, else 「…一直读不稳」). None when the run stopped."""
     start, previous = time.monotonic(), None
     while not rt.stopped:
         screen, frame, recognize = pages.screen_now(rt)
@@ -404,7 +470,7 @@ def settled(rt, what, read, key=lambda value: value):
                 return value, frame
             previous = (value, frame) if value is not None else None
             if time.monotonic() - start >= OPEN_WAIT:
-                raise Stop(f"{what}一直读不稳", [frame])
+                raise Stop(timeout or f"{what}一直读不稳", [frame])
         if not rt.pause(SETTLE_GAP):
             return None
     return None
@@ -412,8 +478,9 @@ def settled(rt, what, read, key=lambda value: value):
 
 def wait_dialog(rt):
     """After 快速挑战: fresh frames until one shows the 「试炼奖励」 dialog (trial_dialog). The 祝福闪光幻境 page, frames with
-    nothing recognised, a page fading and a frame reading the dialog's title (drawing in) are waited through within
-    OPEN_WAIT; anything else stops at once with that frame (an energy shortage, another dialog: never seen)."""
+    nothing recognised, a page fading, a frame reading the dialog's title (drawing in) and the dialog not read whole
+    yet (trial_partial) are waited through within OPEN_WAIT; anything else stops at once with that frame (an energy
+    shortage, another dialog: never seen)."""
     start = time.monotonic()
     while not rt.stopped:
         screen, frame, recognize = pages.screen_now(rt)
@@ -425,7 +492,7 @@ def wait_dialog(rt):
             rows = frame_rows(recognize) or []
             drawing = screen.kind == "unknown" and any(row[0] == TRIAL_TITLE for row in rows)
             if not (pages.is_exactly(screen, BLESS) or pages.nothing_recognised(screen, recognize) or drawing
-                    or pages.fading(screen, recognize)):
+                    or pages.fading(screen, recognize) or trial_partial(screen, recognize)):
                 raise Stop("点了「快速挑战」之后出现的不是认得的「试炼奖励」弹窗（手机上还没见过），没有再点，弹窗如果还开着请手动关掉",
                            [frame])
             if time.monotonic() - start >= OPEN_WAIT:
@@ -449,19 +516,32 @@ def _locate(label):
 
 def tap_cancel(rt) -> bool:
     """One tap on the dialog's 取消 (pages.tap_on_layer: the dialog identified on both tap frames, the point from each,
-    cancel_guard on each), then fresh frames until the 祝福闪光幻境 page shows again."""
-    screen, frame, recognize = pages.screen_now(rt)
-    if frame is None:
-        return False
+    cancel_guard on each), then fresh frames until the 祝福闪光幻境 page shows again.
+
+    The first look and a refusing tap frame on which the dialog is not read whole yet (trial_partial) are read again
+    on fresh frames within OPEN_WAIT (pages.until_settled; both tap frames still identify the dialog); the wait after
+    the tap also takes the dialog not read whole and the page with its level heading not read yet (title exactly
+    祝福闪光幻境, no reward layer). Another dialog, an energy shortage or another screen still stops at once."""
     locate = _locate(TRIAL_CANCEL)
-    point = locate(screen, recognize)
-    if point is None:
-        raise Stop("「试炼奖励」弹窗没有停稳，没有点「取消」", [frame])
-    if not pages.tap_on_layer(rt, "「试炼奖励」弹窗", lambda s, r: locate(s, r) is not None, point, guard=cancel_guard,
-                              locate=locate) or rt.stopped:
+    deadline = time.monotonic() + OPEN_WAIT
+    while True:
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return False
+        point = locate(screen, recognize)
+        if point is not None:
+            break
+        if not (trial_partial(screen, recognize) and time.monotonic() < deadline):
+            raise Stop("「试炼奖励」弹窗没有停稳，没有点「取消」", [frame])
+        if rt.stopped or not rt.pause(pages.SETTLE_STEP):
+            return False
+    if not pages.until_settled(rt, lambda: pages.tap_on_layer(rt, "「试炼奖励」弹窗", lambda s, r: locate(s, r) is not None,
+                                                              point, guard=cancel_guard, locate=locate),
+                               lambda s, f, r: trial_partial(s, r), OPEN_WAIT) or rt.stopped:
         return False
     return wait(rt, "点了「取消」", lambda s, f, r: _bless_page(s, r),
-                lambda s, f, r: trial_dialog(s, r) is not None) is not None
+                lambda s, f, r: trial_dialog(s, r) is not None or trial_partial(s, r)
+                or (pages.is_exactly(s, BLESS) and not _layer(r))) is not None
 
 
 def tap_max(rt, told) -> bool:
@@ -558,25 +638,37 @@ def open_dialog(rt):
     energy = read[0]
     if energy[0] < MIN_ENERGY:
         return "low", energy
+    # Each label tap: a refusing tap frame of its page that is not settled yet (_label_unsettled: the label, the level
+    # heading or 困难's lit tile not read beside a particle) is decided again within OPEN_WAIT (pages.until_settled);
+    # both tap frames still need everything (label_guard). A guard refusal, a dialog or another screen stop at once.
     for page, node, then in ((CALENDAR, CALENDAR_CARD, HUB), (HUB, HUB_BLESS, BLESS)):
-        if not pages.tap_on_page(rt, page, node, accept=label_guard(node), retry=False, exact=True) or rt.stopped:
+        if not pages.until_settled(rt, lambda page=page, node=node: pages.tap_on_page(
+                rt, page, node, accept=label_guard(node), retry=False, exact=True), _label_unsettled(page),
+                OPEN_WAIT) or rt.stopped:
             return None
         if wait(rt, f"打开{then}", _titled(then), _titled(page)) is None:
             return None
-    level = settled(rt, "祝福闪光幻境上选中的关卡", lambda s, f, r: (LEVEL if actions._hit(r(BLESS_LEVEL)) else "other")
-                    if pages.is_exactly(s, BLESS) else None)
+    # The heading not read on a frame is not settled yet (None); another level read on two frames stops, and so does a
+    # heading that never reads within OPEN_WAIT (with the same text).
+    level = settled(rt, "祝福闪光幻境上选中的关卡", lambda s, f, r: selected_level(s, r), timeout=LEVEL_STOP)
     if level is None or rt.stopped:
         return None
     if level[0] != LEVEL:
-        raise Stop(f"祝福闪光幻境上选中的不是「{LEVEL}」（选别的关卡还没做），没有点", [level[1]])
+        raise Stop(LEVEL_STOP, [level[1]])
+    bless = _label_unsettled(BLESS)
     for node in (BLESS_HARD, BLESS_QUICK):
-        if not pages.tap_on_page(rt, BLESS, node, accept=label_guard(node), retry=False, exact=True) or rt.stopped:
+        # 快速挑战 is decided again only while 困难 shows selected: a frame with 困难 not lit is no flicker (risk 314).
+        unsettled = bless if node == BLESS_HARD else lambda s, f, r: bless(s, f, r) and _hard_selected(r)
+        if not pages.until_settled(rt, lambda node=node: pages.tap_on_page(
+                rt, BLESS, node, accept=label_guard(node), retry=False, exact=True), unsettled, OPEN_WAIT) \
+                or rt.stopped:
             return None
         # After 困难 (its touch confirmed by the device inside tap_on_page) the page must show 「福鸣之井试炼」 with 困难
-        # selected (risk 314): the page with another difficulty still lit and transition frames are waited through
-        # within OPEN_WAIT, anything else stops with its frame.
+        # selected (risk 314): the page (title exactly so, no reward layer) with another difficulty still lit or its
+        # heading not read yet and transition frames are waited through within OPEN_WAIT, anything else stops with
+        # its frame.
         if node == BLESS_HARD and wait(rt, "点了「困难」", lambda s, f, r: _bless_page(s, r) and _hard_selected(r),
-                                       lambda s, f, r: _bless_page(s, r)) is None:
+                                       lambda s, f, r: pages.is_exactly(s, BLESS) and not _layer(r)) is None:
             return None
     frame = wait_dialog(rt)
     return None if frame is None or rt.stopped else (energy, frame)

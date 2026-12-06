@@ -45,7 +45,9 @@ and also this task's own words (DIG_WORDS: 再次挖掘, 选择物资, 消耗, t
 title and 「挖掘队列」 do not trip it, 小时, ...): one of them within pages.FORBIDDEN_MARGIN of the target (the whole duck
 for the duck) on either tap frame refuses the tap and stops all input. A positively recognised unexpected screen (the
 quit dialog, an unknown popup, another page) stops with that frame saved; waits forgive only frames on which nothing
-is recognised yet (briefly) and frames of the state being left. Pages are compared by their whole title, whitespace
+is recognised yet (briefly), frames of the state being left and frames not settled yet (the same page or dialog with
+what the step needs not read beside a scene particle, nothing contrary on it: read again within the step's own wait,
+a tap still needing everything on both of its frames; 再次挖掘 excepted). Pages are compared by their whole title, whitespace
 aside (pages.is_exactly). User messages are fixed texts: what OCR read (a refusing label, a page title, harvest-like
 words) goes to the saved diagnostics only. No BACK key.
 """
@@ -481,7 +483,7 @@ def evidence(recognize, *, caption=False) -> bool:
 
 
 def wait_until(rt, what, done, source=lambda s, f, r: False, transitional=lambda s, f, r: False,
-               seconds=OPEN_WAIT, caption=False, veto=None, observe=None):
+               seconds=OPEN_WAIT, caption=False, veto=None, observe=None, fade=0):
     """Poll fresh frames until ``done(screen, frame, recognize)`` returns something other than None/False and return
     ``(value, screen, frame, recognize)``. Frames for which ``source`` holds (the state being left) are waited through
     up to ``seconds``; a frame on which nothing at all is recognised (pages.nothing_recognised), or that
@@ -490,7 +492,9 @@ def wait_until(rt, what, done, source=lambda s, f, r: False, transitional=lambda
     when the run stopped. Stricter than pages.wait_screen (kept for that): a transition is forgiven only briefly, not
     for the whole wait, and ``transitional`` names the unsettled dig page. ``observe(screen, frame, recognize)``, when
     given, sees every current frame first; ``veto(screen, frame, recognize)``, when given, stops on any current frame
-    that is not ``done`` and for which it holds, whatever the frame is classified as (with that frame)."""
+    that is not ``done`` and for which it holds, whatever the frame is classified as (with that frame). ``fade``: a
+    page or the HUD fading (pages.fading) is waited through within that many seconds of the start, without positive
+    evidence on it, like a transition (none by default)."""
     start = time.monotonic()
     while not stopped(rt):
         screen, frame, recognize = pages.screen_now(rt)
@@ -512,7 +516,8 @@ def wait_until(rt, what, done, source=lambda s, f, r: False, transitional=lambda
             transition = elapsed <= TRANSITION_ALLOWANCE and (
                 pages.nothing_recognised(screen, recognize) or transitional(screen, frame, recognize)) \
                 and not evidence(recognize, caption=caption)
-            if not (transition or source(screen, frame, recognize)):
+            faded = elapsed <= fade and pages.fading(screen, recognize) and not evidence(recognize, caption=caption)
+            if not (transition or faded or source(screen, frame, recognize)):
                 raise Stop(f"{what}时出现了不该出现的画面", [frame])
             if elapsed >= seconds:
                 raise Stop(f"{what}超时", [frame])
@@ -526,6 +531,13 @@ def _titled(title):
 
 def _unsettled_dig(screen, frame, recognize) -> bool:
     return dig_page(screen) and read_view(screen, frame, recognize) is None
+
+
+def _dig_misread(screen, recognize) -> bool:
+    """The dig page with its title not read as exactly 「美鸭梨挖掘」 on this frame (not read at all, or read as another
+    title beside a particle) while its 「挖掘队列」 header reads: not settled yet, waited through, never decided on."""
+    return (pages.unread_title(screen) or (screen is not None and screen.kind == "page" and not dig_page(screen))) \
+        and actions._hit(recognize(QUEUE_HEADER))
 
 
 # ---- the way in and out ----
@@ -552,6 +564,12 @@ def to_hud(rt, what, *, any_page=False, watch=None) -> bool:
     美鸭梨挖掘 it must be 美鸭梨 or the HUD, after 美鸭梨 the HUD (LEADS_TO), else it stops with that frame. Reaching
     the HUD after the last allowed step succeeds. ``watch(frame, recognize)``, when given, sees every dig-page frame
     on the way (the frame deciding the step, both tap frames, the frames waited through: Later).
+
+    Not settled yet, never decided on: a refusing tap frame of the same page (whole title, no reward layer, no harvest
+    choice) whose back arrow, or on the dig page whose queue header and counter, are not read is decided again within
+    OPEN_WAIT (pages.until_settled; both tap frames still need everything); after the tap, a frame whose title or HUD
+    row is not read (pages.half_read) and the dig page with its title flickered beside its header (_dig_misread) are
+    waited through, and only the HUD or the page the arrow leads to ends the wait (any other page stops there).
 
     Kept instead of pages.to_hud(single=True), which is looser here: it backs out of any page at every step, takes
     no task words or page check on the back arrow, forgives a transition for the whole wait and does not look once
@@ -590,60 +608,138 @@ def to_hud(rt, what, *, any_page=False, watch=None) -> bool:
             watch(frame, recognize)
         title = screen.title  # as observed: the page is left by its whole title, which messages never quote
         place = f"「{known}」页面" if known else pages.LEAVING
-        if not pages.tap_on_page(rt, title, actions.BACK_ARROW, retry=False, exact=True, place=place,
-                                 accept=guarded(actions.BACK_ARROW, on_dig if known == DIG else None)):
+
+        def unsettled(s, f, r, t=title, dig=known == DIG):
+            # A tap frame of the same page (whole title) with no reward layer or harvest choice on it whose back
+            # arrow, or (the dig page) queue header and counter, is not read yet: read again, never tapped on.
+            return pages.is_exactly(s, t) and not layer_evidence(r) and not harvest_choice(r) \
+                and not (dig and dig_ready(f, r))
+        if not pages.until_settled(rt, lambda t=title, p=place, k=known: pages.tap_on_page(
+                rt, t, actions.BACK_ARROW, retry=False, exact=True, place=p,
+                accept=guarded(actions.BACK_ARROW, on_dig if k == DIG else None)), unsettled, OPEN_WAIT):
             return False
 
-        def staying(s, f, r, t=title):
-            return pages.is_exactly(s, t)
+        def gone(s, f, r, t=title, then=LEADS_TO.get(known)):
+            # The HUD, or the very page this back arrow leads to (LEADS_TO); a page observed at the start: any other
+            # title. Any other page is not waited through (staying does not take it): it stops with that frame.
+            if s.kind == "hud":
+                return True
+            if then is None:
+                return s.kind == "page" and not pages.same_title(s.title, t)
+            return any(pages.is_exactly(s, name) for name in then)
+
+        def staying(s, f, r, t=title, dig=known == DIG):
+            # The page still shown, a page or the HUD whose title or row is not read on this frame (pages.half_read),
+            # or the dig page with its title flickered while its 「挖掘队列」 header reads (_dig_misread).
+            return pages.is_exactly(s, t) or pages.half_read(s) or (dig and _dig_misread(s, r))
 
         def seen(s, f, r, dig=known == DIG):  # the dig page still shown, or nothing recognised yet: Later sees it
-            if dig and watch is not None and (dig_page(s) or pages.nothing_recognised(s, r)):
+            if dig and watch is not None and (dig_page(s) or pages.nothing_recognised(s, r) or _dig_misread(s, r)):
                 watch(f, r, slots=dig_page(s))
-        left = wait_until(rt, f"{what}：点了返回箭头之后等{place}离开",
-                          lambda s, f, r, t=title: s.kind == "hud" or (
-                              s.kind == "page" and not pages.same_title(s.title, t)),
-                          staying, observe=seen)
+        left = wait_until(rt, f"{what}：点了返回箭头之后等{place}离开", gone, staying, observe=seen)
         if left is None:
             return False
         carried, left_known = left[1:], known
     raise Stop(f"{what}：退了 {BACK_STEPS} 步还没回到大世界", [frame])
 
 
+def _entry_unsettled(screen, frame, recognize) -> bool:
+    """A tap frame of the menu entry that is the menu (title exactly 美鸭梨) with no reward layer and no harvest choice
+    on it and the entry 「美鸭梨挖掘」 not read (OCR flicker beside a particle): not settled yet, read again. Page 2 of
+    the menu reads like this too: it stops when the wait runs out, nothing sent."""
+    return pages.is_exactly(screen, MENU) and not layer_evidence(recognize) and not harvest_choice(recognize) \
+        and not actions._hit(recognize(MENU_DIG))
+
+
+def _opening(screen, frame, recognize) -> bool:
+    """What the wait for the dig page takes for the whole wait: the menu (the page being left), and, without positive
+    evidence on it (evidence with the page's own caption), the dig page whose queue does not read yet or a page whose
+    title is not read on this frame (pages.unread_title)."""
+    if pages.is_exactly(screen, MENU):
+        return True
+    return (_unsettled_dig(screen, frame, recognize) or pages.unread_title(screen)) \
+        and not evidence(recognize, caption=True)
+
+
 def open_page(rt):
-    """HUD -> 美鸭梨 -> 美鸭梨挖掘; returns ``(view, frame)`` of the first settled dig-page frame, None when stopped."""
+    """HUD -> 美鸭梨 -> 美鸭梨挖掘; returns ``(view, frame)`` of the first settled dig-page frame, None when stopped.
+
+    Frames that are not settled yet are waited through within each step's own wait, never decided on: the menu fading
+    in (within pages.FADE_ALLOWANCE) or with its title (or the HUD with its row) not read; a menu tap frame without the
+    entry read (_entry_unsettled, pages.until_settled within OPEN_WAIT; both tap frames still need it); the dig page
+    whose queue or title does not read yet, without contrary evidence (_opening). Another screen, a reward layer, a
+    harvest choice, two counters or a guard refusal still stop at once."""
     if not tap_duck(rt):
         return None
-    if wait_until(rt, "打开美鸭梨菜单", _titled(MENU), lambda s, f, r: s.kind == "hud") is None:
+    if wait_until(rt, "打开美鸭梨菜单", _titled(MENU), lambda s, f, r: s.kind == "hud" or pages.half_read(s),
+                  fade=pages.FADE_ALLOWANCE) is None:
         return None
     # The entry must be on the page shown (page 1); page 2 has no entry and is not swiped to: it stops, frame saved.
-    if not pages.tap_on_page(rt, MENU, MENU_DIG, retry=False, exact=True, accept=guarded(MENU_DIG)):
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, MENU, MENU_DIG, retry=False, exact=True,
+                                                             accept=guarded(MENU_DIG)), _entry_unsettled, OPEN_WAIT):
         return None
-    found = wait_until(rt, "打开美鸭梨挖掘页面", read_view, _titled(MENU), _unsettled_dig, caption=True,
+    found = wait_until(rt, "打开美鸭梨挖掘页面", read_view, _opening, caption=True,
                        veto=lambda s, f, r: dig_page(s) and counter_conflict(r))
     return None if found is None else (found[0], found[2])
 
 
+def read_known(rt, what, settled=None, unknown=None):
+    """Fresh frames until the dig page reads its queue as something other than UNKNOWN (read_view): ``(view,
+    frame)``. A frame of the page (title exactly 美鸭梨挖掘) whose queue reads UNKNOWN or does not read yet is not
+    settled yet (OCR flicker beside a particle: a countdown, the counter or the caption not read): waited through
+    within OPEN_WAIT, then the last UNKNOWN read (``unknown``: the one read before, ``(view, frame)``) decides, on the
+    first frame of the page after the time ran out. With ``settled`` (the first of two reads, EMPTY or RUNNING), an
+    UNKNOWN read that contradicts it (contradiction) decides at once, as before, and any other frame that contradicts
+    it stops (veto); without it two counters on a frame stop (counter_conflict). A frame on which nothing is
+    recognised is forgiven briefly (wait_until); a reward layer, a harvest choice or any other screen stops. None when
+    the run stopped."""
+    deadline = time.monotonic() + OPEN_WAIT
+    last = [unknown]
+
+    def done(screen, frame, recognize):
+        if not dig_page(screen):
+            return None
+        view = read_view(screen, frame, recognize)
+        if view is not None and (view.kind != UNKNOWN or (
+                settled is not None and contradiction(settled, frame, recognize) is not None)):
+            return view, frame
+        if view is not None:
+            last[0] = view, frame
+        return last[0] if time.monotonic() >= deadline else None
+    if settled is None:
+        veto = lambda s, f, r: dig_page(s) and counter_conflict(r)  # noqa: E731
+    else:
+        veto = lambda s, f, r: contradiction(settled, f, r, slots=dig_page(s)) is not None  # noqa: E731
+    found = wait_until(rt, what, done, lambda s, f, r: dig_page(s), seconds=OPEN_WAIT + SETTLE_SECONDS,
+                       caption=settled is None, veto=veto)
+    return None if found is None else found[0]
+
+
 def inspect(rt, first):
-    """``(view, frame)`` deciding the outcome: a first frame that reads neither empty nor running decides at once; an
+    """``(view, frame)`` deciding the outcome: a first frame that reads UNKNOWN is read again (read_known, within
+    OPEN_WAIT: the last UNKNOWN decides only when the time runs out); one that reads HARVEST decides at once; an
     empty or a running one must be read the same way again on a fresh frame at least SETTLE_SECONDS later, else that
     second frame decides (as UNKNOWN when it reads the other one of the two or another counter: a queue does not go
     from digging to empty, or change its count, in a second)."""
+    if first[0].kind == UNKNOWN:
+        first = read_known(rt, "再读一次挖掘队列", unknown=first)
+        if first is None:
+            return None
     if first[0].kind not in SETTLED:
         return first
     if not rt.pause(SETTLE_SECONDS):
         return None
-    # A frame between the two reads (an unsettled dig page or one on which nothing is recognised) is waited through
-    # only when nothing on it contradicts the first read (contradiction: a counter, a countdown, a caption,
-    # harvest-like text that empty or digging would not show); one that does stops with that frame.
-    found = wait_until(rt, "再读一次挖掘队列", read_view, transitional=_unsettled_dig,
-                       veto=lambda s, f, r: contradiction(first[0], f, r, slots=dig_page(s)) is not None)
+    # A frame between the two reads (the dig page whose queue does not read yet or reads UNKNOWN, or one on which
+    # nothing is recognised) is waited through only when nothing on it contradicts the first read (contradiction: a
+    # counter, a countdown, a caption, harvest-like text that empty or digging would not show); an UNKNOWN read that
+    # does decides as such, any other frame that does stops with that frame.
+    found = read_known(rt, "再读一次挖掘队列", settled=first[0])
     if found is None:
         return None
     view = found[0]
     if view.kind in SETTLED and (view.kind, view.count, view.total) != (first[0].kind, first[0].count, first[0].total):
         view = replace(view, kind=UNKNOWN)
-    return view, found[2]
+    return view, found[1]
 
 
 def attempt(rt, step):
@@ -762,9 +858,32 @@ def tap_harvest(rt, binding) -> bool:
     pass harvest_ready, with the point verified on each (harvest_point: within actions.CONFIRM_TOLERANCE of
     HARVEST_POINT and of each other; the tap goes to the confirming frame's) and harvest_guard on each instead of the
     bare point's forbidden-word check; the confirming frame's deadline (actions.CONFIRM_DEADLINE_S). LayerMismatch
-    with the first tap frame that does not pass, GuardRefusal next to a danger word; nothing is ever tried again."""
-    return pages.tap_on_layer(rt, "「美鸭梨挖掘」页面上可以一键收获的挖掘队列", harvest_ready(rt, binding), HARVEST_POINT,
-                              guard=harvest_guard, locate=harvest_point)
+    with the first tap frame that does not pass, GuardRefusal next to a danger word; nothing is ever sent twice.
+
+    A refusing tap frame that is not settled yet (harvest_unsettled: the queue not read whole beside a particle) is
+    decided again on fresh frames within OPEN_WAIT (pages.until_settled); both tap frames still need the whole HARVEST
+    evidence. A frame reading the queue empty or digging, a countdown, a layer or anything else still stops at once."""
+    return pages.until_settled(rt, lambda: pages.tap_on_layer(
+        rt, "「美鸭梨挖掘」页面上可以一键收获的挖掘队列", harvest_ready(rt, binding), HARVEST_POINT, guard=harvest_guard,
+        locate=harvest_point), harvest_unsettled(rt, binding), OPEN_WAIT)
+
+
+def harvest_unsettled(rt, binding):
+    """``unsettled(screen, frame, recognize)`` for the harvest tap: the page titled exactly 美鸭梨挖掘, the account told
+    at the start still holding, no reward layer, no harvest choice, no two counters (counter_conflict), no countdown
+    row read at all, and the queue not read (read_view None: the counter flickered) or read UNKNOWN (e.g. the caption
+    not read once): not settled yet. A queue read EMPTY or RUNNING (or HARVEST and refused for another reason) is no
+    flicker: it stops."""
+    def unsettled(screen, frame, recognize):
+        if not dig_page(screen) or not binding.valid(rt) or layer_evidence(recognize) or harvest_choice(recognize) \
+                or counter_conflict(recognize):
+            return False
+        timers = recognize(COUNTDOWN)
+        if timers is None or _box_rows(timers):
+            return False
+        view = read_view(screen, frame, recognize)
+        return view is None or view.kind == UNKNOWN
+    return unsettled
 
 
 def keep_after(rt) -> int:
@@ -895,10 +1014,29 @@ def choice_guard(index):
     return guard
 
 
+def choice_partial(screen, recognize) -> bool:
+    """The harvest choice not read whole on this frame yet (drawing in, or a row flickering beside a particle): an
+    unknown screen, no reward layer, no shared forbidden word anywhere, and among the dialog wording read above the
+    UID row (CHOICE_WORDING in CHOICE_READ) at least one row, every one of them 「挖掘产出」, 「确认收获」 or 「再次挖掘」
+    at its own place (choice_buttons' places). Any other such row (取消, 确定, a merged row, a row out of place) is
+    another dialog: no. A check that could not run: no. Waited through, never tapped on."""
+    if screen is None or screen.kind != "unknown" or layer_evidence(recognize):
+        return False
+    forbidden = recognize(pages.FORBIDDEN)
+    if forbidden is None or actions._hit(forbidden):
+        return False
+    wording = recognize(actions.EXPOSED_TEXT, {"roi": list(CHOICE_READ), "expected": CHOICE_WORDING})
+    if wording is None:
+        return False
+    rows = actions._blocks(wording) if actions._hit(wording) else []
+    places = {CHOICE_TITLE: CHOICE_TITLE_BOX, GATHER_CONFIRM: CHOICE_CONFIRM_BOX, DIG_AGAIN: CHOICE_AGAIN_BOX}
+    return bool(rows) and all(text in places and _at_place(box, places[text]) for text, box in rows)
+
+
 def wait_choice(rt):
-    """After 一键收获: fresh frames until one reads the choice (choice_buttons). The dig page (the state being left)
-    and frames on which nothing is recognised are waited through within CHOICE_WAIT; a reward layer or anything else
-    stops at once with that frame, and so does the time running out."""
+    """After 一键收获: fresh frames until one reads the choice (choice_buttons). The dig page (the state being left),
+    the choice not read whole yet (choice_partial) and frames on which nothing is recognised are waited through within
+    CHOICE_WAIT; a reward layer or anything else stops at once with that frame, and so does the time running out."""
     start = time.monotonic()
     while not stopped(rt):
         requested = time.monotonic()
@@ -912,7 +1050,8 @@ def wait_choice(rt):
                 return frame
             if layer_evidence(recognize):
                 raise Stop("点了「一键收获」之后直接出现了奖励层（手机上还没见过）", [frame])
-            if not (dig_page(screen) or pages.nothing_recognised(screen, recognize)):
+            if not (dig_page(screen) or choice_partial(screen, recognize)
+                    or pages.nothing_recognised(screen, recognize)):
                 raise Stop("点了「一键收获」之后出现了不该出现的画面（手机上还没见过）", [frame])
         rt.pause(.3)
     return None
@@ -921,27 +1060,49 @@ def wait_choice(rt):
 def tap_choice(rt, told, index) -> bool:
     """One tap on the choice button ``index`` through pages.tap_on_layer: decided and confirmed on two fresh frames
     that both read the choice (choice_buttons) with the account told at the start still holding, the point taken
-    from each frame within actions.CONFIRM_TOLERANCE, choice_guard on each; no second attempt."""
+    from each frame within actions.CONFIRM_TOLERANCE, choice_guard on each; never sent twice.
+
+    确认收获 (index 0) only: a first look or a refusing tap frame on which the choice is not read whole yet
+    (choice_partial, the account still holding) is read again on fresh frames within OPEN_WAIT (pages.until_settled);
+    both tap frames still need the whole choice. 再次挖掘 (index 1) spends the dig's materials: exactly as strict as
+    before, one first look and one tap_on_layer, no frame read again."""
     from android import touch_point
 
     def locate(screen, recognize):
         buttons = choice_buttons(screen, recognize)
         return touch_point(buttons[index]) if buttons is not None and told.valid(rt) else None
-    screen, frame, recognize = pages.screen_now(rt)
-    if frame is None:
-        return False
-    point = locate(screen, recognize)
-    if point is None:
-        raise Stop("挖掘收获的选择没有停稳，没有点", [frame])
+
+    def unsettled(screen, _frame, recognize):
+        return index == 0 and choice_partial(screen, recognize) and told.valid(rt)
+    deadline = time.monotonic() + OPEN_WAIT
+    while True:
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return False
+        point = locate(screen, recognize)
+        if point is not None:
+            break
+        if not (unsettled(screen, frame, recognize) and time.monotonic() < deadline):
+            raise Stop("挖掘收获的选择没有停稳，没有点", [frame])
+        if stopped(rt) or not rt.pause(pages.SETTLE_STEP):
+            return False
     label = (GATHER_CONFIRM, DIG_AGAIN)[index]
-    return pages.tap_on_layer(rt, f"挖掘收获的选择（「{label}」）", lambda s, r: locate(s, r) is not None, point,
-                              guard=choice_guard(index), locate=locate)
+
+    def tap():
+        return pages.tap_on_layer(rt, f"挖掘收获的选择（「{label}」）", lambda s, r: locate(s, r) is not None, point,
+                                  guard=choice_guard(index), locate=locate)
+    if index:
+        return tap()
+    return pages.until_settled(rt, tap, unsettled, OPEN_WAIT)
 
 
 def settle_dig(rt, what, *, layer_ok=False, seconds=AFTER_CHOICE_WAIT):
     """Fresh frames until the dig page reads a queue (read_view), then that queue read again (inspect): ``(view,
     frame)``, or ``("layer", frame)`` with ``layer_ok`` when the 「恭喜获得」 layer shows first (mailbox.is_claim_layer).
-    The choice and frames with nothing recognised are waited through; anything else stops with that frame."""
+    The choice (whole or not read whole yet: choice_partial), the dig page whose queue does not read yet, frames with
+    nothing recognised and, after the layer was closed (no ``layer_ok``), the layer leaving (any frame with its texts)
+    are waited through; a frame with the layer's texts or a harvest choice on it is never read as the dig page.
+    Anything else stops with that frame."""
     from android import mailbox
     start = time.monotonic()
     while not stopped(rt):
@@ -954,11 +1115,13 @@ def settle_dig(rt, what, *, layer_ok=False, seconds=AFTER_CHOICE_WAIT):
         if rt._frame_still_valid(frame):
             if layer_ok and mailbox.is_claim_layer(screen, recognize):
                 return "layer", frame
-            view = read_view(screen, frame, recognize) if not layer_evidence(recognize) else None
+            view = None if layer_evidence(recognize) or harvest_choice(recognize) \
+                else read_view(screen, frame, recognize)
             if view is not None:
                 return inspect(rt, (view, frame))
-            waited = choice_buttons(screen, recognize) is not None or pages.nothing_recognised(screen, recognize) \
-                or _unsettled_dig(screen, frame, recognize) or (not layer_ok and mailbox.is_claim_layer(screen, recognize))
+            waited = choice_buttons(screen, recognize) is not None or choice_partial(screen, recognize) \
+                or pages.nothing_recognised(screen, recognize) or _unsettled_dig(screen, frame, recognize) \
+                or (not layer_ok and (mailbox.is_claim_layer(screen, recognize) or layer_evidence(recognize)))
             if not waited:
                 raise Stop(f"{what}之后出现了不该出现的画面（手机上还没见过）", [frame])
         rt.pause(.3)
@@ -968,13 +1131,21 @@ def settle_dig(rt, what, *, layer_ok=False, seconds=AFTER_CHOICE_WAIT):
 def close_layer(rt, told) -> bool:
     """The 「恭喜获得」 layer after 确认收获, closed with one tap at redeem.DISMISS_POINT as the mail claim closes it
     (two tap frames showing the layer, nothing read around the point, its pixels plain, no input strip, the account
-    still holding; no second attempt)."""
+    still holding; never sent twice). A refusing tap frame that is an unknown screen with the layer's texts (some of
+    them) read but not the whole layer (mailbox.is_claim_layer: drawing in, or a text flickering), the account still
+    holding, is read again on fresh frames within OPEN_WAIT (pages.until_settled); a layer with something at the
+    point, or any other screen, still stops at once."""
     from android import mailbox, redeem
 
     def accept(screen, recognize):
         return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and told.valid(rt)
-    return pages.tap_on_layer(rt, "挖掘收获后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
-                              verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame))
+
+    def unsettled(screen, _frame, recognize):
+        return screen.kind == "unknown" and layer_evidence(recognize) and not mailbox.is_claim_layer(screen, recognize) \
+            and told.valid(rt)
+    return pages.until_settled(rt, lambda: pages.tap_on_layer(
+        rt, "挖掘收获后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+        verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame)), unsettled, OPEN_WAIT)
 
 
 def finish_harvest(rt, told, repeat):
