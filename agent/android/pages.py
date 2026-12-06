@@ -417,7 +417,8 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     is not for the user). A back arrow on a frame whose own title is 商城-like also needs the shop's price check
     (_shop_back_clear), after ``verify``/``accept``. ``aim(frame, recognize, box)``, when given, is the point inside
     the target's box the tap goes to (None: no such point, as a target in the wrong state), found on each tap frame:
-    the two must lie within actions.CONFIRM_TOLERANCE of each other, and the tap goes to the confirming frame's
+    the two must lie within actions.CONFIRM_TOLERANCE of each other, no forbidden label may come within
+    FORBIDDEN_MARGIN of either point (besides the check around the box), and the tap goes to the confirming frame's
     (by default the box's middle pixel)."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
@@ -435,6 +436,10 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         if word:
             raise GuardRefusal(GUARD_TAP, decided, word)
         aimed = aim(decided, recognize, target) if aim is not None else None
+        if aimed is not None:  # the forbidden-label check around the point the tap goes to (Codex p8-unit7-r1, 1)
+            word = _forbidden_near(recognize, _point_box(aimed))
+            if word:
+                raise GuardRefusal(GUARD_TAP, decided, word)
         if (verify is not None and not verify(decided)) or (accept is not None and not accept(decided, recognize)) \
                 or not _shop_back_clear(node, screen, decided, recognize) or (aim is not None and aimed is None):
             raise FrameMismatch(f"{place}上要点的东西状态不对", screen, decided, recognize)
@@ -461,6 +466,10 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         if word:
             raise GuardRefusal(GUARD_TAP, confirming, word)
         point = aim(confirming, recognize_b, confirmed) if aim is not None else None
+        if point is not None:
+            word = _forbidden_near(recognize_b, _point_box(point))
+            if word:
+                raise GuardRefusal(GUARD_TAP, confirming, word)
         if (verify is not None and not verify(confirming)) or \
                 (accept is not None and not accept(confirming, recognize_b)) or \
                 not _shop_back_clear(node, fresh, confirming, recognize_b) or \

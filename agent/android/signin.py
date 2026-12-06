@@ -41,6 +41,17 @@ def _at(box, place) -> bool:
     return all(abs(int(a) - int(b)) <= PLACE_TOLERANCE for a, b in zip(box, place))
 
 
+def danger_seen(recognize) -> bool:
+    """A purchase, renewal or price wording (DANGER) or a shared forbidden word anywhere on the frame (a check that
+    could not run counts): after a tap such a frame stops at once, never waited through as a transition (Codex
+    p8-unit7-r1, finding 6)."""
+    forbidden = recognize(pages.FORBIDDEN)
+    if forbidden is None or getattr(forbidden, "hit", False):
+        return True
+    rows = realm.frame_rows(recognize)
+    return rows is None or any(DANGER.search(row[0]) for row in rows)
+
+
 def target(screen, recognize):
     """``(box, None)`` with the prompt's box when this frame is the daily sign-in screen in either state, else
     ``(None, refusal)``."""
@@ -103,6 +114,7 @@ def read(screen, recognize):
 AFTER_TAP_WAIT = 8.0
 AFTER_LAYER_WAIT = 6.0
 STOP_PREFIX = "每日签到（满月回馈）画面"
+VOID = "签到途中焦点变过（可能换了游戏会话），没有再点"
 
 
 class SigninStop(Exception):
@@ -115,10 +127,15 @@ def take(rt) -> bool:
     """Before a task: the daily sign-in screen taken when the first fresh frame shows it. True when the task may start
     (the frame was no sign-in screen, or the open world was reached after taking it); False when the run stopped or
     the claim stopped (its reason logged, its frame saved)."""
-    from android import pages
+    from android import account, actions, pages
     try:
         screen, frame, recognize = pages.screen_now(rt)
-    except pages.PageMismatch:  # the 重复登录提醒 or another refusal: the task's own start judges and reports it
+    except pages.DuplicateLogin as error:  # a stop screen: the task stops on it, with that frame (Codex p8-unit7-r1, 2)
+        rt.diagnostic("android_start_duplicate_login", actions.DUPLICATE_LOGIN_STOP, image=error.frame)
+        if not rt.stopped:
+            rt.log(f"{actions.DUPLICATE_LOGIN_STOP}，本项未完成。")
+        return False
+    except pages.PageMismatch:  # another refusal on the first look: the task's own start judges and reports it
         return True
     if frame is None:
         return False
@@ -128,7 +145,9 @@ def take(rt) -> bool:
     if state is None:
         return True
     try:
-        return claim(rt, state)
+        # One focus and device epoch from this look through the last tap: a pause, a resume or a lost device voids it
+        # (account.Binding.valid, as the mail's claim checks its account), and the claim stops (Codex p8-unit7-r1, 4).
+        return claim(rt, state, account.Binding("daily_signin", frame))
     except pages.DuplicateLogin as error:
         return _stopped(rt, str(error), error.frame)
     except SigninStop as error:
@@ -160,15 +179,16 @@ def _stopped(rt, reason, frame, detail=None) -> bool:
     return False
 
 
-def claim(rt, state) -> bool:
-    """The taps from ``state`` (the state read on the first look) to the open world; True on the open world, False
-    when the run stopped; SigninStop (with its frame) on anything else."""
+def claim(rt, state, held) -> bool:
+    """The taps from ``state`` (the state read on the first look) to the open world, while ``held`` (the first look's
+    focus and epoch) is still valid; True on the open world, False when the run stopped; SigninStop (with its frame)
+    on anything else."""
     from android import mailbox, pages, redeem
     from android import touch_point
     order = list(STATES)
     for _tap in range(len(STATES)):
         def accept(screen, recognize, state=state):
-            return read(screen, recognize)[0] == state
+            return read(screen, recognize)[0] == state and held.valid(rt)
 
         def locate(screen, recognize, state=state):
             now, box, _refusal = read(screen, recognize)
@@ -183,11 +203,13 @@ def claim(rt, state) -> bool:
         now, box, _refusal = read(screen, recognize)
         if now != state:
             raise SigninStop("签到画面在点之前变了，没有点", frame)
+        if not held.valid(rt):
+            raise SigninStop(VOID, frame)
         if not pages.tap_on_layer(rt, "每日签到画面", accept, touch_point(box), locate=locate, guard=guard):
             return False
         rt.log(f"每日签到：点了一次「{ROW}」（{'打开' if state == 'closed' else '领取'}）。")
         later = order[order.index(state) + 1:]
-        outcome, frame, recognize, screen = _after_tap(rt, state, later)
+        outcome, frame, recognize, screen = _after_tap(rt, state, later, held)
         if outcome is None:
             return False
         if outcome == "hud":
@@ -195,7 +217,7 @@ def claim(rt, state) -> bool:
             return True
         if outcome == "layer":
             def layer(screen, recognize):
-                return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize)
+                return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and held.valid(rt)
             if not pages.tap_on_layer(rt, "签到后的「恭喜获得」奖励层", layer, redeem.DISMISS_POINT,
                                       verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame)):
                 return False
@@ -204,7 +226,7 @@ def claim(rt, state) -> bool:
     raise SigninStop("点了两次之后签到画面还在", frame)
 
 
-def _after_tap(rt, state, later):
+def _after_tap(rt, state, later, held):
     """After a tap in ``state``: ``(outcome, frame, recognize, screen)`` with outcome "hud", "layer" or one of the
     ``later`` states, or ``(None, ...)`` when the run stopped; SigninStop with the frame on anything else or when
     nothing of that shows within AFTER_TAP_WAIT."""
@@ -215,7 +237,14 @@ def _after_tap(rt, state, later):
         screen, frame, recognize = pages.screen_now(rt)
         if frame is None:
             return None, None, None, None
+        # Checked after the capture and before any outcome is taken: a capture may wait long for the foreground.
+        if time.monotonic() >= deadline:  # also when every frame was voided by a focus change
+            raise SigninStop(f"点了签到之后 {AFTER_TAP_WAIT:g} 秒画面没有变", frame)
+        if not held.valid(rt):
+            raise SigninStop(VOID, frame)
         if rt._frame_still_valid(frame):
+            if screen.kind != "hud" and danger_seen(recognize):
+                raise SigninStop("点了签到之后出现了购买、续费或价格的字样，没有再点", frame)
             if screen.kind == "hud":
                 return "hud", frame, recognize, screen
             if mailbox.is_claim_layer(screen, recognize):
@@ -227,8 +256,6 @@ def _after_tap(rt, state, later):
                 raise SigninStop("点了签到之后画面退回了上一步，没有再点", frame)
             if not (now == state or pages.nothing_recognised(screen, recognize)):
                 raise SigninStop("点了签到之后出现了没见过的画面，没有再点", frame)
-        if time.monotonic() >= deadline:  # also when every frame was voided by a focus change
-            raise SigninStop(f"点了签到之后 {AFTER_TAP_WAIT:g} 秒画面没有变", frame)
         rt.pause(.3)
     return None, None, None, None
 
@@ -247,6 +274,8 @@ def _wait_hud(rt) -> bool:
             if screen.kind == "hud":
                 rt.log("每日签到：关掉奖励层，已回到大世界。")
                 return True
+            if danger_seen(recognize):
+                raise SigninStop("关掉签到奖励层之后出现了购买、续费或价格的字样", frame)
             if not (mailbox.is_claim_layer(screen, recognize) or pages.nothing_recognised(screen, recognize)):
                 raise SigninStop("关掉签到奖励层之后出现了没见过的画面", frame)
         if time.monotonic() >= deadline:  # also when every frame was voided by a focus change

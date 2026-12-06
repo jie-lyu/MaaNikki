@@ -926,6 +926,19 @@ class AimTests(unittest.TestCase):
         self.assertEqual(rt.clicks, [("Click", [52, 41, 1, 1])])
         self.assertEqual(seen, [[37, 22, 40, 40], [37, 22, 40, 40]])  # each frame's own box of the target
 
+    def test_a_forbidden_word_by_the_aimed_point_refuses(self):
+        # Codex p8-unit7-r1, finding 1: the point the tap goes to is guarded too, not only the target's box
+        for stage, words in (("deciding", ["购买", None]), ("confirming", [None, "购买"])):
+            with self.subTest(stage=stage):
+                rt, _seen, tap = self.run_tap([[50, 90], [50, 90]])
+                calls = iter(words)
+
+                def near(recognize, box):
+                    return next(calls) if box == [50, 90, 1, 1] else None
+                with patch.object(pages, "_forbidden_near", near), self.assertRaises(pages.GuardRefusal):
+                    tap()
+                self.assertEqual(rt.clicks, [])
+
     def test_without_aim_the_box_is_tapped_as_before(self):
         rt = StopRt([Scripted(arrow=True)])
         self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False))

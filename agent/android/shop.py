@@ -1229,17 +1229,20 @@ CARD_AIM_INSET, CARD_AIM_STEP, CARD_AIM_ABOVE, CARD_AIM_CLEAR = 6, 2, 55, 6
 
 def card_zones(recognize, box):
     """The no-touch zones for a tap on the card titled at ``box``: 回到顶部 and every price row but the card's own
-    「免费」, as price_zones bands them; None when the price check could not run."""
+    「免费」, as price_zones bands them; None when the price check could not run or did not read the card's own
+    「免费」 (a read that missed it may have missed the prices beside it too, and a later read of the same frame could
+    then band differently: Codex p8-unit7-r1, finding 1)."""
     prices = recognize(PRICE_GUARD)
     if prices is None:
         return None
-    zones = [_grow(list(TOP_BUTTON), MARGIN)]
+    zones, own = [_grow(list(TOP_BUTTON), MARGIN)], False
     for text, (px, py, pw, ph) in _rows(prices):
         if own_band_row(text, [px, py, pw, ph], box):
+            own = True
             continue
         left, right = px - BAND_HALF_WIDTH, px + pw + BAND_HALF_WIDTH
         zones.append(_grow([left, py - 8, right - left, ph + 16], MARGIN))
-    return zones
+    return zones if own else None
 
 
 def card_point(box, zones):

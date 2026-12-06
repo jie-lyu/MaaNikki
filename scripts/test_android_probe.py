@@ -1562,6 +1562,14 @@ class GuardedTapTests(unittest.TestCase):
         frame = self.signin_frame()
         self.assertEqual(probe._android().signin.read(frame.screen, frame)[0], "closed")
 
+    def test_signin_state_must_not_change_between_the_frames(self):
+        # Codex p8-unit7-r1, finding 3: closed on the deciding frame, opened on the confirming one (the prompt within
+        # tolerance): refused, nothing sent
+        status = self.layertap([self.signin_frame(), self.signin_opened()], ["--signin"], "signin state changed")
+        self.assert_refused(status, "confirm", None)
+        self.assertIn("state changed", self.record["outcome"])
+        self.assertEqual(self.clicks(), [])
+
     def test_signin_opened_refused_on_either_frame(self):
         once, place = "not read once each", "not at their places"
         self.run_refusals(self.signin_opened, lambda frames, name: self.layertap(frames, ["--signin"], name), {

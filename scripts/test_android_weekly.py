@@ -659,6 +659,12 @@ class ClaimGame(Game):
             if node == actions.DUPLICATE_LOGIN:
                 return MISS
             return MISS
+        if node == shop.PRICE_GUARD:
+            # each card in view reads its own 「免费」 in its band too, as the whole-frame price read does on the device
+            # (shop.card_zones needs it: Codex p8-unit7-r1, finding 1)
+            own = [row("免费", [b[0] + 70, b[1] + 8, 60, 28]) for name, box in self.titles().items()
+                   if self.gifts[name]["band"] == "免费" for b in [shop._region(box, shop.BAND)]]
+            return result([*self.prices, *own])
         if node == shop.GIFT_TITLE and override:
             wanted = re.compile(override["expected"])
             return result(row(name, box) for name, box in self.titles().items() if wanted.search(name))
@@ -2065,6 +2071,13 @@ class ClaimableCardTests(unittest.TestCase):
         # outside upstream's card click box nothing is chosen: a title whose whole box is covered
         covered = [*zones, [1000, 500, 300, 200]]
         self.assertIsNone(shop.card_point(title, covered))
+        # a price read without the card's own 免费 (it may have missed the neighbour too): no zones, no point
+        no_own = lambda node, override=None: result([row("¥298￥396+", neighbour)]) \
+            if node == shop.PRICE_GUARD else MISS  # noqa: E731
+        self.assertIsNone(shop.card_zones(no_own, title))
+        self.assertIsNone(shop.card_aim("虹迹赠礼")(None, no_own, title))
+        empty = lambda node, override=None: MISS  # noqa: E731
+        self.assertIsNone(shop.card_zones(empty, title))
         # below the list's tap bottom or left of the rail: none
         self.assertIsNone(shop.card_point([1074, 700, 86, 26], []))
         self.assertIsNone(shop.card_point([60, 300, 80, 26], []))

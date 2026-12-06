@@ -1941,6 +1941,11 @@ def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str |
     return cancel, None, guard
 
 
+def m_signin_state(screen, recognize):
+    """The sign-in screen's state (android.signin.STATES) on this frame, a fixed label, or None."""
+    return _android().signin.read(screen, recognize)[0]
+
+
 def signin_row(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
     """``(target, refusal, guard)`` for the daily sign-in screen's prompt on one frame: android.signin.target (the
     product's own recognition), the forbidden-word guard around the prompt's box."""
@@ -2584,6 +2589,7 @@ class LayerTap:
             target, refusal, guard = realm_cancel(screen, recognize)
         elif self.mode == "signin":
             target, refusal, guard = signin_row(screen, recognize)
+            result["state"] = m_signin_state(screen, recognize) if not refusal else None
         elif self.mode == "detail-close":
             target, refusal, guard = detail_close(screen, recognize)
         else:
@@ -2598,6 +2604,8 @@ class LayerTap:
     def confirm(self, recognize, decided: dict, image=None) -> dict:
         m = _android()
         result = self._judge(recognize, image, "confirming")
+        if not result.get("refused") and result.get("state") != decided.get("state"):  # Codex p8-unit7-r1, finding 3
+            return {"kind": result["kind"], "refused": "the sign-in screen's state changed between the frames"}
         if not result.get("refused") and not m.actions._near(result["target"], decided["target"]):
             return {"kind": result["kind"],
                     "refused": f"the target moved more than {m.actions.CONFIRM_TOLERANCE} px between the frames"}

@@ -4,6 +4,7 @@ classifier itself is tested elsewhere). Rows are the device frames' OCR (05:00-0
 from __future__ import annotations
 
 import itertools
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
+os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # task_actions imports maa (Windows CI: no maa/bin)
 
 import numpy as np  # noqa: E402
 
@@ -138,13 +140,47 @@ class SigninTests(unittest.TestCase):
     def test_any_other_first_frame_sends_nothing(self):
         for name, first in (("the HUD", hud()), ("a page", frame(kind="page")), ("a layer", layer()),
                             ("an unknown screen", frame(rows=[("限时礼包", [600, 300, 120, 30])])),
-                            ("the prompt with a price", closed(forbidden=True)),
-                            ("the duplicate-login dialog", frame(kind=actions.DUPLICATE_LOGIN_KIND))):
+                            ("the prompt with a price", closed(forbidden=True))):
             with self.subTest(case=name):
                 game = Game({0: [first, hud()]})
                 self.assertTrue(signin.take(game))
                 self.assertEqual((game.clicks, len(game.served)), ([], 1))
                 game.diagnostic.assert_not_called()
+
+    def test_the_duplicate_login_dialog_on_the_first_look_stops_the_task(self):
+        # Codex p8-unit7-r1, finding 2: never passed on to a task that might then see it gone
+        game = Game({0: [frame(kind=actions.DUPLICATE_LOGIN_KIND, nodes={actions.DUPLICATE_LOGIN: [555, 179, 168, 32]}),
+                         hud()]})
+        self.assertFalse(signin.take(game))
+        self.assertEqual(game.clicks, [])
+        self.assertEqual(game.diagnostic.call_args.args[0], "android_start_duplicate_login")
+        self.assertIn(actions.DUPLICATE_LOGIN_STOP, game.logs[-1])
+
+    def test_a_focus_change_after_a_tap_voids_the_claim(self):
+        # Codex p8-unit7-r1, finding 4: after the first tap the look's focus and epoch no longer hold (another game
+        # session may be showing the same screens): nothing more is tapped
+        first = closed()
+        for name, after in (("the opened state", opened()), ("a reward layer", layer()), ("the open world", hud())):
+            with self.subTest(case=name):
+                game = Game({0: [first], 1: [after]})
+                game._frame_still_valid = lambda image, game=game: image is not first or not game.clicks
+                self.stopped_with(game, signin.take(game), "焦点变过")
+                self.assertEqual(len(game.clicks), 1)
+
+    def test_a_focus_change_right_before_the_second_tap_sends_nothing(self):
+        # the look still held after the first tap and at the claim's own look, void on the second tap's frames
+        first = closed()
+        game = Game({0: [first], 1: [opened()], 2: [hud()]})
+        checks = []
+
+        def valid(image):
+            if image is first and game.clicks:
+                checks.append(1)
+                return len(checks) <= 2  # _after_tap's and the claim's own check, then void
+            return True
+        game._frame_still_valid = valid
+        self.stopped_with(game, signin.take(game), "不是每日签到画面")
+        self.assertEqual(len(game.clicks), 1)
 
     def test_closed_then_opened_then_the_open_world(self):
         # as on the device: the first tap opens the jar, the second goes straight to the open world
@@ -171,7 +207,12 @@ class SigninTests(unittest.TestCase):
 
     def test_anything_else_after_a_tap_stops_without_another_tap(self):
         offer = frame(rows=[("续费", [600, 480, 80, 30])], nodes={actions.MODAL_CLOSE: [929, 177, 36, 36]})
-        for name, after, words in (("an offer with a close mark", offer, "没见过的画面"),
+        text_only = frame(rows=[("续费满月回馈", [560, 480, 160, 30])])  # no control recognised (Codex r1, 6)
+        priced = frame(rows=[("¥30", [600, 480, 60, 30])])
+        for name, after, words in (("an offer with a close mark", offer, "购买、续费或价格"),
+                                   ("a text-only renewal offer", text_only, "购买、续费或价格"),
+                                   ("a price alone", priced, "购买、续费或价格"),
+                                   ("a forbidden word", frame(forbidden=True), "购买、续费或价格"),
                                    ("a page", frame(kind="page"), "没见过的画面"),
                                    ("the closed state again", None, "画面没有变")):
             with self.subTest(case=name):
@@ -189,14 +230,18 @@ class SigninTests(unittest.TestCase):
         game = Game({0: [closed()], 1: [layer()], 2: [frame(kind="page")]})
         self.stopped_with(game, signin.take(game), "没见过的画面")
         self.assertEqual(len(game.clicks), 2)
+        game = Game({0: [closed()], 1: [layer()], 2: [frame(rows=[("续费", [600, 480, 80, 30])])]})
+        self.stopped_with(game, signin.take(game), "购买、续费或价格")
+        self.assertEqual(len(game.clicks), 2)
 
     def test_tap_frames_must_both_read_the_state(self):
         for name, frames, words in (
-                ("the confirming frame is the HUD", [closed(), closed(), hud()], "不是每日签到画面"),
-                ("the confirming frame changed state", [closed(), closed(), opened()], "不是每日签到画面"),
+                ("the confirming frame is the HUD", [closed(), closed(), closed(), hud()], "确认时画面已经不是"),
+                ("the confirming frame changed state", [closed(), closed(), closed(), opened()], "确认时画面已经不是"),
                 ("the prompt moved on the confirming frame",
-                 [closed(), closed(), frame(rows=[("点击领取今日奖励", [590, 590, 142, 23]), GRAPHIC])],
-                 "不是每日签到画面")):
+                 [closed(), closed(), closed(), frame(rows=[("点击领取今日奖励", [590, 590, 142, 23]), GRAPHIC])],
+                 "确认时画面已经不是"),
+                ("the deciding frame is the HUD", [closed(), closed(), hud()], "当前画面不是")):
             with self.subTest(case=name):
                 game = Game({0: frames})
                 self.stopped_with(game, signin.take(game), words)
@@ -212,13 +257,19 @@ class SigninTests(unittest.TestCase):
     def test_voided_frames_after_a_tap_still_end_at_the_deadline(self):
         game = Game({0: [closed()], 1: [opened()]})
         game._frame_still_valid = lambda image: not game.clicks  # every frame after the tap voided
+        self.stopped_with(game, signin.take(game), "焦点变过")  # the look's focus and epoch no longer hold either
+        self.assertEqual(len(game.clicks), 1)
+        # frames voided while the look still holds (a frame-level void only): the deadline still ends the wait
+        first = closed()
+        game = Game({0: [first], 1: [opened()]})
+        game._frame_still_valid = lambda image, game=game: image is first or not game.clicks
         self.stopped_with(game, signin.take(game), "画面没有变")
         self.assertEqual(len(game.clicks), 1)
 
     def test_no_stable_tap_frames_stop_without_a_tap(self):
-        game = Game({0: [closed()]})
-        valid = itertools.chain([True, True], itertools.repeat(False))  # the two looks, then every tap frame voided
-        game._frame_still_valid = lambda image: next(valid)
+        look, again = closed(), closed()
+        game = Game({0: [look, again, closed()]})
+        game._frame_still_valid = lambda image: image is look or image is again  # every tap frame voided
         self.stopped_with(game, signin.take(game), "焦点在变")
         self.assertEqual(game.clicks, [])
 
