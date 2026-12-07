@@ -245,15 +245,29 @@ def route_points(route):
     return list(route.points)
 
 
+class _XY:  # what navigation.geometry.segment_distance expects: .x and .y
+    __slots__ = ("x", "y")
+
+    def __init__(self, xy):
+        self.x, self.y = float(xy[0]), float(xy[1])
+
+
+def route_distance(location, points) -> float:
+    """Upstream navigation.geometry.route_distance (copied: the Android code imports only segment_distance from it):
+    the least distance from ``location`` to the route's polyline, a teleport breaking it."""
+    from navigation.geometry import segment_distance
+    point = _XY(location)
+    return min((segment_distance(point, points[max(0, i - 1)] if end.action != "teleport" else end, end)
+                for i, end in enumerate(points)), default=math.inf)
+
+
 def select_route(locations, routes):
     """Upstream select_crystal_route_by_path: per route the worst and mean distance of the markers to its path; the
     route with the smallest worst distance (then mean, then the fixed order) is chosen when that is under SELECT_MAX.
     ``routes``: [(number, route)] in ROUTE_ORDER. Returns (chosen or None, candidates)."""
-    from navigation.geometry import route_distance
-    from navigation.models import Point
     candidates = []
     for number, route in routes:
-        distances = [route_distance(Point(*location), route.points) for location in locations]
+        distances = [route_distance(location, route.points) for location in locations]
         candidates.append({"route": number, "distance": max(distances), "mean_distance": sum(distances) / len(distances),
                            "marker_distances": distances})
     candidates.sort(key=lambda item: (item["distance"], item["mean_distance"]))
