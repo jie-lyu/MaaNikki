@@ -592,15 +592,20 @@ def bell_step(rt, frame, point, duration_s, *, not_after):
     return rt.gesture(bell_press(point, duration_s), source_frame=frame, not_after=not_after)
 
 
-def camera_drag(rt, frame, begin, end, duration_s, *, not_after):
+def camera_drag(rt, frame, begin, end, duration_s, *, not_after, end_hold_s=0.0):
     """Turn the camera: a one-contact swipe from ``begin`` to ``end`` over ``duration_s`` (at most GESTURE_MAX_S),
     the ordinary confirmed swipe (Runtime.action) decided on ``frame``, with the gesture freshness rule. Android
     only, with a source frame: refused before Runtime.action otherwise (a desktop swipe must never come from
-    here)."""
+    here). ``end_hold_s``: the contact held still at ``end`` before it lifts (JSwipe end_hold, as the map's drags:
+    a moving lift would carry the camera on), within GESTURE_MAX_S together with the swipe."""
     _refuse_off_android(frame)
     if type(duration_s) not in (int, float) or not math.isfinite(duration_s) or not 0 < duration_s <= GESTURE_MAX_S:
         _refuse(f"的镜头滑动时长 {duration_s} 秒不在 0–{GESTURE_MAX_S} 秒之内")
+    if type(end_hold_s) not in (int, float) or not math.isfinite(end_hold_s) or end_hold_s < 0 \
+            or duration_s + end_hold_s > GESTURE_MAX_S:
+        _refuse(f"的镜头滑动停留 {end_hold_s} 秒不合适（和滑动一起不能超过 {GESTURE_MAX_S} 秒）")
+    hold = {"end_hold": round(end_hold_s * 1000)} if end_hold_s else {}
     # _movement: the gesture freshness rule (Runtime._dispatch_touch): decided on a frame captured after the last
     # input, and counted as a gesture, so no later input uses a frame from before the camera turned.
-    return rt.action("Swipe", begin=list(begin), end=list(end), duration=max(1, round(duration_s * 1000)),
+    return rt.action("Swipe", begin=list(begin), end=list(end), duration=max(1, round(duration_s * 1000)), **hold,
                      source_frame=frame, _movement=True, _not_after=not_after)

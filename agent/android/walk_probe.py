@@ -122,6 +122,18 @@ class Params:
             self.pause = number("pause", 0.0, 0.0, MAX_PAUSE_S)
         elif any(options.get(name) is not None for name in ("back", "legs", "far", "pause")):
             raise ValueError("走路探针的参数 back、legs、far、pause 只能和 arms 一起用")
+        # camera: degrees (-180..180, at least 5 either way) to turn the camera by ONE camera drag instead of the walk's
+        # first step (walking lead 41, decision 1 of 12-07 22:4x: measuring pixels per degree and the drag's sign on the
+        # device): move.camera_plan's drag at move.CAMERA_PX_PER_DEG on the row move.CAMERA_ROW_Y, its path held to
+        # move.camera_path_clear on the deciding frame; then frames only for ``observe`` s, each one's minimap fix and
+        # yaw recorded (the view cone before and after), nothing more sent
+        self.camera = options.get("camera")
+        if self.camera is not None:
+            if type(self.camera) not in (int, float) or not math.isfinite(self.camera) \
+                    or not 5 <= abs(self.camera) <= 180:
+                raise ValueError("走路探针的参数 camera 必须是 -180–180 度之间、至少 5 度的数")
+            if any(options.get(name) is not None for name in ("float", "jump", "via", "arms")):
+                raise ValueError("走路探针的参数 camera 不能和 float、jump、via、arms 一起用")
         # via: the take-off point of one route-style float to ``target`` (the walker's float step, move.Walker._float)
         self.via = point("via") if options.get("via") is not None else None
         if self.via is not None:
@@ -278,6 +290,66 @@ class FloatIo(DiagnosticIo):
             index += 1
 
 
+class CameraIo(DiagnosticIo):
+    """The camera mode (Params.camera): the walker decides its first step as always (a clean HUD, the fix and the
+    yaw read on that very frame, the decision's age); this sends ONE camera drag of ``degrees`` instead
+    (move.camera_plan at the assumed pixels per degree, the contact held still move.CAMERA_HOLD_S before the lift),
+    its path clear by move.camera_path_clear on the deciding frame, then only captures frames for ``observe`` s, each
+    saved UID-masked with its minimap fix and yaw, and ends the walk. Nothing else is ever sent."""
+
+    def __init__(self, rt, folder, degrees, observe, reader, hint):
+        super().__init__(rt, folder)
+        self.degrees, self.observe_s, self.reader, self.hint = degrees, observe, reader, hint
+        self.last, self.sent = None, False
+
+    def observe(self):
+        self.last = super().observe()
+        return self.last
+
+    def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
+        from android import gesture
+        from android.move import CAMERA_DRAG_S, CAMERA_HOLD_S, Halt, WalkResult, camera_path_clear, camera_plan
+        obs = self.last
+        if self.sent or obs is None or obs.frame is not frame:
+            raise Halt(WalkResult("refused", "转镜头测量：这一步不是在刚判断过的那张图上决定的，什么都没有发。"))
+        begin, end, px = camera_plan(self.degrees)
+        why = camera_path_clear(obs, begin, end)
+        if why:
+            raise Halt(WalkResult("screen", f"转镜头测量：{why}，什么都没有发。"))
+        self.sent = True
+        self.record("camera", {"degrees": self.degrees, "px": px, "begin": list(begin), "end": list(end),
+                               "seconds": CAMERA_DRAG_S, "hold": CAMERA_HOLD_S}, None)
+        done = gesture.camera_drag(self.rt, frame, begin, end, CAMERA_DRAG_S, not_after=not_after,
+                                   end_hold_s=CAMERA_HOLD_S)
+        lift = time.monotonic()
+        self.record("camera_result", {"confirmed": bool(done)}, None)
+        self.record("cone", {"after_lift": None, **self.reading(frame)}, None)  # the deciding frame's own yaw
+        if not done:
+            raise Halt(WalkResult("stopped", "已停止。"))
+        self.cones(lift)
+        raise Halt(WalkResult("camera_sent", "转镜头测量：发了一次转镜头的滑动，设备确认已抬起；之后只截图、读小地图。"))
+
+    def reading(self, frame) -> dict:
+        fix = self.reader.fix(frame, self.hint, 40.0)
+        return {"x": round(fix.x, 2), "y": round(fix.y, 2), "reliable": bool(fix.reliable),
+                "heading": None if fix.heading is None else round(fix.heading, 1)}
+
+    def cones(self, lift):
+        """Frames for observe_s after the lift, each saved masked with its minimap fix and yaw (no input)."""
+        from android.session import masked_frame
+        from diagnostics import save_image
+        index = 0
+        while time.monotonic() - lift < self.observe_s and not self.stopped():
+            at = time.monotonic() - lift
+            frame = self.rt._fresh_device_frame()
+            if frame is None:
+                continue
+            name = save_image(self.folder / f"cone-{index:02d}.png", masked_frame(frame)).name
+            self.record("cone", {"index": index, "after_lift": round(at, 3), "file": name, **self.reading(frame)},
+                        None)
+            index += 1
+
+
 def run(rt, options: dict) -> bool:
     """The walk; True when the target was reached. Android only (refused before anything else elsewhere)."""
     from android.paths import android_output_dir
@@ -291,6 +363,8 @@ def run(rt, options: dict) -> bool:
     folder = android_output_dir("android_walk", datetime.now().strftime("%Y%m%d-%H%M%S"))
     if params.arms is not None:
         io = ArmIo(rt, folder, params.arms, by_leg=params.far is not None)
+    elif params.camera is not None:
+        io = CameraIo(rt, folder, params.camera, params.observe, MinimapReader(params.map), params.hint)
     else:
         io = DiagnosticIo(rt, folder) if params.float is None else \
             FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold, params.magnitude,
@@ -299,6 +373,7 @@ def run(rt, options: dict) -> bool:
                         "leash": params.leash, "radius": params.radius, "jump": params.jump, "float": params.float,
                         "float_at": params.float_at, "observe": params.observe, "hold": params.hold,
                         "via": params.via, "magnitude": params.magnitude, "reach": params.reach, "arms": params.arms,
+                        "camera": params.camera,
                         **({"back": params.back, "legs": params.legs, "far": params.far, "pause": params.pause}
                            if params.arms else {})}, None)
     jumps = params.jump is not None

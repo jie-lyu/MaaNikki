@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -191,6 +192,26 @@ class FakeIo:
         self.lift_at = self.clock()
         self.air_until = self.clock() + self.FLOAT_AIR_S
         self.delay_next = self.FLOAT_AFTER_S  # the walker's own work after the lift, before its next capture
+        return ok
+
+    def camera_drag(self, frame, begin, end, seconds, *, end_hold_s, not_after=None):
+        """A camera drag: the yaw turns by px x world.camera_sign / world.camera_ratio (default: as move assumes)."""
+        assert frame is self.frames[-1], "a camera drag must be decided on the frame just captured"
+        assert not_after is not None and not_after <= self.started[frame.number] + move.MAX_DECISION_AGE_S + 1e-9
+        results = getattr(self, "camera_results", [])
+        ok = results.pop(0) if results else True
+        if isinstance(ok, BaseException):
+            raise ok
+        self.cameras = getattr(self, "cameras", []) + [{"frame": frame, "begin": begin, "end": end,
+                                                         "seconds": seconds, "hold": end_hold_s}]
+        camera = self.cameras[-1]
+        px = end[0] - begin[0]
+        if ok:
+            ratio = getattr(self.world, "camera_ratio", move.CAMERA_PX_PER_DEG)
+            sign = getattr(self.world, "camera_sign", move.CAMERA_DRAG_SIGN)
+            self.world.yaw = (self.world.yaw + px * sign / ratio) % 360 if ratio else self.world.yaw
+        self.clock.t += seconds + end_hold_s + self.OVERHEAD_S
+        self.lift_at = camera["lift"] = self.clock()
         return ok
 
     def pause(self, seconds):
@@ -2438,6 +2459,147 @@ class FloatStepTests(unittest.TestCase):
         self.assertEqual((result.outcome, len(io.floats)), ("stopped", 1))
 
 
+class FloatCameraTests(unittest.TestCase):
+    """A float goes screen-up (decision 1, 2026-12-07 22:4x): a float more than FLOAT_CONE_DEG from straight up gets a
+    camera drag first (its path on the row clear of text, the prompt column and the HUD's text), the yaw confirmed on
+    a fresh frame CAMERA_SETTLE_S after the lift, at most CAMERA_ATTEMPTS drags, else a stop before the float."""
+
+    ROUTE = [Goal(0, -1), Goal(0, -8, 1.25, jump=True, jump_mode="float")]  # the float goes north (~7 u, 2.0 s cap)
+
+    def walk(self, yaw, goals=None, timeout=60, **world_options):
+        world = World((0, 0), yaw=yaw)
+        for name, value in world_options.items():
+            setattr(world, name, value)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        result = walk.walk(goals or self.ROUTE, (0, 0), timeout)
+        return result, io, world, [r for kind, r in io.records if kind == "step"]
+
+    def test_the_helpers(self):
+        self.assertEqual((move.signed_turn(350, 10), move.signed_turn(10, 350), move.signed_turn(0, 180)), (20, -20, 180))
+        self.assertAlmostEqual(move.camera_off(0, 0), 0)
+        self.assertAlmostEqual(move.camera_off(90, 0), 90)
+        begin, end, px = move.camera_plan(30)
+        self.assertEqual((px, begin[1], end[1]), (round(30 * move.CAMERA_PX_PER_DEG * move.CAMERA_DRAG_SIGN), 230, 230))
+        self.assertEqual(abs(move.camera_plan(170)[2]), move.CAMERA_DRAG_MAX_PX)  # capped: the second drag finishes
+        self.assertIsNone(move.camera_plan(1))
+        self.assertAlmostEqual(move.camera_ratio(-160, 0, 40), -4.0)
+        self.assertIsNone(move.camera_ratio(-160, 0, 3))  # too small a turn to tell
+        self.assertIsNone(move.camera_ratio(-160, 0, 170))  # under CAMERA_RATIO_RANGE
+
+    def test_a_float_already_up_sends_no_camera_drag(self):
+        result, io, world, records = self.walk(20.0)  # the float 20 deg from up: inside the cone
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(getattr(io, "cameras", []), [])
+        self.assertEqual(len(io.floats), 1)
+
+    def test_a_sideways_float_turns_the_camera_first_and_floats_up(self):
+        for yaw in (90.0, 270.0, 150.0):
+            with self.subTest(yaw=yaw):
+                result, io, world, records = self.walk(yaw)
+                self.assertTrue(result.ok, result.message)
+                self.assertEqual(len(io.cameras), 1)
+                camera = next(r for r in records if r.get("camera"))
+                self.assertEqual((camera["attempt"], camera["confirmed"], camera["hold"]), (1, True, move.CAMERA_HOLD_S))
+                self.assertLess(camera["step"], next(r for r in records if r.get("float"))["step"])
+                self.assertLessEqual(move.turn_angle(io.floats[0]["angle"], 270), move.FLOAT_CONE_DEG)
+                self.assertEqual(len(io.floats), 1)
+                after = io.floats[0]["frame"]
+                self.assertGreater(after.number, io.cameras[0]["frame"].number)
+                # the first frame after the drag is captured CAMERA_SETTLE_S after its lift
+                self.assertGreaterEqual(io.started[io.cameras[0]["frame"].number + 1] - io.cameras[0]["lift"],
+                                        move.CAMERA_SETTLE_S - 1e-9)
+
+    def test_a_drag_short_of_its_turn_takes_a_second_from_the_turn_it_showed(self):
+        result, io, world, records = self.walk(90.0, camera_ratio=5.0)  # 3.2 px/deg assumed, 5 true: 58 of 90 deg
+        self.assertTrue(result.ok, result.message)
+        cameras = [r for r in records if r.get("camera")]
+        self.assertEqual([r["attempt"] for r in cameras], [1, 2])
+        self.assertAlmostEqual(abs(cameras[1]["ratio"]), 5.0, places=1)
+        self.assertLessEqual(move.turn_angle(io.floats[0]["angle"], 270), move.FLOAT_CONE_DEG)
+
+    def test_a_drag_that_turns_the_other_way_is_corrected_by_the_second(self):
+        result, io, world, records = self.walk(300.0, camera_sign=-move.CAMERA_DRAG_SIGN)  # 60 deg needed
+        self.assertTrue(result.ok, result.message)
+        cameras = [r for r in records if r.get("camera")]
+        self.assertEqual(len(cameras), 2)
+        self.assertLess(cameras[0]["px"] * cameras[1]["px"], 0)  # the second the other way
+        self.assertEqual(len(io.floats), 1)
+
+    def test_a_camera_that_does_not_turn_stops_before_any_float(self):
+        result, io, world, records = self.walk(90.0, camera_ratio=0)
+        self.assertEqual(result.outcome, "refused")
+        self.assertIn("转了 2 次镜头", result.message)
+        self.assertEqual(len(io.cameras), move.CAMERA_ATTEMPTS)
+        self.assertEqual(io.floats, [])
+
+    def test_text_on_the_path_stops_without_the_drag(self):
+        world = World((0, 0), yaw=90.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        io.fragments = lambda number: (((640, 220, 680, 240), "x"),)  # a dropped fragment on the row
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual(result.outcome, "screen")
+        self.assertIn("没有转镜头", result.message)
+        self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
+
+    def test_the_path_rule(self):
+        from types import SimpleNamespace
+        obs = SimpleNamespace(prompts=(), world_labels=(), fragments=(), raw=())
+        begin, end, _px = move.camera_plan(90)
+        self.assertIsNone(move.camera_path_clear(obs, begin, end))
+        for field, value in (("prompts", ((500, 250, 560, 280),)), ("world_labels", ((700, 180, 760, 205),)),
+                             ("raw", (("点亮", [600, 245, 30, 16]),))):
+            with self.subTest(field=field):
+                self.assertIn("文字", move.camera_path_clear(SimpleNamespace(**{**vars(obs), field: value}), begin, end))
+        self.assertIn("带子", move.camera_path_clear(obs, (640, 300), (900, 300)))  # November's row: the prompt column
+        self.assertIn("带子", move.camera_path_clear(obs, (300, 230), (700, 230)))
+        far = SimpleNamespace(**{**vars(obs), "raw": (("暖暖", [600, 300, 40, 20]),)})  # 70 px below the row
+        self.assertIsNone(move.camera_path_clear(far, begin, end))
+
+    def test_an_aged_decision_sends_no_drag_and_decides_again(self):
+        world = World((0, 0), yaw=90.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        from android.gesture import DecisionExpired
+        io.camera_results = [DecisionExpired("late")]
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.cameras), 1)  # the expired one never went out
+        self.assertEqual(len([r for k, r in io.records if k == "step" and r.get("camera")]), 1)
+
+    def test_a_decision_too_old_sends_no_drag_from_that_frame(self):
+        result, io, world, records = self.walk(90.0)
+        aged = io.cameras[0]["frame"].number
+        world = World((0, 0), yaw=90.0)
+        clock = Clock()
+        walk, io = walker(world, clock=clock, reader=FakeReader(world, slow={aged}, clock=clock), allow_jump=True,
+                          allow_float=True)
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.cameras), 1)
+        self.assertNotEqual(io.cameras[0]["frame"].number, aged)
+
+    def test_the_fixed_text_regions_hold_even_on_a_wider_band(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        obs = SimpleNamespace(prompts=(), world_labels=(), fragments=(), raw=())
+        with patch.object(move, "CAMERA_BAND", (400, 150, 920, 320)):
+            self.assertIn("交互提示", move.camera_path_clear(obs, (640, 300), (900, 300)))  # the prompt column
+            self.assertIn("交互提示", move.camera_path_clear(obs, (500, 170), (800, 170)))  # the top notice row
+            self.assertIsNone(move.camera_path_clear(obs, (500, 230), (800, 230)))
+
+    def test_an_unconfirmed_drag_stops(self):
+        world = World((0, 0), yaw=90.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        io.camera_results = [False]
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual(result.outcome, "stopped")
+        self.assertEqual(io.floats, [])
+
+    def test_no_time_for_the_drag_stops_before_it(self):
+        result, io, world, records = self.walk(90.0, timeout=4.5)
+        self.assertFalse(result.ok)
+        self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
+
+
 class FloatNoTurnTests(unittest.TestCase):
     """A float never turns (the orchestrator's decision of 2026-12-07 18:4x, walking lead 38's device cells): it is
     decided only after a step within FLOAT_TURN_MAX_DEG of its bearing that went FLOAT_LEAD_FRACTION of its expected
@@ -3117,6 +3279,66 @@ class DevEntryTests(unittest.TestCase):
                 io.step(frame, 214.0, 1.3, None, not_after=99.0)
             self.assertEqual(sent.call_args.args[1:7], (frame, 214.0, 0.5, 2.0, 3, 0.35))
 
+    def camera_io(self, folder, degrees=60, fragments=(), headings=(10.0, 70.0)):
+        import numpy as np
+        from types import SimpleNamespace
+        from android import walk_probe
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        rt = SimpleNamespace(_fresh_device_frame=lambda: np.zeros((720, 1280, 3), np.uint8), stopped=False)
+        readings = list(headings)
+        reader = SimpleNamespace(fix=lambda f, hint, radius: SimpleNamespace(
+            x=835.0, y=1018.0, reliable=True, heading=readings.pop(0) if len(readings) > 1 else readings[0]))
+        io = walk_probe.CameraIo(rt, Path(folder), degrees, 0.05, reader, (835.0, 1018.0))
+        io.last = move.Observation(frame, "hud", 0.0, fragments=tuple(fragments))
+        io.stopped = lambda: False
+        return io, frame
+
+    def test_the_camera_mode_sends_one_drag_then_reads_the_cone(self):
+        from unittest.mock import patch
+        from android import gesture
+        with tempfile.TemporaryDirectory() as folder:
+            io, frame = self.camera_io(folder, degrees=60)
+            with patch.object(gesture, "camera_drag", return_value=True) as sent, self.assertRaises(move.Halt) as caught:
+                io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(caught.exception.result.outcome, "camera_sent")
+            sent.assert_called_once()
+            begin, end, px = move.camera_plan(60)
+            self.assertEqual(sent.call_args.args[1:5], (frame, begin, end, move.CAMERA_DRAG_S))
+            self.assertEqual(sent.call_args.kwargs, {"not_after": 99.0, "end_hold_s": move.CAMERA_HOLD_S})
+            lines = [json.loads(line) for line in (Path(folder) / "walk.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([line["kind"] for line in lines[:3]], ["camera", "camera_result", "cone"])
+            self.assertEqual((lines[0]["px"], lines[2]["heading"], lines[2]["after_lift"]), (px, 10.0, None))
+            self.assertTrue(all(line["kind"] == "cone" and line["heading"] == 70.0 for line in lines[3:]) and lines[3:])
+            with self.assertRaises(move.Halt) as again:  # never a second gesture
+                io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(again.exception.result.outcome, "refused")
+
+    def test_the_camera_mode_refuses_text_on_its_path_and_bad_options(self):
+        from unittest.mock import patch
+        from android import gesture, walk_probe
+        with tempfile.TemporaryDirectory() as folder:
+            io, frame = self.camera_io(folder, fragments=[((600, 220, 640, 240), "x")])
+            with patch.object(gesture, "camera_drag", side_effect=AssertionError("never sent")), \
+                    self.assertRaises(move.Halt) as caught:
+                io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(caught.exception.result.outcome, "screen")
+        base = {"map": "starsea", "hint": [835.0, 1018.0], "target": [838.0, 1018.0]}
+        self.assertEqual(walk_probe.Params({**base, "camera": -90}).camera, -90)
+        for bad in ({"camera": 2}, {"camera": 200}, {"camera": "90"}, {"camera": 90, "float": 3},
+                    {"camera": 90, "via": [836.0, 1018.0]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                walk_probe.Params({**base, **bad})
+
+    def test_the_runtime_camera_drag_holds_still_before_the_lift(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from android import gesture
+        io = move.RuntimeIo(SimpleNamespace())
+        with patch.object(gesture, "camera_drag", return_value=True) as sent:
+            self.assertTrue(io.camera_drag("frame", (520, 230), (800, 230), 0.4, end_hold_s=0.3, not_after=5.0))
+        self.assertEqual(sent.call_args.args[1:5], ("frame", (520, 230), (800, 230), 0.4))
+        self.assertEqual(sent.call_args.kwargs, {"not_after": 5.0, "end_hold_s": 0.3})
+
     def test_the_float_mode_refuses_before_sending(self):
         from unittest.mock import patch
         from android import gesture
@@ -3563,6 +3785,11 @@ class PromptColumnTests(unittest.TestCase):
 
     def test_nothing_in_the_walk_taps(self):
         source = Path(move.__file__).read_text(encoding="utf-8")
+        # the one swipe: the camera drag before a float (decision 1, 12-07 22:4x), through the io and its gesture only
+        self.assertEqual(len(re.findall(r"\.camera_drag\(", source)), 2)
+        self.assertIn("done = self.io.camera_drag(obs.frame, begin, end, CAMERA_DRAG_S", source)
+        self.assertIn("return bool(gesture.camera_drag(self.rt, frame, begin, end, seconds", source)
+        source = re.sub(r"\.camera_drag\(", ".", source)
         self.assertNotRegex(source, r"\.(action|click|tap|swipe|camera_drag|post_click)\(")
         self.assertFalse({"tap", "click", "action", "swipe"} & set(dir(move.RuntimeIo)))
 

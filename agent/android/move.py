@@ -177,6 +177,34 @@ ALIGN_U = 0.6
 ALIGN_STEP_S = (0.4, 0.5)
 FLOAT_LAND_STOP = (f"漂浮跳之后 {FLOAT_LAND_WAIT_S:.1f} 秒没有认出落地（跳跃键没有回来，或大世界的界面没有完整露出），"
                    "已停止所有输入")
+# A float goes screen-up (the orchestrator's decision 1 of 2026-12-07 22:4x, after walking lead 40's minimap crops:
+# pushing the joystick sideways makes the camera turn toward the travel, ~-19 deg/s, so a long sideways float bends;
+# pushed straight up the camera did not turn on 14 flights). Before a float whose joystick angle lies more than
+# FLOAT_CONE_DEG from straight up (270), the walker turns the camera with one camera drag (gesture.camera_drag, its
+# contact held still CAMERA_HOLD_S before the lift) so that the float's world bearing comes to the screen's top, waits
+# CAMERA_SETTLE_S after the lift, reads the yaw again from the minimap's view cone on a fresh frame and only then
+# decides the float (at the angle that frame gives, inside the cone); CAMERA_ATTEMPTS drags per float point at most,
+# then it stops. The drag is decided like a step (the frame's own yaw, its age, the deadline, the stop) and its path
+# lies on the row CAMERA_ROW_Y inside CAMERA_BAND, clear by CONTROL_CLEAR_PX of every OCR row on the frame (any score),
+# of every prompt, world label and dropped fragment, and of the prompt column and the HUD's own text regions (the
+# November path at y 300, x 640-900 crossed the prompt column's place, PROMPT_COLUMN). Pixels per degree: November's
+# 3.2 on game 2.x (re-measured with the probe's camera option before use; walking lead 41's B1); which way a drag
+# turns the camera is CAMERA_DRAG_SIGN (+1: a drag to the right turns the yaw clockwise), likewise to be measured.
+# The second drag of a float point uses the turn the first one produced when that is plausible (camera_ratio).
+FLOAT_CONE_DEG = 30.0
+CAMERA_ATTEMPTS = 2
+CAMERA_PX_PER_DEG = 3.2
+CAMERA_DRAG_SIGN = -1
+CAMERA_RATIO_RANGE = (1.0, 12.0)  # px per degree a first drag may show and still be used for the second
+CAMERA_MIN_TURN_DEG = 5.0  # a first drag that turned less than this tells nothing about the ratio
+CAMERA_ROW_Y = 230
+CAMERA_BAND = (400, 200, 920, 260)  # x0, y0, x1, y1: the whole path inside
+CAMERA_DRAG_MAX_PX = CAMERA_BAND[2] - CAMERA_BAND[0] - 40
+CAMERA_DRAG_MIN_PX = 12
+CAMERA_DRAG_S = 0.4
+CAMERA_HOLD_S = 0.3
+CAMERA_SETTLE_S = 1.5  # November: the camera eased on for ~1.5 s after a moving lift
+CAMERA_ALIGN_STOP = ("转了 {n} 次镜头，漂浮的方向在屏幕上仍偏离正上方 {off:.0f} 度（要在 {cone:.0f} 度以内），没有起跳，已停止")
 
 
 class Halt(Exception):
@@ -344,6 +372,70 @@ def flight_offsets(origin, world, here) -> tuple[float, float]:
     return dx * ux + dy * uy, abs(dx * uy - dy * ux)
 
 
+def signed_turn(from_yaw: float, to_yaw: float) -> float:
+    """The turn from ``from_yaw`` to ``to_yaw`` in degrees, clockwise positive, in (-180, 180]."""
+    turn = (to_yaw - from_yaw) % 360
+    return turn - 360 if turn > 180 else turn
+
+
+def camera_off(world: float, yaw: float) -> float:
+    """How far (degrees) a float along ``world`` lies from straight up on the screen with the camera at ``yaw``."""
+    return turn_angle(screen_angle(world, yaw), 270)
+
+
+def camera_plan(turn_deg: float, px_per_deg: float = CAMERA_PX_PER_DEG, sign: int = CAMERA_DRAG_SIGN):
+    """``(begin, end, px)`` of the camera drag for a yaw turn of ``turn_deg`` (clockwise positive): horizontal on
+    CAMERA_ROW_Y, centred in CAMERA_BAND, ``px`` = turn x px_per_deg x sign capped at CAMERA_DRAG_MAX_PX (a longer turn
+    takes the second attempt); None when shorter than CAMERA_DRAG_MIN_PX."""
+    px = turn_deg * px_per_deg * sign
+    px = max(-CAMERA_DRAG_MAX_PX, min(CAMERA_DRAG_MAX_PX, px))
+    if abs(px) < CAMERA_DRAG_MIN_PX:
+        return None
+    middle = (CAMERA_BAND[0] + CAMERA_BAND[2]) / 2
+    begin = (round(middle - px / 2), CAMERA_ROW_Y)
+    end = (round(middle + px / 2), CAMERA_ROW_Y)
+    return begin, end, round(px)
+
+
+def camera_ratio(px: float, before: float, after: float):
+    """Pixels per degree (signed as CAMERA_DRAG_SIGN is) a drag of ``px`` showed from yaw ``before`` to ``after``;
+    None when it turned less than CAMERA_MIN_TURN_DEG or the ratio lies outside CAMERA_RATIO_RANGE."""
+    turned = signed_turn(before, after)
+    if abs(turned) < CAMERA_MIN_TURN_DEG:
+        return None
+    ratio = px / turned
+    return ratio if CAMERA_RATIO_RANGE[0] <= abs(ratio) <= CAMERA_RATIO_RANGE[1] else None
+
+
+def _segment_rect_distance(begin, end, extent) -> float:
+    """The least distance between the horizontal segment ``begin``-``end`` and the rectangle ``extent``."""
+    x0, x1 = sorted((begin[0], end[0]))
+    y = begin[1]
+    dx = max(extent[0] - x1, 0, x0 - extent[2])
+    dy = max(extent[1] - y, 0, y - extent[3])
+    return math.hypot(dx, dy)
+
+
+def camera_path_clear(obs, begin, end) -> str | None:
+    """None when the camera drag's path lies inside CAMERA_BAND and keeps CONTROL_CLEAR_PX from every text on
+    ``obs`` (every OCR row at any score, the prompts, the world labels, the dropped fragments), from the prompt
+    column and from the HUD's own text regions; otherwise why not (Chinese, no OCR text)."""
+    if begin[1] != end[1] or not all(CAMERA_BAND[0] <= p[0] <= CAMERA_BAND[2] and CAMERA_BAND[1] <= p[1] <= CAMERA_BAND[3]
+                                     for p in (begin, end)):
+        return "转镜头的滑动不在规定的那一条带子里"
+    fixed = [PROMPT_COLUMN, TOP_NOTICE_ZONE, *(box for _name, box in HUD_REGIONS)]
+    if any(_segment_rect_distance(begin, end, extent) <= CONTROL_CLEAR_PX for extent in fixed):
+        return "转镜头的滑动离交互提示的位置或界面自己的文字太近"
+    texts = [*obs.prompts, *getattr(obs, "world_labels", ()), *(extent for extent, _text in getattr(obs, "fragments", ()))]
+    for row in getattr(obs, "raw", ()):
+        box = row[1] if len(row) > 1 else None
+        if box is not None and len(box) == 4:
+            texts.append((box[0], box[1], box[0] + box[2], box[1] + box[3]))
+    if any(_segment_rect_distance(begin, end, extent) <= CONTROL_CLEAR_PX for extent in texts):
+        return "转镜头的滑动经过或挨着画面上的文字"
+    return None
+
+
 class _P:  # what navigation.geometry expects: .x and .y
     __slots__ = ("x", "y")
 
@@ -369,6 +461,7 @@ class Walker:
         self.allow_bell, self.allow_jump = allow_bell, allow_jump
         self.allow_float = allow_float  # a float point gets one float step (see FLOAT_U_PER_S); else it is refused
         self._floated = set()  # the goals a float gesture went out for: never a second one
+        self._camera = {}  # float goal -> [(px, yaw before), ...] of the camera drags sent for it (CAMERA_ATTEMPTS)
         self.leash = leash  # (x, y, radius): every fix must stay inside, the dev walk's safety fence
         self.steps: list[dict] = []
         self.position = None
@@ -486,6 +579,10 @@ class Walker:
             if floating:
                 aim = self._float_aim(goals[index - 1], goal, here)
             if floating and aim is None:
+                turned = self._camera_align(index, goal, obs, fix, heading)
+                if turned is not None:  # a camera drag went out (or its decision aged out): decided again after it
+                    obs, fix = turned
+                    continue
                 landed = self._float(index, goal, obs, fix, here, remaining, heading, start_radius, goals[0])
                 if landed is None:  # the decision aged out: nothing sent; decided again on a fresh frame
                     stale = self._stale(stale, self.clock() - obs.at, obs)
@@ -659,6 +756,68 @@ class Walker:
             self._fail("lost", f"漂浮跳的落点偏离起跳方向约 {side:.1f} 单位（超过 {FLOAT_SIDE_U:.0f} 单位），已停止", obs,
                        details=numbers)
         return obs, fix
+
+    def _camera_align(self, index, goal, obs, fix, heading):
+        """Before the float to point ``index`` decided on ``obs`` (its own yaw ``heading``): None when the float's
+        joystick angle lies within FLOAT_CONE_DEG of straight up (the float may be decided on this frame); otherwise
+        one camera drag toward it (see FLOAT_CONE_DEG), then a settled fresh frame and fix returned ``(obs, fix)``
+        (also when the decision aged out, nothing sent). After CAMERA_ATTEMPTS drags still outside the cone: stop."""
+        world = bearing(goal.x - fix.x, goal.y - fix.y)
+        off = camera_off(world, heading)
+        sent = self._camera.setdefault(index, [])
+        if sent:  # the confirmation on this fresh frame, from the minimap's view cone
+            self._detail(f"camera: after drag {len(sent)} the yaw reads {heading:.1f}, the float {off:.1f} deg from up")
+        if off <= FLOAT_CONE_DEG:
+            return None
+        if len(sent) >= CAMERA_ATTEMPTS:
+            self._fail("refused", CAMERA_ALIGN_STOP.format(n=len(sent), off=off, cone=FLOAT_CONE_DEG), obs,
+                       details={"fix": fix.log(), "heading": round(heading, 1), "bearing": round(world, 1)})
+        turn = signed_turn(heading, world)  # the yaw that puts the float straight up is its own bearing
+        ratio = camera_ratio(sent[-1][0], sent[-1][1], heading) if sent else None
+        plan = camera_plan(turn, abs(ratio), 1 if ratio > 0 else -1) if ratio is not None else camera_plan(turn)
+        if plan is None:
+            return None
+        begin, end, px = plan
+        # (no start-radius check here: the float's lead step, _float_lead, always comes first, so the walk's first
+        # gesture is never this drag)
+        self._check_deadline(obs)
+        if self.deadline - self.clock() < CAMERA_DRAG_S + CAMERA_HOLD_S + CAMERA_SETTLE_S + DEADLINE_MARGIN_S:
+            self._fail("timeout", "移动超时（剩下的时间不够转一次镜头），没有起跳，已停止", obs)
+        age = self.clock() - obs.at
+        if age > MAX_DECISION_AGE_S:
+            return self._refix(self._look(), fix)
+        why = camera_path_clear(obs, begin, end)
+        if why:
+            self._fail("screen", f"{why}，没有转镜头，已停止所有输入", obs,
+                       details={"begin": list(begin), "end": list(end)})
+        if self._step_heading(obs, fix) != heading:
+            self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
+        self._check_stop()
+        record = {"step": len(self.steps), "goal": index, "screen": obs.kind, "fix": fix.log(), "camera": True,
+                  "attempt": len(sent) + 1, "bearing": round(world, 1), "heading": round(heading, 1),
+                  "off": round(off, 1), "turn": round(turn, 1), "px": px, "ratio": None if ratio is None else round(ratio, 2),
+                  "begin": list(begin), "end": list(end), "seconds": CAMERA_DRAG_S, "hold": CAMERA_HOLD_S,
+                  "decision_age": round(age, 3), "confirmed": False, "recaptures": list(self._recaptures),
+                  "old": obs.shadow}
+        self._recaptures = []
+        try:
+            done = self.io.camera_drag(obs.frame, begin, end, CAMERA_DRAG_S, end_hold_s=CAMERA_HOLD_S,
+                                       not_after=min(obs.at + MAX_DECISION_AGE_S,
+                                                     self.deadline - CAMERA_DRAG_S - CAMERA_HOLD_S - LIFT_MARGIN_S))
+        except DecisionExpired:
+            return self._refix(self._look(), fix)
+        sent.append((px, heading))
+        self._lift_at = self.clock()
+        self._anchor, self._gestured = None, True
+        record["confirmed"] = bool(done)
+        self.steps.append(record)
+        self._pending.append(("step", record, obs.frame))
+        self._flush()
+        if not done:
+            raise Halt(WalkResult("stopped", STOPPED))
+        self._check_stop()
+        self._pause(CAMERA_SETTLE_S - (self.clock() - self._lift_at), obs)
+        return self._refix(self._look(), fix)
 
     def _turn(self, world):
         """The step's turn against the last gesture's bearing (walk.jsonl "turn"), None after none or a point action."""
@@ -2945,6 +3104,12 @@ class RuntimeIo:
     def bell(self, frame, *, not_after) -> bool:
         from android import gesture
         return bool(gesture.bell_step(self.rt, frame, self.BELL_POINT, self.BELL_S, not_after=not_after))
+
+    def camera_drag(self, frame, begin, end, seconds, *, end_hold_s, not_after) -> bool:
+        """One camera drag (gesture.camera_drag, its contact held still ``end_hold_s`` before the lift)."""
+        from android import gesture
+        return bool(gesture.camera_drag(self.rt, frame, begin, end, seconds, not_after=not_after,
+                                        end_hold_s=end_hold_s))
 
     def float_step(self, frame, angle, seconds, *, not_after) -> bool:
         """One float gesture (FLOAT_PRESS_COUNT presses from FLOAT_AT_S, full deflection) decided on ``frame``;

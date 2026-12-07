@@ -497,6 +497,18 @@ class JoystickTests(GestureTestCase):
         self.assertEqual(rt.context.run_action_direct.call_count, 1)
         self.assertEqual(self.controller.calls, [])
 
+    def test_camera_drag_end_hold_rides_the_swipe_within_the_cap(self):
+        # walking lead 41: the walker's camera alignment holds the contact still before the lift (as the map's drags)
+        rt = self.runtime()
+        with android_run():
+            self.assertTrue(g.camera_drag(rt, self.frame, (420, 230), (900, 230), 0.4, not_after=LATER, end_hold_s=0.3))
+        action, param = rt.context.run_action_direct.call_args.args[:2]
+        self.assertEqual((action, param.duration, param.end_hold), ("Swipe", [400], [300]))
+        rt.action = Mock(side_effect=AssertionError("refused before Runtime.action"))
+        for hold in (-0.1, 1.2, float("nan")):
+            with self.subTest(hold=hold), android_run(), self.assertRaises(UnsupportedInput):
+                g.camera_drag(rt, self.frame, (420, 230), (900, 230), 0.4, not_after=LATER, end_hold_s=hold)
+
 
 class FrameTests(GestureTestCase):
     """Review finding 1: a frame captured before an input authorised the next gesture, and the earlier gesture's UP
