@@ -337,6 +337,14 @@ def _waited(rt) -> bool:
         return False
 
 
+def _refused(rt, reason, frames):
+    """None when the run stopped meanwhile (a stop is no refusal: no failure line, no frames kept); else raises
+    Unidentified(reason, frames)."""
+    if getattr(rt, "stopped", False):
+        return None
+    raise Unidentified(reason, frames)
+
+
 def identify(rt):
     """A Binding from separate fresh frames (pages.screen_now; nothing is sent, READ_GAP_S apart): READS clean reads
     (read_uid) that agree, among at most CAPTURES frames (a frame that refuses is skipped; two clean reads that differ
@@ -353,23 +361,23 @@ def identify(rt):
         if frame is None:
             return None
         if any(frame is earlier for earlier in frames):
-            raise Unidentified("读游戏账号的几张截图不是分开截的", [frame])
+            return _refused(rt, "读游戏账号的几张截图不是分开截的", [frame])
         frames.append(frame)
         if not rt._frame_still_valid(frame):
-            raise Unidentified("读游戏账号时焦点变了", frames)
+            return _refused(rt, "读游戏账号时焦点变了", frames)
         digits, reason_here = read_uid(screen, recognize, frame)
         if digits is None:
             reason = reason_here
             continue
         if seen is not None and digits != seen:
-            raise Unidentified("两张截图上读到的 UID 不一样", frames)
+            return _refused(rt, "两张截图上读到的 UID 不一样", frames)
         seen, reads = digits, reads + 1
         if reads == READS:
             break
     if reads < READS:
-        raise Unidentified(reason, frames)
+        return _refused(rt, reason, frames)
     if not all(rt._frame_still_valid(frame) for frame in frames):  # a focus change during the OCR
-        raise Unidentified("读游戏账号时焦点变了", frames)
+        return _refused(rt, "读游戏账号时焦点变了", frames)
     if getattr(rt, "stopped", False):  # stopped during the last read
         return None
     return Binding(account_key(seen), frames[-1])
@@ -413,6 +421,8 @@ def confirm(rt, binding):
             renewed = confirm_frame(rt, binding, frame)
             return None if getattr(rt, "stopped", False) else renewed  # stopped during the read: None
         except Unidentified as refused:
+            if getattr(rt, "stopped", False):
+                return None  # stopped during the read: no refusal
             if str(refused) in (ANOTHER_ACCOUNT, CONFIRM_FOCUS):
                 raise
             error = refused

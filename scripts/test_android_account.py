@@ -449,6 +449,14 @@ class IdentifyTests(PixelHud):
         with patch.object(pages, "screen_now", side_effect=shots):
             self.assertIsNone(account.identify(rt))
 
+    def test_a_stop_during_a_read_that_refuses_is_no_refusal(self):
+        # Codex p8-account-gate-r2 finding 1: stopped during the last read that would refuse: None, nothing raised.
+        for frames in ([A, B], [SHORT] * account.CAPTURES, [A, A]):
+            rt, shots = rt_with(frames, valid=[True] * 20 if frames != [A, A] else [True, True, True, False])
+            rt.pause = Mock(side_effect=lambda s, rt=rt: setattr(rt, "stopped", True) or True)
+            with patch.object(pages, "screen_now", side_effect=shots):
+                self.assertIsNone(account.identify(rt), len(frames))
+
     def test_a_stop_gives_nothing(self):
         self.assertEqual(identify([None])[:2], (None, None))
         self.assertEqual(identify([A, None])[:2], (None, None))
@@ -523,6 +531,15 @@ class ConfirmTests(PixelHud):
                              stopped=True)  # the stop came while the only capture was read
         with patch("android.actions.read_screen", return_value=HUD):
             self.assertIsNone(account.confirm(rt, binding))
+
+    def test_a_stop_during_a_read_that_refuses_is_no_refusal(self):
+        binding = account.Binding(account.account_key(UID_A), "earlier frame")
+        for rows in (((f"UID {UID_B}",),), ((f"UID {UID_A[:8]}",),)):
+            rt = SimpleNamespace(_frame_still_valid=lambda f: True, stopped=True, pause=Mock(return_value=True),
+                                 _recognizer_on=lambda f, rows=rows: reader(rows),
+                                 _fresh_device_frame=Mock(return_value=frame()))
+            with patch("android.actions.read_screen", return_value=HUD):
+                self.assertIsNone(account.confirm(rt, binding))
 
     def test_unreadable_frames_are_skipped_within_the_captures_and_another_account_refuses_at_once(self):
         renewed, error, shot = self.confirm(((f"UID {UID_A}",),), before=3)

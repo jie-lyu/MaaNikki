@@ -2733,5 +2733,28 @@ fn the_start_sweeps_earlier_runs_frames_before_anything_else_and_the_finish_only
     let dropped = finish + source[finish..].find("drop(tasker);").unwrap();
     let own = finish + source[finish..].find("framework_frames::sweep(dir, Some(at));").unwrap();
     assert!(dropped < own, "the run's own frames go once its Tasker is gone");
-    assert_eq!(source.matches("framework_frames::sweep(").count(), 2);
+    let quit = source.find("pub fn kill_on_exit(").unwrap();
+    assert!(source[quit..].contains("framework_frames::sweep(&dir, Some(at));"), "quitting sweeps too");
+    assert_eq!(source.matches("framework_frames::sweep(").count(), 3);
+    // start_owned's own Tasker handle goes before the finishing worker is spawned (the worker's drop is the last)
+    let commit = start + source[start..].find("let (result, job) = claim.commit(").unwrap();
+    let own_drop = commit + source[commit..].find("drop(tasker);").unwrap();
+    let spawned = commit + source[commit..].find("job.spawn();").unwrap();
+    assert!(own_drop < spawned);
+}
+
+#[test]
+fn quitting_deletes_the_runs_android_frames_even_while_the_worker_is_held() {
+    let _serial = serial();
+    let (state, dir) = state();
+    let events = Arc::new(Recorded::default());
+    let tasker = FakeTasker::new(true, marker(&dir));
+    tasker.gate.store(false, Ordering::SeqCst); // the finishing worker is held at its first step
+    running_with(&state, 4, None, &events, &tasker);
+    let files = frames_of_a_run(&state);
+    kill_on_exit(&state); // returns after exit_wait with the worker still held (nothing settled)
+    assert!(matches!(state.android_run.phase(), Phase::Finishing { token: 4, .. }));
+    assert_swept(&files);
+    tasker.gate.store(true, Ordering::SeqCst);
+    wait_for_idle(&state);
 }

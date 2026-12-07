@@ -104,7 +104,7 @@ NOTES_TEXT = """MaaNikki 安卓模拟器预览包（{version}）
 截图和日志里的游戏 UID：
 
 - 安卓任务停下时，预览在 MXU/logs/android/on_error/ 里存一张截图和同名的说明（.json）。截图上 HUD 左下角和美鸭梨菜单这两处 UID 都已经涂黑。要发回截图，请发这个文件夹里的。
-- MaaFramework 自己在任务失败时也会往 MXU/debug/on_error/ 存一张没有涂黑的整张截图。每一轮安卓任务结束时（以及下一轮开始时），预览会删掉这些截图里属于安卓任务的那些。
+- MaaFramework 自己在任务失败时也会往 MXU/debug/on_error/ 存一张没有涂黑的整张截图。每一轮安卓任务结束时（以及下一轮开始时），预览会删掉这些截图里属于安卓任务的那些；客户端被强制结束或某张删不掉时，留到下一轮安卓任务开始时再删。
 - MXU/debug/maafw.log（MaaFramework 的日志）记着游戏画面上识别到的文字，包括 UID。这个预览请不要用「导出日志」，也不要把 debug 文件夹发给别人。
 """
 

@@ -1134,6 +1134,9 @@ async fn start_owned(
         }
         Ok(post_tasks(instance, &tasker, &tasks))
     });
+    // The slot holds the run's Tasker from here: this handle goes before the finishing worker can start, so the
+    // worker's drop is the last one before it deletes the framework's frames of the run (framework_frames).
+    drop(tasker);
     if let Some(job) = job {
         job.spawn();
     }
@@ -2266,6 +2269,13 @@ pub fn kill_on_exit(state: &MaaState) {
             }
             if let Some(agent) = agent {
                 kill_agent(&agent);
+            }
+            // The process may end before the finishing worker reaches its own sweep: the framework's frames of the
+            // latest run's Android entries are deleted here too (best effort; a frame written after this is the next
+            // start's).
+            let started = lock(&slot.inner).run_started.map(|(_, at)| at);
+            if let (Ok(dir), Some(at)) = (slot.data_dir(), started) {
+                framework_frames::sweep(&dir, Some(at));
             }
             return;
         }
