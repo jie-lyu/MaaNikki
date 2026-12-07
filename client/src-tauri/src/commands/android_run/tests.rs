@@ -202,6 +202,7 @@ fn running(state: &Arc<MaaState>, token: u64, child: Option<Child>, events: &Arc
         ..RunProgress::default()
     };
     inner.last_batch = Some((A.to_string(), HashSet::from([11, 12]))); // as commit records it
+    inner.run_started = Some((token, SystemTime::now())); // as the claim records it
 }
 
 fn status(state: &MaaState, selected: &str) -> String {
@@ -2524,4 +2525,213 @@ fn a_run_holds_the_process_activity_from_its_claim_to_its_retirement() {
     .join()
     .is_err());
     assert_eq!((state.android_run.phase(), counts()), (Phase::Idle, (6, 6)));
+}
+
+
+// ============================================================================
+// The framework's own frames of Android entries in debug/on_error (framework_frames)
+// ============================================================================
+
+const FRAME: &str = "2026.12.07-10.45.52.640_MaaNikki_Android_MonthlyPass.png";
+const DESKTOP_FRAME: &str = "2026.12.07-10.45.52.640_MaaNikki_DailyTasks.png";
+
+fn on_error(dir: &Path) -> PathBuf {
+    let folder = super::framework_frames::on_error_dir(dir);
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// A file at `path` whose modification time is `age` in the past.
+fn aged(path: &Path, age: Duration) {
+    write(path, "x");
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - age).unwrap();
+}
+
+#[test]
+fn only_android_entry_frame_names_match() {
+    use super::framework_frames::is_android_frame_name as matches;
+    for name in [FRAME, "2026.01.02-03.04.05.006_MaaNikki_Android_Check.png", "0000.00.00-00.00.00.000_MaaNikki_Android_x_9.png"] {
+        assert!(matches(name), "{}", name);
+    }
+    for name in [
+        DESKTOP_FRAME,
+        "2026.12.07-10.45.52.640_MaaNikki_Android_.png",
+        "2026.12.07-10.45.52.640_MaaNikki_Android_MonthlyPass.jpg",
+        "2026.12.07-10.45.52.640_MaaNikki_Android_MonthlyPass.png.tmp",
+        "2026.12.07-10.45.52_MaaNikki_Android_MonthlyPass.png",
+        "x2026.12.07-10.45.52.640_MaaNikki_Android_MonthlyPass.png",
+        "2026.12.07-10.45.52.640-MaaNikki_Android_MonthlyPass.png",
+        "2026.12.07-10.45.52.640_MaaNikki_Android_Mon/thly.png",
+        "2026.12.07-10.45.52.640_MaaNikki_Android_..png",
+        "2026.12.07-10.45.52.640_MaaNikki_Android_月卡.png",
+        "2026.12.07-10.45.5a.640_MaaNikki_Android_MonthlyPass.png",
+        "maafw.log",
+        "",
+    ] {
+        assert!(!matches(name), "{}", name);
+    }
+}
+
+#[test]
+fn a_sweep_removes_only_android_entry_frames_directly_in_on_error() {
+    let dir = temp_dir();
+    let folder = on_error(&dir);
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    write(&outside.join(FRAME), "x"); // a symlink's target, outside the folder
+    for name in [FRAME, "2026.12.07-10.46.22.614_MaaNikki_Android_RedeemCodes.png", DESKTOP_FRAME, "notes.txt"] {
+        write(&folder.join(name), "x");
+    }
+    std::os::unix::fs::symlink(outside.join(FRAME), folder.join("2026.12.07-10.47.00.000_MaaNikki_Android_Dig.png"))
+        .unwrap();
+    std::fs::create_dir_all(folder.join("2026.12.07-10.47.01.000_MaaNikki_Android_Realm.png")).unwrap(); // a folder
+    write(&dir.join("debug").join(FRAME), "x"); // elsewhere in debug/
+    std::fs::create_dir_all(dir.join("debug").join("vision")).unwrap();
+    write(&dir.join("debug").join("vision").join(FRAME), "x");
+    write(&dir.join("debug").join("maafw.log"), "x");
+    let swept = super::framework_frames::sweep(&dir, None);
+    assert_eq!(swept, super::framework_frames::Swept { removed: 2, failed: 0 });
+    let mut left: Vec<String> =
+        std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            DESKTOP_FRAME,
+            "2026.12.07-10.47.00.000_MaaNikki_Android_Dig.png",
+            "2026.12.07-10.47.01.000_MaaNikki_Android_Realm.png",
+            "notes.txt"
+        ]
+    );
+    assert!(outside.join(FRAME).is_file(), "a symlink's target is never removed");
+    for kept in [dir.join("debug").join(FRAME), dir.join("debug").join("vision").join(FRAME), dir.join("debug").join("maafw.log")] {
+        assert!(kept.is_file(), "{}", kept.display());
+    }
+}
+
+#[test]
+fn a_sweep_with_a_start_time_leaves_older_frames_and_a_missing_folder_is_nothing() {
+    let dir = temp_dir();
+    assert_eq!(super::framework_frames::sweep(&dir, None), super::framework_frames::Swept::default());
+    let folder = on_error(&dir);
+    let old = folder.join("2026.12.06-10.00.00.000_MaaNikki_Android_Mailbox.png");
+    aged(&old, Duration::from_secs(3600));
+    let start = SystemTime::now() - Duration::from_secs(5);
+    write(&folder.join(FRAME), "x");
+    assert_eq!(super::framework_frames::sweep(&dir, Some(start)).removed, 1);
+    assert!(old.is_file(), "an earlier run's frame is left for the next start's sweep");
+    assert!(!folder.join(FRAME).exists());
+    assert_eq!(super::framework_frames::sweep(&dir, None).removed, 1); // the start's sweep: any age
+    assert!(!old.exists());
+}
+
+#[test]
+fn a_symlinked_debug_or_on_error_folder_is_not_entered() {
+    for linked in ["debug", "on_error"] {
+        let dir = temp_dir();
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        write(&elsewhere.join(FRAME), "x");
+        if linked == "debug" {
+            std::os::unix::fs::symlink(&elsewhere, dir.join("debug")).unwrap();
+        } else {
+            std::fs::create_dir_all(dir.join("debug")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir.join("debug").join("on_error")).unwrap();
+        }
+        assert_eq!(super::framework_frames::sweep(&dir, None), super::framework_frames::Swept::default(), "{}", linked);
+        assert!(elsewhere.join(FRAME).is_file(), "{}", linked);
+    }
+}
+
+#[test]
+fn a_frame_that_cannot_be_removed_is_counted_and_the_sweep_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir();
+    let folder = on_error(&dir);
+    write(&folder.join(FRAME), "x");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let swept = super::framework_frames::sweep(&dir, None);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(swept, super::framework_frames::Swept { removed: 0, failed: 1 });
+    assert!(folder.join(FRAME).is_file());
+}
+
+/// Frames of this run (an Android one and a desktop one) and an Android one of an earlier run, in the slot's data
+/// directory; returns (this run's Android frame, the desktop frame, the earlier one).
+fn frames_of_a_run(state: &MaaState) -> (PathBuf, PathBuf, PathBuf) {
+    let folder = on_error(&state.android_run.data_dir().unwrap());
+    let earlier = folder.join("2026.12.06-10.00.00.000_MaaNikki_Android_Mailbox.png");
+    aged(&earlier, Duration::from_secs(3600));
+    std::thread::sleep(Duration::from_millis(20));
+    let (android, desktop) = (folder.join(FRAME), folder.join(DESKTOP_FRAME));
+    write(&android, "x");
+    write(&desktop, "x");
+    (android, desktop, earlier)
+}
+
+fn assert_swept((android, desktop, earlier): &(PathBuf, PathBuf, PathBuf)) {
+    assert!(!android.exists(), "this run's Android frame is deleted");
+    assert!(desktop.is_file(), "a desktop entry's frame stays");
+    assert!(earlier.is_file(), "an earlier run's frame is the next start's");
+}
+
+#[test]
+fn every_end_of_a_run_deletes_its_android_frames() {
+    let _serial = serial();
+    // finished: the last task's callback
+    let (state, _dir) = state();
+    let events = Arc::new(Recorded::default());
+    running(&state, 7, None, &events);
+    let files = frames_of_a_run(&state);
+    apply_task_event(&state, 7, "Tasker.Task.Succeeded", r#"{"task_id":11}"#);
+    let (_, job) = apply_task_event(&state, 7, "Tasker.Task.Failed", r#"{"task_id":12}"#);
+    job.unwrap().run();
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    assert_swept(&files);
+    // failed: the framework's own post_stop
+    let (state, _dir) = self::state();
+    running(&state, 5, None, &events);
+    let files = frames_of_a_run(&state);
+    let (applied, job) =
+        apply_task_event(&state, 5, "Tasker.Task.Succeeded", r#"{"task_id":0,"entry":"MaaTaskerPostStop"}"#);
+    assert_eq!(applied, Applied::Aborted);
+    job.unwrap().run();
+    assert_swept(&files);
+    // stopped: the user's stop
+    let (state, _dir) = self::state();
+    running(&state, 9, None, &events);
+    let files = frames_of_a_run(&state);
+    finishing_job(&state, 9).run();
+    assert_eq!(state.android_run.phase(), Phase::Idle);
+    assert_swept(&files);
+    // a start that posted nothing finishes through the same worker
+    let (state, _dir) = self::state();
+    let claimed = claim(&state, A).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let files = frames_of_a_run(&state);
+    let (_, job) = claimed.commit(handles(None, &events), |_| Ok(vec![]));
+    job.unwrap().run();
+    assert_swept(&files);
+    // quitting the client
+    let (state, _dir) = self::state();
+    running(&state, 3, None, &events);
+    let files = frames_of_a_run(&state);
+    kill_on_exit(&state);
+    wait_for_idle(&state);
+    assert_swept(&files);
+}
+
+#[test]
+fn the_start_sweeps_earlier_runs_frames_before_anything_else_and_the_finish_only_its_own() {
+    let source = std::fs::read_to_string(repo().join("client/src-tauri/src/commands/android_run.rs")).unwrap();
+    let start = source.find("async fn start_owned(").unwrap();
+    let sweep = start + source[start..].find("framework_frames::sweep(&data_dir, None);").unwrap();
+    let resource = start + source[start..].find("load_run_resource(&install_dir)").unwrap();
+    assert!(sweep < resource, "the leftovers go before the run loads anything");
+    let finish = source.find("pub(crate) fn run(self) {").unwrap();
+    let dropped = finish + source[finish..].find("drop(tasker);").unwrap();
+    let own = finish + source[finish..].find("framework_frames::sweep(dir, Some(at));").unwrap();
+    assert!(dropped < own, "the run's own frames go once its Tasker is gone");
+    assert_eq!(source.matches("framework_frames::sweep(").count(), 2);
 }

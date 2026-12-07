@@ -599,7 +599,8 @@ class SavedFrameMaskTests(FreshAndroidState):
         with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(data)}):
             reference = AndroidEvidence().save("android_test_stop_0", "x", image=frame)
         record = json.loads((data / "logs" / "android" / reference["record"]).read_text(encoding="utf-8"))
-        saved = cv2.imread(str(data / "logs" / "android" / reference["image"]))
+        image_path = data / "logs" / "android" / reference["image"]
+        saved = cv2.imdecode(np.frombuffer(image_path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)  # any path's characters
         corner = json.loads((ROOT / "resource/data/diagnostic_images.json").read_text(encoding="utf-8"))["uid_roi"]
         self.assertEqual(record["masked"], ["uid_roi (resource/data/diagnostic_images.json)", corner,
                                             "menu profile panel (android.session.MENU_UID_ROI)", list(MENU_UID_ROI)])
@@ -612,6 +613,21 @@ class SavedFrameMaskTests(FreshAndroidState):
         # the caller's frame is not changed: both made-up UIDs still drawn on it
         self.assertLess(int(frame[695:716, 0:90].min()), 100)
         self.assertLess(int(frame[300:325, 940:1135].min()), 100)
+
+
+    def test_a_frame_of_another_size_is_not_saved(self):
+        # Plan risk 179 (Codex p8-account-gate-r1, finding 2): a letterboxed capture's UID places are not known.
+        from android.session import AndroidEvidence
+        data = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(data, ignore_errors=True))
+        for shape in ((960, 1280, 3), (720, 1600, 3), (360, 640, 3)):
+            with self.subTest(shape=shape), patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(data)}):
+                reference = AndroidEvidence().save("frame_size", f"x{shape}", image=np.full(shape, 200, np.uint8))
+                record = json.loads((data / "logs" / "android" / reference["record"]).read_text(encoding="utf-8"))
+                self.assertEqual((reference["image"], reference["image_status"]), (None, "withheld"))
+                self.assertEqual((record["image_status"], record["frame_size"]), ("withheld", [shape[1], shape[0]]))
+                self.assertNotIn("image", record)
+        self.assertEqual([p for p in data.rglob("*") if p.suffix in (".jpg", ".png")], [])
 
 
 class ReviewRound2Tests(FreshAndroidState):

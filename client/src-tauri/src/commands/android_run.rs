@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use log::{info, warn};
 use maa_framework::agent_client::AgentClient;
@@ -43,6 +43,7 @@ use tauri::{Emitter, Manager};
 use super::types::{ControllerConfig, InstanceRuntime, MaaState, TaskConfig, TaskStatus};
 
 mod activity;
+mod framework_frames;
 
 // ============================================================================
 // The entry list, the agent, the refusals
@@ -389,6 +390,9 @@ struct SlotInner {
     /// The token and task ids a user stop cancelled (posted, no end callback yet): their terminal task callbacks are
     /// not forwarded to the UI (no 未完成 for work the user cancelled). Replaced by the next committed batch.
     cancelled: Option<(u64, HashSet<i64>)>,
+    /// The token and claim time of the latest run: the finishing worker deletes the framework's frames of Android
+    /// entries not older than it (framework_frames).
+    run_started: Option<(u64, SystemTime)>,
 }
 
 impl SlotInner {
@@ -1048,6 +1052,8 @@ async fn start_owned(
     };
     let install_dir = state.android_run.install_dir()?;
     let data_dir = state.android_run.data_dir()?;
+    // Frames the framework saved for Android entries of earlier runs that ended without the cleanup (any age).
+    framework_frames::sweep(&data_dir, None);
 
     let resource = {
         let install_dir = install_dir.clone();
@@ -1430,6 +1436,7 @@ fn claim_at(state: &Arc<MaaState>, instance_id: &str, generation: Option<u64>) -
         inner.activity = Some((slot.begin_activity)());
         inner.next_token += 1;
         let token = inner.next_token;
+        inner.run_started = Some((token, SystemTime::now()));
         // Starting from here: every Adb dispatch hook (screencap passes included) refuses this and every other Adb
         // instance, a Stop cancels this start, and another start is refused.
         inner.phase = Phase::Starting { token, instance_id: instance_id.to_string(), cancelled: false };
@@ -1957,6 +1964,10 @@ impl RunEvents for NoEvents {
 pub(crate) struct FinishJob {
     slot: Arc<Mutex<SlotInner>>,
     lock_dir: Result<PathBuf, String>,
+    /// The data directory and this run's claim time: the framework's frames of Android entries saved since are
+    /// deleted once the run's handles are gone (framework_frames).
+    data_dir: Result<PathBuf, String>,
+    started: Option<SystemTime>,
     timing: Timing,
     token: u64,
     instance_id: String,
@@ -1991,9 +2002,12 @@ impl FinishJob {
         let RunHandles { tasker, client, child, events } = handles;
         let agent: SharedChild = Arc::new(Mutex::new(child));
         inner.worker = Some(WorkerProgress { token, settled: false, agent: Arc::clone(&agent) });
+        let started = inner.run_started.filter(|(started_token, _)| *started_token == token).map(|(_, at)| at);
         FinishJob {
             slot: Arc::clone(&slot.inner),
             lock_dir: slot.lock_dir(),
+            data_dir: slot.data_dir(),
+            started,
             timing: slot.timing,
             token,
             instance_id,
@@ -2026,6 +2040,8 @@ impl FinishJob {
         let FinishJob {
             slot,
             lock_dir,
+            data_dir,
+            started,
             timing,
             token,
             instance_id,
@@ -2096,6 +2112,14 @@ impl FinishJob {
         }
         reap_child(&agent, &lock_dir, timing, &*events, &instance_id);
         drop(tasker);
+        // The run's Tasker is gone: the frames the framework saved for its Android entries are deleted (the agent's
+        // masked copies stay under logs/android/on_error/). Nothing here changes the run's result.
+        match (&data_dir, started) {
+            (Ok(dir), Some(at)) => {
+                framework_frames::sweep(dir, Some(at));
+            }
+            _ => warn!("[android_run] run {}: no data directory or claim time; framework frames not swept", token),
+        }
         // A user stop is reported as stopped, not failed, unless it ended with a touch unconfirmed (the marker kept).
         if user_stop && touch_reserved_or_unknown(&lock_dir) {
             warn!("[android_run] run {}: the user stop ended with a touch unconfirmed; the run is failed", token);

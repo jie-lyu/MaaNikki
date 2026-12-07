@@ -152,8 +152,11 @@ class ReadTests(PixelHud):
         self.assertEqual(zoomed.shape, (84, 330, 3))
         self.assertTrue(np.array_equal(zoomed, expected))  # the slot alone (nothing of the 255 lines around it)
         self.assertIsNone(account.slot_image(np.zeros((360, 640, 3), np.uint8), 3))
-        self.assertEqual(account.read_uid(HUD, reader(((f"UID {UID_A}",),)), np.zeros((360, 640, 3), np.uint8)),
+        self.assertEqual(account.read_slot(np.zeros((360, 640, 3), np.uint8), reader(((f"UID {UID_A}",),)), 3),
                          (None, "截图大小不对，读不了左下角的 UID"))
+        with patch.object(account, "hud_hidden", wraps=lambda f: ()):  # (the real gate refuses that frame first)
+            self.assertEqual(account.read_uid(HUD, reader(((f"UID {UID_A}",),)), np.zeros((360, 640, 3), np.uint8)),
+                             (None, "截图大小不对，读不了左下角的 UID"))
         mask = json.loads((ROOT / "resource/data/diagnostic_images.json").read_text(encoding="utf-8"))["uid_roi"]
         x0, y0, x1, y1 = account.SLOT
         self.assertTrue(mask[0] <= x0 and x1 <= mask[0] + mask[2] and mask[1] <= y0 and y1 <= mask[1] + mask[3])
@@ -294,6 +297,10 @@ class ReadTests(PixelHud):
         # the label row unread no longer refuses (2026-12-07): the HUD is recognised by its pixels
         self.assertEqual(read(uid, labels=False), (UID_A, ""))
         self.assertEqual(account.read_uid(HUD, recognizer(None), frame()), (None, "全画面文字识别没能完成"))
+        missed = ocr()
+        missed.hit = False  # rows listed, but the recognition itself did not hit
+        self.assertEqual(account.read_uid(HUD, recognizer(missed, {s: slot((f"UID {UID_A}",), scale=s) for s in (3, 2)}),
+                                          frame()), (None, "全画面文字识别没能完成"))
 
     def test_the_uid_box_is_the_footers_and_lies_under_the_diagnostic_mask(self):
         # Geometry from the saved device frames (full reads x0 0-1, y0 698-701, height 15-19, right edge 86-89), the
@@ -431,6 +438,17 @@ class IdentifyTests(PixelHud):
                 account.identify(rt)
         self.assertIn("不是分开截的", str(caught.exception))
 
+    def test_a_stop_raised_by_the_wait_or_during_the_last_read_gives_nothing(self):
+        from android.session import TaskStopped
+        rt, shots = rt_with([SHORT, A, A])
+        rt.pause = Mock(side_effect=TaskStopped("任务已停止。"))
+        with patch.object(pages, "screen_now", side_effect=shots):
+            self.assertIsNone(account.identify(rt))
+        rt, shots = rt_with([A, A])
+        rt.pause = Mock(side_effect=lambda s: setattr(rt, "stopped", True) or True)  # stopped while waiting/reading
+        with patch.object(pages, "screen_now", side_effect=shots):
+            self.assertIsNone(account.identify(rt))
+
     def test_a_stop_gives_nothing(self):
         self.assertEqual(identify([None])[:2], (None, None))
         self.assertEqual(identify([A, None])[:2], (None, None))
@@ -440,8 +458,9 @@ class IdentifyTests(PixelHud):
 
     def test_the_uid_is_never_in_a_reason_or_a_line(self):
         for frames in ([A, B], [SHORT] * account.CAPTURES, [SPLIT] * account.CAPTURES,
-                       [A, (HUD, ((f"UID {UID_A}",), ("23Gms",)))] * account.CAPTURES):
+                       [(HUD, ((f"UID {UID_A}",), ("23Gms",)))] * account.CAPTURES):
             _key, error, _captures, rt = identify(frames)
+            self.assertIsInstance(error, account.Unidentified)  # a refusal whose texts are checked
             for text in (str(error), account.refusal(error), *rt.logs):
                 self.assertNotIn(UID_A[:6], text)
                 self.assertNotIn(UID_B[:6], text)
@@ -490,6 +509,21 @@ class ConfirmTests(PixelHud):
                 self.assertNotIn(UID_B[:5], account.refusal(error))
         self.assertEqual(self.confirm(((f"UID {UID_A}",),), frame_taken=False)[:2], (None, None))  # stopped
 
+    def test_a_stop_raised_by_the_wait_or_during_the_read_gives_nothing(self):
+        from android.session import TaskStopped
+        binding = account.Binding(account.account_key(UID_A), "earlier frame")
+        rt = SimpleNamespace(_frame_still_valid=lambda f: True, _recognizer_on=lambda f: reader(((f"UID {UID_A}",),)),
+                             _fresh_device_frame=Mock(side_effect=[hidden_frame(), frame()]),
+                             pause=Mock(side_effect=TaskStopped("任务已停止。")))
+        with patch("android.actions.read_screen", return_value=HUD):
+            self.assertIsNone(account.confirm(rt, binding))  # the first capture refused, the wait raised
+        self.assertEqual(rt._fresh_device_frame.call_count, 1)
+        rt = SimpleNamespace(_frame_still_valid=lambda f: True, _recognizer_on=lambda f: reader(((f"UID {UID_A}",),)),
+                             _fresh_device_frame=Mock(return_value=frame()), pause=Mock(return_value=True),
+                             stopped=True)  # the stop came while the only capture was read
+        with patch("android.actions.read_screen", return_value=HUD):
+            self.assertIsNone(account.confirm(rt, binding))
+
     def test_unreadable_frames_are_skipped_within_the_captures_and_another_account_refuses_at_once(self):
         renewed, error, shot = self.confirm(((f"UID {UID_A}",),), before=3)
         self.assertIsNone(error)
@@ -506,6 +540,9 @@ class ConfirmTests(PixelHud):
         self.assertEqual(str(error), "大世界的界面没有完整露出（按图像认不出鸭子、小地图、跳跃键或快捷栏图标）")
         unreadable = self.confirm(((f"UID {UID_A[:8]}",),))  # every capture unreadable: the last reason
         self.assertEqual(str(unreadable[1]), "左下角的 UID 读得不完整或不清楚")
+        # hidden HUD on the first captures, an unclear UID on the last ones: the last capture's reason
+        renewed, error, _shot = self.confirm(((f"UID {UID_A[:8]}",),), before=2)
+        self.assertEqual((renewed, str(error)), (None, "左下角的 UID 读得不完整或不清楚"))
         self.rt.pause.return_value = False
         rt = self.rt
         stopped = SimpleNamespace(**vars(rt))

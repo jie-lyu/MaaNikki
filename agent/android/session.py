@@ -182,7 +182,13 @@ class AndroidEvidence(FailureEvidence):
                           "focus_generation": observed_generation,
                           "focus_changed": generation is not None and generation != observed_generation,
                           "device_epoch": epoch}
-                if frame is not None and getattr(frame, "size", 0):
+                if frame is not None and getattr(frame, "size", 0) and tuple(frame.shape[:2]) != MASK_REFERENCE[::-1]:
+                    # Not the 1280x720 game frame (a letterboxed capture, say): where the game's UID lies in it is
+                    # not known, so the frame is not saved; its size and the reason are (plan risk 179).
+                    height, width = frame.shape[:2]
+                    record.update(frame_size=[width, height], image_status="withheld",
+                                  image_withheld="不是 1280×720 的游戏画面，找不准 UID 的位置，没有存图")
+                elif frame is not None and getattr(frame, "size", 0):
                     height, width = frame.shape[:2]
                     record["frame_size"] = [width, height]
                     # Both UID places blacked out, and both recorded as applied (until 2026-12-07 the record named

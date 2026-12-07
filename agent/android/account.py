@@ -278,8 +278,9 @@ def read_uid(screen, recognize, frame):
         return None, "画面不是大世界"
     if hud_hidden(frame):
         return None, "大世界的界面没有完整露出（按图像认不出鸭子、小地图、跳跃键或快捷栏图标）"
+    from android.actions import _hit
     result = recognize(SCREEN_TEXT)
-    if result is None:
+    if result is None or not _hit(result):  # the pass ran and read something (as read_rows required before)
         return None, "全画面文字识别没能完成"
     veto = full_frame_veto(result)
     if veto:
@@ -326,6 +327,16 @@ class Binding:
         return state.account_marks_of(self.frame) == (getattr(rt, "_focus_generation", None), state.account_epoch)
 
 
+def _waited(rt) -> bool:
+    """READ_GAP_S waited between two captures; False when the run stopped (rt.pause answering False, or the session
+    raising TaskStopped from its wait)."""
+    from android.session import TaskStopped
+    try:
+        return bool(rt.pause(READ_GAP_S))
+    except TaskStopped:
+        return False
+
+
 def identify(rt):
     """A Binding from separate fresh frames (pages.screen_now; nothing is sent, READ_GAP_S apart): READS clean reads
     (read_uid) that agree, among at most CAPTURES frames (a frame that refuses is skipped; two clean reads that differ
@@ -336,7 +347,7 @@ def identify(rt):
     for index in range(CAPTURES):
         if READS - reads > CAPTURES - index:  # too few captures left for the reads still missing
             break
-        if index and not rt.pause(READ_GAP_S):
+        if index and not _waited(rt):
             return None
         screen, frame, recognize = pages.screen_now(rt)
         if frame is None:
@@ -359,6 +370,8 @@ def identify(rt):
         raise Unidentified(reason, frames)
     if not all(rt._frame_still_valid(frame) for frame in frames):  # a focus change during the OCR
         raise Unidentified("读游戏账号时焦点变了", frames)
+    if getattr(rt, "stopped", False):  # stopped during the last read
+        return None
     return Binding(account_key(seen), frames[-1])
 
 
@@ -391,13 +404,14 @@ def confirm(rt, binding):
     stopped; Unidentified when no frame could be read."""
     error = None
     for index in range(CAPTURES):
-        if index and not rt.pause(READ_GAP_S):
+        if index and not _waited(rt):
             return None
         frame = rt._fresh_device_frame()
         if frame is None:
             return None
         try:
-            return confirm_frame(rt, binding, frame)
+            renewed = confirm_frame(rt, binding, frame)
+            return None if getattr(rt, "stopped", False) else renewed  # stopped during the read: None
         except Unidentified as refused:
             if str(refused) in (ANOTHER_ACCOUNT, CONFIRM_FOCUS):
                 raise
