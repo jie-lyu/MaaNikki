@@ -163,9 +163,11 @@ PUBLIC_ENTRIES = ("MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikk
 DEV_ENTRIES_ENV = "MAANIKKI_ANDROID_DEV_ENTRIES"
 WALK_PROBE = "MaaNikki_AndroidWalkProbe"
 WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float, "leash": float, "radius": float,
-                "jump": ("single",), "float": int, "float_at": float, "observe": float, "hold": float}
-# jump: the target is a single-hop point; float=2|3 (float_at, observe, hold): the float measurements' one float gesture,
-# then frames only (android.walk_probe)
+                "jump": ("single",), "float": int, "float_at": float, "observe": float, "hold": float,
+                "magnitude": float, "via": "point"}
+# jump: the target is a single-hop point; float=2|3 (float_at, observe, hold, magnitude): the float measurements' one
+# float gesture, then frames only; via=X,Y: a route-style float from via to target by the walker's float step
+# (android.walk_probe)
 # The 星海 crystal route (android.crystal_route): no options; it always walks xinghai_crystal_3.
 CRYSTAL_ROUTE = "MaaNikki_AndroidCrystalRoute"
 RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE)

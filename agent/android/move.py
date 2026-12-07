@@ -69,7 +69,8 @@ import time
 
 from android.actions import HUD_LABEL_ROW
 from android.account import UID_DIGITS, UID_PREFIX, in_slot as in_uid_slot
-from android.gesture import BELL_PRESS_MAX_S, DEFAULT_LAYOUT, GESTURE_MAX_S, DecisionExpired
+from android.gesture import (BELL_PRESS_MAX_S, DEFAULT_LAYOUT, FLOAT_AT_S, FLOAT_MAX_S, FLOAT_PRESSES, GESTURE_MAX_S,
+                             JUMP_TAP_S, DecisionExpired, GestureMistimed)
 from navigation.geometry import segment_distance
 
 # ---- the measured model ----
@@ -128,6 +129,36 @@ NARRATION_MAX_S = 20.0
 POLL_S = 0.4
 JUMP_AT_S = 0.35  # a jump tap after the ramp, when a route point asks for one (allow_jump)
 
+# ---- the float step (allow_float) ----
+# The orchestrator's decision of 2026-12-07 13:35 (the maintainer handed it over: 「漂浮跳的手势上限你来定」): a step
+# towards a point upstream's route data marks as a float jump (Goal.jump_mode "float") is ONE float gesture
+# (gesture.float_joystick, three presses) under its own cap (gesture.FLOAT_MAX_S, 4.5 s); the walker never chooses a
+# float by itself. The hold comes per segment from lead 35's flat-ground model (five clean flights by the walk probe on
+# 12-07 13:59-14:08, three presses from FLOAT_AT_S): distance to the landing, the drift after the lift included,
+# ~ FLOAT_U_PER_S x hold + FLOAT_OFFSET_U (2 s: 8.78-9.89 u, 3 s: 13.53-13.65 u; sideways up to 1.83 u). A segment
+# the model cannot fit (too long for the longest hold, or so short that the shortest float overshoots the point's
+# arrival radius) is refused before any input with its numbers; a route is checked whole before anything is sent
+# (float_plan). After the gesture, airborne frames are transitions (the jump key's icon changes in the air, risk
+# 453) and nothing is sent on them; the landing is a frame a step could be decided on with the jump key's template
+# back, within FLOAT_LAND_WAIT_S of the lift; then a fix and the displacement checked against the model (too short:
+# blocked or fallen; too long or off the line: stop). The remainder to the point is walked as normal steps: never a
+# second float for one point.
+FLOAT_U_PER_S = 4.41
+FLOAT_OFFSET_U = 0.37
+FLOAT_PRESS_COUNT = 3  # the flights the model rests on all pressed three times
+FLOAT_MIN_HOLD_S = round(FLOAT_AT_S + FLOAT_PRESSES[FLOAT_PRESS_COUNT][-1][1] + JUMP_TAP_S, 3)  # 1.35 s: the presses fit
+# The model's evidence ends at 3 s holds (the 4 s group is not flown yet); the airtime was 3.9-5.0 s from the first
+# press, so a hold much past 3.5 s may land inside the gesture and run on the ground, beyond the model. Until the
+# 4 s group is measured, a hold stays within FLOAT_MODEL_HOLD_S (and always HOLD_MARGIN_S under the cap).
+FLOAT_MODEL_HOLD_S = 3.2
+FLOAT_MAX_HOLD_S = round(min(FLOAT_MAX_S - HOLD_MARGIN_S, FLOAT_MODEL_HOLD_S), 3)
+FLOAT_LAND_WAIT_S = 4.5  # from the lift: the jump key's template came back at most 3.2 s after it (lead 35)
+FLOAT_ALONG_MIN_U = 2.0  # along the flight line the landing may differ from the model by max(this, the fraction x
+FLOAT_ALONG_FRACTION = 0.2  # the predicted distance): the clean flights lay within 0.7 u; the blocked one 7.9 u short
+FLOAT_SIDE_U = 3.0  # sideways from the flight line (the clean flights: at most 1.83 u, the drift included)
+FLOAT_LAND_STOP = (f"漂浮跳之后 {FLOAT_LAND_WAIT_S:.1f} 秒没有认出落地（跳跃键没有回来，或大世界的界面没有完整露出），"
+                   "已停止所有输入")
+
 
 class Halt(Exception):
     """Ends the walk with ``result``; raised inside the loop only."""
@@ -147,9 +178,9 @@ class Goal:
     params: dict = field(default_factory=dict)
     # navigation.models.Point.jump_mode for a jump point: "single" (one hop) or "float" (upstream presses twice, or
     # three times on some 3.0 outfits, to glide; a route point's default since game 3.0's jump cushions, upstream
-    # ed0bb0b2). The phone's jump is one tap of contact 1 inside the joystick gesture (gesture.joystick_step), a
-    # single hop; a glide is not a gesture shape the Android side has, so a walk that would jump at a "float" point
-    # is refused before any input (see Walker._walk). "" (a goal built without a route): a single hop, as before.
+    # ed0bb0b2). A single hop is one tap of contact 1 inside the joystick gesture (gesture.joystick_step); a "float"
+    # point is reached by one float step (Walker._float, allow_float) or, without allow_float, refused before any
+    # input (see Walker._walk). "" (a goal built without a route): a single hop, as before.
     jump_mode: str = ""
 
 
@@ -239,6 +270,51 @@ def _distance(a, b) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def float_distance(hold: float) -> float:
+    """Where the float model puts the landing, in map units from the take-off, after a hold of ``hold`` seconds."""
+    return FLOAT_U_PER_S * hold + FLOAT_OFFSET_U
+
+
+def float_hold(distance: float, radius: float):
+    """``(hold, predicted, None)`` for a float covering ``distance`` to a point of arrival radius ``radius``: the
+    model's hold, at least FLOAT_MIN_HOLD_S, and the landing distance it predicts; ``(None, predicted, reason)`` when
+    the segment does not fit: longer than the longest hold flies, or so short that the shortest float lands beyond the
+    point's radius (the reason in Chinese, with the numbers)."""
+    needed = (distance - FLOAT_OFFSET_U) / FLOAT_U_PER_S
+    if needed > FLOAT_MAX_HOLD_S:
+        far = float_distance(FLOAT_MAX_HOLD_S)
+        return None, far, (f"这一段 {distance:.2f} 单位，漂浮跳最长按住 {FLOAT_MAX_HOLD_S} 秒，按模型只飞约 {far:.2f} 单位"
+                           f"（差 {distance - far:.2f} 单位）")
+    hold = max(FLOAT_MIN_HOLD_S, needed)
+    predicted = float_distance(hold)
+    if predicted - distance > radius:
+        return None, predicted, (f"这一段 {distance:.2f} 单位，漂浮跳最短按住 {FLOAT_MIN_HOLD_S} 秒，按模型也要飞约 "
+                                 f"{predicted:.2f} 单位，会冲过这个点 {predicted - distance:.2f} 单位（到达半径 {radius} 单位）")
+    return round(hold, 3), predicted, None
+
+
+def float_plan(goals) -> str | None:
+    """None when every float point of ``goals`` (Goal.jump_mode "float") fits the model from the point before it;
+    otherwise the refusal (Chinese, the point and the numbers), given before anything is sent."""
+    for index, goal in enumerate(goals):
+        if not (goal.jump and goal.jump_mode == "float"):
+            continue
+        if index == 0:
+            return "路线的第一个点就是漂浮点（没有起跳的那一段），没有开始移动。"
+        before = goals[index - 1]
+        _hold, _predicted, why = float_hold(_distance((before.x, before.y), (goal.x, goal.y)), goal.radius)
+        if why:
+            return f"路线上第 {index} 个点（从 0 数）是漂浮点：{why}，没有开始移动。"
+    return None
+
+
+def flight_offsets(origin, world, here) -> tuple[float, float]:
+    """``(along, side)``: ``here`` relative to ``origin`` along the bearing ``world`` and sideways from that line."""
+    dx, dy = here[0] - origin[0], here[1] - origin[1]
+    ux, uy = math.sin(math.radians(world)), -math.cos(math.radians(world))
+    return dx * ux + dy * uy, abs(dx * uy - dy * ux)
+
+
 class _P:  # what navigation.geometry expects: .x and .y
     __slots__ = ("x", "y")
 
@@ -257,17 +333,19 @@ class Walker:
     ``fix(frame, hint, search_radius)``)."""
 
     def __init__(self, io, reader, *, clock=time.monotonic, allow_bell: bool = False, allow_jump: bool = False,
-                 leash=None, map_id=None):
+                 allow_float: bool = False, leash=None, map_id=None):
         self.io, self.reader, self.clock = io, reader, clock
         # the map walked on (a name-only tracker is accepted only on NAME_ONLY_MAPS): given, else the reader's
         self.map_id = map_id if map_id is not None else getattr(reader, "map_id", None)
         self.allow_bell, self.allow_jump = allow_bell, allow_jump
+        self.allow_float = allow_float  # a float point gets one float step (see FLOAT_U_PER_S); else it is refused
+        self._floated = set()  # the goals a float gesture went out for: never a second one
         self.leash = leash  # (x, y, radius): every fix must stay inside, the dev walk's safety fence
         self.steps: list[dict] = []
         self.position = None
         self.deadline = None
         self._lift_at = None  # the clock when the last gesture returned (its lift confirmed)
-        self._last_step = None  # (origin fix, seconds, bearing) of the last step
+        self._last_step = None  # (origin fix, seconds, bearing, reach or None) of the last step (reach: a float's)
         self._pending = []  # (kind, record, frame) to write once no decision is waiting for its gesture
         self._anchor = None  # the first fix after the last input: no-input rechecks stay within REFIX_SHIFT_U of it
         self._gestured = False  # any gesture (step or bell) sent yet
@@ -308,7 +386,11 @@ class Walker:
             raise Halt(WalkResult("refused", "起点或目标的坐标无效，没有开始移动。"))
         if not self.reader.within(*hint) or not all(self.reader.within(g.x, g.y) for g in goals):
             raise Halt(WalkResult("refused", "起点或目标的坐标在地图之外，没有开始移动。"))
-        if self.allow_jump and float_jumps(goals):
+        if float_jumps(goals) and self.allow_float:
+            problem = float_plan(goals)
+            if problem:
+                raise Halt(WalkResult("refused", problem))
+        elif self.allow_jump and float_jumps(goals):
             raise Halt(WalkResult("refused", FLOAT_REFUSAL))
         if any(goal.action == "bell" for goal in goals) and not self.allow_bell:
             raise Halt(WalkResult("refused", "路线上有按铃的点，按铃在安卓模拟器上还没有开放，没有开始移动。"))
@@ -357,6 +439,10 @@ class Walker:
                 best, since_best = remaining, 0
             elif since_best >= GOAL_STALL_STEPS:
                 self._fail("blocked", "连续多步没有靠近目标（可能被挡住了），已停止", obs)
+            floating = self.allow_float and goal.jump and goal.jump_mode == "float" and index not in self._floated
+            if floating and not self._settled(obs):  # a float is decided on a settled fix only
+                obs, fix = self._settle(obs, fix)
+                continue
             heading = self._step_heading(obs, fix)  # read from this very frame, or None
             if heading is None:  # no yaw on the deciding frame: nothing sent; one more frame, then stop
                 heading_misses += 1
@@ -367,6 +453,16 @@ class Walker:
                 obs, fix = self._refix(self._look(), fix)
                 continue
             heading_misses = 0
+            if floating:
+                landed = self._float(index, goal, obs, fix, here, remaining, heading, start_radius, goals[0])
+                if landed is None:  # the decision aged out: nothing sent; decided again on a fresh frame
+                    stale = self._stale(stale, self.clock() - obs.at, obs)
+                    obs, fix = self._refix(self._look(), fix)
+                    continue
+                obs, fix = landed
+                stale, stalls, previous = 0, 0, here
+                since_best += 1
+                continue
             # Plan on this frame; send only while the frame is recent enough to stand for the screen.
             world = bearing(goal.x - fix.x, goal.y - fix.y)
             seconds = step_seconds(remaining)
@@ -423,7 +519,7 @@ class Walker:
                 raise Halt(WalkResult("stopped", STOPPED))
             self._check_stop()
             origin = here
-            self._last_step = (origin, seconds, world)
+            self._last_step = (origin, seconds, world, None)
             obs, fix = self._track(self._look(), origin, seconds, world)
             moved = _distance(origin, (fix.x, fix.y))
             self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2), "after": fix.log(),
@@ -442,6 +538,83 @@ class Walker:
                     self._fail("blocked", f"连续 {STALL_STEPS} 步几乎没有移动（可能被挡住了），已停止", obs)
                 stalls = 0
             previous = origin
+
+    def _float(self, index, goal, obs, fix, here, remaining, heading, start_radius, first):
+        """One float step towards float point ``index`` decided on ``obs`` (a settled fix, its yaw ``heading``): the
+        hold from the model for ``remaining`` (a segment that does not fit stops with its numbers, nothing sent), the
+        normal step's checks plus the jump key's clearance and its own template, ONE float gesture; then the landing
+        (Walker._look with ``landing``), a fix and the displacement against the model. Returns ``(obs, fix)`` after a
+        plausible landing, None when the decision aged out (nothing sent); otherwise the walk stops."""
+        from android import walk_hud
+        hold, predicted, why = float_hold(remaining, goal.radius)
+        if why:
+            self._fail("refused", f"第 {index} 个点是漂浮点：{why}，没有起跳，已停止", obs,
+                       details={"fix": fix.log(), "remaining": round(remaining, 2)})
+        world = bearing(goal.x - fix.x, goal.y - fix.y)
+        angle = screen_angle(world, heading)
+        if not self._gestured:
+            self._check_start(obs, fix, first, start_radius)
+        self._check_deadline(obs)
+        if self.deadline - self.clock() < hold + FLOAT_LAND_WAIT_S + DEADLINE_MARGIN_S:
+            self._fail("timeout", "移动超时（剩下的时间不够一次漂浮跳和落地），没有起跳，已停止", obs)
+        age = self.clock() - obs.at
+        if age > MAX_DECISION_AGE_S:
+            return None
+        self._check_controls(obs, jump=True)
+        if "jump" in walk_hud.missing(obs.frame):  # the jump key's own template, positively, on the deciding frame
+            self._fail("screen", "跳跃键没有完整露出，没有起跳，已停止所有输入", obs)
+        if self._step_heading(obs, fix) != heading:
+            self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
+        self._check_stop()
+        record = {"step": len(self.steps), "goal": index, "screen": obs.kind, "fix": fix.log(), "float": True,
+                  "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
+                  "angle": round(angle, 1), "seconds": hold, "presses": FLOAT_PRESS_COUNT,
+                  "expected": round(predicted, 2), "decision_age": round(age, 3), "confirmed": False,
+                  "recaptures": list(self._recaptures), "old": obs.shadow}
+        self._recaptures = []
+        try:
+            sent = self.io.float_step(obs.frame, angle, hold, not_after=self._not_after(obs, hold))
+        except DecisionExpired:
+            return None
+        except GestureMistimed as error:  # every contact lifted early, confirmed: the character may be in the air
+            self._floated.add(index)
+            self._lift_at = self.clock()
+            self._anchor, self._gestured = None, True
+            record.update(confirmed=True, mistimed=str(error))
+            self.steps.append(record)
+            self._pending.append(("step", record, obs.frame))
+            self._flush()
+            self._fail("stopped", "漂浮跳有一次按键没按准时间（已提前抬起所有触点，设备确认），已停止", obs)
+        self._floated.add(index)
+        self._lift_at = self.clock()
+        self._anchor, self._gestured = None, True
+        record["confirmed"] = bool(sent)
+        self.steps.append(record)
+        self._pending.append(("step", record, obs.frame))
+        self._flush()
+        if not sent:
+            raise Halt(WalkResult("stopped", STOPPED))
+        self._check_stop()
+        obs, fix = self._track(self._look(landing=True), here, hold, world, predicted)
+        along, side = flight_offsets(here, world, (fix.x, fix.y))
+        moved = _distance(here, (fix.x, fix.y))
+        record.update(moved=round(moved, 2), along=round(along, 2), side=round(side, 2), after=fix.log())
+        self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2), "along": round(along, 2),
+                                        "side": round(side, 2), "after": fix.log(), "landed": True}, None))
+        self._last_step = (here, hold, world, predicted)
+        tolerance = max(FLOAT_ALONG_MIN_U, FLOAT_ALONG_FRACTION * predicted)
+        numbers = {"predicted": round(predicted, 2), "along": round(along, 2), "side": round(side, 2),
+                   "hold": hold, "fix": fix.log()}
+        if along < predicted - tolerance:
+            self._fail("blocked", f"漂浮跳只飞了约 {along:.1f} 单位，按模型应约 {predicted:.1f} 单位（可能被挡住或掉下去了），已停止",
+                       obs, details=numbers)
+        if along > predicted + tolerance:
+            self._fail("lost", f"漂浮跳飞了约 {along:.1f} 单位，比模型的约 {predicted:.1f} 单位远得多，已停止", obs,
+                       details=numbers)
+        if side > FLOAT_SIDE_U:
+            self._fail("lost", f"漂浮跳的落点偏离起跳方向约 {side:.1f} 单位（超过 {FLOAT_SIDE_U:.0f} 单位），已停止", obs,
+                       details=numbers)
+        return obs, fix
 
     def _arrived(self, obs, here):
         self._flush()  # the last writes first: the deadline and the stop are checked after them
@@ -577,19 +750,27 @@ class Walker:
                          "nothing tapped")
         return obs
 
-    def _look(self) -> Observation:
+    def _look(self, *, landing: bool = False) -> Observation:
         """A frame a step may be decided on (classify: the HUD positively recognised and exposed, no blocking
         structure, the joystick clear; the quest bar kept: later_frame_rule); a transition is waited through up to
         HUD_WAIT_S from its first frame in a row; any other screen ends the walk on its first frame, saved. A failed
         or blank capture is tried again once; a text-class refusal (the quest bar) is captured again up to
-        TEXT_RECAPTURES times."""
+        TEXT_RECAPTURES times. ``landing`` (after a float gesture): the frames in the air are transitions waited
+        through up to FLOAT_LAND_WAIT_S from the lift (not HUD_WAIT_S from the first of them), and a frame counts as
+        landed only with the jump key's template back (walk_hud), whatever its class says."""
+        from android import walk_hud
         transition_since, blanks, retries, distance_missed = None, 0, 0, False
+        wait, stop = (FLOAT_LAND_WAIT_S, FLOAT_LAND_STOP) if landing else (HUD_WAIT_S, HUD_WAIT_STOP)
+        if landing:
+            transition_since = self._lift_at
         while True:
             self._check_stop()
             obs = self.io.observe()
             if obs is None:
                 raise Halt(WalkResult("stopped", STOPPED))
             obs = joystick_wait(obs)
+            if landing and obs.kind in MOVE_KINDS and "jump" in walk_hud.missing(obs.frame):
+                obs = replace(obs, kind=TRANSITION, reason=f"{HUD_HIDDEN}（jump）")  # still in the air
             shape = Shape(self._regions, self._blocks, self._name_only, self._bar_distance, self._lines) \
                 if self._regions is not None else None
             verdict, reason = later_frame_rule(obs, self.reader, shape, self._last_distance, distance_recapture=True)
@@ -626,9 +807,9 @@ class Walker:
             elif obs.kind == TRANSITION:
                 if transition_since is None:
                     transition_since = obs.at  # from the first transition frame's capture (Codex u4-r1 finding 7)
-                    self._detail(f"transition ({obs.reason}): waiting up to {HUD_WAIT_S:.0f} s, nothing decided")
-                elif self.clock() - transition_since >= HUD_WAIT_S:
-                    self._fail("screen", HUD_WAIT_STOP, obs, details={"reason": obs.reason})
+                    self._detail(f"transition ({obs.reason}): waiting up to {wait:.0f} s, nothing decided")
+                elif self.clock() - transition_since >= wait:
+                    self._fail("screen", stop, obs, details={"reason": obs.reason})
             else:
                 self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs,
                            details={"recaptured": retries} if retries else None)
@@ -668,7 +849,7 @@ class Walker:
         no-input interval, not only the fix before)."""
         if self._last_step is not None:
             return self._track(obs, *self._last_step)
-        return self._track(obs, (fix.x, fix.y), 0.0, None)
+        return self._track(obs, (fix.x, fix.y), 0.0, None, None)
 
     # -- fixing --
 
@@ -688,15 +869,17 @@ class Walker:
             far_bar.note_map(rt, self.reader.map_id)
         return self._accept(obs, fix)
 
-    def _good(self, fix, origin, seconds, anchor) -> bool:
-        """Trusted, plausible for the last step, and without input since the anchor: within REFIX_SHIFT_U of both the
-        anchor and the preceding accepted fix (two false peaks on either side of the anchor cannot add up)."""
+    def _good(self, fix, origin, seconds, anchor, reach=None) -> bool:
+        """Trusted, plausible for the last step (a float's: within PLAUSIBLE_FACTOR x its predicted ``reach`` plus the
+        slack), and without input since the anchor: within REFIX_SHIFT_U of both the anchor and the preceding accepted
+        fix (two false peaks on either side of the anchor cannot add up)."""
         here = (fix.x, fix.y)
-        return fix.reliable and _distance(here, origin) <= plausible_distance(seconds) and (
+        limit = plausible_distance(seconds) if reach is None else PLAUSIBLE_FACTOR * reach + PLAUSIBLE_SLACK_U
+        return fix.reliable and _distance(here, origin) <= limit and (
             anchor is None or (_distance(here, anchor) <= REFIX_SHIFT_U
                                and _distance(here, self.position) <= REFIX_SHIFT_U))
 
-    def _track(self, obs, origin, seconds, world):
+    def _track(self, obs, origin, seconds, world, reach=None):
         """Fix ``obs`` after a step of ``seconds`` along ``world`` from ``origin``, and within REFIX_SHIFT_U of the
         first fix after the last input (self._anchor; set by the first fix accepted after an input). A frame without
         the minimap's player chevron stops the walk (something covers the HUD: no position retry); a bad fix gets one
@@ -705,15 +888,15 @@ class Walker:
         if world is None:
             predicted = origin
         else:
-            reach = expected_distance(seconds)
-            predicted = (origin[0] + reach * math.sin(math.radians(world)),
-                         origin[1] - reach * math.cos(math.radians(world)))
+            ahead = expected_distance(seconds) if reach is None else reach  # a float: the model's landing distance
+            predicted = (origin[0] + ahead * math.sin(math.radians(world)),
+                         origin[1] - ahead * math.cos(math.radians(world)))
         if anchor is not None:
             predicted = anchor
         self._require_minimap(obs)
         fix = self._fix_on(obs, predicted, TRACK_SEARCH)
         after_misread, self._after_misread = self._after_misread, False
-        if self._good(fix, origin, seconds, anchor):
+        if self._good(fix, origin, seconds, anchor, reach):
             return self._accept(obs, fix)
         if after_misread:  # the recapture after a misread must pass fully: no second chance for its fix either
             self._fail("lost", "重新截的图上小地图定位不可信，已停止", obs, details={"fix": fix.log()})
@@ -723,7 +906,7 @@ class Walker:
         obs = self._look()
         self._require_minimap(obs)
         fix = self._fix_on(obs, anchor or origin, WIDE_SEARCH)
-        if self._good(fix, origin, seconds, anchor):
+        if self._good(fix, origin, seconds, anchor, reach):
             return self._accept(obs, fix)
         self._fail("lost", "小地图定位不可信（匹配分数太低或位置跳变），已停止", obs,
                    details={"origin": list(origin), "anchor": list(anchor) if anchor else None,
@@ -782,7 +965,7 @@ class Walker:
             self._flush()
             if not sent:
                 raise Halt(WalkResult("stopped", STOPPED))
-            self._last_step = ((fix.x, fix.y), 0.0, None)
+            self._last_step = ((fix.x, fix.y), 0.0, None, None)
             return (*self._refix(self._look(), fix), True)
         self._detail(f"point action {goal.action!r} not supported on Android; skipped")
         return obs, fix, True
@@ -2509,6 +2692,13 @@ class RuntimeIo:
         from android import gesture
         return bool(gesture.bell_step(self.rt, frame, self.BELL_POINT, self.BELL_S, not_after=not_after))
 
+    def float_step(self, frame, angle, seconds, *, not_after) -> bool:
+        """One float gesture (FLOAT_PRESS_COUNT presses from FLOAT_AT_S, full deflection) decided on ``frame``;
+        GestureMistimed when a press missed its timing (lifted early, confirmed)."""
+        from android import gesture
+        return bool(gesture.float_step(self.rt, frame, angle, 1.0, seconds, FLOAT_PRESS_COUNT, FLOAT_AT_S,
+                                       not_after=not_after))
+
     def pause(self, seconds) -> bool:
         """Wait ``seconds`` of wall time (the walker passes at most the time left before its deadline), checking the
         stop signals; no input is sent and none decided. Not Runtime.pause: its focus gate may block past the
@@ -2541,12 +2731,12 @@ def walk_to(rt, map_id: str, target, hint, *, radius: float = ARRIVAL_U, timeout
     return walker.walk([Goal(float(target[0]), float(target[1]), float(radius))], hint, timeout)
 
 
-FLOAT_REFUSAL = ("路线上有要「漂浮跳」的点（上游 3.0 的连按跳跃），安卓模拟器上只能单跳一次，还没有验证单跳能不能过去，"
-                 "没有开始移动。")
+FLOAT_REFUSAL = ("路线上有要「漂浮跳」的点（上游 3.0 的连按跳跃），这里没有打开漂浮步，没有开始移动。")
 
 
 def float_jumps(goals) -> int:
-    """How many of ``goals`` are jump points asking for a float jump (Goal.jump_mode), which the phone cannot do."""
+    """How many of ``goals`` are jump points asking for a float jump (Goal.jump_mode): only a walker with
+    allow_float takes them (one float step each, Walker._float); with allow_jump alone they are refused."""
     return sum(1 for goal in goals if goal.jump and goal.jump_mode == "float")
 
 

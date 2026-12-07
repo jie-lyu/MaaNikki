@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
@@ -96,12 +97,15 @@ class FakeIo:
         self.fragments = lambda number: ()  # Verdict.fragments: text the noise filters dropped
         self.quest_distance = lambda number: None  # Verdict.quest_distance: the quest bar's metres on frame ``number``
         self.kinds_seen = {}
+        self.floats, self.float_results, self.air_until = [], [], None  # the float step (lead 36)
 
     def stopped(self):
         return (self.stop_after_steps is not None and len(self.steps) >= self.stop_after_steps) or (
             self.stop_after_observations is not None and self.observed >= self.stop_after_observations)
 
     def observe(self):
+        self.clock.t += getattr(self, "delay_next", 0.0)
+        self.delay_next = 0.0
         at = self.clock()
         self.clock.t += self.CAPTURE_S
         kind = self.kinds.pop(0) if self.kinds else "hud"
@@ -115,6 +119,8 @@ class FakeIo:
             x, y = bx + (x - bx) * (1 - self.world.lag), by + (y - by) * (1 - self.world.lag)
         self.observed += 1
         frame = Frame(self.observed, (x, y), kind, reason=reason, present=self.present)
+        if self.air_until is not None and at < self.air_until:
+            frame.hidden = ("jump",)  # in the air after a float: the jump key's icon is not its template
         self.frames.append(frame)
         self.captured[frame.number] = self.clock()
         self.started[frame.number] = at
@@ -130,7 +136,8 @@ class FakeIo:
         assert frame is self.frames[-1], "a step must be decided on the frame just captured"
         assert not_after is not None and not_after <= self.started[frame.number] + move.MAX_DECISION_AGE_S + 1e-9
         self.not_afters.append(not_after)
-        assert not any(kind == "step" and record["step"] == len(self.steps) for kind, record in self.records), \
+        assert not any(kind == "step" and record["step"] == len(self.steps) + len(self.floats)
+                       for kind, record in self.records), \
             "a step's record is written only after its lift"
         ok = self.step_results.pop(0) if self.step_results else True
         if isinstance(ok, BaseException):
@@ -158,6 +165,33 @@ class FakeIo:
         self.clock.t += 4.1
         self.lift_at = self.clock()
         return True
+
+    FLOAT_AIR_S = 1.5  # after the lift, until the jump key's template is back
+    FLOAT_AFTER_S = 1.0
+
+    def float_step(self, frame, angle, seconds, *, not_after=None):
+        """One float gesture: the character moves the model's distance x world.float_gain along the push, plus
+        world.float_side sideways (to the right of it)."""
+        assert frame is self.frames[-1], "a float must be decided on the frame just captured"
+        assert not_after is not None and not_after <= self.started[frame.number] + move.MAX_DECISION_AGE_S + 1e-9
+        self.not_afters.append(not_after)
+        ok = self.float_results.pop(0) if self.float_results else True
+        if isinstance(ok, BaseException):
+            raise ok
+        self.floats.append({"frame": frame, "angle": angle, "seconds": seconds, "position": self.world.position})
+        self.world.before = self.world.position
+        if ok:
+            heading = math.radians((self.world.yaw + angle - 270) % 360)
+            distance = move.float_distance(seconds) * getattr(self.world, "float_gain", 1.0)
+            side = getattr(self.world, "float_side", 0.0)
+            x, y = self.world.position
+            self.world.position = (x + distance * math.sin(heading) + side * math.cos(heading),
+                                   y - distance * math.cos(heading) + side * math.sin(heading))
+        self.clock.t += seconds + self.OVERHEAD_S
+        self.lift_at = self.clock()
+        self.air_until = self.clock() + self.FLOAT_AIR_S
+        self.delay_next = self.FLOAT_AFTER_S  # the walker's own work after the lift, before its next capture
+        return ok
 
     def pause(self, seconds):
         self.pauses.append((len(self.steps), round(seconds, 3)))
@@ -2077,6 +2111,185 @@ class JumpModeTests(unittest.TestCase):
         self.assertEqual(io.steps[0]["jump_at"], move.JUMP_AT_S)  # the single hop goes out (round 1, finding 8)
 
 
+class FloatStepTests(unittest.TestCase):
+    """The float step (orchestrator 2026-12-07 13:35, the maintainer: 「漂浮跳的手势上限你来定」): only at a point the
+    route marks as a float, the hold from the model per segment within the cap, a refusal with numbers before any
+    input, the jump key's template and clearance on the deciding frame, the airborne frames waited through, the
+    landing recognised, the displacement checked, never a second float for one point."""
+
+    ROUTE = [Goal(0, -1), Goal(0, -10, 1.25, jump=True, jump_mode="float")]
+
+    def walk(self, goals=None, world=None, timeout=60, **options):
+        world = world or World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True, **options)
+        return walk.walk(goals or self.ROUTE, (0, 0), timeout), io, world
+
+    def test_the_hold_comes_from_the_model_and_a_segment_that_does_not_fit_is_named(self):
+        hold, predicted, why = move.float_hold(9.5, 1.25)  # route 2's longest float
+        self.assertEqual((hold, why), (round((9.5 - 0.37) / 4.41, 3), None))
+        self.assertAlmostEqual(predicted, 9.5, places=6)
+        self.assertEqual(move.float_hold(6.0, 1.0)[0], move.FLOAT_MIN_HOLD_S)  # overshoots 0.32 u, inside 1.0
+        hold, predicted, why = move.float_hold(3.34, 1.15)  # route 2's point 31
+        self.assertIsNone(hold)
+        self.assertIn("会冲过这个点 2.98 单位", why)
+        hold, predicted, why = move.float_hold(17.25, 1.2)  # route 8's longest
+        self.assertIsNone(hold)
+        self.assertIn(f"最长按住 {move.FLOAT_MAX_HOLD_S} 秒", why)
+        self.assertEqual(move.FLOAT_MIN_HOLD_S, 1.35)
+        self.assertLessEqual(move.FLOAT_MAX_HOLD_S, move.FLOAT_MAX_S - move.HOLD_MARGIN_S)
+
+    def test_routes_are_checked_whole_before_anything(self):
+        from navigation.models import load_route
+        route = move.route_goals(load_route(ROOT / "resource", "xinghai_crystal_2"))
+        self.assertIn("第 31 个点", move.float_plan(route))
+        self.assertIsNone(move.float_plan(self.ROUTE))
+        self.assertIn("第一个点", move.float_plan([Goal(0, -5, jump=True, jump_mode="float")]))
+        result, io, _world = self.walk(route)
+        self.assertEqual((result.outcome, io.observed, io.floats, io.steps), ("refused", 0, [], []))
+        self.assertIn("第 31 个点", result.message)
+        # without allow_float a float point is refused as before; single hops are no floats
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual((result.outcome, result.message, io.observed), ("refused", move.FLOAT_REFUSAL, 0))
+
+    def test_one_float_lands_on_the_point(self):
+        result, io, world = self.walk()
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.floats), 1)
+        self.assertEqual(io.floats[0]["seconds"], round((10 - 0.37) / 4.41, 3))
+        self.assertEqual(io.steps, [])  # no joystick step needed: the landing was within the radius
+        record = next(r for kind, r in io.records if kind == "step")
+        self.assertTrue(record["float"])
+        self.assertAlmostEqual(record["along"], 10.0, places=1)
+
+    def test_airborne_frames_are_waited_through_without_input(self):
+        world = World((0, 0), yaw=0.0)
+        reader = FakeReader(world)
+        result, io, _world = self.walk(world=world, reader=reader)
+        airborne = {f.number for f in io.frames if getattr(f, "hidden", ())}
+        self.assertTrue(result.ok)
+        self.assertGreater(len(airborne), 0)  # frames in the air were seen, nothing sent on them
+        self.assertEqual(len(io.floats) + len(io.steps), 1)
+        after = [number for number, _hint, _radius in reader.calls if number > io.floats[0]["frame"].number]
+        self.assertTrue(after and after[0] not in airborne)  # the landing fix: a frame with the jump key back
+
+    def test_no_landing_within_the_wait_stops(self):
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        io.FLOAT_AIR_S = move.FLOAT_LAND_WAIT_S + 2
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual(result.outcome, "screen")
+        self.assertIn("没有认出落地", result.message)
+        self.assertEqual((len(io.floats), io.steps), (1, []))
+        for air, landed in ((move.FLOAT_LAND_WAIT_S - 0.6, True), (move.FLOAT_LAND_WAIT_S + 0.3, False)):
+            walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+            io.FLOAT_AIR_S = air  # counted from the lift, not from the first frame in the air
+            with self.subTest(air=air):
+                self.assertEqual(walk.walk(self.ROUTE, (0, 0), 60).ok, landed)
+        # a transition class of its own (another hidden element) counts against the same wait from the lift
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        io.FLOAT_AIR_S = 0.0
+        sent = io.float_step
+
+        def then_transitions(*args, **kwargs):
+            done = sent(*args, **kwargs)
+            io.kinds = [move.TRANSITION] * 30
+            return done
+        io.float_step = then_transitions
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertIn("没有认出落地", result.message)
+        self.assertEqual(len(io.floats), 1)
+
+    def test_a_short_landing_stops_as_blocked_and_a_long_or_sideways_one_as_lost(self):
+        for gain, side, outcome, words in ((0.42, 0.0, "blocked", "只飞了"), (1.4, 0.0, "lost", "远得多"),
+                                           (1.0, 3.5, "lost", "偏离")):
+            world = World((0, 0), yaw=0.0)
+            world.float_gain, world.float_side = gain, side
+            with self.subTest(gain=gain, side=side):
+                result, io, _world = self.walk(world=world)
+                self.assertEqual(result.outcome, outcome, result.message)
+                self.assertIn(words, result.message)
+                self.assertEqual((len(io.floats), io.steps), (1, []))
+
+    def test_short_or_long_within_the_model_walks_the_rest_and_never_floats_twice(self):
+        for gain in (0.85, 1.15):
+            world = World((0, 0), yaw=0.0)
+            world.float_gain = gain
+            with self.subTest(gain=gain):
+                result, io, _world = self.walk(world=world)
+                self.assertTrue(result.ok, result.message)
+                self.assertEqual(len(io.floats), 1)
+                self.assertGreater(len(io.steps), 0)
+                self.assertTrue(all(step["jump_at"] is None for step in io.steps))
+
+    def test_each_float_point_gets_its_own_float(self):
+        goals = [Goal(0, -1), Goal(0, -9, 1.2, jump=True, jump_mode="float"),
+                 Goal(0, -17, 1.2, jump=True, jump_mode="float")]
+        result, io, _world = self.walk(goals)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.floats), 2)
+
+    def test_a_float_is_decided_on_a_settled_fix(self):
+        # the float point not the last one: a last point is settled for its own arrival anyway
+        goals = [Goal(0, -4), Goal(0, -13, 1.25, jump=True, jump_mode="float"), Goal(0, -15)]
+        result, io, _world = self.walk(goals)
+        self.assertTrue(result.ok, result.message)
+        first_float = io.floats[0]["frame"]
+        before = [step for step in io.steps if step["frame"].number < first_float.number]
+        self.assertGreater(len(before), 0)
+        last_step_end = io.captured[before[-1]["frame"].number] + before[-1]["seconds"] + io.OVERHEAD_S
+        self.assertGreaterEqual(io.started[first_float.number] - last_step_end, move.SETTLE_S - 1e-9)
+
+    def test_the_jump_key_must_be_whole_and_clear_on_the_deciding_frame(self):
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        observe = io.observe
+
+        def hidden_jump():
+            obs = observe()
+            obs.frame.hidden = ("jump",)
+            return replace(obs, kind="hud")  # whatever the class says: the template decides
+        io.observe = hidden_jump
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual((result.outcome, io.floats), ("screen", []))
+        self.assertIn("跳跃键没有完整露出", result.message)
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        io.fragments = lambda number: (((900, 600, 960, 625), "确认"),)  # text by the jump key (not its icon's noise)
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual((result.outcome, io.floats), ("screen", []))
+        self.assertIn("按键上或旁边有文字", result.message)
+
+    def test_an_expired_decision_sends_nothing_and_decides_again(self):
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        io.float_results = [move.DecisionExpired("aged out"), True]
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.floats), 1)
+
+    def test_a_mistimed_press_stops_the_walk(self):
+        from android.gesture import GestureMistimed
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        io.float_results = [GestureMistimed("late press")]
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual(result.outcome, "stopped")
+        self.assertIn("没按准时间", result.message)
+        self.assertEqual((io.floats, io.steps), ([], []))
+        self.assertEqual(result.steps[-1]["mistimed"], "late press")
+
+    def test_a_float_needs_time_for_itself_and_its_landing(self):
+        result, io, _world = self.walk(timeout=4.0)
+        self.assertEqual((result.outcome, io.floats), ("timeout", []))
+
+    def test_a_cut_short_float_stops(self):
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        io.float_results = [False]
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual((result.outcome, len(io.floats)), ("stopped", 1))
+
+
 def _frame(name):
     import cv2
     import numpy as np
@@ -2446,6 +2659,55 @@ class DevEntryTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 Params({**good, **change})
 
+    def test_the_route_style_float_and_the_magnitude_parameters(self):
+        from android.walk_probe import Params
+        good = {"map": "starsea", "hint": [835.0, 1018.0], "target": [846.0, 1018.0]}
+        self.assertIsNone(Params(good).via)
+        self.assertEqual(Params({**good, "via": [836.0, 1018.0]}).via, (836.0, 1018.0))
+        self.assertEqual(Params(good).magnitude, 1.0)
+        self.assertEqual(Params({**good, "float": 3, "magnitude": 0.3}).magnitude, 0.3)
+        for change in ({"via": [836.0, 1018.0], "float": 3}, {"via": [836.0, 1018.0], "jump": "single"},
+                       {"via": [860.0, 1018.0]}, {"via": [1]}, {"magnitude": 0.5}, {"float": 3, "magnitude": 0.1},
+                       {"float": 3, "magnitude": 1.2}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                Params({**good, **change})
+
+    def test_the_route_style_float_walks_to_via_then_floats_to_the_target(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from android import walk_probe
+        seen = {}
+
+        class Recorder:
+            def __init__(self, io, reader, **options):
+                seen.update(options)
+                self.deadline = None
+
+            def walk(self, goals, hint, timeout):
+                seen["goals"] = goals
+                return move.WalkResult("refused", "x")
+        rt = SimpleNamespace(stopped=False, log=lambda *a, **k: None)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("android.paths.android_output_dir", return_value=Path(folder)), \
+                patch("android.move.Walker", Recorder), patch("android.minimap.MinimapReader", lambda map_id: None), \
+                patch("android.registration.write_message"), patch.object(walk_probe, "_show"), \
+                patch.object(walk_probe.DiagnosticIo, "stopped", lambda self: False):
+            walk_probe.run(rt, {"map": "starsea", "hint": [835.0, 1018.0], "via": [836.0, 1018.0],
+                                "target": [845.0, 1018.0], "radius": 1.2})
+        self.assertEqual((seen["allow_float"], seen["allow_jump"]), (True, True))
+        self.assertEqual([(g.x, g.y, g.jump, g.jump_mode) for g in seen["goals"]],
+                         [(836.0, 1018.0, False, ""), (845.0, 1018.0, True, "float")])
+
+    def test_the_runtime_float_is_three_presses_at_full_deflection(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from android import gesture
+        io = move.RuntimeIo(SimpleNamespace())
+        with patch.object(gesture, "float_step", return_value=True) as sent:
+            self.assertTrue(io.float_step("frame", 200.0, 2.1, not_after=5.0))
+        self.assertEqual(sent.call_args.args[1:7], ("frame", 200.0, 1.0, 2.1, 3, gesture.FLOAT_AT_S))
+        self.assertEqual(sent.call_args.kwargs, {"not_after": 5.0})
+
     def float_io(self, folder, presses=2, float_at=0.35, sends=(True,), prompts=(), fragments=(), hold=None):
         import numpy as np
         from types import SimpleNamespace
@@ -2487,6 +2749,12 @@ class DevEntryTests(unittest.TestCase):
             with patch.object(gesture, "float_step", return_value=True) as sent, self.assertRaises(move.Halt):
                 io.step(frame, 214.0, 1.3, None, not_after=99.0)
             self.assertEqual(sent.call_args.args[1:7], (frame, 214.0, 1.0, 3.0, 3, 0.35))
+        with tempfile.TemporaryDirectory() as folder:  # a half push (the next flat-ground session)
+            io, frame = self.float_io(folder, presses=3, hold=2.0)
+            io.magnitude = 0.5
+            with patch.object(gesture, "float_step", return_value=True) as sent, self.assertRaises(move.Halt):
+                io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(sent.call_args.args[1:7], (frame, 214.0, 0.5, 2.0, 3, 0.35))
 
     def test_the_float_mode_refuses_before_sending(self):
         from unittest.mock import patch

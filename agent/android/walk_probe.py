@@ -11,7 +11,10 @@ log, device-confirmed lift) end to end. Never a user task:
 
 The parameters come from the runner's --option values (custom_action_param): map, hint [x, y], target [x, y], timeout,
 leash, radius, and jump ("single": the target is a single-hop jump point, so the step that reaches it taps the jump
-button once, move.JUMP_AT_S into the hold; for measuring the hop on open ground, P7 walk phase 2 step 4). Every step's frame and numbers go to DATA_ROOT/logs/android/android_walk/<time>/ (walk.jsonl; the
+button once, move.JUMP_AT_S into the hold; for measuring the hop on open ground, P7 walk phase 2 step 4), and via
+[x, y] (lead 36: a route-style float, the walker's own float step: the walk goes to ``via`` by normal steps, then
+``target`` is a float point, reached by ONE float step from the model, the landing recognised and checked, the
+remainder walked; move.float_plan refuses before anything when the segment does not fit). Every step's frame and numbers go to DATA_ROOT/logs/android/android_walk/<time>/ (walk.jsonl; the
 frames with both UIDs masked, android.session.masked_frame); failure scenes go to logs/android/on_error as usual.
 """
 from __future__ import annotations
@@ -73,6 +76,18 @@ class Params:
         self.hold = None if options.get("hold") is None else number("hold", None, 1.0, FLOAT_MAX_S)
         if self.hold is not None and self.float is None:
             raise ValueError("走路探针的参数 hold 只能和 float 一起用")
+        # magnitude: the joystick's deflection during a measured float (orchestrator 12-07 14:3x: half-push floats at
+        # 0.5 and 0.3 next to full ones, to see whether a partial push shortens the float predictably)
+        self.magnitude = number("magnitude", 1.0, 0.2, 1.0)
+        if options.get("magnitude") is not None and self.float is None:
+            raise ValueError("走路探针的参数 magnitude 只能和 float 一起用")
+        # via: the take-off point of one route-style float to ``target`` (the walker's float step, move.Walker._float)
+        self.via = point("via") if options.get("via") is not None else None
+        if self.via is not None:
+            if self.float is not None or self.jump is not None:
+                raise ValueError("走路探针的参数 via 不能和 float、jump 一起用")
+            if math.dist(self.hint, self.via) > self.leash:
+                raise ValueError("走路探针的起跳点 via 超出了允许的范围（leash）")
 
 
 class DiagnosticIo(RuntimeIo):
@@ -109,9 +124,10 @@ class FloatIo(DiagnosticIo):
     frame, records the host's step timings (gesture.LAST_TIMINGS), then only captures frames for ``observe`` s (each
     saved UID-masked with its time; no recognition, no decision) and ends the walk. Nothing else is ever sent."""
 
-    def __init__(self, rt, folder, presses, float_at, observe, hold=None):
+    def __init__(self, rt, folder, presses, float_at, observe, hold=None, magnitude=1.0):
         super().__init__(rt, folder)
         self.presses, self.float_at, self.observe_s, self.hold = presses, float_at, observe, hold
+        self.magnitude = magnitude
         self.last, self.sent = None, False
 
     def observe(self):
@@ -134,10 +150,10 @@ class FloatIo(DiagnosticIo):
                                              "（目标再远一点），什么都没有发。"))
         self.sent = True
         self.record("float", {"angle": round(angle, 1), "seconds": round(seconds, 3), "presses": self.presses,
-                              "float_at": self.float_at}, None)
+                              "float_at": self.float_at, "magnitude": self.magnitude}, None)
         mistimed = None
         try:
-            done = gesture.float_step(self.rt, frame, angle, 1.0, seconds, self.presses, self.float_at,
+            done = gesture.float_step(self.rt, frame, angle, self.magnitude, seconds, self.presses, self.float_at,
                                       not_after=not_after)
         except gesture.GestureMistimed as error:
             done, mistimed = True, str(error)
@@ -179,15 +195,20 @@ def run(rt, options: dict) -> bool:
         return False
     folder = android_output_dir("android_walk", datetime.now().strftime("%Y%m%d-%H%M%S"))
     io = DiagnosticIo(rt, folder) if params.float is None else \
-        FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold)
+        FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold, params.magnitude)
     io.record("start", {"map": params.map, "hint": params.hint, "target": params.target, "timeout": params.timeout,
                         "leash": params.leash, "radius": params.radius, "jump": params.jump, "float": params.float,
-                        "float_at": params.float_at, "observe": params.observe, "hold": params.hold}, None)
+                        "float_at": params.float_at, "observe": params.observe, "hold": params.hold,
+                        "via": params.via, "magnitude": params.magnitude}, None)
     jumps = params.jump is not None
+    floats = params.via is not None
     walker = Walker(io, MinimapReader(params.map), leash=(*params.hint, params.leash), map_id=params.map,
-                    allow_jump=jumps)
-    goal = Goal(*params.target, params.radius, jump=jumps, jump_mode=params.jump or "")
-    result = walker.walk([goal], params.hint, params.timeout)
+                    allow_jump=jumps or floats, allow_float=floats)
+    if floats:  # the take-off point, then the float point (as a route marks one)
+        goals = [Goal(*params.via, params.radius), Goal(*params.target, params.radius, jump=True, jump_mode="float")]
+    else:
+        goals = [Goal(*params.target, params.radius, jump=jumps, jump_mode=params.jump or "")]
+    result = walker.walk(goals, params.hint, params.timeout)
 
     def outcome():  # the loop's own stop check and its deadline, asked again after every blocking write
         if io.stopped():
