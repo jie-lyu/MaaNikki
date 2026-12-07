@@ -2647,7 +2647,10 @@ class FloatCameraTests(unittest.TestCase):
         self.assertEqual(io.floats, [])
 
     def test_no_time_for_the_drag_stops_before_it(self):
-        result, io, world, records = self.walk(90.0, timeout=4.5)
+        from unittest.mock import patch
+        with patch.object(move, "CAMERA_SETTLE_S", 58.0):  # the drag and its settle no longer fit the 60 s walk
+            result, io, world, records = self.walk(90.0, timeout=60)
+        self.assertEqual(result.outcome, "timeout")
         self.assertFalse(result.ok)
         self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
 

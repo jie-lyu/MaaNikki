@@ -193,8 +193,8 @@ FLOAT_LAND_STOP = (f"漂浮跳之后 {FLOAT_LAND_WAIT_S:.1f} 秒没有认出落�
 # The second drag of a float point uses the turn the first one produced when that is plausible (camera_ratio).
 FLOAT_CONE_DEG = 30.0
 CAMERA_ATTEMPTS = 2
-CAMERA_PX_PER_DEG = 3.2
-CAMERA_DRAG_SIGN = -1
+CAMERA_PX_PER_DEG = 3.1  # device 12-07 23:50-23:53: 96 px -> 30.9 deg, 192 px -> 61.8 deg, both ways
+CAMERA_DRAG_SIGN = 1  # the same drags: to the right turns the yaw clockwise
 CAMERA_RATIO_RANGE = (1.0, 12.0)  # px per degree a first drag may show and still be used for the second
 CAMERA_MIN_TURN_DEG = 5.0  # a first drag that turned less than this tells nothing about the ratio
 CAMERA_ROW_Y = 230
@@ -203,7 +203,7 @@ CAMERA_DRAG_MAX_PX = CAMERA_BAND[2] - CAMERA_BAND[0] - 40
 CAMERA_DRAG_MIN_PX = 12
 CAMERA_DRAG_S = 0.4
 CAMERA_HOLD_S = 0.3
-CAMERA_SETTLE_S = 1.5  # November: the camera eased on for ~1.5 s after a moving lift
+CAMERA_SETTLE_S = 0.9  # SETTLE_S: with the 0.3 s end hold the yaw read final 0.01 s after the lift (12-07 23:50)
 # A float segment too short for the shortest full float (FLOAT_MIN_HOLD_S lands beyond the point's radius) is flown as
 # a half push (the orchestrator's provisional rule of 2026-12-07 23:1x, after lead 36's approved plan of 14:3x: "if a
 # half push shortens the float predictably, short segments use it"; the cancel press is the other candidate, measured
