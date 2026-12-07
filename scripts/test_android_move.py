@@ -1944,10 +1944,99 @@ class Game30LinkTests(unittest.TestCase):
         # link round 1, finding 3: a name row centred in the tracker region but outside the bar's place is no bar
         flat = _tracker_frame("move_tracker_starsea.jpg")
         self.assertTrue(tracker_verdict(flat, (STARSEA_NAME[0], [126, 231, 126, 23]))[2])
+        # (the name without its bullet: a bullet-boxed name left of the place is placed without the bullet, see
+        # test_a_bullet_boxed_name_is_placed_without_the_bullet)
         for box in ([32, 190, 126, 23], [126, 250, 126, 23], [159, 231, 126, 23], [119, 231, 126, 23],
                     [126, 231, 280, 23]):
             with self.subTest(box=box):
+                self.assertFalse(tracker_verdict(flat, ("登上鸣鸣列车", box))[2])
+        for box in ([32, 190, 126, 23], [126, 250, 126, 23], [159, 231, 126, 23], [126, 231, 280, 23]):
+            with self.subTest(box=box, bullet=True):
                 self.assertFalse(tracker_verdict(flat, (STARSEA_NAME[0], box))[2])
+
+    def test_a_name_split_at_its_comma_on_one_row_is_one_name(self):
+        # 12-07 15:34-15:35 by the square's kerb (lead 36): OCR boxed 「前往锈舌巷，」 and 「与阿轮商讨对策」 on one row,
+        # the second box 11 px inside the first's right edge or 4 px past it (orchestrator 12-07 16:4x, (a))
+        flat = _tracker_frame("move_tracker_starsea.jpg")
+        joined = ("hud", ("前往锈舌巷与阿轮商讨对策",), True)
+        self.assertEqual(tracker_verdict(flat, ("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [238, 231, 136, 23])),
+                         joined)
+        self.assertEqual(tracker_verdict(flat, ("前往锈舌巷，", [142, 231, 98, 23]), ("与阿轮商讨对策", [244, 231, 132, 23])),
+                         joined)
+        self.assertEqual(tracker_verdict(flat, ("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [237, 234, 136, 23]))[2],
+                         True)  # tops 3 px apart
+        cases = {
+            "the gap past +6": (("前往锈舌巷", [142, 231, 96, 23]), ("与阿轮商讨对策", [245, 231, 129, 23])),
+            "overlapping by more than 12": (("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [236, 231, 136, 23])),
+            "unequal heights": (("前往锈舌巷", [141, 230, 97, 22]), ("与阿轮商讨对策", [238, 231, 135, 23])),
+            "tops 4 px apart": (("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [238, 235, 136, 23])),
+            "a third box on the row": (("前往锈舌巷，", [138, 231, 70, 23]), ("与阿轮", [210, 231, 60, 23]),
+                                       ("商讨对策", [272, 231, 100, 23])),
+            "the first box not at the bar's place": (("前往锈舌巷，", [160, 231, 111, 23]), ("与阿轮商讨对策", [260, 231, 120, 23])),
+            "a row under the name": (("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [238, 231, 136, 23]),
+                                     ("2ND", [160, 258, 30, 18])),  # (at 150 it would be the wrapped shape)
+        }
+        for label, rows in cases.items():
+            with self.subTest(label):
+                self.assertFalse(tracker_verdict(flat, *rows)[2])
+        rows = move.read_rows(Ocr([Row(*row) for row in cases["a third box on the row"]]))
+        self.assertEqual(rows.regions, ("前往锈舌巷", "与阿轮", "商讨对策"))  # nothing merged
+        # the first box off the bar's place or row: the two stay two rows
+        for first in ([160, 231, 111, 23], [118, 231, 111, 23], [138, 244, 111, 23]):
+            with self.subTest(first=first):
+                rows = move.read_rows(Ocr([Row("前往锈舌巷，", first),
+                                           Row("与阿轮商讨对策", [first[0] + first[2], first[1], 120, 23])]))
+                self.assertEqual(rows.regions, ("前往锈舌巷", "与阿轮商讨对策"))
+        # another row reading the same name (at any score) in the tracker: not the bar alone
+        self.assertFalse(tracker_verdict(flat, ("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [238, 231, 136, 23]),
+                                         ("前往锈舌巷与阿轮商讨对策", [20, 190, 100, 15], 0.3))[2])
+        # with a distance row under it the tracker keeps the far bar's own geometry: no bar from a split name
+        rows = move.read_rows(Ocr([Row("前往锈舌巷，", [138, 231, 111, 23]), Row("与阿轮商讨对策", [238, 231, 136, 23]),
+                                   Row("1018米", [132, 255, 70, 22])]))
+        self.assertEqual(rows.regions, ("前往锈舌巷", "与阿轮商讨对策", move.TRACKER_DISTANCE))
+        self.assertIsNone(rows.quest_distance)
+
+    def test_a_split_names_raw_boxes_stay_the_huds_own(self):
+        rows = move.read_rows(Ocr([Row("前往锈舌巷，", [138, 231, 111, 23]), Row("与阿轮商讨对策", [238, 231, 136, 23])]))
+        first, second = rows.raw[0][1], rows.raw[1][1]
+        self.assertEqual(rows.tracker_rows, (("前往锈舌巷与阿轮商讨对策", [138, 231, 236, 23]),))
+        self.assertEqual(len(rows.tracker_raw_boxes), 1)
+        self.assertTrue(rows.tracker_raw_boxes[0][0] is first and rows.tracker_raw_boxes[0][1] is second)
+        self.assertTrue(any(box is first for box in rows.hud_own) and any(box is second for box in rows.hud_own))
+
+    def test_a_bullet_boxed_name_is_placed_without_the_bullet(self):
+        # 12-07 14:01 by the square's kerb (lead 35): 「·前往锈舌巷，与阿轮商讨对策」 boxed from x 96-100, where the
+        # name without the bullet starts at 138-146 (orchestrator 12-07 16:4x, (b))
+        flat = _tracker_frame("move_tracker_starsea.jpg")
+        name = "·前往锈舌巷，与阿轮商讨对策"
+        for box in ([100, 231, 274, 23], [97, 230, 276, 22], [96, 231, 278, 23]):
+            with self.subTest(box=box):
+                self.assertEqual(tracker_verdict(flat, (name, box)), ("hud", ("前往锈舌巷与阿轮商讨对策",), True))
+        rows = move.read_rows(Ocr([Row(name, [100, 231, 274, 23])]))
+        self.assertEqual(rows.tracker_rows, (("前往锈舌巷与阿轮商讨对策", [140, 231, 234, 23]),))
+        # the distance row is looked for under the name without the bullet: a row at x 104-120 under the bullet
+        # is not in it, one at x 130 is
+        self.assertTrue(tracker_verdict(flat, (name, [100, 231, 274, 23]), ("C", [104, 257, 16, 20]))[2])
+        self.assertFalse(tracker_verdict(flat, (name, [100, 231, 274, 23]), ("C", [130, 257, 16, 20]))[2])
+        cases = {
+            "no bullet": ("前往锈舌巷，与阿轮商讨对策", [100, 231, 274, 23]),
+            "another leading mark": ("•前往锈舌巷，与阿轮商讨对策", [100, 231, 274, 23]),
+            "still left of the place without it": (name, [60, 231, 274, 23]),
+            "past the place without it": (name, [118, 231, 300, 23]),
+            "below the bar's row": (name, [100, 250, 274, 23]),
+        }
+        for label, row in cases.items():
+            with self.subTest(label):
+                self.assertFalse(tracker_verdict(flat, row)[2])
+                self.assertEqual(move.read_rows(Ocr([Row(*row)])).tracker_rows[0][1], row[1])  # the box as read
+        self.assertFalse(tracker_verdict(flat, (name, [100, 231, 274, 23]),
+                                         ("前往锈舌巷与阿轮商讨对策", [20, 190, 100, 15], 0.3))[2])  # read twice
+        # a bullet boxed at the place itself is left as it is (phase0's 「·登上鸣鸣列车」 at 126)
+        self.assertEqual(move.read_rows(Ocr([Row(*STARSEA_NAME)])).tracker_rows, (("登上鸣鸣列车", [126, 231, 126, 23]),))
+        # with a distance row the far bar's geometry is kept: the bullet-boxed name at 116 over 1045米 is no bar
+        rows = move.read_rows(Ocr([Row("·登上鸣鸣列车", [116, 231, 124, 23]), Row("1045米", [130, 256, 63, 20])]))
+        self.assertIsNone(rows.quest_distance)
+        self.assertEqual(rows.tracker_rows[0][1], [116, 231, 124, 23])
 
     def test_a_name_only_row_read_late_on_a_bright_background_still_counts(self):
         # 12-06 17:56 by 无界枢纽 in daylight: the walk started on the bar read at x 144-146; on its second frame the

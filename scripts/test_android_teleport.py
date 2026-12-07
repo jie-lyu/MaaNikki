@@ -679,6 +679,14 @@ class LoadingScreenTests(unittest.TestCase):
         self.assertEqual(self.text(*hud, ("前往码头", [560, 400, 120, 30])), "prompt")  # the bar's words elsewhere
         self.assertEqual(self.text(*hud, ("▶", [600, 360, 20, 20])), "prompt")
         self.assertEqual(self.text(*hud[:2], ("点击继续", [134, 232, 120, 19]), *hud[3:]), "prompt")  # on the bar
+        # the bar's name split on one row (one name, read_rows' bar_name_boxes): its pieces are the HUD's own, unless
+        # a piece holds a tap word, which is judged as before
+        split = [("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [238, 231, 136, 23])]
+        self.assertEqual(self.text(*hud[:2], *split, *hud[3:]), "none")
+        for tapped in ([("锈舌巷的阿轮，", [138, 231, 111, 23]), ("点击商讨对策", [238, 231, 136, 23])],
+                       [("点击锈舌巷，", [138, 231, 111, 23]), ("阿轮的对策", [238, 231, 136, 23])]):
+            with self.subTest(tapped=tapped[0][0]):
+                self.assertEqual(self.text(*hud[:2], *tapped, *hud[3:]), "prompt")
 
     def test_anything_else_on_it_is_judged_as_before(self):
         cases = {

@@ -1616,8 +1616,9 @@ def transition_text(recognize) -> str:
     # is ever decided on such a frame (await_hud waits, then stops).
     sorted_rows = read_rows(result)
     own = {tuple(int(v) for v in box) for box in sorted_rows.hud_own}  # (the tracker's counted rows among them)
-    own -= {tuple(int(v) for v in box) for entry, box in sorted_rows.tracker_rows
-            if _glyph(str(entry)) or any(word in str(entry) for word in TAP_WORDS)}
+    parts = sorted_rows.tracker_raw_boxes or tuple((box,) for _entry, box in sorted_rows.tracker_rows)
+    own -= {tuple(int(v) for v in box) for (entry, _box), boxes in zip(sorted_rows.tracker_rows, parts)
+            if _glyph(str(entry)) or any(word in str(entry) for word in TAP_WORDS) for box in boxes}
     texts = [text for text, box in rows if tuple(box) not in own]
     if any(_glyph(text) or any(word in text for word in NARRATION_DENY) for text in texts):
         return "prompt"

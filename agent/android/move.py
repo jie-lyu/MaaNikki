@@ -1536,6 +1536,7 @@ class Rows:
     misread_rows: tuple = ()  # (region, text, box) of the misread blocks; the UID corner's without its text
     tracker_rows: tuple = ()  # ((entry, box), ...): the tracker region's counted rows, top to bottom
     hud_own: tuple = ()  # boxes (the raw rows' own objects) of the rows read as a HUD region's own text in its form
+    tracker_raw_boxes: tuple = ()  # per tracker_rows entry: the raw rows' box objects it came from (bar_name_boxes)
 
 
 def read_rows(result) -> Rows:
@@ -1567,7 +1568,7 @@ def read_rows(result) -> Rows:
             # a distance at any score, recognised before the noise filters (score, counts_as_text) could drop it:
             # a distance appearing is a change (route review round 2, finding 6).
             if "米" in squashed and _inside(box, TRACKER_AREA) and TRACKER_DISTANCE_FORM.fullmatch(squashed):
-                tracker.append((box[1], box[0], TRACKER_DISTANCE, box, squashed))
+                tracker.append((box[1], box[0], TRACKER_DISTANCE, box, squashed, (box,)))
                 continue
             if score < (TEXT_SCORE if _cjk(text) else ASCII_SCORE) or not counts_as_text(text):
                 if text.strip():
@@ -1585,7 +1586,8 @@ def read_rows(result) -> Rows:
                 continue
             if region == "tracker":
                 distance = TRACKER_DISTANCE_FORM.fullmatch(squashed)
-                tracker.append((box[1], box[0], TRACKER_DISTANCE if distance else tracker_name(text), box, squashed))
+                tracker.append((box[1], box[0], TRACKER_DISTANCE if distance else tracker_name(text), box, squashed,
+                                (box,)))
                 continue
             cy = box[1] + box[3] / 2
             ping = region == "uid" and bool(PING_FORM.fullmatch(text.strip())) and box[0] >= PING_PLACE[0] \
@@ -1615,6 +1617,7 @@ def read_rows(result) -> Rows:
                 if region == "labels":  # the labels whose places the misread block covers
                     covered += sum(1 for _label, x in LABEL_CENTRES if box[0] <= x <= box[0] + box[2])
     tracker.sort(key=lambda row: (row[0], row[1]))
+    tracker = bar_name_boxes(tracker)
     bar = quest_bar(tracker)
     if bar and _bar_covered(tracker, raw):
         bar = None  # another OCR row (any score, a glyph too) over the bar's box: not the bar alone
@@ -1624,7 +1627,63 @@ def read_rows(result) -> Rows:
     return Rows(outside, regions, labels + covered, tuple(sorted(blocks)), misread, tuple(raw), tuple(column),
                 merge_fragments(dropped), frozenset(read_labels), foreign_uid, bar[1] if bar else None,
                 wrapped[1] if wrapped else None, tuple(world), tuple(pickups), tuple(misread_rows),
-                tuple((row[2], row[3]) for row in tracker), tuple(own) + tuple(row[3] for row in tracker))
+                tuple((row[2], row[3]) for row in tracker), tuple(own) + tuple(b for row in tracker for b in row[5]),
+                tuple(row[5] for row in tracker))
+
+
+# How OCR boxes the quest bar's name, tolerated (orchestrator 12-07 16:4x; risk 474). Neither changes what the name
+# is; the merged or shifted row then goes through every rule a single-box name does.
+# (b) The bar's own bullet read into the name's box: 「·前往锈舌巷，与阿轮商讨对策」 boxed from x 96-100 (12-07 14:01,
+#     lead 35's two refused starts by the square's kerb; 6 saved frames), where the same name's box starts at 138-146
+#     without it. Such a box (its text beginning with 「·」, its left edge before the bar's place, y at the bar's) is
+#     placed as the name without the bullet: its right edge less BAR_CHAR_PX per character after the bullet (the
+#     names' OCR boxes are 17.7-18.3 px per character at row heights 19-23 over the saved frames; this puts every
+#     bullet-boxed name seen at x 130-145, the 12-07 14:01 ones at 140). A bullet boxed at the place itself (x 126-133
+#     on 「·前往银岸沙滩…」, 「·登上鸣鸣列车」) is left as it is.
+# (a) The name split by OCR at its comma into two boxes on one row: 「前往锈舌巷，」 [138,231,111,23] and
+#     「与阿轮商讨对策」 [238,231,136,23] (12-07 15:34-15:35 and lead 36's back-l2-4a2/4a3 starts; 11 saved frames),
+#     seen with the second box's left 11 px inside to 4 px past the first's right edge. Exactly two name boxes on one
+#     row (tops within BAR_SPLIT_DY, equal heights, the gap within BAR_SPLIT_GAP), the first at the bar's place, and
+#     nothing else on that row: one name row, its box from the first box's left (where its distance row is) to the
+#     second's right. Anything else on the row, or a third box, is extra text as before.
+BAR_BULLET = "·"
+BAR_CHAR_PX = 18
+BAR_SPLIT_DY = 3
+BAR_SPLIT_GAP = (-12, 6)  # the second box's left minus the first box's right edge (seen -11 and +4)
+
+
+def bar_name_boxes(tracker):
+    """``tracker`` (read_rows' sorted tracker rows: (y, x, entry, box, squashed, parts)) with the two tolerances above
+    applied: a bullet-boxed name at the bar's place shifted (b), then a name split on one row merged (a). Rows are
+    otherwise returned as they are; ``parts`` keeps the raw box objects a row was read from. Only on a tracker
+    without a distance row (the name-only bar these were approved for; a bar with its distance keeps quest_bar's
+    geometry as before: the bullet-boxed 「·登上鸣鸣列车」 over 1045米 at x 116 stays unrecognised)."""
+    if any(row[2] == TRACKER_DISTANCE for row in tracker):
+        return list(tracker)
+    rows = []
+    for row in tracker:
+        y, x, entry, box, squashed, parts = row
+        rest = squashed[len(BAR_BULLET):]
+        left = box[0] + box[2] - BAR_CHAR_PX * len(rest)
+        if entry != TRACKER_DISTANCE and squashed.startswith(BAR_BULLET) and rest and box[0] < NAME_ONLY_X0[0] \
+                and NAME_ONLY_X0[0] <= left <= NAME_ONLY_X0[1] and BAR_NAME_Y0[0] <= box[1] <= BAR_NAME_Y0[1]:
+            box = [left, box[1], box[0] + box[2] - left, box[3]]
+            row = (y, box[0], entry, box, rest, parts)
+        rows.append(row)
+    for i, first in enumerate(rows):
+        same = [row for row in rows if abs(row[3][1] - first[3][1]) <= BAR_SPLIT_DY]
+        if len(same) != 2 or same[0] is not first:
+            continue
+        second = same[1]
+        a, b = first[3], second[3]
+        if a[3] != b[3] \
+                or not BAR_SPLIT_GAP[0] <= b[0] - (a[0] + a[2]) <= BAR_SPLIT_GAP[1] \
+                or not (NAME_ONLY_X0[0] <= a[0] <= NAME_ONLY_X0[1] and BAR_NAME_Y0[0] <= a[1] <= BAR_NAME_Y0[1]):
+            continue
+        box = [a[0], a[1], max(a[0] + a[2], b[0] + b[2]) - a[0], a[3]]
+        merged = (first[0], first[1], first[2] + second[2], box, first[4] + second[4], first[5] + second[5])
+        return [merged if row is first else row for row in rows if row is not second]
+    return rows
 
 
 def _bar_covered(tracker, raw) -> bool:
@@ -1920,14 +1979,19 @@ def name_only_tracker(rows, frame) -> bool:
     tracker = dict(HUD_REGIONS)["tracker"]
     if any(_glyph(text) for text, box in rows.raw if _overlaps(box, tracker)):
         return False
-    own = [rows.bar_last] if rows.bar_last is not None else \
-        [box for text, box in rows.raw if _inside(box, tracker) and tracker_name(text) == name]
+    pairs = list(zip(rows.tracker_rows, rows.tracker_raw_boxes or tuple((box,) for _e, box in rows.tracker_rows)))
+    named = [(box, parts) for (entry, box), parts in pairs if entry == name]
+    own = [rows.bar_last] if rows.bar_last is not None else [box for box, _parts in named]
     if len(own) != 1:
         return False
     if rows.bar_last is None and not _bar_names_fit([(None, None, name, own[0])], NAME_ONLY_X0):  # at the bar's place
         return False
+    mine = [own[0]] + [b for _box, parts in named for b in parts] if rows.bar_last is None else [own[0]]
+    if rows.bar_last is None and any(_inside(box, tracker) and tracker_name(text) == name
+                                     and not any(box is b for b in mine) for text, box in rows.raw):
+        return False  # another row (any score) reading the same name: not the bar alone
     area = distance_area(own[0])
-    if any(_overlaps(box, area) for _text, box in rows.raw if box is not own[0]):
+    if any(_overlaps(box, area) for _text, box in rows.raw if not any(box is b for b in mine)):
         return False
     edges = edge_fraction(frame, area)
     return edges is not None and edges <= DISTANCE_EDGE_MAX
