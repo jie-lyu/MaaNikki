@@ -1407,6 +1407,10 @@ ICON_LATIN = re.compile(r"[0-9A-Za-z:：]+")
 JOYSTICK_REACH = 1.8
 REACH_STEP = 0.05
 REACH_EDGE_PX = 4
+# No end point below the ring's own lowest point (walking lead 40's device check, 12-07 21:33: with the end at 1.8 x
+# straight down, y 703, 17 px above the frame's bottom, seven of nine downward steps moved 0-0.88 u, every upward one
+# fully; at the ring, y 645, lead 39's 44 steps all moved): the game drops the push there. A downward direction gets
+# the largest reach whose end stays at or above this line (the layout's ring bottom: y 645 by default).
 FRAME_W, FRAME_H = FRAME_SIZE
 
 
@@ -1425,8 +1429,8 @@ def _other_controls(layout):
 
 def joystick_reach(angle_deg, layout=DEFAULT_LAYOUT) -> float:
     """The reach for a push at screen ``angle_deg``: JOYSTICK_REACH, or the largest smaller one (REACH_STEP steps,
-    never under 1.0) whose end point lies REACH_EDGE_PX inside the frame and CONTROL_CLEAR_PX clear of every other
-    control (_other_controls)."""
+    never under 1.0) whose end point lies REACH_EDGE_PX inside the frame, not below the ring's own lowest point
+    and CONTROL_CLEAR_PX clear of every other control (_other_controls)."""
     discs, boxes = _other_controls(layout)
     angle = math.radians(angle_deg)
     steps = round((JOYSTICK_REACH - 1.0) / REACH_STEP)
@@ -1435,6 +1439,8 @@ def joystick_reach(angle_deg, layout=DEFAULT_LAYOUT) -> float:
         x = layout.joystick[0] + reach * layout.ring * math.cos(angle)
         y = layout.joystick[1] + reach * layout.ring * math.sin(angle)
         if not (REACH_EDGE_PX <= x <= FRAME_W - 1 - REACH_EDGE_PX and REACH_EDGE_PX <= y <= FRAME_H - 1 - REACH_EDGE_PX):
+            continue
+        if y > layout.joystick[1] + layout.ring + 1e-6:
             continue
         if any(math.hypot(x - c[0], y - c[1]) <= r + CONTROL_CLEAR_PX for c, r in discs):
             continue
@@ -1801,13 +1807,18 @@ def read_rows(result) -> Rows:
 # (a) The name split by OCR at its comma into two boxes on one row: 「前往锈舌巷，」 [138,231,111,23] and
 #     「与阿轮商讨对策」 [238,231,136,23] (12-07 15:34-15:35 and lead 36's back-l2-4a2/4a3 starts; 11 saved frames),
 #     seen with the second box's left 11 px inside to 4 px past the first's right edge. Exactly two name boxes on one
-#     row (tops within BAR_SPLIT_DY, equal heights, the gap within BAR_SPLIT_GAP), the first at the bar's place, and
-#     nothing else on that row: one name row, its box from the first box's left (where its distance row is) to the
-#     second's right. Anything else on the row, or a third box, is extra text as before.
+#     row (vertical centres within BAR_SPLIT_DY, heights within BAR_SPLIT_DH, the gap within BAR_SPLIT_GAP), the first
+#     at the bar's place, and nothing else on that row: one name row, its box from the first box's left (where its
+#     distance row is) to the second's right, from the higher top to the lower bottom. Anything else on the row, or a
+#     third box, is extra text as before. Walking lead 40 (12-07 21:52-21:55, two refused starts on line 13 by
+#     无界枢纽, standing, the hub's arches behind the bar): 「前往锈舌巷」 [136,234,98,18] and 「与阿轮商讨对策」
+#     [248,231,126,23], the comma dropped (a 14 px gap, under one character) and the first box 5 px lower: centres
+#     0.5 px apart. So centres, not tops, heights within 6 px and a gap up to one character (BAR_CHAR_PX).
 BAR_BULLET = "·"
 BAR_CHAR_PX = 18
 BAR_SPLIT_DY = 3
-BAR_SPLIT_GAP = (-12, 6)  # the second box's left minus the first box's right edge (seen -11 and +4)
+BAR_SPLIT_DH = 6
+BAR_SPLIT_GAP = (-12, BAR_CHAR_PX)  # the second box's left minus the first box's right edge (seen -11, +4 and +14)
 
 
 def bar_name_boxes(tracker):
@@ -1829,16 +1840,19 @@ def bar_name_boxes(tracker):
             row = (y, box[0], entry, box, rest, parts)
         rows.append(row)
     for i, first in enumerate(rows):
-        same = [row for row in rows if abs(row[3][1] - first[3][1]) <= BAR_SPLIT_DY]
+        centre = first[3][1] + first[3][3] / 2
+        same = sorted((row for row in rows if abs(row[3][1] + row[3][3] / 2 - centre) <= BAR_SPLIT_DY),
+                      key=lambda row: row[3][0])  # left to right (rows come sorted by their tops)
         if len(same) != 2 or same[0] is not first:
             continue
         second = same[1]
         a, b = first[3], second[3]
-        if a[3] != b[3] \
+        if abs(a[3] - b[3]) > BAR_SPLIT_DH \
                 or not BAR_SPLIT_GAP[0] <= b[0] - (a[0] + a[2]) <= BAR_SPLIT_GAP[1] \
                 or not (NAME_ONLY_X0[0] <= a[0] <= NAME_ONLY_X0[1] and BAR_NAME_Y0[0] <= a[1] <= BAR_NAME_Y0[1]):
             continue
-        box = [a[0], a[1], max(a[0] + a[2], b[0] + b[2]) - a[0], a[3]]
+        top = min(a[1], b[1])
+        box = [a[0], top, max(a[0] + a[2], b[0] + b[2]) - a[0], max(a[1] + a[3], b[1] + b[3]) - top]
         merged = (first[0], first[1], first[2] + second[2], box, first[4] + second[4], first[5] + second[5])
         return [merged if row is first else row for row in rows if row is not second]
     return rows

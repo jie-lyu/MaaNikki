@@ -240,13 +240,16 @@ class FloatIo(DiagnosticIo):
         if seconds < end:
             raise Halt(WalkResult("refused", f"漂浮跳测量：这一步只有 {seconds:.2f} 秒，按完 {self.presses} 次要 {end:.2f} 秒"
                                              "（目标再远一点），什么都没有发。"))
+        from android.move import joystick_reach
+        reach = min(self.reach, joystick_reach(angle))  # never beyond the product's end for this direction (lead 40)
         self.sent = True
         self.record("float", {"angle": round(angle, 1), "seconds": round(seconds, 3), "presses": self.presses,
-                              "float_at": self.float_at, "magnitude": self.magnitude, "reach": self.reach}, None)
+                              "float_at": self.float_at, "magnitude": self.magnitude, "reach": reach,
+                              "reach_asked": self.reach}, None)
         mistimed = None
         try:
             done = gesture.float_step(self.rt, frame, angle, self.magnitude, seconds, self.presses, self.float_at,
-                                      not_after=not_after, reach=self.reach)
+                                      not_after=not_after, reach=reach)
         except gesture.GestureMistimed as error:
             done, mistimed = True, str(error)
         self.record("float_result", {"confirmed": bool(done), "mistimed": mistimed,

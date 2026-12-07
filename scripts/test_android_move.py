@@ -1965,11 +1965,20 @@ class Game30LinkTests(unittest.TestCase):
                          joined)
         self.assertEqual(tracker_verdict(flat, ("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [237, 234, 136, 23]))[2],
                          True)  # tops 3 px apart
+        # lead 40 (12-07 21:52-21:55, standing on line 13 by the hub): the comma dropped, a 14 px gap, the first box
+        # 5 px shorter and 3 px lower (centres 0.5 px apart)
+        self.assertEqual(tracker_verdict(flat, ("前往锈舌巷", [136, 234, 98, 18]), ("与阿轮商讨对策", [248, 231, 126, 23])),
+                         joined)
+        self.assertEqual(tracker_verdict(flat, ("前往锈舌巷", [134, 234, 100, 18]), ("与阿轮商讨对策", [248, 231, 126, 23])),
+                         joined)
+        self.assertEqual(tracker_verdict(flat, ("前往锈舌巷", [142, 231, 96, 23]), ("与阿轮商讨对策", [256, 231, 120, 23]))[2],
+                         True)  # a gap of exactly one character
         cases = {
-            "the gap past +6": (("前往锈舌巷", [142, 231, 96, 23]), ("与阿轮商讨对策", [245, 231, 129, 23])),
+            "the gap past one character": (("前往锈舌巷", [142, 231, 96, 23]), ("与阿轮商讨对策", [257, 231, 120, 23])),
             "overlapping by more than 12": (("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [236, 231, 136, 23])),
-            "unequal heights": (("前往锈舌巷", [141, 230, 97, 22]), ("与阿轮商讨对策", [238, 231, 135, 23])),
-            "tops 4 px apart": (("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [238, 235, 136, 23])),
+            "heights 7 px apart": (("前往锈舌巷", [141, 235, 97, 16]), ("与阿轮商讨对策", [238, 231, 135, 23])),
+            "centres 4 px apart": (("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [238, 235, 136, 23])),
+            "centres 3.5 px apart": (("前往锈舌巷", [136, 236, 98, 18]), ("与阿轮商讨对策", [248, 230, 126, 23])),
             "a third box on the row": (("前往锈舌巷，", [138, 231, 70, 23]), ("与阿轮", [210, 231, 60, 23]),
                                        ("商讨对策", [272, 231, 100, 23])),
             "the first box not at the bar's place": (("前往锈舌巷，", [160, 231, 111, 23]), ("与阿轮商讨对策", [260, 231, 120, 23])),
@@ -2520,25 +2529,33 @@ class ReachTests(unittest.TestCase):
     back per direction to stay on the screen and clear of the other controls, never under the ring; the clearance rule
     covers the whole travel; every step logs its reach."""
 
-    def test_every_direction_gets_the_full_reach_with_the_default_layout(self):
+    def test_every_direction_gets_the_full_reach_with_the_default_layout_but_below_the_ring(self):
+        # lead 40's device check: an end below the ring's lowest point (y 645) loses the push, so a downward
+        # direction gets the largest reach whose end stays at or above it; every other direction the full 1.8
         self.assertEqual(move.JOYSTICK_REACH, 1.8)
         for angle in range(360):
             reach = move.joystick_reach(angle)
+            sin = math.sin(math.radians(angle))
             x = 212 + reach * 73 * math.cos(math.radians(angle))
-            y = 572 + reach * 73 * math.sin(math.radians(angle))
+            y = 572 + reach * 73 * sin
+            want = 1.8 if sin <= 1 / 1.8 else math.floor(round(1 / sin / 0.05, 6)) * 0.05
             with self.subTest(angle=angle):
-                self.assertEqual(reach, 1.8)
-                self.assertTrue(80 <= x <= 344 and 440 <= y <= 704)
+                self.assertAlmostEqual(reach, round(max(1.0, want), 3))
+                self.assertTrue(80 <= x <= 344 and 440 <= y <= 645 + 1e-6)
+        for angle, reach in ((90, 1.0), (45, 1.4), (135, 1.4), (30, 1.8), (0, 1.8), (270, 1.8), (180, 1.8)):
+            with self.subTest(angle=angle):
+                self.assertEqual(move.joystick_reach(angle), reach)
         self.assertAlmostEqual(move.joystick_travel_px(), 131.4)
 
     def test_a_direction_is_cut_back_at_the_edge_and_by_another_control_never_under_the_ring(self):
         L = move.DEFAULT_LAYOUT
-        cases = [(replace(L, joystick=(212, 600)), 90, 1.55),   # the bottom edge: y <= 715
+        cases = [(replace(L, joystick=(1150, 300)), 0, 1.7),    # the right edge: x <= 1275
+                 (replace(L, joystick=(212, 600)), 90, 1.0),    # below the ring's own lowest point
                  (replace(L, joystick=(212, 600)), 270, 1.8),
                  (replace(L, joystick=(750, 537)), 0, 1.4),     # the jump button's badge box (x 893) + 40 px
                  (replace(L, joystick=(800, 537)), 0, 1.0),     # no reach clears it: the ring itself
                  (replace(L, joystick=(160, 300)), 270, 1.0),   # the minimap
-                 (replace(L, joystick=(616, 450)), 90, 1.25),   # the bell's box
+                 (replace(L, joystick=(420, 612)), 0, 1.7),     # the bell's box (x 586) - 40 px
                  (replace(L, joystick=(1087, 450)), 90, 1.0)]   # the sprint button's box
         for layout, angle, reach in cases:
             with self.subTest(centre=layout.joystick, angle=angle):
@@ -3040,6 +3057,17 @@ class DevEntryTests(unittest.TestCase):
             self.assertTrue(set(kinds[2:]) == {"air"} and len(kinds) > 2)
             with self.assertRaises(move.Halt) as again:  # never a second gesture
                 io.step(frame, 214.0, 1.3, None, not_after=99.0)
+        # the dev reach never goes beyond the product's end for the direction (lead 40: not below the ring)
+        for angle, used in ((270.0, 1.8), (90.0, 1.0), (135.0, 1.4)):
+            with tempfile.TemporaryDirectory() as folder, self.subTest(angle=angle):
+                io, frame = self.float_io(folder, presses=3, float_at=0.2)
+                io.reach = 1.8
+                with patch.object(gesture, "float_step", return_value=True) as sent:
+                    with self.assertRaises(move.Halt):
+                        io.step(frame, angle, 1.3, None, not_after=99.0)
+                self.assertEqual(sent.call_args.kwargs["reach"], used)
+                first = json.loads((Path(folder) / "walk.jsonl").read_text(encoding="utf-8").splitlines()[0])
+                self.assertEqual((first["reach"], first["reach_asked"]), (used, 1.8))
             self.assertEqual(again.exception.result.outcome, "refused")
 
     def test_the_float_mode_with_a_hold_sends_that_hold(self):
