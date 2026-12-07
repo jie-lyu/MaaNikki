@@ -1366,6 +1366,32 @@ class FloatTests(GestureTestCase):
         self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "stopped early: confirmed")])
         self.assertFalse(self.state.halted)
 
+    def test_a_stop_at_mid_hold_of_a_4_s_float_lifts_within_the_tolerance(self):
+        # orchestrator 12-07 13:5x, before the first gesture longer than 1.5 s other than the bell: the stop path at a
+        # hold of 4 s (the float's own cap 4.5 s), by the stop request and by the stop flag (the parent's exit)
+        for name, stop in (("stop request", lambda: stop_requested(self.state)),
+                           ("parent exited", lambda: self.state.mark_parent_exited())):
+            with self.subTest(name=name):
+                self.setUp()
+                rt = self.runtime()
+                self.clock.at(2.0, stop)  # mid-hold, after the three presses (they end at 1.27 s)
+                with android_run():
+                    self.assertFalse(g.float_step(rt, self.frame, 270, 1, 4.0, 3, not_after=LATER))
+                last_t, kind, args, _m, _l = self.controller.calls[-1]
+                self.assertEqual((kind, args), ("up", (0,)))
+                self.assertLessEqual(last_t - 2.0, 0.02 + 1e-6)  # every contact up within 20 ms (decided), not at 4 s
+                self.assertEqual(self.controller.held(), set())
+                self.assertFalse(self.state.marker().exists())
+                self.assertFalse(self.state.halted)
+                self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "stopped early: confirmed")])
+        self.setUp()
+        rt = self.runtime()
+        with android_run():  # and unstopped, the 4 s float runs whole and its lift is confirmed
+            self.assertTrue(g.float_step(rt, self.frame, 270, 1, 4.0, 3, not_after=LATER))
+        self.assertEqual(self.controller.calls[-1][1:3], ("up", (0,)))
+        self.assertGreaterEqual(self.controller.calls[-1][0], 4.0)
+        self.assertEqual(self.controller.held(), set())
+
     def test_a_mistimed_float_whose_contact_1_stays_down_or_whose_press_never_completes_halts(self):
         # The confirmation argument after an early lift: with contact 1's lift lost, contact 0's lift is a
         # POINTER_UP, the device shows contact 1 held, and the touch is unconfirmed (halted, marker kept). A press
