@@ -1784,6 +1784,28 @@ class Game30LinkTests(unittest.TestCase):
         self.assertEqual(expected, BAR_NAME_30)
         self.assertEqual(io.steps, [])
 
+    def test_an_unconfirmed_read_with_text_by_the_joystick_is_a_transition(self):
+        # the fix check (r2): joystick_wait ran on the ledger's "other"; the restored kind answers to it again
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        seen = []
+
+        def capture(rt, burst, rule, expected=None):
+            seen.append([judged for _o, judged in burst])
+            return burst[-1][0], ("stop", "测试", None)
+        rt = SimpleNamespace(android_quest_bar=(BAR_NAME_30, 8944), android_bar_glyph=None)
+        walk, io = walker(World((0, 0), yaw=0.0), map_id="starsea")
+        io.rt = rt
+        io.regions = lambda n: (BAR_NAME_30[1:],) if n == 2 else (BAR_NAME_30,)
+        io.name_only = lambda n: True
+        io.fragments = lambda n: (((300, 600, 312, 620), "1"),) if n == 2 else ()
+        original = io.observe
+        io.observe = lambda: move.bar_ledger(rt, original())
+        with patch("android.move.settle_start", side_effect=capture):
+            walk.walk([Goal(0, -6)], (0, 0), 60)
+        self.assertNotIn(("wait", move.LEDGER_NAME_CHANGED, None), seen[0])  # frame 2 waited through, not counted
+        self.assertEqual(io.observed, 4)
+
     def test_the_bells_start_burst_takes_a_name_change_refusal_as_an_unconfirmed_read(self):
         from types import SimpleNamespace
         from unittest.mock import patch

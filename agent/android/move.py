@@ -538,6 +538,8 @@ class Walker:
             def rule(seen):
                 return first_frame_rule(seen, self.reader, self.map_id, linked=linked_bar(rt, self.map_id))
             obs, unconfirmed = start_read(rt, obs)
+            if unconfirmed:
+                obs = joystick_wait(obs)  # the restored kind answers to the joystick's clearance too (r2)
             judged = unconfirmed or rule(obs)
             if rt is not None and getattr(rt, "android_bar_glyph", None) is None and obs.kind in MOVE_KINDS:
                 burst.append((obs, judged))
@@ -1507,10 +1509,18 @@ def start_read(rt, obs):
     The burst then needs START_EXACT reads of the kept name (start_expected), and settle_start judges the deciding
     frame again by its pixels and the ledger (bar_ledger checks its distance too)."""
     kind = getattr(obs, "bar_refused", None)
-    if kind in MOVE_KINDS and obs.reason == LEDGER_NAME_CHANGED and rt is not None \
-            and getattr(rt, "android_bar_glyph", None) is None and getattr(rt, "android_quest_bar", None) is not None:
-        return replace(obs, kind=kind, bar_refused=None, reason=""), ("wait", LEDGER_NAME_CHANGED, None)
-    return obs, None
+    kept = getattr(rt, "android_quest_bar", None) if rt is not None else None
+    if kind not in MOVE_KINDS or obs.reason != LEDGER_NAME_CHANGED or kept is None \
+            or getattr(rt, "android_bar_glyph", None) is not None:
+        return obs, None
+    # the fix check's records (p7-nameonly-l34-r2): a distance it shows must pass the ledger's own rules (the name
+    # check ran before them), and its rows must read as one name (not the name plus another row)
+    metres = getattr(obs, "quest_distance", None)
+    if metres is not None and (metres < QUEST_MIN_DISTANCE_M or abs(metres - kept[1]) > QUEST_DISTANCE_STEP_M):
+        return obs, None
+    if shown_name(obs) is None:
+        return obs, None
+    return replace(obs, kind=kind, bar_refused=None, reason=""), ("wait", LEDGER_NAME_CHANGED, None)
 
 
 def start_expected(rt, map_id, map_unknown_ok=False, linked=None, recorded=None):

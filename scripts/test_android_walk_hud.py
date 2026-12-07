@@ -445,25 +445,44 @@ class GlyphTests(unittest.TestCase):
         near = move.bar_ledger(rt, bar_obs(bar_frame(1), distance=150))
         self.assertEqual(near.kind, "other")
         self.assertIsNone(move.start_read(rt, near)[1])  # a distance refusal stays a stop
-        self.assertIsNone(move.start_read(rt, replace(near, bar_refused="other",
-                                                      reason=move.LEDGER_NAME_CHANGED))[1])  # a stop screen's kind
         ref = move.glyph_reference([bar_obs(bar_frame(1))] * 2, "寻找唱诗蓝龙")
         miss = move.bar_ledger(rt, bar_obs(bar_frame(1), name="找唱诗蓝龙"))
+        self.assertIsNotNone(move.start_read(rt, miss)[1])
+        self.assertIsNone(move.start_read(rt, replace(miss, bar_refused="other"))[1])  # a stop screen's kind
+        self.assertIsNone(move.start_read(rt, replace(miss, reason="画面（别的理由）"))[1])  # another refusal
         self.assertIsNone(move.start_read(SimpleNamespace(android_quest_bar=rt.android_quest_bar,
                                                           android_bar_glyph=ref), miss)[1])  # after the start
         self.assertIsNone(move.start_read(SimpleNamespace(), miss)[1])  # no kept bar
+        # the fix check (r2): a distance under 200 m or a jump on the misread frame, or a second row beside the
+        # name, stays a stop; a far distance within the ledger's step is an unconfirmed read
+        for metres, unconfirmed in ((150, False), (9075 + 20, False), (9075 + 10, True)):
+            refused = move.bar_ledger(rt, bar_obs(bar_frame(1), name="找唱诗蓝龙", distance=metres))
+            with self.subTest(metres=metres):
+                self.assertEqual(refused.reason, move.LEDGER_NAME_CHANGED)
+                self.assertEqual(move.start_read(rt, refused)[1] is not None, unconfirmed)
+        rows = (("寻找唱诗蓝龙", [130, 228, 115, 25]), ("点击继续", [130, 256, 80, 22]))
+        two = move.Observation(bar_frame(1), "hud", 0.0, regions=tuple(r[0] for r in rows), tracker_rows=rows,
+                               raw=rows, name_only=False)
+        two = move.bar_ledger(rt, two)
+        self.assertEqual(two.reason, move.LEDGER_NAME_CHANGED)
+        self.assertIsNone(move.start_read(rt, two)[1])
         self.assertIsNone(move.start_expected(SimpleNamespace(), "starsea"))
         self.assertEqual(move.start_expected(SimpleNamespace(), "miraland", linked=("乙", 9000)), "乙")
 
     def test_the_deciding_unconfirmed_frame_answers_to_the_ledger_after_its_pixels(self):
-        # a misread name with a distance under 200 m: its pixels match the kept name, the ledger then refuses it
+        # a misread name with a far distance within the ledger's step: by its pixels it is the kept name, and the
+        # ledger then keeps its reading (a 150 m misread never gets here: start_read leaves it a stop)
         rt = SimpleNamespace(log=lambda *a, **k: None, android_quest_bar=("寻找唱诗蓝龙", 9075))
-        miss = move.bar_ledger(rt, bar_obs(bar_frame(1), name="找唱诗蓝龙", distance=150))
+        self.assertIsNone(move.start_read(rt, move.bar_ledger(rt, bar_obs(bar_frame(1), name="找唱诗蓝龙",
+                                                                          distance=150)))[1])
+        miss = move.bar_ledger(rt, bar_obs(bar_frame(1), name="找唱诗蓝龙", distance=9080))
         seen, judged = move.start_read(rt, miss)
         self.assertIsNotNone(judged)
         burst = [(bar_obs(bar_frame(1)), self.rule(bar_obs(bar_frame(1))))] * 2 + [(seen, judged)]
-        obs, _verdict = move.settle_start(rt, burst, self.rule, "寻找唱诗蓝龙")
-        self.assertEqual(obs.kind, "other")
+        with patch("android.far_bar.note_bar"):
+            obs, verdict = move.settle_start(rt, burst, self.rule, "寻找唱诗蓝龙")
+        self.assertEqual((obs.kind, obs.regions[0], verdict[0]), ("hud", "寻找唱诗蓝龙", "ok"))
+        self.assertEqual(rt.android_quest_bar, ("寻找唱诗蓝龙", 9080))
 
     def test_one_exact_read_needs_the_stored_glyph_else_nothing_is_sent(self):
         burst = [(o, self.rule(o)) for o in (bar_obs(bar_frame(1)), bar_obs(bar_frame(1), name="找唱诗蓝龙"),
