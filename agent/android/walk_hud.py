@@ -134,7 +134,10 @@ def score(frame, name, folder=None):
     return best, best_tint
 
 
-def scores(frame, names=REQUIRED, folder=None) -> dict:
+DIAGNOSTIC = tuple(name for name in ELEMENTS if name != BELL)  # scores()'s default: every element but the bell
+
+
+def scores(frame, names=DIAGNOSTIC, folder=None) -> dict:
     """``{name: (score, tint)}`` for ``names``."""
     return {name: score(frame, name, folder) for name in names}
 

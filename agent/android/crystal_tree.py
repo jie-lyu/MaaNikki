@@ -259,10 +259,10 @@ class TreeRun:
         return (fix, obs.frame) if fix.reliable and _distance((fix.x, fix.y), point) <= LINK_RADIUS_U else None
 
     def open_in_place(self, hub):
-        """Case (B): the map opened from the hub with the map not known (the minimap tap on the account's record,
-        Teleport.open_map), the linkage built from the record when its first frame's region card is positively 星海
-        and the record's map another (move.link_in_place), then the 星海 card read. Stop with that frame when the
-        linkage cannot be built (nothing more is tapped); None when the run stopped."""
+        """Case (B): the map opened from the hub with the map not known (Teleport.open_map: move.map_input_rule), its
+        first frame's region card positively 星海, else stop with that frame (nothing more is tapped); the linkage
+        built from the account's far-bar record when there is one of another map (move.link_in_place; not needed for
+        a name-only bar on 星海 since (ii)), then the 星海 card read. None when the run stopped."""
         from android import far_bar
         from android.move import link_in_place
         from android.teleport import STARSEA, STARSEA_MAP, Stop, region_card
@@ -270,9 +270,11 @@ class TreeRun:
         if entry is None:
             return None
         region = region_card(entry.recognize) if entry.state == "map" else None
-        if not link_in_place(self.rt, STARSEA_MAP, (hub["x"], hub["y"]), far_bar.region_map(region)):
-            raise Stop(f"在{crystal_route_hub()}开始，但地图卡片不是星海，或没有这个账号别的地图上的任务栏记录，没有建立关联，"
-                       "没有继续", [entry.frame])
+        if far_bar.region_map(region) != STARSEA_MAP:
+            raise Stop(f"在{crystal_route_hub()}开始，但打开的地图卡片不是星海，没有继续", [entry.frame])
+        # the linkage only where the account has a far-bar record of another map: since (ii) (the maintainer
+        # 2026-12-07) a name-only bar on 星海 starts the walk without it (Codex p7-nameonly-l34-r1 finding 1)
+        link_in_place(self.rt, STARSEA_MAP, (hub["x"], hub["y"]), far_bar.region_map(region))
         if not self.map.region(STARSEA, entry):
             return None
         return self.base.card()
@@ -358,7 +360,7 @@ class TreeRun:
         if not walked.ok:
             return False
         if not lap_allowed(datetime.now(timezone.utc)):
-            announce(self.rt, "开发验证：不在批准绕树的时间里（12-06 17:00 到 12-07 04:00 北京时间），不再绕树，停在前往路线终点。")
+            announce(self.rt, f"开发验证：不在批准绕树的时间里（{lap_window_text()}），不再绕树，停在前往路线终点。")
             return not stopping(self.rt)
         end = approach.points[-1]
         lap = self.walk(loop, (end.x, end.y), "绕树收集")
@@ -412,7 +414,7 @@ class TreeRun:
             return not stopping(self.rt)
         step, message = plan(counts)
         if mode == "walk":  # dev verification (orchestrator 2026-12-06 00:55): the walk and the bell whatever the counts
-            step, message = "collect", WALK_MESSAGE
+            step, message = "collect", walk_message()
         announce(self.rt, message)
         if step != "collect":
             return not stopping(self.rt)
@@ -439,8 +441,19 @@ class TreeRun:
         return lap.ok
 
 
-WALK_MESSAGE = ("开发验证（tree=walk）：不论读数，先在无界枢纽按铃一次（这个账号今天没按过时），再走前往路线，"
-                "在 12-07 04:00（北京时间）之前再绕树一圈；不再按第二次铃。")
+def _beijing(moment) -> str:
+    return moment.astimezone(timezone(timedelta(hours=8))).strftime("%m-%d %H:%M")
+
+
+def lap_window_text() -> str:
+    """The lap window in the words of tree=walk's messages, from WALK_LAP_FROM / WALK_LAP_UNTIL in UTC+8 (Codex
+    p7-nameonly-l34-r1 finding 3: the words had stayed at the first window's end)."""
+    return f"{_beijing(WALK_LAP_FROM)} 到 {_beijing(WALK_LAP_UNTIL)} 北京时间"
+
+
+def walk_message() -> str:
+    return ("开发验证（tree=walk）：不论读数，先在无界枢纽按铃一次（这个账号今天没按过时），再走前往路线，"
+            f"在 {_beijing(WALK_LAP_UNTIL)}（北京时间）之前再绕树一圈；不再按第二次铃。")
 # The lap of tree=walk only inside one absolute window: the verification session the orchestrator approved for the
 # 2026-12-06 game day (its 17:20 JST message: the approach route, the bell at its end, the lap), from 17:00 JST that
 # day to the game day's end, the 04:00 UTC+8 reset (account_state.game_day). The 12-05/06 night's window (until

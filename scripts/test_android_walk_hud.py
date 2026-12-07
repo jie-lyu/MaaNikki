@@ -121,7 +121,8 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(walk_hud.missing(swayed), ())
         column = veil(frame, (250, 13, 382, 143), (60, 60, 60), 1.0)  # a panel over the three buttons
         self.assertTrue({"mapbtn_a", "mapbtn_c"} <= set(walk_hud.missing(column)))
-        self.assertIn("mapbtn_b", walk_hud.scores(frame, walk_hud.ELEMENTS))  # still scored for diagnostics
+        self.assertIn("mapbtn_b", walk_hud.scores(frame))  # still scored by default, for diagnostics (r1 finding 7)
+        self.assertNotIn(walk_hud.BELL, walk_hud.scores(frame))
 
     def test_a_white_veil_over_a_tinted_button_is_caught_by_its_tint(self):
         frame = veil(hud_frame(), walk_hud.window("mapbtn_a"), (255, 255, 255), 0.2)
@@ -408,6 +409,61 @@ class GlyphTests(unittest.TestCase):
         self.assertEqual(judged[0], "ok")
         self.assertEqual(obs.regions, ("寻找唱诗蓝龙",))  # the last frame read by pixels
         self.assertEqual(rt.android_bar_glyph.source, "run")
+
+    def test_a_ledger_refusal_for_another_name_is_an_unconfirmed_start_read(self):
+        # Codex p7-nameonly-l34-r1 finding 2: the map flow kept the far bar 「寻找唱诗蓝龙」; on 星海 one OCR miss of
+        # it in the walk's start burst is an unconfirmed read, not a stop; two reads of the kept name settle it
+        rt = SimpleNamespace(log=lambda *a, **k: None, android_quest_bar=("寻找唱诗蓝龙", 9075))
+        miss = move.bar_ledger(rt, bar_obs(bar_frame(1), name="找唱诗蓝龙"))
+        self.assertEqual((miss.kind, miss.bar_refused, miss.reason), ("other", "hud", move.LEDGER_NAME_CHANGED))
+        seen, judged = move.start_read(rt, miss)
+        self.assertEqual((seen.kind, seen.bar_refused, judged), ("hud", None, ("wait", move.LEDGER_NAME_CHANGED, None)))
+        self.assertEqual(move.start_expected(rt, "starsea"), "寻找唱诗蓝龙")
+        for order in ((0, 1, 0), (0, 0, 1)):
+            frames = [bar_obs(bar_frame(1)), seen]
+            burst = [(frames[i], self.rule(frames[i]) if i == 0 else judged) for i in order]
+            rt.android_bar_glyph = None
+            obs, verdict = move.settle_start(rt, burst, self.rule, "寻找唱诗蓝龙")
+            with self.subTest(order=order):
+                self.assertEqual(verdict[0], "ok")
+                self.assertEqual((obs.kind, obs.regions), ("hud", ("寻找唱诗蓝龙",)))  # the last frame by pixels
+        # only one read of the kept name: no reference, nothing sent
+        rt.android_bar_glyph = None
+        burst = [(bar_obs(bar_frame(1)), self.rule(bar_obs(bar_frame(1)))), (seen, judged), (seen, judged)]
+        with patch("android.far_bar.stored_glyph", return_value=None):
+            self.assertEqual(move.settle_start(rt, burst, self.rule, "寻找唱诗蓝龙")[1],
+                             ("stop", move.START_NOT_EXACT, None))
+        self.assertIsNone(rt.android_bar_glyph)
+        # another quest's pixels on the deciding frame: no match, never a start on it
+        rt.android_bar_glyph = None
+        other = move.start_read(rt, move.bar_ledger(rt, bar_obs(bar_frame(2), name="别的任务名字")))
+        burst = [(bar_obs(bar_frame(1)), self.rule(bar_obs(bar_frame(1))))] * 2 + [other]
+        self.assertNotEqual(move.settle_start(rt, burst, self.rule, "寻找唱诗蓝龙")[1][0], "ok")
+
+    def test_only_a_name_change_refusal_of_the_ledger_is_unconfirmed(self):
+        rt = SimpleNamespace(log=lambda *a, **k: None, android_quest_bar=("寻找唱诗蓝龙", 9075))
+        near = move.bar_ledger(rt, bar_obs(bar_frame(1), distance=150))
+        self.assertEqual(near.kind, "other")
+        self.assertIsNone(move.start_read(rt, near)[1])  # a distance refusal stays a stop
+        self.assertIsNone(move.start_read(rt, replace(near, bar_refused="other",
+                                                      reason=move.LEDGER_NAME_CHANGED))[1])  # a stop screen's kind
+        ref = move.glyph_reference([bar_obs(bar_frame(1))] * 2, "寻找唱诗蓝龙")
+        miss = move.bar_ledger(rt, bar_obs(bar_frame(1), name="找唱诗蓝龙"))
+        self.assertIsNone(move.start_read(SimpleNamespace(android_quest_bar=rt.android_quest_bar,
+                                                          android_bar_glyph=ref), miss)[1])  # after the start
+        self.assertIsNone(move.start_read(SimpleNamespace(), miss)[1])  # no kept bar
+        self.assertIsNone(move.start_expected(SimpleNamespace(), "starsea"))
+        self.assertEqual(move.start_expected(SimpleNamespace(), "miraland", linked=("乙", 9000)), "乙")
+
+    def test_the_deciding_unconfirmed_frame_answers_to_the_ledger_after_its_pixels(self):
+        # a misread name with a distance under 200 m: its pixels match the kept name, the ledger then refuses it
+        rt = SimpleNamespace(log=lambda *a, **k: None, android_quest_bar=("寻找唱诗蓝龙", 9075))
+        miss = move.bar_ledger(rt, bar_obs(bar_frame(1), name="找唱诗蓝龙", distance=150))
+        seen, judged = move.start_read(rt, miss)
+        self.assertIsNotNone(judged)
+        burst = [(bar_obs(bar_frame(1)), self.rule(bar_obs(bar_frame(1))))] * 2 + [(seen, judged)]
+        obs, _verdict = move.settle_start(rt, burst, self.rule, "寻找唱诗蓝龙")
+        self.assertEqual(obs.kind, "other")
 
     def test_one_exact_read_needs_the_stored_glyph_else_nothing_is_sent(self):
         burst = [(o, self.rule(o)) for o in (bar_obs(bar_frame(1)), bar_obs(bar_frame(1), name="找唱诗蓝龙"),

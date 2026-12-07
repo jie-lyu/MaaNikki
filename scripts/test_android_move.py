@@ -1735,8 +1735,20 @@ class Game30LinkTests(unittest.TestCase):
             io.name_only = lambda n: True
             with patch("android.move.settle_start", side_effect=capture):
                 walk.walk([Goal(0, -6)], (0, 0), 60)
-        # the linkage is for 星海 only, so off 星海 there is none to expect; with one for that map it is expected
-        self.assertEqual(seen, [None, None])
+        # Codex p7-nameonly-l34-r1 finding 2: a far bar the run's ledger kept is the name to expect anywhere (the
+        # ledger stops on any other name); without one, 星海 expects none
+        self.assertEqual(seen, [BAR_NAME_30, BAR_NAME_30])
+        seen.clear()
+        for map_id in ("starsea", "miraland"):
+            rt = self.linked_rt(bar=None)
+            rt.android_bar_glyph = None
+            walk, io = walker(World((0, 0), yaw=0.0), map_id=map_id)
+            io.rt = rt
+            io.regions = lambda n: ("别的任务名字很长",)
+            io.name_only = lambda n: True
+            with patch("android.move.settle_start", side_effect=capture):
+                walk.walk([Goal(0, -6)], (0, 0), 60)
+        self.assertEqual(seen, [None, None])  # the linkage is for 星海 only, so off 星海 there is none to expect
         seen.clear()
         rt = self.linked_rt()
         rt.android_bar_glyph = None
@@ -1746,6 +1758,52 @@ class Game30LinkTests(unittest.TestCase):
                 patch("android.move.linked_bar", return_value=(BAR_NAME_30, 8944)):
             walk.walk([Goal(0, -6)], (0, 0), 60)
         self.assertEqual(seen, [BAR_NAME_30])
+
+    def test_the_walkers_start_burst_takes_a_name_change_refusal_as_an_unconfirmed_read(self):
+        # Codex p7-nameonly-l34-r1 finding 2: the far bar kept by the map flow, one OCR miss in the walk's burst
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        seen = []
+
+        def capture(rt, burst, rule, expected=None):
+            seen.append(([judged for _o, judged in burst], [o.kind for o, _j in burst], expected))
+            return burst[-1][0], ("stop", "测试", None)
+        rt = SimpleNamespace(android_quest_bar=(BAR_NAME_30, 8944), android_bar_glyph=None)
+        walk, io = walker(World((0, 0), yaw=0.0), map_id="starsea")
+        io.rt = rt
+        io.regions = lambda n: (BAR_NAME_30[1:],) if n == 2 else (BAR_NAME_30,)
+        io.name_only = lambda n: True
+        original = io.observe
+        io.observe = lambda: move.bar_ledger(rt, original())
+        with patch("android.move.settle_start", side_effect=capture):
+            walk.walk([Goal(0, -6)], (0, 0), 60)
+        judged, kinds, expected = seen[0]
+        self.assertEqual(len(judged), move.START_FRAMES)
+        self.assertEqual(judged[1], ("wait", move.LEDGER_NAME_CHANGED, None))
+        self.assertEqual(kinds, ["hud"] * 3)
+        self.assertEqual(expected, BAR_NAME_30)
+        self.assertEqual(io.steps, [])
+
+    def test_the_bells_start_burst_takes_a_name_change_refusal_as_an_unconfirmed_read(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from android import teleport
+        rt = SimpleNamespace(android_quest_bar=(BAR_NAME_30, 8944), android_bar_glyph=None, stopped=False,
+                             pause=lambda s: True, log=lambda *a, **k: None)
+        frames = iter([BAR_NAME_30, BAR_NAME_30[1:], BAR_NAME_30])
+        tp = teleport.Teleport.__new__(teleport.Teleport)
+        tp.rt, tp._reader = rt, FakeReader(World((0, 0)))
+        tp._io = SimpleNamespace(observe=lambda: move.bar_ledger(rt, Observation(
+            Frame(1, (0, 0)), "hud", 0.0, regions=(next(frames),), name_only=True)))
+        seen = []
+
+        def capture(rt_, burst, rule, expected=None):
+            seen.append(([judged for _o, judged in burst], expected))
+            return burst[-1][0], ("stop", "测试", None)
+        with patch("android.move.settle_start", side_effect=capture), self.assertRaises(teleport.Stop):
+            tp.clean_hud("按铃", "starsea", ((0, 0), 10), contact="bell")
+        self.assertEqual(seen[0][0][1], ("wait", move.LEDGER_NAME_CHANGED, None))
+        self.assertEqual(seen[0][1], BAR_NAME_30)
 
     def test_nothing_tracked_is_refused_in_plain_words(self):
         from unittest.mock import patch

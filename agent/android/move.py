@@ -537,13 +537,14 @@ class Walker:
 
             def rule(seen):
                 return first_frame_rule(seen, self.reader, self.map_id, linked=linked_bar(rt, self.map_id))
-            judged = rule(obs)
+            obs, unconfirmed = start_read(rt, obs)
+            judged = unconfirmed or rule(obs)
             if rt is not None and getattr(rt, "android_bar_glyph", None) is None and obs.kind in MOVE_KINDS:
                 burst.append((obs, judged))
                 if len(burst) < START_FRAMES:
                     self._pause(POLL_S, obs)
                     continue
-                expected = None if name_only_free(self.map_id) else expected_name(linked_bar(rt, self.map_id))
+                expected = start_expected(rt, self.map_id, linked=linked_bar(rt, self.map_id))
                 obs, judged = settle_start(rt, burst, rule, expected)
                 burst = []
             verdict, reason, shape = judged
@@ -1494,6 +1495,36 @@ def shown_name(obs):
     return None
 
 
+LEDGER_NAME_CHANGED = "画面（任务栏换了任务）"  # bar_ledger: once a reading is kept, a frame showing another name
+
+
+def start_read(rt, obs):
+    """In a start burst (no glyph reference yet, a far bar kept by the ledger): a frame the ledger refused only for
+    showing another name than the kept one is an unconfirmed read of the burst, not a stop (Codex p7-nameonly-l34-r1
+    finding 2: since the minimap tap no longer reads a burst, the first reference is built at the walk's or the bell's
+    start, after the map flow kept the far bar; one OCR miss such as 「找唱诗蓝龙」 must not end the run). ``(obs, judged)``:
+    the frame with its own kind back and ``("wait", LEDGER_NAME_CHANGED, None)``; ``(obs, None)`` for anything else.
+    The burst then needs START_EXACT reads of the kept name (start_expected), and settle_start judges the deciding
+    frame again by its pixels and the ledger (bar_ledger checks its distance too)."""
+    kind = getattr(obs, "bar_refused", None)
+    if kind in MOVE_KINDS and obs.reason == LEDGER_NAME_CHANGED and rt is not None \
+            and getattr(rt, "android_bar_glyph", None) is None and getattr(rt, "android_quest_bar", None) is not None:
+        return replace(obs, kind=kind, bar_refused=None, reason=""), ("wait", LEDGER_NAME_CHANGED, None)
+    return obs, None
+
+
+def start_expected(rt, map_id, map_unknown_ok=False, linked=None, recorded=None):
+    """The name a start burst's name-only reads must be (settle_start's ``expected``): the far bar the run's ledger
+    kept, when it kept one (start_read); else none where (ii) applies (name_only_free); else the record's or the
+    linkage's (expected_name)."""
+    kept = getattr(rt, "android_quest_bar", None) if rt is not None else None
+    if kept is not None:
+        return kept[0]
+    if name_only_free(map_id, map_unknown_ok):
+        return None
+    return expected_name(linked, recorded)
+
+
 def bar_ledger(rt, obs):
     """``obs`` checked against the run's history of a far quest bar (walk review round 2, findings 1 and 2): every
     open-world frame the run classifies (RuntimeIo.observe, teleport.Teleport.hud_verdict) passes here, so no wait,
@@ -1515,7 +1546,7 @@ def bar_ledger(rt, obs):
             return replace(obs, kind="other", bar_refused=obs.kind, reason="画面（任务栏的距离不到 200 米或跳变了）")
         return obs
     if last is not None and names and shown_name(obs) != last[0]:  # once one is kept, any other name (round 3, 1)
-        return replace(obs, kind="other", bar_refused=obs.kind, reason="画面（任务栏换了任务）")
+        return replace(obs, kind="other", bar_refused=obs.kind, reason=LEDGER_NAME_CHANGED)
     if metres is None or len(names) != 1 or not tracker_name_denied(names[0], None):
         return obs
     if metres < QUEST_MIN_DISTANCE_M:
@@ -2343,7 +2374,7 @@ def settle_start(rt, burst, rule, expected=None):
     rt.android_bar_glyph = ref
     rt.log(f"start burst: glyph reference of the quest bar from {ref.source} "
            f"({int(ref.mask.sum())} px, exact reads {len(frames)})", detail=True)
-    again = bar_glyph(rt, last)
+    again = bar_ledger(rt, bar_glyph(rt, last))  # by pixels, then the ledger (an unconfirmed read's distance too)
     return again, rule(again)
 
 

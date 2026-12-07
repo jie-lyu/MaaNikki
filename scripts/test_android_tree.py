@@ -247,6 +247,9 @@ class FlowTests(unittest.TestCase):
                         datetime(2026, 12, 8, 4, 0, tzinfo=cst), datetime(2026, 12, 8, 5, 0, tzinfo=jst),
                         datetime(2026, 12, 8, 12, 0, tzinfo=jst), datetime(2026, 12, 6, 18, 0)):  # naive: refused
             self.assertFalse(crystal_tree.lap_allowed(refused), refused)
+        # Codex p7-nameonly-l34-r1 finding 3: the messages say the window's own end, in UTC+8
+        self.assertEqual(crystal_tree.lap_window_text(), "12-06 16:00 到 12-08 04:00 北京时间")
+        self.assertIn("在 12-08 04:00（北京时间）之前再绕树一圈", crystal_tree.walk_message())
 
     def test_at_the_hub_already_no_teleport_case_b(self):
         # orchestrator 2026-12-06 00:40 (case (B)): the character's marker covers the hub's own pillar on the map
@@ -416,6 +419,22 @@ class CaseBTests(unittest.TestCase):
         self.assertEqual(caught.exception.frames, ["first"])
         region.assert_not_called()
         tree.base.card.assert_not_called()
+
+    def test_a_starsea_card_goes_on_without_a_record(self):
+        # Codex p7-nameonly-l34-r1 finding 1: since (ii) a name-only bar on 星海 needs no linkage, so a restart at the
+        # hub without the account's far-bar record reads the 星海 card instead of stopping on the map
+        from android import far_bar
+        tree = crystal_tree.TreeRun.__new__(crystal_tree.TreeRun)
+        tree.rt = SimpleNamespace(android_account_key=None)
+        entry = SimpleNamespace(state="map", recognize=lambda node, override=None: None, frame="first")
+        region = Mock(return_value=True)
+        tree.map = SimpleNamespace(open_map=lambda map_id: entry, region=region)
+        tree.base = SimpleNamespace(card=Mock(return_value="card"))
+        with patch("android.teleport.region_card", return_value="星海"), \
+                patch.object(far_bar, "recorded", return_value=None):
+            self.assertEqual(tree.open_in_place(self.HUB), "card")
+        region.assert_called_once()
+        self.assertIsNone(getattr(tree.rt, "android_bar_link", None))
 
 if __name__ == "__main__":
     unittest.main()

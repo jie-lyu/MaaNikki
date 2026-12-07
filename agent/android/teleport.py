@@ -933,8 +933,8 @@ class Teleport:
         first-frame rule, no start burst (the minimap tap: the bar's name gates joystick gestures and the bell only,
         the maintainer 2026-12-07); ``contact``: the target is a gesture's
         control ("bell"): no dropped text near it either beyond its own icon's reading (prompt_clear). None when the run stopped."""
-        from android.move import (MOVE_KINDS, NO_QUEST_TRACKED, START_FRAMES, STARTUP_WAIT_S, expected_name,
-                                  first_frame_rule, linked_bar, name_only_free, settle_start)
+        from android.move import (MOVE_KINDS, NO_QUEST_TRACKED, START_FRAMES, STARTUP_WAIT_S, first_frame_rule,
+                                  linked_bar, settle_start, start_expected, start_read)
         from android.move import map_input_rule
         start, burst = time.monotonic(), []
 
@@ -948,7 +948,10 @@ class Teleport:
             obs = self.io.observe()
             if obs is None:
                 return None
-            judged = rule(obs)
+            unconfirmed = None
+            if bar:  # a ledger refusal for another name only is an unconfirmed read of the start burst
+                obs, unconfirmed = start_read(self.rt, obs)
+            judged = unconfirmed or rule(obs)
             # the run's start (no glyph reference of the quest bar yet): START_FRAMES frames, move.settle_start
             if bar and getattr(self.rt, "android_bar_glyph", None) is None and obs.kind in MOVE_KINDS:
                 burst.append((obs, judged))
@@ -956,8 +959,8 @@ class Teleport:
                     if not self.rt.pause(STEP):
                         return None
                     continue
-                expected = None if name_only_free(map_id, map_unknown_ok) else expected_name(
-                    linked_bar(self.rt, map_id), _recorded(self.rt, map_id, map_unknown_ok))
+                expected = start_expected(self.rt, map_id, map_unknown_ok, linked_bar(self.rt, map_id),
+                                          _recorded(self.rt, map_id, map_unknown_ok))
                 obs, judged = settle_start(self.rt, burst, rule, expected)
                 burst = []
             verdict, reason, shape = judged
