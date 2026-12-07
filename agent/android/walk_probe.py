@@ -34,6 +34,7 @@ MAX_LEASH_U = 20.0
 MAX_OBSERVE_S = 10.0  # the float mode's frames-only time after its one gesture
 MAX_LEGS = 16  # the arms mode's legs between target and back
 ARM_MIN_U = 2.0  # a step expected to cover at least this is counted (and takes the next arm in turn)
+LEG_MIN_S = 10.0  # the arms mode starts no further leg with less than this of its timeout left
 ARM_MAX_LOAD = 9.0  # the arms mode refuses a step while the host's 1-minute load is at or above this
 RADIUS_RANGE = (0.5, 3.0)
 
@@ -268,15 +269,17 @@ def run(rt, options: dict) -> bool:
                         **({"back": params.back, "legs": params.legs} if params.arms else {})}, None)
     jumps = params.jump is not None
     floats = params.via is not None
-    walker = Walker(io, MinimapReader(params.map), leash=(*params.hint, params.leash), map_id=params.map,
+    reader = MinimapReader(params.map)
+    walker = Walker(io, reader, leash=(*params.hint, params.leash), map_id=params.map,
                     allow_jump=jumps or floats, allow_float=floats)
-    if floats:  # the take-off point, then the float point (as a route marks one)
+    if params.arms is not None:
+        result, walker = _legs(io, reader, params)
+    elif floats:  # the take-off point, then the float point (as a route marks one)
         goals = [Goal(*params.via, params.radius), Goal(*params.target, params.radius, jump=True, jump_mode="float")]
-    elif params.arms is not None:  # back and forth: target, back, target, ... (``legs`` points)
-        goals = [Goal(*(params.target if leg % 2 == 0 else params.back), params.radius) for leg in range(params.legs)]
     else:
         goals = [Goal(*params.target, params.radius, jump=jumps, jump_mode=params.jump or "")]
-    result = walker.walk(goals, params.hint, params.timeout)
+    if params.arms is None:
+        result = walker.walk(goals, params.hint, params.timeout)
 
     def outcome():  # the loop's own stop check and its deadline, asked again after every blocking write
         if io.stopped():
@@ -307,6 +310,28 @@ def run(rt, options: dict) -> bool:
             write_message(text, None, report=text)
     _show(rt, text)  # shown only now: both rechecks passed immediately before it
     return decided[0] in ("arrived", "float_sent") and not io.stopped()
+
+
+def _legs(io, reader, params):
+    """The arms mode's walk: ``legs`` walks of their own, alternately to ``target`` and ``back``, each a fresh Walker
+    to one precise point (its arrival judged on a settled frame) from where the last one arrived, all within the one
+    timeout; it ends at the first leg that does not arrive, or when under LEG_MIN_S is left. Returns the last leg's
+    result carrying every leg's steps, and its walker."""
+    from android.move import Goal, Walker
+    end = time.monotonic() + params.timeout
+    hint, steps, result, walker = params.hint, [], None, None
+    for leg in range(params.legs):
+        left = end - time.monotonic()
+        if result is not None and left < LEG_MIN_S:
+            break
+        walker = Walker(io, reader, leash=(*params.hint, params.leash), map_id=params.map)
+        result = walker.walk([Goal(*(params.target if leg % 2 == 0 else params.back), params.radius)], hint, left)
+        steps += result.steps
+        if not result.ok or io.stopped():
+            break
+        hint = result.position
+    result.steps = steps
+    return result, walker
 
 
 def _show(rt, text):
