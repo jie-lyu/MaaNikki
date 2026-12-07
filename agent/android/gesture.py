@@ -12,6 +12,9 @@ Two shapes exist and nothing else is accepted (check_gesture):
   upstream's Motion presses for a float (hold 0.3 s, gap 0.1 s, press 0.08 s; on some 3.0 outfits a third press
   after 0.36 s). Its contact-1 steps keep their schedule within PRESS_TOLERANCE_S; one that misses it ends the
   gesture early (MISTIMED: every contact lifted at once and confirmed by the device, GestureMistimed raised).
+  Its second mode (walking lead 41, the orchestrator 12-07 23:1x; upstream's engine.py ends a float at the point by
+  one more jump press): the same presses, then a cancel press (one more contact-1 press of JUMP_TAP_S at a given time
+  after the joystick's down), the joystick lifted CANCEL_LIFT_S after it; the same timing rule holds for it.
 
 It is decided on one current, focus-checked frame, captured after the previous Android input was confirmed, and sent
 whole through the same path as a tap or swipe (Runtime._dispatch_touch): the touch marker is held for all of it, its
@@ -109,7 +112,11 @@ FLOAT_AT_S = 0.35  # the first press after the joystick's down, as the single ho
 # presses can never merge into one on the device, and at most three presses.
 FLOAT_MIN_PRESS_S = 0.05
 FLOAT_MIN_GAP_S = 0.05
-FLOAT_MAX_PRESSES = 3
+FLOAT_MAX_PRESSES = 4  # two or three float presses, and a cancel press after them (float_joystick's cancel_at_s)
+# The cancel press's mode: the joystick stays down until this long after the cancel press's up (the press must land
+# inside the hold, and the character is not left running on after the float ends; how far it still travels after the
+# press is what B2 measures).
+CANCEL_LIFT_S = JUMP_TAP_S
 # A float press only works with its timing: each contact-1 step of a float must be posted and seen done within this
 # of its scheduled time (OVERRUN_S, 0.3 s, would let a 0.08 s press become 0.38 s or a 0.1 s gap 0.4 s). Missing it
 # is no safety matter: the gesture ends early with every contact lifted (MISTIMED). On the host's own clock the
@@ -172,8 +179,9 @@ def check_gesture(gesture) -> None:
     contacts 0 and 1 only, integer points inside the frame, steps in time order starting with a down at 0, each
     contact put down before it moves or lifts and lifted by the end; the joystick one continuous contact-0 hold (down
     first, up last) with at most one contact-1 down and up strictly inside it, the bell press contact 0 down then up
-    in place, the float the joystick's hold with two or three contact-1 presses at one point, one at a time, each
-    down and up strictly inside the hold, every press and gap at least its floor (float_shape). Why the shape matters: the device confirmation (Runtime._dispatch_touch) is one injected ACTION_UP after
+    in place, the float the joystick's hold with two to four contact-1 presses at one point (two or three float
+    presses and, in the cancel mode, one cancel press after them), one at a time, each down and up strictly inside
+    the hold, every press and gap at least its floor (float_shape). Why the shape matters: the device confirmation (Runtime._dispatch_touch) is one injected ACTION_UP after
     the frame's baseline with nothing held, which covers every contact only when contact 0 is lifted last (see
     lift)."""
     if not isinstance(gesture, Gesture) or not isinstance(gesture.name, str) or not isinstance(gesture.steps, tuple):
@@ -233,12 +241,15 @@ def check_gesture(gesture) -> None:
 
 
 def float_shape(steps) -> None:
-    """The float's contact-1 rule (check_gesture, after the contact-0 hold was checked): two or three presses, each a
+    """The float's contact-1 rule (check_gesture, after the contact-0 hold was checked): two to four presses (the fourth
+    only as the cancel press: float_joystick never builds four float presses), each a
     down then an up at the same point with no move, alternating, the first down strictly after contact 0's down and
     the last up strictly before contact 0's up, every press and every gap at least FLOAT_MIN_PRESS_S /
     FLOAT_MIN_GAP_S (so each contact-1 step comes strictly after the one before it). The device confirmation's argument
     (lift) holds unchanged: contact 0 is down for every contact-1 event, so each contact-1 down and up is a
-    POINTER_DOWN or POINTER_UP and the first ACTION_UP after the baseline is still contact 0's final lift."""
+    POINTER_DOWN or POINTER_UP and the first ACTION_UP after the baseline is still contact 0's final lift. A fourth
+    press (the cancel press) changes nothing in it: the argument rests on contact 0 being down at every contact-1
+    event, not on how many there are, and the cancel press too lies strictly inside the hold."""
     first, last = steps[0], steps[-1]
     contact1 = [step for step in steps if step.contact == 1]
     presses = len(contact1) // 2
@@ -293,11 +304,13 @@ def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = 
 
 
 def float_joystick(angle_deg, magnitude, duration_s, presses=2, start_at_s=FLOAT_AT_S,
-                   layout: Layout = DEFAULT_LAYOUT, *, reach=1.0) -> Gesture:
+                   layout: Layout = DEFAULT_LAYOUT, *, reach=1.0, cancel_at_s=None) -> Gesture:
     """The float jump: joystick() without its single tap, with FLOAT_PRESSES[``presses``] (2 or 3) on the jump button,
     the first press ``start_at_s`` after the joystick's down (after the ramp), the last lifted before the joystick
-    is (by at least JUMP_TAP_S, as the single hop)."""
-    for value in (angle_deg, magnitude, duration_s, start_at_s):
+    is (by at least JUMP_TAP_S, as the single hop). ``cancel_at_s`` (the cancel mode): one more press of JUMP_TAP_S
+    that long after the joystick's down, at least FLOAT_MIN_GAP_S after the last float press's up, and the joystick
+    lifted exactly CANCEL_LIFT_S after it (``duration_s`` must say so: the caller states the whole hold)."""
+    for value in (angle_deg, magnitude, duration_s, start_at_s) + (() if cancel_at_s is None else (cancel_at_s,)):
         if type(value) not in (int, float) or not math.isfinite(value):
             _refuse("的参数无效")
     if presses not in FLOAT_PRESSES or type(presses) is not int:
@@ -311,6 +324,13 @@ def float_joystick(angle_deg, magnitude, duration_s, presses=2, start_at_s=FLOAT
     for down, up in FLOAT_PRESSES[presses]:
         presses_steps += [Step(round(start_at_s + down, 6), "down", 1, tuple(layout.jump)),
                           Step(round(start_at_s + up, 6), "up", 1)]
+    if cancel_at_s is not None:
+        if cancel_at_s < end + FLOAT_MIN_GAP_S - 1e-9:
+            _refuse(f"的取消按键（{cancel_at_s} 秒）要在漂浮的最后一次按键抬起（{end:.2f} 秒）至少 {FLOAT_MIN_GAP_S} 秒之后")
+        if abs(duration_s - (cancel_at_s + JUMP_TAP_S + CANCEL_LIFT_S)) > 1e-6:
+            _refuse(f"的取消按键之后摇杆要在 {CANCEL_LIFT_S} 秒后抬起（时长应为 {cancel_at_s + JUMP_TAP_S + CANCEL_LIFT_S:.2f} 秒）")
+        presses_steps += [Step(round(cancel_at_s, 6), "down", 1, tuple(layout.jump)),
+                          Step(round(cancel_at_s + JUMP_TAP_S, 6), "up", 1)]
     return Gesture(FLOAT, base.steps[:-1] + tuple(presses_steps) + base.steps[-1:])
 
 
@@ -579,11 +599,12 @@ def joystick_step(rt, frame, angle_deg, magnitude, duration_s, jump_at_s=None, l
 
 
 def float_step(rt, frame, angle_deg, magnitude, duration_s, presses, start_at_s=FLOAT_AT_S,
-               layout: Layout = DEFAULT_LAYOUT, *, not_after, reach=1.0):
+               layout: Layout = DEFAULT_LAYOUT, *, not_after, reach=1.0, cancel_at_s=None):
     """One float jump decided on ``frame`` (Runtime.gesture's rules, ``not_after`` as in joystick_step); see
-    float_joystick(). True when it ran whole and its lift was confirmed; GestureMistimed when a press missed its
-    timing (lifted early, confirmed)."""
-    return rt.gesture(float_joystick(angle_deg, magnitude, duration_s, presses, start_at_s, layout, reach=reach),
+    float_joystick() (``cancel_at_s``: the cancel mode). True when it ran whole and its lift was confirmed;
+    GestureMistimed when a press (the cancel press included) missed its timing (lifted early, confirmed)."""
+    return rt.gesture(float_joystick(angle_deg, magnitude, duration_s, presses, start_at_s, layout, reach=reach,
+                                     cancel_at_s=cancel_at_s),
                       source_frame=frame, not_after=not_after)
 
 

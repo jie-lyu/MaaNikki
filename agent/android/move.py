@@ -204,6 +204,17 @@ CAMERA_DRAG_MIN_PX = 12
 CAMERA_DRAG_S = 0.4
 CAMERA_HOLD_S = 0.3
 CAMERA_SETTLE_S = 1.5  # November: the camera eased on for ~1.5 s after a moving lift
+# A float segment too short for the shortest full float (FLOAT_MIN_HOLD_S lands beyond the point's radius) is flown as
+# a half push (the orchestrator's provisional rule of 2026-12-07 23:1x, after lead 36's approved plan of 14:3x: "if a
+# half push shortens the float predictably, short segments use it"; the cancel press is the other candidate, measured
+# tomorrow before the choice): hold HALF_PUSH_HOLD_S, the joystick deflected to a magnitude interpolated between the
+# measured points HALF_PUSH_POINTS (walking lead 37, 12-07 16:xx, 2 s holds, three presses, at the ring (reach 1):
+# 0.3 -> 2.96/3.03/2.96 u, 0.5 -> 5.21 u clean (the 5.27 one had the NPC's badge in front), and the full push's model
+# at 2.0 s), only for segments in HALF_PUSH_RANGE; never past the ring (reach 1, as measured; over-travel at a half
+# magnitude would come near a full push). Flown before the S ramp and over-travel existed: re-measured in B2.
+HALF_PUSH_HOLD_S = 2.0
+HALF_PUSH_POINTS = ((0.3, 2.98), (0.5, 5.21), (1.0, round(FLOAT_U_PER_S * 2.0 + FLOAT_OFFSET_U, 2)))
+HALF_PUSH_RANGE = (2.96, 6.3)
 CAMERA_ALIGN_STOP = ("转了 {n} 次镜头，漂浮的方向在屏幕上仍偏离正上方 {off:.0f} 度（要在 {cone:.0f} 度以内），没有起跳，已停止")
 
 
@@ -350,6 +361,47 @@ def float_hold(distance: float, radius: float):
     return round(hold, 3), predicted, None
 
 
+def half_push_magnitude(distance: float):
+    """The joystick magnitude whose HALF_PUSH_HOLD_S float lands ``distance`` away (piecewise linear between
+    HALF_PUSH_POINTS, the lowest point's magnitude below it); None outside HALF_PUSH_RANGE."""
+    if not HALF_PUSH_RANGE[0] <= distance <= HALF_PUSH_RANGE[1]:
+        return None
+    points = HALF_PUSH_POINTS
+    if distance <= points[0][1]:
+        return points[0][0]
+    for (m0, d0), (m1, d1) in zip(points, points[1:]):
+        if distance <= d1:
+            return round(m0 + (m1 - m0) * (distance - d0) / (d1 - d0), 3)
+    return None
+
+
+def half_push_distance(magnitude: float) -> float:
+    """Where a HALF_PUSH_HOLD_S float at ``magnitude`` lands by HALF_PUSH_POINTS (piecewise linear)."""
+    points = HALF_PUSH_POINTS
+    if magnitude <= points[0][0]:
+        return points[0][1]
+    for (m0, d0), (m1, d1) in zip(points, points[1:]):
+        if magnitude <= m1:
+            return d0 + (d1 - d0) * (magnitude - m0) / (m1 - m0)
+    return points[-1][1]
+
+
+def float_push(distance: float, radius: float):
+    """``(hold, magnitude, predicted, None)`` for a float covering ``distance`` to a point of radius ``radius``: the
+    full push's float_hold when it fits; a segment too short for it but inside HALF_PUSH_RANGE as a half push
+    (HALF_PUSH_HOLD_S at half_push_magnitude); otherwise ``(None, 1.0, predicted, reason)`` with float_hold's reason
+    (a short one outside the range says so)."""
+    hold, predicted, why = float_hold(distance, radius)
+    if why is None:
+        return hold, 1.0, predicted, None
+    if predicted > distance:  # too short for the shortest full float
+        magnitude = half_push_magnitude(distance)
+        if magnitude is not None:
+            return HALF_PUSH_HOLD_S, magnitude, half_push_distance(magnitude), None
+        why += f"；推一半的漂浮只用在 {HALF_PUSH_RANGE[0]}–{HALF_PUSH_RANGE[1]} 单位的段上"
+    return None, 1.0, predicted, why
+
+
 def float_plan(goals) -> str | None:
     """None when every float point of ``goals`` (Goal.jump_mode "float") fits the model from the point before it;
     otherwise the refusal (Chinese, the point and the numbers), given before anything is sent."""
@@ -359,7 +411,7 @@ def float_plan(goals) -> str | None:
         if index == 0:
             return "路线的第一个点就是漂浮点（没有起跳的那一段），没有开始移动。"
         before = goals[index - 1]
-        _hold, _predicted, why = float_hold(_distance((before.x, before.y), (goal.x, goal.y)), goal.radius)
+        _hold, _magnitude, _predicted, why = float_push(_distance((before.x, before.y), (goal.x, goal.y)), goal.radius)
         if why:
             return f"路线上第 {index} 个点（从 0 数）是漂浮点：{why}，没有开始移动。"
     return None
@@ -685,7 +737,7 @@ class Walker:
         (Walker._look with ``landing``), a fix and the displacement against the model. Returns ``(obs, fix)`` after a
         plausible landing, None when the decision aged out (nothing sent); otherwise the walk stops."""
         from android import walk_hud
-        hold, predicted, why = float_hold(remaining, goal.radius)
+        hold, magnitude, predicted, why = float_push(remaining, goal.radius)
         if why:
             self._fail("refused", f"第 {index} 个点是漂浮点：{why}，没有起跳，已停止", obs,
                        details={"fix": fix.log(), "remaining": round(remaining, 2)})
@@ -707,14 +759,14 @@ class Walker:
         self._check_stop()
         record = {"step": len(self.steps), "goal": index, "screen": obs.kind, "fix": fix.log(), "float": True,
                   "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
-                  "angle": round(angle, 1), "seconds": hold, "presses": FLOAT_PRESS_COUNT,
+                  "angle": round(angle, 1), "seconds": hold, "magnitude": magnitude, "presses": FLOAT_PRESS_COUNT,
                   "expected": round(predicted, 2), "decision_age": round(age, 3), "turn": self._turn(world),
-                  "reach": joystick_reach(angle),
+                  "reach": joystick_reach(angle) if magnitude == 1.0 else 1.0,
                   "confirmed": False,
                   "recaptures": list(self._recaptures), "old": obs.shadow}
         self._recaptures = []
         try:
-            sent = self.io.float_step(obs.frame, angle, hold, not_after=self._not_after(obs, hold))
+            sent = self.io.float_step(obs.frame, angle, hold, not_after=self._not_after(obs, hold), magnitude=magnitude)
         except DecisionExpired:
             return None
         except GestureMistimed as error:  # every contact lifted early, confirmed: the character may be in the air
@@ -3111,12 +3163,13 @@ class RuntimeIo:
         return bool(gesture.camera_drag(self.rt, frame, begin, end, seconds, not_after=not_after,
                                         end_hold_s=end_hold_s))
 
-    def float_step(self, frame, angle, seconds, *, not_after) -> bool:
-        """One float gesture (FLOAT_PRESS_COUNT presses from FLOAT_AT_S, full deflection) decided on ``frame``;
+    def float_step(self, frame, angle, seconds, *, not_after, magnitude=1.0) -> bool:
+        """One float gesture (FLOAT_PRESS_COUNT presses from FLOAT_AT_S) decided on ``frame``: full deflection with
+        the direction's over-travel, or a half push (``magnitude`` < 1) at the ring as measured (HALF_PUSH_POINTS);
         GestureMistimed when a press missed its timing (lifted early, confirmed)."""
         from android import gesture
-        return bool(gesture.float_step(self.rt, frame, angle, 1.0, seconds, FLOAT_PRESS_COUNT, FLOAT_AT_S,
-                                       not_after=not_after, reach=joystick_reach(angle)))
+        return bool(gesture.float_step(self.rt, frame, angle, magnitude, seconds, FLOAT_PRESS_COUNT, FLOAT_AT_S,
+                                       not_after=not_after, reach=joystick_reach(angle) if magnitude == 1.0 else 1.0))
 
     def pause(self, seconds) -> bool:
         """Wait ``seconds`` of wall time (the walker passes at most the time left before its deadline), checking the

@@ -1355,7 +1355,7 @@ class FloatTests(GestureTestCase):
             return (g.Step(at, "down", 1, point), g.Step(round(at + length, 6), "up", 1))
         refused = {
             "one press": (d0, *press(.3), u0),
-            "four presses": (d0, *press(.2), *press(.4), *press(.6), *press(.8), u0),
+            "five presses": (d0, *press(.2), *press(.4), *press(.6), *press(.8), *press(1.0), u0),
             "presses at two points": (d0, *press(.3), *press(.5, point=(900, 537)), u0),
             "a press with contact 0's down": (g.Step(0, "down", 0, (212, 572)), g.Step(0, "down", 1, (965, 537)),
                                               g.Step(.08, "up", 1), *press(.3), u0),
@@ -1377,6 +1377,40 @@ class FloatTests(GestureTestCase):
             g.check_gesture(g.Gesture(g.JOYSTICK, g.float_joystick(270, 1, 1.5, 2).steps))
         self.assert_nothing_sent()  # refused before the reservation, the intent log or any call
         g.check_gesture(g.Gesture(g.FLOAT, (d0, *press(.3), *press(.43), u0)))  # gap 0.05: the floor itself
+
+    def test_the_cancel_press_is_a_fourth_press_inside_the_hold(self):
+        # walking lead 41 (the orchestrator 12-07 23:1x): the float's presses, then one more press at a given time,
+        # the joystick lifted CANCEL_LIFT_S after it
+        gesture = g.float_joystick(270, 1, 1.4 + 0.16, 3, cancel_at_s=1.4)
+        g.check_gesture(gesture)
+        c1 = [(s.at, s.kind) for s in gesture.steps if s.contact == 1]
+        self.assertEqual(c1[-2:], [(1.4, "down"), (1.48, "up")])
+        self.assertEqual((gesture.steps[-1].kind, gesture.steps[-1].contact), ("up", 0))
+        self.assertAlmostEqual(gesture.steps[-1].at, 1.56)
+        g.check_gesture(g.float_joystick(270, 1, 1.32 + .16, 3, cancel_at_s=1.32))  # 0.05 after 1.27: the floor
+        with self.assertRaisesRegex(UnsupportedInput, "取消按键"):  # the builder's own words, before the shape's floor
+            g.float_joystick(270, 1, 1.31 + .16, 3, cancel_at_s=1.31)
+        for cancel, duration in ((1.31, 1.47), (1.4, 1.5), (1.4, 1.7), (float("nan"), 1.5), (4.4, 4.56)):
+            with self.subTest(cancel=cancel, duration=duration), self.assertRaises(UnsupportedInput):
+                g.check_gesture(g.float_joystick(270, 1, duration, 3, cancel_at_s=cancel))
+        g.check_gesture(g.float_joystick(270, 1, 1.0 + .16, 2, cancel_at_s=1.0))  # two presses end at 0.83
+        rt = self.runtime()
+        with android_run():
+            self.assertTrue(g.float_step(rt, self.frame, 270, 1, 1.8 + .16, 3, not_after=LATER, cancel_at_s=1.8))
+        self.assertEqual(self.presses(), [(.35, .65), (.75, .83), (1.19, 1.27), (1.8, 1.88)])
+        self.assertEqual(self.controller.touches()[-1], ("up", (0,)))
+        self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "confirmed")])
+
+    def test_a_late_cancel_press_ends_the_float_early_lifted_and_confirmed(self):
+        rt = self.runtime()
+        self.controller.delay = {J + 6: g.PRESS_TOLERANCE_S + .02}  # the cancel press's down done late
+        with android_run(), self.assertRaises(g.GestureMistimed):
+            g.float_step(rt, self.frame, 270, 1, 1.8 + .16, 3, not_after=LATER, cancel_at_s=1.8)
+        self.assertEqual(self.controller.touches()[-2:], [("up", (1,)), ("up", (0,))])
+        self.assertLess(self.controller.calls[-1][0], 1.96)
+        self.assertEqual(self.controller.held(), set())
+        self.assertFalse(self.state.halted)
+        self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "mistimed, lifted early: confirmed")])
 
     def test_a_press_out_of_its_tolerance_ends_the_float_early_lifted_and_confirmed(self):
         # Call order: 0 down, the ramp's moves, J/J+1 press 1, J+2/J+3 press 2, then contact 0's up.

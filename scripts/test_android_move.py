@@ -170,20 +170,22 @@ class FakeIo:
     FLOAT_AIR_S = 1.5  # after the lift, until the jump key's template is back
     FLOAT_AFTER_S = 1.0
 
-    def float_step(self, frame, angle, seconds, *, not_after=None):
-        """One float gesture: the character moves the model's distance x world.float_gain along the push, plus
-        world.float_side sideways (to the right of it)."""
+    def float_step(self, frame, angle, seconds, *, not_after=None, magnitude=1.0):
+        """One float gesture: the character moves the model's distance (a half push: HALF_PUSH_POINTS) x
+        world.float_gain along the push, plus world.float_side sideways (to the right of it)."""
         assert frame is self.frames[-1], "a float must be decided on the frame just captured"
         assert not_after is not None and not_after <= self.started[frame.number] + move.MAX_DECISION_AGE_S + 1e-9
         self.not_afters.append(not_after)
         ok = self.float_results.pop(0) if self.float_results else True
         if isinstance(ok, BaseException):
             raise ok
-        self.floats.append({"frame": frame, "angle": angle, "seconds": seconds, "position": self.world.position})
+        self.floats.append({"frame": frame, "angle": angle, "seconds": seconds, "position": self.world.position,
+                            "magnitude": magnitude})
         self.world.before = self.world.position
         if ok:
             heading = math.radians((self.world.yaw + angle - 270) % 360)
-            distance = move.float_distance(seconds) * getattr(self.world, "float_gain", 1.0)
+            distance = (move.float_distance(seconds) if magnitude == 1.0 else move.half_push_distance(magnitude)) \
+                * getattr(self.world, "float_gain", 1.0)
             side = getattr(self.world, "float_side", 0.0)
             x, y = self.world.position
             self.world.position = (x + distance * math.sin(heading) + side * math.cos(heading),
@@ -2294,13 +2296,15 @@ class FloatStepTests(unittest.TestCase):
 
     def test_routes_are_checked_whole_before_anything(self):
         from navigation.models import load_route
-        route = move.route_goals(load_route(ROOT / "resource", "xinghai_crystal_2"))
-        self.assertIn("第 31 个点", move.float_plan(route))
+        route2 = move.route_goals(load_route(ROOT / "resource", "xinghai_crystal_2"))
+        self.assertIsNone(move.float_plan(route2))  # under 3.2 s, its 3.34 u point 31 a half push (lead 41)
+        route = [Goal(0, 0), Goal(0, -1), Goal(0, -3.2, 1.15, jump=True, jump_mode="float")]  # 2.2 u: under the range
+        self.assertIn("第 2 个点", move.float_plan(route))
         self.assertIsNone(move.float_plan(self.ROUTE))
         self.assertIn("第一个点", move.float_plan([Goal(0, -5, jump=True, jump_mode="float")]))
         result, io, _world = self.walk(route)
         self.assertEqual((result.outcome, io.observed, io.floats, io.steps), ("refused", 0, [], []))
-        self.assertIn("第 31 个点", result.message)
+        self.assertIn("第 2 个点", result.message)
         # without allow_float a float point is refused as before; single hops are no floats
         walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
         result = walk.walk(self.ROUTE, (0, 0), 60)
@@ -2457,6 +2461,54 @@ class FloatStepTests(unittest.TestCase):
         io.float_results = [False]
         result = walk.walk(self.ROUTE, (0, 0), 60)
         self.assertEqual((result.outcome, len(io.floats)), ("stopped", 1))
+
+
+class HalfPushTests(unittest.TestCase):
+    """A segment too short for the shortest full float, inside HALF_PUSH_RANGE, is a half push (provisional rule,
+    12-07 23:1x): hold 2.0 s, the magnitude interpolated between the measured points, at the ring; else refused."""
+
+    def test_the_interpolation(self):
+        self.assertEqual(move.half_push_magnitude(2.96), 0.3)
+        self.assertEqual(move.half_push_magnitude(2.98), 0.3)
+        self.assertEqual(move.half_push_magnitude(5.21), 0.5)
+        self.assertAlmostEqual(move.half_push_magnitude(4.095), 0.4, places=3)
+        self.assertIsNone(move.half_push_magnitude(2.95))
+        self.assertIsNone(move.half_push_magnitude(6.31))
+        for magnitude in (0.3, 0.35, 0.45, 0.5, 0.6):
+            self.assertAlmostEqual(move.half_push_magnitude(move.half_push_distance(magnitude)), magnitude, places=3)
+
+    def test_float_push_picks_full_half_or_refuses(self):
+        self.assertEqual(move.float_push(8.0, 1.2)[:2], (move.float_hold(8.0, 1.2)[0], 1.0))
+        hold, magnitude, predicted, why = move.float_push(3.34, 1.15)  # route 2's point 31
+        self.assertEqual((hold, why), (2.0, None))
+        self.assertAlmostEqual(predicted, 3.34, delta=0.01)
+        self.assertAlmostEqual(magnitude, 0.332, places=3)
+        hold, magnitude, predicted, why = move.float_push(2.5, 1.15)
+        self.assertIsNone(hold)
+        self.assertIn("推一半的漂浮只用在 2.96–6.3 单位", why)
+        hold, _m, _p, why = move.float_push(9.5, 1.25)  # too long stays refused
+        self.assertIsNone(hold)
+        self.assertNotIn("推一半", why)
+
+    def test_routes_2_and_3_plan_with_3_s_and_the_half_push(self):
+        from unittest.mock import patch
+        from android import crystal_markers as cm
+        routes = dict(cm.load_routes(ROOT / "resource"))
+        with patch.object(move, "FLOAT_MAX_HOLD_S", 3.0):
+            planned = {n for n, r in routes.items() if move.float_plan(move.route_goals(r)) is None}
+        self.assertEqual(planned, {2, 3})
+        self.assertTrue(all(move.float_plan(move.route_goals(r)) for r in routes.values()))  # 2.0 s: none
+
+    def test_a_short_float_is_flown_as_a_half_push_and_landed(self):
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        result = walk.walk([Goal(0, -1), Goal(0, -5.0, 1.15, jump=True, jump_mode="float")], (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.floats), 1)
+        self.assertEqual(io.floats[0]["seconds"], 2.0)
+        self.assertLess(io.floats[0]["magnitude"], 1.0)
+        record = next(r for k, r in io.records if k == "step" and r.get("float"))
+        self.assertEqual((record["magnitude"], record["reach"]), (io.floats[0]["magnitude"], 1.0))
 
 
 class FloatCameraTests(unittest.TestCase):
@@ -3219,6 +3271,10 @@ class DevEntryTests(unittest.TestCase):
             self.assertTrue(io.float_step("frame", 200.0, 2.1, not_after=5.0))
         self.assertEqual(sent.call_args.args[1:7], ("frame", 200.0, 1.0, 2.1, 3, gesture.FLOAT_AT_S))
         self.assertEqual(sent.call_args.kwargs, {"not_after": 5.0, "reach": move.JOYSTICK_REACH})
+        with patch.object(gesture, "float_step", return_value=True) as sent:  # a half push: at the ring, as measured
+            self.assertTrue(io.float_step("frame", 270.0, 2.0, not_after=5.0, magnitude=0.4))
+        self.assertEqual(sent.call_args.args[1:7], ("frame", 270.0, 0.4, 2.0, 3, gesture.FLOAT_AT_S))
+        self.assertEqual(sent.call_args.kwargs, {"not_after": 5.0, "reach": 1.0})
 
     def float_io(self, folder, presses=2, float_at=0.35, sends=(True,), prompts=(), fragments=(), hold=None):
         import numpy as np
@@ -3278,6 +3334,33 @@ class DevEntryTests(unittest.TestCase):
             with patch.object(gesture, "float_step", return_value=True) as sent, self.assertRaises(move.Halt):
                 io.step(frame, 214.0, 1.3, None, not_after=99.0)
             self.assertEqual(sent.call_args.args[1:7], (frame, 214.0, 0.5, 2.0, 3, 0.35))
+
+    def test_the_float_mode_with_a_cancel_press(self):
+        # walking lead 41 (12-07 23:1x): the cancel press at a given time, the hold following from it
+        from unittest.mock import patch
+        from android import gesture, walk_probe
+        with tempfile.TemporaryDirectory() as folder:
+            io, frame = self.float_io(folder, presses=3)
+            io.cancel = 1.4
+            with patch.object(gesture, "float_step", return_value=True) as sent, self.assertRaises(move.Halt):
+                io.step(frame, 270.0, 1.3, None, not_after=99.0)
+            self.assertAlmostEqual(sent.call_args.args[4], 1.4 + gesture.JUMP_TAP_S + gesture.CANCEL_LIFT_S)
+            self.assertEqual(sent.call_args.kwargs["cancel_at_s"], 1.4)
+            first = json.loads((Path(folder) / "walk.jsonl").read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(first["cancel"], 1.4)
+        with tempfile.TemporaryDirectory() as folder:  # before the third press is up: refused, nothing sent
+            io, frame = self.float_io(folder, presses=3)
+            io.cancel = 1.3
+            with patch.object(gesture, "float_step", side_effect=AssertionError("never sent")), \
+                    self.assertRaises(move.Halt) as caught:
+                io.step(frame, 270.0, 1.3, None, not_after=99.0)
+            self.assertEqual(caught.exception.result.outcome, "refused")
+        base = {"map": "starsea", "hint": [835.0, 1018.0], "target": [838.0, 1018.0]}
+        self.assertEqual(walk_probe.Params({**base, "float": 3, "cancel": 1.8}).cancel, 1.8)
+        for bad in ({"cancel": 1.8}, {"float": 3, "cancel": 1.8, "hold": 2.0}, {"float": 3, "cancel": 0.5},
+                    {"float": 3, "cancel": 4.4}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                walk_probe.Params({**base, **bad})
 
     def camera_io(self, folder, degrees=60, fragments=(), headings=(10.0, 70.0)):
         import numpy as np

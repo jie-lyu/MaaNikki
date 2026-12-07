@@ -90,6 +90,12 @@ class Params:
         # reach: the float's ramp ends beyond the ring at reach x its radius (walking lead 39, experiment O: does the
         # game take the stick's origin somewhere along the ramp? an over-travelled end keeps full deflection then)
         self.reach = number("reach", 1.0, 1.0, 1.8)
+        # cancel: the cancel mode (walking lead 41, the orchestrator 12-07 23:1x; upstream ends a float at its point
+        # with one more jump press): the float's presses as ever, then one more press ``cancel`` s after the joystick's
+        # down, the joystick lifted gesture.CANCEL_LIFT_S after it (the hold follows from it: no hold with it)
+        self.cancel = None if options.get("cancel") is None else number("cancel", None, 1.0, FLOAT_MAX_S - 0.2)
+        if self.cancel is not None and (self.float is None or self.hold is not None):
+            raise ValueError("走路探针的参数 cancel 只能和 float 一起用，不能再给 hold")
         if options.get("reach") is not None and self.float is None:
             raise ValueError("走路探针的参数 reach 只能和 float 一起用")
         if options.get("magnitude") is not None and self.float is None:
@@ -228,9 +234,10 @@ class FloatIo(DiagnosticIo):
     frame, records the host's step timings (gesture.LAST_TIMINGS), then only captures frames for ``observe`` s (each
     saved UID-masked with its time; no recognition, no decision) and ends the walk. Nothing else is ever sent."""
 
-    def __init__(self, rt, folder, presses, float_at, observe, hold=None, magnitude=1.0, reach=1.0):
+    def __init__(self, rt, folder, presses, float_at, observe, hold=None, magnitude=1.0, reach=1.0, cancel=None):
         super().__init__(rt, folder)
         self.presses, self.float_at, self.observe_s, self.hold = presses, float_at, observe, hold
+        self.cancel = cancel
         self.magnitude, self.reach = magnitude, reach
         self.last, self.sent = None, False
 
@@ -249,6 +256,11 @@ class FloatIo(DiagnosticIo):
         end = self.float_at + gesture.FLOAT_PRESSES[self.presses][-1][1] + gesture.JUMP_TAP_S
         if self.hold is not None:
             seconds = self.hold  # the measured hold (Params.hold), the direction still the walker's on this frame
+        if self.cancel is not None:  # the cancel mode: the hold ends CANCEL_LIFT_S after the cancel press
+            seconds = round(self.cancel + gesture.JUMP_TAP_S + gesture.CANCEL_LIFT_S, 6)
+            if self.cancel < end - gesture.JUMP_TAP_S + gesture.FLOAT_MIN_GAP_S - 1e-9:
+                raise Halt(WalkResult("refused", f"漂浮跳测量：取消按键 {self.cancel} 秒太早，按完 {self.presses} 次是 "
+                                                 f"{end:.2f} 秒，什么都没有发。"))
         if seconds < end:
             raise Halt(WalkResult("refused", f"漂浮跳测量：这一步只有 {seconds:.2f} 秒，按完 {self.presses} 次要 {end:.2f} 秒"
                                              "（目标再远一点），什么都没有发。"))
@@ -257,11 +269,12 @@ class FloatIo(DiagnosticIo):
         self.sent = True
         self.record("float", {"angle": round(angle, 1), "seconds": round(seconds, 3), "presses": self.presses,
                               "float_at": self.float_at, "magnitude": self.magnitude, "reach": reach,
-                              "reach_asked": self.reach}, None)
+                              "reach_asked": self.reach, "cancel": self.cancel}, None)
         mistimed = None
         try:
             done = gesture.float_step(self.rt, frame, angle, self.magnitude, seconds, self.presses, self.float_at,
-                                      not_after=not_after, reach=reach)
+                                      not_after=not_after, reach=reach,
+                                      **({"cancel_at_s": self.cancel} if self.cancel is not None else {}))
         except gesture.GestureMistimed as error:
             done, mistimed = True, str(error)
         self.record("float_result", {"confirmed": bool(done), "mistimed": mistimed,
@@ -368,12 +381,12 @@ def run(rt, options: dict) -> bool:
     else:
         io = DiagnosticIo(rt, folder) if params.float is None else \
             FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold, params.magnitude,
-                    params.reach)
+                    params.reach, params.cancel)
     io.record("start", {"map": params.map, "hint": params.hint, "target": params.target, "timeout": params.timeout,
                         "leash": params.leash, "radius": params.radius, "jump": params.jump, "float": params.float,
                         "float_at": params.float_at, "observe": params.observe, "hold": params.hold,
                         "via": params.via, "magnitude": params.magnitude, "reach": params.reach, "arms": params.arms,
-                        "camera": params.camera,
+                        "camera": params.camera, "cancel": params.cancel,
                         **({"back": params.back, "legs": params.legs, "far": params.far, "pause": params.pause}
                            if params.arms else {})}, None)
     jumps = params.jump is not None
