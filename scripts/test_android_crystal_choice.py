@@ -1,0 +1,430 @@
+"""The crystals task's marker reading and route choice on the phone (agent/android/crystal_markers.py and
+crystal_scan's scan=choose, walking lead 41). Synthetic frames carry the real star and ring artwork pasted on noise;
+the map flow, the bell and the device are stubbed: what is checked is what is counted as a marker, where it lands on
+the map, which route is chosen, and what is never done (no tap on a marker or an indicator, no bell beyond the rule)."""
+from __future__ import annotations
+
+from pathlib import Path
+import json
+import math
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from android import crystal_markers as cm, crystal_route, crystal_scan  # noqa: E402
+from android.teleport import Card, Pose, Stop  # noqa: E402
+from navigation.models import Point  # noqa: E402
+
+RESOURCE = ROOT / "resource"
+STAR, RING = cm.templates(RESOURCE)
+
+
+def _paste(frame, art, mask, centre):
+    h, w = art.shape[:2]
+    x, y = int(centre[0] - w / 2), int(centre[1] - h / 2)
+    region = frame[y:y + h, x:x + w]
+    keep = (mask > 0)[..., None] if mask is not None else np.ones((h, w, 1), bool)
+    region[:] = np.where(keep, art, region)
+
+
+def frame_with(markers=(), edges=(), bare=(), seed=1):
+    """1280x720 noise with the star pasted at each of ``markers`` and ``bare``, the ring and the star at ``edges``."""
+    rng = np.random.default_rng(seed)
+    frame = rng.integers(70, 110, (720, 1280, 3), dtype=np.uint8)
+    frame = cv2.GaussianBlur(frame, (5, 5), 0)
+    for point in edges:
+        dark = np.full_like(RING.image, 40)
+        _paste(frame, dark, None, point)
+        _paste(frame, RING.image, RING.mask, point)
+    for point in (*markers, *edges, *bare):
+        _paste(frame, STAR.image, STAR.mask, point)
+    return frame
+
+
+POSE = Pose(843.5, 1014.4, 0.79, 0.62)
+
+
+def route(*points):
+    return SimpleNamespace(points=tuple(Point(x, y) for x, y in points))
+
+
+class MarkerTests(unittest.TestCase):
+    def test_kinds(self):
+        frame = frame_with(markers=[(600, 400)], edges=[(1226, 343)], bare=[(1226, 520), (1060, 160)])
+        kinds = {tuple(round(v) for v in hit.centre): hit.kind for hit in cm.classify(frame, STAR, RING)}
+        self.assertEqual(kinds, {(600, 400): "marker", (1226, 343): "edge", (1226, 520): "uncertain",
+                                 (1060, 160): "fixed"})
+
+    def test_noise_and_threshold(self):
+        self.assertEqual(cm.classify(frame_with(), STAR, RING), [])
+        frame = frame_with(markers=[(600, 400)])
+        self.assertEqual(len(cm.star_hits(frame, STAR)), 1)
+        faded = frame.copy()
+        faded[380:420, 580:620] = frame_with(seed=7)[380:420, 580:620]  # the marker gone (it fades)
+        self.assertEqual(cm.star_hits(faded, STAR), [])
+
+    def test_border_band_needs_the_ring(self):
+        for point in ((60, 400), (600, 120), (600, 680), (1210, 400)):
+            with self.subTest(point=point):
+                self.assertTrue(cm.in_border(point))
+        for point in ((90, 400), (600, 150), (600, 650), (1190, 400)):
+            with self.subTest(point=point):
+                self.assertFalse(cm.in_border(point))
+
+    def test_location_and_merge(self):
+        self.assertEqual(cm.marker_location(POSE, (620, 340, 40, 40)), (POSE.x, POSE.y))
+        x, y = cm.marker_location(POSE, (720, 440, 40, 40))
+        self.assertAlmostEqual(x - POSE.x, 100 * POSE.scale)
+        self.assertAlmostEqual(y - POSE.y, 100 * POSE.scale)
+        known = [(10.0, 10.0)]
+        self.assertEqual(cm.merge_locations(known, [(13.0, 14.0), (11.0, 11.0)]), 1)  # one-to-one: one of them new
+        self.assertEqual(len(known), 2)
+        self.assertEqual(cm.merge_locations(known, [(30.0, 30.0)]), 1)  # beyond the radius of either
+        self.assertEqual(cm.merge_locations(known, [(13.0, 19.9)]), 0)  # within 6 of (13, 14)
+
+    def test_select_route_worst_then_mean_then_order(self):
+        a, b, c = route((0, 0), (100, 0)), route((0, 10), (100, 10)), route((0, 30), (100, 30))
+        chosen, candidates = cm.select_route([(20, 0), (80, 4)], [(3, a), (5, b), (6, c)])
+        self.assertEqual(chosen["route"], 3)
+        self.assertEqual([x["route"] for x in candidates], [3, 5, 6])
+        self.assertAlmostEqual(candidates[0]["distance"], 4)
+        chosen, _ = cm.select_route([(50, 60)], [(3, a), (5, b)])
+        self.assertIsNone(chosen)  # 50 and 60 away: none under SELECT_MAX
+        chosen, _ = cm.select_route([(50, 5)], [(5, b), (3, a)])  # equal worst and mean: the given order
+        self.assertEqual(chosen["route"], 5)
+
+    def test_choice_outcomes(self):
+        far = route((5000, 5000), (5010, 5000))
+        here = route((POSE.x - 50, POSE.y), (POSE.x + 50, POSE.y))
+        marker = [cm.Hit((620, 340, 40, 40), .9, None, "marker")]
+        choice = cm.Choice([(2, here), (3, far)], remaining=1)
+        choice.add(POSE, marker)
+        self.assertEqual(choice.outcome()[:2][0], cm.SELECTED)
+        self.assertEqual(choice.outcome()[1]["route"], 2)
+        self.assertEqual(cm.Choice([(2, here)], remaining=0).outcome()[0], cm.ALREADY)
+        nothing = cm.Choice([(2, here)], remaining=2)
+        nothing.add(POSE, [])
+        self.assertEqual(nothing.outcome()[0], cm.NOTHING)  # every point seen, no marker
+        unseen = cm.Choice([(2, here), (3, far)], remaining=2)
+        unseen.add(POSE, [])
+        self.assertEqual(unseen.outcome()[0], cm.INCOMPLETE)  # route 3 never seen
+        partial = cm.Choice([(2, here), (3, far)], remaining=3)
+        partial.add(POSE, [cm.Hit((520, 340, 40, 40), .9, None, "marker"), cm.Hit((720, 340, 40, 40), .9, None, "marker")])
+        self.assertEqual(partial.outcome()[0], cm.PARTIAL)
+        one = cm.Choice([(2, here)], remaining=3)
+        one.add(POSE, marker)
+        self.assertEqual(one.outcome()[0], cm.INCOMPLETE)  # one of three: no fallback
+        with self.assertRaises(ValueError):
+            cm.Choice([(2, here)], remaining=1).add(POSE, partial_hits := [  # noqa: F841
+                cm.Hit((520, 340, 40, 40), .9, None, "marker"), cm.Hit((720, 340, 40, 40), .9, None, "marker")])
+
+    def test_only_markers_count_and_seen_skips_fixed_controls(self):
+        here = route((POSE.x, POSE.y))
+        choice = cm.Choice([(2, here)], remaining=3)
+        hits = [cm.Hit((1206, 323, 40, 40), .9, .9, "edge"), cm.Hit((1206, 500, 40, 40), .9, .2, "uncertain"),
+                cm.Hit((1040, 140, 40, 40), .9, None, "fixed")]
+        choice.add(POSE, hits)
+        self.assertEqual(choice.locations, [])
+        self.assertEqual([hit.kind for hit in choice.edges], ["edge"])
+        card = (POSE.x + (1100 - 640) * POSE.scale, POSE.y + (200 - 360) * POSE.scale)
+        self.assertFalse(cm.seen_at(POSE, card))
+        self.assertTrue(cm.seen_at(POSE, (POSE.x, POSE.y)))
+        self.assertFalse(cm.seen_at(POSE, (POSE.x + 700 * POSE.scale, POSE.y)))
+
+    def test_steer(self):
+        east = [cm.Hit((1206, 323, 40, 40), .9, .9, "edge")]
+        hub = Pose(cm.VIEWS[2][0], cm.VIEWS[2][1], .8, .6)
+        self.assertEqual(cm.steer(hub, east, set()), 1)
+        north_east = [cm.Hit((1000, 100, 40, 40), .9, .9, "edge")]
+        self.assertEqual(cm.steer(hub, north_east, set()), 0)
+        self.assertEqual(cm.steer(hub, east, {1}), 0)  # served: the other one even without indicators
+        self.assertEqual(cm.steer(hub, [], set()), 0)  # no indicator: the views' order
+        self.assertIsNone(cm.steer(hub, east, {0, 1}))  # the shown view (the hub) is never a target
+
+    def test_plan_drag(self):
+        blank = np.zeros((720, 1280), np.float32)
+        hub = Pose(cm.VIEWS[2][0], cm.VIEWS[2][1], .8, .6)
+        begin, end = cm.plan_drag(blank, hub, cm.VIEWS[1], [])
+        self.assertLess(end[0], begin[0])  # the east comes in: the drag goes west
+        self.assertLessEqual(abs(end[0] - begin[0]), cm.SCAN_DRAG_MAX[0])
+        for point in (begin, end):
+            self.assertTrue(cm._in(point, cm.SCAN_DRAG_ZONE))
+            self.assertFalse(any(cm._in(point, box) for box in cm.SCAN_DRAG_KEEP_OUT))
+        hits = [cm.Hit((begin[0] - 20, begin[1] - 20, 40, 40), .9, None, "marker")]
+        again = cm.plan_drag(blank, hub, cm.VIEWS[1], hits)
+        self.assertTrue(all(math.dist(point, hits[0].centre) >= cm.DRAG_CLEAR for point in again))
+        corner = np.full((720, 1280), 99, np.float32)  # blank only under the card's corner and where its drags end
+        corner[120:360, 960:1200] = 0
+        corner[120:280, 150:330] = 0
+        self.assertIsNone(cm.plan_drag(corner, hub, cm.VIEWS[1], []))
+        busy = np.full((720, 1280), 99, np.float32)
+        self.assertIsNone(cm.plan_drag(busy, hub, cm.VIEWS[1], []))
+        self.assertIsNone(cm.plan_drag(blank, hub, (hub.x + 10, hub.y), []))  # too short to be worth a drag
+
+    def test_routes_and_float_refusal_today(self):
+        routes = cm.load_routes(RESOURCE)
+        self.assertEqual([number for number, _ in routes], list(cm.ROUTE_ORDER))
+        refused = {number: cm.float_refusal(r) for number, r in routes}
+        self.assertTrue(all(refused.values()))  # 2.0 s floats and the shortest float: every route refused today
+
+
+# ---- the flow ----
+
+RUNG = Card("rung", 4, ((3, 1), (30, 4), (100, 20)))
+
+
+class FakeTp:
+    """The map flow: scripted looks (each one a label), poses per label, drags recorded."""
+
+    def __init__(self, log, cards, looks, clock, step=0.8):
+        self.log, self.cards, self.looks, self.clock, self.step = log, list(cards), list(looks), clock, step
+        self.card_day, self.card_frame = "2026-12-07", "card-frame"
+        self.world = SimpleNamespace(residual=lambda frame, pose: np.zeros((720, 1280), np.float32))
+        self.drags = []
+
+    def card(self):
+        self.log.append("card")
+        return self.cards.pop(0)
+
+    def leave(self, *a, **k):
+        self.log.append("leave")
+        return "hud"
+
+    def clean_hud(self, *a, **k):
+        self.log.append("clean_hud")
+        return SimpleNamespace(frame="hud"), None
+
+    def open_map(self, map_id=None):
+        self.log.append(("open_map", map_id))
+        return SimpleNamespace(state="map", frame="map-frame", recognize="星海")
+
+    def zoom(self):
+        self.log.append("zoom")
+        return True
+
+    def capture(self):
+        self.clock[0] += self.step
+        label = self.looks.pop(0) if self.looks else "late"
+        return SimpleNamespace(state="map" if label != "start" else "hud", screen=SCREEN, frame=label,
+                               at=self.clock[0] - self.step, recognize=lambda *a: None)
+
+    def located(self, frame, what, expected=None):
+        return POSES.get(frame, POSES["hub"]) if expected is None else expected
+
+    def view_of(self, frame, pose):
+        return pose
+
+    def send(self, what, decide, action="Click", delay=.5):
+        first, second = self.capture(), self.capture()
+        fields = decide(first)
+        if fields is None:
+            raise Stop(f"要{what}时画面不是预期的样子，没有点", [first.frame])
+        again = decide(second)
+        assert fields == again
+        self.drags.append(fields)
+        self.log.append(("drag", tuple(fields["begin"]), tuple(fields["end"])))
+        self.clock[0] += 1.3
+        return True
+
+
+SCREEN = SimpleNamespace(kind="page", title="地图")
+POSES = {"hub": Pose(cm.VIEWS[2][0], cm.VIEWS[2][1], .8, .6)}
+
+
+class FakeRun:
+    def __init__(self, log, tp, at_hub=True, extras=0, attempt=None, lift_ago=4.5):
+        self.log, self.map, self.at_hub, self.lift_ago = log, tp, at_hub, lift_ago
+        self.io = SimpleNamespace(observe=lambda: None)
+        self.bell_lift = None
+        self.record = SimpleNamespace(attempt=lambda day: attempt, extras=lambda day: extras + self.pressed)
+        self.pressed = 0
+
+    def identify_account(self):
+        self.log.append("account")
+        return True
+
+    def at_point(self, obs, record):
+        self.log.append("at_point")
+        return self.at_hub
+
+    def ring(self, hub, day, *, extra=False):
+        self.log.append(("ring", extra))
+        self.pressed += bool(extra)
+        self.bell_lift = self.map.clock[0] - self.lift_ago  # the map's first frame ~4.5 s after the lift (session (b))
+        return True
+
+
+def hits_for(markers=(), edges=()):
+    return [cm.Hit((x - 20, y - 20, 40, 40), .9, None, "marker") for x, y in markers] + \
+        [cm.Hit((x - 20, y - 20, 40, 40), .9, .9, "edge") for x, y in edges]
+
+
+class ChooseTests(unittest.TestCase):
+    def choose(self, cards, looks, scripted, routes=None, step=0.8, **run):
+        log, clock = [], [100.0]
+        tp = FakeTp(log, cards, ["start", *looks], clock, step)
+        fake = FakeRun(log, tp, **run)
+        folder = Path(tempfile.mkdtemp())
+        rt = SimpleNamespace(stopped=False, pause=lambda s: True, log=lambda *a, **k: None)
+        scan = crystal_scan.Scan(rt, folder, run=fake)
+        here = route((POSES["hub"].x - 40, POSES["hub"].y), (POSES["hub"].x + 40, POSES["hub"].y))
+        east = route((1500, 1000), (1600, 1000))
+        routes = routes or [(2, here), (5, east)]
+        with patch.object(crystal_scan.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch("android.teleport.announce", lambda rt_, text: log.append(("announce", text))), \
+                patch("android.teleport.say", lambda rt_, text, **k: None), \
+                patch.object(crystal_scan.Scan, "keep", lambda self, name, frame: f"{name}.png"), \
+                patch("android.teleport.region_card", lambda recognize: recognize), \
+                patch("android.teleport.guard", lambda recognize, box, frame: log.append(("guard", tuple(box[:2])))), \
+                patch.object(cm, "load_routes", lambda resource=None: routes), \
+                patch.object(cm, "templates", lambda resource=None: (None, None)), \
+                patch.object(cm, "classify", lambda frame, star, ring: scripted.get(frame, [])), \
+                patch.object(crystal_route, "same_day", lambda day, frames=(): 9999):
+            try:
+                result, error = scan.choose(), None
+            except Stop as caught:
+                result, error = None, caught
+        lines = [json.loads(line) for line in (folder / "scan.jsonl").read_text(encoding="utf-8").splitlines()]
+        return result, error, log, lines, tp
+
+    def test_all_markers_at_the_opening_view_choose_without_a_drag(self):
+        result, error, log, lines, tp = self.choose([RUNG, RUNG], ["a"], {"a": hits_for([(600, 360), (680, 360)])},
+                                                    )
+        self.assertEqual((result, error), (True, None))
+        self.assertEqual([s for s in log if isinstance(s, tuple) and s[0] == "ring"], [("ring", True)])
+        self.assertEqual(tp.drags, [])
+        outcome = next(line for line in lines if line["kind"] == "outcome")
+        self.assertEqual((outcome["outcome"], outcome["chosen"]), ("selected", 2))
+        self.assertIn("选中 2 号路线", next(s for s in log if isinstance(s, tuple) and s[0] == "announce"
+                                          and "结晶选路" in s[1])[1])
+
+    def test_indicators_steer_drags_and_markers_beyond_are_merged(self):
+        cards = [Card("rung", 4, ((3, 2), (30, 4), (100, 20)))] * 4
+        # opening view: an east indicator only; after the drag the marker shows
+        scripted = {"a": hits_for(edges=[(1226, 343)]), "b": hits_for(edges=[(1226, 343)]),
+                    "c": hits_for(edges=[(1226, 343)]), "d": hits_for([(700, 360)])}
+        result, error, log, lines, tp = self.choose(cards, ["a", "b", "c", "d"], scripted)
+        self.assertEqual(error, None)
+        self.assertEqual(len(tp.drags), 1)
+        begin, end = tp.drags[0]["begin"], tp.drags[0]["end"]
+        for point in (begin, end):  # never on the indicator; both ends guarded on both frames
+            self.assertGreaterEqual(math.dist(point, (1226, 343)), cm.DRAG_CLEAR)
+            self.assertEqual(log.count(("guard", tuple(point))), 2)
+        self.assertEqual(tp.drags[0]["end_hold"], 300)
+        self.assertEqual(len([s for s in log if isinstance(s, tuple) and s[0] == "ring"]), 1)  # all known: no more bells
+        after = [line for line in lines if line["kind"] == "marker_frame" and line["label"] == "look"][1]
+        expected = next(line for line in lines if line["kind"] == "drag")["expected"]
+        self.assertAlmostEqual(after["known"][0][0], expected["x"] + 60 * POSE.scale, delta=0.2)
+        self.assertEqual(len(next(line for line in lines if line["kind"] == "outcome")["known"]), 1)
+        frame = [line for line in lines if line["kind"] == "marker_frame"]
+        self.assertEqual(frame[0]["label"], "look")
+        drag = next(line for line in lines if line["kind"] == "drag")
+        self.assertEqual(drag["view"], 1)
+        self.assertLess(drag["end"][0], drag["begin"][0])
+
+    def test_no_drag_without_time_for_its_frame(self):
+        cards = [RUNG] * 4
+        scripted = {k: hits_for(edges=[(1226, 343)]) for k in "abcdefgh"}
+        result, error, log, lines, tp = self.choose(cards, list("abcdefgh"), scripted)
+        for line in lines:
+            if line["kind"] == "marker_frame":
+                self.assertLess(line["ended"], cm.VISIBLE_S + 1e-6)  # only frames captured in time count
+        drags = [line for line in lines if line["kind"] == "drag"]
+        self.assertLessEqual(len(drags), crystal_scan.DRAGS_PER_BELL)
+        self.assertIn("no_time", [line["kind"] for line in lines])
+
+    def test_a_frame_ending_after_the_fade_is_not_counted(self):
+        cards = [Card("rung", 4, ((3, 2), (30, 4), (100, 20)))] * 4
+        result, error, log, lines, tp = self.choose(cards, ["a"], {"a": hits_for([(600, 360)])}, lift_ago=11.7,
+                                                    routes=[(5, route((5000, 5000), (5010, 5000)))])
+        self.assertEqual(next(line for line in lines if line["kind"] == "outcome")["known"], [])
+        self.assertNotIn("marker_frame", [line["kind"] for line in lines][:8])
+
+    def test_at_most_two_drags_a_bell_however_fast(self):
+        cards = [RUNG] * 4
+        far = route((5000, 5000), (5010, 5000))
+        for bound in (1, 2):
+            with self.subTest(bound=bound), patch.object(crystal_scan, "DRAGS_PER_BELL", bound):
+                result, error, log, lines, tp = self.choose(cards, [], {}, step=0.05, routes=[(5, far)])
+                first = lines.index(next(line for line in lines if line["kind"] == "card_after"))
+                self.assertEqual(len([line for line in lines[:first] if line["kind"] == "drag"]), bound)
+
+    def test_a_hit_under_a_drag_end_on_its_frames_stops(self):
+        a = hits_for(edges=[(1226, 343)])
+        begin, _end = cm.plan_drag(np.zeros((720, 1280), np.float32), POSES["hub"], cm.VIEWS[1], a)
+        scripted = {"a": a, "b": hits_for(edges=[(1226, 343)], markers=[begin])}
+        result, error, log, lines, tp = self.choose([RUNG] * 4, ["a", "b", "c"], scripted)
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(tp.drags, [])
+
+    def test_the_card_after_the_first_press_bounds_the_markers(self):
+        cards = [Card("not_rung"), Card("rung", 4, ((3, 2), (30, 4), (100, 20)))]
+        result, error, log, lines, tp = self.choose(cards, ["a"], {"a": hits_for([(500, 360), (700, 360)])})
+        self.assertIsInstance(error, Stop)
+        self.assertIn("比卡片上还没收集的", str(error))
+
+    def test_already_three_souls_presses_nothing(self):
+        result, error, log, lines, tp = self.choose([Card("rung", 30, ((3, 3), (30, 30), (100, 100)))], [], {})
+        self.assertEqual((result, error), (True, None))
+        self.assertFalse([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
+        self.assertEqual(next(line for line in lines if line["kind"] == "outcome")["outcome"], "already")
+
+    def test_not_at_the_hub_stops_before_any_bell(self):
+        result, error, log, lines, tp = self.choose([RUNG], [], {}, at_hub=False)
+        self.assertIsInstance(error, Stop)
+        self.assertFalse([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
+
+    def test_first_press_of_the_day_then_further_presses_one_per_view(self):
+        cards = [Card("not_rung"), RUNG, RUNG, RUNG]
+        far = route((5000, 5000), (5010, 5000))  # never on the screen: the bells run out before "nothing"
+        result, error, log, lines, tp = self.choose(cards, [], {}, routes=[(2, far), (5, far)])
+        rings = [s for s in log if isinstance(s, tuple) and s[0] == "ring"]
+        self.assertEqual(rings[0], ("ring", False))
+        self.assertTrue(all(extra for _, extra in rings[1:]))
+        self.assertLessEqual(len(rings), 1 + len(cm.VIEWS) - 1)  # one bell per view; the opening view needs none
+        served = [line["view"] for line in lines if line["kind"] == "bell_result"]
+        self.assertEqual(len(served), len(set(served)))
+        self.assertEqual(next(line for line in lines if line["kind"] == "outcome")["outcome"], "incomplete")
+
+    def test_a_recorded_first_attempt_stops(self):
+        result, error, log, lines, tp = self.choose([Card("not_rung")], [], {}, attempt={"state": "pressed"})
+        self.assertIsInstance(error, Stop)
+        self.assertFalse([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
+
+    def test_the_day_limit_ends_the_bells(self):
+        result, error, log, lines, tp = self.choose([RUNG, RUNG, RUNG], [], {}, extras=2)
+        self.assertEqual(len([s for s in log if isinstance(s, tuple) and s[0] == "ring"]), 1)
+
+    def test_more_markers_than_the_card_allows_stops(self):
+        cards = [Card("rung", 4, ((3, 2), (30, 4), (100, 20)))]
+        result, error, log, lines, tp = self.choose(cards, ["a"], {"a": hits_for([(500, 360), (700, 360)])})
+        self.assertIsInstance(error, Stop)
+        self.assertIn("比应有的多", str(error))
+
+    def test_chosen_route_refused_by_the_walker_is_reported(self):
+        cards = [RUNG, RUNG]
+        with patch.object(cm, "float_refusal", lambda r: "第 3 个点太短"):
+            result, error, log, lines, tp = self.choose(cards, ["a"], {"a": hits_for([(600, 360), (680, 360)])})
+        text = next(s for s in log if isinstance(s, tuple) and s[0] == "announce" and "结晶选路" in s[1])[1]
+        self.assertIn("走路会拒绝", text)
+
+    def test_the_entry_takes_choose(self):
+        rt = SimpleNamespace(stopped=False, logs=[])
+        rt.log = lambda text, detail=False: rt.logs.append(text)
+        with patch.object(crystal_scan, "run", return_value=True) as scan:
+            self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "scan": "choose"}))
+        scan.assert_called_once_with(rt, "choose")
+        self.assertFalse(crystal_scan.run(rt, "walk"))
+
+
+if __name__ == "__main__":
+    unittest.main()

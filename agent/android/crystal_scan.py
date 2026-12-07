@@ -21,16 +21,42 @@ the back arrow. Nothing on the map is tapped but "+" and the back arrow; no mark
 Every frame judged between the lift and the map (the open world's observations and the map flow's captures) is
 logged with its class and its time after the lift (the orchestrator asked for the classes this time). Everything
 goes to DATA_ROOT/logs/android/android_scan/<time>/scan.jsonl.
+
+scan=choose, session (c) (walking lead 41; the plan and decisions in «走路线：第三十六任»): the crystals task's whole route
+choice, no route walked. As (a), the card read first: 星之魄 3/3 ends here ("already", nothing pressed). Only at 无界枢纽
+(no teleport here either). Then bells under the bell rule, each followed at once by the map (android.crystal_markers):
+- the day's first press when the card read "not rung" (the ordinary first press, its own record and rules), every
+  later one a further press (Run.ring(extra=True): the card read "rung" with 星之魄 under 3 after the previous bell);
+- at most one bell per map view (crystal_markers.VIEWS: the view each bell's drags go toward, chosen from the edge
+  indicators of its first frame, crystal_markers.steer; the view the map opens on is read on every bell), at most
+  EXTRA_PER_RUN further presses a run and the record's EXTRA_PER_DAY a game day;
+- after each lift, until crystal_markers.VISIBLE_S: every map frame's star hits classified (marker, edge indicator,
+  uncertain, fixed control), its pose located (android.teleport: the whole-map match, or the prediction after a
+  drag), markers turned into map coordinates and merged; while the markers are incomplete and the time left still
+  allows a drag and a frame after it, at most DRAGS_PER_BELL drags toward the bell's view (Teleport.send with the
+  map flow's two-frame rule; both ends on blank terrain, clear of every star hit and of the card and controls,
+  guarded by OCR); edge indicators and markers are never tapped;
+- after the markers faded the card read again (星之魄: how many markers are still out), then the outcome: all of them
+  and a route within crystal_markers.SELECT_MAX ("selected"); fewer but at least two and a route ("partial",
+  upstream's fallback); none while every route point was seen ("nothing"); else another bell toward a view not yet
+  served, or "incomplete".
+The chosen route's floats are checked as the walker would (android.move.float_plan); a refusal is reported (nothing of
+the route runs in this mode anyway). The map is left by its back arrow. Nothing on the map is tapped but "+" and the
+back arrow; the drags are the only other map input.
 """
 from __future__ import annotations
 
 from datetime import datetime
 import json
+import math
 import time
 
 SCAN_S = 20.0
 SCAN_INTERVAL_S = 0.6
-MODES = ("card", "bell")
+MODES = ("card", "bell", "choose")
+DRAGS_PER_BELL = 2
+CHOICE_LINE = "marker_frame"  # scan.jsonl kind of a counted map frame in scan=choose
+DRAG_DELAY_S = 0.5  # after a drag's lift before the next frame (Teleport.send's pause; the drag holds still 300 ms first)
 SOUL_TOTAL = 3  # 星之魄's n/3 on the rung card
 
 
@@ -221,6 +247,213 @@ class Scan:
                 return False
         return True
 
+    # -- scan=choose: the whole route choice --
+
+    def choose(self) -> bool:
+        from android import crystal_markers as cm
+        from android.teleport import STARSEA_MAP, Stop, announce, say, stopping
+        from android.move import BELL_RADIUS_PX
+        cr = self.cr
+        self.refuse_on_map()
+        if not self.run.identify_account():
+            return False
+        routes = cm.load_routes()
+        refusals = {number: cm.float_refusal(route) for number, route in routes}
+        self.note("routes", refused={str(n): why for n, why in refusals.items() if why},
+                  flyable=[n for n, why in refusals.items() if not why])
+        card = self.read_card()
+        if card is None:
+            return False
+        self.report_card(card)
+        have = souls(card)
+        if have is not None and have >= SOUL_TOTAL:
+            self.note("outcome", outcome=cm.ALREADY)
+            announce(self.rt, "结晶选路：星之魄已经 3/3，今天的结晶已收集，不按铃、不选路线。")
+            return self.run.map.leave() is not None and not stopping(self.rt)
+        day = self.run.map.card_day
+        first = card.kind != "rung"  # the day's first press is still to come
+        if first:
+            cr.same_day(day, [self.run.map.card_frame])
+            if self.run.record.attempt(day) is not None:
+                raise Stop(cr.MANUAL, [self.run.map.card_frame])
+        if self.run.map.leave() is None:
+            return False
+        hub = cr.checkpoint(cr.HUB)
+        found = self.run.map.clean_hud("看是否在无界枢纽", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX), contact="bell")
+        if found is None:
+            return False
+        if not self.run.at_point(found[0], hub):  # no teleport in the scan (Codex l36-r1 finding 3)
+            raise Stop("小地图上的位置不在无界枢纽附近，这次选路不传送、不按铃", [found[0].frame])
+        self.choice = choice = cm.Choice(routes, remaining=None if first else SOUL_TOTAL - have)
+        self.star, self.ring_tpl = cm.templates()
+        self.watch()
+        extras, view = 0, None  # view: the one the next bell's drags go toward (the first bell's: from its first frame)
+        while True:
+            say(self.rt, "结晶选路：按铃（今天第一次）。" if first else "结晶选路：在无界枢纽多按一次铃（结晶任务的附加按铃，记在这个账号今天的记录里）。")
+            if not self.run.ring(hub, day, extra=not first):
+                return False
+            extras += 0 if first else 1
+            first = False
+            self.lift = self.run.bell_lift
+            self.note("bell_lift", extras=extras)
+            if not self.starsea_map(STARSEA_MAP) or not self.run.map.zoom():
+                return False
+            if view is not None:
+                choice.served.add(view)
+            view = self.window(choice, view)
+            if self.rt.stopped:
+                return False
+            card = self.run.map.card()  # the markers have faded: the card's counters, read on two frames
+            if card is None:
+                return False
+            have = souls(card)
+            self.note("card_after", card=card.kind, counters=[list(c) for c in card.counters])
+            if have is None:
+                raise Stop("按铃之后地图卡片仍然没有读成「已召唤摇铃」", [self.run.map.card_frame])
+            if self.run.map.card_day != day:
+                raise Stop("选路的途中过了每日 4 点重置，停下", [self.run.map.card_frame])
+            choice.remaining = SOUL_TOTAL - have
+            if len(choice.locations) > choice.remaining:
+                raise Stop(f"地图上认出的结晶标记（{len(choice.locations)} 个）比卡片上还没收集的（{choice.remaining} 个）多",
+                           [self.run.map.card_frame])
+            kind, chosen, candidates = choice.outcome()
+            nxt = cm.steer(self.opening, choice.edges_at_open, choice.served | choice.shown) \
+                if self.opening is not None else None
+            self.note("bell_result", view=view, outcome=kind, known=[[round(v, 1) for v in p] for p in choice.locations],
+                      next_view=nxt, served=sorted(choice.served), shown=sorted(choice.shown))
+            if kind in (cm.SELECTED, cm.ALREADY, cm.NOTHING) or choice.complete():
+                break  # all markers known: another bell cannot change the choice
+            view = nxt
+            if nxt is None or extras >= cr.EXTRA_PER_RUN or self.run.record.extras(day) >= cr.EXTRA_PER_DAY:
+                break
+            if self.run.map.leave() is None:
+                return False
+        self.report_choice(kind, chosen, candidates, refusals)
+        if self.run.map.leave() is None:
+            return False
+        self.note("left")
+        return kind in (cm.SELECTED, cm.PARTIAL, cm.ALREADY) and not stopping(self.rt)
+
+    def window(self, choice, view=None):
+        """The map frames of one bell until crystal_markers.VISIBLE_S after its lift (see the module docstring), the
+        drags toward ``view`` (None: chosen on the first frame by crystal_markers.steer, then served); returns the
+        view (None when there was none to go to). Frames are kept in memory and saved (masked) once the time is
+        over."""
+        from android import crystal_markers as cm
+        from android import pages
+        from android.teleport import DRAG_GAIN, DRAG_HOLD_MS, DRAG_MS, MAP_TITLE, Pose, Stop, guard
+        tp = self.run.map
+        deadline = self.lift + cm.VISIBLE_S
+        kept, costs = [], []
+        drags, expected = 0, None
+        self.opening = None
+        choice.edges_at_open = []
+
+        def count(look, ended, pose, label):
+            """``look`` counted when captured before the deadline: its hits classified, its markers merged."""
+            if ended > deadline:
+                return None
+            hits = cm.classify(look.frame, self.star, self.ring_tpl)
+            try:
+                record = choice.add(pose, hits)
+            except ValueError as error:
+                raise Stop(str(error), [look.frame]) from None
+            for index, centre in enumerate(cm.VIEWS):
+                sx, sy = pose.to_screen(*centre)
+                if abs(sx - 640) <= 120 and abs(sy - 360) <= 80:
+                    choice.shown.add(index)
+            kept.append((label, look.frame))
+            self.note(CHOICE_LINE, label=label, captured=round(look.at - self.lift, 3), ended=round(ended - self.lift, 3),
+                      drags=drags, **record)
+            return hits
+
+        while not self.rt.stopped:
+            asked = time.monotonic()
+            if asked >= deadline:
+                break
+            look = tp.capture()
+            if look is None:
+                return None
+            ended = time.monotonic()
+            costs.append(ended - asked)
+            if look.state != "map" or not pages.is_exactly(look.screen, MAP_TITLE):
+                raise Stop("读取结晶标记时画面不是大地图", [look.frame])
+            pose = tp.located(look.frame, "读取结晶标记", expected)
+            expected = pose
+            hits = count(look, ended, pose, "look")
+            if hits is None:
+                break
+            if self.opening is None:
+                self.opening = pose
+                choice.edges_at_open = list(choice.edges)
+            if choice.complete():
+                break
+            if view is None:
+                view = cm.steer(pose, choice.edges, choice.served | choice.shown)
+                if view is None:
+                    break
+                choice.served.add(view)
+            if drags >= DRAGS_PER_BELL:
+                break
+            cost = sorted(costs)[len(costs) // 2]
+            if time.monotonic() + 3 * cost + (DRAG_MS + DRAG_HOLD_MS) / 1000 + DRAG_DELAY_S > deadline:
+                self.note("no_time", left=round(deadline - time.monotonic(), 3), capture=round(cost, 3))
+                break
+            plan = cm.plan_drag(tp.world.residual(look.frame, pose), pose, cm.VIEWS[view], hits)
+            if plan is None:
+                self.note("no_drag", view=view)
+                break
+            begin, end = [list(point) for point in plan]
+
+            def drag(seen, pose=pose, begin=begin, end=end):
+                if seen.state != "map" or not pages.is_exactly(seen.screen, MAP_TITLE):
+                    return None
+                here = tp.view_of(seen.frame, pose)
+                if here is None:
+                    return None
+                at = time.monotonic()
+                found = count(seen, at, here, "drag_frame") or cm.classify(seen.frame, self.star, self.ring_tpl)
+                residual = tp.world.residual(seen.frame, here)
+                for point in (begin, end):
+                    if not cm.blank(residual, point) or any(math.dist(point, hit.centre) < cm.DRAG_CLEAR for hit in found):
+                        return None
+                    guard(seen.recognize, [*point, 1, 1], seen.frame)
+                return {"begin": begin, "end": end, "duration": DRAG_MS, "end_hold": DRAG_HOLD_MS}
+            sent_at = time.monotonic()
+            if not tp.send("拖动地图找结晶标记", drag, action="Swipe", delay=DRAG_DELAY_S):
+                return None
+            drags += 1
+            moves = ((end[0] - begin[0]) * DRAG_GAIN, (end[1] - begin[1]) * DRAG_GAIN)
+            expected = Pose(pose.x - moves[0] * pose.scale, pose.y - moves[1] * pose.scale, pose.score, pose.second,
+                            pose.scale)
+            self.note("drag", view=view, begin=begin, end=end, took=round(time.monotonic() - sent_at, 3),
+                      expected=expected.log())
+        for label, frame in kept:
+            self.keep(f"choice-{label}", frame)
+        return view
+
+    def report_choice(self, kind, chosen, candidates, refusals):
+        from android import crystal_markers as cm
+        from android.teleport import announce
+        choice = self.choice
+        known = "、".join(f"({x:.1f}, {y:.1f})" for x, y in choice.locations) or "无"
+        top = "；".join(f"{c['route']} 号 最远 {c['distance']:.1f}、平均 {c['mean_distance']:.1f}" for c in candidates[:3])
+        self.note("outcome", outcome=kind, chosen=None if chosen is None else chosen["route"],
+                  candidates=[{**c, "marker_distances": [round(d, 2) for d in c["marker_distances"]]} for c in candidates],
+                  known=[[round(v, 2) for v in p] for p in choice.locations], remaining=choice.remaining,
+                  frames=choice.frames, served=sorted(choice.served), shown=sorted(choice.shown))
+        words = {cm.SELECTED: "认全了标记", cm.PARTIAL: "只认出一部分标记（按上游的做法仍可选路）",
+                 cm.NOTHING: "所有路线的位置都看过了，没有认出标记", cm.INCOMPLETE: "标记没有认全，选不出路线",
+                 cm.ALREADY: "星之魄已经 3/3"}
+        line = f"结晶选路：{words[kind]}；还没收集的 {choice.remaining} 个，认出 {len(choice.locations)} 个：{known}。"
+        if chosen is not None:
+            why = refusals.get(chosen["route"])
+            line += f"选中 {chosen['route']} 号路线（{top}）。"
+            line += f"这条路线现在走路会拒绝：{why}" if why else "这条路线的漂浮段都在走路的范围内。"
+        elif candidates:
+            line += f"最近的几条：{top}。"
+        announce(self.rt, line)
+
 
 def run(rt, mode) -> bool:
     """scan=card or scan=bell (see the module docstring); errors end as in crystal_route.run."""
@@ -230,11 +463,14 @@ def run(rt, mode) -> bool:
     from android.teleport import Stop, say
     from navigation.models import NavigationError
     if mode not in MODES:
-        rt.log("结晶标记测量：参数 scan 只能是 card 或 bell，没有执行。")
+        rt.log("结晶标记测量：参数 scan 只能是 card、bell 或 choose，没有执行。")
         return False
     try:
         scan = Scan(rt, android_output_dir("android_scan", datetime.now().strftime("%Y%m%d-%H%M%S")))
         scan.note("start", mode=mode)
+        if mode == "choose":
+            say(rt, "结晶选路（开发用，不走路线）：在无界枢纽按铃后打开地图认结晶标记、选路线，报告选到的路线和距离，然后返回大世界。")
+            return bool(scan.choose()) and not rt.stopped
         if mode == "card":
             say(rt, "结晶标记测量（只看卡片）：打开星海地图读卡片上的计数，然后返回；不按铃、不传送。")
             return bool(scan.card_only()) and not rt.stopped
