@@ -2875,10 +2875,11 @@ class DevEntryTests(unittest.TestCase):
         self.assertIsNone(Params(good).float)
         self.assertEqual((Params({**good, "float": 2}).float, Params({**good, "float": 3}).float), (2, 3))
         self.assertEqual((Params(good).float_at, Params(good).observe), (0.35, 6.0))
+        self.assertEqual(Params({**good, "float_at": 1.1}).float_at, 1.1)  # a run-up before the first press
         self.assertIsNone(Params({**good, "float": 3}).hold)
         self.assertEqual(Params({**good, "float": 3, "hold": 4.5}).hold, 4.5)  # up to the float's own cap
         for change in ({"float": 1}, {"float": 4}, {"float": "2"}, {"float": True}, {"float": 2.0},
-                       {"float": 2, "jump": "single"}, {"float": 2, "float_at": 0.01}, {"float": 2, "float_at": 0.9},
+                       {"float": 2, "jump": "single"}, {"float": 2, "float_at": 0.01}, {"float": 2, "float_at": 1.25},
                        {"float": 2, "observe": 11}, {"float": 2, "observe": 0.5}, {"hold": 3.0},
                        {"float": 3, "hold": 0.5}, {"float": 3, "hold": 4.6}, {"float": 3, "hold": "3"}):
             with self.subTest(change=change), self.assertRaises(ValueError):

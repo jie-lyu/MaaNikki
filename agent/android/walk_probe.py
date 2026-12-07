@@ -74,7 +74,9 @@ class Params:
             raise ValueError("走路探针的参数 float 只能是 2 或 3（按跳跃键的次数）")
         if self.float is not None and self.jump is not None:
             raise ValueError("走路探针的参数 float 和 jump 不能同时用")
-        self.float_at = number("float_at", 0.35, 0.05, 0.6)
+        # float_at up to 1.2 s (walking lead 39, orchestrator 12-07 19:3x: the first press after a run-up, 0.35 against
+        # 0.8 and 1.1 s; the gesture's own checks keep the presses inside the hold and the hold within FLOAT_MAX_S)
+        self.float_at = number("float_at", 0.35, 0.05, 1.2)
         self.observe = number("observe", 6.0, 1.0, MAX_OBSERVE_S)
         # hold: the float gesture's length in seconds instead of the walker's step (the float model's measurements on
         # flat ground, orchestrator 12-07 13:35: holds of about 2, 3 and 4 s), within the float's own cap
