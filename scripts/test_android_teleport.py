@@ -661,6 +661,25 @@ class LoadingScreenTests(unittest.TestCase):
             with self.subTest(glyph=glyph):
                 self.assertEqual(self.text(*headed, (glyph, [1190, 549, 43, 62])), "none")
 
+    def test_the_huds_own_text_fading_in_is_not_a_prompt(self):
+        # 12-07 12:38, the arrival on 无界枢纽 with the HUD fading in (risk 409): the quest bar 「前往…」 and the label
+        # 「任务」 are the HUD's own text; the top notice and the banner are text, not prompts
+        hud = [("UID 123456789", [1, 701, 87, 15]), ("43ms", [132, 701, 40, 15]),
+               ("前往锈舌巷,与阿轮商讨对策", [134, 232, 240, 19]), ("6", [353, 30, 28, 29]),
+               ("心誓", [521, 668, 41, 25]), ("商城", [637, 64, 39, 20]), ("2ND", [658, 46, 27, 14]),
+               ("共鸣", [708, 64, 58, 19]), ("奇迹之旅活动大厅奇想日历无限之心", [758, 64, 288, 19]),
+               ("任务", [1050, 64, 47, 19]), ("设计图", [1125, 63, 53, 20]), ("换装", [1202, 63, 39, 21])]
+        arrival = [("星忆晶树暂无可凝结的星光结晶.", [444, 111, 357, 30]), ("点亮", [470, 357, 28, 16]),
+                   ("无界枢纽", [590, 145, 98, 24]), ("............", [796, 120, 34, 16])]
+        self.assertEqual(self.text(*hud, *arrival), "text")
+        self.assertEqual(self.text(*hud), "none")
+        # a prompt beyond the HUD, a deny word misread into a HUD region, or a tap marker still stop
+        self.assertEqual(self.text(*hud, ("点击继续", [560, 400, 120, 30])), "prompt")
+        self.assertEqual(self.text(*hud, ("请跟上我", [470, 650, 200, 28])), "prompt")  # in the hearts region
+        self.assertEqual(self.text(*hud, ("前往码头", [560, 400, 120, 30])), "prompt")  # the bar's words elsewhere
+        self.assertEqual(self.text(*hud, ("▶", [600, 360, 20, 20])), "prompt")
+        self.assertEqual(self.text(*hud[:2], ("点击继续", [134, 232, 120, 19]), *hud[3:]), "prompt")  # on the bar
+
     def test_anything_else_on_it_is_judged_as_before(self):
         cases = {
             "neither percentage nor glyph": self.TIP,

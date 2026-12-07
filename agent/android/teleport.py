@@ -1603,14 +1603,22 @@ def transition_text(recognize) -> str:
     """What a frame with nothing recognised reads (full-frame OCR): "prompt" (a NARRATION_DENY word or an overlay
     glyph: an instruction or a tap marker), "text" (other text of two or more CJK characters) or "none" (a loading
     frame, loading_frame; 3.0's loading screen with its tip and percentage, loading_screen)."""
-    from android.move import NARRATION_DENY, SCREEN_TEXT, _glyph
+    from android.move import NARRATION_DENY, SCREEN_TEXT, TAP_WORDS, _glyph, read_rows
     result = recognize(SCREEN_TEXT)
     if result is None:
         return "text"
     rows = _rows(result)
     if rows and loading_screen(rows):
         return "none"
-    texts = [text for text, _box in rows]
+    # Rows read as the HUD's own text in its form (read_rows' hud_own: the shortcut labels, 心誓, the UID, ...) and the
+    # quest bar's rows without a tap word or glyph are not judged: the HUD fading in on arrival (12-07 12:38, risk 409:
+    # 「前往…」 on the bar and the label 「任务」 read as prompts). Every other row is, at any score, as before. Nothing
+    # is ever decided on such a frame (await_hud waits, then stops).
+    sorted_rows = read_rows(result)
+    own = {tuple(int(v) for v in box) for box in sorted_rows.hud_own}  # (the tracker's counted rows among them)
+    own -= {tuple(int(v) for v in box) for entry, box in sorted_rows.tracker_rows
+            if _glyph(str(entry)) or any(word in str(entry) for word in TAP_WORDS)}
+    texts = [text for text, box in rows if tuple(box) not in own]
     if any(_glyph(text) or any(word in text for word in NARRATION_DENY) for text in texts):
         return "prompt"
     return "text" if any(_cjk(text) >= 2 for text in texts) else "none"
