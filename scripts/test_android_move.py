@@ -2569,9 +2569,14 @@ class ReachTests(unittest.TestCase):
         self.assertTrue(move.controls_clear(far))
         frame = object()
         # the bottom-left corner's own readings (the UID row, the ping, the badge) are icon noise, as on the jump key;
-        # two CJK characters there still stop
-        for extent, text, clear in (((0, 692, 98, 719), "UID123456789", True), ((120, 696, 170, 717), "Hms", True),
-                                    ((44, 652, 77, 681), "Q", True), ((120, 696, 170, 717), "确认", False)):
+        # there only Latin letters and digits: any CJK glyph (a dialogue's, a prompt's) or other sign there stops, and
+        # so does Latin text reaching out of the boxes
+        for extent, text, clear in (((0, 692, 98, 719), "UID123456789", True), ((0, 692, 98, 719), "UID:123456789", True),
+                                    ((120, 696, 170, 717), "Hms", True), ((120, 696, 170, 717), "43 ms", True),
+                                    ((44, 652, 77, 681), "Q", True), ((120, 696, 170, 717), "确认", False),
+                                    ((120, 696, 170, 717), "跳", False), ((44, 652, 77, 681), "继", False),
+                                    ((44, 652, 77, 681), "Q!", False), ((120, 696, 170, 717), "", False),
+                                    ((120, 660, 170, 717), "Hms", False), ((30, 652, 77, 681), "Q", False)):
             obs = move.Observation(frame, "hud", 0.0, fragments=((extent, text),))
             with self.subTest(text=text):
                 self.assertEqual(move.contacts_clear(obs), clear)

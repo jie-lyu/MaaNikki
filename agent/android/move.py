@@ -1386,6 +1386,12 @@ HUD_ICONS = {"jump": ((925, 478, 1005, 597), (893, 481, 937, 525)), "bell": ((58
              # and the red notification badge above it (read as Q)
              "corner": ((0, 688, 300, 720),), "badge": ((36, 615, 90, 690),)}
 ICON_NOISE_MAX_CJK = 1
+# The corner's and the badge's readings were only ever Latin letters and digits (G, Hms, Q, the UID row): there a
+# reading counts as the HUD's only when it is nothing else (ICON_LATIN, no CJK character, no punctuation but the UID
+# row's colon), so a dropped CJK glyph a dialogue, a prompt or a notice puts in that corner (a 「跳」, 「继续」's piece)
+# still stops (walking lead 40).
+ICON_LATIN_ONLY = ("corner", "badge")
+ICON_LATIN = re.compile(r"[0-9A-Za-z:：]+")
 
 # ---- the joystick's reach ----
 # Over-travel (the orchestrator's decision of 2026-12-07 21:1x after walking lead 39's experiment O): the S ramp ends
@@ -1451,9 +1457,17 @@ def in_hearts_slot(extent) -> bool:
 
 def icon_reading(extent, text) -> bool:
     """A dropped group that is a HUD icon's own reading: inside one of HUD_ICONS' boxes, at most ICON_NOISE_MAX_CJK
-    CJK character."""
-    return _cjk(text) <= ICON_NOISE_MAX_CJK and any(_within(extent, box) for boxes in HUD_ICONS.values()
-                                                    for box in boxes)
+    CJK character; in the bottom-left corner's and the badge's boxes (ICON_LATIN_ONLY) Latin letters and digits only
+    (ICON_LATIN)."""
+    for name, boxes in HUD_ICONS.items():
+        if not any(_within(extent, box) for box in boxes):
+            continue
+        if name in ICON_LATIN_ONLY:
+            if ICON_LATIN.fullmatch(text.replace(" ", "")):
+                return True
+        elif _cjk(text) <= ICON_NOISE_MAX_CJK:
+            return True
+    return False
 
 
 def fragments_clear(fragments, controls) -> bool:
