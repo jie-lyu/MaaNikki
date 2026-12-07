@@ -46,7 +46,9 @@ TELEMETRY_MODULES = frozenset({"navigation.telemetry", "collection.statistics", 
 # docs/android-p2-method-map.md).
 ALLOWED_NAMES = {
     "client_config": {"data_dir", "debug_dir", "parse_custom_param", "node_action_params"},
-    "diagnostics": {"save_image", "FailureEvidence", "brief"},  # brief: the bounding AndroidEvidence applies
+    # brief: the bounding AndroidEvidence applies; diagnostic_image: upstream's corner mask, whose applied box the
+    # Android failure record lists (2026-12-07)
+    "diagnostics": {"save_image", "FailureEvidence", "brief", "diagnostic_image"},
     # message_log: none since review round 1 (android.messages writes under logs/android/; upstream writes debug/)
     "performance": {"action_profile", "measure", "count"},
     "file_io": {"write_json"},

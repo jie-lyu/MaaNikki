@@ -582,6 +582,38 @@ class ReviewRound1Tests(FreshAndroidState):
         self.assertTrue(done.is_set())
 
 
+class SavedFrameMaskTests(FreshAndroidState):
+    """Every frame an Android failure scene saves has both UID places blacked out, and its record lists both boxes as
+    applied (2026-12-07: the record named upstream's corner mask but listed only the menu panel's box)."""
+
+    def test_both_uid_places_are_black_and_recorded(self):
+        import cv2
+        from android import account
+        from android.session import AndroidEvidence, MENU_UID_ROI
+        data = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(data, ignore_errors=True))
+        frame = np.full((720, 1280, 3), 200, np.uint8)
+        # a made-up UID where the device frames show it (account.SLOT) and one on the menu's profile panel
+        cv2.putText(frame, f"UID {UID}", (1, 713), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (30, 30, 30), 1, cv2.LINE_AA)
+        cv2.putText(frame, UID, (950, 318), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (30, 30, 30), 1, cv2.LINE_AA)
+        with patch.dict(os.environ, {"MAANIKKI_DATA_DIR": str(data)}):
+            reference = AndroidEvidence().save("android_test_stop_0", "x", image=frame)
+        record = json.loads((data / "logs" / "android" / reference["record"]).read_text(encoding="utf-8"))
+        saved = cv2.imread(str(data / "logs" / "android" / reference["image"]))
+        corner = json.loads((ROOT / "resource/data/diagnostic_images.json").read_text(encoding="utf-8"))["uid_roi"]
+        self.assertEqual(record["masked"], ["uid_roi (resource/data/diagnostic_images.json)", corner,
+                                            "menu profile panel (android.session.MENU_UID_ROI)", list(MENU_UID_ROI)])
+        x0, y0, x1, y1 = account.SLOT
+        cx, cy, cw, ch = corner
+        self.assertTrue(cx <= x0 and x1 <= cx + cw and cy <= y0 and y1 <= cy + ch)  # the slot lies under the mask
+        for x, y, w, h in (corner, MENU_UID_ROI):
+            self.assertLessEqual(int(saved[y:y + h, x:x + w].max()), 16)  # black (JPEG noise only)
+        self.assertGreater(int(saved[360, 640].min()), 180)  # the rest kept
+        # the caller's frame is not changed: both made-up UIDs still drawn on it
+        self.assertLess(int(frame[695:716, 0:90].min()), 100)
+        self.assertLess(int(frame[300:325, 940:1135].min()), 100)
+
+
 class ReviewRound2Tests(FreshAndroidState):
     def test_republish_is_declined_and_writes_nothing(self):
         # Codex round 2, finding 4: upstream's republish looks under debug/on_error/ and logs through upstream's writer.

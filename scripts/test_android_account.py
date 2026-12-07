@@ -100,6 +100,22 @@ def frame():
     return np.zeros((720, 1280, 3), np.uint8)
 
 
+def hidden_frame():
+    """A capture on which the HUD is not recognised by its pixels (PixelHud's stand-in: every pixel 1)."""
+    return np.ones((720, 1280, 3), np.uint8)
+
+
+class PixelHud(unittest.TestCase):
+    """account.hud_hidden stood in for (the reader tests' frames are blank): the HUD passes on every frame except
+    hidden_frame()'s; HudGateTests checks the real one on drawn frames."""
+
+    def setUp(self):
+        stand_in = patch.object(account, "hud_hidden",
+                                side_effect=lambda f: ("duck",) if f is not None and f.size and f.max() == 1 else ())
+        self.hud_hidden = stand_in.start()
+        self.addCleanup(stand_in.stop)
+
+
 def reader(rows3, rows2=None, labels=True):
     """A recognizer whose slot reads are ``rows3`` at x3 and ``rows2`` (default: the same rows) at x2."""
     rows2 = rows3 if rows2 is None else rows2
@@ -110,7 +126,7 @@ def read(*rows, rows2=None, screen=HUD, labels=True):
     return account.read_uid(screen, reader(rows, rows2, labels), frame())
 
 
-class ReadTests(unittest.TestCase):
+class ReadTests(PixelHud):
     """One frame: the HUD gate, then the UID from its enlarged slot at x3 and x2, both clean and equal."""
 
     def test_both_scales_clean_and_equal_give_the_uid(self):
@@ -275,7 +291,8 @@ class ReadTests(unittest.TestCase):
         uid = (f"UID {UID_A}",)
         self.assertEqual(read(uid, screen=PAGE), (None, "画面不是大世界"))
         self.assertEqual(read(uid, screen=Screen("unknown", reason="x")), (None, "画面不是大世界"))
-        self.assertEqual(read(uid, labels=False), (None, "全画面文字里没有在原位读到大世界的快捷栏"))
+        # the label row unread no longer refuses (2026-12-07): the HUD is recognised by its pixels
+        self.assertEqual(read(uid, labels=False), (UID_A, ""))
         self.assertEqual(account.read_uid(HUD, recognizer(None), frame()), (None, "全画面文字识别没能完成"))
 
     def test_the_uid_box_is_the_footers_and_lies_under_the_diagnostic_mask(self):
@@ -297,17 +314,24 @@ class ReadTests(unittest.TestCase):
         masked, _box = diagnostic_image(image)
         self.assertEqual(int(masked[y:y + h, x:x + w].max()), 0)
 
-    def test_only_labels_read_as_themselves_count(self):
-        # Account review round 1, finding 3: a misread block covering the label row counts no label here (the
-        # walker's labels count includes covered places; the account reader needs MIN_LABELS read positively).
-        misread = (("商城共鸣奇迹之旅活动人厅奇想日历无限之心任务设计图换装", [630, 62, 620, 22]),)
+    def test_the_hud_must_be_recognised_by_its_pixels_before_any_ocr(self):
+        # 2026-12-07 (the maintainer's first preview run): over a bright building the full-frame pass read the label
+        # row as one block that lost its last characters; the HUD is now recognised by its pixels (hud_hidden).
+        calls = []
+
+        def recognize(node, override=None, image=None):
+            calls.append(node)
+            return ocr()
+        self.assertEqual(account.read_uid(HUD, recognize, hidden_frame()),
+                         (None, "大世界的界面没有完整露出（按图像认不出鸭子、小地图、跳跃键或快捷栏图标）"))
+        self.assertEqual(calls, [])  # refused on the pixels, before the OCR
+        self.hud_hidden.assert_called_once()
+        # a misread label row with the HUD's pixels present: read as before (the veto and the slot decide)
+        misread = (("商城共鸣奇迹之旅活动人厅奇想日历无限", [630, 62, 520, 22]),)
         rows = [Row(*row) for row in misread + OTHER_HUD]
-        self.assertGreaterEqual(move.read_rows(Ocr(rows)).labels, move.MIN_LABELS)
-        self.assertEqual(move.read_rows(Ocr(rows)).read_labels, frozenset())
         slots = {s: slot((f"UID {UID_A}",), scale=s) for s in (3, 2)}
-        self.assertEqual(account.read_uid(HUD, recognizer(Ocr(rows), slots), frame()),
-                         (None, "全画面文字里没有在原位读到大世界的快捷栏"))
-        self.assertEqual(len(move.read_rows(ocr()).read_labels), len(move.LABEL_CENTRES))
+        self.assertEqual(account.read_uid(HUD, recognizer(Ocr(rows), slots), frame()), (UID_A, ""))
+        self.assertEqual(account.read_uid(PAGE, recognizer(Ocr(rows), slots), frame()), (None, "画面不是大世界"))
 
 
 def rt_with(frames, *, valid=True, pause=True):
@@ -321,8 +345,10 @@ def rt_with(frames, *, valid=True, pause=True):
         if item is None:
             shots.append((None, None, None))
             continue
-        screen, rows3, *rows2 = item
-        shots.append((screen, frame(), reader(rows3, rows2[0] if rows2 else None)))
+        screen, rows3, *rest = item
+        hidden = rest[-1:] == ["hidden"]
+        rows2 = [r for r in rest if r != "hidden"]
+        shots.append((screen, hidden_frame() if hidden else frame(), reader(rows3, rows2[0] if rows2 else None)))
     return rt, shots
 
 
@@ -340,9 +366,10 @@ B = (HUD, ((f"UID {UID_B}",),))
 SHORT = (HUD, ((f"UID {UID_A[:8]}",),))  # refuses (a bright scene's misread)
 SPLIT = (HUD, ((f"UID {UID_A}",),), ((f"UID {UID_B}",),))  # the scales disagree: refuses
 BLANK = (HUD, ())
+HIDDEN = (HUD, ((f"UID {UID_A}",),), "hidden")  # the UID readable, the HUD's pixels not recognised
 
 
-class IdentifyTests(unittest.TestCase):
+class IdentifyTests(PixelHud):
     """Two clean reads that agree among at most three separate frames; anything else refuses; the UID itself is
     never given out."""
 
@@ -352,8 +379,8 @@ class IdentifyTests(unittest.TestCase):
         self.assertEqual((binding.key, captures), (account.account_key(UID_A), 2))
         rt.pause.assert_called_once_with(account.READ_GAP_S)  # the two captures are apart, nothing sent between
 
-    def test_a_refusing_frame_is_skipped_within_three_captures(self):
-        for frames in ([SHORT, A, A], [A, SHORT, A], [A, SPLIT, A], [PAGE_A, A, A], [BLANK, A, A]):
+    def test_a_refusing_frame_is_skipped_within_the_captures(self):
+        for frames in ([SHORT, A, A], [A, SHORT, A], [A, SPLIT, A], [PAGE_A, A, A], [BLANK, A, A], [HIDDEN, A, A]):
             with self.subTest(frames=len(frames)):
                 binding, error, captures, rt = identify(frames)
                 self.assertIsNone(error)
@@ -367,13 +394,27 @@ class IdentifyTests(unittest.TestCase):
         self.assertEqual((key, str(error), captures), (None, "两张截图上读到的 UID 不一样", 3))
 
     def test_too_many_refusals_refuse(self):
-        key, error, captures, _rt = identify([SHORT, SHORT, A])  # one capture left cannot give two reads
-        self.assertEqual((key, str(error), captures, len(error.frames)), (None, "左下角的 UID 读得不完整或不清楚", 2, 2))
-        key, error, captures, _rt = identify([A, SHORT, BLANK])
-        self.assertEqual((key, str(error), captures, len(error.frames)), (None, "左下角没有读到 UID", 3, 3))
-        key, error, captures, _rt = identify([SHORT, A, SHORT])
-        self.assertEqual((key, captures), (None, 3))
+        n = account.CAPTURES
+        key, error, captures, _rt = identify([SHORT] * (n - 1) + [A])  # one capture left cannot give two reads
+        self.assertEqual((key, str(error), captures, len(error.frames)),
+                         (None, "左下角的 UID 读得不完整或不清楚", n - 1, n - 1))
+        key, error, captures, _rt = identify([A] + [SHORT] * (n - 2) + [BLANK])
+        self.assertEqual((key, str(error), captures, len(error.frames)), (None, "左下角没有读到 UID", n, n))
+        key, error, captures, _rt = identify([SHORT, A] + [SHORT] * (n - 2))
+        self.assertEqual((key, captures), (None, n))
         self.assertIsInstance(error, account.Unidentified)
+
+    def test_captures_are_spread_over_the_wait_when_the_first_ones_fail(self):
+        # 2026-12-07 10:45: three captures 0.3 s apart over one scene all refused. Now up to CAPTURES, READ_GAP_S
+        # apart (about four seconds): frames the HUD's pixels do not pass are skipped, later ones decide.
+        self.assertEqual((account.CAPTURES, account.READ_GAP_S, account.READS), (6, 0.8, 2))
+        binding, error, captures, rt = identify([HIDDEN, HIDDEN, HIDDEN, A, HIDDEN, A])
+        self.assertIsNone(error)
+        self.assertEqual((binding.key, captures), (account.account_key(UID_A), 6))
+        self.assertEqual([c.args for c in rt.pause.call_args_list], [(account.READ_GAP_S,)] * 5)
+        key, error, captures, _rt = identify([HIDDEN] * account.CAPTURES)
+        self.assertEqual((key, captures), (None, account.CAPTURES - 1))  # stopped once two reads could not come
+        self.assertEqual(str(error), "大世界的界面没有完整露出（按图像认不出鸭子、小地图、跳跃键或快捷栏图标）")
 
     def test_a_stale_or_repeated_frame_refuses(self):
         key, error, _captures, _rt = identify([A, A], valid=False)
@@ -398,7 +439,8 @@ class IdentifyTests(unittest.TestCase):
         self.assertEqual((key, error, captures), (None, None, 1))
 
     def test_the_uid_is_never_in_a_reason_or_a_line(self):
-        for frames in ([A, B], [SHORT, SHORT], [SPLIT, SPLIT], [A, (HUD, ((f"UID {UID_A}",), ("23Gms",)))] * 2):
+        for frames in ([A, B], [SHORT] * account.CAPTURES, [SPLIT] * account.CAPTURES,
+                       [A, (HUD, ((f"UID {UID_A}",), ("23Gms",)))] * account.CAPTURES):
             _key, error, _captures, rt = identify(frames)
             for text in (str(error), account.refusal(error), *rt.logs):
                 self.assertNotIn(UID_A[:6], text)
@@ -408,15 +450,20 @@ class IdentifyTests(unittest.TestCase):
 PAGE_A = (PAGE, ((f"UID {UID_A}",),))
 
 
-class ConfirmTests(unittest.TestCase):
+class ConfirmTests(PixelHud):
     """One fresh HUD read (the same reader) must equal the key told before; the binding is void after any focus
     change."""
 
-    def confirm(self, rows, *, valid=True, frame_taken=True, rows2=None):
-        rt = SimpleNamespace(_frame_still_valid=Mock(side_effect=valid if callable(valid) else lambda f: valid))
+    def confirm(self, rows, *, valid=True, frame_taken=True, rows2=None, before=0):
+        """``before`` captures the HUD's pixels do not pass come first (each a separate capture)."""
+        rt = SimpleNamespace(_frame_still_valid=Mock(side_effect=valid if callable(valid) else lambda f: valid),
+                             pause=Mock(return_value=True))
         shot = frame()
-        rt._fresh_device_frame = Mock(return_value=shot if frame_taken else None)
+        shots = iter([hidden_frame() for _ in range(before)] + [shot])
+        # after those, every capture is a new frame read like ``shot``
+        rt._fresh_device_frame = Mock(side_effect=(lambda: next(shots, frame())) if frame_taken else [None])
         rt._recognizer_on = lambda f: reader(rows, rows2)
+        self.rt = rt
         binding = account.Binding(account.account_key(UID_A), "earlier frame")
         with patch("android.actions.read_screen", return_value=HUD):
             try:
@@ -443,11 +490,107 @@ class ConfirmTests(unittest.TestCase):
                 self.assertNotIn(UID_B[:5], account.refusal(error))
         self.assertEqual(self.confirm(((f"UID {UID_A}",),), frame_taken=False)[:2], (None, None))  # stopped
 
+    def test_unreadable_frames_are_skipped_within_the_captures_and_another_account_refuses_at_once(self):
+        renewed, error, shot = self.confirm(((f"UID {UID_A}",),), before=3)
+        self.assertIsNone(error)
+        self.assertIs(renewed.frame, shot)
+        self.assertEqual(self.rt._fresh_device_frame.call_count, 4)
+        self.assertEqual([c.args for c in self.rt.pause.call_args_list], [(account.READ_GAP_S,)] * 3)
+        renewed, error, _shot = self.confirm(((f"UID {UID_B}",),), before=2)
+        self.assertEqual((renewed, str(error), self.rt._fresh_device_frame.call_count),
+                         (None, "现在登录的不是开始时认出的那个游戏账号", 3))
+        renewed, error, _shot = self.confirm(((f"UID {UID_A}",),), valid=False)
+        self.assertEqual((str(error), self.rt._fresh_device_frame.call_count), ("确认游戏账号时焦点变了", 1))
+        renewed, error, _shot = self.confirm(((f"UID {UID_A}",),), before=account.CAPTURES)
+        self.assertEqual((renewed, self.rt._fresh_device_frame.call_count), (None, account.CAPTURES))
+        self.assertEqual(str(error), "大世界的界面没有完整露出（按图像认不出鸭子、小地图、跳跃键或快捷栏图标）")
+        unreadable = self.confirm(((f"UID {UID_A[:8]}",),))  # every capture unreadable: the last reason
+        self.assertEqual(str(unreadable[1]), "左下角的 UID 读得不完整或不清楚")
+        self.rt.pause.return_value = False
+        rt = self.rt
+        stopped = SimpleNamespace(**vars(rt))
+        stopped._fresh_device_frame = Mock(side_effect=[hidden_frame(), frame()])
+        stopped.pause = Mock(return_value=False)
+        binding = account.Binding(account.account_key(UID_A), "earlier frame")
+        with patch("android.actions.read_screen", return_value=HUD):
+            self.assertIsNone(account.confirm(stopped, binding))  # stopped during the wait
+
     def test_a_binding_is_void_after_a_focus_change(self):
         token = object()
         binding = account.Binding("0" * 16, token)
         self.assertTrue(binding.valid(SimpleNamespace(_frame_still_valid=lambda f: f is token)))
         self.assertFalse(binding.valid(SimpleNamespace(_frame_still_valid=lambda f: False)))
+
+
+def hud_drawn(seed=0, background=110):
+    """A 1280x720 frame: noise around ``background``, every walk_hud element's template pixels in place and the cyan
+    chevron at the minimap pivot (as test_android_walk_hud.py draws the HUD)."""
+    import cv2
+    from android import walk_hud
+    from android.minimap import CENTER
+    rng = np.random.default_rng(seed)
+    image = rng.integers(background - 30, background + 30, (720, 1280, 3)).astype(np.uint8)
+    for name in walk_hud.ELEMENTS:
+        template, mask, _tint = walk_hud.load(name)
+        x0, y0, x1, y1 = walk_hud.window(name)
+        image[y0:y1, x0:x1][mask] = template[mask].astype(np.uint8)
+    cv2.circle(image, (round(CENTER[0]), round(CENTER[1])), 6, (255, 255, 0), -1)
+    return image
+
+
+class HudGateTests(unittest.TestCase):
+    """account.hud_hidden: the account read's own set of walk_hud elements (all but mapbtn_b) and the chevron."""
+
+    def test_the_set_is_the_accounts_own_and_leaves_out_mapbtn_b(self):
+        from android import walk_hud
+        self.assertEqual(set(account.HUD_ELEMENTS), set(walk_hud.ELEMENTS) - {"mapbtn_b", walk_hud.BELL})
+        self.assertEqual(len(set(account.HUD_ELEMENTS)), len(account.HUD_ELEMENTS))
+        for name in account.HUD_ELEMENTS:
+            self.assertTrue(walk_hud.outside_uid_areas(walk_hud.window(name)), name)
+
+    def test_the_drawn_hud_passes_and_each_element_or_the_chevron_missing_is_named(self):
+        import cv2
+        from android import walk_hud
+        from android.minimap import CENTER
+        base = hud_drawn()
+        self.assertEqual(account.hud_hidden(base), ())
+        for name in walk_hud.ELEMENTS:
+            with self.subTest(name=name):
+                covered = base.copy()
+                x0, y0, x1, y1 = walk_hud.window(name)
+                covered[y0:y1, x0:x1] = 110
+                expected = (name,) if name in account.HUD_ELEMENTS else ()
+                self.assertEqual(account.hud_hidden(covered), expected)
+        no_chevron = base.copy()
+        cv2.circle(no_chevron, (round(CENTER[0]), round(CENTER[1])), 7, (110, 110, 110), -1)
+        self.assertEqual(account.hud_hidden(no_chevron), ("minimap",))
+        dimmed = (base * 0.7).astype(np.uint8)  # a layer over the whole frame
+        self.assertTrue(set(account.hud_hidden(dimmed)) >= {"duck", "jump"})
+        self.assertEqual(account.hud_hidden(np.zeros((700, 1280, 3), np.uint8)), account.HUD_ELEMENTS + ("minimap",))
+        self.assertEqual(account.hud_hidden(None), account.HUD_ELEMENTS + ("minimap",))
+
+    def test_a_tinted_element_fails_on_its_tint_alone(self):
+        from android import walk_hud
+        base = hud_drawn()
+        name = next(n for n in account.HUD_ELEMENTS if walk_hud.load(n)[2] is not None)
+        with patch.object(walk_hud, "scores", return_value={n: (1.0, 1.0) for n in account.HUD_ELEMENTS}):
+            self.assertEqual(account.hud_hidden(base), ())
+        bad = {n: (1.0, 1.0) for n in account.HUD_ELEMENTS}
+        bad[name] = (1.0, walk_hud.TINT_THRESHOLD + 0.1)
+        with patch.object(walk_hud, "scores", return_value=bad):
+            self.assertEqual(account.hud_hidden(base), (name,))
+        bad[name] = (walk_hud.THRESHOLD + 0.1, None)
+        with patch.object(walk_hud, "scores", return_value=bad):
+            self.assertEqual(account.hud_hidden(base), (name,))
+        with patch.object(walk_hud, "scores", return_value={n: (walk_hud.THRESHOLD, walk_hud.TINT_THRESHOLD)
+                                                               for n in account.HUD_ELEMENTS}):
+            self.assertEqual(account.hud_hidden(base), ())  # at the thresholds: passes, as in the walk
+
+    def test_only_the_accounts_elements_are_scored(self):
+        from android import walk_hud
+        with patch.object(walk_hud, "scores", wraps=walk_hud.scores) as scored:
+            account.hud_hidden(hud_drawn())
+        self.assertEqual(scored.call_args.args[1], account.HUD_ELEMENTS)
 
 
 class PatternTests(unittest.TestCase):
@@ -817,7 +960,7 @@ class UidShapedTests(unittest.TestCase):
                 self.assertFalse(account.uid_shaped(text))
 
 
-class FramesToolTests(unittest.TestCase):
+class FramesToolTests(PixelHud):
     def test_the_summary_names_accounts_without_their_uid_or_key(self):
         from account_frames import summarise, unmasked
         summary = summarise([None, (KEY_A, ""), (KEY_A, ""), (KEY_B, ""), (None, "左下角没有读到 UID")])
@@ -894,7 +1037,8 @@ from maa.tasker import Tasker
 
 repo = Path(sys.argv[1])
 sys.path.insert(0, str(repo / "agent"))
-from android import account, actions, move
+from android import account, actions, move, walk_hud
+from android.minimap import CENTER
 read = lambda path: cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)  # any path's characters
 duck = read(repo / "resource_android/image/android/menu_duck.png")
 row = read(repo / "scripts/fixtures/android/hud_label_row.png")
@@ -904,6 +1048,11 @@ def hud(text, scale=0.35, background=187, ink=211):
     # contrast by default
     frame = np.full((720, 1280, 3), 90, np.uint8)
     frame[18:72, 30:84], frame[50:100, 600:1280] = duck, row
+    for name in account.HUD_ELEMENTS:  # the HUD's pixels the account read requires (account.hud_hidden)
+        template, mask, _tint = walk_hud.load(name)
+        x0, y0, x1, y1 = walk_hud.window(name)
+        frame[y0:y1, x0:x1][mask] = template[mask].astype(np.uint8)
+    cv2.circle(frame, (round(CENTER[0]), round(CENTER[1])), 6, (255, 255, 0), -1)  # the minimap's chevron
     frame[680:720, 0:240] = background
     cv2.putText(frame, text, (1, 713), cv2.FONT_HERSHEY_SIMPLEX, scale, (ink, ink, ink), 1, cv2.LINE_AA)
     return frame
@@ -930,6 +1079,7 @@ class Judge(CustomAction):
             return context.run_recognition(node, shot if image is None else image,
                                            {node: override} if override else None)
         out = {"uid": account.read_uid(actions.read_screen(recognize), recognize, shot)[0],
+               "hidden": list(account.hud_hidden(shot)),
                "veto": bool(account.full_frame_veto(recognize(move.SCREEN_TEXT)))}
         for scale in account.SCALES:
             digits, reason = account.read_slot(shot, recognize, scale)
@@ -974,6 +1124,8 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         outcome = json.loads(result.stdout.strip().splitlines()[-1])
         state = framework_state.describe(result.stderr)
+        self.assertEqual({name: value.pop("hidden") for name, value in outcome.items()},
+                         {name: [] for name in outcome}, state)  # the drawn HUD passes the pixel gate
         read = {"uid": UID_A, "veto": False, "3": UID_A, "2": UID_A, "edge 3": False, "edge 2": False}
         self.assertEqual(outcome["bright"], read, state)
         self.assertEqual(outcome["dark"], read, state)

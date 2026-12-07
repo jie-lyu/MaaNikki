@@ -6,8 +6,8 @@ raw UID never leaves this module: it is not returned, stored, logged or put in a
 fixed text. Frames handed to diagnostics are masked there (diagnostics.diagnostic_image, uid_roi covers the corner).
 
 Reading (read_uid, one frame): the frame must be a positively recognised HUD (android.actions.read_screen "hud", and
-the full-frame OCR pass, move.SCREEN_TEXT, itself positively reading at least move.MIN_LABELS distinct shortcut labels
-in place: a label merely covered by a misread block does not count), and that pass must not show the UID row longer
+the HUD recognised by its pixels, without OCR: hud_hidden, the HUD_ELEMENTS of android.walk_hud's masked templates and
+the minimap's cyan chevron at its pivot), and the full-frame OCR pass (move.SCREEN_TEXT) must not show the UID row longer
 than the slot holds (full_frame_veto: on the UID row, a run of more than UID_DIGITS digits, or a digit-bearing row
 reaching past the slot's right edge and starting at most ADJACENT_PX right of it; the ping at its place is allowed).
 The UID itself is read from its slot alone (SLOT: x 0-110, y 692-720 of the 1280x720 frame; the ping starts at x >=
@@ -28,16 +28,19 @@ extra letter and one digit fewer). On the saved HUD frames (scripts/android/acco
 scripts/fixtures/android/uid_reader_counts.json) the crop reader gives clean / refused / wrong: 2026-12-05's frames
 14/0/0 (of the first 8, before: 4/4/0), the second account's 2026-12-01 frames 38/0/0 (38/0/0), the first account's
 491/9/0 (476/24/0; 4 with no UID read in the slot, 3 stopped by the label gate, 2 by the full-frame veto). 2x, 3x and
-4x read the same on these frames.
+4x read the same on these frames. (The label gate, the full-frame pass reading move.MIN_LABELS of the nine shortcut
+labels in place, was replaced by hud_hidden on 2026-12-07: over a bright building in 西西亚 the pass read the label row
+as one block that lost its last characters, and the maintainer's first preview run could not tell the account.)
 
-Telling the account (identify): separate fresh frames (nothing sent, READ_GAP_S apart), at most CAPTURES of them,
-must give READS clean reads that agree; a frame that refuses is skipped, two clean reads that differ refuse at once,
+Telling the account (identify): separate fresh frames (nothing sent, READ_GAP_S apart, so spread over a few seconds),
+at most CAPTURES of them, must give READS clean reads that agree; a frame that refuses is skipped, two clean reads that differ refuse at once,
 and every frame's focus mark must still be current after the last OCR. Anything else (not the HUD, OCR not run, a
 cut-short UID or one with a letter among the digits, a second number in the slot, the scales or the frames
 disagreeing, a focus change) raises Unidentified, and the task refuses before any record-dependent decision (it
 neither skips nor acts on another account's record). The result is a Binding (the key and the frame it was told on),
-void after any focus change; right before the record decides something the task confirms the account on one fresh
-HUD capture (confirm: one clean read, the same reader, equal to the key). A longer UID cut short to exactly
+void after any focus change; right before the record decides something the task confirms the account on a fresh
+HUD capture (confirm: the first clean read among at most CAPTURES fresh frames READ_GAP_S apart, the same reader, equal
+to the key; a clean read of another account refuses at once). A longer UID cut short to exactly
 UID_DIGITS on every read and at both scales would still pass; both accounts seen so far have nine digits.
 
 Records kept before the per-account split (config/android/redeem_codes.json, config/android/bell_attempts.json, one
@@ -76,8 +79,13 @@ EDGE_PX = 6
 # of it continues the UID row (a longer UID, or its tail read apart); the ping's own form at its place is allowed.
 ADJACENT_PX = 12
 READS = 2  # clean reads on separate frames that must agree
-CAPTURES = 3  # separate frames at most for them (a frame that refuses is skipped)
-READ_GAP_S = 0.3  # between two captures (no input in between)
+CAPTURES = 6  # separate frames at most for them (a frame that refuses is skipped); also confirm's
+READ_GAP_S = 0.8  # between two captures (no input in between): six span about four seconds plus the reads
+# The open-world HUD elements (android.walk_hud's masked pixel templates) the account read requires on its frame, kept
+# here apart from the walk's own REQUIRED set so that either can change without the other: every element but
+# mapbtn_b (the second button right of the minimap), which scored 9.6-27.9 against the threshold of 12 on six
+# captures 0.3 s apart of one open-world scene (西西亚, 2026-12-07 10:45); it changes there.
+HUD_ELEMENTS = ("duck", "mapbtn_a", "mapbtn_c", "jump", "sc_638", "sc_852", "sc_991", "sc_1064", "sc_1133")
 KEY_SALT = b"MaaNikki/android-account/v1\x00"
 KEY_HEX = 16
 KEY_FORM = re.compile(r"[0-9a-f]{%d}" % KEY_HEX)
@@ -245,21 +253,34 @@ def read_slot(frame, recognize, scale):
     return slot_read(result, scale)
 
 
+def hud_hidden(frame) -> tuple:
+    """The HUD_ELEMENTS not positively present and exposed on ``frame`` (android.walk_hud's scores, an element failing
+    on either its score or its tint score, as the walk judges them), plus "minimap" when the cyan chevron is not at
+    the minimap's pivot (android.minimap.chevron_at_pivot); empty: the open-world HUD is recognised by its pixels. A
+    frame that is not 1280x720 BGR fails every element."""
+    from android import walk_hud
+    from android.minimap import chevron_at_pivot
+    hidden = [name for name, (value, tint) in walk_hud.scores(frame, HUD_ELEMENTS).items()
+              if not value <= walk_hud.THRESHOLD or (tint is not None and not tint <= walk_hud.TINT_THRESHOLD)]
+    if not chevron_at_pivot(frame):
+        hidden.append("minimap")
+    return tuple(hidden)
+
+
 def read_uid(screen, recognize, frame):
-    """``(digits, reason)`` on one frame: ``screen`` (actions.read_screen) the HUD and the full-frame OCR pass itself
-    positively reading at least MIN_LABELS distinct shortcut labels in place (move.read_rows' read_labels: a label
-    merely covered by a misread block does not count); then the UID read from its slot on ``frame`` at every scale in
-    SCALES (read_slot), each clean and all equal. Else (None, a fixed reason). ``recognize(node, override=None,
-    image=None)`` runs a node on ``frame``, or on ``image`` when one is given (runtime._recognizer_on,
-    probe.Recognizer.on_one_frame)."""
-    from android.move import MIN_LABELS, SCREEN_TEXT, read_rows
+    """``(digits, reason)`` on one frame: ``screen`` (actions.read_screen) the HUD and the HUD recognised by its pixels
+    on ``frame`` (hud_hidden empty); the full-frame OCR pass not showing a longer UID row (full_frame_veto); then the
+    UID read from its slot on ``frame`` at every scale in SCALES (read_slot), each clean and all equal. Else (None, a
+    fixed reason). ``recognize(node, override=None, image=None)`` runs a node on ``frame``, or on ``image`` when one is
+    given (runtime._recognizer_on, probe.Recognizer.on_one_frame)."""
+    from android.move import SCREEN_TEXT
     if screen is None or screen.kind != "hud":
         return None, "画面不是大世界"
+    if hud_hidden(frame):
+        return None, "大世界的界面没有完整露出（按图像认不出鸭子、小地图、跳跃键或快捷栏图标）"
     result = recognize(SCREEN_TEXT)
     if result is None:
         return None, "全画面文字识别没能完成"
-    if len(read_rows(result).read_labels) < MIN_LABELS:
-        return None, "全画面文字里没有在原位读到大世界的快捷栏"
     veto = full_frame_veto(result)
     if veto:
         return None, veto
@@ -341,6 +362,10 @@ def identify(rt):
     return Binding(account_key(seen), frames[-1])
 
 
+ANOTHER_ACCOUNT = "现在登录的不是开始时认出的那个游戏账号"
+CONFIRM_FOCUS = "确认游戏账号时焦点变了"
+
+
 def confirm_frame(rt, binding, frame) -> Binding:
     """A Binding renewed on ``frame`` (a capture of the HUD, focus mark checked after the OCR) when it reads the UID
     of ``binding`` once; Unidentified otherwise ("another account" included)."""
@@ -350,21 +375,34 @@ def confirm_frame(rt, binding, frame) -> Binding:
     pages.refuse_duplicate_login(screen, frame)  # the 「重复登录提醒」 stops the task, not only the account check
     digits, reason = read_uid(screen, recognize, frame)
     if not rt._frame_still_valid(frame):
-        raise Unidentified("确认游戏账号时焦点变了", [frame])
+        raise Unidentified(CONFIRM_FOCUS, [frame])
     if digits is None:
         raise Unidentified(reason, [frame])
     if account_key(digits) != binding.key:
-        raise Unidentified("现在登录的不是开始时认出的那个游戏账号", [frame])
+        raise Unidentified(ANOTHER_ACCOUNT, [frame])
     return Binding(binding.key, frame)
 
 
 def confirm(rt, binding):
-    """The account of ``binding`` confirmed on one fresh HUD capture right before its record decides something
-    (confirm_frame). None when the run stopped."""
-    frame = rt._fresh_device_frame()
-    if frame is None:
-        return None
-    return confirm_frame(rt, binding, frame)
+    """The account of ``binding`` confirmed on a fresh HUD capture right before its record decides something
+    (confirm_frame): the first frame that reads the UID cleanly decides, among at most CAPTURES fresh frames
+    READ_GAP_S apart (nothing sent); a frame that cannot be read (not the HUD, the HUD not exposed, the UID unclear)
+    is skipped. Another account read cleanly, a focus change or the 「重复登录提醒」 refuses at once. None when the run
+    stopped; Unidentified when no frame could be read."""
+    error = None
+    for index in range(CAPTURES):
+        if index and not rt.pause(READ_GAP_S):
+            return None
+        frame = rt._fresh_device_frame()
+        if frame is None:
+            return None
+        try:
+            return confirm_frame(rt, binding, frame)
+        except Unidentified as refused:
+            if str(refused) in (ANOTHER_ACCOUNT, CONFIRM_FOCUS):
+                raise
+            error = refused
+    raise error
 
 
 # Text that may be a UID, masked in what Android writes or shows (scrub): a UID label (UID_PREFIX, or UID / LID with

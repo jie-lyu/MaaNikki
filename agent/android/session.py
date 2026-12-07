@@ -30,7 +30,7 @@ import traceback
 from uuid import uuid4
 from weakref import WeakSet
 
-from diagnostics import FailureEvidence, brief, save_image
+from diagnostics import FailureEvidence, brief, diagnostic_image, save_image
 from file_io import write_json
 from game_view import GameFrameSizeError, require_game_frame
 from navigation.models import GameWindowClosed, NavigationError
@@ -95,19 +95,29 @@ MENU_UID_ROI = (900, 290, 280, 45)  # x, y, w, h on the 1280x720 reference frame
 MASK_REFERENCE = (1280, 720)
 
 
-def masked_frame(frame):
-    """A copy of ``frame`` with MENU_UID_ROI blacked out (scaled like upstream's corner mask: by the shorter reference
-    axis, here from the top-left); ``frame`` itself is not changed. Frames without pixels are returned as they are."""
+def menu_box(frame):
+    """MENU_UID_ROI on ``frame`` as [x, y, w, h] in its pixels (scaled like upstream's corner mask: by the shorter
+    reference axis, here from the top-left); None for a frame without pixels or when nothing of it falls inside."""
     if frame is None or not getattr(frame, "size", 0) or getattr(frame, "ndim", 0) < 2:
-        return frame
+        return None
     height, width = frame.shape[:2]
     scale = min(width / MASK_REFERENCE[0], height / MASK_REFERENCE[1])
     x, y, w, h = MENU_UID_ROI
     left, top = max(0, round(x * scale)), max(0, round(y * scale))
     right, bottom = min(width, round((x + w) * scale)), min(height, round((y + h) * scale))
+    return [left, top, right - left, bottom - top] if right > left and bottom > top else None
+
+
+def masked_frame(frame):
+    """A copy of ``frame`` with MENU_UID_ROI blacked out (menu_box); ``frame`` itself is not changed. Frames without
+    pixels are returned as they are."""
+    if frame is None or not getattr(frame, "size", 0) or getattr(frame, "ndim", 0) < 2:
+        return frame
     image = frame.copy()
-    if right > left and bottom > top:
-        image[top:bottom, left:right] = 0
+    box = menu_box(frame)
+    if box:
+        left, top, w, h = box
+        image[top:top + h, left:left + w] = 0
     return image
 
 
@@ -175,9 +185,14 @@ class AndroidEvidence(FailureEvidence):
                 if frame is not None and getattr(frame, "size", 0):
                     height, width = frame.shape[:2]
                     record["frame_size"] = [width, height]
-                    path = save_image(folder / (stem + ".jpg"), masked_frame(frame))
+                    # Both UID places blacked out, and both recorded as applied (until 2026-12-07 the record named
+                    # upstream's corner mask but listed only the menu panel's box): the HUD's bottom-left corner by
+                    # upstream's image policy (diagnostic_image), the 美鸭梨 menu's profile panel (masked_frame).
+                    image, corner = diagnostic_image(masked_frame(frame))
+                    path = save_image(folder / (stem + ".jpg"), image)  # (masks the corner again: no change)
                     record.update(image=EVIDENCE_DIR + "/" + path.name, image_status="saved",
-                                  masked=["uid_roi (resource/data/diagnostic_images.json)", list(MENU_UID_ROI)])
+                                  masked=["uid_roi (resource/data/diagnostic_images.json)", corner,
+                                          "menu profile panel (android.session.MENU_UID_ROI)", menu_box(frame)])
                 write_json(folder / (stem + ".json"), record)
                 self.saved += 1
                 self._last_saved = key
