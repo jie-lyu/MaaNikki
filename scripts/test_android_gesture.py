@@ -464,6 +464,24 @@ class JoystickTests(GestureTestCase):
             g.float_joystick(0, 1, 1.5, 3, start_at_s=.11)
         g.check_gesture(g.float_joystick(0, 1, 1.5, 3, start_at_s=.12))
 
+    def test_the_dev_over_travel_ends_the_ramp_beyond_the_ring(self):
+        # experiment O (walking lead 39): the same S ramp to reach x the radius; product callers keep reach 1
+        over = g.joystick(270, 1, 1.0, reach=1.8)
+        moves = [s for s in over.steps if s.kind == "move"]
+        self.assertEqual(moves[-1].point, (212, 572 - round(1.8 * 73)))
+        self.assertEqual([s.point[1] for s in moves], [round(572 - 1.8 * 73 * k / 8) for k in range(1, 9)])
+        self.assertEqual([round(s.at, 3) for s in moves], [.015 * k for k in range(1, 9)])
+        self.assertEqual(g.joystick(270, 1, 1.0).steps, g.joystick(270, 1, 1.0, reach=1.0).steps)
+        flight = g.float_joystick(270, 1, 2.0, 3, reach=1.8)
+        self.assertEqual([s for s in flight.steps if s.kind == "move"], moves)
+        g.check_gesture(flight)
+        for reach in (0.9, 2.1, float("nan")):
+            with self.subTest(reach=reach), self.assertRaises(UnsupportedInput):
+                g.joystick(270, 1, 1.0, reach=reach)
+        g.check_gesture(g.joystick(90, 1, 1.0, reach=2.0))  # 146 px down from y 572: y 718, still on the frame
+        with self.assertRaises(UnsupportedInput):  # a point off the frame is refused as ever
+            g.check_gesture(g.joystick(90, 1, 1.0, g.Layout(joystick=(212, 650)), reach=2.0))
+
     def test_camera_drag_is_the_confirmed_swipe_capped_and_needs_a_frame(self):
         rt = self.runtime()
         with android_run():

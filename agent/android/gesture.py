@@ -93,6 +93,10 @@ RAMP_STEP_S = 0.015
 MAX_DWELL_S = 0.2
 MAX_RAMP_MOVES = 10
 MAX_RAMP_STEP_S = 0.05
+# The dev walk probe's over-travel experiment (walking lead 39, orchestrator 12-07 20:1x, experiment O): the ramp's end
+# beyond the ring, at ``reach`` x the magnitude's radius (product callers keep 1.0). Every point stays inside the frame
+# (check_gesture).
+MAX_REACH = 2.0
 JUMP_TAP_S = 0.08
 
 # The float's presses of the jump button, (down, up) after the first press, as upstream's Motion sends them
@@ -252,12 +256,12 @@ def float_shape(steps) -> None:
 
 
 def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = DEFAULT_LAYOUT, *,
-             dwell_s=0.0, ramp_moves=RAMP_MOVES, ramp_step_s=RAMP_STEP_S) -> Gesture:
+             dwell_s=0.0, ramp_moves=RAMP_MOVES, ramp_step_s=RAMP_STEP_S, reach=1.0) -> Gesture:
     """One movement step: the joystick (contact 0) down at its centre, held still ``dwell_s``, pushed to
     ``magnitude`` (0–1 of the ring) at ``angle_deg`` in screen terms (0 right, 90 down, 270 up, the way measure.py
     measured it) in ``ramp_moves`` moves ``ramp_step_s`` apart, held, and lifted ``duration_s`` after the down; with
     ``jump_at_s``, the jump button tapped on contact 1 that long after the down (after the ramp)."""
-    for value in (angle_deg, magnitude, duration_s, dwell_s, ramp_step_s) + (
+    for value in (angle_deg, magnitude, duration_s, dwell_s, ramp_step_s, reach) + (
             () if jump_at_s is None else (jump_at_s,)):
         if type(value) not in (int, float) or not math.isfinite(value):
             _refuse("的参数无效")
@@ -266,12 +270,15 @@ def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = 
     if not 0 <= dwell_s <= MAX_DWELL_S or type(ramp_moves) is not int or not 1 <= ramp_moves <= MAX_RAMP_MOVES \
             or not 0 < ramp_step_s <= MAX_RAMP_STEP_S:
         _refuse("的摇杆起步参数无效")
+    if not 1.0 <= reach <= MAX_REACH:
+        _refuse(f"的摇杆超出量 {reach} 不在 1–{MAX_REACH} 之内")
     ramp = dwell_s + ramp_moves * ramp_step_s
     if duration_s <= ramp:
         _refuse(f"的时长 {duration_s} 秒比推摇杆的 {ramp:.3f} 秒还短")
     cx, cy = layout.joystick
     angle = math.radians(angle_deg)
-    tx, ty = cx + magnitude * layout.ring * math.cos(angle), cy + magnitude * layout.ring * math.sin(angle)
+    radius = magnitude * reach * layout.ring
+    tx, ty = cx + radius * math.cos(angle), cy + radius * math.sin(angle)
     steps = [Step(0.0, "down", 0, (cx, cy))]
     steps += [Step(round(dwell_s + k * ramp_step_s, 6), "move", 0, (round(cx + (tx - cx) * k / ramp_moves),
                                                                      round(cy + (ty - cy) * k / ramp_moves)))
@@ -286,7 +293,7 @@ def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = 
 
 
 def float_joystick(angle_deg, magnitude, duration_s, presses=2, start_at_s=FLOAT_AT_S,
-                   layout: Layout = DEFAULT_LAYOUT) -> Gesture:
+                   layout: Layout = DEFAULT_LAYOUT, *, reach=1.0) -> Gesture:
     """The float jump: joystick() without its single tap, with FLOAT_PRESSES[``presses``] (2 or 3) on the jump button,
     the first press ``start_at_s`` after the joystick's down (after the ramp), the last lifted before the joystick
     is (by at least JUMP_TAP_S, as the single hop)."""
@@ -295,7 +302,7 @@ def float_joystick(angle_deg, magnitude, duration_s, presses=2, start_at_s=FLOAT
             _refuse("的参数无效")
     if presses not in FLOAT_PRESSES or type(presses) is not int:
         _refuse(f"的漂浮跳按键次数 {presses!r} 只能是 2 或 3")
-    base = joystick(angle_deg, magnitude, duration_s, None, layout)
+    base = joystick(angle_deg, magnitude, duration_s, None, layout, reach=reach)
     ramp = RAMP_MOVES * RAMP_STEP_S
     end = start_at_s + FLOAT_PRESSES[presses][-1][1]
     if not (ramp <= start_at_s and end + JUMP_TAP_S <= duration_s):
@@ -572,11 +579,11 @@ def joystick_step(rt, frame, angle_deg, magnitude, duration_s, jump_at_s=None, l
 
 
 def float_step(rt, frame, angle_deg, magnitude, duration_s, presses, start_at_s=FLOAT_AT_S,
-               layout: Layout = DEFAULT_LAYOUT, *, not_after):
+               layout: Layout = DEFAULT_LAYOUT, *, not_after, reach=1.0):
     """One float jump decided on ``frame`` (Runtime.gesture's rules, ``not_after`` as in joystick_step); see
     float_joystick(). True when it ran whole and its lift was confirmed; GestureMistimed when a press missed its
     timing (lifted early, confirmed)."""
-    return rt.gesture(float_joystick(angle_deg, magnitude, duration_s, presses, start_at_s, layout),
+    return rt.gesture(float_joystick(angle_deg, magnitude, duration_s, presses, start_at_s, layout, reach=reach),
                       source_frame=frame, not_after=not_after)
 
 

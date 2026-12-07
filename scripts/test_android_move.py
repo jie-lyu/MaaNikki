@@ -2876,6 +2876,10 @@ class DevEntryTests(unittest.TestCase):
         self.assertEqual((Params({**good, "float": 2}).float, Params({**good, "float": 3}).float), (2, 3))
         self.assertEqual((Params(good).float_at, Params(good).observe), (0.35, 6.0))
         self.assertEqual(Params({**good, "float_at": 1.1}).float_at, 1.1)  # a run-up before the first press
+        self.assertEqual((Params({**good, "float": 3}).reach, Params({**good, "float": 3, "reach": 1.8}).reach), (1.0, 1.8))
+        for change in ({"reach": 1.5}, {"float": 3, "reach": 0.9}, {"float": 3, "reach": 1.9}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                Params({**good, **change})
         self.assertIsNone(Params({**good, "float": 3}).hold)
         self.assertEqual(Params({**good, "float": 3, "hold": 4.5}).hold, 4.5)  # up to the float's own cap
         for change in ({"float": 1}, {"float": 4}, {"float": "2"}, {"float": True}, {"float": 2.0},
@@ -2957,7 +2961,7 @@ class DevEntryTests(unittest.TestCase):
             self.assertEqual(caught.exception.result.outcome, "float_sent")
             sent.assert_called_once()
             self.assertEqual(sent.call_args.args[1:7], (frame, 214.0, 1.0, 1.3, 3, 0.2))
-            self.assertEqual(sent.call_args.kwargs, {"not_after": 99.0})
+            self.assertEqual(sent.call_args.kwargs, {"not_after": 99.0, "reach": 1.0})
             lines = [json.loads(line) for line in (Path(folder) / "walk.jsonl").read_text(encoding="utf-8").splitlines()]
             kinds = [line["kind"] for line in lines]
             self.assertEqual(kinds[:2], ["float", "float_result"])

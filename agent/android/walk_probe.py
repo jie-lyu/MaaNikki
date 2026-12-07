@@ -87,6 +87,11 @@ class Params:
         # magnitude: the joystick's deflection during a measured float (orchestrator 12-07 14:3x: half-push floats at
         # 0.5 and 0.3 next to full ones, to see whether a partial push shortens the float predictably)
         self.magnitude = number("magnitude", 1.0, 0.2, 1.0)
+        # reach: the float's ramp ends beyond the ring at reach x its radius (walking lead 39, experiment O: does the
+        # game take the stick's origin somewhere along the ramp? an over-travelled end keeps full deflection then)
+        self.reach = number("reach", 1.0, 1.0, 1.8)
+        if options.get("reach") is not None and self.float is None:
+            raise ValueError("走路探针的参数 reach 只能和 float 一起用")
         if options.get("magnitude") is not None and self.float is None:
             raise ValueError("走路探针的参数 magnitude 只能和 float 一起用")
         # arms (walking lead 38, the H6 joystick experiment, orchestrator 12-07 17:1x): up to three joystick lead-ins
@@ -209,10 +214,10 @@ class FloatIo(DiagnosticIo):
     frame, records the host's step timings (gesture.LAST_TIMINGS), then only captures frames for ``observe`` s (each
     saved UID-masked with its time; no recognition, no decision) and ends the walk. Nothing else is ever sent."""
 
-    def __init__(self, rt, folder, presses, float_at, observe, hold=None, magnitude=1.0):
+    def __init__(self, rt, folder, presses, float_at, observe, hold=None, magnitude=1.0, reach=1.0):
         super().__init__(rt, folder)
         self.presses, self.float_at, self.observe_s, self.hold = presses, float_at, observe, hold
-        self.magnitude = magnitude
+        self.magnitude, self.reach = magnitude, reach
         self.last, self.sent = None, False
 
     def observe(self):
@@ -235,11 +240,11 @@ class FloatIo(DiagnosticIo):
                                              "（目标再远一点），什么都没有发。"))
         self.sent = True
         self.record("float", {"angle": round(angle, 1), "seconds": round(seconds, 3), "presses": self.presses,
-                              "float_at": self.float_at, "magnitude": self.magnitude}, None)
+                              "float_at": self.float_at, "magnitude": self.magnitude, "reach": self.reach}, None)
         mistimed = None
         try:
             done = gesture.float_step(self.rt, frame, angle, self.magnitude, seconds, self.presses, self.float_at,
-                                      not_after=not_after)
+                                      not_after=not_after, reach=self.reach)
         except gesture.GestureMistimed as error:
             done, mistimed = True, str(error)
         self.record("float_result", {"confirmed": bool(done), "mistimed": mistimed,
@@ -283,11 +288,12 @@ def run(rt, options: dict) -> bool:
         io = ArmIo(rt, folder, params.arms, by_leg=params.far is not None)
     else:
         io = DiagnosticIo(rt, folder) if params.float is None else \
-            FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold, params.magnitude)
+            FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold, params.magnitude,
+                    params.reach)
     io.record("start", {"map": params.map, "hint": params.hint, "target": params.target, "timeout": params.timeout,
                         "leash": params.leash, "radius": params.radius, "jump": params.jump, "float": params.float,
                         "float_at": params.float_at, "observe": params.observe, "hold": params.hold,
-                        "via": params.via, "magnitude": params.magnitude, "arms": params.arms,
+                        "via": params.via, "magnitude": params.magnitude, "reach": params.reach, "arms": params.arms,
                         **({"back": params.back, "legs": params.legs, "far": params.far, "pause": params.pause}
                            if params.arms else {})}, None)
     jumps = params.jump is not None
