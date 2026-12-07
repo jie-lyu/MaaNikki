@@ -14,7 +14,8 @@ leash, radius, and jump ("single": the target is a single-hop jump point, so the
 button once, move.JUMP_AT_S into the hold; for measuring the hop on open ground, P7 walk phase 2 step 4), and via
 [x, y] (lead 36: a route-style float, the walker's own float step: the walk goes to ``via`` by normal steps, then
 ``target`` is a float point, reached by ONE float step from the model, the landing recognised and checked, the
-remainder walked; move.float_plan refuses before anything when the segment does not fit). Every step's frame and numbers go to DATA_ROOT/logs/android/android_walk/<time>/ (walk.jsonl; the
+remainder walked; move.float_plan refuses before anything when the segment does not fit), and arms (lead 38: the joystick
+lead-in experiment, ArmIo, back and forth between ``target`` and ``back``). Every step's frame and numbers go to DATA_ROOT/logs/android/android_walk/<time>/ (walk.jsonl; the
 frames with both UIDs masked, android.session.masked_frame); failure scenes go to logs/android/on_error as usual.
 """
 from __future__ import annotations
@@ -31,6 +32,9 @@ KIND = "android_walk_probe"
 MAX_TIMEOUT_S = 120.0
 MAX_LEASH_U = 20.0
 MAX_OBSERVE_S = 10.0  # the float mode's frames-only time after its one gesture
+MAX_LEGS = 16  # the arms mode's legs between target and back
+ARM_MIN_U = 2.0  # a step expected to cover at least this is counted (and takes the next arm in turn)
+ARM_MAX_LOAD = 9.0  # the arms mode refuses a step while the host's 1-minute load is at or above this
 RADIUS_RANGE = (0.5, 3.0)
 
 
@@ -81,6 +85,27 @@ class Params:
         self.magnitude = number("magnitude", 1.0, 0.2, 1.0)
         if options.get("magnitude") is not None and self.float is None:
             raise ValueError("走路探针的参数 magnitude 只能和 float 一起用")
+        # arms (walking lead 38, the H6 joystick experiment, orchestrator 12-07 17:1x): up to three joystick lead-ins
+        # [dwell ms, ramp moves, ms between moves], used in turn by the walk's counted steps (expected >= ARM_MIN_U);
+        # the walk goes back and forth between ``target`` and ``back`` for ``legs`` legs. Shorter steps use the first.
+        self.arms = None
+        if options.get("arms") is not None:
+            arms = options["arms"]
+            if not isinstance(arms, (list, tuple)) or not 1 <= len(arms) <= 3 or any(
+                    not isinstance(a, (list, tuple)) or len(a) != 3 or any(type(v) is not int for v in a)
+                    or not (0 <= a[0] <= 200 and 1 <= a[1] <= 10 and 1 <= a[2] <= 50) for a in arms):
+                raise ValueError("走路探针的参数 arms 必须是 1–3 组 [停留毫秒 0–200, 移动次数 1–10, 间隔毫秒 1–50]")
+            self.arms = [tuple(a) for a in arms]
+            if self.float is not None or self.jump is not None or options.get("via") is not None:
+                raise ValueError("走路探针的参数 arms 不能和 float、jump、via 一起用")
+            self.back = point("back")
+            self.legs = options.get("legs", 2)
+            if type(self.legs) is not int or not 1 <= self.legs <= MAX_LEGS:
+                raise ValueError(f"走路探针的参数 legs 必须是 1–{MAX_LEGS} 的整数")
+            if math.dist(self.hint, self.back) > self.leash:
+                raise ValueError("走路探针的折返点 back 超出了允许的范围（leash）")
+        elif options.get("back") is not None or options.get("legs") is not None:
+            raise ValueError("走路探针的参数 back、legs 只能和 arms 一起用")
         # via: the take-off point of one route-style float to ``target`` (the walker's float step, move.Walker._float)
         self.via = point("via") if options.get("via") is not None else None
         if self.via is not None:
@@ -111,6 +136,43 @@ class DiagnosticIo(RuntimeIo):
         with (self.folder / "walk.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
         return path
+
+
+class ArmIo(DiagnosticIo):
+    """The arms mode (Params.arms): every step is the walker's own, decided as always; a counted step (expected at
+    least ARM_MIN_U) takes the next arm's joystick lead-in in turn (A, B, A, B...), a shorter one the first arm's.
+    The lead-in is added on top of the walker's seconds (the stick is deflected as long as in the plain gesture), the
+    whole within move.MAX_STEP_S. Each step's arm, the host's 1-minute load and the host's step timings
+    (gesture.LAST_TIMINGS) are recorded; at a load of ARM_MAX_LOAD or more the walk stops before the step."""
+
+    def __init__(self, rt, folder, arms):
+        super().__init__(rt, folder)
+        self.arms, self.turn = arms, 0
+
+    def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
+        import os
+        from android import gesture
+        from android.move import MAX_STEP_S, Halt, WalkResult, expected_distance
+        load = os.getloadavg()[0]
+        if jump_at is not None:
+            raise Halt(WalkResult("refused", "摇杆实验：这一步要跳，实验里不跳，什么都没有发。"))
+        if load >= ARM_MAX_LOAD:
+            raise Halt(WalkResult("load", f"摇杆实验：主机 1 分钟负载 {load:.2f}，不低于 {ARM_MAX_LOAD}，什么都没有发。"))
+        counted = expected_distance(seconds) >= ARM_MIN_U
+        index = self.turn % len(self.arms) if counted else 0
+        dwell_ms, moves, gap_ms = self.arms[index]
+        extra = dwell_ms / 1000 + moves * gap_ms / 1000 - gesture.RAMP_MOVES * gesture.RAMP_STEP_S
+        sent_s = round(min(MAX_STEP_S, seconds + max(0.0, extra)), 3)
+        self.record("arm", {"arm": index, "lead_in": [dwell_ms, moves, gap_ms], "counted": counted,
+                            "seconds": round(seconds, 3), "sent_seconds": sent_s, "angle": round(angle, 1),
+                            "load1": round(load, 2)}, None)
+        done = gesture.joystick_step(self.rt, frame, angle, 1.0, sent_s, None, not_after=not_after,
+                                     dwell_s=dwell_ms / 1000, ramp_moves=moves, ramp_step_s=gap_ms / 1000)
+        self.record("arm_result", {"arm": index, "confirmed": bool(done), "timings": list(gesture.LAST_TIMINGS)},
+                    None)
+        if counted:
+            self.turn += 1
+        return bool(done)
 
 
 class FloatSent(Exception):
@@ -194,18 +256,24 @@ def run(rt, options: dict) -> bool:
         rt.log(f"{error}，没有执行。")
         return False
     folder = android_output_dir("android_walk", datetime.now().strftime("%Y%m%d-%H%M%S"))
-    io = DiagnosticIo(rt, folder) if params.float is None else \
-        FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold, params.magnitude)
+    if params.arms is not None:
+        io = ArmIo(rt, folder, params.arms)
+    else:
+        io = DiagnosticIo(rt, folder) if params.float is None else \
+            FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold, params.magnitude)
     io.record("start", {"map": params.map, "hint": params.hint, "target": params.target, "timeout": params.timeout,
                         "leash": params.leash, "radius": params.radius, "jump": params.jump, "float": params.float,
                         "float_at": params.float_at, "observe": params.observe, "hold": params.hold,
-                        "via": params.via, "magnitude": params.magnitude}, None)
+                        "via": params.via, "magnitude": params.magnitude, "arms": params.arms,
+                        **({"back": params.back, "legs": params.legs} if params.arms else {})}, None)
     jumps = params.jump is not None
     floats = params.via is not None
     walker = Walker(io, MinimapReader(params.map), leash=(*params.hint, params.leash), map_id=params.map,
                     allow_jump=jumps or floats, allow_float=floats)
     if floats:  # the take-off point, then the float point (as a route marks one)
         goals = [Goal(*params.via, params.radius), Goal(*params.target, params.radius, jump=True, jump_mode="float")]
+    elif params.arms is not None:  # back and forth: target, back, target, ... (``legs`` points)
+        goals = [Goal(*(params.target if leg % 2 == 0 else params.back), params.radius) for leg in range(params.legs)]
     else:
         goals = [Goal(*params.target, params.radius, jump=jumps, jump_mode=params.jump or "")]
     result = walker.walk(goals, params.hint, params.timeout)

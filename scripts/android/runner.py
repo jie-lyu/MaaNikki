@@ -164,10 +164,11 @@ DEV_ENTRIES_ENV = "MAANIKKI_ANDROID_DEV_ENTRIES"
 WALK_PROBE = "MaaNikki_AndroidWalkProbe"
 WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float, "leash": float, "radius": float,
                 "jump": ("single",), "float": int, "float_at": float, "observe": float, "hold": float,
-                "magnitude": float, "via": "point"}
+                "magnitude": float, "via": "point", "arms": "arms", "back": "point", "legs": int}
 # jump: the target is a single-hop point; float=2|3 (float_at, observe, hold, magnitude): the float measurements' one
 # float gesture, then frames only; via=X,Y: a route-style float from via to target by the walker's float step
-# (android.walk_probe)
+# (android.walk_probe); arms=D/M/G,D/M/G (dwell ms / ramp moves / ms between moves, up to three), back=X,Y, legs=N:
+# the joystick lead-in experiment, back and forth between target and back, counted steps taking the arms in turn
 # The 星海 crystal route (android.crystal_route): no options; it always walks xinghai_crystal_3.
 CRYSTAL_ROUTE = "MaaNikki_AndroidCrystalRoute"
 RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE)
@@ -207,6 +208,10 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
                 if value not in kind:
                     raise ValueError(value)
                 param[name] = value
+            elif kind == "arms":
+                param[name] = [[int(v) for v in arm.split("/")] for arm in value.split(",")]
+                if any(len(arm) != 3 for arm in param[name]):
+                    raise ValueError(value)
             elif kind == "point":
                 x, y = (float(v) for v in value.split(","))
                 if not (math.isfinite(x) and math.isfinite(y)):
@@ -218,7 +223,7 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
                     raise ValueError(value)
         except ValueError:
             form = ("、".join(kind) if isinstance(kind, tuple) else "X,Y（两个数，用英文逗号分开）" if kind == "point"
-                    else "一个数" if kind is float else "一个整数" if kind is int else "地图名")
+                    else "D/M/G,D/M/G（停留毫秒/移动次数/间隔毫秒，最多三组）" if kind == "arms" else "一个数" if kind is float else "一个整数" if kind is int else "地图名")
             raise RunnerError(f"选项 {name}={value!r} 无效，应为{form}") from None
     return [{entry: {"custom_action_param": param}}]
 

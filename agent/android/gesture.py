@@ -83,6 +83,11 @@ MISTIMED = "mistimed"  # a float press missed PRESS_TOLERANCE_S: every contact l
 # E, .build/android/phase-e-measure/measure.py), hold, up. The jump tap on contact 1 is held JUMP_TAP_S.
 RAMP_MOVES = 3
 RAMP_STEP_S = 0.015
+# The lead-in's bounds (joystick(): a still dwell after the down, then the ramp's moves), for the dev walk probe's
+# joystick experiment (walking lead 38, H6: does the game miss a stick whose down and moves land in one frame?).
+MAX_DWELL_S = 0.2
+MAX_RAMP_MOVES = 10
+MAX_RAMP_STEP_S = 0.05
 JUMP_TAP_S = 0.08
 
 # The float's presses of the jump button, (down, up) after the first press, as upstream's Motion sends them
@@ -241,25 +246,31 @@ def float_shape(steps) -> None:
             _refuse(f"的漂浮跳每次按住和每次间隔都至少 {floor} 秒")
 
 
-def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = DEFAULT_LAYOUT) -> Gesture:
-    """One movement step: the joystick (contact 0) down at its centre, pushed to ``magnitude`` (0–1 of the ring) at
-    ``angle_deg`` in screen terms (0 right, 90 down, 270 up, the way measure.py measured it), held, and lifted
-    ``duration_s`` after the down; with ``jump_at_s``, the jump button tapped on contact 1 that long after the down."""
-    for value in (angle_deg, magnitude, duration_s) + (() if jump_at_s is None else (jump_at_s,)):
+def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = DEFAULT_LAYOUT, *,
+             dwell_s=0.0, ramp_moves=RAMP_MOVES, ramp_step_s=RAMP_STEP_S) -> Gesture:
+    """One movement step: the joystick (contact 0) down at its centre, held still ``dwell_s``, pushed to
+    ``magnitude`` (0–1 of the ring) at ``angle_deg`` in screen terms (0 right, 90 down, 270 up, the way measure.py
+    measured it) in ``ramp_moves`` moves ``ramp_step_s`` apart, held, and lifted ``duration_s`` after the down; with
+    ``jump_at_s``, the jump button tapped on contact 1 that long after the down (after the ramp)."""
+    for value in (angle_deg, magnitude, duration_s, dwell_s, ramp_step_s) + (
+            () if jump_at_s is None else (jump_at_s,)):
         if type(value) not in (int, float) or not math.isfinite(value):
             _refuse("的参数无效")
     if not 0 < magnitude <= 1:
         _refuse(f"的摇杆幅度 {magnitude} 不在 0–1 之内")
-    ramp = RAMP_MOVES * RAMP_STEP_S
+    if not 0 <= dwell_s <= MAX_DWELL_S or type(ramp_moves) is not int or not 1 <= ramp_moves <= MAX_RAMP_MOVES \
+            or not 0 < ramp_step_s <= MAX_RAMP_STEP_S:
+        _refuse("的摇杆起步参数无效")
+    ramp = dwell_s + ramp_moves * ramp_step_s
     if duration_s <= ramp:
         _refuse(f"的时长 {duration_s} 秒比推摇杆的 {ramp:.3f} 秒还短")
     cx, cy = layout.joystick
     angle = math.radians(angle_deg)
     tx, ty = cx + magnitude * layout.ring * math.cos(angle), cy + magnitude * layout.ring * math.sin(angle)
     steps = [Step(0.0, "down", 0, (cx, cy))]
-    steps += [Step(k * RAMP_STEP_S, "move", 0, (round(cx + (tx - cx) * k / RAMP_MOVES),
-                                                 round(cy + (ty - cy) * k / RAMP_MOVES)))
-              for k in range(1, RAMP_MOVES + 1)]
+    steps += [Step(round(dwell_s + k * ramp_step_s, 6), "move", 0, (round(cx + (tx - cx) * k / ramp_moves),
+                                                                     round(cy + (ty - cy) * k / ramp_moves)))
+              for k in range(1, ramp_moves + 1)]
     if jump_at_s is not None:
         if not (ramp <= jump_at_s and jump_at_s + JUMP_TAP_S < duration_s):
             _refuse(f"的跳跃时间 {jump_at_s} 秒要在推完摇杆之后、抬起摇杆 {JUMP_TAP_S} 秒之前")
@@ -547,10 +558,11 @@ class GestureMistimed(Exception):
 
 
 def joystick_step(rt, frame, angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = DEFAULT_LAYOUT, *,
-                  not_after):
-    """One joystick movement step decided on ``frame`` (Runtime.gesture's rules); see joystick(). ``not_after``: the
-    deciding frame's expiry (time.monotonic); past it, right before contact-down, DecisionExpired and nothing sent."""
-    return rt.gesture(joystick(angle_deg, magnitude, duration_s, jump_at_s, layout), source_frame=frame,
+                  not_after, **lead_in):
+    """One joystick movement step decided on ``frame`` (Runtime.gesture's rules); see joystick() (``lead_in``: its
+    dwell_s, ramp_moves, ramp_step_s). ``not_after``: the deciding frame's expiry (time.monotonic); past it, right
+    before contact-down, DecisionExpired and nothing sent."""
+    return rt.gesture(joystick(angle_deg, magnitude, duration_s, jump_at_s, layout, **lead_in), source_frame=frame,
                       not_after=not_after)
 
 
