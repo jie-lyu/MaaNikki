@@ -1545,6 +1545,8 @@ class Teleport:
 # [37,632,236,19]), the progress 「16%」 [1189,627,48,26] at the bottom right and a large glyph above it (「2」
 # [1190,549,43,61]). The tip's words are not instructions (it holds 采集); recognised by place: every row in one of
 # these zones, the percentage present.
+# 12-07 12:32 (the arrival on 无界枢纽 from 西西亚城): the UID label read in its slot too (「UID …」 [0,698,89,19]); one
+# such row is allowed (loading_screen), its text never logged here.
 # x0, y0, x1, y1: a tip row lies inside entirely (12-06 00:24: a tip headed 「旅者」 [34,579,50,31] over its two lines)
 LOADING_TIP_ZONE = (20, 570, 660, 670)
 LOADING_PERCENT_ZONE = (1150, 600, 1275, 670)
@@ -1587,10 +1589,14 @@ def loading_screen(rows) -> bool:
 
     def glyph(text, box):
         return bool(LOADING_GLYPH.fullmatch(text.strip())) and inside(box, LOADING_GLYPH_ZONE)
+    def uid(text, box):  # the UID label in its slot (12-07 12:32, the arrival on 无界枢纽 from 西西亚城)
+        from android.account import in_slot
+        from android.move import UID_FORM
+        return len(box) == 4 and bool(UID_FORM.fullmatch(text.strip())) and in_slot(box)
     marks = [(text, box) for text, box in rows if percent(text, box) or glyph(text, box)]
-    if not marks or sum(percent(*row) for row in marks) > 1:
+    if not marks or sum(percent(*row) for row in marks) > 1 or sum(uid(*row) for row in rows) > 1:
         return False
-    return all(inside(box, LOADING_TIP_ZONE) or (text, box) in marks for text, box in rows)
+    return all(inside(box, LOADING_TIP_ZONE) or (text, box) in marks or uid(text, box) for text, box in rows)
 
 
 def transition_text(recognize) -> str:

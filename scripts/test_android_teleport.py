@@ -647,6 +647,16 @@ class LoadingScreenTests(unittest.TestCase):
                   ("审视，也是对未来的探索。", [37, 632, 203, 19]))
         self.assertEqual(self.text(*headed, ("8", [1190, 549, 43, 62]), ("0%", [1194, 627, 38, 26])), "none")
         self.assertEqual(self.text(("旅者", [34, 540, 50, 31]), *headed[1:], ("0%", [1194, 627, 38, 26])), "prompt")
+        # 12-07 12:32, the arrival on 无界枢纽 from 西西亚城: the UID label read in its slot as well
+        uid = ("UID 123456789", [0, 698, 89, 19])
+        city = (("旅者", [36, 582, 46, 26]), ("「星之海」与你的命运像花藤般紧紧缠绕在一起......你注定要获得", [37, 607, 509, 24]),
+                ("它,在某个过去、现在或者未来。", [36, 631, 257, 22]))
+        self.assertEqual(self.text(uid, *city, ("2", [1190, 549, 42, 62]), ("0%", [1193, 627, 39, 26])), "none")
+        self.assertEqual(self.text(uid, uid, *city, ("0%", [1193, 627, 39, 26])), "prompt")  # two UID rows
+        self.assertEqual(self.text(("UID 123456789", [300, 698, 89, 19]), *city, ("0%", [1193, 627, 39, 26])),
+                         "prompt")  # out of its slot
+        self.assertEqual(self.text(("跳过", [0, 698, 40, 19]), *city, ("0%", [1193, 627, 39, 26])), "prompt")
+        self.assertEqual(self.text(uid, *city), "prompt")  # the UID alone is no loading mark
         for glyph in ("8", "B", "日", "8B"):  # the large glyph as OCR may read it
             with self.subTest(glyph=glyph):
                 self.assertEqual(self.text(*headed, (glyph, [1190, 549, 43, 62])), "none")
