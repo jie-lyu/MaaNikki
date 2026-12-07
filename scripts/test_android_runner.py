@@ -163,10 +163,10 @@ class RunnerTests(unittest.TestCase):
         param = runner.dev_override(runner.WALK_PROBE, {"hint": "1,2", "target": "3,4", "jump": "single"})
         self.assertEqual(param[0][runner.WALK_PROBE]["custom_action_param"]["jump"], "single")
         param = runner.dev_override(runner.WALK_PROBE, {"hint": "1,2", "target": "3,4", "float": "3",
-                                                        "float_at": "0.2", "observe": "8"})
+                                                        "float_at": "0.2", "observe": "8", "hold": "3"})
         self.assertEqual({k: param[0][runner.WALK_PROBE]["custom_action_param"][k] for k in ("float", "float_at",
-                                                                                            "observe")},
-                         {"float": 3, "float_at": 0.2, "observe": 8.0})
+                                                                                            "observe", "hold")},
+                         {"float": 3, "float_at": 0.2, "observe": 8.0, "hold": 3.0})
         look = runner.dev_override(runner.CRYSTAL_ROUTE, {"look": "星梦群屿·主岛"})[0][runner.CRYSTAL_ROUTE]
         self.assertEqual(look["custom_action_param"], {"kind": "android_crystal_route", "look": "星梦群屿·主岛"})
         for mode in ("look", "collect", "walk"):

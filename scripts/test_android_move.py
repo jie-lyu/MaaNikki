@@ -2437,19 +2437,22 @@ class DevEntryTests(unittest.TestCase):
         self.assertIsNone(Params(good).float)
         self.assertEqual((Params({**good, "float": 2}).float, Params({**good, "float": 3}).float), (2, 3))
         self.assertEqual((Params(good).float_at, Params(good).observe), (0.35, 6.0))
+        self.assertIsNone(Params({**good, "float": 3}).hold)
+        self.assertEqual(Params({**good, "float": 3, "hold": 4.5}).hold, 4.5)  # up to the float's own cap
         for change in ({"float": 1}, {"float": 4}, {"float": "2"}, {"float": True}, {"float": 2.0},
                        {"float": 2, "jump": "single"}, {"float": 2, "float_at": 0.01}, {"float": 2, "float_at": 0.9},
-                       {"float": 2, "observe": 11}, {"float": 2, "observe": 0.5}):
+                       {"float": 2, "observe": 11}, {"float": 2, "observe": 0.5}, {"hold": 3.0},
+                       {"float": 3, "hold": 0.5}, {"float": 3, "hold": 4.6}, {"float": 3, "hold": "3"}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 Params({**good, **change})
 
-    def float_io(self, folder, presses=2, float_at=0.35, sends=(True,), prompts=(), fragments=()):
+    def float_io(self, folder, presses=2, float_at=0.35, sends=(True,), prompts=(), fragments=(), hold=None):
         import numpy as np
         from types import SimpleNamespace
         from android import walk_probe
         frame = np.zeros((720, 1280, 3), np.uint8)
         rt = SimpleNamespace(_fresh_device_frame=lambda: np.zeros((720, 1280, 3), np.uint8), stopped=False)
-        io = walk_probe.FloatIo(rt, Path(folder), presses, float_at, 0.05)
+        io = walk_probe.FloatIo(rt, Path(folder), presses, float_at, 0.05, hold)
         io.last = move.Observation(frame, "hud", 0.0, prompts=tuple(prompts), fragments=tuple(fragments))
         io.stopped = lambda: False
         return io, frame
@@ -2475,6 +2478,15 @@ class DevEntryTests(unittest.TestCase):
             with self.assertRaises(move.Halt) as again:  # never a second gesture
                 io.step(frame, 214.0, 1.3, None, not_after=99.0)
             self.assertEqual(again.exception.result.outcome, "refused")
+
+    def test_the_float_mode_with_a_hold_sends_that_hold(self):
+        from unittest.mock import patch
+        from android import gesture
+        with tempfile.TemporaryDirectory() as folder:
+            io, frame = self.float_io(folder, presses=3, hold=3.0)
+            with patch.object(gesture, "float_step", return_value=True) as sent, self.assertRaises(move.Halt):
+                io.step(frame, 214.0, 1.3, None, not_after=99.0)
+            self.assertEqual(sent.call_args.args[1:7], (frame, 214.0, 1.0, 3.0, 3, 0.35))
 
     def test_the_float_mode_refuses_before_sending(self):
         from unittest.mock import patch

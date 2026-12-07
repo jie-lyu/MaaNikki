@@ -12,6 +12,7 @@ gesture is confirmed by its own final lift and never by an earlier one.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -1244,7 +1245,17 @@ class FloatTests(GestureTestCase):
         self.assertEqual(two.steps[:4], g.joystick(270, 1, 1.5).steps[:4])  # the joystick's own down and ramp
         self.assertEqual((two.steps[-1].kind, two.steps[-1].contact, two.steps[-1].at), ("up", 0, 1.5))
         self.assertEqual({s.point for s in three.steps if s.kind == "down" and s.contact == 1}, {(965, 537)})
-        self.assertEqual(g.FLOAT_MAX_S, g.GESTURE_MAX_S)  # the cap question is open: 1.5 s until decided
+        self.assertEqual((g.FLOAT_MAX_S, g.GESTURE_MAX_S), (4.5, 1.5))  # the float's own cap (decided 12-07 13:35)
+        self.assertEqual(g.cap_for(two), 4.5)
+        self.assertEqual(g.cap_for(g.joystick(270, 1, 1.5)), 1.5)  # every other walking step keeps 1.5 s
+        self.assertEqual(g.float_joystick(270, 1, 4.5, 3).duration, 4.5)
+        g.check_gesture(g.float_joystick(270, 1, 4.5, 3))
+        with self.assertRaisesRegex(UnsupportedInput, "超过上限 4.5 秒"):
+            g.check_gesture(g.float_joystick(270, 1, 4.6, 3))  # beyond the float's cap
+        plain = g.joystick(270, 1, 1.5).steps
+        long_hold = g.Gesture(g.JOYSTICK, plain[:-1] + (replace(plain[-1], at=2.0),))
+        with self.assertRaisesRegex(UnsupportedInput, "超过上限 1.5 秒"):
+            g.check_gesture(long_hold)  # a long hold that is not a float keeps the 1.5 s cap
         rt = self.runtime()
         with android_run():
             self.assertTrue(g.float_step(rt, self.frame, 270, 1, 1.5, 3, not_after=LATER))
@@ -1290,7 +1301,7 @@ class FloatTests(GestureTestCase):
                                 g.Step(.4, "up", 1), *press(.6), u0),
             "contact 0 lifted between presses": (d0, *press(.3), g.Step(.45, "up", 0),
                                                  g.Step(.5, "down", 0, (212, 572)), *press(.6), u0),
-            "over the cap": (d0, *press(.3), *press(.5), g.Step(1.51, "up", 0)),
+            "over the cap": (d0, *press(.3), *press(.5), g.Step(4.51, "up", 0)),  # the float's own cap, 4.5 s
         }
         for name, steps in refused.items():
             with self.subTest(name=name), android_run(), self.assertRaises(UnsupportedInput):

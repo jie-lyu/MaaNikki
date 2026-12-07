@@ -67,6 +67,12 @@ class Params:
             raise ValueError("走路探针的参数 float 和 jump 不能同时用")
         self.float_at = number("float_at", 0.35, 0.05, 0.6)
         self.observe = number("observe", 6.0, 1.0, MAX_OBSERVE_S)
+        # hold: the float gesture's length in seconds instead of the walker's step (the float model's measurements on
+        # flat ground, orchestrator 12-07 13:35: holds of about 2, 3 and 4 s), within the float's own cap
+        from android.gesture import FLOAT_MAX_S
+        self.hold = None if options.get("hold") is None else number("hold", None, 1.0, FLOAT_MAX_S)
+        if self.hold is not None and self.float is None:
+            raise ValueError("走路探针的参数 hold 只能和 float 一起用")
 
 
 class DiagnosticIo(RuntimeIo):
@@ -103,9 +109,9 @@ class FloatIo(DiagnosticIo):
     frame, records the host's step timings (gesture.LAST_TIMINGS), then only captures frames for ``observe`` s (each
     saved UID-masked with its time; no recognition, no decision) and ends the walk. Nothing else is ever sent."""
 
-    def __init__(self, rt, folder, presses, float_at, observe):
+    def __init__(self, rt, folder, presses, float_at, observe, hold=None):
         super().__init__(rt, folder)
-        self.presses, self.float_at, self.observe_s = presses, float_at, observe
+        self.presses, self.float_at, self.observe_s, self.hold = presses, float_at, observe, hold
         self.last, self.sent = None, False
 
     def observe(self):
@@ -121,6 +127,8 @@ class FloatIo(DiagnosticIo):
         if not all(controls_clear(extent, jump=True) for extent in obs.prompts) or not contacts_clear(obs, jump=True):
             raise Halt(WalkResult("screen", "漂浮跳测量：跳跃键上或旁边有提示或文字，什么都没有发。"))
         end = self.float_at + gesture.FLOAT_PRESSES[self.presses][-1][1] + gesture.JUMP_TAP_S
+        if self.hold is not None:
+            seconds = self.hold  # the measured hold (Params.hold), the direction still the walker's on this frame
         if seconds < end:
             raise Halt(WalkResult("refused", f"漂浮跳测量：这一步只有 {seconds:.2f} 秒，按完 {self.presses} 次要 {end:.2f} 秒"
                                              "（目标再远一点），什么都没有发。"))
@@ -171,10 +179,10 @@ def run(rt, options: dict) -> bool:
         return False
     folder = android_output_dir("android_walk", datetime.now().strftime("%Y%m%d-%H%M%S"))
     io = DiagnosticIo(rt, folder) if params.float is None else \
-        FloatIo(rt, folder, params.float, params.float_at, params.observe)
+        FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold)
     io.record("start", {"map": params.map, "hint": params.hint, "target": params.target, "timeout": params.timeout,
                         "leash": params.leash, "radius": params.radius, "jump": params.jump, "float": params.float,
-                        "float_at": params.float_at, "observe": params.observe}, None)
+                        "float_at": params.float_at, "observe": params.observe, "hold": params.hold}, None)
     jumps = params.jump is not None
     walker = Walker(io, MinimapReader(params.map), leash=(*params.hint, params.leash), map_id=params.map,
                     allow_jump=jumps)

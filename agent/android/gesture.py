@@ -49,9 +49,14 @@ JOYSTICK = "joystick"
 BELL_PRESS = "bell_press"
 BELL_PRESS_MAX_S = 4.5  # the 星海 bell is held about 4 s (PC: rt.hold("bell", 4)); its own, single exception
 FLOAT = "float_joystick"
-# The float gesture's cap: GESTURE_MAX_S until the orchestrator decides otherwise (the cap question, plan doc
-# «走路线：第二十四任»: a float across the longest gap of the crystal routes takes longer than 1.5 s).
-FLOAT_MAX_S = GESTURE_MAX_S
+# The float gesture's own cap (decided 2026-12-07 13:35 by the orchestrator, the maintainer having handed it the
+# decision: 「漂浮跳的手势上限你来定」): 4.5 s, the bell's number; every other walking step stays at GESTURE_MAX_S. Three
+# presses float for about 3 s and the character advances only while the joystick is held (about 4 u/s), so 1.5 s
+# covers 5-6 u where the routes' float segments have a median of 8.4 u and a maximum of 17.25 u. Conditions of the
+# decision (plan doc «走路线：第三十五任»): only a point upstream's route data marks as a float jump, the hold computed
+# per segment within the cap, the deciding frame a normal step's with the jump key's template, the stop path and the
+# overrun handling as for every gesture, airborne frames waited through and the landing recognised positively.
+FLOAT_MAX_S = 4.5
 # A down or move must complete within this of its scheduled time and before the cap; a lift within this past the
 # cap. Later, the gesture's timing is no longer what was decided: it is an overrun (only lifts are sent after it).
 OVERRUN_S = 0.3
