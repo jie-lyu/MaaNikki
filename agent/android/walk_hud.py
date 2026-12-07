@@ -12,7 +12,8 @@ channel minus min channel above TINT_SPREAD on at least TINT_MIN_PX mask pixels)
 at most TINT_THRESHOLD: a white veil over a coloured icon shows there first.
 
 Elements (ELEMENTS, x0, y0, x1, y1 on the 1280x720 frame, before PAD_PX): the duck, the three buttons right of the
-minimap, the jump key, the five shortcut icons, and the bell (only for a bell press: BELL). The minimap's own check is
+minimap (the second one, mapbtn_b, not required since 2026-12-07: it animates; see OPTIONAL), the jump key, the five
+shortcut icons, and the bell (only for a bell press: BELL). The minimap's own check is
 the cyan chevron at its pivot (android.minimap.chevron_at_pivot), outside this module. None of the boxes comes near
 either UID area (the HUD's bottom-left corner, the 美鸭梨 menu's profile panel; checked by the generator and the tests).
 
@@ -40,7 +41,14 @@ ELEMENTS = {
     "bell": (602, 599, 627, 628),
 }
 BELL = "bell"
-REQUIRED = tuple(name for name in ELEMENTS if name != BELL)  # every deciding frame; the bell only for its press
+# Not required: the bell (only for its press) and mapbtn_b, the second button right of the minimap (lead 34,
+# 2026-12-07): in the maintainer's preview run at 10:45 in the city it showed a blue glow ring and swayed and tilted
+# between captures of one scene (scores 9.6-27.9 on six frames, the other nine elements at most 6.2), beyond
+# SEARCH_PX. Over lead 28's 1892 recorded frames it never failed alone (where the other nine pass it scores at most
+# 9.54), and the synthetic layers refuse exactly as many frames without it; what is lost is a panel over that button
+# alone (risk 447). Its template stays for diagnostics (scores).
+OPTIONAL = (BELL, "mapbtn_b")
+REQUIRED = tuple(name for name in ELEMENTS if name not in OPTIONAL)  # every deciding frame; the bell only for its press
 PAD_PX = 4
 SEARCH_PX = 2
 THRESHOLD = 12.0

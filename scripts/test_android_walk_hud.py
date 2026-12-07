@@ -99,11 +99,29 @@ class TemplateTests(unittest.TestCase):
         for name, layer in layers.items():
             with self.subTest(layer=name):
                 self.assertNotEqual(walk_hud.missing(layer(frame)), ())
-        for name in walk_hud.ELEMENTS:  # an opaque panel over each element alone
+        for name in (*walk_hud.REQUIRED, walk_hud.BELL):  # an opaque panel over each required element alone
             x0, y0, x1, y1 = walk_hud.window(name)
             with self.subTest(panel=name):
                 covered = veil(frame, (x0 - 4, y0 - 4, x1 + 4, y1 + 4), (60, 60, 60), 1.0)
                 self.assertIn(name, walk_hud.missing(covered, bell=True))
+
+    def test_the_animated_second_minimap_button_is_not_required(self):
+        # lead 34, 2026-12-07: mapbtn_b glows and sways on some frames (the maintainer's 10:45 run); the other two
+        # buttons right of the minimap stay required, so a panel over the minimap-side column still refuses
+        self.assertEqual(walk_hud.OPTIONAL, (walk_hud.BELL, "mapbtn_b"))
+        self.assertNotIn("mapbtn_b", walk_hud.REQUIRED)
+        self.assertEqual(set(walk_hud.REQUIRED) | set(walk_hud.OPTIONAL), set(walk_hud.ELEMENTS))
+        self.assertIn("mapbtn_a", walk_hud.REQUIRED)
+        self.assertIn("mapbtn_c", walk_hud.REQUIRED)
+        frame = hud_frame()
+        x0, y0, x1, y1 = walk_hud.window("mapbtn_b")
+        swayed = frame.copy()
+        swayed[y0:y1, x0:x1] = np.roll(frame[y0:y1, x0:x1], 7, axis=1)  # the icon moved beyond SEARCH_PX
+        self.assertGreater(walk_hud.score(swayed, "mapbtn_b")[0], walk_hud.THRESHOLD)
+        self.assertEqual(walk_hud.missing(swayed), ())
+        column = veil(frame, (250, 13, 382, 143), (60, 60, 60), 1.0)  # a panel over the three buttons
+        self.assertTrue({"mapbtn_a", "mapbtn_c"} <= set(walk_hud.missing(column)))
+        self.assertIn("mapbtn_b", walk_hud.scores(frame, walk_hud.ELEMENTS))  # still scored for diagnostics
 
     def test_a_white_veil_over_a_tinted_button_is_caught_by_its_tint(self):
         frame = veil(hud_frame(), walk_hud.window("mapbtn_a"), (255, 255, 255), 0.2)
