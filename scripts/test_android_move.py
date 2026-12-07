@@ -2181,7 +2181,7 @@ class FloatStepTests(unittest.TestCase):
         self.assertEqual(result.outcome, "screen")
         self.assertIn("没有认出落地", result.message)
         self.assertEqual((len(io.floats), io.steps), (1, []))
-        for air, landed in ((move.FLOAT_LAND_WAIT_S - 0.6, True), (move.FLOAT_LAND_WAIT_S + 0.3, False)):
+        for air, landed in ((move.FLOAT_LAND_WAIT_S - 1.0, True), (move.FLOAT_LAND_WAIT_S + 0.3, False)):
             walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
             io.FLOAT_AIR_S = air  # counted from the lift, not from the first frame in the air
             with self.subTest(air=air):
@@ -2211,8 +2211,22 @@ class FloatStepTests(unittest.TestCase):
                 self.assertIn(words, result.message)
                 self.assertEqual((len(io.floats), io.steps), (1, []))
 
+    def test_a_landing_captured_after_the_wait_is_never_decided_on(self):
+        # Codex l36-r1 finding 1: the wait is one deadline from the lift, checked before every capture, not only on
+        # transitions: a clean frame after it (the first capture delayed, or after an airborne one) stops the walk
+        for delay, air in ((move.FLOAT_LAND_WAIT_S + 0.5, 0.0), (move.FLOAT_LAND_WAIT_S - 0.4, move.FLOAT_LAND_WAIT_S)):
+            walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+            io.FLOAT_AFTER_S, io.FLOAT_AIR_S = delay, air
+            with self.subTest(delay=delay, air=air):
+                result = walk.walk(self.ROUTE, (0, 0), 60)
+                self.assertEqual(result.outcome, "screen")
+                self.assertIn("没有认出落地", result.message)
+                self.assertEqual((len(io.floats), io.steps), (1, []))
+
     def test_short_or_long_within_the_model_walks_the_rest_and_never_floats_twice(self):
-        for gain in (0.85, 1.15):
+        # 0.817: 1.83 u short of a 1.25 u radius (flight 3a's sideways error): the correction step is 0.595 s, long
+        # enough for a hop, and still hops never (Codex l36-r1 finding 2)
+        for gain in (0.85, 1.15, 0.817):
             world = World((0, 0), yaw=0.0)
             world.float_gain = gain
             with self.subTest(gain=gain):

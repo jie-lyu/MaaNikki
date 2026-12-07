@@ -1412,7 +1412,12 @@ class FloatTests(GestureTestCase):
                     self.assertEqual(self.controller.held(), {1})
                     self.assert_halted_with_marker("unconfirmed: device reports injected")
                 else:
-                    self.assertEqual(self.outcomes()[-1], ("Gesture", OVERRAN))
+                    # the float decision: after an overrun the device is read for the lift (Codex l36-r1 finding 5);
+                    # the touch stays unconfirmed, input halted, the marker kept
+                    action, outcome = self.outcomes()[-1]
+                    self.assertEqual(action, "Gesture")
+                    self.assertTrue(outcome.startswith(f"{OVERRAN}; device reports "), outcome)  # its answer kept
+                    self.assertGreater(len(self.reads), 0)
 
 
 class DispatchTests(unittest.TestCase):

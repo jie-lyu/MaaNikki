@@ -294,7 +294,7 @@ class AndroidRuntime:
         return self._dispatch_touch(action, fields, focus_generation, source_frame, not_after=not_after)
 
     def _dispatch_touch(self, action, fields, focus_generation, source_frame, send=None, movement=False,
-                        not_after=None):
+                        not_after=None, confirm_overrun=False):
         """The last checks and the dispatch of a validated tap or swipe decided on ``source_frame``; with
         ``send``, a gesture (AndroidRuntime.gesture) is sent by calling it instead, under the same reservation, intent
         log, checks and device lift confirmation. ``send`` returns android.gesture's DONE, ABORTED (a stop seen during
@@ -410,6 +410,16 @@ class AndroidRuntime:
                         sent = False  # definitely unsent: cancelled and released below, nothing halted
                     outcome = "unconfirmed: overran its time cap" if send is not None and performed == OVERRUN \
                         else "unconfirmed"
+                    if confirm_overrun and send is not None and performed == OVERRUN:
+                        # The float decision (orchestrator 2026-12-07 13:35): an overrun lifts everything, waits for
+                        # the device to confirm and stops the walk. The lifts went out in perform's finally; the
+                        # device is read within the confirmation clock and its answer recorded; the touch stays
+                        # unconfirmed whatever it says (input halted, marker kept: Codex l36-r1 finding 5).
+                        from android.gesture import confirmation_clock
+                        after = self._device_touch_released(target, before.latest, confirmation_clock())
+                        why = "released" if after is True else "nothing readable" if after is None else \
+                            after.state if after.state != "none" else "no new lift"
+                        outcome = f"{outcome}; device reports {why}"
                     if succeeded:
                         # The framework reports a lift as done once it is written to MaaTouch, even when MaaTouch
                         # is gone (measured 2026-11-26): only the device showing this touch's UP, after the
@@ -523,10 +533,11 @@ class AndroidRuntime:
         def keep_queue():  # a lift is still queued behind a pending job: the tasker must not be stopped (it clears it)
             with state.lock:  # the lock post_stop_unless_lift_queued checks the flag under (already held here)
                 state.lifts_outstanding = True
+        from android.gesture import FLOAT
         return self._dispatch_touch(self.GESTURE_ACTION, fields, None, source_frame,
                                     send=lambda: perform(self.controller, gesture, abort, keep_queue,
                                                          not_after),
-                                    not_after=not_after)
+                                    not_after=not_after, confirm_overrun=gesture.name == FLOAT)
 
     def _device_touch_released(self, target, baseline, timing=None):
         """True once the device shows an injected UP newer than ``baseline`` and than the UP that confirmed

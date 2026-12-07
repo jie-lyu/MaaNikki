@@ -468,7 +468,10 @@ class Walker:
             seconds = step_seconds(remaining)
             angle = screen_angle(world, heading)
             jump_at = None
-            if goal.jump and self.allow_jump and expected_distance(seconds) >= remaining - goal.radius \
+            # a single hop only at a "single" point (or one built without a route): never at a float point, whose
+            # correction after its one float is a plain step (Codex l36-r1 finding 2)
+            if goal.jump and goal.jump_mode != "float" and self.allow_jump \
+                    and expected_distance(seconds) >= remaining - goal.radius \
                     and seconds > JUMP_AT_S + 0.2:
                 jump_at = JUMP_AT_S
             if not self._gestured:  # the fix that authorises the first gesture, whichever frame it came from
@@ -761,10 +764,18 @@ class Walker:
         from android import walk_hud
         transition_since, blanks, retries, distance_missed = None, 0, 0, False
         wait, stop = (FLOAT_LAND_WAIT_S, FLOAT_LAND_STOP) if landing else (HUD_WAIT_S, HUD_WAIT_STOP)
+        landed_by = None
         if landing:
+            # One absolute deadline from the float's confirmed lift (the reference of lead 35's measurements: the jump
+            # key back at most 3.2 s, on nine saved flights 1.8-3.7 s, after the gesture returned), checked before every
+            # capture and on the frame that would count as landed (Codex l36-r1 finding 1): a frame captured after it
+            # never authorises the next step, whatever it shows.
             transition_since = self._lift_at
+            landed_by = self._lift_at + FLOAT_LAND_WAIT_S
         while True:
             self._check_stop()
+            if landed_by is not None and self.clock() >= landed_by:
+                self._fail("screen", stop, None, details={"landing": True})  # no frame of its own to keep
             obs = self.io.observe()
             if obs is None:
                 raise Halt(WalkResult("stopped", STOPPED))
@@ -796,6 +807,8 @@ class Walker:
             if obs.quest_distance is not None and self._bar_distance is not None:
                 self._last_distance = obs.quest_distance
             if obs.kind in MOVE_KINDS:
+                if landed_by is not None and obs.at >= landed_by:  # captured past the landing wait: never decided on
+                    self._fail("screen", stop, obs, details={"landing": True, "late": round(obs.at - landed_by, 3)})
                 if transition_since is not None:
                     self._detail("the HUD is exposed again: moving on")
                 self._after_misread = retries > 0 or distance_missed

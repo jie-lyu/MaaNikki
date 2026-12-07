@@ -4,12 +4,15 @@ sessions (a) and (b) of the route-choice plan). Reached only through the runner-
 switch and gates hold (android.dev_actions).
 
 scan=card, session (a): the account told from the HUD; the map opened by its minimap tap (Teleport.open_map, the map
-flow's rules) on 星海 and the card read on two agreeing frames (Teleport.card); its counters reported (星之魄 n/3,
-星光结晶 n/30, 星光微尘 n/100 once the day's bell has rung); the card frame kept (both UID areas masked); the map left
-by its back arrow. No bell, no teleport, no other tap.
+flow's rules); its first frame must be the map itself showing the 星海 card (read only: nothing selects a region, Codex
+l36-r1 finding 3; anything else stops there, the map left by its back arrow when it is the map page); the card read on
+two agreeing frames (Teleport.card); its counters reported (星之魄 n/3, 星光结晶 n/30, 星光微尘 n/100 once the day's
+bell has rung); the card frame kept (both UID areas masked); the map left by its back arrow. No bell, no teleport, no
+other tap. A start on the map page (a scan stopped mid-way leaves it open; the account is told from the open world
+only) refuses at once with what to do, nothing tapped (finding 4).
 
-scan=bell, session (b): as (a), then only when the card reads "rung" with 星之魄 under 3: the map left; at 无界枢纽
-(within crystal_route.AT_POINT_U by the minimap fix, else one teleport there) ONE further bell press through
+scan=bell, session (b): as (a), then only when the card reads "rung" with 星之魄 under 3: the map left; only at 无界枢纽
+(within crystal_route.AT_POINT_U by the minimap fix; elsewhere it stops, no teleport) ONE further bell press through
 crystal_route.Run.ring(extra=True) (the crystals task's further press: the per-account, per-game-day count recorded
 before it is handed over, at most EXTRA_PER_DAY a day, the bell's template and the walker's frame rules as for every
 press); right after the press's confirmed lift the map opened again, zoomed to the maximum ("+" only), then frames
@@ -68,9 +71,18 @@ class Scan:
 
     def watch(self):
         """Log every frame the open world's io and the map flow judge from now on, with its class (and the time
-        after the lift once there is one): wraps the io's observe and the map's capture (nothing else changes)."""
+        after the lift once there is one): wraps the io's observe and confirm_capture and the map's capture (nothing
+        else changes)."""
         io, tp = self.run.io, self.run.map
         observe, capture = io.observe, tp.capture
+        confirm = getattr(io, "confirm_capture", None)
+
+        def confirmed():
+            seen = confirm()
+            self.note("confirm_capture", image=seen[2] is not None, valid=bool(seen[3]), touch_clear=bool(seen[4]))
+            return seen
+        if confirm is not None:
+            io.confirm_capture = confirmed
 
         def observed():
             obs = observe()
@@ -87,8 +99,33 @@ class Scan:
 
     # -- the card --
 
-    def read_card(self):
-        card = self.run.open_card(None)
+    def starsea_map(self, map_id):
+        """The map opened by its minimap tap; its first frame must be the map page itself with the 星海 card (read
+        only, nothing selected); else stop with that frame (left by the back arrow first when it is the map page).
+        False when the run stopped."""
+        from android.teleport import STARSEA, Stop, region_card
+        entry = self.run.map.open_map(map_id)
+        if entry is None:
+            return False
+        self.note("map_entry", state=entry.state, frame=self.keep("entry", entry.frame))
+        if entry.state == "map" and region_card(entry.recognize) == STARSEA:
+            return True
+        if entry.state == "map":
+            self.run.map.leave(map_unknown_ok=True)
+        raise Stop("打开的地图不是显示星海卡片的地图页面，这次测量不切换地区，没有点别的", [entry.frame])
+
+    def refuse_on_map(self):
+        """A start on the map page (a scan stopped mid-way leaves it open): stop with what to do, nothing tapped."""
+        from android.teleport import Stop
+        look = self.run.map.capture()
+        if look is not None and look.state in ("map", "menu", "panel"):
+            raise Stop("开始时画面是地图页面（可能是上一次测量中途停下留下的）：请先点地图左上角的返回箭头回到大世界，"
+                       "再开始；这次什么都没有点", [look.frame])
+
+    def read_card(self, map_id=None):
+        if not self.starsea_map(map_id):
+            return None
+        card = self.run.map.card()
         if card is None:
             return None
         self.note("card", card=card.kind, counters=[list(c) for c in card.counters], day=str(self.run.map.card_day),
@@ -106,6 +143,7 @@ class Scan:
 
     def card_only(self) -> bool:
         from android.teleport import stopping
+        self.refuse_on_map()
         if not self.run.identify_account():
             return False
         card = self.read_card()
@@ -120,9 +158,10 @@ class Scan:
     # -- one bell and the map after it --
 
     def bell(self) -> bool:
-        from android.teleport import STARSEA, STARSEA_MAP, Stop, announce, say, stopping
+        from android.teleport import STARSEA_MAP, Stop, announce, say, stopping
         from android.move import BELL_RADIUS_PX
         cr = self.cr
+        self.refuse_on_map()
         if not self.run.identify_account():
             return False
         card = self.read_card()
@@ -141,23 +180,16 @@ class Scan:
         found = self.run.map.clean_hud("看是否在无界枢纽", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX), contact="bell")
         if found is None:
             return False
-        if not self.run.at_point(found[0], hub):
-            say(self.rt, "不在无界枢纽：先传送过去。")
-            if self.run.map.transport(hub) is None:
-                return False
+        if not self.run.at_point(found[0], hub):  # no teleport here (Codex l36-r1 finding 3): stop, nothing pressed
+            raise Stop("小地图上的位置不在无界枢纽附近，这次测量不传送、不按铃", [found[0].frame])
         say(self.rt, "结晶标记测量：在无界枢纽多按一次铃（结晶任务的附加按铃，记在这个账号今天的记录里）。")
         self.watch()
         if not self.run.ring(hub, day, extra=True):
             return False
         self.lift = self.run.bell_lift
         self.note("bell_lift")
-        entry = self.run.map.open_map(STARSEA_MAP)
-        if entry is None:
+        if not self.starsea_map(STARSEA_MAP):
             return False
-        self.note("map_entry", state=entry.state, frame=self.keep("entry", entry.frame))
-        if not self.run.map.region(STARSEA, entry):
-            return False
-        self.note("region")
         if not self.run.map.zoom():
             return False
         self.note("zoomed")
@@ -166,6 +198,8 @@ class Scan:
         if self.run.map.leave() is None:
             return False
         self.note("left")
+        if not self.shots:  # no evidence: not a success (Codex l36-r1 finding 11)
+            raise Stop("按铃后 20 秒里一张图都没有截到，这次测量没有结果", [])
         announce(self.rt, f"结晶标记测量：按铃后打开地图，截了 {self.shots} 张图（{SCAN_S:.0f} 秒），已返回大世界。")
         return not stopping(self.rt)
 
