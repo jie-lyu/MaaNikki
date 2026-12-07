@@ -2638,6 +2638,11 @@ class FloatCameraTests(unittest.TestCase):
             self.assertIn("交互提示", move.camera_path_clear(obs, (500, 170), (800, 170)))  # the top notice row
             self.assertIsNone(move.camera_path_clear(obs, (500, 230), (800, 230)))
 
+    def test_a_float_that_would_be_refused_gets_no_drag(self):
+        result, io, world, records = self.walk(90.0, goals=[Goal(0, -1), Goal(0, -12, 1.0, jump=True, jump_mode="float")])
+        self.assertEqual(result.outcome, "refused")
+        self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
+
     def test_an_unconfirmed_drag_stops(self):
         world = World((0, 0), yaw=90.0)
         walk, io = walker(world, allow_jump=True, allow_float=True)

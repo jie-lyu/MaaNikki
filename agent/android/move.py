@@ -815,6 +815,8 @@ class Walker:
         one camera drag toward it (see FLOAT_CONE_DEG), then a settled fresh frame and fix returned ``(obs, fix)``
         (also when the decision aged out, nothing sent). After CAMERA_ATTEMPTS drags still outside the cone: stop."""
         world = bearing(goal.x - fix.x, goal.y - fix.y)
+        if float_push(_distance((fix.x, fix.y), (goal.x, goal.y)), goal.radius)[3]:
+            return None  # the float itself would be refused (_float says why): no drag for it
         off = camera_off(world, heading)
         sent = self._camera.setdefault(index, [])
         if sent:  # the confirmation on this fresh frame, from the minimap's view cone
