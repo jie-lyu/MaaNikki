@@ -366,6 +366,8 @@ def _run(args) -> int:
     controller.set_screenshot_target_short_side(controller_def.get("display_short_side", 720))
     if not within(30, "连接模拟器", lambda: controller.post_connection().wait().succeeded):
         raise RunnerError(f"无法连接 {args.serial}（安卓上不写 MaaFramework 日志：风险 162）")
+    # when the controller (and its input service) connected: the first gesture's distance from it (walking lead 38)
+    record["connected"] = dt.datetime.now().astimezone().isoformat(timespec="milliseconds")
     if not within(15, "第一次截图", lambda: controller.post_screencap().wait().succeeded):
         raise RunnerError("连接后的第一次截图失败")
     width, height = controller.resolution
