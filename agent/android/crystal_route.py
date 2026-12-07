@@ -79,6 +79,16 @@ RECORD_BROKEN = "安卓按铃记录读不出或写不进去，没有按铃"
 RECORD_FUTURE = ("安卓按铃记录里有比今天还晚的日期（系统时间可能被调回过，或记录文件是从别处恢复的），没有按铃；"
                  "请确认后删除数据目录里这个账号的 config/android/accounts/<账号>/bell_attempts.json")
 RECORD_KEEP = 14  # days kept (the day being reserved always among them)
+# The crystals task's further bell presses (orchestrator 2026-12-07 14:3x, approving lead 36's plan): beyond the game
+# day's first press, only inside the crystals task, only at the hub on a clean HUD frame with the bell's template, only
+# when the map card reads "rung" and 星之魄 is under 3; each recorded (with the count) before it is handed over and taken
+# back only when it provably did not go out; at most one per map view, EXTRA_PER_RUN per run and EXTRA_PER_DAY per game
+# day for one account; beyond that the task stops and asks the player to look. The once-a-day limit before it was a
+# development guardrail of the orchestrator's, not the game's.
+EXTRA_PER_DAY = 3
+EXTRA_PER_RUN = 3
+EXTRA_LIMIT = ("今天这个账号已经为结晶任务多按过 {count} 次铃（每个游戏日最多 {limit} 次），没有再按；"
+               "请手动打开星海地图看看结晶标记")
 UNIDENTIFIED = "认不出现在登录的是哪个游戏账号"
 
 
@@ -117,7 +127,8 @@ class BellRecord:
 
     def load(self) -> dict:
         if not self.path.is_file():
-            return {"schema_version": 1, "scope": "android_game_account", "account": self.key, "attempts": {}}
+            return {"schema_version": 1, "scope": "android_game_account", "account": self.key, "attempts": {},
+                    "extra": {}}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as error:
@@ -125,6 +136,11 @@ class BellRecord:
         attempts = data.get("attempts") if isinstance(data, dict) else None
         if not isinstance(attempts, dict) or any(not isinstance(v, dict) or v.get("state") not in RECORD_STATES
                                                  for v in attempts.values()) or data.get("account") != self.key:
+            raise RecordError(RECORD_BROKEN)
+        extra = data.setdefault("extra", {})  # the crystals task's further presses, by game day (EXTRA_PER_DAY)
+        if not isinstance(extra, dict) or any(
+                not isinstance(v, list) or any(not isinstance(e, dict) or e.get("state") not in RECORD_STATES
+                                               for e in v) for v in extra.values()):
             raise RecordError(RECORD_BROKEN)
         return data
 
@@ -138,19 +154,29 @@ class BellRecord:
         return attempts
 
     def attempt(self, day) -> dict | None:
-        return self._current(self.load()["attempts"], day).get(record_key(day))
+        data = self.load()
+        self._current(data["extra"], day)
+        return self._current(data["attempts"], day).get(record_key(day))
 
-    def _write(self, day, change):
+    def extras(self, day) -> int:
+        """How many further presses (the crystals task's, EXTRA_PER_DAY) game day ``day`` has recorded."""
+        data = self.load()
+        self._current(data["attempts"], day)
+        return len(self._current(data["extra"], day).get(record_key(day), []))
+
+    def _write(self, day, change, section="attempts"):
         from android.device import exclusive_file_lock
         from file_io import write_json
         try:
             with exclusive_file_lock(self.path.with_name("bell_attempts.lock")):
                 data = self.load()
-                attempts = self._current(data["attempts"], day)
-                change(attempts)
+                for name in ("attempts", "extra"):
+                    self._current(data[name], day)
+                entries = data[section]
+                change(entries)
                 # RECORD_KEEP days (two weeks are plenty); the day being written is never pruned
-                keep = set(sorted(attempts)[-RECORD_KEEP:]) | ({record_key(day)} & set(attempts))
-                data["attempts"] = {key: attempts[key] for key in sorted(keep)}
+                keep = set(sorted(entries)[-RECORD_KEEP:]) | ({record_key(day)} & set(entries))
+                data[section] = {key: entries[key] for key in sorted(keep)}
                 write_json(self.path, data)
         except OSError as error:
             raise RecordError(RECORD_BROKEN) from error
@@ -163,6 +189,42 @@ class BellRecord:
 
     def clear(self, day):
         self._write(day, lambda attempts: attempts.pop(record_key(day), None))
+
+    def add_extra(self, day, limit=EXTRA_PER_DAY):
+        """Reserve one further press for game day ``day`` ("pressing"), refused (RecordError, nothing pressed) once the
+        day holds ``limit`` of them; returns the count with this one."""
+        counted = []
+
+        def change(extra):
+            entries = extra.setdefault(record_key(day), [])
+            if len(entries) >= limit:
+                raise RecordError(EXTRA_LIMIT.format(count=len(entries), limit=limit))
+            entries.append({"state": "pressing", "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            counted.append(len(entries))
+        self._write(day, change, "extra")
+        return counted[0]
+
+    def mark_extra(self, day, state):
+        """The last further press of game day ``day`` settled as ``state`` (it may have gone down: never removed)."""
+        if state not in RECORD_STATES:
+            raise ValueError(state)
+
+        def change(extra):
+            entries = extra.get(record_key(day)) or []
+            if not entries:
+                raise RecordError(RECORD_BROKEN)
+            entries[-1] = {**entries[-1], "state": state}
+        self._write(day, change, "extra")
+
+    def clear_extra(self, day):
+        """The last further press of game day ``day`` taken back: only when it provably did not go out."""
+        def change(extra):
+            entries = extra.get(record_key(day)) or []
+            if entries:
+                entries.pop()
+            if not entries:
+                extra.pop(record_key(day), None)
+        self._write(day, change, "extra")
 
 
 class Run:
@@ -254,7 +316,7 @@ class Run:
             return box
         return locate
 
-    def ring(self, hub, day) -> bool:
+    def ring(self, hub, day, *, extra=False) -> bool:
         """One bell press for game day ``day`` (the day the not-rung card was read on), decided on a HUD frame at the
         hub by the walker's first-frame rule and confirmed on the next by its later-frame rule (hud_pair); the gesture
         carries the confirming frame, the latest capture, and its expiry. Refused within RESET_WINDOW_MIN of the
@@ -265,17 +327,31 @@ class Run:
         over and removed only when the device input count (DeviceInputState.inputs, counted right before a touch's
         first contact goes down) shows that nothing went down: an expired decision or a focus change then decides
         again, a stop seen before contact-down ends without a record. Anything that may have gone down keeps the
-        record ("pressing" when it raised, "interrupted" when cut short). Never a second press."""
+        record ("pressing" when it raised, "interrupted" when cut short). Never a second press.
+
+        ``extra`` (the crystals task's further press, EXTRA_PER_DAY): the same path, recorded in the record's count of
+        further presses instead (BellRecord.add_extra / mark_extra / clear_extra), refused once the game day holds
+        EXTRA_PER_DAY of them; the caller has read the card "rung" with 星之魄 under 3. ``bell_lift``: the clock
+        (time.monotonic) right after the press returned (its lift confirmed by the device), None before."""
         from android.device import device_input
         from android import gesture, touch_point
         from android.move import MAX_DECISION_AGE_S
         from android.session import ForegroundChanged
         same_day(day)
+        record = self.record
+        reserve = (lambda: record.add_extra(day)) if extra else (lambda: record.mark(day, "pressing"))
+        unreserve = (lambda: record.clear_extra(day)) if extra else (lambda: record.clear(day))
+        settle = (lambda state: record.mark_extra(day, state)) if extra else (lambda state: record.mark(day, state))
+        self.bell_lift = None
         for _attempt in range(self.rt.TOUCH_KEY_ATTEMPTS):
             # The account confirmed on a fresh HUD before its record decides (again after any focus change below).
             if not self.confirm_account():
                 return False
-            if self.record.attempt(day) is not None:
+            if extra:
+                count = self.record.extras(day)
+                if count >= EXTRA_PER_DAY:
+                    raise Stop(EXTRA_LIMIT.format(count=count, limit=EXTRA_PER_DAY), [])
+            elif self.record.attempt(day) is not None:
                 raise Stop(MANUAL, [])
             pair = self.map.hud_pair("按铃", self.bell_target(hub), STARSEA_MAP, (BELL_POINT, BELL_RADIUS_PX),
                                      contact="bell")
@@ -289,25 +365,26 @@ class Run:
             window = same_day(day, [second.frame])  # seconds until the next exclusion window starts
             not_after = min(second.at + MAX_DECISION_AGE_S, clock + window)
             before = device_input().inputs
-            self.record.mark(day, "pressing")  # raises when it cannot be written: then nothing is pressed
+            reserve()  # raises when it cannot be written (or a further press is over the limit): nothing pressed
             try:
                 sent = gesture.bell_step(self.rt, second.frame, touch_point(box), BELL_S, not_after=not_after)
             except gesture.DecisionExpired:  # raised before anything was posted (the dispatch's last check, or
-                self.record.clear(day)        # gesture.perform right before the first down): definitely unsent
+                unreserve()        # gesture.perform right before the first down): definitely unsent
                 continue
             except ForegroundChanged:
                 if device_input().inputs != before:  # not raised before contact-down after all: keep the record
                     raise
-                self.record.clear(day)
+                unreserve()
                 continue
             except BaseException:
                 if device_input().inputs == before:  # refused before anything went down
-                    self.record.clear(day)
+                    unreserve()
                 raise
             if device_input().inputs == before:  # stopped before contact-down: nothing pressed, nothing recorded
-                self.record.clear(day)
+                unreserve()
                 return False
-            self.record.mark(day, "pressed" if sent else "interrupted")
+            self.bell_lift = time.monotonic()
+            settle("pressed" if sent else "interrupted")
             if sent:
                 say(self.rt, "已长按铃铛约 4 秒。")
             return bool(sent)
@@ -457,9 +534,12 @@ def same_day(day, frames=()) -> float:
 def run(rt, options: dict) -> bool:
     """The route; True when the walk arrived at the route's end, both counts were read and the final HUD confirmed.
     Android only (refused before anything else)."""
-    if set(options) - {"kind", "look", "tree"} or {"look", "tree"} <= set(options):
+    if set(options) - {"kind", "look", "tree", "scan"} or len({"look", "tree", "scan"} & set(options)) > 1:
         rt.log("星海结晶路线没有可选参数，没有执行。")
         return False
+    if "scan" in options:  # the dev-only crystal-marker sessions (android.crystal_scan): scan=card or scan=bell
+        from android import crystal_scan
+        return crystal_scan.run(rt, options["scan"]) and not rt.stopped
     if "tree" in options:  # the dev-only 星忆晶树 (android.crystal_tree): look or collect
         from android import crystal_tree
         return crystal_tree.run(rt, options["tree"]) and not rt.stopped

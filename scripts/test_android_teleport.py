@@ -1843,7 +1843,7 @@ class BellTests(unittest.TestCase):
 
     def ring(self, kinds=(), regions=None, *, at_hub=True, bell_box=(593, 590, 47, 47), outcomes=(True,),
              record=None, clock=None, day=DAY, prompts=None, name_only=None, valid=None, fragments=None,
-             confirm=None):
+             confirm=None, extra=False):
         from android.target import UnsupportedInput
         from android import gesture
         rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), TOUCH_KEY_ATTEMPTS=3,
@@ -1870,12 +1870,17 @@ class BellTests(unittest.TestCase):
                                  account_marks_of=lambda frame: None, account_epoch=0)
         times = iter(clock) if clock is not None else None
 
+        def extra_state():  # the last further press of the day, as recorded (lead 36: the crystals task's)
+            entries = record.load()["extra"].get(crystal_route.record_key(day)) or []
+            return entries[-1]["state"] if entries else None
+
         self.deadlines = []
+        self.run = run
 
         def press(rt_, frame, point, seconds, not_after=None):
             self.deadlines.append((not_after, frame.index))
             calls.append((point, seconds, frame.index))
-            states.append((record.attempt(day) or {}).get("state"))  # what was recorded when it was handed over
+            states.append(extra_state() if extra else (record.attempt(day) or {}).get("state"))  # at hand-over
             outcome = outcomes.pop(0)
             if outcome in ("expired", "unsupported", "stopped before down"):  # all refused before contact-down
                 if outcome == "expired":
@@ -1893,10 +1898,55 @@ class BellTests(unittest.TestCase):
                 patch.object(crystal_route, "now_utc", side_effect=lambda: next(times) if times else SAFE_NOON), \
                 patch("time.monotonic", side_effect=itertools.count(0, .1).__next__):
             try:
-                result, error = run.ring(HUB, day), None
-            except (Stop, pages.GuardRefusal, UnsupportedInput, RuntimeError) as caught:
+                result, error = run.ring(HUB, day, extra=extra), None
+            except (Stop, pages.GuardRefusal, UnsupportedInput, RuntimeError, crystal_route.RecordError) as caught:
                 result, error = None, caught
+        if extra:
+            return result, calls, error, states, extra_state()
         return result, calls, error, states, (record.attempt(day) or {}).get("state")
+
+    # -- the crystals task's further presses (orchestrator 2026-12-07 14:3x) --
+
+    def test_a_further_press_is_counted_apart_from_the_days_first(self):
+        record = crystal_route.BellRecord(tempfile.mkdtemp(), ACCOUNT)
+        record.mark(DAY, "pressed")  # the day's first press: a further one is not refused for it
+        result, calls, error, states, final = self.ring(record=record, extra=True)
+        self.assertEqual((result, error, len(calls)), (True, None, 1))
+        self.assertEqual((states, final), (["pressing"], "pressed"))
+        self.assertEqual(record.extras(DAY), 1)
+        self.assertEqual(record.attempt(DAY)["state"], "pressed")  # the first press's entry untouched
+        self.assertIsNotNone(self.run.bell_lift)
+        # without the day's first press recorded (rung by hand): the same further press
+        result, calls, error, states, final = self.ring(extra=True)
+        self.assertEqual((result, final), (True, "pressed"))
+        # the day's first press path still refuses a recorded day, whatever the further presses
+        _result, calls, error, _states, _final = self.ring(record=record)
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(calls, [])
+
+    def test_further_presses_stop_at_the_days_limit(self):
+        record = crystal_route.BellRecord(tempfile.mkdtemp(), ACCOUNT)
+        for _ in range(crystal_route.EXTRA_PER_DAY):
+            record.add_extra(DAY)
+            record.mark_extra(DAY, "pressed")
+        _result, calls, error, _states, _final = self.ring(record=record, extra=True)
+        self.assertIsInstance(error, Stop)
+        self.assertIn("每个游戏日最多 3 次", str(error))
+        self.assertEqual((calls, record.extras(DAY)), ([], crystal_route.EXTRA_PER_DAY))
+        with self.assertRaises(crystal_route.RecordError):  # the record refuses the reservation itself too
+            record.add_extra(DAY)
+        self.assertEqual(record.extras(DAY), crystal_route.EXTRA_PER_DAY)  # nothing written by the refusal
+
+    def test_a_further_press_is_taken_back_only_when_it_provably_did_not_go_out(self):
+        result, calls, _error, states, final = self.ring(outcomes=("expired", True), extra=True)
+        self.assertEqual((result, len(calls), states, final), (True, 2, ["pressing", "pressing"], "pressed"))
+        self.assertEqual(self.run.record.extras(DAY), 1)  # the expired one taken back, the second kept
+        result, _calls, error, _states, final = self.ring(outcomes=("stopped before down",), extra=True)
+        self.assertEqual((result, error, final, self.run.record.extras(DAY)), (False, None, None, 0))
+        for outcome, expected in ((False, "interrupted"), ("raise", "pressing"), ("cleanup failed", "pressing")):
+            with self.subTest(outcome=outcome):
+                _result, _calls, _error, _states, final = self.ring(outcomes=(outcome,), extra=True)
+                self.assertEqual((final, self.run.record.extras(DAY)), (expected, 1))
 
     def test_one_press_on_the_confirmed_bell_recorded_first(self):
         result, calls, error, states, final = self.ring()
@@ -2066,6 +2116,38 @@ class BellTests(unittest.TestCase):
                 _result, calls, error, _states, final = self.ring(kinds=["hud_prompt", "hud_prompt"], prompts=prompts)
                 self.assertIsInstance(error, Stop)
                 self.assertEqual((calls, final), ([], None))
+
+    def test_the_further_presses_record_is_checked_like_the_first(self):
+        import datetime as dt
+        record = crystal_route.BellRecord(tempfile.mkdtemp(), ACCOUNT)
+        record.path.parent.mkdir(parents=True)
+        today = dt.date(2026, 11, 26)
+        later = {str(today + dt.timedelta(days=1)): [{"state": "pressed", "at": "x"}]}
+        record.path.write_text(json.dumps({"schema_version": 1, "account": ACCOUNT, "attempts": {}, "extra": later}),
+                               encoding="utf-8")
+        for call in (lambda: record.attempt(today), lambda: record.extras(today), lambda: record.add_extra(today),
+                     lambda: record.mark(today, "pressing")):
+            with self.assertRaises(crystal_route.RecordError) as caught:
+                call()
+            self.assertIn("比今天还晚", str(caught.exception))
+        for broken in ({"x": {"state": "pressed"}}, {"x": [{"state": "rung"}]}, {"x": ["pressed"]}, []):
+            with self.subTest(broken=broken):
+                record.path.write_text(json.dumps({"schema_version": 1, "account": ACCOUNT, "attempts": {},
+                                                   "extra": broken}), encoding="utf-8")
+                with self.assertRaises(crystal_route.RecordError):
+                    record.extras(today)
+        record.path.write_text(json.dumps({"schema_version": 1, "account": ACCOUNT, "attempts": {}}), encoding="utf-8")
+        self.assertEqual(record.extras(today), 0)  # a record from before the count: no further presses
+        self.assertEqual(record.add_extra(today), 1)
+        self.assertEqual(record.add_extra(today), 2)
+        record.mark_extra(today, "interrupted")
+        record.clear_extra(today)  # only the last one
+        self.assertEqual(record.load()["extra"][str(today)], [{"state": "pressing",
+                                                               "at": record.load()["extra"][str(today)][0]["at"]}])
+        record.clear_extra(today)
+        self.assertNotIn(str(today), record.load()["extra"])
+        with self.assertRaises(crystal_route.RecordError):
+            record.mark_extra(today, "pressed")  # nothing to settle
 
     def test_the_record_key_is_made_in_one_place(self):
         # Every read and write of a day's attempt in an account's record goes through record_key.

@@ -1,0 +1,159 @@
+"""Android crystal-marker sessions (agent/android/crystal_scan.py, walking lead 36): scan=card reads the 星海 card and
+leaves; scan=bell presses one further bell (Run.ring(extra=True)) only on a rung card with 星之魄 under 3, at the hub,
+then opens the map, zooms and only captures. The map flow, the bell and the device are stubbed: what is checked is
+the order of the steps and what is never done."""
+from __future__ import annotations
+
+from pathlib import Path
+import json
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from android import crystal_route, crystal_scan  # noqa: E402
+from android.teleport import Card, Stop  # noqa: E402
+
+RUNG = Card("rung", 4, ((3, 1), (30, 4), (100, 20)))
+
+
+class FakeMap:
+    def __init__(self, log, card, at_hub):
+        self.log, self.cards, self.at_hub = log, list(card), at_hub
+        self.card_day, self.card_frame = "2026-12-07", "card-frame"
+
+    def leave(self, *a, **k):
+        self.log.append("leave")
+        return "hud"
+
+    def clean_hud(self, what, map_id, disc, **k):
+        self.log.append("clean_hud")
+        return SimpleNamespace(frame="hud", kind="hud", reason=""), None
+
+    def transport(self, point):
+        self.log.append(("transport", point["name"]))
+        return (point["x"], point["y"])
+
+    def open_map(self, map_id=None):
+        self.log.append(("open_map", map_id))
+        return SimpleNamespace(state="map", frame="map-frame")
+
+    def region(self, name, entry=None):
+        self.log.append("region")
+        return True
+
+    def zoom(self):
+        self.log.append("zoom")
+        return True
+
+    def capture(self):
+        return SimpleNamespace(state="map")
+
+
+class FakeRun:
+    def __init__(self, log, cards=(RUNG,), at_hub=True, rings=True):
+        self.log, self.rings = log, rings
+        self.map = FakeMap(log, cards, at_hub)
+        self.io = SimpleNamespace(observe=lambda: SimpleNamespace(kind="hud", reason=""))
+        self.bell_lift = None
+
+    def identify_account(self):
+        self.log.append("account")
+        return True
+
+    def open_card(self, map_id):
+        self.log.append(("open_card", map_id))
+        return self.map.cards.pop(0)
+
+    def at_point(self, obs, record):
+        self.log.append(("at_point", record["name"]))
+        return self.map.at_hub
+
+    def ring(self, hub, day, *, extra=False):
+        self.log.append(("ring", hub["name"], day, extra))
+        if self.rings:
+            self.bell_lift = 0.0
+        return self.rings
+
+
+class ScanTests(unittest.TestCase):
+    def scan(self, mode, **kwargs):
+        log = []
+        run = FakeRun(log, **kwargs)
+        folder = Path(tempfile.mkdtemp())
+        frames = []
+        rt = SimpleNamespace(stopped=False, pause=lambda seconds: True, log=lambda *a, **k: None,
+                             _fresh_device_frame=lambda: frames.append(1) or None)
+        scan = crystal_scan.Scan(rt, folder, run=run)
+        clock = iter(range(0, 10_000))
+        with patch.object(crystal_scan.time, "monotonic", side_effect=lambda: float(next(clock))), \
+                patch("android.teleport.announce", lambda rt_, text: log.append(("announce", text))), \
+                patch("android.teleport.say", lambda rt_, text, **k: None), \
+                patch.object(crystal_scan.Scan, "keep", lambda self, name, frame: f"{name}.png"):
+            try:
+                result, error = (scan.card_only() if mode == "card" else scan.bell()), None
+            except Stop as caught:
+                result, error = None, caught
+        lines = [json.loads(line) for line in (folder / "scan.jsonl").read_text(encoding="utf-8").splitlines()] \
+            if (folder / "scan.jsonl").exists() else []
+        return result, error, log, lines, frames
+
+    def test_card_reads_and_leaves_nothing_else(self):
+        result, error, log, lines, _frames = self.scan("card")
+        self.assertEqual((result, error), (True, None))
+        self.assertEqual([step for step in log if not isinstance(step, tuple) or step[0] != "announce"],
+                         ["account", ("open_card", None), "leave"])
+        self.assertIn("星之魄 1/3", [step for step in log if isinstance(step, tuple) and step[0] == "announce"][0][1])
+        self.assertEqual(lines[0]["counters"], [[3, 1], [30, 4], [100, 20]])
+
+    def test_bell_presses_once_at_the_hub_then_opens_zooms_and_only_captures(self):
+        result, error, log, lines, frames = self.scan("bell")
+        self.assertEqual((result, error), (True, None))
+        steps = [step for step in log if not isinstance(step, tuple) or step[0] != "announce"]
+        self.assertEqual(steps, ["account", ("open_card", None), "leave", "clean_hud", ("at_point", "无界枢纽"),
+                                 ("ring", "无界枢纽", "2026-12-07", True), ("open_map", "starsea"), "region", "zoom",
+                                 "leave"])
+        self.assertGreater(len(frames), 0)  # frames only, between the zoom and the back arrow
+        self.assertIn("bell_lift", [line["kind"] for line in lines])
+        self.assertTrue(all("after_lift" in line for line in lines[lines.index(
+            next(line for line in lines if line["kind"] == "bell_lift")):]))
+
+    def test_not_at_the_hub_teleports_there_first(self):
+        _result, _error, log, _lines, _frames = self.scan("bell", at_hub=False)
+        self.assertLess(log.index(("transport", "无界枢纽")), log.index(("ring", "无界枢纽", "2026-12-07", True)))
+
+    def test_no_press_without_a_rung_card_under_three_souls(self):
+        for card, words in ((Card("not_rung"), "已召唤摇铃"), (Card("rung", 30, ((3, 3), (30, 30), (100, 100))), "3/3"),
+                            (Card("rung", 4, ((30, 4), (100, 20))), "已召唤摇铃")):
+            with self.subTest(card=card):
+                result, error, log, _lines, _frames = self.scan("bell", cards=(card,))
+                self.assertIsInstance(error, Stop)
+                self.assertIn(words, str(error))
+                self.assertFalse([step for step in log if isinstance(step, tuple) and step[0] in
+                                  ("ring", "transport", "open_map")])
+                self.assertNotIn("leave", log)  # stopped on the card, its frame saved
+
+    def test_a_press_that_did_not_complete_opens_no_map(self):
+        result, _error, log, _lines, frames = self.scan("bell", rings=False)
+        self.assertFalse(result)
+        self.assertFalse([step for step in log if isinstance(step, tuple) and step[0] == "open_map"])
+        self.assertEqual(frames, [])
+
+    def test_the_entry_takes_card_or_bell_only_and_one_option(self):
+        rt = SimpleNamespace(stopped=False, logs=[])
+        rt.log = lambda text, detail=False: rt.logs.append(text)
+        self.assertFalse(crystal_scan.run(rt, "route"))
+        self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "scan": "bell", "tree": "look"}))
+        self.assertEqual(len(rt.logs), 2)
+        with patch.object(crystal_scan, "run", return_value=True) as scan:
+            self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "scan": "card"}))
+        scan.assert_called_once_with(rt, "card")
+
+
+if __name__ == "__main__":
+    unittest.main()
