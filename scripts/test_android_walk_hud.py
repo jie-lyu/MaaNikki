@@ -263,18 +263,25 @@ class ShadowTests(unittest.TestCase):
         self.assertFalse(saved[0]["old"]["accept"])
 
 
-def bar_frame(name_seed, dx=0, background=90, frame=None):
-    """A frame with a quest name drawn as white strokes at the bar's place (shifted by ``dx``)."""
+def bar_frame(name_seed, dx=0, background=90, frame=None, backing=None):
+    """A frame with a quest name drawn as white strokes at the bar's place (shifted by ``dx``); ``backing``: the
+    translucent dark band the game draws behind the tracker's text rows (max channel ~110-130 between the strokes even
+    on bright ground, 12-07 frames by the 星忆晶树; the ground above and below the rows stays bright), a grey level."""
     frame = hud_frame() if frame is None else frame.copy()
     frame[220:300, 100:380] = background
     rng = np.random.default_rng(name_seed)
     x = 135 + dx
+    strokes = []
     for _char in range(6):  # six "characters" of random strokes
         for _stroke in range(4):
             a = (x + int(rng.integers(0, 14)), 232 + int(rng.integers(0, 16)))
             b = (x + int(rng.integers(0, 14)), 232 + int(rng.integers(0, 16)))
-            cv2.line(frame, a, b, (250, 250, 250), 2)
+            strokes.append((a, b))
         x += 18
+    if backing is not None:
+        frame[229:251, 131 + dx:x + 2] = backing
+    for a, b in strokes:
+        cv2.line(frame, a, b, (250, 250, 250), 2)
     return frame
 
 
@@ -301,6 +308,44 @@ class GlyphTests(unittest.TestCase):
         self.assertTrue(move.glyph_match(frames[2], ref)[0])
         self.assertIsNone(move.glyph_reference([bar_obs(frames[0])], "寻找唱诗蓝龙"))  # one frame is not enough
         self.assertIsNone(move.glyph_reference([bar_obs(f, name="别的") for f in frames[:2]], "寻找唱诗蓝龙"))
+
+    def test_the_reference_is_the_strokes_only_so_a_change_of_ground_keeps_the_name(self):
+        # 12-07 12:36 (lead 34's session b3): a reference built standing still on the hub's bright, static ground took
+        # that ground in and the same name scored 55-59 on the blue ground two steps on (risk 430)
+        hub = (215, 200, 225)  # bright purple ground (BGR), static: every pixel of it bright and stable
+        tree = (235, 175, 120)  # bright blue ground
+        dark = move.glyph_reference([bar_obs(bar_frame(1))] * 2, "寻找唱诗蓝龙")
+        bright = move.glyph_reference([bar_obs(bar_frame(1, background=hub, backing=120))] * 2, "寻找唱诗蓝龙")
+        self.assertIsNotNone(bright)
+        # nothing of the ground away from the letters (pockets enclosed by crossing random strokes may stay)
+        x0, y0 = bright.origin
+        h, w = bright.mask.shape
+        letters = np.all(bar_frame(1) >= 250, axis=2)[y0:y0 + h, x0:x0 + w].astype(np.uint8)
+        near = cv2.dilate(letters, np.ones((11, 11), np.uint8)).astype(bool)
+        self.assertFalse(bright.mask[~near].any())
+        self.assertGreater(int((~near).sum()), 1000)  # plenty of ground in the window to take in
+        self.assertLessEqual(int(bright.mask.sum()), 1.5 * int(dark.mask.sum()))
+        for ground, backing in ((tree, 135), (90, 60), (hub, 120)):
+            self.assertTrue(move.glyph_match(bar_frame(1, background=ground, backing=backing), bright)[0], ground)
+            self.assertFalse(move.glyph_match(bar_frame(2, background=ground, backing=backing), bright)[0], ground)  # another name
+            self.assertTrue(move.glyph_match(bar_frame(1, background=ground, backing=backing), dark)[0], ground)
+        white = bar_frame(1, background=hub, backing=120)
+        white[200:300, 90:400] = 235  # the uniform white panel: refused by the contrast requirement, as before
+        self.assertFalse(move.glyph_match(white, bright)[0])
+        # ground alone (no strokes): no reference at all
+        plain = bar_frame(1, background=hub, backing=120)
+        plain[220:300, 100:380] = hub
+        self.assertIsNone(move.glyph_reference([bar_obs(plain)] * 2, "寻找唱诗蓝龙"))
+
+    def test_glyph_strokes_keeps_thin_bright_lines_and_drops_wide_bright_ground(self):
+        image = np.full((40, 80, 3), 90, np.uint8)
+        image[:, 40:] = 230  # wide bright ground
+        cv2.line(image, (5, 20), (30, 20), (250, 250, 250), 2)  # a stroke on dark ground
+        cv2.line(image, (50, 5), (50, 35), (250, 250, 250), 2)  # a stroke on bright ground: 20 above it, not a stroke
+        strokes = move.glyph_strokes(image)
+        self.assertTrue(strokes[20, 5:30].all())
+        self.assertFalse(strokes[:, 40:].any())
+        self.assertFalse(strokes[:, :4].any())
 
     def test_bar_glyph_reads_the_name_by_pixels_and_a_mismatch_changes_it(self):
         rt = SimpleNamespace(android_bar_glyph=move.glyph_reference([bar_obs(bar_frame(1))] * 2, "寻找唱诗蓝龙"))
@@ -531,6 +576,18 @@ class StoredGlyphTests(unittest.TestCase):
         stored = far_bar.stored_glyph(self.rt, NOW + timedelta(hours=1))
         self.assertEqual((stored.name, stored.source), ("寻找唱诗蓝龙", "record"))
         self.assertLessEqual(move.glyph_score(bar_frame(1), stored)[0], move.GLYPH_MAX)
+
+    def test_a_glyph_stored_before_the_strokes_only_mask_is_never_used(self):
+        import json
+        self.record()
+        self.assertTrue(far_bar.note_glyph(self.rt, self.ref, NOW))
+        path = account.record_path(Path(self.folder.name), KEY, far_bar.RECORD_NAME).parent / far_bar.GLYPH_NAME
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["schema_version"], 2)
+        self.assertIsNotNone(far_bar.stored_glyph(self.rt, NOW))
+        data["schema_version"] = 1  # written before 12-07 lead 35: its mask may hold the ground behind the name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIsNone(far_bar.stored_glyph(self.rt, NOW))
 
     def test_voided_and_expired_with_the_record(self):
         self.record()

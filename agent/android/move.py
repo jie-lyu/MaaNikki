@@ -2188,7 +2188,8 @@ SHADOW_SAVES = 30
 # At the run's start three frames are read (START_FRAMES); at least START_EXACT must pass first_frame_rule with one
 # name exactly (against the per-account far-bar record or the run's linkage where those apply: first_frame_rule
 # itself; the record and the 200 m rule unchanged). From those frames the run's glyph reference is built (BarGlyph:
-# the name rows' bright pixels, GLYPH_BRIGHT, that stay within GLYPH_STABLE on every one of them); every later frame
+# the name rows' bright pixels, GLYPH_BRIGHT, that stay within GLYPH_STABLE on every one of them and are strokes,
+# GLYPH_STROKE_MIN above their local ground); every later frame
 # of the run reads the name by those pixels (bar_glyph: the best offset within GLYPH_SEARCH, at most GLYPH_MAX), the
 # OCR reading only logged. Lead 28's evidence (12-06): the exact reads of 「寻找唱诗蓝龙」 score at most 18.6, the 12
 # open-world frames OCR read short of characters 3.8-8.9, other quest names at least 34.1; at 无界枢纽 the bar sits
@@ -2211,6 +2212,16 @@ GLYPH_MIN_PX = 40
 # matches (score <= GLYPH_MAX) stood at least 38 above their ring, other names p50 14, the white panel 0.
 GLYPH_CONTRAST = 20.0
 GLYPH_RING_PX = 2
+# Only the letters' strokes, never the ground behind them: a reference pixel must stand at least GLYPH_STROKE_MIN above
+# the median's grey opening (max channel) with a GLYPH_STROKE_PX square, which removes the strokes (narrower than the
+# square) and keeps the ground. Without it a run that started still on bright, static ground took that ground in
+# (12-07 12:36 at 无界枢纽: 1826 pixels against 744 in the city) and stopped two steps later on TRACKER_CHANGED, the
+# same name scoring 55-59 on the blue ground by the 星忆晶树 (risk 430). With it (lead 35's pass over lead 28's saved
+# frames, 12-07): the same name elsewhere matched 486/487 (409 before), OCR-short frames 37/37 (30), other names still
+# 0/780, the uniform white panel 0/13 (by contrast); references of 193-816 pixels on dark, bright and coloured ground,
+# today's from the city, the hub and the tree 395-759, each matching every frame of the session (scores at most 14).
+GLYPH_STROKE_PX = 7
+GLYPH_STROKE_MIN = 60
 GLYPH_MISMATCH = "≠"  # the name entry of a frame whose name pixels do not match the run's reference
 GLYPH_START_MISMATCH = "任务栏的名字和这一轮开始时读对的任务名字形对不上（可能换了任务，或被挡住了）"
 START_NOT_EXACT = (f"开始时连续 {START_FRAMES} 张图里任务栏的名字读对的不到 {START_EXACT} 张，"
@@ -2236,8 +2247,8 @@ def name_rows(obs):
 def glyph_reference(observations, name, source="run"):
     """The glyph reference of ``name`` from ``observations`` (at least START_EXACT frames whose tracker name rows
     read ``name`` exactly): the window is the union of their name rows' boxes padded by GLYPH_PAD_PX; the mask the
-    pixels bright in the median (max channel at least GLYPH_BRIGHT) and within GLYPH_STABLE of it on every frame.
-    None when a frame lacks those rows or fewer than GLYPH_MIN_PX pixels qualify."""
+    pixels bright in the median (max channel at least GLYPH_BRIGHT), within GLYPH_STABLE of it on every frame, and
+    strokes (glyph_strokes). None when a frame lacks those rows or fewer than GLYPH_MIN_PX pixels qualify."""
     import numpy as np
     rows = [name_rows(obs) for obs in observations]
     if len(observations) < START_EXACT or any(not r or "".join(e for e, _b in r) != name for r in rows) \
@@ -2250,12 +2261,23 @@ def glyph_reference(observations, name, source="run"):
     stack = np.stack([obs.frame[y0:y1, x0:x1] for obs in observations]).astype(np.int16)
     median = np.median(stack, axis=0)
     deviation = np.abs(stack - median[None]).max(axis=3).max(axis=0)
-    mask = (median.max(axis=2) >= GLYPH_BRIGHT) & (deviation <= GLYPH_STABLE)
+    median = median.astype(np.uint8)
+    mask = (median.max(axis=2) >= GLYPH_BRIGHT) & (deviation <= GLYPH_STABLE) & glyph_strokes(median)
     if int(mask.sum()) < GLYPH_MIN_PX:
         return None
     last = rows[0][-1][1]
-    return BarGlyph(name, tuple(e for e, _b in rows[0]), (x0, y0), median.astype(np.uint8), mask,
+    return BarGlyph(name, tuple(e for e, _b in rows[0]), (x0, y0), median, mask,
                     (last[0] - x0, last[1] - y0, last[2], last[3]), source)
+
+
+def glyph_strokes(image):
+    """HxW bool: ``image``'s pixels (HxWx3 uint8) whose max channel stands at least GLYPH_STROKE_MIN above its grey
+    opening with a GLYPH_STROKE_PX square (the strokes; the ground behind them is not)."""
+    import cv2
+    import numpy as np
+    grey = image.max(axis=2)
+    ground = cv2.morphologyEx(grey, cv2.MORPH_OPEN, np.ones((GLYPH_STROKE_PX, GLYPH_STROKE_PX), np.uint8))
+    return (grey.astype(np.int16) - ground.astype(np.int16)) >= GLYPH_STROKE_MIN
 
 
 def glyph_score(frame, ref):

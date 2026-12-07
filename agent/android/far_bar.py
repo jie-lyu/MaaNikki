@@ -163,6 +163,9 @@ def unknown_map_bar(rt):
 # its pixels only (the name's bright glyph pixels, the rest pure green; nothing of either UID area: the window lies in
 # the quest tracker). Used only while the record is valid (recorded: same account, not expired, not future-dated) and
 # names the same quest, and the glyph itself is at most EXPIRY_DAYS old: it expires and is voided with the record.
+# GLYPH_SCHEMA 2: the mask is the strokes only (move.glyph_strokes, 12-07 lead 35); a glyph stored before it (schema 1,
+# which may hold the bright ground behind the name) is never used.
+GLYPH_SCHEMA = 2
 GLYPH_NAME = "far_quest_bar_glyph.json"
 GLYPH_IMAGE = "far_quest_bar_glyph.png"
 
@@ -189,7 +192,8 @@ def note_glyph(rt, ref, now=None) -> bool:
     from file_io import write_json
     try:
         (path.parent / GLYPH_IMAGE).write_bytes(data.tobytes())
-        write_json(path.parent / GLYPH_NAME, {"schema_version": 1, "scope": "android_game_account", "account": key,
+        write_json(path.parent / GLYPH_NAME, {"schema_version": GLYPH_SCHEMA, "scope": "android_game_account",
+                                              "account": key,
                                               "name": ref.name, "lines": list(ref.lines),
                                               "origin": [int(v) for v in ref.origin],
                                               "last": [int(v) for v in ref.last],
@@ -214,7 +218,7 @@ def stored_glyph(rt, now=None):
     except (OSError, ValueError, KeyError, TypeError):
         return None
     now = now or _now()
-    if not (data.get("schema_version") == 1 and data.get("account") == key and name == record[0]
+    if not (data.get("schema_version") == GLYPH_SCHEMA and data.get("account") == key and name == record[0]
             and isinstance(lines, list) and lines and "".join(map(str, lines)) == name
             and isinstance(origin, list) and len(origin) == 2 and isinstance(last, list) and len(last) == 4
             and at.tzinfo is not None) \
