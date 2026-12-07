@@ -2217,6 +2217,32 @@ class FloatStepTests(unittest.TestCase):
 
     ROUTE = [Goal(0, -1), Goal(0, -10, 1.25, jump=True, jump_mode="float")]
 
+    def setUp(self):
+        # the step's mechanics on 9-12 u segments, under the model's earlier 3.2 s bound; the verified-hold bound
+        # (2.0 s since lead 40) has its own test
+        from unittest.mock import patch
+        bound = patch.object(move, "FLOAT_MAX_HOLD_S", 3.2)
+        bound.start()
+        self.addCleanup(bound.stop)
+
+    def test_only_holds_flown_clean_are_planned(self):
+        # lead 40 (the orchestrator's decision of 12-07 22:05): floats past 2.0 s are not verified with over-travel
+        # (the one 3 s flight drifted 4.85 u off its line); route 2's 8.39 u fits, 9.5 u, 14.2 u and 17.25 u do not
+        from unittest.mock import patch
+        real = round(min(move.FLOAT_MAX_S - move.HOLD_MARGIN_S, move.FLOAT_MODEL_HOLD_S), 3)
+        self.assertEqual((move.FLOAT_MODEL_HOLD_S, real), (2.0, 2.0))
+        bound = patch.object(move, "FLOAT_MAX_HOLD_S", real)  # setUp's 3.2 lifted for this test
+        bound.start()
+        self.addCleanup(bound.stop)
+        self.assertEqual(move.float_hold(8.39, 1.25)[0], round((8.39 - 0.37) / 4.41, 3))
+        self.assertIsNotNone(move.float_hold(move.float_distance(2.0), 1.25)[0])
+        for distance in (9.5, 14.2, 17.25):
+            with self.subTest(distance=distance):
+                hold, predicted, why = move.float_hold(distance, 1.25)
+                self.assertIsNone(hold)
+                self.assertIn("最长按住 2.0 秒（更长的漂浮还没有验证）", why)
+                self.assertAlmostEqual(predicted, move.float_distance(2.0))
+
     def walk(self, goals=None, world=None, timeout=60, **options):
         world = world or World((0, 0), yaw=0.0)
         walk, io = walker(world, allow_jump=True, allow_float=True, **options)
@@ -2418,6 +2444,12 @@ class FloatNoTurnTests(unittest.TestCase):
     displacement; otherwise one short alignment step first, inside the take-off point's radius; never a float from
     outside that radius. Every step logs its turn against the last gesture."""
 
+    def setUp(self):
+        from unittest.mock import patch  # 12 u floats: the mechanics under the earlier 3.2 s bound (see FloatStepTests)
+        bound = patch.object(move, "FLOAT_MAX_HOLD_S", 3.2)
+        bound.start()
+        self.addCleanup(bound.stop)
+
     def walk(self, goals, start=(0, 0), first_gain=None, first_blocked=False, first_shift=0.0):
         world = World(start, yaw=0.0)
         walk, io = walker(world, allow_jump=True, allow_float=True)
@@ -2575,7 +2607,7 @@ class ReachTests(unittest.TestCase):
         records = [r for kind, r in fake.records if kind == "step"]
         self.assertTrue(records and all(r["reach"] == 1.8 for r in records))
         walk, fake = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
-        self.assertTrue(walk.walk([Goal(0, -1), Goal(0, -10, 1.25, jump=True, jump_mode="float")], (0, 0), 60).ok)
+        self.assertTrue(walk.walk([Goal(0, -1), Goal(0, -8.5, 1.25, jump=True, jump_mode="float")], (0, 0), 60).ok)
         self.assertEqual([r.get("reach") for kind, r in fake.records if kind == "step"], [1.8, 1.8])
 
     def test_the_clearance_covers_the_whole_travel(self):

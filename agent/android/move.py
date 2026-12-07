@@ -148,10 +148,14 @@ FLOAT_U_PER_S = 4.41
 FLOAT_OFFSET_U = 0.37
 FLOAT_PRESS_COUNT = 3  # the flights the model rests on all pressed three times
 FLOAT_MIN_HOLD_S = round(FLOAT_AT_S + FLOAT_PRESSES[FLOAT_PRESS_COUNT][-1][1] + JUMP_TAP_S, 3)  # 1.35 s: the presses fit
-# The model's evidence ends at 3 s holds (the 4 s group is not flown yet); the airtime was 3.9-5.0 s from the first
-# press, so a hold much past 3.5 s may land inside the gesture and run on the ground, beyond the model. Until the
-# 4 s group is measured, a hold stays within FLOAT_MODEL_HOLD_S (and always HOLD_MARGIN_S under the cap).
-FLOAT_MODEL_HOLD_S = 3.2
+# A hold stays within what has been flown clean with the joystick's over-travel (and always HOLD_MARGIN_S under the
+# cap). Walking lead 40 (the orchestrator's decision of 12-07 22:05): with over-travel every flight at 1.82-2.0 s
+# landed on the model (probe 9.04/8.98/8.84 u at 2 s, model 9.19; the walker's own float step 9.22/9.60/8.35 u against
+# 9.08/8.98/8.38, all arrived; lead 39's six at 2 s 9.31-9.88), but the one 3 s flight drifted 4.85 u off its line to
+# the left (the 2 s ones 1.2-1.8 u, the same side), growing faster than the distance: longer floats are not
+# verified until that drift is understood, so a segment needing more than 2.0 s (about 9.2 u) is refused before
+# anything is sent. Lead 35's 3 s flights (13.5-13.7 u, before over-travel) keep the model's slope only.
+FLOAT_MODEL_HOLD_S = 2.0
 FLOAT_MAX_HOLD_S = round(min(FLOAT_MAX_S - HOLD_MARGIN_S, FLOAT_MODEL_HOLD_S), 3)
 FLOAT_LAND_WAIT_S = 4.5  # from the lift: the jump key's template came back at most 3.2 s after it (lead 35)
 FLOAT_ALONG_MIN_U = 2.0  # along the flight line the landing may differ from the model by max(this, the fraction x
@@ -308,8 +312,8 @@ def float_hold(distance: float, radius: float):
     needed = (distance - FLOAT_OFFSET_U) / FLOAT_U_PER_S
     if needed > FLOAT_MAX_HOLD_S:
         far = float_distance(FLOAT_MAX_HOLD_S)
-        return None, far, (f"这一段 {distance:.2f} 单位，漂浮跳最长按住 {FLOAT_MAX_HOLD_S} 秒，按模型只飞约 {far:.2f} 单位"
-                           f"（差 {distance - far:.2f} 单位）")
+        return None, far, (f"这一段 {distance:.2f} 单位，漂浮跳最长按住 {FLOAT_MAX_HOLD_S} 秒（更长的漂浮还没有验证），"
+                           f"按模型只飞约 {far:.2f} 单位（差 {distance - far:.2f} 单位）")
     hold = max(FLOAT_MIN_HOLD_S, needed)
     predicted = float_distance(hold)
     if predicted - distance > radius:
