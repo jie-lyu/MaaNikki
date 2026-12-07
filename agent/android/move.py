@@ -69,6 +69,7 @@ import time
 
 from android.actions import HUD_LABEL_ROW
 from android.account import UID_DIGITS, UID_PREFIX, in_slot as in_uid_slot
+from android import FRAME_SIZE
 from android.gesture import (BELL_PRESS_MAX_S, DEFAULT_LAYOUT, FLOAT_AT_S, FLOAT_MAX_S, FLOAT_PRESSES, GESTURE_MAX_S,
                              JUMP_TAP_S, DecisionExpired, GestureMistimed)
 from navigation.geometry import segment_distance
@@ -527,7 +528,8 @@ class Walker:
                       "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
                       "angle": round(angle, 1), "seconds": round(seconds, 3), "jump_at": jump_at,
                       "expected": round(expected_distance(seconds), 2), "decision_age": round(age, 3),
-                      "turn": self._turn(world), "confirmed": False, "recaptures": list(self._recaptures),
+                      "turn": self._turn(world), "reach": joystick_reach(angle), "confirmed": False,
+                      "recaptures": list(self._recaptures),
                       "old": obs.shadow}
             if aim is not None:
                 record["aim"] = aim[0]
@@ -606,6 +608,7 @@ class Walker:
                   "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
                   "angle": round(angle, 1), "seconds": hold, "presses": FLOAT_PRESS_COUNT,
                   "expected": round(predicted, 2), "decision_age": round(age, 3), "turn": self._turn(world),
+                  "reach": joystick_reach(angle),
                   "confirmed": False,
                   "recaptures": list(self._recaptures), "old": obs.shadow}
         self._recaptures = []
@@ -1341,9 +1344,9 @@ def clear_of(extent, centre, radius) -> bool:
 
 def controls_clear(extent, *, jump=False, bell=None, layout=DEFAULT_LAYOUT) -> bool:
     """Whether a prompt's ``extent`` (x0, y0, x1, y1) keeps CONTROL_CLEAR_PX away from every control a gesture
-    touches: the joystick ring (its centre and every pushed point lie within Layout.ring of it), the jump button when
-    the step jumps, the bell point when it is pressed."""
-    controls = [(layout.joystick, layout.ring)]
+    touches: the joystick's whole travel (its centre and every pushed point lie within joystick_travel_px of it), the
+    jump button when the step jumps, the bell point when it is pressed."""
+    controls = [(layout.joystick, joystick_travel_px(layout))]
     if jump:
         controls.append((layout.jump, JUMP_RADIUS_PX))
     if bell is not None:
@@ -1377,8 +1380,62 @@ def merge_fragments(rows) -> tuple:
 # boxes with at most ICON_NOISE_MAX_CJK CJK character is taken for the icon's own reading; two or more (确认: a button
 # over the control) stop, and so does anything elsewhere in a contact's clearance. x0, y0, x1, y1.
 HUD_ICONS = {"jump": ((925, 478, 1005, 597), (893, 481, 937, 525)), "bell": ((586, 582, 647, 643),),
-             "sprint": ((1050, 565, 1125, 650),)}
+             "sprint": ((1050, 565, 1125, 650),),
+             # inside the joystick's over-travel clearance (walking lead 39, 149 unmasked pre-flight frames of
+             # leads 31-38): the bottom-left strip with the UID row and the ping readout (read as G, Hms, the UID),
+             # and the red notification badge above it (read as Q)
+             "corner": ((0, 688, 300, 720),), "badge": ((36, 615, 90, 690),)}
 ICON_NOISE_MAX_CJK = 1
+
+# ---- the joystick's reach ----
+# Over-travel (the orchestrator's decision of 2026-12-07 21:1x after walking lead 39's experiment O): the S ramp ends
+# at JOYSTICK_REACH x the ring's radius, not at the ring, for walking and floating, so that an origin the game takes
+# somewhere along the ramp still leaves full deflection (six floats at 1.8 x landed 9.31-9.88 u, the eleven at the ring
+# 6.96-9.88 u, five under 8.5). A direction whose end point would leave the screen (REACH_EDGE_PX inside it) or come
+# within CONTROL_CLEAR_PX of another control (the jump button's disc, the bell's and the sprint button's boxes, the
+# minimap) uses the largest reach (in REACH_STEP steps) that does not, never less than the ring itself; every step
+# logs its reach. With the default layout every direction gets the full reach: the end points lie on x 81-343,
+# y 441-703, open ground except the bottom-left corner's text (the UID row, y 640-720), on which a held contact's
+# move lands for pushes downwards as the ring's own edge already did (a move of a held contact is the joystick's,
+# never a tap). The clearance rule's joystick disc is the whole travel (joystick_travel_px).
+JOYSTICK_REACH = 1.8
+REACH_STEP = 0.05
+REACH_EDGE_PX = 4
+FRAME_W, FRAME_H = FRAME_SIZE
+
+
+def joystick_travel_px(layout=DEFAULT_LAYOUT) -> float:
+    """The joystick contact's farthest point from the centre: the clearance rule's joystick disc."""
+    return layout.ring * JOYSTICK_REACH
+
+
+def _other_controls(layout):
+    """((centre, radius) discs, boxes) a joystick end point keeps CONTROL_CLEAR_PX away from."""
+    from android.minimap import CENTER, RADIUS
+    discs = [(tuple(layout.jump), JUMP_RADIUS_PX), (CENTER, RADIUS)]
+    boxes = [box for name in ("jump", "bell", "sprint") for box in HUD_ICONS[name]]
+    return discs, boxes
+
+
+def joystick_reach(angle_deg, layout=DEFAULT_LAYOUT) -> float:
+    """The reach for a push at screen ``angle_deg``: JOYSTICK_REACH, or the largest smaller one (REACH_STEP steps,
+    never under 1.0) whose end point lies REACH_EDGE_PX inside the frame and CONTROL_CLEAR_PX clear of every other
+    control (_other_controls)."""
+    discs, boxes = _other_controls(layout)
+    angle = math.radians(angle_deg)
+    steps = round((JOYSTICK_REACH - 1.0) / REACH_STEP)
+    for k in range(steps, -1, -1):
+        reach = round(1.0 + k * REACH_STEP, 3)
+        x = layout.joystick[0] + reach * layout.ring * math.cos(angle)
+        y = layout.joystick[1] + reach * layout.ring * math.sin(angle)
+        if not (REACH_EDGE_PX <= x <= FRAME_W - 1 - REACH_EDGE_PX and REACH_EDGE_PX <= y <= FRAME_H - 1 - REACH_EDGE_PX):
+            continue
+        if any(math.hypot(x - c[0], y - c[1]) <= r + CONTROL_CLEAR_PX for c, r in discs):
+            continue
+        if any(_rect_disk_distance(box, (x, y)) <= CONTROL_CLEAR_PX for box in boxes):
+            continue
+        return reach
+    return 1.0
 
 
 def _within(extent, area) -> bool:
@@ -1416,7 +1473,7 @@ def contacts_clear(obs, *, jump=False, bell=None, layout=DEFAULT_LAYOUT) -> bool
     prompt (Observation.prompts), and no text the noise filters dropped (Observation.fragments: single characters
     and low-score rows, adjacent ones judged together; route review round 3, finding 2: 「确」「认」 over the jump
     button were dropped one by one) beyond the HUD's own readings there (fragments_clear)."""
-    controls = [(layout.joystick, layout.ring)]
+    controls = [(layout.joystick, joystick_travel_px(layout))]
     if jump:
         controls.append((layout.jump, JUMP_RADIUS_PX))
     if bell is not None:
@@ -2850,7 +2907,8 @@ class RuntimeIo:
 
     def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
         from android import gesture
-        return bool(gesture.joystick_step(self.rt, frame, angle, 1.0, seconds, jump_at, not_after=not_after))
+        return bool(gesture.joystick_step(self.rt, frame, angle, 1.0, seconds, jump_at, not_after=not_after,
+                                          reach=joystick_reach(angle)))
 
     def bell(self, frame, *, not_after) -> bool:
         from android import gesture
@@ -2861,7 +2919,7 @@ class RuntimeIo:
         GestureMistimed when a press missed its timing (lifted early, confirmed)."""
         from android import gesture
         return bool(gesture.float_step(self.rt, frame, angle, 1.0, seconds, FLOAT_PRESS_COUNT, FLOAT_AT_S,
-                                       not_after=not_after))
+                                       not_after=not_after, reach=joystick_reach(angle)))
 
     def pause(self, seconds) -> bool:
         """Wait ``seconds`` of wall time (the walker passes at most the time left before its deadline), checking the

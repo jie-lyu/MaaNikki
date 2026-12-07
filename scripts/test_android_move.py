@@ -2515,6 +2515,72 @@ class FloatNoTurnTests(unittest.TestCase):
         self.assertTrue(all("turn" in r for r in written))
 
 
+class ReachTests(unittest.TestCase):
+    """Over-travel (the orchestrator's decision of 12-07 21:1x): the joystick's end at JOYSTICK_REACH x the ring, cut
+    back per direction to stay on the screen and clear of the other controls, never under the ring; the clearance rule
+    covers the whole travel; every step logs its reach."""
+
+    def test_every_direction_gets_the_full_reach_with_the_default_layout(self):
+        self.assertEqual(move.JOYSTICK_REACH, 1.8)
+        for angle in range(360):
+            reach = move.joystick_reach(angle)
+            x = 212 + reach * 73 * math.cos(math.radians(angle))
+            y = 572 + reach * 73 * math.sin(math.radians(angle))
+            with self.subTest(angle=angle):
+                self.assertEqual(reach, 1.8)
+                self.assertTrue(80 <= x <= 344 and 440 <= y <= 704)
+        self.assertAlmostEqual(move.joystick_travel_px(), 131.4)
+
+    def test_a_direction_is_cut_back_at_the_edge_and_by_another_control_never_under_the_ring(self):
+        L = move.DEFAULT_LAYOUT
+        cases = [(replace(L, joystick=(212, 600)), 90, 1.55),   # the bottom edge: y <= 715
+                 (replace(L, joystick=(212, 600)), 270, 1.8),
+                 (replace(L, joystick=(750, 537)), 0, 1.4),     # the jump button's badge box (x 893) + 40 px
+                 (replace(L, joystick=(800, 537)), 0, 1.0),     # no reach clears it: the ring itself
+                 (replace(L, joystick=(160, 300)), 270, 1.0),   # the minimap
+                 (replace(L, joystick=(616, 450)), 90, 1.25),   # the bell's box
+                 (replace(L, joystick=(1087, 450)), 90, 1.0)]   # the sprint button's box
+        for layout, angle, reach in cases:
+            with self.subTest(centre=layout.joystick, angle=angle):
+                self.assertEqual(move.joystick_reach(angle, layout), reach)
+
+    def test_the_runtime_step_sends_and_the_walker_logs_the_reach(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from android import gesture
+        io = move.RuntimeIo(SimpleNamespace())
+        with patch.object(gesture, "joystick_step", return_value=True) as sent, \
+                patch.object(move, "joystick_reach", return_value=1.35):
+            self.assertTrue(io.step("frame", 200.0, 1.0, None, not_after=5.0))
+        self.assertEqual(sent.call_args.kwargs, {"not_after": 5.0, "reach": 1.35})
+        walk, fake = walker(World((0, 0), yaw=0.0))
+        self.assertTrue(walk.walk([Goal(0, -6)], (0, 0), 60).ok)
+        records = [r for kind, r in fake.records if kind == "step"]
+        self.assertTrue(records and all(r["reach"] == 1.8 for r in records))
+        walk, fake = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        self.assertTrue(walk.walk([Goal(0, -1), Goal(0, -10, 1.25, jump=True, jump_mode="float")], (0, 0), 60).ok)
+        self.assertEqual([r.get("reach") for kind, r in fake.records if kind == "step"], [1.8, 1.8])
+
+    def test_the_clearance_covers_the_whole_travel(self):
+        # a prompt or dropped text 150 px from the joystick's centre: outside the old ring's clearance (113 px),
+        # inside the travel's (171 px)
+        near, far = (212 - 150 - 20, 560, 212 - 150, 580), (212 - 175 - 20, 560, 212 - 175, 580)
+        self.assertFalse(move.controls_clear(near))
+        self.assertTrue(move.controls_clear(far))
+        frame = object()
+        # the bottom-left corner's own readings (the UID row, the ping, the badge) are icon noise, as on the jump key;
+        # two CJK characters there still stop
+        for extent, text, clear in (((0, 692, 98, 719), "UID123456789", True), ((120, 696, 170, 717), "Hms", True),
+                                    ((44, 652, 77, 681), "Q", True), ((120, 696, 170, 717), "确认", False)):
+            obs = move.Observation(frame, "hud", 0.0, fragments=((extent, text),))
+            with self.subTest(text=text):
+                self.assertEqual(move.contacts_clear(obs), clear)
+        for extent, clear in ((near, False), (far, True)):
+            obs = move.Observation(frame, "hud", 0.0, fragments=((extent, "X"),))
+            with self.subTest(extent=extent):
+                self.assertEqual(move.contacts_clear(obs), clear)
+
+
 def _frame(name):
     import cv2
     import numpy as np
@@ -2936,7 +3002,7 @@ class DevEntryTests(unittest.TestCase):
         with patch.object(gesture, "float_step", return_value=True) as sent:
             self.assertTrue(io.float_step("frame", 200.0, 2.1, not_after=5.0))
         self.assertEqual(sent.call_args.args[1:7], ("frame", 200.0, 1.0, 2.1, 3, gesture.FLOAT_AT_S))
-        self.assertEqual(sent.call_args.kwargs, {"not_after": 5.0})
+        self.assertEqual(sent.call_args.kwargs, {"not_after": 5.0, "reach": move.JOYSTICK_REACH})
 
     def float_io(self, folder, presses=2, float_at=0.35, sends=(True,), prompts=(), fragments=(), hold=None):
         import numpy as np

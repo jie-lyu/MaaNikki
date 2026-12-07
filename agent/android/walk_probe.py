@@ -173,7 +173,7 @@ class ArmIo(DiagnosticIo):
     def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
         import os
         from android import gesture
-        from android.move import MAX_STEP_S, Halt, WalkResult, expected_distance
+        from android.move import MAX_STEP_S, Halt, WalkResult, expected_distance, joystick_reach
         load = os.getloadavg()[0]
         if jump_at is not None:
             raise Halt(WalkResult("refused", "摇杆实验：这一步要跳，实验里不跳，什么都没有发。"))
@@ -193,9 +193,11 @@ class ArmIo(DiagnosticIo):
         self.leg_first = False
         self.record("arm", {"arm": index, "lead_in": [dwell_ms, moves, gap_ms], "counted": counted,
                             "seconds": round(seconds, 3), "sent_seconds": sent_s, "angle": round(angle, 1),
+                            "reach": joystick_reach(angle),
                             "load1": round(load, 2)}, None)
         done = gesture.joystick_step(self.rt, frame, angle, 1.0, sent_s, None, not_after=not_after,
-                                     dwell_s=dwell_ms / 1000, ramp_moves=moves, ramp_step_s=gap_ms / 1000)
+                                     dwell_s=dwell_ms / 1000, ramp_moves=moves, ramp_step_s=gap_ms / 1000,
+                                     reach=joystick_reach(angle))
         self.record("arm_result", {"arm": index, "confirmed": bool(done), "timings": list(gesture.LAST_TIMINGS)},
                     None)
         if counted:
