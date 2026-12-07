@@ -34,6 +34,7 @@ MAX_LEASH_U = 20.0
 MAX_OBSERVE_S = 10.0  # the float mode's frames-only time after its one gesture
 MAX_LEGS = 16  # the arms mode's legs between target and back
 ARM_MIN_U = 2.0  # a step expected to cover at least this is counted (and takes the next arm in turn)
+MAX_PAUSE_S = 10.0  # the arms mode's standing pause before each leg
 LEG_MIN_S = 10.0  # the arms mode starts no further leg with less than this of its timeout left
 ARM_MAX_LOAD = 9.0  # the arms mode refuses a step while the host's 1-minute load is at or above this
 RADIUS_RANGE = (0.5, 3.0)
@@ -105,8 +106,15 @@ class Params:
                 raise ValueError(f"走路探针的参数 legs 必须是 1–{MAX_LEGS} 的整数")
             if math.dist(self.hint, self.back) > self.leash:
                 raise ValueError("走路探针的折返点 back 超出了允许的范围（leash）")
-        elif options.get("back") is not None or options.get("legs") is not None:
-            raise ValueError("走路探针的参数 back、legs 只能和 arms 一起用")
+            # far: a third point beyond ``target`` on the same line: the legs then run back -> target -> far -> target
+            # -> back ..., so every other leg continues the way the character faces (after the pause) and the rest
+            # turn round; pause: seconds of standing before every leg (lead 38, orchestrator 12-07 17:5x)
+            self.far = point("far") if options.get("far") is not None else None
+            if self.far is not None and math.dist(self.hint, self.far) > self.leash:
+                raise ValueError("走路探针的远点 far 超出了允许的范围（leash）")
+            self.pause = number("pause", 0.0, 0.0, MAX_PAUSE_S)
+        elif any(options.get(name) is not None for name in ("back", "legs", "far", "pause")):
+            raise ValueError("走路探针的参数 back、legs、far、pause 只能和 arms 一起用")
         # via: the take-off point of one route-style float to ``target`` (the walker's float step, move.Walker._float)
         self.via = point("via") if options.get("via") is not None else None
         if self.via is not None:
@@ -146,9 +154,14 @@ class ArmIo(DiagnosticIo):
     whole within move.MAX_STEP_S. Each step's arm, the host's 1-minute load and the host's step timings
     (gesture.LAST_TIMINGS) are recorded; at a load of ARM_MAX_LOAD or more the walk stops before the step."""
 
-    def __init__(self, rt, folder, arms):
+    PATTERN = (0, 1, 1, 0)  # two arms over the legs: each arm gets both a turning and a continuing leg
+
+    def __init__(self, rt, folder, arms, by_leg=False):
         super().__init__(rt, folder)
         self.arms, self.turn = arms, 0
+        # by_leg (the far/pause design): only a leg's first step takes an arm (two arms in PATTERN order); every
+        # other step is the plain gesture
+        self.by_leg, self.leg_first = by_leg, False
 
     def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
         import os
@@ -159,11 +172,18 @@ class ArmIo(DiagnosticIo):
             raise Halt(WalkResult("refused", "摇杆实验：这一步要跳，实验里不跳，什么都没有发。"))
         if load >= ARM_MAX_LOAD:
             raise Halt(WalkResult("load", f"摇杆实验：主机 1 分钟负载 {load:.2f}，不低于 {ARM_MAX_LOAD}，什么都没有发。"))
-        counted = expected_distance(seconds) >= ARM_MIN_U
-        index = self.turn % len(self.arms) if counted else 0
-        dwell_ms, moves, gap_ms = self.arms[index]
+        if self.by_leg:
+            counted = self.leg_first and expected_distance(seconds) >= ARM_MIN_U
+            index = (self.PATTERN[self.turn % 4] if len(self.arms) == 2 else self.turn % len(self.arms)) \
+                if counted else None
+        else:
+            counted = expected_distance(seconds) >= ARM_MIN_U
+            index = self.turn % len(self.arms) if counted else 0
+        dwell_ms, moves, gap_ms = self.arms[index] if index is not None else \
+            (0, gesture.RAMP_MOVES, round(gesture.RAMP_STEP_S * 1000))
         extra = dwell_ms / 1000 + moves * gap_ms / 1000 - gesture.RAMP_MOVES * gesture.RAMP_STEP_S
         sent_s = round(min(MAX_STEP_S, seconds + max(0.0, extra)), 3)
+        self.leg_first = False
         self.record("arm", {"arm": index, "lead_in": [dwell_ms, moves, gap_ms], "counted": counted,
                             "seconds": round(seconds, 3), "sent_seconds": sent_s, "angle": round(angle, 1),
                             "load1": round(load, 2)}, None)
@@ -258,7 +278,7 @@ def run(rt, options: dict) -> bool:
         return False
     folder = android_output_dir("android_walk", datetime.now().strftime("%Y%m%d-%H%M%S"))
     if params.arms is not None:
-        io = ArmIo(rt, folder, params.arms)
+        io = ArmIo(rt, folder, params.arms, by_leg=params.far is not None)
     else:
         io = DiagnosticIo(rt, folder) if params.float is None else \
             FloatIo(rt, folder, params.float, params.float_at, params.observe, params.hold, params.magnitude)
@@ -266,7 +286,8 @@ def run(rt, options: dict) -> bool:
                         "leash": params.leash, "radius": params.radius, "jump": params.jump, "float": params.float,
                         "float_at": params.float_at, "observe": params.observe, "hold": params.hold,
                         "via": params.via, "magnitude": params.magnitude, "arms": params.arms,
-                        **({"back": params.back, "legs": params.legs} if params.arms else {})}, None)
+                        **({"back": params.back, "legs": params.legs, "far": params.far, "pause": params.pause}
+                           if params.arms else {})}, None)
     jumps = params.jump is not None
     floats = params.via is not None
     reader = MinimapReader(params.map)
@@ -320,16 +341,28 @@ def _legs(io, reader, params):
     from android.move import Goal, Walker
     end = time.monotonic() + params.timeout
     hint, steps, result, walker = params.hint, [], None, None
+    cycle = (params.target, params.back) if params.far is None else \
+        (params.target, params.far, params.target, params.back)
     for leg in range(params.legs):
+        if params.pause:  # standing before the leg (nothing sent); a stop ends it at once
+            until = time.monotonic() + params.pause
+            while time.monotonic() < until and not io.stopped():
+                time.sleep(0.1)
+            if io.stopped():
+                break
         left = end - time.monotonic()
         if result is not None and left < LEG_MIN_S:
             break
         walker = Walker(io, reader, leash=(*params.hint, params.leash), map_id=params.map)
-        result = walker.walk([Goal(*(params.target if leg % 2 == 0 else params.back), params.radius)], hint, left)
+        io.leg_first = True
+        result = walker.walk([Goal(*cycle[leg % len(cycle)], params.radius)], hint, left)
         steps += result.steps
         if not result.ok or io.stopped():
             break
         hint = result.position
+    if result is None:  # stopped during the first pause: nothing was sent
+        from android.move import WalkResult
+        return WalkResult("stopped", "已停止。"), walker
     result.steps = steps
     return result, walker
 

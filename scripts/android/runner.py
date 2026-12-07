@@ -164,7 +164,7 @@ DEV_ENTRIES_ENV = "MAANIKKI_ANDROID_DEV_ENTRIES"
 WALK_PROBE = "MaaNikki_AndroidWalkProbe"
 WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float, "leash": float, "radius": float,
                 "jump": ("single",), "float": int, "float_at": float, "observe": float, "hold": float,
-                "magnitude": float, "via": "point", "arms": "arms", "back": "point", "legs": int}
+                "magnitude": float, "via": "point", "arms": "arms", "back": "point", "legs": int, "far": "point", "pause": float}
 # jump: the target is a single-hop point; float=2|3 (float_at, observe, hold, magnitude): the float measurements' one
 # float gesture, then frames only; via=X,Y: a route-style float from via to target by the walker's float step
 # (android.walk_probe); arms=D/M/G,D/M/G (dwell ms / ramp moves / ms between moves, up to three), back=X,Y, legs=N:
