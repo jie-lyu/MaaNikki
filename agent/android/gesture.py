@@ -37,7 +37,7 @@ contact stays down on the device (MaaTouch keeps it); the next run reads it from
 and refuses (DeviceInputState, the runner's recovery).
 
 The Windows package does not ship host/android, and Runtime.gesture raises before importing this module on any
-other backend; camera_drag refuses off Android before it reaches Runtime.action.
+other backend; camera_drag refuses off Android before it reaches Runtime.gesture.
 """
 from __future__ import annotations
 
@@ -52,6 +52,11 @@ JOYSTICK = "joystick"
 BELL_PRESS = "bell_press"
 BELL_PRESS_MAX_S = 4.5  # the 星海 bell is held about 4 s (PC: rt.hold("bell", 4)); its own, single exception
 FLOAT = "float_joystick"
+# The camera drag (walking lead 41): one contact-0 drag sent as a gesture (the joystick's path through
+# Runtime.gesture), not as a Runtime.action swipe: on the device (12-07 23:47) the swipe path took ~0.6 s before its
+# send (an extra capture before the run's first input), so every drag decided by the walker expired before it went out.
+CAMERA = "camera_drag"
+CAMERA_MOVES = 8
 # The float gesture's own cap (decided 2026-12-07 13:35 by the orchestrator, the maintainer having handed it the
 # decision: 「漂浮跳的手势上限你来定」): 4.5 s, the bell's number; every other walking step stays at GESTURE_MAX_S. Three
 # presses float for about 3 s and the character advances only while the joystick is held (about 4 u/s), so 1.5 s
@@ -220,6 +225,12 @@ def check_gesture(gesture) -> None:
     if gesture.name == BELL_PRESS:
         if not (len(steps) == 2 and first.contact == 0 and last.kind == "up" and last.contact == 0):
             _refuse("「按铃」只能是触点 0 原地按下再抬起")
+    elif gesture.name == CAMERA:
+        # One contact-0 drag: down first, moves only, up last, nothing on contact 1 (the confirmation's one
+        # ACTION_UP is that up).
+        if any(step.contact != 0 for step in steps) or first.kind != "down" or last.kind != "up" \
+                or any(step.kind != "move" for step in steps[1:-1]):
+            _refuse("「转镜头」只能是触点 0 按下、移动、抬起")
     elif gesture.name in (JOYSTICK, FLOAT):
         # One continuous contact-0 hold: its only down is the first step and its only up the last.
         contact0 = [(index, step.kind) for index, step in enumerate(steps) if step.contact == 0 and step.kind != "move"]
@@ -234,7 +245,7 @@ def check_gesture(gesture) -> None:
                                  and first.at < contact1[0].at and contact1[1].at < last.at):
                 _refuse("里的触点 1 只能在摇杆按住期间按下、抬起一次（不移动，也不能比摇杆先按下或晚抬起）")
     else:
-        _refuse(f"「{gesture.name}」不认识（只能是摇杆、漂浮跳或按铃）")
+        _refuse(f"「{gesture.name}」不认识（只能是摇杆、漂浮跳、转镜头或按铃）")
     cap = cap_for(gesture)
     if not 0 < gesture.duration <= cap:
         _refuse(f"时长 {gesture.duration:.2f} 秒超过上限 {cap} 秒（或为零）")
@@ -625,8 +636,19 @@ def camera_drag(rt, frame, begin, end, duration_s, *, not_after, end_hold_s=0.0)
     if type(end_hold_s) not in (int, float) or not math.isfinite(end_hold_s) or end_hold_s < 0 \
             or duration_s + end_hold_s > GESTURE_MAX_S:
         _refuse(f"的镜头滑动停留 {end_hold_s} 秒不合适（和滑动一起不能超过 {GESTURE_MAX_S} 秒）")
-    hold = {"end_hold": round(end_hold_s * 1000)} if end_hold_s else {}
-    # _movement: the gesture freshness rule (Runtime._dispatch_touch): decided on a frame captured after the last
-    # input, and counted as a gesture, so no later input uses a frame from before the camera turned.
-    return rt.action("Swipe", begin=list(begin), end=list(end), duration=max(1, round(duration_s * 1000)), **hold,
-                     source_frame=frame, _movement=True, _not_after=not_after)
+    # Runtime.gesture: the gesture freshness rule (decided on a frame captured after the last input, and counted as
+    # a gesture, so no later input uses a frame from before the camera turned), the stop window, the device-confirmed
+    # lift.
+    return rt.gesture(camera_swipe(begin, end, duration_s, end_hold_s), source_frame=frame, not_after=not_after)
+
+
+def camera_swipe(begin, end, duration_s, end_hold_s=0.0) -> Gesture:
+    """The camera drag's script: contact 0 down at ``begin``, CAMERA_MOVES even moves to ``end`` over ``duration_s``,
+    held still ``end_hold_s``, lifted."""
+    begin, end = tuple(int(round(v)) for v in begin), tuple(int(round(v)) for v in end)
+    steps = [Step(0.0, "down", 0, begin)]
+    steps += [Step(round(duration_s * k / CAMERA_MOVES, 6), "move", 0,
+                   (round(begin[0] + (end[0] - begin[0]) * k / CAMERA_MOVES),
+                    round(begin[1] + (end[1] - begin[1]) * k / CAMERA_MOVES))) for k in range(1, CAMERA_MOVES + 1)]
+    steps.append(Step(round(duration_s + end_hold_s, 6), "up", 0))
+    return Gesture(CAMERA, tuple(steps))

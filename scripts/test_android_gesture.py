@@ -482,37 +482,38 @@ class JoystickTests(GestureTestCase):
         with self.assertRaises(UnsupportedInput):  # a point off the frame is refused as ever
             g.check_gesture(g.joystick(90, 1, 1.0, g.Layout(joystick=(212, 650)), reach=2.0))
 
-    def test_camera_drag_is_the_confirmed_swipe_capped_and_needs_a_frame(self):
+    def test_camera_drag_is_a_contact_0_gesture_capped_and_needs_a_frame(self):
+        # walking lead 41 (device 12-07 23:47): the drag goes through Runtime.gesture, as the joystick does
         rt = self.runtime()
+        rt.action = Mock(side_effect=AssertionError("never the swipe path"))
         with android_run():
             self.assertTrue(g.camera_drag(rt, self.frame, (640, 300), (840, 300), 0.4, not_after=LATER))
-        action, param = rt.context.run_action_direct.call_args.args[:2]
-        self.assertEqual((action, param.begin, param.end, param.duration, param.contact),
-                         ("Swipe", [640, 300], [[840, 300]], [400], 0))
-        rt.action = Mock(side_effect=AssertionError("refused before Runtime.action"))
+        touches = self.controller.touches()
+        self.assertEqual(touches[0][0], "down")
+        self.assertEqual(touches[-1], ("up", (0,)))
+        self.assertTrue(all(kind == "move" for kind, _a in touches[1:-1]) and len(touches) == g.CAMERA_MOVES + 2)
+        self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "confirmed")])
         for frame, duration in ((self.frame, 1.6), (None, 0.4)):  # review finding 6: no source frame
             with self.subTest(frame=frame is not None, duration=duration), android_run(), \
                     self.assertRaises(UnsupportedInput):
                 g.camera_drag(rt, frame, (640, 300), (840, 300), duration, not_after=LATER)
-        self.assertEqual(rt.context.run_action_direct.call_count, 1)
-        self.assertEqual(self.controller.calls, [])
+        swipe = g.camera_swipe((640, 300), (840, 300), 0.4, 0.3)
+        g.check_gesture(swipe)
+        self.assertEqual((swipe.steps[0].point, swipe.steps[-2].point, swipe.steps[-1].at), ((640, 300), (840, 300), 0.7))
+        bad = g.Gesture(g.CAMERA, swipe.steps[:2] + (g.Step(0.1, "down", 1, (900, 500)), g.Step(0.2, "up", 1))
+                        + swipe.steps[2:])
+        with self.assertRaises(UnsupportedInput):  # contact 1 never joins a camera drag
+            g.check_gesture(bad)
 
-    def test_camera_drag_end_hold_rides_the_swipe_within_the_cap(self):
-        # walking lead 41: the walker's camera alignment holds the contact still before the lift (as the map's drags)
+    def test_camera_drag_end_hold_within_the_cap(self):
         rt = self.runtime()
         with android_run():
             self.assertTrue(g.camera_drag(rt, self.frame, (420, 230), (900, 230), 0.4, not_after=LATER, end_hold_s=0.3))
-        action, param = rt.context.run_action_direct.call_args.args[:2]
-        self.assertEqual((action, param.duration, param.end_hold), ("Swipe", [400], [300]))
-        rt.action = Mock(side_effect=AssertionError("refused before Runtime.action"))
+        times = [t for t, kind, _a, _m, _l in self.controller.calls]
+        self.assertAlmostEqual(times[-1] - times[-2], 0.3, delta=0.05)  # held still at the end before the lift
         for hold in (-0.1, 1.2, float("nan")):
             with self.subTest(hold=hold), android_run(), self.assertRaises(UnsupportedInput):
                 g.camera_drag(rt, self.frame, (420, 230), (900, 230), 0.4, not_after=LATER, end_hold_s=hold)
-
-
-class FrameTests(GestureTestCase):
-    """Review finding 1: a frame captured before an input authorised the next gesture, and the earlier gesture's UP
-    confirmed it."""
 
     def test_a_second_gesture_or_any_input_from_the_frame_before_a_gesture_is_refused(self):
         rt = self.runtime()
@@ -1013,7 +1014,7 @@ class ReviewRound2Tests(GestureTestCase):
                                       _not_after=LATER))
             with self.assertRaises(FramePredatesInput):
                 rt.action("Click", target=[640, 360], source_frame=frame, _not_after=LATER)
-        self.assertEqual(rt.context.run_action_direct.call_count, 3)
+        self.assertEqual(rt.context.run_action_direct.call_count, 2)  # the camera drag is a gesture now (lead 41)
 
     def test_7_a_gesture_on_a_frame_older_than_the_latest_capture_is_refused(self):
         rt = self.runtime()
@@ -1084,8 +1085,9 @@ class ReviewRound3Tests(GestureTestCase):
         with android_run():
             self.assertTrue(g.camera_drag(rt, self.frame, (640, 300), (840, 300), .4, not_after=LATER))
         self.assertTrue(self.read_timeouts and all(t is not None and t <= g.CONFIRM_S for t in self.read_timeouts))
-        self.assertLessEqual(self.clock.now, g.CONFIRM_S + 1e-9)  # answered well inside the stopper's 5 s
-        self.assertEqual(self.outcomes()[-1], ("Swipe", "confirmed"))
+        # answered well inside the stopper's 5 s: the drag's own 0.4 s, then the confirmation's deadline
+        self.assertLessEqual(self.clock.now, 0.4 + g.CONFIRM_S + 0.01)  # (+ the scripted posts)
+        self.assertEqual(self.outcomes()[-1], ("Gesture", "confirmed"))
 
     def test_5_the_cap_is_never_exceeded_or_confirmed(self):
         cases = ("stop check returns true at 1.65 s", "jump down after a slow stop check", "final up post returns late")

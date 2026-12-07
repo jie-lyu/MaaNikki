@@ -331,9 +331,16 @@ class CameraIo(DiagnosticIo):
             raise Halt(WalkResult("screen", f"转镜头测量：{why}，什么都没有发。"))
         self.sent = True
         self.record("camera", {"degrees": self.degrees, "px": px, "begin": list(begin), "end": list(end),
-                               "seconds": CAMERA_DRAG_S, "hold": CAMERA_HOLD_S}, None)
-        done = gesture.camera_drag(self.rt, frame, begin, end, CAMERA_DRAG_S, not_after=not_after,
-                                   end_hold_s=CAMERA_HOLD_S)
+                               "seconds": CAMERA_DRAG_S, "hold": CAMERA_HOLD_S,
+                               "age": round(time.monotonic() - obs.at, 3),
+                               "left": round(not_after - time.monotonic(), 3)}, None)
+        try:
+            done = gesture.camera_drag(self.rt, frame, begin, end, CAMERA_DRAG_S, not_after=not_after,
+                                       end_hold_s=CAMERA_HOLD_S)
+        except gesture.DecisionExpired:  # nothing went out: the walker decides again on a fresh frame
+            self.sent = False
+            self.record("camera_expired", {}, None)
+            raise
         lift = time.monotonic()
         self.record("camera_result", {"confirmed": bool(done)}, None)
         self.record("cone", {"after_lift": None, **self.reading(frame)}, None)  # the deciding frame's own yaw
