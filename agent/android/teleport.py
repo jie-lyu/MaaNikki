@@ -36,7 +36,7 @@ Not seen yet: the 无界枢纽 panel, the teleport loading screen, the arrival, 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 import re
@@ -781,7 +781,6 @@ class Teleport:
         self.now = now or _utc_now  # wall clock (UTC) for the card's game day
         self.card_frame = None  # the frame the last card reading was taken on
         self.card_day = None  # the game day of the last card reading: both its captures' own times (card)
-        self.opened_name_only = False  # open_map accepted a name-only tracker with the map not known
 
     @property
     def world(self):
@@ -925,18 +924,23 @@ class Teleport:
         raise Stop(f"连续 {self.rt.TOUCH_KEY_ATTEMPTS} 次没能在新的截图上及时确认{what}",
                    [last.frame] if last is not None else [])
 
-    def clean_hud(self, what, map_id, disc, *, map_unknown_ok=False, contact=None):
+    def clean_hud(self, what, map_id, disc, *, map_unknown_ok=False, contact=None, bar=True):
         """``(obs, shape)``: a frame to decide a touch on the open world by the walker's first-frame rule
         (move.first_frame_rule on ``map_id``: a name-only tracker only on 星海), with no interaction prompt near the
         target (``disc``: its centre and radius; prompt_clear). Frames the rule waits through are waited through
         without input up to move.STARTUP_WAIT_S; a frame it refuses, or a prompt near the target, stops with that
-        frame. ``map_unknown_ok``: move.first_frame_rule's (open_map only); ``contact``: the target is a gesture's
+        frame. ``map_unknown_ok``: move.first_frame_rule's; ``bar`` False: move.map_input_rule instead of the
+        first-frame rule, no start burst (the minimap tap: the bar's name gates joystick gestures and the bell only,
+        the maintainer 2026-12-07); ``contact``: the target is a gesture's
         control ("bell"): no dropped text near it either beyond its own icon's reading (prompt_clear). None when the run stopped."""
-        from android.move import (MOVE_KINDS, START_FRAMES, STARTUP_WAIT_S, expected_name, first_frame_rule, linked_bar,
-                                  settle_start)
+        from android.move import (MOVE_KINDS, NO_QUEST_TRACKED, START_FRAMES, STARTUP_WAIT_S, expected_name,
+                                  first_frame_rule, linked_bar, name_only_free, settle_start)
+        from android.move import map_input_rule
         start, burst = time.monotonic(), []
 
         def rule(seen):
+            if not bar:  # the minimap tap (the supplement, adopted 12-07): the bar's name gates joystick gestures and the bell only
+                return map_input_rule(seen, self.reader)
             return first_frame_rule(seen, self.reader, map_id, map_unknown_ok=map_unknown_ok,
                                     linked=linked_bar(self.rt, map_id),
                                     recorded=_recorded(self.rt, map_id, map_unknown_ok))
@@ -946,14 +950,15 @@ class Teleport:
                 return None
             judged = rule(obs)
             # the run's start (no glyph reference of the quest bar yet): START_FRAMES frames, move.settle_start
-            if getattr(self.rt, "android_bar_glyph", None) is None and obs.kind in MOVE_KINDS:
+            if bar and getattr(self.rt, "android_bar_glyph", None) is None and obs.kind in MOVE_KINDS:
                 burst.append((obs, judged))
                 if len(burst) < START_FRAMES:
                     if not self.rt.pause(STEP):
                         return None
                     continue
-                obs, judged = settle_start(self.rt, burst, rule, expected_name(
-                    linked_bar(self.rt, map_id), _recorded(self.rt, map_id, map_unknown_ok)))
+                expected = None if name_only_free(map_id, map_unknown_ok) else expected_name(
+                    linked_bar(self.rt, map_id), _recorded(self.rt, map_id, map_unknown_ok))
+                obs, judged = settle_start(self.rt, burst, rule, expected)
                 burst = []
             verdict, reason, shape = judged
             if verdict == "ok" and not prompt_clear(obs, *disc, contact=contact):
@@ -963,20 +968,22 @@ class Teleport:
             if verdict == "stop":
                 raise Stop(f"要{what}时画面不是干净的大世界（{reason}）", [obs.frame])
             if time.monotonic() - start >= STARTUP_WAIT_S:
+                if reason == NO_QUEST_TRACKED:
+                    raise Stop(f"要{what}时{NO_QUEST_TRACKED}", [obs.frame])
                 raise Stop(f"要{what}时一直没有等到干净的大世界画面，没有点", [obs.frame])
             if not self.rt.pause(STEP):
                 return None
         return None
 
     def minimap_pair(self, map_id):
-        """``(first, second, box)`` for the minimap tap: decided on a frame read in full (clean_hud: the walker's
-        first-frame rule on ``map_id`` with map_unknown_ok when it is None, no interaction prompt near the minimap;
+        """``(first, second, box)`` for the minimap tap: decided on a frame read in full (clean_hud with bar=False:
+        move.map_input_rule, the quest bar's name not judged; no interaction prompt near the minimap;
         then the danger-word guard around it), confirmed on the next frame by only what this tap needs
         (confirm_minimap), on lead 16's pattern for the duck and shortcut taps (actions.confirm_shortcut). None when
         the run stopped."""
         what = "点小地图打开大地图"
         box = list(actions.MINIMAP)
-        found = self.clean_hud(what, map_id, minimap_disc(), map_unknown_ok=map_id is None)
+        found = self.clean_hud(what, map_id, minimap_disc(), map_unknown_ok=map_id is None, bar=False)
         if found is None:
             return None
         first, _shape = found
@@ -1074,8 +1081,8 @@ class Teleport:
         """From the open world (both tap frames by the walker's rules on ``map_id``; the minimap chevron at its
         default pivot so the minimap is where its tap point is; no interaction prompt near the minimap): one tap on
         the minimap, then the map. With ``map_id`` None (the map not known yet, e.g. a restart on 星海) the tap, which
-        commits nothing, may be decided on a name-only tracker (move.first_frame_rule's map_unknown_ok); the map then
-        has to show the 星海 card positively on its first frame, else stop with it (route review round 3, finding 9).
+        commits nothing, is decided by move.map_input_rule (the HUD, the minimap and no tap prompt in the tracker; the
+        bar's name gates joystick gestures and the bell only: the maintainer 2026-12-07, "(ii) 加补充").
         On the way to the map, a frame with nothing recognised that reads as a prompt (transition_text) stops with
         that frame. Returns the first Look of the map page (the map or 地图切换), carried into the next step; None
         when the run stopped."""
@@ -1090,7 +1097,6 @@ class Teleport:
             first, second, box = pair
             if not second.valid:
                 continue  # no image, or a focus change observed since the capture: decide again on new frames
-            self.opened_name_only = map_id is None and bool(first.name_only)
             not_after = second.at + MAP_INPUT_AGE_S
             decided = time.monotonic()
             timing = {"captured": round(getattr(second, "captured", second.at) - second.at, 3),
@@ -1116,8 +1122,6 @@ class Teleport:
             if found is None:
                 return None
             entry = Look(time.monotonic(), found[1], found[2], found[3], found[0])
-            if self.opened_name_only:
-                self._name_only_card(entry)
             if entry.state == "map":  # opened from the open world on the region the character is in
                 from android import far_bar
                 where = far_bar.region_map(region_card(entry.recognize))
@@ -1126,22 +1130,6 @@ class Teleport:
             return entry
         raise Stop(f"连续 {self.rt.TOUCH_KEY_ATTEMPTS} 次没能在新的截图上及时确认要点的小地图", [])
 
-
-    def _name_only_card(self, entry):
-        """After a map-opening tap decided on a name-only tracker with the map not known: the map's first frame must
-        show the 星海 card positively, on a map other than the far-bar record's (android.far_bar; the record's map is
-        never 星海 when it was used, but it is checked here again); otherwise the map is left by its own back arrow
-        (when the map shows with nothing over it; leave) and the task stops with that first frame."""
-        from android import far_bar
-        region = region_card(entry.recognize) if entry.state == "map" else None
-        record = far_bar.recorded(self.rt)
-        if region == STARSEA and (record is None or far_bar.region_map(region) != record[2]):
-            return
-        why = "任务栏只显示任务名（只在星海认这种任务栏），但打开的大地图没有显示星海的卡片，或者显示的正是任务所在的地图"
-        if entry.state == "map":
-            if self.leave(None, map_unknown_ok=True) is not None:
-                raise Stop(why + "；已经点地图的返回箭头回到大世界", [entry.frame])
-        raise Stop(why, [entry.frame])  # (also when the run stopped while leaving)
 
     def _menu_target(self, node):
         """decide for a tap in 地图切换: the list open (its title read) on the page titled exactly 地图, the target
@@ -1346,7 +1334,7 @@ class Teleport:
 
     # -- arrival --
 
-    def hud_verdict(self, look, what, map_id=STARSEA_MAP, *, map_unknown_ok=False, verdict=None):
+    def hud_verdict(self, look, what, map_id=STARSEA_MAP, *, map_unknown_ok=False, verdict=None, bar=True):
         """A HUD Look on 星海 judged by the walker: ``"ok"`` when it passes the walker's first-frame rule (classify with
         the frame, then move.first_frame_rule on 星海), ``"wait"`` for what the walker waits through; anything it refuses stops here with
         that frame (a prompt, a tracker with 点击继续, a misread before a clean frame, ...). ``verdict``: classify's
@@ -1356,11 +1344,16 @@ class Teleport:
         confirm_link(self.rt, map_id, look.frame, self.reader)  # the run's own teleport to map_id, its arrival
         verdict = verdict or classify(look.screen, look.recognize, look.frame)
         note_shadow(self.rt, look.frame, verdict, "hud_verdict")
-        obs = bar_ledger(self.rt, bar_glyph(self.rt, observation(look, verdict)))
-        result, reason, _shape = first_frame_rule(
-            obs, self.reader,
-            map_id, map_unknown_ok=map_unknown_ok, linked=linked_bar(self.rt, map_id),
-            recorded=_recorded(self.rt, map_id, map_unknown_ok))
+        obs = bar_ledger(self.rt, bar_glyph(self.rt, observation(look, verdict)))  # the run's readings kept either way
+        if not bar:  # the map flow's waits (the supplement, adopted 12-07): the bar's name is the walk's and the bell's to judge
+            from android.move import map_input_rule
+            result, reason, _shape = map_input_rule(obs, self.reader)
+            obs = replace(obs, kind=obs.bar_refused or obs.kind)
+        else:
+            result, reason, _shape = first_frame_rule(
+                obs, self.reader,
+                map_id, map_unknown_ok=map_unknown_ok, linked=linked_bar(self.rt, map_id),
+                recorded=_recorded(self.rt, map_id, map_unknown_ok))
         if result == "stop":
             raise Stop(f"{what}大世界上{reason}", [look.frame])
         # a transition (the HUD not fully exposed) is waited through up to move.HUD_WAIT_S from its first frame in a row
@@ -1375,16 +1368,6 @@ class Teleport:
         else:
             self._transition = None
         return result
-
-    def entry_structure(self, look, what):
-        """A HUD Look judged by the screen rule alone (move.classify): a stop screen or blocking structure ("other")
-        stops with it; a frame a step could be decided on or a transition passes (the quest bar is judged by the
-        start burst that follows: open_map). Nothing is decided on it."""
-        from android.move import MOVE_KINDS, TRANSITION, classify, note_shadow
-        verdict = classify(look.screen, look.recognize, look.frame)
-        note_shadow(self.rt, look.frame, verdict, "entry")
-        if verdict.kind not in (*MOVE_KINDS, TRANSITION):
-            raise Stop(f"{what}大世界上画面不是干净的大世界（{verdict.reason or '认不出的画面'}）", [look.frame])
 
     def await_hud(self, what, seconds, destination=None):
         """Wait, without input, for a HUD frame the walker would start on (hud_verdict) after 传送 (``destination``:
@@ -1404,7 +1387,7 @@ class Teleport:
             if look.state != "hud":
                 self._transition = None  # a transition row ends on any other frame
             if look.state == "hud":  # a place-name banner is world text (Codex p7-float-u4-r1 finding 8)
-                if self.hud_verdict(look, what) == "ok":
+                if self.hud_verdict(look, what, bar=False) == "ok":
                     return look
             elif look.state in ("map", "panel") and destination is not None and elapsed <= MAP_LINGER:
                 if look.state == "panel" and not panel_ok(read_panel(look.recognize), destination):
@@ -1452,10 +1435,7 @@ class Teleport:
                 # Before the run has a glyph reference of the quest bar its name is not judged on this one frame:
                 # open_map's start burst reads it on three (move.settle_start, with the stored glyph as fallback;
                 # Codex p7-float-u4-r1 finding 5); stop screens and blocking structure still stop here.
-                if getattr(self.rt, "android_bar_glyph", None) is None:
-                    self.entry_structure(entry, f"要传送到「{name}」时")
-                else:
-                    self.hud_verdict(entry, f"要传送到「{name}」时", None, map_unknown_ok=True)
+                self.hud_verdict(entry, f"要传送到「{name}」时", None, map_unknown_ok=True, bar=False)
                 entry = self.open_map()
                 if entry is None:
                     return None
@@ -1544,7 +1524,7 @@ class Teleport:
                 self._transition = None  # a transition row ends on any other frame
             if look.state == "hud":
                 left = True
-                if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok) == "ok":
+                if self.hud_verdict(look, "离开地图后", map_id, map_unknown_ok=map_unknown_ok, bar=False) == "ok":
                     return look
             elif look.state != "invalid":
                 waiting = not left and (look.state == "map" or (

@@ -180,6 +180,7 @@ class Observation:
     tracker_rows: tuple = ()  # Verdict.tracker_rows
     raw: tuple = ()  # Verdict.raw
     glyph: dict | None = None  # bar_glyph's reading of the quest bar's name pixels (diagnostics)
+    bar_refused: str | None = None  # bar_ledger refused it ("other"): the kind before (map inputs ignore the bar)
 
     def __post_init__(self):
         if self.captured is None:
@@ -542,7 +543,8 @@ class Walker:
                 if len(burst) < START_FRAMES:
                     self._pause(POLL_S, obs)
                     continue
-                obs, judged = settle_start(rt, burst, rule, expected_name(linked_bar(rt, self.map_id)))
+                expected = None if name_only_free(self.map_id) else expected_name(linked_bar(rt, self.map_id))
+                obs, judged = settle_start(rt, burst, rule, expected)
                 burst = []
             verdict, reason, shape = judged
             if verdict == "stop":
@@ -556,14 +558,14 @@ class Walker:
                                 "所以照常移动；每一步都要重新读到这个距离，不到 "
                                 f"{QUEST_MIN_DISTANCE_M} 米、读不到或数字跳变就停。")
                 if shape.name_only:
-                    self.io.log("任务栏只显示任务名、没有距离（追踪的任务不在这张地图），之后每张图都要保持这样。")
+                    self.io.log(NAME_ONLY_START.format(name=shape.name))
                 return self._moving_on(obs)
             if obs.kind == TRANSITION and not logged:
                 logged = True
                 self.io.log("开始时大世界的界面还没有完整露出，等一下再走。")
             if self.clock() - since >= STARTUP_WAIT_S:
-                self._fail("refused", "开始时一直没有等到干净的大世界画面（界面没有完整露出，或任务栏没有显示任务名和距离），"
-                                      "没有开始移动", obs)
+                self._fail("refused", NO_QUEST_TRACKED if reason == NO_QUEST_TRACKED else
+                           "开始时一直没有等到干净的大世界画面（界面没有完整露出，或任务栏没有显示任务名和距离），没有开始移动", obs)
             self._pause(POLL_S, obs)
 
     def _moving_on(self, obs):
@@ -1510,10 +1512,10 @@ def bar_ledger(rt, obs):
         # distance read on it still answers to the ledger, and nothing is kept from it
         if last is not None and metres is not None and (
                 metres < QUEST_MIN_DISTANCE_M or abs(metres - last[1]) > QUEST_DISTANCE_STEP_M):
-            return replace(obs, kind="other", reason="画面（任务栏的距离不到 200 米或跳变了）")
+            return replace(obs, kind="other", bar_refused=obs.kind, reason="画面（任务栏的距离不到 200 米或跳变了）")
         return obs
     if last is not None and names and shown_name(obs) != last[0]:  # once one is kept, any other name (round 3, 1)
-        return replace(obs, kind="other", reason="画面（任务栏换了任务）")
+        return replace(obs, kind="other", bar_refused=obs.kind, reason="画面（任务栏换了任务）")
     if metres is None or len(names) != 1 or not tracker_name_denied(names[0], None):
         return obs
     if metres < QUEST_MIN_DISTANCE_M:
@@ -1527,7 +1529,7 @@ def bar_ledger(rt, obs):
         from android import far_bar
         far_bar.note_bar(rt)  # the per-account record, when the run knows its map and account (android.far_bar)
         return obs
-    return replace(obs, kind="other", reason=why)
+    return replace(obs, kind="other", bar_refused=obs.kind, reason=why)
 
 
 # The same-run linkage for a name-only bar on another map (orchestrator 2026-12-05, a second deliberate narrowing of
@@ -1777,6 +1779,16 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
         if linked[1] is None or linked[1] < QUEST_MIN_DISTANCE_M or _cjk(shown) < TRACKER_NAME_MIN_CJK:
             return "stop", "开始时任务栏的位置有多余的文字，不是干净的大世界，没有开始移动", None
         return "ok", "", Shape(shown, obs.blocks, True, None, tuple(names) if len(names) == 2 else ())
+    if obs.kind in MOVE_KINDS and distances == 0 and evidence and shown is not None and len(names) in (1, 2) \
+            and _cjk(shown) >= TRACKER_NAME_MIN_CJK and name_only_free(map_id, map_unknown_ok) \
+            and not any(word in shown for word in TAP_WORDS):
+        # (ii), the maintainer 2026-12-07 10:48 ("(ii) 加补充"): on 星海 a positively recognised name-only bar is
+        # accepted whatever its words and without the record: on every saved frame a name-only bar stood on 星海 and
+        # the quest elsewhere (lead 31's evidence, 12-07); the glyph reference and NAME_ONLY_LOST stop on any change
+        # later. (map_unknown_ok: no product caller since the supplement; the map inputs use map_input_rule.)
+        return "ok", "", Shape(shown, obs.blocks, True, None, tuple(names) if len(names) == 2 else ())
+    if not names and not distances and obs.kind in MOVE_KINDS:
+        return "wait", NO_QUEST_TRACKED, None  # nothing tracked: never a start (the refusal unchanged, its words fixed)
     if len(names) > 1 or distances > 1 or any(tracker_name_denied(name, quest_distance) for name in names):
         if distances == 0 and obs.kind in MOVE_KINDS and evidence and shown is not None \
                 and tracker_name_denied(shown, None):
@@ -1794,6 +1806,48 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
     return "wait", "开始时一直没有等到干净的大世界画面（任务栏没有显示任务名和距离，或旁白没有消失），没有开始移动", None
 
 
+def map_input_rule(obs, reader):
+    """The supplement to (ii) (the maintainer 2026-12-07 10:48, "(ii) 加补充"): what the minimap tap and the map flow's
+    waits (Teleport.clean_hud with bar=False, Teleport.hud_verdict with bar=False) need of an open-world frame. The
+    quest bar's name rule exists so that the walk does not carry the character into a quest's trigger; opening the map,
+    the taps on the map page and the teleport do not move the character through the world, so the bar's name evidence
+    (the record, the linkage, the name-only acceptance, the start burst, the far bar's ledger) gates joystick gestures
+    and the bell only. Kept here: the HUD positively recognised and exposed (classify: stop screens and blocking
+    structure "other", a transition waited through), the minimap chevron at its pivot, and nothing in the tracker
+    reading as a tap prompt (TAP_WORDS, an overlay glyph over the tracker). A frame the ledger refused (bar_refused)
+    is judged by its own kind. ``(verdict, reason, None)`` like first_frame_rule."""
+    kind = getattr(obs, "bar_refused", None) or obs.kind
+    if kind == "blank":
+        return "wait", "没有拿到截图", None
+    if kind == TRANSITION:
+        return "wait", obs.reason or HUD_HIDDEN, None
+    if kind not in MOVE_KINDS:
+        return "stop", f"画面不是干净的大世界（{obs.reason or '认不出的画面'}）", None
+    if not reader.present(obs.frame):
+        return "stop", "没有在默认位置认出小地图（界面布局可能改过，或被挡住了）", None
+    tracker = dict(HUD_REGIONS)["tracker"]
+    if any(word in str(entry) for entry, _box in getattr(obs, "tracker_rows", ()) or () for word in TAP_WORDS) \
+            or any(word in str(entry) for entry in obs.regions for word in TAP_WORDS) \
+            or any(_glyph(text) for text, box in getattr(obs, "raw", ()) or () if _overlaps(box, tracker)):
+        return "stop", "任务栏的位置上有要人点的文字或标记", None
+    return "ok", "", None
+
+
+def name_only_free(map_id, map_unknown_ok=False) -> bool:
+    """Where a positively recognised name-only bar starts without the record or the deny list ((ii), adopted 12-07): the
+    maps of NAME_ONLY_MAPS, and the map-opening tap from a map not known yet (map_unknown_ok)."""
+    return map_id in NAME_ONLY_MAPS or (map_id is None and map_unknown_ok)
+
+
+# Tap prompts never part of a quest name: a name-only bar reading one is not accepted by (ii) (lead 31's own narrowing;
+# 对话/交谈 cannot be listed: 「与梅琳和爱斯黛拉对话」 is a real quest shown name-only on 星海, 12-01)
+TAP_WORDS = ("点击", "点按")
+NAME_ONLY_START = ("任务栏追踪的任务是「{name}」，只显示名字、没有距离：它不在星海，所以照常移动；之后每张图都要保持只显示这个名字，"
+                   "出现距离、换了任务或被挡住就停下，什么都不点。")
+# Also what a frame shows when OCR misses the bar on bright ground (12-05 23:xx by the 星忆晶树, two frames): the words
+# say both.
+NO_QUEST_TRACKED = ("任务栏上没有读到追踪的任务（没有追踪任务，或这几张图上没读出来）：现在还不支持在没有追踪任务时走路，"
+                    "请先追踪一个任务再试；没有开始移动")
 TRACKER_CHANGED = "大世界界面上的任务栏文字变了（可能出现了新的提示或任务），已停止所有输入"
 NAME_ONLY_LOST = "任务栏距离那一行不能再确认是空的（追踪的任务可能出现在这张地图上），已停止所有输入"
 # later_frame_rule's reasons of the text class (orchestrator 12-06 19:4x): the walk captures once more before stopping
@@ -2281,7 +2335,11 @@ def settle_start(rt, burst, rule, expected=None):
     last, judged = burst[-1]
     if ref is None:
         rt.log(f"start burst: exact {[len(v) for v in exact.values()]}, no glyph reference", detail=True)
-        return last, judged if judged[0] == "stop" else ("stop", START_NOT_EXACT, None)
+        if judged[0] == "stop":
+            return last, judged
+        if all(r[1] == NO_QUEST_TRACKED for _o, r in burst):
+            return last, ("stop", NO_QUEST_TRACKED, None)
+        return last, ("stop", START_NOT_EXACT, None)
     rt.android_bar_glyph = ref
     rt.log(f"start burst: glyph reference of the quest bar from {ref.source} "
            f"({int(ref.mask.sum())} px, exact reads {len(frames)})", detail=True)

@@ -353,6 +353,8 @@ def stub_classify(screen, recognize, frame=None):
                             text=(("直亮", [353, 187, 25, 18]),))
     if screen.reason == "transition":  # the HUD not fully exposed (the 2026-12-07 rule)
         return move.Verdict(move.TRANSITION, move.HUD_HIDDEN + "（duck）", ("登上鸣鸣列车",), ())
+    if screen.reason == "short":  # a tracker the walker refuses (an instruction word, too short), the HUD clean
+        return move.Verdict("hud", "", ("交谈",), (), True)
     if screen.reason == "banner":  # the arrival's place-name banner: world text, logged (the 2026-12-07 rule)
         return move.Verdict("hud", "", ("登上鸣鸣列车",), (), True, world=((MAIN["name"], [556, 141, 168, 28]),))
     if screen.reason == "tracker prompt":  # a tracker reading 点击继续 (the walker refuses it)
@@ -449,6 +451,8 @@ class Game:
             # (world text under the 2026-12-07 rule: stub_classify gives the HUD with it in Verdict.world)
             return Screen("hud", {"duck": [30, 18, 54, 54]}, reason="banner"), frame, \
                 lambda node, override=None: result if node == move.SCREEN_TEXT else MISS
+        if where == "short":
+            return Screen("hud", {"duck": [30, 18, 54, 54]}, reason="short"), frame, lambda node, override=None: MISS
         if where in ("hud", "prompt", "tracker prompt", "misread", "text", "transition"):
             return {"hud": HUD, "prompt": PROMPT_HUD, "tracker prompt": TRACKER_PROMPT_HUD,
                     "misread": MISREAD_HUD, "text": TEXT_HUD, "transition": TRANSITION_HUD}[where], frame, \
@@ -991,7 +995,7 @@ class TeleportFlowTests(unittest.TestCase):
         # Since 12-05 23:10 the minimap tap's confirming frame is not classified (confirm_minimap): the far bar's
         # distance is read on the deciding frame, through the run's ledger, and on every later open-world frame.
         cases = (
-            (["hud"], [150], False),  # under 200 m on the deciding frame
+            (["hud"], [150], True),  # under 200 m: the walk's to refuse, not the teleport away (adopted 12-07)
             (["blank", "hud"], [None, 8943], True),  # a blank capture waited through, then decided
             (["hud"], [8943], True),
             ([move.TRANSITION, "hud"], [8943, 8943], True),
@@ -1019,11 +1023,12 @@ class TeleportFlowTests(unittest.TestCase):
                 noted.assert_called_once()
                 self.assertEqual(noted.call_args.args[1:], ("starsea", (MAIN["x"], MAIN["y"]), start, "星海"))
                 self.assertIsNone(getattr(rt, "android_bar_link"))  # no far bar kept in this run: no linkage
-        # hud_verdict on 星海: the name-only 「前往」 bar of the kept far bar passes once the fix confirms the arrival
+        # hud_verdict on 星海: the arrival fix confirms the linkage only near the point; the name-only 「前往」 bar
+        # passes either way under (ii) (adopted 12-07: on 星海 no linkage needed)
         from android.minimap import Fix
         bar = ("前往银岸沙滩了解大喵的神秘计划",)
-        for fix, expected in ((Fix(MAIN["x"] + 1, MAIN["y"], 0.8, 0.0, 1.0, True), "ok"),
-                              (Fix(MAIN["x"] + 20, MAIN["y"], 0.8, 0.0, 1.0, True), Stop)):
+        for fix, expected in ((Fix(MAIN["x"] + 1, MAIN["y"], 0.8, 0.0, 1.0, True), "linked"),
+                              (Fix(MAIN["x"] + 20, MAIN["y"], 0.8, 0.0, 1.0, True), "unlinked")):
             rt = SimpleNamespace(stopped=False, logs=[], android_quest_bar=(bar[0], 8944))
             move.note_teleport(rt, "starsea", (MAIN["x"], MAIN["y"]), "心愿原野", "星海")
             reader = SimpleNamespace(map_id="starsea", present=lambda frame: True, fix=lambda *a: fix)
@@ -1031,11 +1036,8 @@ class TeleportFlowTests(unittest.TestCase):
             look = SimpleNamespace(screen=None, recognize=None, frame=None, at=0.0)
             with patch("android.move.classify", return_value=move.Verdict("hud", "", bar, (), True)):
                 with self.subTest(fix=fix.x):
-                    if expected == "ok":
-                        self.assertEqual(tp.hud_verdict(look, "传送之后"), "ok")
-                    else:
-                        with self.assertRaises(Stop):
-                            tp.hud_verdict(look, "传送之后")
+                    self.assertEqual(tp.hud_verdict(look, "传送之后"), "ok")
+                    self.assertEqual(move.linked_bar(rt, "starsea") is not None, expected == "linked")
 
     def test_hud_verdict_frames_go_through_the_runs_ledger(self):
         # Walk review round 2: frames the map flow classifies itself (after 传送, after the bell) count too.
@@ -1085,16 +1087,20 @@ class TeleportFlowTests(unittest.TestCase):
         # Review round 2, findings 7 and 13; phase B: the walker's own rules (move.first_frame_rule and
         # later_frame_rule), the name-only tracker only on 星海.
         alone = ("登上鸣鸣列车",)
-        for io, map_id in ((HudIo(kinds=["misread", "hud", "hud"]), "starsea"),  # a misread first: refused
-                           (HudIo(regions=[alone] * 40, name_only=[False] * 40), "starsea"),  # no evidence when deciding
-                           # route review round 2, finding 7: only 交谈 in the tracker on both frames (and an
-                           # instruction, finding 6), on 星海 too
-                           (HudIo(regions=[("交谈",)] * 3), "starsea"),
-                           (HudIo(regions=[("与大喵交谈",)] * 3), "starsea")):
-            with self.subTest(kinds=io.kinds, regions=io.regions[:2], evidence=io.name_only, map_id=map_id):
+        # Adopted 12-07: the tap needs the HUD and the minimap, not the bar's name (move.map_input_rule): what is not
+        # a frame a step could be decided on still refuses; a tracker the walker would refuse no longer does
+        for io, map_id in ((HudIo(kinds=["misread", "hud", "hud"]), "starsea"),  # not a move kind: refused
+                           (HudIo(regions=[("点击继续",)] * 3), "starsea")):  # a tap prompt in the tracker
+            with self.subTest(kinds=io.kinds, regions=io.regions[:2], map_id=map_id):
                 _look, game, error = self.open_on(io, map_id)
                 self.assertIsInstance(error, Stop)
                 self.assertEqual(game.taps, [])
+        for io in (HudIo(regions=[alone] * 40, name_only=[False] * 40), HudIo(regions=[("交谈",)] * 3),
+                   HudIo(regions=[("与大喵交谈",)] * 3)):
+            with self.subTest(tapped=io.regions[:1]):
+                _look, game, error = self.open_on(io, "starsea")
+                self.assertIsNone(error)
+                self.assertEqual(game.taps, ["minimap"])
         _look, game, error = self.open_on(HudIo(regions=[alone] * 4))
         self.assertIsNone(error)  # a name-only tracker on 星海, its evidence on both frames
         self.assertEqual(game.taps, ["minimap"])
@@ -1110,19 +1116,17 @@ class TeleportFlowTests(unittest.TestCase):
         look, game, error = self.open_on(HudIo(regions=[alone] * 4), None)
         self.assertIsNone(error)
         self.assertEqual((game.taps, look.state), (["minimap"], "map"))
-        # the evidence must hold on the deciding frame
+        # adopted 12-07: the bar plays no part in the tap: no evidence needed, and the map may open on any region
+        # (no 星海 card check: the map flow does not move the character through the world)
         _look, game, error = self.open_on(HudIo(regions=[alone] * 40, name_only=[False] * 40), None)
-        self.assertIsInstance(error, Stop)
-        self.assertEqual(game.taps, [])
-        # the map opens on another region: the name-only exception did not apply; the map is left by its own back
-        # arrow (orchestrator 2026-12-05, with the far-bar record) and the run stops with the map's first frame
+        self.assertIsNone(error)
+        self.assertEqual(game.taps, ["minimap"])
+        self.assertFalse(hasattr(teleport.Teleport, "_name_only_card"))
         game = Game(region="心愿原野")
         rt = scripted_rt(game)
-        with patched(game), self.assertRaises(Stop) as caught:
-            teleporter(rt, io=HudIo(regions=[alone] * 6)).open_map(None)
-        self.assertEqual(game.taps, ["minimap", "back"])
-        self.assertEqual(caught.exception.frames[0].where, "map")
-        self.assertIn("返回箭头", str(caught.exception))
+        with patched(game):
+            look = teleporter(rt, io=HudIo(regions=[alone] * 6)).open_map(None)
+        self.assertEqual((game.taps, look.state), (["minimap"], "map"))
         # the same HUD with its distance: no 星海 card needed
         game = Game(region="心愿原野")
         rt = scripted_rt(game)
@@ -1224,15 +1228,16 @@ class TeleportFlowTests(unittest.TestCase):
                     teleporter(rt).leave()
                 self.assertEqual(caught.exception.frames[0].where, after[0])
 
-    def test_the_map_opening_tap_starts_with_three_frames_without_a_glyph_reference(self):
+    def test_the_map_opening_tap_reads_no_start_burst(self):
+        # adopted 12-07: the start burst and the glyph reference belong to the walk and the bell, not the tap
         game = Game()
         rt = scripted_rt(game)
-        del rt.android_bar_glyph  # the run's start: the fake frames carry no pixels, so no reference can be built
+        del rt.android_bar_glyph
         io = HudIo()
-        with patched(game), self.assertRaises(Stop) as caught:
+        with patched(game), patch("android.move.settle_start", side_effect=AssertionError("burst")):
             teleporter(rt, io=io).open_map()
-        self.assertIn(move.START_NOT_EXACT, str(caught.exception))
-        self.assertEqual((len(io.frames), game.taps), (move.START_FRAMES, []))
+        self.assertEqual(game.taps, ["minimap"])
+        self.assertIsNone(getattr(rt, "android_bar_glyph", None))
 
     def test_without_a_glyph_reference_the_frame_in_hand_is_judged_by_structure_only(self):
         # Codex p7-float-u4-r1 finding 5: before the run has a glyph reference, the frame in hand stops on structure
@@ -1245,16 +1250,19 @@ class TeleportFlowTests(unittest.TestCase):
         with patched(game), self.assertRaises(Stop) as caught:
             teleporter(rt, io=io).transport(MAIN)
         self.assertEqual((caught.exception.frames[0].where, io.frames, game.taps), ("prompt", [], []))
+        # adopted 12-07: a tap prompt in the tracker still stops the frame in hand; a name the walker would refuse
+        # does not (the map flow ignores the bar's name)
         game = Game()
-        game.queue = ["tracker prompt"]  # its name alone would be refused on this one frame
+        game.queue = ["tracker prompt"]
         rt = scripted_rt(game)
         del rt.android_bar_glyph
-        io = HudIo()
-        with patched(game), patch.object(teleport.Teleport, "hud_verdict", side_effect=AssertionError("judged")), \
-                self.assertRaises(Stop) as caught:
-            teleporter(rt, io=io).transport(MAIN)
-        self.assertIn(move.START_NOT_EXACT, str(caught.exception))  # the burst ran (no pixels: no reference)
-        self.assertEqual((len(io.frames), game.taps), (move.START_FRAMES, []))
+        with patched(game), self.assertRaises(Stop):
+            teleporter(rt, io=HudIo()).transport(MAIN)
+        self.assertEqual(game.taps, [])
+        result, _rt, error = transport(Game(), io=HudIo(regions=[("前往锈舌巷与阿轮商讨对策",)] * 40,
+                                                         name_only=[False] * 40))
+        self.assertIsNone(error, error)
+        self.assertEqual(result, (MAIN["x"], MAIN["y"]))
 
     def test_a_transition_row_is_timed_from_its_first_frame_whatever_the_gaps(self):
         # Codex p7-float-u4-r1 finding 7: transition frames 3.2 s apart are still one row; any other frame ends it
@@ -1286,6 +1294,66 @@ class TeleportFlowTests(unittest.TestCase):
         self.assertTrue(teleport.prompt_clear(obs(("Q", [598, 595, 30, 35])), *bell, contact="bell"))
         self.assertFalse(teleport.prompt_clear(obs(("好", [560, 560, 20, 20])), *bell, contact="bell"))
         self.assertFalse(teleport.prompt_clear(obs(("确定", [596, 600, 40, 24])), *bell, contact="bell"))
+
+    def test_proposal_the_map_flow_ignores_the_bar_the_bell_does_not(self):
+        # adopted 12-07: the record, the linkage, the name-only acceptance and the ledger gate joystick gestures and
+        # the bell only: nothing tracked, another name than the record's, a near far bar: the tap and the teleport
+        # still go; the bell's pair (clean_hud with the bar) refuses nothing tracked in plain words
+        for regions, distances in (([()] * 40, None), ([("前往锈舌巷与阿轮商讨对策",)] * 40, None),
+                                   ([("前往银岸沙滩了解大喵的神秘计划", "#")] * 40, [150] * 40)):
+            with self.subTest(regions=regions[0]):
+                game = Game()
+                with patch.object(teleport, "_recorded", return_value=("寻找唱诗蓝龙", 9075)):
+                    result, _rt, error = transport(game, io=HudIo(regions=regions, distances=distances))
+                self.assertIsNone(error, error)
+                self.assertIn("teleport", game.taps)
+        game = Game()
+        rt = scripted_rt(game)
+        with patched(game), self.assertRaises(Stop) as caught:
+            teleporter(rt, io=HudIo(regions=[()] * 80)).clean_hud("按铃", "starsea", (crystal_route.BELL_POINT, 30),
+                                                                  contact="bell")
+        self.assertIn(move.NO_QUEST_TRACKED, str(caught.exception))
+        self.assertEqual(game.taps, [])
+
+    def test_the_map_flow_waits_ignore_a_bar_the_walker_refuses(self):
+        # adopted 12-07: the frame in hand, the landing and the frame after leaving the map are judged without the
+        # bar's name (hud_verdict bar=False); the same frame refuses the walker's first-frame rule
+        self.assertEqual(move.first_frame_rule(stub_obs := move.Observation(None, "hud", 0.0, regions=("交谈",),
+                                                                           name_only=True), READER, "starsea")[0],
+                         "stop")
+        self.assertEqual(move.map_input_rule(stub_obs, READER)[0], "ok")
+        self.assertEqual(move.map_input_rule(stub_obs, SimpleNamespace(present=lambda frame: False))[0], "stop")
+        game = Game()
+        game.queue = ["short"]  # the frame in hand
+        result, _rt, error = transport(game)
+        self.assertIsNone(error, error)
+        game = Game(after_teleport=("loading", "short"))  # the landing
+        result, _rt, error = transport(game)
+        self.assertIsNone(error, error)
+        game = Game(where="map")
+        game.after_back = ["short"]  # after leaving the map
+        rt = scripted_rt(game)
+        with patched(game):
+            look = teleporter(rt).leave()
+        self.assertEqual(look.frame.where, "short")
+
+    def test_the_arrival_wait_ignores_the_bar_and_still_stops_on_structure(self):
+        # adopted 12-07: hud_verdict for the map flow (bar=False): a far bar under 200 m, kept by the ledger, does not
+        # stop the arrival; a frame that is not the HUD still does
+        game = Game()
+        rt = scripted_rt(game)
+        rt.android_quest_bar = ("前往银岸沙滩了解大喵的神秘计划", 8944)
+        tp = teleporter(rt)
+        near = move.Verdict("hud", "", ("前往银岸沙滩了解大喵的神秘计划", "#"), (), False, quest_distance=150)
+
+        def look():
+            return teleport.Look(0.0, HUD, Frame(view=None, zoom=None, where="hud"), lambda n, override=None: MISS, "hud")
+        with patched(game):
+            self.assertEqual(tp.hud_verdict(look(), "测试", bar=False, verdict=near), "ok")
+            with self.assertRaises(Stop):
+                tp.hud_verdict(look(), "测试", verdict=near)  # the walker's view (bar=True) refuses it
+            with self.assertRaises(Stop):
+                tp.hud_verdict(look(), "测试", bar=False, verdict=move.Verdict("other", "弹窗"))
 
     def test_a_transition_after_the_map_is_waited_through_then_stops(self):
         # the 2026-12-07 rule: a HUD frame not fully exposed (the duck fading in after the map) is never decided on;

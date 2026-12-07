@@ -240,12 +240,20 @@ class UseTests(DataDir):
         recorded = (BAR, 8944)
         verdict, _why, shape = move.first_frame_rule(name_only(), reader, None, map_unknown_ok=True, recorded=recorded)
         self.assertEqual((verdict, shape.name, shape.name_only), ("ok", BAR, True))
+        # (ii), adopted 12-07: the unknown-map tap and 星海 accept a positively recognised name-only bar without the
+        # record (no record, another name, the map known as 星海); what still stops: no evidence, not that tap, and
+        # another known map
+        for label, obs, record, unknown_ok, map_id in (
+                ("no record", name_only(), None, True, None),
+                ("another name", name_only("前往别处看看大喵的神秘计划"), recorded, True, None),
+                ("map known (starsea)", name_only(), recorded, True, "starsea")):
+            with self.subTest(label):
+                self.assertEqual(move.first_frame_rule(obs, reader, map_id, map_unknown_ok=unknown_ok,
+                                                       recorded=record)[0], "ok")
         cases = {
-            "no record": (name_only(), None, True, None),
-            "another name": (name_only("前往别处看看大喵的神秘计划"), recorded, True, None),
             "no name-only evidence": (name_only(evidence=False), recorded, True, None),
-            "map known (starsea)": (name_only(), recorded, True, "starsea"),
             "not the unknown-map tap": (name_only(), recorded, False, None),
+            "another known map": (name_only(), recorded, True, "miraland"),
         }
         for label, (obs, record, unknown_ok, map_id) in cases.items():
             with self.subTest(label):
@@ -269,8 +277,8 @@ class UseTests(DataDir):
     def test_the_refusal_says_what_the_maintainer_can_do(self):
         for words in ("换一个追踪的任务", "取消追踪", "显示距离的那张地图"):
             self.assertIn(words, move.NAME_ONLY_DENIED)
-        verdict, why, _shape = move.first_frame_rule(name_only(), SimpleNamespace(present=lambda f: True), "starsea")
-        self.assertEqual((verdict, why), ("stop", move.NAME_ONLY_DENIED))
+        verdict, why, _shape = move.first_frame_rule(name_only(), SimpleNamespace(present=lambda f: True), "miraland")
+        self.assertEqual((verdict, why), ("stop", move.NAME_ONLY_DENIED))  # off 星海 ((ii), adopted: 星海 accepts)
 
 
 class FlowTests(DataDir):
@@ -320,42 +328,32 @@ class FlowTests(DataDir):
         self.assertIsNone(error, error)
         self.assertEqual(game.taps[0], "minimap")
         self.assertIn("teleport", game.taps)
-        # without the record the same start is refused before any tap
+        # without the record the same start now opens the map too ((ii), adopted 12-07: the unknown-map tap needs
+        # no record; the map card must still show 星海)
         self.path().unlink()
         game = tt.Game(region="星海")
         result, rt, error = self.run_transport(game, tt.HudIo(regions=[(BAR,)] * 40, name_only=[True] * 40))
-        self.assertIsInstance(error, Stop)
-        self.assertEqual(game.taps, [])
-        self.assertIn(move.NAME_ONLY_DENIED, str(error))
+        self.assertIsNone(error, error)
+        self.assertEqual(game.taps[0], "minimap")
+        # and with the map opening on another region: no 星海 card check any more (adopted 12-07: the map flow does
+        # not move the character), the flow switches to 星海 and teleports
+        game = tt.Game(region="纪念山地")
+        result, rt, error = self.run_transport(game, tt.HudIo(regions=[(BAR,)] * 40, name_only=[True] * 40))
+        self.assertIsNone(error, error)
+        self.assertIn("teleport", game.taps)
 
-    def test_the_opened_map_must_show_starsea_on_another_map_than_the_records_else_it_is_left(self):
+    def test_the_opened_map_needs_no_starsea_card_any_more(self):
+        # adopted 12-07: the name-only card check is gone with the bar's part in the map flow
+        self.assertFalse(hasattr(teleport.Teleport, "_name_only_card"))
         self.write(at=datetime.now(timezone.utc))
-        game = tt.Game(region="微风绿野")  # the record's own map shows: stop, leave by the back arrow
+        game = tt.Game(region="微风绿野")  # the record's own map shows: the map stays open for the flow
         rt = tt.scripted_rt(game)
         rt.android_account_key = KEY
         io = tt.HudIo(regions=[(BAR,)] * 40, name_only=[True] * 40)
         io.ledger = rt
-        with tt.patched(game), self.assertRaises(Stop) as caught:
-            tt.teleporter(rt, io=io).open_map(None)
-        self.assertEqual(game.taps[:2], ["minimap", "back"])
-        self.assertEqual(caught.exception.frames[0].where, "map")
-        # a record that names 星海 itself: the card 星海 is the record's map, stop and leave
-        game = tt.Game(region="星海")
-        rt = tt.scripted_rt(game)
-        rt.android_account_key = KEY
-        tp = tt.teleporter(rt, io=tt.HudIo())
-        tp.opened_name_only = True
-        look = SimpleNamespace(state="map", frame=SimpleNamespace(where="map"),
-                               recognize=game.recognize_for("map"))
-        with patch.object(far_bar, "recorded", return_value=(BAR, 8944, "starsea")), \
-                patch.object(teleport.Teleport, "leave", return_value=object()) as left, \
-                self.assertRaises(Stop):
-            tp._name_only_card(look)
-        left.assert_called_once()
-        with patch.object(far_bar, "recorded", return_value=(BAR, 8944, "miraland")), \
-                patch.object(teleport.Teleport, "leave") as left:
-            tp._name_only_card(look)  # 星海 on another map than the record's: carry on
-        left.assert_not_called()
+        with tt.patched(game):
+            look = tt.teleporter(rt, io=io).open_map(None)
+        self.assertEqual((game.taps, look.state), (["minimap"], "map"))
 
 
 if __name__ == "__main__":

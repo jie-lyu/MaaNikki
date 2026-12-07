@@ -1684,25 +1684,24 @@ class Game30LinkTests(unittest.TestCase):
         link = move.linked_bar(self.linked_rt(), "starsea")
         verdict, _reason, shape = move.first_frame_rule(self.name_only(), reader, "starsea", linked=link)
         self.assertEqual((verdict, shape.name, shape.name_only), ("ok", BAR_NAME_30, True))
-        cases = {
-            "no linkage": (self.name_only(), None, move.NAME_ONLY_DENIED),
-            "another name": (self.name_only("前往别处看看大喵的神秘计划"), link, move.NAME_ONLY_DENIED),
-            "a near link": (self.name_only("寻找唱诗蓝龙"), ("寻找唱诗蓝龙", 150), None),
-        }
-        for label, (obs, linked, reason) in cases.items():
+        # (ii), adopted 12-07: on 星海 a positively recognised name-only bar passes without the linkage and whatever
+        # its words; off 星海 the linkage is still needed
+        for label, obs, linked in (("no linkage", self.name_only(), None),
+                                   ("another name", self.name_only("前往别处看看大喵的神秘计划"), link)):
             with self.subTest(label):
-                verdict, why, _shape = move.first_frame_rule(obs, reader, "starsea", linked=linked)
-                self.assertEqual(verdict, "stop")
-                if reason:
-                    self.assertEqual(why, reason)
+                self.assertEqual(move.first_frame_rule(obs, reader, "starsea", linked=linked)[0], "ok")
+                self.assertEqual(move.first_frame_rule(obs, reader, "miraland")[:2], ("stop", move.NAME_ONLY_DENIED))
+        with self.subTest("a near link"):  # the linkage's own branch still refuses a near far bar
+            self.assertEqual(move.first_frame_rule(self.name_only("寻找唱诗蓝龙"), reader, "starsea",
+                                                   linked=("寻找唱诗蓝龙", 150))[0], "stop")
         # the recorded name with any words passes (its words are not judged: the narrowing's fourth form)
         for name in ("前往银岸沙滩找大喵的神秘计划", "寻找唱诗蓝龙"):
             with self.subTest(name=name):
                 verdict, _why, shape = move.first_frame_rule(self.name_only(name), reader, "starsea",
                                                              linked=(name, 1018))
                 self.assertEqual((verdict, shape.name), ("ok", name))
-                self.assertEqual(move.first_frame_rule(self.name_only(name + "吧"), reader, "starsea",
-                                                       linked=(name, 1018))[0], "stop")  # not exactly it
+                self.assertEqual(move.first_frame_rule(self.name_only(name + "吧"), reader, "miraland",
+                                                       linked=(name, 1018))[0], "stop")  # not exactly it (off 星海)
         # no positive name-only structure: the word exception is not granted, the start stops (link round 1, 6)
         self.assertEqual(move.first_frame_rule(self.name_only(evidence=False), reader, "starsea", linked=link)[0],
                          "stop")
@@ -1714,6 +1713,61 @@ class Game30LinkTests(unittest.TestCase):
         self.assertEqual(move.first_frame_rule(self.name_only(kind="narration", evidence=False), reader, "starsea",
                                                linked=link)[0], "stop")
 
+    def test_proposal_ii_the_start_burst_counts_reads_against_the_record_only_off_starsea(self):
+        from unittest.mock import patch
+        # (ii), adopted 12-07: on 星海 (and for the map-opening tap) the record or linkage no longer names the bar;
+        # elsewhere settle_start's exact reads must still be its name (Codex p7-float-u4-r1 finding 2)
+        self.assertTrue(move.name_only_free("starsea"))
+        self.assertTrue(move.name_only_free(None, True))
+        self.assertFalse(move.name_only_free(None))
+        self.assertFalse(move.name_only_free("miraland", True))
+        seen = []
+
+        def capture(rt, burst, rule, expected=None):
+            seen.append(expected)
+            return burst[-1][0], ("stop", "测试", None)
+        for map_id, expected in (("starsea", None), ("miraland", None)):
+            rt = self.linked_rt()
+            rt.android_bar_glyph = None
+            walk, io = walker(World((0, 0), yaw=0.0), map_id=map_id)
+            io.rt = rt
+            io.regions = lambda n: ("别的任务名字很长",)
+            io.name_only = lambda n: True
+            with patch("android.move.settle_start", side_effect=capture):
+                walk.walk([Goal(0, -6)], (0, 0), 60)
+        # the linkage is for 星海 only, so off 星海 there is none to expect; with one for that map it is expected
+        self.assertEqual(seen, [None, None])
+        seen.clear()
+        rt = self.linked_rt()
+        rt.android_bar_glyph = None
+        walk, io = walker(World((0, 0), yaw=0.0), map_id="miraland")
+        io.rt = rt
+        with patch("android.move.settle_start", side_effect=capture), \
+                patch("android.move.linked_bar", return_value=(BAR_NAME_30, 8944)):
+            walk.walk([Goal(0, -6)], (0, 0), 60)
+        self.assertEqual(seen, [BAR_NAME_30])
+
+    def test_nothing_tracked_is_refused_in_plain_words(self):
+        from unittest.mock import patch
+        reader = FakeReader(World((0, 0)))
+        empty = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=())
+        for map_id in ("starsea", "miraland", None):
+            with self.subTest(map_id=map_id):
+                self.assertEqual(move.first_frame_rule(empty, reader, map_id, map_unknown_ok=True)[:2],
+                                 ("wait", move.NO_QUEST_TRACKED))
+        from types import SimpleNamespace
+        rt = SimpleNamespace(log=lambda *a, **k: None)
+        burst = [(empty, ("wait", move.NO_QUEST_TRACKED, None))] * 3
+        with patch("android.far_bar.stored_glyph", return_value=None):
+            self.assertEqual(move.settle_start(rt, burst, lambda o: burst[0][1])[1], ("stop", move.NO_QUEST_TRACKED, None))
+            mixed = burst[:2] + [(empty, ("wait", "别的", None))]
+            self.assertEqual(move.settle_start(rt, mixed, lambda o: mixed[2][1])[1], ("stop", move.START_NOT_EXACT, None))
+        walk, io = walker(World((0, 0), yaw=0.0), map_id="starsea")
+        io.regions = lambda n: ()
+        result = walk.walk([Goal(0, -6)], (0, 0), 60)
+        self.assertEqual((result.outcome, io.steps), ("refused", []))
+        self.assertTrue(result.message.startswith(move.NO_QUEST_TRACKED), result.message)
+
     def test_a_distance_appearing_on_the_new_map_stops_through_the_ledger(self):
         from types import SimpleNamespace
         rt = SimpleNamespace(android_quest_bar=(BAR_NAME_30, 8944))
@@ -1723,7 +1777,8 @@ class Game30LinkTests(unittest.TestCase):
         self.assertEqual(move.bar_ledger(rt, alone).kind, "hud")  # the name alone: the linkage decides
 
     def test_the_walker_reads_the_linkage_of_its_runtime(self):
-        for linked, outcome in ((True, None), (False, "refused")):
+        # (ii), adopted: on 星海 the name-only bar starts with or without the linkage, with its start message
+        for linked, outcome in ((True, None), (False, None)):
             walk, io = walker(World((0, 0), yaw=0.0), map_id="starsea")
             io.rt = self.linked_rt(confirm=linked)
             io.regions = lambda n: (BAR_NAME_30,)
@@ -1732,6 +1787,7 @@ class Game30LinkTests(unittest.TestCase):
             with self.subTest(linked=linked):
                 if outcome is None:
                     self.assertTrue(result.ok, result.message)
+                    self.assertIn(move.NAME_ONLY_START.format(name=BAR_NAME_30), [text for _d, text in io.logs])
                 else:
                     self.assertEqual((result.outcome, io.steps), (outcome, []))
                     self.assertTrue(result.message.startswith(move.NAME_ONLY_DENIED))
@@ -1749,11 +1805,16 @@ class Game30LinkTests(unittest.TestCase):
         later = Observation(Frame(2, (0, 0)), "hud", 0.0, regions=rows, name_only=True)
         self.assertTrue(move.tracker_kept(later, shape))
         self.assertFalse(move.tracker_kept(Observation(Frame(2, (0, 0)), "hud", 0.0, regions=(BAR_NAME_30,)), shape))
-        # unlinked: a wrapped name-only bar stops as before (plain words when its name has a danger word)
-        self.assertEqual(move.first_frame_rule(wrapped, reader, "starsea")[:2], ("stop", move.NAME_ONLY_DENIED))
+        # unlinked ((ii), adopted): on 星海 and for the map-opening tap a wrapped name-only bar starts with its rows;
+        # off 星海 it stops as before
+        verdict, _why, shape = move.first_frame_rule(wrapped, reader, "starsea")
+        self.assertEqual((verdict, shape.name, shape.lines), ("ok", BAR_NAME_30, rows))
+        self.assertEqual(move.first_frame_rule(wrapped, reader, "miraland")[:2], ("stop", move.NAME_ONLY_DENIED))
         plain = Observation(Frame(1, (0, 0)), "hud", 0.0, regions=("登上鸣鸣列车和", "银岸的大船"), name_only=True)
-        self.assertEqual(move.first_frame_rule(plain, reader, "starsea")[0], "stop")
-        self.assertEqual(move.first_frame_rule(plain, reader, None, map_unknown_ok=True)[0], "stop")
+        self.assertEqual(move.first_frame_rule(plain, reader, "starsea")[0], "ok")
+        self.assertEqual(move.first_frame_rule(plain, reader, None, map_unknown_ok=True)[0], "ok")
+        self.assertEqual(move.first_frame_rule(plain, reader, None)[0], "stop")
+        self.assertEqual(move.first_frame_rule(plain, reader, "miraland")[0], "stop")
 
     def test_the_ledger_reads_the_wrapped_rows_as_the_kept_name(self):
         # the linked wrapped bar (two rows, name-only evidence) is the kept name, not another quest; without the
@@ -2005,14 +2066,15 @@ class NameOnlyTrackerTests(unittest.TestCase):
         for text in ("交谈", "鸣鸣列车"[:3]):  # too short: no name-only evidence
             with self.subTest(text):
                 self.assertFalse(tracker_verdict(self.starsea, (text, [126, 231, 126, 23]))[2])
-        # A danger word is first_frame_rule's to judge (the evidence is structure only, 2026-12-05): without the
-        # same-run linkage the start refuses in plain words, also on 星海
-        for text in ("前往鸣鸣列车", "点击继续游戏"):
+        # (ii), adopted: on 星海 a deny word no longer refuses a name-only bar; a tap prompt (TAP_WORDS) still does,
+        # and off 星海 the deny word refuses as before
+        for text, on_starsea in (("前往鸣鸣列车", "ok"), ("点击继续游戏", "stop"), ("点按鸣鸣列车", "stop")):
             with self.subTest(text):
                 kind, regions, name_only = tracker_verdict(self.starsea, (text, [126, 231, 126, 23]))
                 self.assertTrue(name_only)
                 obs = Observation(Frame(1, (0, 0)), kind, 0.0, regions=regions, name_only=name_only)
-                self.assertEqual(move.first_frame_rule(obs, FakeReader(World((0, 0))), "starsea")[:2],
+                self.assertEqual(move.first_frame_rule(obs, FakeReader(World((0, 0))), "starsea")[0], on_starsea)
+                self.assertEqual(move.first_frame_rule(obs, FakeReader(World((0, 0))), "miraland")[:2],
                                  ("stop", move.NAME_ONLY_DENIED))
 
     def test_anything_else_in_the_tracker_or_its_distance_row_is_no_empty_row(self):
@@ -2072,13 +2134,15 @@ class NameOnlyTrackerTests(unittest.TestCase):
 
     def test_a_quest_instruction_never_starts_a_walk(self):
         # Route review round 2, finding 6: native OCR read 「与大喵交谈」 in the tracker on constructed pixels and the
-        # walker took it for a name-only tracker. 交谈 is an instruction word (NARRATION_DENY): refused on 星海 too.
-        for map_id in (None, "starsea"):
+        # walker took it for a name-only tracker. 交谈 is an instruction word (NARRATION_DENY): refused off 星海; on
+        # 星海 (ii) (adopted 12-07) accepts a positively recognised name-only bar whatever its words (as the real
+        # quest 「与梅琳和爱斯黛拉对话」); the walk then stops on any change of the bar.
+        for map_id, outcome in ((None, "refused"), ("miraland", "refused"), ("starsea", "arrived")):
             with self.subTest(map_id=map_id):
                 walk, io = walker(World((0, 0)), map_id=map_id)
                 io.regions, io.name_only = (lambda n: ("与大喵交谈",)), (lambda n: True)
                 result = walk.walk([Goal(0, -6)], (0, 0), 60)
-                self.assertEqual((result.outcome, io.steps, io.observed), ("refused", [], 1))
+                self.assertEqual(result.outcome, outcome, result.message)
         from types import SimpleNamespace
         reader = SimpleNamespace(present=lambda frame: True)
         alone = move.Observation("f", "hud", 0.0, "", regions=("登上鸣鸣列车",), blocks=(), name_only=True)
@@ -2110,7 +2174,7 @@ class NameOnlyTrackerTests(unittest.TestCase):
     def test_a_name_only_first_frame_without_the_evidence_or_too_short_never_steps(self):
         for name, regions, name_only in (("no positive evidence", ("登上鸣鸣列车",), False),
                                          ("交谈 even if flagged", ("交谈",), True),
-                                         ("a deny word even if flagged", ("前往鸣鸣列车",), True)):
+                                         ("a tap prompt even if flagged", ("点击鸣鸣列车",), True)):
             with self.subTest(name):
                 walk, io = walker(World((0, 0)), map_id="starsea")
                 io.regions, io.name_only = (lambda n, r=regions: r), (lambda n, f=name_only: f)
