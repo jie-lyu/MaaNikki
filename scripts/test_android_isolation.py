@@ -338,7 +338,12 @@ class ChildRunTests(unittest.TestCase):
         self.assertIs(self.outcome["check on a desktop connection"], False)
         self.assertEqual(self.outcome["paths"], {"menu": True, "gesture": True, "text": True})
         self.assertEqual(self.outcome["sent"], ["Click"])  # the duck: one tap, nothing from the checks
-        self.assertEqual(self.outcome["touches"], ["down", "move", "move", "move", "up"])  # the joystick
+        # the joystick: down, the ramp's moves (gesture.RAMP_MOVES, read from the source: this process imports no
+        # agent module), up
+        tree = ast.parse((AGENT / "android" / "gesture.py").read_text(encoding="utf-8"))
+        moves = next(node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                     and getattr(node.targets[0], "id", None) == "RAMP_MOVES")
+        self.assertEqual(self.outcome["touches"], ["down"] + ["move"] * moves + ["up"])
         self.assertEqual(self.outcome["texts"], ["ABC123"])
         notices = [text for _entry, text in self.outcome["messages"]]
         # The first capture of the paths found the launcher in front: the session paused and resumed.
