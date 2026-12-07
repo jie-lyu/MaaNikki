@@ -1375,6 +1375,24 @@
   - 形状规则要从「触点 1 最多一对」改成「触点 1 最多 N 对、互不重叠、都在触点 0 里面」，`not_after`、上限、抬起确认都不变。
   - 风险：漂浮如果要求摇杆抬起之后再按跳跃（触点 0 已经抬起），那一下的抬起就是 `ACTION_UP`，必须拆成单独的手势，各自确认。
 
+## 页面线：第三十三任，交接（2026-12-07 12:4x）
+
+**交接（写给下一任页面线）**：
+- **基点**：推送到 `origin android-on-upstream` = `9b9e3093`（走路线 `f34c5b0f` 之上 5 个提交），两个 fork 工作流都绿（Windows 47740315873、macOS 47740315842）。之前那次推送 `f972da66`（CI 按帧分组）也是绿的。本地 `p8-pages` 在它上面只有这条交接。
+- **这一任做了什么**：
+  - ① CI 在慢 runner 上超时：真框架子进程按帧分组（`framework_state.run_group`）。
+  - ② 05:36 朝夕心愿认不出：说明栏是一句台词，不改。
+  - ③ 维护者第一次跑预览包，两个任务认不出账号：读账号改成按像素认 HUD（`account.hud_hidden`），截图分散，确认重试。
+  - ④ 存帧的遮罩记录改准；不是 1280×720 的帧不存图；客户端删掉框架自己往 `debug/on_error/` 存的安卓帧（`android_run/framework_frames.rs`，B）；说明里写了 `debug/maafw.log` 有 UID、不要用「导出日志」。
+  - 审查：`.build/reviews/p8-ci-split-r1*`、`p8-account-gate-r1*`、`p8-account-gate-r2-fixcheck*`；风险 362–368，179 关了。
+- **新包 `0.9.44-android.3`**：在 `.build/android-package-3/`（12:09–12:11 建，内容查过：没有私人数据，含拒绝名单 UID 的文件 0 个）。**不换目录**（协调者 12:3x 定）：`-android.2` 原样留在 `.build/android-package/`，维护者从协调者那里拿新路径。两个包都别删、别动。
+- **还没做的两步**（等协调者的话）：
+  1. **无界面启动检查**：要等维护者退出他开着的那个 app（pid 59822，占着 12701 端口）。**别碰他的 app 和进程。** 用 `.build/l33/pv/check.sh <新包的 MaaNikki.app 路径> headless`，放在 `.build/l33/heavy.sh` 下跑。它先看 12701 端口有没有被占，占了就不启动；临时 HOME 是 `.build/l33/pv/home-real`；只停自己启动的进程（按 PID），不按名字杀。**第三十二任的 `pv/devcheck.sh` 结尾是 `pkill -f 'android-package/MaaNikki.app…'`，会杀掉维护者的 app，不要用。**
+  2. **连上截图检查**：协调者给设备窗口（走路线 12:30 起占着模拟器约 40 分钟）之后，跑 `check.sh … device`：连 `127.0.0.1:5555`，经接口截一张图（只看 PNG 尺寸，存下的图跑完就删，因为有 UID），断开，不发输入。两步做完告诉协调者，在这一节补上结果。
+- **之后**：等维护者测试的结果。他报停下时，协调者转来消息和存帧路径（`…/MaaNikki-Android-Preview/home/Library/Application Support/MXU/logs/android/on_error/`，本机，UID 已涂黑；`debug/on_error/` 和 `debug/maafw.log` 里有没打码的 UID，不要外传，也不要放进审查）。按帧拟合，做变异检查；只有协调者说了才重建包。
+- **待办（不急）**：客户端框架日志里的识别原文（第 4 节「待办」）。
+- **工具**（`.build/l33/`）：`heavy.sh`（锁；维护者的预览在用 CPU 时先等）、`suite.sh`、`cargo_test.sh`、`frame_times.py`、`capture.py`、`equiv.py`、`acct_dump.py`、`gate_eval.py`、`gate_pixels.py` / `gate_compare.py`（读账号门槛的验收）、`mutate_acct.py`、`mutate_rs.py`、`wish_dump.py`、`pv/check.sh`、`ci/`、`pkg-build-3.log`。
+
 ## 页面线：第三十三任（2026-12-07 07:12 起，分支 `p8-pages`，工作目录 `android-pages`）
 
 接第三十二任。开始时工作树干净，`p8-pages` = `6ac92ab9`（推送的 `e2674962` 之上一条交接）。没有用设备。
@@ -1523,8 +1541,8 @@
 ### 给维护者：安卓预览包怎么用（2026-12-07）
 
 **应用在哪、怎么启动**
-- 应用：`/Users/jie/.paseo/worktrees/0ew1szz5/android-pages/.build/android-package/MaaNikki.app`（同一个文件夹里有打好的 zip 和说明 `README-android-preview.txt`）。版本 `0.9.44-android.2`，本机构建，没有上传、发布或打标签。
-- 启动：在终端里 `open "/Users/jie/.paseo/worktrees/0ew1szz5/android-pages/.build/android-package/MaaNikki.app"`，或在访达里按 ⌘⇧G 粘贴上面的路径、双击。本机构建、没有隔离属性，不用 `xattr`。想放到别处可以把整个 `MaaNikki.app` 拖过去。
+- 应用（12-07 12:1x 起是新版）：`/Users/jie/.paseo/worktrees/0ew1szz5/android-pages/.build/android-package-3/MaaNikki.app`（同一个文件夹里有打好的 zip 和说明 `README-android-preview.txt`）。版本 `0.9.44-android.3`，本机构建，没有上传、发布或打标签。旧的 `0.9.44-android.2` 原样留在 `.build/android-package/`（换版本时先退出旧的再打开新的；两个用同一个预览数据目录）。
+- 启动：在终端里 `open "/Users/jie/.paseo/worktrees/0ew1szz5/android-pages/.build/android-package-3/MaaNikki.app"`，或在访达里按 ⌘⇧G 粘贴上面的路径、双击。本机构建、没有隔离属性，不用 `xattr`。想放到别处可以把整个 `MaaNikki.app` 拖过去。
 - 第一次打开先弹「使用须知」，勾选后点「开始使用」。客户端会自己建两个页签：「全套日常」（电脑端，不用管）和「安卓全套日常（预览）」。
 - 预览包的配置、日志和记录都在 `~/Library/Application Support/MaaNikki-Android-Preview/home` 里，和正式版分开；删掉这个文件夹就回到第一次打开的样子。界面的少数显示偏好存在 `~/Library/WebKit/mxu`，这个目录不跟着换（和正式版共用）。
 
