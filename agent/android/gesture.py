@@ -79,9 +79,14 @@ DONE, ABORTED, FAILED, OVERRUN = "done", "aborted", "failed", "overrun"
 EXPIRED = "expired"  # the deciding frame's not_after passed right before the first down: nothing was posted
 MISTIMED = "mistimed"  # a float press missed PRESS_TOLERANCE_S: every contact lifted early, nothing else wrong
 
-# The joystick: down at the centre, then RAMP_MOVES moves RAMP_STEP_S apart out to the target (as measured in phase
-# E, .build/android/phase-e-measure/measure.py), hold, up. The jump tap on contact 1 is held JUMP_TAP_S.
-RAMP_MOVES = 3
+# The joystick: down at the centre, then RAMP_MOVES moves RAMP_STEP_S apart out to the target, hold, up (the ramp is
+# inside the hold: a gesture's duration, first down to last up, is what its caller asked for, so every cap holds as
+# before). The jump tap on contact 1 is held JUMP_TAP_S. The ramp is S, 8 moves 15 ms apart (full deflection at
+# 120 ms, about 9 px a move on the 73 px ring), the orchestrator's decision of 2026-12-07 18:4x after walking lead
+# 38's device cells: a step turning round from standstill failed (under 30 % of its expected displacement) 7 of 30
+# times with phase E's 3 moves in 45 ms (A) and 1 of 20 with S; going on the same way after a 5 s stand A 1 of 20, S
+# 0 of 25; one jump to full deflection and a 100 ms dwell before the ramp were both worse (plan doc «走路线：第三十八任»).
+RAMP_MOVES = 8
 RAMP_STEP_S = 0.015
 # The lead-in's bounds (joystick(): a still dwell after the down, then the ramp's moves), for the dev walk probe's
 # joystick experiment (walking lead 38, H6: does the game miss a stick whose down and moves land in one frame?).

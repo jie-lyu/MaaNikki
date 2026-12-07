@@ -156,6 +156,20 @@ FLOAT_LAND_WAIT_S = 4.5  # from the lift: the jump key's template came back at m
 FLOAT_ALONG_MIN_U = 2.0  # along the flight line the landing may differ from the model by max(this, the fraction x
 FLOAT_ALONG_FRACTION = 0.2  # the predicted distance): the clean flights lay within 0.7 u; the blocked one 7.9 u short
 FLOAT_SIDE_U = 3.0  # sideways from the flight line (the clean flights: at most 1.83 u, the drift included)
+# A float never turns (the orchestrator's decision of 2026-12-07 18:4x, walking lead 38's device cells: a joystick
+# push swallowed by the turn-in-place the game plays when the character turns round from standstill; inside one float
+# gesture no frame can tell). The float is decided only when the gesture before it was a step (or a float) whose bearing
+# lies within FLOAT_TURN_MAX_DEG of the float's and which went at least FLOAT_LEAD_FRACTION of its expected
+# displacement along its own bearing, on the settled deciding frame; otherwise the walker first takes one short
+# alignment step towards the float's bearing (about ALIGN_U, ALIGN_STEP_S long, its predicted end inside the take-off
+# point's arrival radius) and decides on the next settled frame. A float is never decided outside the take-off point's
+# radius (the Goal before the float point): there the walker first steps back into it (Walker._float_aim). Every step
+# records its turn against the last gesture's bearing in walk.jsonl ("turn"); a failed start and a blocked step still
+# cannot be told apart from the two frames around a step, so STALL_STEPS stays as it is.
+FLOAT_TURN_MAX_DEG = 60.0
+FLOAT_LEAD_FRACTION = 0.8
+ALIGN_U = 0.6
+ALIGN_STEP_S = (0.4, 0.5)
 FLOAT_LAND_STOP = (f"漂浮跳之后 {FLOAT_LAND_WAIT_S:.1f} 秒没有认出落地（跳跃键没有回来，或大世界的界面没有完整露出），"
                    "已停止所有输入")
 
@@ -268,6 +282,16 @@ def plausible_distance(seconds: float) -> float:
 
 def _distance(a, b) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def turn_angle(a: float, b: float) -> float:
+    """The unsigned angle between two bearings, 0-180 degrees."""
+    return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def align_seconds() -> float:
+    """The alignment step's duration (see FLOAT_TURN_MAX_DEG): the model's time for ALIGN_U within ALIGN_STEP_S."""
+    return round(min(ALIGN_STEP_S[1], max(ALIGN_STEP_S[0], DEAD_S + ALIGN_U / SPEED_U_S)), 3)
 
 
 def float_distance(hold: float) -> float:
@@ -453,7 +477,10 @@ class Walker:
                 obs, fix = self._refix(self._look(), fix)
                 continue
             heading_misses = 0
+            aim = None  # before a float: (kind, bearing, seconds) of the normal step it needs first (_float_aim)
             if floating:
+                aim = self._float_aim(goals[index - 1], goal, here)
+            if floating and aim is None:
                 landed = self._float(index, goal, obs, fix, here, remaining, heading, start_radius, goals[0])
                 if landed is None:  # the decision aged out: nothing sent; decided again on a fresh frame
                     stale = self._stale(stale, self.clock() - obs.at, obs)
@@ -464,8 +491,11 @@ class Walker:
                 since_best += 1
                 continue
             # Plan on this frame; send only while the frame is recent enough to stand for the screen.
-            world = bearing(goal.x - fix.x, goal.y - fix.y)
-            seconds = step_seconds(remaining)
+            if aim is None:
+                world = bearing(goal.x - fix.x, goal.y - fix.y)
+                seconds = step_seconds(remaining)
+            else:
+                world, seconds = aim[1], aim[2]
             angle = screen_angle(world, heading)
             jump_at = None
             # a single hop only at a "single" point (or one built without a route): never at a float point, whose
@@ -497,7 +527,10 @@ class Walker:
                       "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
                       "angle": round(angle, 1), "seconds": round(seconds, 3), "jump_at": jump_at,
                       "expected": round(expected_distance(seconds), 2), "decision_age": round(age, 3),
-                      "confirmed": False, "recaptures": list(self._recaptures), "old": obs.shadow}
+                      "turn": self._turn(world), "confirmed": False, "recaptures": list(self._recaptures),
+                      "old": obs.shadow}
+            if aim is not None:
+                record["aim"] = aim[0]
             if obs.world:
                 record["world"] = [list(row) for row in obs.world]  # world text, logged and ignored
             if obs.glyph:
@@ -572,7 +605,8 @@ class Walker:
         record = {"step": len(self.steps), "goal": index, "screen": obs.kind, "fix": fix.log(), "float": True,
                   "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
                   "angle": round(angle, 1), "seconds": hold, "presses": FLOAT_PRESS_COUNT,
-                  "expected": round(predicted, 2), "decision_age": round(age, 3), "confirmed": False,
+                  "expected": round(predicted, 2), "decision_age": round(age, 3), "turn": self._turn(world),
+                  "confirmed": False,
                   "recaptures": list(self._recaptures), "old": obs.shadow}
         self._recaptures = []
         try:
@@ -618,6 +652,59 @@ class Walker:
             self._fail("lost", f"漂浮跳的落点偏离起跳方向约 {side:.1f} 单位（超过 {FLOAT_SIDE_U:.0f} 单位），已停止", obs,
                        details=numbers)
         return obs, fix
+
+    def _turn(self, world):
+        """The step's turn against the last gesture's bearing (walk.jsonl "turn"), None after none or a point action."""
+        last = self._last_step
+        return None if last is None or last[2] is None else round(turn_angle(last[2], world), 1)
+
+    def _float_aim(self, takeoff, goal, here):
+        """None when the float towards ``goal`` may be decided from ``here`` (the settled fix); otherwise the normal
+        step to take first, ``(kind, bearing, seconds)`` (logged). "align": towards the float's bearing, when the
+        gesture before was no step within FLOAT_TURN_MAX_DEG of it that went FLOAT_LEAD_FRACTION of its expected
+        displacement (_float_lead) and the alignment step's predicted end stays inside the arrival radius of
+        ``takeoff``, the point before the float point. "takeoff": back into that radius, while ``here`` lies outside it
+        (never a float from there) or the alignment step would leave it; the step aims at a point on the float line
+        half an alignment step behind the take-off point (at most half its radius), so that the alignment step from
+        there ends inside the radius (aiming at the point itself, a character standing past it would go to and fro)."""
+        centre = (takeoff.x, takeoff.y)
+        seconds = align_seconds()
+        reach = expected_distance(seconds)
+        line = math.radians(bearing(goal.x - centre[0], goal.y - centre[1]))
+        behind_u = min(0.5 * reach, 0.5 * takeoff.radius)
+        behind = (centre[0] - behind_u * math.sin(line), centre[1] + behind_u * math.cos(line))
+        back = ("takeoff", bearing(behind[0] - here[0], behind[1] - here[1]), step_seconds(_distance(here, behind)))
+        if _distance(here, centre) > takeoff.radius:
+            self._detail(f"float: {_distance(here, centre):.2f} u from the take-off point (radius {takeoff.radius}):"
+                         " a step back into it first")
+            return back
+        world = bearing(goal.x - here[0], goal.y - here[1])
+        why = self._float_lead(here, world)
+        if why is None:
+            return None
+        end = (here[0] + reach * math.sin(math.radians(world)), here[1] - reach * math.cos(math.radians(world)))
+        if _distance(end, centre) > takeoff.radius:
+            self._detail(f"float: {why}; an alignment step would leave the take-off radius: a step back first")
+            return back
+        self._detail(f"float: {why}: an alignment step first")
+        return "align", world, seconds
+
+    def _float_lead(self, here, world):
+        """None when the last gesture leads into a float along ``world`` without a turn: a step (or a float) whose
+        bearing lies within FLOAT_TURN_MAX_DEG of it and which went at least FLOAT_LEAD_FRACTION of its expected
+        displacement along its own bearing, measured from its origin to ``here``; else why not (a log text)."""
+        last = self._last_step
+        if last is None or last[2] is None:
+            return "no step before it"
+        origin, seconds, previous, reach = last
+        turn = turn_angle(previous, world)
+        if turn > FLOAT_TURN_MAX_DEG:
+            return f"the step before turned {turn:.0f} degrees from it"
+        expected = reach if reach is not None else expected_distance(seconds)
+        along, _side = flight_offsets(origin, previous, here)
+        if along < FLOAT_LEAD_FRACTION * expected:
+            return f"the step before went {along:.2f} of {expected:.2f} u"
+        return None
 
     def _arrived(self, obs, here):
         self._flush()  # the last writes first: the deadline and the stop are checked after them

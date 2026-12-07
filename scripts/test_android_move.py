@@ -2213,6 +2213,15 @@ class FloatStepTests(unittest.TestCase):
         walk, io = walker(world, allow_jump=True, allow_float=True, **options)
         return walk.walk(goals or self.ROUTE, (0, 0), timeout), io, world
 
+    def assert_aligned_once(self, io):
+        """The walk's joystick steps were exactly one alignment step, before one float, along the float's angle."""
+        records = [r for kind, r in io.records if kind == "step"]
+        self.assertEqual(len(io.floats), 1)
+        self.assertEqual(len(io.steps), 1)
+        self.assertEqual((records[0].get("aim"), records[0]["turn"]), ("align", None))
+        self.assertLess(io.steps[0]["frame"].number, io.floats[0]["frame"].number)
+        self.assertAlmostEqual(io.steps[0]["angle"], io.floats[0]["angle"], places=6)
+
     def test_the_hold_comes_from_the_model_and_a_segment_that_does_not_fit_is_named(self):
         hold, predicted, why = move.float_hold(9.5, 1.25)  # route 2's longest float
         self.assertEqual((hold, why), (round((9.5 - 0.37) / 4.41, 3), None))
@@ -2245,11 +2254,12 @@ class FloatStepTests(unittest.TestCase):
         result, io, world = self.walk()
         self.assertTrue(result.ok, result.message)
         self.assertEqual(len(io.floats), 1)
-        self.assertEqual(io.floats[0]["seconds"], round((10 - 0.37) / 4.41, 3))
-        self.assertEqual(io.steps, [])  # no joystick step needed: the landing was within the radius
-        record = next(r for kind, r in io.records if kind == "step")
+        aligned = move.expected_distance(move.align_seconds())  # from standstill: the alignment step first
+        self.assertEqual(io.floats[0]["seconds"], round((10 - aligned - 0.37) / 4.41, 3))
+        self.assert_aligned_once(io)  # no correction step needed: the landing was within the radius
+        record = [r for kind, r in io.records if kind == "step"][-1]
         self.assertTrue(record["float"])
-        self.assertAlmostEqual(record["along"], 10.0, places=1)
+        self.assertAlmostEqual(record["along"], 10.0 - aligned, places=1)
 
     def test_airborne_frames_are_waited_through_without_input(self):
         world = World((0, 0), yaw=0.0)
@@ -2258,7 +2268,7 @@ class FloatStepTests(unittest.TestCase):
         airborne = {f.number for f in io.frames if getattr(f, "hidden", ())}
         self.assertTrue(result.ok)
         self.assertGreater(len(airborne), 0)  # frames in the air were seen, nothing sent on them
-        self.assertEqual(len(io.floats) + len(io.steps), 1)
+        self.assertEqual((len(io.floats), len(io.steps)), (1, 1))  # the alignment step and the float
         after = [number for number, _hint, _radius in reader.calls if number > io.floats[0]["frame"].number]
         self.assertTrue(after and after[0] not in airborne)  # the landing fix: a frame with the jump key back
 
@@ -2269,7 +2279,7 @@ class FloatStepTests(unittest.TestCase):
         result = walk.walk(self.ROUTE, (0, 0), 60)
         self.assertEqual(result.outcome, "screen")
         self.assertIn("没有认出落地", result.message)
-        self.assertEqual((len(io.floats), io.steps), (1, []))
+        self.assert_aligned_once(io)
         for air, landed in ((move.FLOAT_LAND_WAIT_S - 1.0, True), (move.FLOAT_LAND_WAIT_S + 0.3, False)):
             walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
             io.FLOAT_AIR_S = air  # counted from the lift, not from the first frame in the air
@@ -2298,7 +2308,7 @@ class FloatStepTests(unittest.TestCase):
                 result, io, _world = self.walk(world=world)
                 self.assertEqual(result.outcome, outcome, result.message)
                 self.assertIn(words, result.message)
-                self.assertEqual((len(io.floats), io.steps), (1, []))
+                self.assert_aligned_once(io)
 
     def test_a_landing_captured_after_the_wait_is_never_decided_on(self):
         # Codex l36-r1 finding 1: the wait is one deadline from the lift, checked before every capture, not only on
@@ -2310,7 +2320,7 @@ class FloatStepTests(unittest.TestCase):
                 result = walk.walk(self.ROUTE, (0, 0), 60)
                 self.assertEqual(result.outcome, "screen")
                 self.assertIn("没有认出落地", result.message)
-                self.assertEqual((len(io.floats), io.steps), (1, []))
+                self.assert_aligned_once(io)
 
     def test_short_or_long_within_the_model_walks_the_rest_and_never_floats_twice(self):
         # 0.817: 1.83 u short of a 1.25 u radius (flight 3a's sideways error): the correction step is 0.595 s, long
@@ -2378,7 +2388,7 @@ class FloatStepTests(unittest.TestCase):
         result = walk.walk(self.ROUTE, (0, 0), 60)
         self.assertEqual(result.outcome, "stopped")
         self.assertIn("没按准时间", result.message)
-        self.assertEqual((io.floats, io.steps), ([], []))
+        self.assertEqual((io.floats, len(io.steps)), ([], 1))  # only the alignment step went out before it
         self.assertEqual(result.steps[-1]["mistimed"], "late press")
 
     def test_a_float_needs_time_for_itself_and_its_landing(self):
@@ -2391,6 +2401,118 @@ class FloatStepTests(unittest.TestCase):
         io.float_results = [False]
         result = walk.walk(self.ROUTE, (0, 0), 60)
         self.assertEqual((result.outcome, len(io.floats)), ("stopped", 1))
+
+
+class FloatNoTurnTests(unittest.TestCase):
+    """A float never turns (the orchestrator's decision of 2026-12-07 18:4x, walking lead 38's device cells): it is
+    decided only after a step within FLOAT_TURN_MAX_DEG of its bearing that went FLOAT_LEAD_FRACTION of its expected
+    displacement; otherwise one short alignment step first, inside the take-off point's radius; never a float from
+    outside that radius. Every step logs its turn against the last gesture."""
+
+    def walk(self, goals, start=(0, 0), first_gain=None, first_blocked=False, first_shift=0.0):
+        world = World(start, yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        sent = io.step
+
+        def step(*args, **kwargs):  # the walk's first joystick step with its own gain or blocked, the rest plain
+            first = not io.steps
+            if first:
+                world.gain = first_gain if first_gain is not None else 1.0
+                world.blocked = first_blocked
+            try:
+                return sent(*args, **kwargs)
+            finally:
+                world.gain, world.blocked = 1.0, False
+                if first and first_shift:  # pushed sideways (east) as well
+                    world.position = (world.position[0] + first_shift, world.position[1])
+        io.step = step
+        result = walk.walk(goals, start, 60)
+        records = [r for kind, r in io.records if kind == "step"]
+        return result, io, records
+
+    def aims(self, records):
+        return [("float" if r.get("float") else r.get("aim", "")) for r in records]
+
+    def test_the_helpers(self):
+        self.assertEqual((move.turn_angle(350, 10), move.turn_angle(0, 180), move.turn_angle(90, 270),
+                          move.turn_angle(30, 30)), (20, 180, 180, 0))
+        self.assertEqual((move.FLOAT_TURN_MAX_DEG, move.FLOAT_LEAD_FRACTION, move.ALIGN_STEP_S), (60.0, 0.8, (0.4, 0.5)))
+        self.assertTrue(move.ALIGN_STEP_S[0] <= move.align_seconds() <= move.ALIGN_STEP_S[1])
+        self.assertLess(abs(move.expected_distance(move.align_seconds()) - move.ALIGN_U), 0.35)
+
+    def test_a_step_leading_in_within_60_degrees_floats_at_once_and_a_wider_turn_aligns_first(self):
+        float_point = Goal(0, -12, 1.25, jump=True, jump_mode="float")
+        for angle, aims in ((0.0, ["", "float"]), (59.5, ["", "float"]), (60.5, ["", "align", "float"]),
+                            (120.0, ["", "align", "float"])):
+            b = math.radians(angle)
+            start = (-4 * math.sin(b), -4 + 4 * math.cos(b))  # 4 u from the take-off point (0, -4) along ``angle``
+            with self.subTest(angle=angle):
+                result, io, records = self.walk([Goal(0, -4), float_point], start)
+                self.assertTrue(result.ok, result.message)
+                self.assertEqual(self.aims(records), aims)
+                self.assertIsNone(records[0]["turn"])
+                self.assertAlmostEqual(records[1]["turn"], angle, places=1)  # against the step before
+                self.assertEqual(records[-1]["turn"], 0.0 if len(aims) > 2 else round(angle, 1))
+
+    def test_a_step_short_of_80_percent_aligns_first(self):
+        float_point = Goal(0, -12, 1.25, jump=True, jump_mode="float")
+        for gain, aims in ((0.81, ["", "float"]), (0.79, ["", "align", "float"])):
+            with self.subTest(gain=gain):
+                result, io, records = self.walk([Goal(0, -4), float_point], first_gain=gain)
+                self.assertTrue(result.ok, result.message)
+                self.assertEqual(self.aims(records), aims)
+
+    def test_the_80_percent_count_along_the_steps_own_bearing(self):
+        # 2.8 u up and 2 u sideways: 3.44 u from its origin, but only 2.8 of 4 along its bearing
+        float_point = Goal(0, -12, 1.25, jump=True, jump_mode="float")
+        result, io, records = self.walk([Goal(0, -4, 2.5), float_point], first_gain=0.7, first_shift=2.0)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(self.aims(records), ["", "align", "float"])
+
+    def test_from_standstill_an_alignment_step_first_along_the_float(self):
+        result, io, records = self.walk([Goal(0, -1), Goal(0, -10, 1.25, jump=True, jump_mode="float")])
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(self.aims(records), ["align", "float"])
+        self.assertEqual(io.steps[0]["seconds"], move.align_seconds())
+        self.assertEqual(records[0]["expected"], round(move.expected_distance(move.align_seconds()), 2))
+        self.assertAlmostEqual(io.steps[0]["angle"], io.floats[0]["angle"], places=6)
+        # decided on the next settled frame
+        lift = io.captured[io.steps[0]["frame"].number] + io.steps[0]["seconds"] + io.OVERHEAD_S
+        self.assertGreaterEqual(io.started[io.floats[0]["frame"].number] - lift, move.SETTLE_S - 1e-9)
+
+    def test_a_failed_alignment_step_is_followed_by_another(self):
+        result, io, records = self.walk([Goal(0, -1), Goal(0, -10, 1.25, jump=True, jump_mode="float")],
+                                        first_blocked=True)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(self.aims(records), ["align", "align", "float"])
+
+    def test_never_a_float_from_outside_the_take_off_radius(self):
+        # the step to the take-off point overshoots it by 1 u (radius 0.85): passed, but a step back first
+        takeoff, float_point = Goal(0, -4, 0.85), Goal(0, -12, 1.25, jump=True, jump_mode="float")
+        result, io, records = self.walk([takeoff, float_point], first_gain=1.25)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(self.aims(records), ["", "takeoff", "align", "float"])
+        self.assertAlmostEqual(records[1]["bearing"], 180.0, places=1)
+        origin = io.floats[0]["position"]
+        self.assertLessEqual(math.hypot(origin[0] - takeoff.x, origin[1] - takeoff.y), takeoff.radius)
+        # behind the take-off point by half an alignment step: the alignment from there ends inside the radius
+        reach = move.expected_distance(move.align_seconds())
+        self.assertAlmostEqual(io.steps[2]["position"][1], -4 + 0.5 * reach, places=6)
+
+    def test_an_alignment_that_would_leave_the_radius_steps_back_first(self):
+        takeoff, float_point = Goal(0, -4, 0.85), Goal(0, -12, 1.25, jump=True, jump_mode="float")
+        result, io, records = self.walk([takeoff, float_point], start=(0, -4.5))
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(self.aims(records), ["takeoff", "align", "float"])
+        origin = io.floats[0]["position"]
+        self.assertLessEqual(math.hypot(origin[0] - takeoff.x, origin[1] - takeoff.y), takeoff.radius)
+
+    def test_every_step_logs_its_turn(self):
+        result, io, records = self.walk([Goal(0, -4), Goal(4, -4), Goal(4, -6)])
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual([r["turn"] for r in records], [None, 90.0, 90.0])
+        written = [r for kind, r in io.records if kind == "step"]
+        self.assertTrue(all("turn" in r for r in written))
 
 
 def _frame(name):

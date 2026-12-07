@@ -65,6 +65,11 @@ def stop_requested(state):
     state.stop_request().write_text("stop")
 
 
+# The first controller call after the joystick's down and its ramp (the jump tap's down, a float's first press, or
+# the final up of a plain step).
+J = g.RAMP_MOVES + 1
+
+
 class Clock:
     """Fake time for android.gesture: sleep advances it; ``at`` runs a hook once the clock reaches a time."""
 
@@ -420,13 +425,44 @@ class JoystickTests(GestureTestCase):
             self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, 0.6, jump_at_s=0.3, not_after=LATER))
         timed = [(t, kind, args) for t, kind, args, _m, _l in self.controller.calls]
         self.assertEqual(timed[0], (0.0, "down", (212, 572, 0)))
-        self.assertEqual([args for _t, kind, args in timed if kind == "move"],
-                         [(212, 548, 0), (212, 523, 0), (212, 499, 0)])  # pushed up to the ring (radius 73)
-        self.assertEqual(timed[4:], [(0.3, "down", (965, 537, 1)), (0.38, "up", (1,)), (0.6, "up", (0,))])
+        self.assertEqual([args[1] for _t, kind, args in timed if kind == "move"],
+                         [563, 554, 545, 536, 526, 517, 508, 499])  # pushed up to the ring (radius 73)
+        self.assertEqual(timed[J:], [(0.3, "down", (965, 537, 1)), (0.38, "up", (1,)), (0.6, "up", (0,))])
         self.assertEqual(g.joystick(0, .5, 1).steps[-2].point, (248, 572))
         custom = g.joystick(180, 1, 1, layout=g.Layout(joystick=(300, 500), ring=50, jump=(900, 500)))
         self.assertEqual((custom.steps[0].point, custom.steps[-2].point), ((300, 500), (250, 500)))
         self.assertEqual(g.DEFAULT_LAYOUT, g.Layout((212, 572), 73, (965, 537)))
+
+    def test_the_ramp_is_s_eight_even_moves_15_ms_apart_inside_the_hold(self):
+        # the orchestrator's decision of 12-07 18:4x (walking lead 38's cells): S, 8 moves 15 ms apart to full
+        # deflection, for walking and floating; the ramp's time comes out of the hold, so the caps stay as they are
+        self.assertEqual((g.RAMP_MOVES, g.RAMP_STEP_S), (8, 0.015))
+        for gesture in (g.joystick(0, 1, 1.0), g.joystick(0, 1, 1.0, jump_at_s=.35), g.float_joystick(0, 1, 3.0, 3)):
+            moves = [s for s in gesture.steps if s.kind == "move"]
+            with self.subTest(gesture=gesture.name):
+                self.assertEqual([round(s.at, 3) for s in moves], [.015 * k for k in range(1, 9)])
+                self.assertEqual([s.point for s in moves], [(212 + round(73 * k / 8), 572) for k in range(1, 9)])
+                self.assertEqual(gesture.steps[0], g.Step(0.0, "down", 0, (212, 572)))
+                self.assertEqual([s.kind for s in gesture.steps[:9]], ["down"] + ["move"] * 8)
+        # first contact to last lift is the duration asked for: the step's cap and the float's are what they were
+        self.assertEqual(g.joystick(0, 1, 1.5).duration, 1.5)
+        g.check_gesture(g.joystick(0, 1, g.GESTURE_MAX_S))
+        g.check_gesture(g.float_joystick(0, 1, g.FLOAT_MAX_S, 3))
+        with self.assertRaises(UnsupportedInput):
+            g.check_gesture(g.joystick(0, 1, g.GESTURE_MAX_S + .01))
+        with self.assertRaises(UnsupportedInput):
+            g.check_gesture(g.float_joystick(0, 1, g.FLOAT_MAX_S + .01, 3))
+        from android import move
+        self.assertEqual(move.MAX_STEP_S, 1.3)  # the longest step's whole gesture, ramp included
+        self.assertEqual(g.joystick(0, 1, move.MAX_STEP_S).duration, move.MAX_STEP_S)
+        self.assertEqual(g.joystick(0, 1, move.MIN_STEP_S).steps[-1].at, move.MIN_STEP_S)
+        self.assertLessEqual(move.FLOAT_MAX_HOLD_S + move.HOLD_MARGIN_S, g.FLOAT_MAX_S)
+        # the float's first press and the single hop come after the ramp
+        self.assertGreaterEqual(g.FLOAT_AT_S, g.RAMP_MOVES * g.RAMP_STEP_S)
+        self.assertGreaterEqual(move.JUMP_AT_S, g.RAMP_MOVES * g.RAMP_STEP_S)
+        with self.assertRaisesRegex(UnsupportedInput, "推完摇杆之后"):
+            g.float_joystick(0, 1, 1.5, 3, start_at_s=.11)
+        g.check_gesture(g.float_joystick(0, 1, 1.5, 3, start_at_s=.12))
 
     def test_camera_drag_is_the_confirmed_swipe_capped_and_needs_a_frame(self):
         rt = self.runtime()
@@ -517,7 +553,7 @@ class RuleTests(GestureTestCase):
     def test_an_exception_mid_gesture_lifts_every_contact_and_halts(self):
         cases = (
             ("second move raises", {2: RuntimeError("pipe broke")}, None, [("up", (0,))], "raised RuntimeError"),
-            ("jump down raises", {4: RuntimeError("pipe broke")}, None, [("up", (1,)), ("up", (0,))],
+            ("jump down raises", {J: RuntimeError("pipe broke")}, None, [("up", (1,)), ("up", (0,))],
              "raised RuntimeError"),
             ("interrupted in the hold", {}, KeyboardInterrupt, [("up", (0,))], "raised KeyboardInterrupt"))
         for name, raise_at, interrupt, lifts, outcome in cases:
@@ -805,8 +841,9 @@ class ReviewRound2Tests(GestureTestCase):
 
     def test_2_lifts_go_out_before_any_status_read_and_the_stop_is_answered_inside_five_seconds(self):
         rt = self.runtime()
-        self.controller.status_latency = 0.05  # a slow status RPC
-        self.controller.delay = {4: 0.5}  # the jump DOWN is still pending at the stop
+        # a slow status RPC from the hold on (during the ramp's eight moves it would make them late: an overrun)
+        self.clock.at(.2, lambda: setattr(self.controller, "status_latency", 0.05))
+        self.controller.delay = {J: 0.5}  # the jump DOWN is still pending at the stop
         self.clock.at(.45, lambda: stop_requested(self.state))
         with android_run(), self.assertRaises(device.InputUnconfirmed):
             g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=.4, not_after=LATER)
@@ -878,11 +915,11 @@ class ReviewRound2Tests(GestureTestCase):
                         return real()
                     self.state.stop_requested = stop_check
                 elif name == cases[1]:
-                    self.controller.delay = {4: .25}  # posted at 1.35, completes at 1.60
+                    self.controller.delay = {J: .25}  # posted at 1.35, completes at 1.60
                     self.clock.at(1.40, lambda: stop_requested(self.state))
                 else:
                     gesture = g.joystick(270, 1, 1.5, jump_at_s=1.3)
-                    self.controller.block = {5: .296}  # the jump UP returns at 1.676: the final UP is due at 1.5
+                    self.controller.block = {J + 1: .296}  # the jump UP returns at 1.676: the final UP is due at 1.5
                 with android_run(), self.assertRaises(device.InputUnconfirmed):
                     rt.gesture(gesture, source_frame=self.frame, not_after=LATER)
                 late = [(kind, args) for t, kind, args, _m, _l in self.controller.calls
@@ -1046,7 +1083,7 @@ class ReviewRound3Tests(GestureTestCase):
                         return real()
                     self.state.stop_requested = stop_check
                 else:
-                    self.controller.block = {4: .17}  # the final UP's post call returns at 1.67 s
+                    self.controller.block = {J: .17}  # the final UP's post call returns at 1.67 s
                 with android_run(), self.assertRaises(device.InputUnconfirmed):
                     rt.gesture(gesture, source_frame=self.frame, not_after=LATER)
                 late = [(t, kind, args) for t, kind, args, _m, _l in self.controller.calls if kind != "up" and t > 1.5]
@@ -1055,7 +1092,7 @@ class ReviewRound3Tests(GestureTestCase):
 
     def test_6_a_failed_job_seen_during_cleanup_is_never_a_clean_stop(self):
         rt = self.runtime()
-        self.controller.delay = {4: .05}  # the jump DOWN is still pending at the stop ...
+        self.controller.delay = {J: .05}  # the jump DOWN is still pending at the stop ...
         self.controller.fail = lambda kind, args: kind == "down" and args[-1] == 1  # ... and then reports failure
         self.clock.at(.41, lambda: stop_requested(self.state))
         with android_run(), self.assertRaises(device.InputUnconfirmed):
@@ -1242,7 +1279,7 @@ class FloatTests(GestureTestCase):
         self.assertEqual(c1, [(.35, "down"), (.65, "up"), (.75, "down"), (.83, "up")])
         c1 = [(s.at, s.kind) for s in three.steps if s.contact == 1]
         self.assertEqual(c1, [(.35, "down"), (.65, "up"), (.75, "down"), (.83, "up"), (1.19, "down"), (1.27, "up")])
-        self.assertEqual(two.steps[:4], g.joystick(270, 1, 1.5).steps[:4])  # the joystick's own down and ramp
+        self.assertEqual(two.steps[:J], g.joystick(270, 1, 1.5).steps[:J])  # the joystick's own down and ramp
         self.assertEqual((two.steps[-1].kind, two.steps[-1].contact, two.steps[-1].at), ("up", 0, 1.5))
         self.assertEqual({s.point for s in three.steps if s.kind == "down" and s.contact == 1}, {(965, 537)})
         self.assertEqual((g.FLOAT_MAX_S, g.GESTURE_MAX_S), (4.5, 1.5))  # the float's own cap (decided 12-07 13:35)
@@ -1312,10 +1349,10 @@ class FloatTests(GestureTestCase):
         g.check_gesture(g.Gesture(g.FLOAT, (d0, *press(.3), *press(.43), u0)))  # gap 0.05: the floor itself
 
     def test_a_press_out_of_its_tolerance_ends_the_float_early_lifted_and_confirmed(self):
-        # Call order: 0 down, 1-3 ramp moves, 4/5 press 1, 6/7 press 2, 8 contact 0's up.
-        cases = {"second press's down done late": dict(delay={6: g.PRESS_TOLERANCE_S + .02}),
-                 "first press's up returns late": dict(block={5: g.PRESS_TOLERANCE_S + .01}),
-                 "second press's down posted late": dict(block={6: g.PRESS_TOLERANCE_S + .01}),
+        # Call order: 0 down, the ramp's moves, J/J+1 press 1, J+2/J+3 press 2, then contact 0's up.
+        cases = {"second press's down done late": dict(delay={J + 2: g.PRESS_TOLERANCE_S + .02}),
+                 "first press's up returns late": dict(block={J + 1: g.PRESS_TOLERANCE_S + .01}),
+                 "second press's down posted late": dict(block={J + 2: g.PRESS_TOLERANCE_S + .01}),
                  "a slow stop check right before the second press": dict(slow_check=(.74, g.PRESS_TOLERANCE_S + .01))}
         for name, script in cases.items():
             with self.subTest(name=name):
@@ -1345,13 +1382,13 @@ class FloatTests(GestureTestCase):
 
     def test_inside_the_tolerance_the_float_runs_whole_and_the_joystick_tap_keeps_its_own_limit(self):
         rt = self.runtime()
-        self.controller.delay = {6: g.PRESS_TOLERANCE_S - .01}
+        self.controller.delay = {J + 2: g.PRESS_TOLERANCE_S - .01}
         with android_run():
             self.assertTrue(g.float_step(rt, self.frame, 270, 1, 1.5, 2, not_after=LATER))
         self.assertEqual(self.controller.touches()[-1], ("up", (0,)))
         self.setUp()
         rt = self.runtime()
-        self.controller.delay = {4: .2}  # the single hop's tap done 0.2 s late: within OVERRUN_S, as before
+        self.controller.delay = {J: .2}  # the single hop's tap done 0.2 s late: within OVERRUN_S, as before
         with android_run():
             self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, 1.5, jump_at_s=.35, not_after=LATER))
         self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "confirmed")])
@@ -1401,10 +1438,10 @@ class FloatTests(GestureTestCase):
                 self.setUp()
                 rt = self.runtime()
                 if name == "contact 1's lift lost":
-                    self.controller.delay = {6: g.PRESS_TOLERANCE_S + .02}
+                    self.controller.delay = {J + 2: g.PRESS_TOLERANCE_S + .02}
                     self.controller.drop = lambda kind, args: kind == "up" and args == (1,)
                 else:
-                    self.controller.delay = {6: NEVER}
+                    self.controller.delay = {J + 2: NEVER}
                 with android_run(), self.assertRaises(device.InputUnconfirmed):
                     g.float_step(rt, self.frame, 270, 1, 1.5, 2, not_after=LATER)
                 self.assertTrue(self.state.halted and self.state.marker().exists())
