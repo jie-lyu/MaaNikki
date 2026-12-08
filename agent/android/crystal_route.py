@@ -537,7 +537,7 @@ def run(rt, options: dict) -> bool:
     if set(options) - {"kind", "look", "tree", "scan"} or len({"look", "tree", "scan"} & set(options)) > 1:
         rt.log("星海结晶路线没有可选参数，没有执行。")
         return False
-    if "scan" in options:  # the dev-only crystal-marker sessions (android.crystal_scan): scan=card or scan=bell
+    if "scan" in options:  # the dev-only crystal-marker sessions (android.crystal_scan): scan=card, bell or choose
         from android import crystal_scan
         return crystal_scan.run(rt, options["scan"]) and not rt.stopped
     if "tree" in options:  # the dev-only 星忆晶树 (android.crystal_tree): look or collect
