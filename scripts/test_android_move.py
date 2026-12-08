@@ -2487,7 +2487,9 @@ class HalfPushTests(unittest.TestCase):
         hold, magnitude, predicted, why = move.float_push(2.5, 1.15)
         self.assertIsNone(hold)
         self.assertIn("推一半的漂浮只用在 2.96–6.3 单位", why)
-        hold, _m, _p, why = move.float_push(9.5, 1.25)  # too long stays refused
+        hold, _m, _p, why = move.float_push(9.5, 1.25)  # route 2's point 12: inside the 3.0 s screen-up bound
+        self.assertEqual((hold, why), (2.07, None))
+        hold, _m, _p, why = move.float_push(14.5, 1.25)  # too long stays refused
         self.assertIsNone(hold)
         self.assertNotIn("推一半", why)
 
@@ -2495,10 +2497,11 @@ class HalfPushTests(unittest.TestCase):
         from unittest.mock import patch
         from android import crystal_markers as cm
         routes = dict(cm.load_routes(ROOT / "resource"))
-        with patch.object(move, "FLOAT_MAX_HOLD_S", 3.0):
-            planned = {n for n, r in routes.items() if move.float_plan(move.route_goals(r)) is None}
+        self.assertEqual(move.FLOAT_MAX_HOLD_S, 3.0)  # the orchestrator's decision 1 (12-08)
+        planned = {n for n, r in routes.items() if move.float_plan(move.route_goals(r)) is None}
         self.assertEqual(planned, {2, 3})
-        self.assertTrue(all(move.float_plan(move.route_goals(r)) for r in routes.values()))  # 2.0 s: none
+        with patch.object(move, "FLOAT_MAX_HOLD_S", 2.0):
+            self.assertTrue(all(move.float_plan(move.route_goals(r)) for r in routes.values()))  # 2.0 s: none
 
     def test_a_short_float_is_flown_as_a_half_push_and_landed(self):
         world = World((0, 0), yaw=0.0)
@@ -2657,7 +2660,7 @@ class FloatCameraTests(unittest.TestCase):
             self.assertIsNone(move.camera_path_clear(obs, (500, 230), (800, 230)))
 
     def test_a_float_that_would_be_refused_gets_no_drag(self):
-        result, io, world, records = self.walk(90.0, goals=[Goal(0, -1), Goal(0, -12, 1.0, jump=True, jump_mode="float")])
+        result, io, world, records = self.walk(90.0, goals=[Goal(0, -1), Goal(0, -16, 1.0, jump=True, jump_mode="float")])
         self.assertEqual(result.outcome, "refused")
         self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
 
