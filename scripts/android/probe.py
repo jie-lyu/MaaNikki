@@ -1356,6 +1356,9 @@ CROWN_LABELS = CROWN_PREFIXED | {CROWN_MENU}
 CROWN_MATCH, CROWN_MATCH_RISE = "奇迹之冠搭配赛", 90
 # A 速报 row anywhere (the 巅峰赛速报 layer, upstream MaaNikki_Crown_ReportTitle) refuses every crown label.
 CROWN_REPORT = re.compile("速报")
+CROWN_SUMMIT_TAB = "MaaNikki_Android_CrownSummitTab"  # pagetap --node: the 巅峰赛 icon tab (SURVEY_NODES)
+CROWN_AWARD_ICON = "MaaNikki_Android_CrownAwardIcon"  # pagetap --node: the 赛事嘉奖 gift icon (SURVEY_NODES)
+CROWN_AWARD_CAPTION, CROWN_CAPTION_BELOW = "赛事嘉奖", 30  # the caption's top within this many px under the icon
 # Labels tapped only on the page titled exactly so (CROWN_PREFIXED: whose title starts so) and checked by
 # realm_check (crown labels: crown_check) on both frames.
 DANGER_CHECKED = REALM_LABELS | {PARADISE_TAB} | CROWN_LABELS
@@ -1414,6 +1417,15 @@ SURVEY_NODES = {
     "MaaNikki_Android_ModalClose": "兑换奖励",  # actions.MODAL_CLOSE on the 兑换奖励 modal, no banner (redeem.quiet)
     "MaaNikki_Android_MenuDig": "美鸭梨",  # dig.MENU_DIG (page 1 only): dig's words clear, no reward layer (dig.guarded)
     "MaaNikki_Android_DigHarvestAll": "美鸭梨挖掘",  # the dig page's 一键收获 button: harvest_check (survey only)
+    # The 巅峰赛 tab (crown.SUMMIT_TAB): an icon tab in the 搭配赛 page's left column (12-08 19:16: the crown at
+    # [29,444,60,60], no caption; upstream's ButtonMiraCrownRank template at 1.2x matched 0.93), on the page titled
+    # exactly 奇迹之冠; crown_check (realm danger words, no 速报 row).
+    "MaaNikki_Android_CrownSummitTab": "奇迹之冠",
+    # The 巅峰赛 page's 赛事嘉奖 button (12-08 19:18): the gift icon [1187,581,40,40] above its caption 「赛事嘉奖」
+    # [1157,632,97,28]; a tap on the caption did nothing. Tapped at the icon's centre (crown_icon_aim), guarded
+    # around that point (the 晶石兑换 caption ends 29 px above the icon's box, 49 px above the point) with the caption
+    # read right under the icon (crown_icon_check).
+    "MaaNikki_Android_CrownAwardIcon": "奇迹之冠",
 }
 SURVEY_MODALS = frozenset({"MaaNikki_Android_ModalClose"})
 # The dig harvest survey (no task code taps these yet): the dig page's 「一键收获」 button (its label, OCR'd 「键收获」
@@ -1560,6 +1572,10 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
         return dig_guard(recognize, target)
     if node == DIG_HARVEST_ALL:
         return harvest_check(recognize, target)
+    if node == CROWN_SUMMIT_TAB:
+        return crown_check(recognize, None, target)
+    if node == CROWN_AWARD_ICON:
+        return crown_icon_check(recognize, target)
     return None, None
 
 
@@ -1602,7 +1618,9 @@ def danger_near(rows, around, own=None, label=None) -> bool:
         if not REALM_DANGER.search(text) or REALM_INERT.match(text):
             continue
         for box in every:
-            if pages._within_margin(box, around) and not (own is not None and own_row(text, box, pattern, own)):
+            # an icon target (label None) has no own row: every danger row within the margin counts
+            if pages._within_margin(box, around) and not (own is not None and pattern is not None
+                                                           and own_row(text, box, pattern, own)):
                 return True
     return False
 
@@ -1615,7 +1633,7 @@ def near_uid_corner(box) -> bool:
     return x < UID_CORNER_X + margin and y + h > UID_CORNER_Y - margin
 
 
-def realm_check(recognize, label, target) -> tuple[str | None, str | None]:
+def realm_check(recognize, label, target, rows=None) -> tuple[str | None, str | None]:
     """A realm survey label on one frame: no reward layer read (dig.layer_evidence; a check that could not run counts);
     the whole frame's rows read (frame_rows: a read that could not run, or that read no row at all, refuses: these
     pages always show text, so an empty read is a failed one); no dialog button (取消, 确认, 确定 as a whole row) read
@@ -1624,7 +1642,8 @@ def realm_check(recognize, label, target) -> tuple[str | None, str | None]:
     m = _android()
     if m.dig.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
-    rows = frame_rows(recognize, boxes=True)
+    if rows is None:  # ``rows``: frame_rows(boxes=True) already read on this frame by the caller (crown_check)
+        rows = frame_rows(recognize, boxes=True)
     if rows is None:
         return "the whole-frame text check could not run", None
     if not rows:
@@ -1638,19 +1657,44 @@ def realm_check(recognize, label, target) -> tuple[str | None, str | None]:
     return (None, REALM_GUARD) if danger_near(rows, target, target, label) else (None, None)
 
 
-def crown_check(recognize, label, target) -> tuple[str | None, str | None]:
+def crown_check(recognize, label, target, rows=None) -> tuple[str | None, str | None]:
     """A crown survey label on one frame: realm_check (no reward layer, the whole frame read, no dialog button, the
     UID corner's edge, no REALM_DANGER row within the margin of ``target`` but the label's own), and no row holding
     速报 anywhere (the 巅峰赛速报 layer: the survey stops there, nothing tapped). For 奇迹之冠搭配赛 ``target`` is the
     label's box; the guard covers the label and the tap point above it (crown_aim)."""
-    rows = frame_rows(recognize)
+    # The whole frame is read once (realm_check takes the rows): a second read pushed the confirming frame past
+    # actions.CONFIRM_DEADLINE_S on the device (12-08 19:15, nothing sent).
+    if rows is None:
+        rows = frame_rows(recognize, boxes=True)
     if rows is None:
         return "the whole-frame text check could not run", None
-    if any(CROWN_REPORT.search(text) for text, _box in rows):
+    if any(CROWN_REPORT.search(row[0]) for row in rows):
         return "a 速报 row is read on the frame (the summit report layer: nothing is tapped)", None
     # No crown label holds a REALM_DANGER word, so the own-row exception (the label's box) is not needed when the
     # guard box is the label and the point above it together.
-    return realm_check(recognize, label, crown_aim(target)[1] if label == CROWN_MATCH else target)
+    return realm_check(recognize, label, crown_aim(target)[1] if label == CROWN_MATCH else target, rows)
+
+
+def crown_icon_check(recognize, icon) -> tuple[str | None, str | None]:
+    """The 赛事嘉奖 icon on one frame: crown_check around the tap point (the icon's centre, crown_icon_aim), and the
+    caption 「赛事嘉奖」 read once on the whole frame, its top within CROWN_CAPTION_BELOW px under the icon's bottom and
+    its centre within the icon's width."""
+    rows = frame_rows(recognize, boxes=True)
+    if rows is None:
+        return "the whole-frame text check could not run", None
+    captions = [row[1] for row in rows if row[0] == CROWN_AWARD_CAPTION]
+    x, y, w, h = icon
+    if len(captions) != 1 or not (0 <= captions[0][1] - (y + h) <= CROWN_CAPTION_BELOW
+                                  and x <= captions[0][0] + captions[0][2] / 2 <= x + w):
+        return "the 赛事嘉奖 caption is not read once right under the icon", None
+    return crown_check(recognize, None, crown_icon_aim(icon)[0], rows)
+
+
+def crown_icon_aim(icon) -> tuple[list[int], list[int]]:
+    """``(tap box, guard box)`` for the 赛事嘉奖 icon box: its centre pixel, both."""
+    x, y, w, h = icon
+    point = _point_box((x + (w - 1) // 2, y + (h - 1) // 2))
+    return point, point
 
 
 def crown_aim(label) -> tuple[list[int], list[int]]:
@@ -2004,6 +2048,64 @@ def signin_row(screen, recognize):
 # The 商品详情 popup's close mark as seen on the phone (2026-12-07 05:25, one frame): ModalClose at [1022,96,36,36]
 # (0.97), right of the title 「商品详情」 [581,97,111,34] on its row.
 DETAIL_CLOSE_PLACE = (1022, 96, 36, 36)
+
+
+# The 赛事嘉奖 list (12-08 19:19, one frame): a modal titled 「献予胜者的嘉奖」 at [522,143,182,33], 「24/24」 right of
+# it, read_screen "unknown". A tap on the blurred background right of the panel (1180,300) did not close it (19:20);
+# the x-shaped star at the panel's top-right corner did (19:21: layertap --crown-x).
+CROWN_LIST_TITLE, CROWN_LIST_PLACE = "献予胜者的嘉奖", (522, 143, 182, 33)
+CROWN_X_CLEAR = 40  # no text row within this many px of the star's centre
+
+
+# layertap --crown-x: the ×-shaped star at the list panel's top-right corner (12-08 19:20: blank space beside the panel
+# did not close it; the star's bright pixels (grey > CROWN_X_BRIGHT) 65 in [1048..1064]x[114..130]), tapped at its
+# centre when at least CROWN_X_MIN bright pixels lie in CROWN_X_BOX on the frame.
+CROWN_X_POINT, CROWN_X_BOX, CROWN_X_BRIGHT, CROWN_X_MIN = (1064, 130), (1040, 106, 50, 50), 215, 40
+
+
+def crown_x(screen, image, recognize) -> tuple[list[int] | None, str | None, str | None]:
+    """crown_list's checks on the frame (the list's title in place, no text near the star, ...) and the star's bright
+    pixels in CROWN_X_BOX."""
+    import cv2
+    target, refusal, guard = crown_list(screen, recognize, CROWN_X_POINT)
+    if refusal:
+        return None, refusal, None
+    if image is None:
+        return None, "the frame is missing", None
+    x, y, w, h = CROWN_X_BOX
+    grey = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+    if int((grey > CROWN_X_BRIGHT).sum()) < CROWN_X_MIN:
+        return None, "the star at the panel's corner is not seen", None
+    return target, None, guard
+
+
+def crown_list(screen, recognize, point) -> tuple[list[int] | None, str | None, str | None]:
+    """``(target, refusal, guard)`` for ``point`` on the 赛事嘉奖 list on one frame: read_screen does not take the
+    frame for the HUD, a page, the quit dialog or the 重复登录提醒; no reward layer, no 速报, no dialog button; the
+    list's title read exactly once within CHOICE_PLACE_TOLERANCE of CROWN_LIST_PLACE; no text row within
+    CROWN_X_CLEAR px of the point. The guard: no shared forbidden word near the point."""
+    m = _android()
+    a = m.actions
+    if screen.kind in ("hud", "page", "quit_dialog", a.DUPLICATE_LOGIN_KIND):
+        return None, f"the frame is recognised as a {screen.kind}", None
+    if a.duplicate_login(recognize) is not False:
+        return None, "the duplicate-login stop screen is read (or its check could not run)", None
+    if m.dig.layer_evidence(recognize):
+        return None, "a reward layer is read on the frame (or its check could not run)", None
+    rows = frame_rows(recognize, boxes=True)
+    if rows is None:
+        return None, "the whole-frame text check could not run", None
+    if any(CROWN_REPORT.search(row[0]) or DIALOG_BUTTON.match(row[0]) for row in rows):
+        return None, "a 速报 row or a dialog button is read on the frame", None
+    titles = [row for row in rows if row[0] == CROWN_LIST_TITLE]
+    if len(titles) != 1 or not all(abs(a_ - b_) <= CHOICE_PLACE_TOLERANCE
+                                   for box in titles[0][2] for a_, b_ in zip(box, CROWN_LIST_PLACE)):
+        return None, "the 赛事嘉奖 list's title is not read once at its place", None
+    point = list(point)
+    if any(_box_distance(point, box) < CROWN_X_CLEAR for row in rows for box in row[2]):
+        return None, "text is read near the blank point", None
+    target = _point_box(point)
+    return target, None, guard_label(m.pages._forbidden_near(recognize, target))
 
 
 def detail_close(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
@@ -2559,6 +2661,8 @@ class PageTap:
         icon above the label and guarded around both (harvest_aim)."""
         if self.label == CROWN_MATCH:
             return crown_aim(target)
+        if self.node == CROWN_AWARD_ICON:
+            return crown_icon_aim(target)
         return harvest_aim(target) if self.node == DIG_HARVEST_ALL else (target, target)
 
     def _target(self, screen, recognize):
@@ -2608,7 +2712,7 @@ class LayerTap:
     Only kinds, the target, fixed labels and the pixel check's numbers are recorded."""
 
     command = "layertap"
-    MODES = ("dig-confirm", "reward", "realm-cancel", "signin", "detail-close")
+    MODES = ("dig-confirm", "reward", "realm-cancel", "signin", "detail-close", "crown-x")
 
     def __init__(self, mode: str, point=None):
         if mode not in self.MODES:
@@ -2639,6 +2743,8 @@ class LayerTap:
             target, refusal, guard, result["state"] = signin_row(screen, recognize)
         elif self.mode == "detail-close":
             target, refusal, guard = detail_close(screen, recognize)
+        elif self.mode == "crown-x":
+            target, refusal, guard = crown_x(screen, image, recognize)
         else:
             target, refusal, guard = dig_choice(screen, recognize)
         if refusal:
@@ -2898,7 +3004,8 @@ def cmd_pagetap(args) -> int:
 
 def cmd_layertap(args) -> int:
     mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
-            else "signin" if args.signin else "detail-close" if args.detail_close else "reward")
+            else "signin" if args.signin else "detail-close" if args.detail_close
+            else "crown-x" if args.crown_x else "reward")
     return _guarded_command(args, LayerTap(mode, args.point))
 
 
@@ -3178,6 +3285,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="the daily sign-in screen's prompt 点击领取今日奖励 (android.signin.target: read exactly once "
                             "at its place, no other CJK text, no stop screen, dialog, layer, close mark or forbidden "
                             "word on the frame), no forbidden word near it")
+    group.add_argument("--crown-x", action="store_true",
+                       help="the x-shaped star at the 赛事嘉奖 list panel's top-right corner (the list's title in place, "
+                            "the star's bright pixels in their box, no text near it)")
     group.add_argument("--detail-close", action="store_true",
                        help="the weekly gift's 商品详情 popup's close mark (its title read once inside the popup's "
                             "panel, the close mark at its place, no stop screen, quit dialog, layer or 确认 tapped), "

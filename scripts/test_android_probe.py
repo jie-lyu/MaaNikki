@@ -1257,7 +1257,7 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(probe.SURVEY_NODES, {
             "MaaNikki_Android_MenuMail": "美鸭梨", redeem.MENU_SETTINGS: redeem.MENU, redeem.OTHER_TAB: redeem.SETTINGS,
             redeem.ROW_USE: redeem.SETTINGS, m.actions.MODAL_CLOSE: redeem.MODAL, dig.MENU_DIG: dig.MENU,
-            probe.DIG_HARVEST_ALL: dig.DIG})
+            probe.DIG_HARVEST_ALL: dig.DIG, probe.CROWN_SUMMIT_TAB: "奇迹之冠", probe.CROWN_AWARD_ICON: "奇迹之冠"})
         self.assertEqual(probe.SURVEY_MODALS, {m.actions.MODAL_CLOSE})
         titles = ("美鸭梨", "设置", "兑换奖励", "美鸭梨挖掘", "设置 其他", "奇迹之旅")
         for node, title in probe.SURVEY_NODES.items():
@@ -1484,7 +1484,8 @@ class GuardedTapTests(unittest.TestCase):
         argv = ["layertap", *extra]
         args = probe.build_parser().parse_args(argv + ["--purpose", "t", "--out", "x"])
         mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
-                else "signin" if args.signin else "detail-close" if args.detail_close else "reward")
+                else "signin" if args.signin else "detail-close" if args.detail_close
+                else "crown-x" if args.crown_x else "reward")
         spec = probe.LayerTap(mode, args.point)
         return self.run_tap(argv, spec, frames, readings)
 
@@ -1904,6 +1905,72 @@ class GuardedTapTests(unittest.TestCase):
                 probe.PageTap(wrong, False, label)
         self.assertEqual(probe.CROWN_LABELS, {"奇迹之冠", "奇迹之冠搭配赛", "巅峰赛", "赛事嘉奖"})
         self.assertLessEqual(probe.CROWN_LABELS, probe.DANGER_CHECKED)
+
+    def test_crown_icon_targets_fitted_on_the_device(self):
+        # 12-08 19:16-19:19: the 巅峰赛 tab is a crown icon in the 搭配赛 page's left column, the 赛事嘉奖 button the gift
+        # icon above its caption, 29 px under the 晶石兑换 caption (the guard goes around the icon's centre)
+        tab, icon, caption, exchange = [29, 444, 60, 60], [1187, 581, 40, 40], [1157, 632, 97, 28], [1160, 523, 96, 29]
+        page = ("奇迹之冠", "西西亚·奇迹之冠巅峰赛", [216, 78, 313, 29])
+        for name, node, box, blocks, title, outcome in (
+                ("summit tab clear", probe.CROWN_SUMMIT_TAB, tab, [("搭配赛", [890, 600, 60, 20])], "奇迹之冠", (58, 473)),
+                ("summit tab with 开始挑战 near", probe.CROWN_SUMMIT_TAB, tab, [("开始挑战", [95, 470, 110, 30])],
+                 "奇迹之冠", probe.REALM_GUARD),
+                ("summit tab under 速报", probe.CROWN_SUMMIT_TAB, tab, [("巅峰赛速报", [560, 170, 160, 40])], "奇迹之冠",
+                 "速报"),
+                ("summit tab on another page", probe.CROWN_SUMMIT_TAB, tab, [], "奇迹之冠商城", "title"),
+                ("award icon clear", probe.CROWN_AWARD_ICON, icon, [("赛事嘉奖", caption), ("晶石兑换", exchange)],
+                 "奇迹之冠", (1206, 600)),
+                ("award icon without its caption", probe.CROWN_AWARD_ICON, icon, [("晶石兑换", exchange)], "奇迹之冠",
+                 "caption"),
+                ("award icon with the caption elsewhere", probe.CROWN_AWARD_ICON, icon,
+                 [("赛事嘉奖", [1157, 690, 97, 28])], "奇迹之冠", "caption"),
+                ("award icon with 晶石兑换 by its centre", probe.CROWN_AWARD_ICON, icon,
+                 [("赛事嘉奖", caption), ("晶石兑换", [1160, 545, 96, 29])], "奇迹之冠", probe.REALM_GUARD),
+                ("award icon with a dialog open", probe.CROWN_AWARD_ICON, icon,
+                 [("赛事嘉奖", caption), ("确认", [720, 400, 120, 40])], "奇迹之冠", "dialog")):
+            with self.subTest(case=name):
+                self.out = self.root / f"crown-node-{name}"
+                frame = self.page(title=title, blocks=[(page[1], page[2]), *blocks], nodes={node: box})
+                status = self.pagetap([frame, frame], ["--node", node], title="奇迹之冠")
+                if isinstance(outcome, tuple):
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", *outcome, 0)])
+                elif outcome in ("title", "caption", "dialog", "速报"):
+                    self.assert_refused(status, "decide")
+                    self.assertIn({"title": "not the page with that title", "caption": "caption",
+                                   "dialog": "a dialog's button", "速报": "速报"}[outcome], self.record["outcome"])
+                else:
+                    self.assert_refused(status, "decide", outcome)
+                self.assert_no_ocr_text("开始挑战", "晶石兑换", "巅峰赛速报")
+
+    def test_crown_list_closed_only_on_the_list(self):
+        # 12-08 19:19-19:21: the 赛事嘉奖 list, a modal titled 「献予胜者的嘉奖」, closed by the x-shaped star at its corner
+        import numpy as np
+        image = np.zeros((720, 1280, 3), np.uint8)
+        x, y, w, h = probe.CROWN_X_BOX
+        image[y + 10:y + 30, x + 10:x + 30] = 255  # 400 bright pixels: the star
+        title = [("献予胜者的嘉奖", list(probe.CROWN_LIST_PLACE)), ("24/24", [909, 147, 97, 29])]
+        unknown = self.actions.Screen("unknown", reason="")
+        for name, extra, blocks, img, outcome in (
+                ("star", ["--crown-x"], title, image, (1064, 130)),
+                ("star missing", ["--crown-x"], title, np.zeros((720, 1280, 3), np.uint8), "star"),
+                ("star, title moved", ["--crown-x"], [("献予胜者的嘉奖", [522, 300, 182, 33])], image, "title"),
+                ("star, text by it", ["--crown-x"], title + [("领取", [1040, 140, 40, 20])], image, "text"),
+                ("star under 速报", ["--crown-x"], title + [("巅峰赛速报", [560, 400, 160, 40])], image, "速报"),
+                ("star with a dialog button", ["--crown-x"], title + [("确定", [600, 500, 80, 30])], image, "速报")):
+            with self.subTest(case=name):
+                frame = FakeFrame(unknown, blocks=blocks, image=img)
+                status = self.layertap([frame, frame], extra, f"crown-layer-{name}")
+                if isinstance(outcome, tuple):
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", *outcome, 0)])
+                else:
+                    self.assert_refused(status, "decide")
+                    self.assertIn({"star": "star", "title": "title", "text": "near", "速报": "速报"}[outcome],
+                                  self.record["outcome"])
+        page = FakeFrame(self.actions.Screen("page", {"back": [37, 22, 40, 40]}, title="奇迹之冠"), blocks=title,
+                         image=image)
+        self.assert_refused(self.layertap([page, page], ["--crown-x"], "crown-layer-page"), "decide")
 
     def test_quick_challenge_passes_only_its_own_cost_label(self):
         # Device slot 1 (12-05): 快速挑战 at [706,648,129,34], 「收取奖励消耗：40」 at [805,603,196,27] above and right of it;

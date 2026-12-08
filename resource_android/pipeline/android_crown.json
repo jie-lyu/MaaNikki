@@ -22,14 +22,15 @@
     "action": "DoNothing"
   },
   "MaaNikki_Android_CrownSummitTab": {
-    "recognition": "OCR",
+    "recognition": "TemplateMatch",
+    "template": "android/crown_summit_tab.png",
     "roi": [
-      280,
       0,
-      720,
-      80
+      380,
+      140,
+      200
     ],
-    "expected": "^巅峰赛$",
+    "threshold": 0.9,
     "action": "DoNothing"
   },
   "MaaNikki_Android_CrownAwardEntry": {
@@ -41,6 +42,18 @@
       170
     ],
     "expected": "^赛事嘉奖$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_CrownAwardIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/crown_award_icon.png",
+    "roi": [
+      1120,
+      540,
+      160,
+      110
+    ],
+    "threshold": 0.9,
     "action": "DoNothing"
   }
 }
