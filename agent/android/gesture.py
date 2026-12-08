@@ -78,7 +78,7 @@ CONFIRM_S = 1.5
 # without it a gesture exactly at its cap would overrun on every real clock. A down or move gets no slack.
 TIMER_SLACK_S = 0.005
 CONTACTS = (0, 1)
-MAX_STEPS = 32
+MAX_STEPS = 64  # a 4.5 s float with its re-assertion pairs (REASSERT_*) stays near 50
 POLL_S = 0.02  # how often a held gesture looks for a stop while it waits for its next step
 JOB_POLL_S = 0.002  # how often a posted job's status is polled (a touch job normally completes in a few ms)
 KINDS = ("down", "move", "up")
@@ -106,6 +106,25 @@ MAX_RAMP_STEP_S = 0.05
 # (check_gesture).
 MAX_REACH = 2.0
 JUMP_TAP_S = 0.08
+# Re-assertion (orchestrator 2026-12-08 19:5x, after walking lead 44's joystick crops: on one 0.52 half push the game
+# drew the knob where the ramp's fifth move put it and the flight was short; the later moves never reached the game and
+# nothing said the position again). Every joystick hold (JOYSTICK and FLOAT) says its final position again after the
+# ramp: a pair of moves, REASSERT_OFF_PX off and back REASSERT_PAIR_S later, at REASSERT_EARLY_S after the ramp's end
+# and then every REASSERT_BEAT_S until REASSERT_TAIL_S before the lift, so a move lost at any time is repaired within a
+# beat. A pair (its first move REASSERT_CLEAR_S before to its second REASSERT_CLEAR_S after) never comes near a
+# contact-1 step: a beat that would is left out at build time. The pair's moves are optional on the device: one that
+# cannot be posted within REASSERT_LATE_S of its time is skipped (with its partner), never sent late, and one posted
+# must be done by REASSERT_DONE_S after its time (inside the clearance), else the gesture ends as any late move does.
+# Contact 0 stays down throughout, so the confirmation by one ACTION_UP (lift) is unchanged.
+REASSERT = True  # the product always re-asserts; tests that address a gesture's calls by index turn it off
+REASSERT_OFF_PX = 1
+REASSERT_PAIR_S = 0.02
+REASSERT_EARLY_S = (0.04, 0.1, 0.18)
+REASSERT_BEAT_S = 0.27
+REASSERT_TAIL_S = 0.1
+REASSERT_CLEAR_S = 0.05
+REASSERT_LATE_S = 0.02
+REASSERT_DONE_S = 0.045
 
 # The float's presses of the jump button, (down, up) after the first press, as upstream's Motion sends them
 # (agent/navigation/engine.py: JUMP_HOLD .3, JUMP_GAP .1, FLOAT_PRESS .08, AIR_JUMP_GAP .36): two presses enter the
@@ -150,6 +169,7 @@ class Step:
     kind: str  # "down", "move" or "up"
     contact: int
     point: tuple[int, int] | None = None  # down and move only
+    optional: bool = False  # a re-assertion move (REASSERT_*): skipped rather than sent late
 
 
 @dataclass(frozen=True)
@@ -164,8 +184,8 @@ class Gesture:
     def log_fields(self) -> dict:
         """What the input log and the failure evidence record for this gesture (times in ms)."""
         return {"gesture": self.name, "duration": round(self.duration * 1000),
-                "steps": [[round(s.at * 1000), s.kind, s.contact, *(list(s.point) if s.point else [])]
-                          for s in self.steps]}
+                "steps": [[round(s.at * 1000), s.kind, s.contact, *(list(s.point) if s.point else []),
+                           *(["r"] if s.optional else [])] for s in self.steps]}
 
 
 def _refuse(reason: str):
@@ -219,6 +239,7 @@ def check_gesture(gesture) -> None:
             down.discard(step.contact)
     if steps[0].at != 0 or steps[0].kind != "down":
         _refuse("必须从第 0 秒的按下开始")
+    reassert_shape(gesture)
     if down:
         _refuse(f"结束时触点 {sorted(down)} 还没抬起")
     first, last = steps[0], steps[-1]
@@ -251,6 +272,51 @@ def check_gesture(gesture) -> None:
         _refuse(f"时长 {gesture.duration:.2f} 秒超过上限 {cap} 秒（或为零）")
 
 
+def reassert_shape(gesture) -> None:
+    """The re-assertion moves' rule (check_gesture): optional steps only in a joystick or float hold, each a contact-0
+    move strictly inside the hold, and none within REASSERT_CLEAR_S of a contact-1 step (a press's timing is never
+    shared with one)."""
+    steps = gesture.steps
+    optional = [step for step in steps if getattr(step, "optional", False)]
+    if not optional:
+        return
+    if gesture.name not in (JOYSTICK, FLOAT):
+        _refuse("里只有摇杆和漂浮跳可以有重发的移动")
+    first, last = steps[0], steps[-1]
+    presses = [step.at for step in steps if step.contact == 1]
+    for step in optional:
+        if step.kind != "move" or step.contact != 0 or not first.at < step.at < last.at:
+            _refuse("的重发只能是摇杆按住期间触点 0 的移动")
+        if any(abs(step.at - at) < REASSERT_CLEAR_S - 1e-9 for at in presses):
+            _refuse(f"的重发移动离跳跃键的按下或抬起要至少 {REASSERT_CLEAR_S} 秒")
+
+
+def with_reassert(steps, ramp_end: float, end: float) -> tuple:
+    """``steps`` (a joystick hold's, contact 1 included) with the re-assertion pairs (REASSERT_*) of the last contact-0
+    position merged in time order: REASSERT_EARLY_S after ``ramp_end``, then every REASSERT_BEAT_S, the last pair's
+    second move at least REASSERT_TAIL_S before ``end`` (the lift); a pair that would come within REASSERT_CLEAR_S of
+    a contact-1 step is left out."""
+    final = [step.point for step in steps if step.contact == 0 and step.kind in ("down", "move")][-1]
+    off = (final[0] + REASSERT_OFF_PX, final[1]) if final[0] + REASSERT_OFF_PX < FRAME_SIZE[0] \
+        else (final[0] - REASSERT_OFF_PX, final[1])
+    presses = [step.at for step in steps if step.contact == 1]
+    times = [ramp_end + t for t in REASSERT_EARLY_S]
+    beat = times[-1] + REASSERT_BEAT_S
+    while beat + REASSERT_PAIR_S <= end - REASSERT_TAIL_S + 1e-9:
+        times.append(beat)
+        beat += REASSERT_BEAT_S
+    pairs = []
+    for at in times:
+        at = round(at, 6)
+        if at + REASSERT_PAIR_S > end - REASSERT_TAIL_S + 1e-9:
+            continue
+        if any(at - REASSERT_CLEAR_S < press < at + REASSERT_PAIR_S + REASSERT_CLEAR_S for press in presses):
+            continue
+        pairs += [Step(at, "move", 0, off, True), Step(round(at + REASSERT_PAIR_S, 6), "move", 0, final, True)]
+    body, lift_step = list(steps[:-1]), steps[-1]
+    return tuple(sorted(body + pairs, key=lambda step: step.at)) + (lift_step,)
+
+
 def float_shape(steps) -> None:
     """The float's contact-1 rule (check_gesture, after the contact-0 hold was checked): two to four presses (the fourth
     only as the cancel press: float_joystick never builds four float presses), each a
@@ -278,7 +344,7 @@ def float_shape(steps) -> None:
 
 
 def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = DEFAULT_LAYOUT, *,
-             dwell_s=0.0, ramp_moves=RAMP_MOVES, ramp_step_s=RAMP_STEP_S, reach=1.0) -> Gesture:
+             dwell_s=0.0, ramp_moves=RAMP_MOVES, ramp_step_s=RAMP_STEP_S, reach=1.0, reassert=True) -> Gesture:
     """One movement step: the joystick (contact 0) down at its centre, held still ``dwell_s``, pushed to
     ``magnitude`` (0–1 of the ring) at ``angle_deg`` in screen terms (0 right, 90 down, 270 up, the way measure.py
     measured it) in ``ramp_moves`` moves ``ramp_step_s`` apart, held, and lifted ``duration_s`` after the down; with
@@ -311,6 +377,8 @@ def joystick(angle_deg, magnitude, duration_s, jump_at_s=None, layout: Layout = 
         steps += [Step(float(jump_at_s), "down", 1, tuple(layout.jump)),
                   Step(float(jump_at_s) + JUMP_TAP_S, "up", 1)]
     steps.append(Step(float(duration_s), "up", 0))
+    if reassert and REASSERT:
+        return Gesture(JOYSTICK, with_reassert(steps, ramp, float(duration_s)))
     return Gesture(JOYSTICK, tuple(steps))
 
 
@@ -326,7 +394,7 @@ def float_joystick(angle_deg, magnitude, duration_s, presses=2, start_at_s=FLOAT
             _refuse("的参数无效")
     if presses not in FLOAT_PRESSES or type(presses) is not int:
         _refuse(f"的漂浮跳按键次数 {presses!r} 只能是 2 或 3")
-    base = joystick(angle_deg, magnitude, duration_s, None, layout, reach=reach)
+    base = joystick(angle_deg, magnitude, duration_s, None, layout, reach=reach, reassert=False)
     ramp = RAMP_MOVES * RAMP_STEP_S
     end = start_at_s + FLOAT_PRESSES[presses][-1][1]
     if not (ramp <= start_at_s and end + JUMP_TAP_S <= duration_s):
@@ -342,7 +410,8 @@ def float_joystick(angle_deg, magnitude, duration_s, presses=2, start_at_s=FLOAT
             _refuse(f"的取消按键之后摇杆要在 {CANCEL_LIFT_S} 秒后抬起（时长应为 {cancel_at_s + JUMP_TAP_S + CANCEL_LIFT_S:.2f} 秒）")
         presses_steps += [Step(round(cancel_at_s, 6), "down", 1, tuple(layout.jump)),
                           Step(round(cancel_at_s + JUMP_TAP_S, 6), "up", 1)]
-    return Gesture(FLOAT, base.steps[:-1] + tuple(presses_steps) + base.steps[-1:])
+    steps = base.steps[:-1] + tuple(presses_steps) + base.steps[-1:]
+    return Gesture(FLOAT, with_reassert(steps, ramp, float(duration_s)) if REASSERT else steps)
 
 
 def bell_press(point, duration_s) -> Gesture:
@@ -389,7 +458,16 @@ def perform(controller, gesture: Gesture, abort, keep_queue=None, not_after=None
     return result
 
 
+def _opens_pair(steps, index) -> bool:
+    """Whether optional step ``index`` is a re-assertion pair's first (off) move: its partner follows next,
+    REASSERT_PAIR_S later (with_reassert)."""
+    nxt = steps[index + 1] if index + 1 < len(steps) else None
+    return bool(nxt is not None and getattr(nxt, "optional", False)
+                and abs(nxt.at - steps[index].at - REASSERT_PAIR_S) < 1e-6)
+
+
 def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_end, not_after=None) -> str:
+    skip_partner = False  # a re-assertion pair's first (off) move was skipped: its second is skipped too
     for index, step in enumerate(gesture.steps):
         due = start + step.at
         lifting = step.kind == "up"
@@ -405,6 +483,23 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
         if timed:
             submit_by = min(submit_by, due + PRESS_TOLERANCE_S)
             complete_by = min(complete_by, due + PRESS_TOLERANCE_S)
+        optional = getattr(step, "optional", False)
+        if optional:  # a re-assertion move: skipped rather than late; done well inside its clearance
+            if skip_partner:
+                skip_partner = False
+                LAST_TIMINGS.append({"step": index, "kind": "move", "contact": 0, "due": round(step.at, 4),
+                                     "skipped": True})
+                continue
+            stopped = None if time.monotonic() > due + REASSERT_LATE_S else _wait_until(due, due + REASSERT_LATE_S, abort)
+            if stopped and stopped != OVERRUN:
+                return stopped
+            if stopped == OVERRUN or time.monotonic() > due + REASSERT_LATE_S:
+                skip_partner = _opens_pair(gesture.steps, index)
+                LAST_TIMINGS.append({"step": index, "kind": "move", "contact": 0, "due": round(step.at, 4),
+                                     "skipped": True})
+                continue
+            submit_by = due + REASSERT_LATE_S
+            complete_by = ordinary_complete_by = min(complete_by, due + REASSERT_DONE_S)
         # The first down follows the dispatch's own last checks at once (a stop seen here, before anything was
         # sent, would leave nothing for the device to confirm).
         stopped = _wait_until(due, submit_by, abort if index else None)

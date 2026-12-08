@@ -418,6 +418,7 @@ class CapTests(GestureTestCase):
         self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "confirmed")] * 2)
 
 
+@patch.object(g, "REASSERT", False)  # these address the calls by index (J): the plain hold
 class JoystickTests(GestureTestCase):
     def test_the_joystick_script_follows_the_layout(self):
         rt = self.runtime()
@@ -556,6 +557,7 @@ class JoystickTests(GestureTestCase):
         self.assert_halted_with_marker("unconfirmed: device reports no new lift")
 
 
+@patch.object(g, "REASSERT", False)  # these address the calls by index (J): the plain hold
 class RuleTests(GestureTestCase):
     def test_the_marker_is_held_for_the_whole_gesture_and_cleared_after_the_device_confirms(self):
         rt = self.runtime()
@@ -844,6 +846,7 @@ class CaptureTests(GestureTestCase):
             self.assertTrue(g.joystick_step(capturing, frame, 0, 1, .5, not_after=LATER))
 
 
+@patch.object(g, "REASSERT", False)  # these address the calls by index (J): the plain hold
 class ReviewRound2Tests(GestureTestCase):
     """One scenario per Codex round 2 finding (1-7), on the controller model above."""
 
@@ -1068,6 +1071,7 @@ class QueuedLiftStopTests(GestureTestCase):
         rt.context.tasker.post_stop.assert_called_once_with()
         self.assertEqual(self.outcomes()[-1], ("Gesture", "confirmed"))  # posted only after the confirmed lift
 
+@patch.object(g, "REASSERT", False)  # these address the calls by index (J): the plain hold
 class ReviewRound3Tests(GestureTestCase):
     """Codex round 3 findings 1, 3, 5 and 6 (2 is the client's, tested in Rust; 4 the runner's)."""
 
@@ -1296,6 +1300,7 @@ class MovementNotAfterTests(GestureTestCase):
             self.assertTrue(g.bell_step(rt, self.fresh_frame(), (616, 612), 4.0, not_after=LATER))
         self.assertEqual(self.state.inputs, 1)
 
+@patch.object(g, "REASSERT", False)  # these address the calls by index (J): the plain hold
 class FloatTests(GestureTestCase):
     """The float jump (walking unit 3, offline only): its script, its shape, its press timing and its cleanup."""
     JUMP = (965, 537, 1)
@@ -1521,6 +1526,104 @@ class FloatTests(GestureTestCase):
                     self.assertEqual(action, "Gesture")
                     self.assertTrue(outcome.startswith(f"{OVERRAN}; device reports "), outcome)  # its answer kept
                     self.assertGreater(len(self.reads), 0)
+
+
+class ReassertTests(GestureTestCase):
+    """The re-assertion pairs (orchestrator 2026-12-08 19:5x, walking lead 44): every joystick hold says its final
+    position again after the ramp and at a regular beat, never near a press, skipped rather than late."""
+    JUMP = (965, 537, 1)
+
+    def pairs(self, gesture):
+        return [s for s in gesture.steps if s.optional]
+
+    def test_every_joystick_hold_reasserts_its_final_position_at_a_beat_away_from_the_presses(self):
+        ramp_end = g.RAMP_MOVES * g.RAMP_STEP_S
+        for gesture in (g.joystick(270, .52, 1.5, jump_at_s=.6), g.joystick(270, 1, .6),
+                        g.float_joystick(270, .52, 2.0, 3), g.float_joystick(270, 1, 4.4, 3),
+                        g.float_joystick(270, 1, 1.4 + .16, 3, cancel_at_s=1.4)):
+            with self.subTest(gesture=gesture.name, duration=gesture.duration):
+                g.check_gesture(gesture)
+                self.assertLessEqual(len(gesture.steps), g.MAX_STEPS)
+                ramp = [s for s in gesture.steps if s.kind == "move" and not s.optional]
+                final = ramp[-1].point
+                pairs = self.pairs(gesture)
+                self.assertGreaterEqual(len(pairs), 4)
+                self.assertEqual(len(pairs) % 2, 0)
+                for off, back in zip(pairs[::2], pairs[1::2]):
+                    self.assertEqual((off.point, back.point), ((final[0] + 1, final[1]), final))
+                    self.assertAlmostEqual(back.at - off.at, g.REASSERT_PAIR_S)
+                self.assertAlmostEqual(pairs[0].at, ramp_end + g.REASSERT_EARLY_S[0])
+                self.assertLessEqual(pairs[-1].at, gesture.duration - g.REASSERT_TAIL_S + 1e-9)
+                self.assertGreater(pairs[-1].at, gesture.duration - g.REASSERT_TAIL_S - g.REASSERT_BEAT_S - .1)
+                starts = [ramp_end] + [s.at for s in pairs[::2]] + [gesture.duration]
+                self.assertLessEqual(max(b - a for a, b in zip(starts, starts[1:])), 0.6)  # no long silence
+                presses = [s.at for s in gesture.steps if s.contact == 1]
+                for step in pairs:
+                    self.assertTrue(all(abs(step.at - at) >= g.REASSERT_CLEAR_S - 1e-9 for at in presses))
+                rest = [s.point for s in gesture.steps if s.contact == 0 and s.kind == "move"]
+                self.assertEqual(rest[-1], final)  # the hold ends on the commanded position
+                self.assertEqual([s.at for s in gesture.steps], sorted(s.at for s in gesture.steps))
+        for short in (.35, .4, .45):  # too short for the early pairs: none past the tail bound
+            pairs = self.pairs(g.joystick(270, 1, short))
+            self.assertTrue(all(s.at <= short - g.REASSERT_TAIL_S + 1e-9 for s in pairs), short)
+        long = g.float_joystick(270, 1, 4.4, 3)
+        self.assertGreater(self.pairs(long)[-1].at, 4.0)  # the whole hold, not only its start
+        with patch.object(g, "REASSERT", False):
+            self.assertEqual(self.pairs(g.float_joystick(270, 1, 2.0, 3)), [])
+
+    def test_the_shape_refuses_reassertion_moves_out_of_place(self):
+        d0, u0 = g.Step(0.0, "down", 0, (212, 572)), g.Step(1.5, "up", 0)
+        press = (g.Step(.35, "down", 1, (965, 537)), g.Step(.65, "up", 1), g.Step(.75, "down", 1, (965, 537)),
+                 g.Step(.83, "up", 1))
+        ok = g.Step(1.0, "move", 0, (213, 500), True)
+        g.check_gesture(g.Gesture(g.FLOAT, (d0, *press, ok, u0)))
+        refused = {
+            "next to a press": (g.FLOAT, (d0, g.Step(.32, "move", 0, (213, 500), True), *press, u0)),
+            "right after a press's up": (g.FLOAT, (d0, *press, g.Step(.87, "move", 0, (213, 500), True), u0)),
+            "on a camera drag": (g.CAMERA, (d0, g.Step(.2, "move", 0, (300, 572), True), g.Step(.4, "up", 0))),
+            "an optional down": (g.JOYSTICK, (d0, g.Step(.5, "down", 1, (965, 537), True), g.Step(.6, "up", 1), u0)),
+        }
+        for name, (kind, steps) in refused.items():
+            with self.subTest(name=name), self.assertRaises(UnsupportedInput):
+                g.check_gesture(g.Gesture(kind, steps))
+
+    def test_a_late_pair_is_skipped_whole_and_no_press_moves(self):
+        rt = self.runtime()
+        gesture = g.float_joystick(270, .52, 2.0, 3)
+        last_ramp = g.RAMP_MOVES  # call index of the ramp's last move
+        self.controller.delay = {last_ramp: g.REASSERT_PAIR_S + g.REASSERT_LATE_S + .03}  # done after the pair's time
+        with android_run():
+            self.assertTrue(g.float_step(rt, self.frame, 270, .52, 2.0, 3, not_after=LATER))
+        presses = [(t, kind) for t, kind, args, _m, _l in self.controller.calls if args[-1] == 1 and kind != "move"]
+        self.assertEqual([round(t, 3) for t, _k in presses], [.35, .65, .75, .83, 1.19, 1.27])
+        moves = [(t, args) for t, kind, args, _m, _l in self.controller.calls if kind == "move"]
+        planned = [s for s in gesture.steps if s.kind == "move"]
+        self.assertEqual(len(moves), len(planned) - 2)  # the first pair, both moves
+        self.assertNotIn(round(planned[g.RAMP_MOVES].at, 3), [round(t, 3) for t, _a in moves])
+        self.assertEqual(moves[-1][1][:2], planned[-1].point)  # still ends on the commanded position
+        skipped = [t for t in g.LAST_TIMINGS if t.get("skipped")]
+        self.assertEqual(len(skipped), 2)
+        self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "confirmed")])
+
+    def test_a_late_second_move_does_not_skip_the_next_pair(self):
+        steps = g.float_joystick(270, .52, 2.0, 3).steps
+        backs = [i for i, s in enumerate(steps) if s.optional and not g._opens_pair(steps, i)]
+        opens = [i for i, s in enumerate(steps) if s.optional and g._opens_pair(steps, i)]
+        self.assertEqual(len(backs), len(opens))
+        self.assertTrue(all(b == o + 1 for o, b in zip(opens, backs)))
+
+    def test_a_pair_move_done_late_ends_the_hold_with_everything_lifted(self):
+        rt = self.runtime()
+        first_pair = g.RAMP_MOVES + 1  # call index of the first re-assertion move
+        self.controller.delay = {first_pair: g.REASSERT_DONE_S + .02}
+        with android_run():
+            try:
+                g.float_step(rt, self.frame, 270, .52, 2.0, 3, not_after=LATER)
+            except Exception:  # the overrun's own outcome; what matters is below
+                pass
+        self.assertEqual(self.controller.held(), set())
+        self.assertLess(self.controller.calls[-1][0], .35)  # lifted before the first press
+        self.assertFalse(any(args[-1] == 1 and kind == "down" for _t, kind, args, _m, _l in self.controller.calls))
 
 
 class DispatchTests(unittest.TestCase):
