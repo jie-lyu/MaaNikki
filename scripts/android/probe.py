@@ -1309,6 +1309,16 @@ SURVEY_LABELS = {
     # (「立即获得」 at ~[201,437], a price): the tab is checked like the realm labels (DANGER_CHECKED), so a REALM_DANGER
     # row (立即, 购买, 领取, ...) within the margin refuses.
     "乐园纪事": ("乐园构想",),
+    # The 巅峰赛 survey (page track, lead 43; upstream agent/daily/crown.py open_crown, open_summit, rewards): the way
+    # from the 美鸭梨 menu to the 赛事嘉奖 list, reading only. The menu entry (upstream MaaNikki_Crown_Open; 「奇迹之冠」
+    # at ~[461,349,85,22] on the saved menu frames) only on the menu titled exactly 美鸭梨; the others only on a page
+    # whose title starts with 奇迹之冠 (those pages were never seen on the phone: upstream reads 「奇迹之冠搭配赛」 and
+    # 「奇迹之冠巅峰赛」 as their titles). Each is checked by crown_check (realm_check, and no 速报 anywhere: the survey
+    # stops at the 巅峰赛速报 layer); 开始挑战, 晶石兑换, 领取奖励 near any of them refuse (REALM_DANGER).
+    "奇迹之冠": ("美鸭梨",),
+    "奇迹之冠搭配赛": ("奇迹之冠",),  # upstream MaaNikki_Crown_MatchOpen (tapped above the label: crown_aim)
+    "巅峰赛": ("奇迹之冠",),  # upstream MaaNikki_Crown_SummitTab (a template on PC; the phone's tab text assumed)
+    "赛事嘉奖": ("奇迹之冠",),  # upstream ButtonMiraCrownAward (an icon on PC; its caption assumed)
 }
 # 乐园构想 sits in the bottom-left corner pagetap --text otherwise never reads. The game 3.0 奇迹之旅 page (12-01 frames)
 # shows 「⇌ 乐园构想」 at ~[61,637,109,36], a season timer right of it (x >= 254) and the UID row below it (boxes from
@@ -1335,8 +1345,20 @@ PARADISE_ICON, PARADISE_ICON_CHARS = [0, 636, 86, 54], 2
 # The same list guards --realm-cancel's 取消.
 REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "普通", "快速挑战"})
 PARADISE_TAB = "乐园纪事"
-# Labels tapped only on the page titled exactly so and checked by realm_check on both frames.
-DANGER_CHECKED = REALM_LABELS | {PARADISE_TAB}
+# The 巅峰赛 survey's labels (SURVEY_LABELS above): the menu entry on the page titled exactly 美鸭梨, the rest on a
+# page whose title starts with 奇迹之冠 (CROWN_PREFIXED), each checked by crown_check on both frames.
+CROWN_MENU = "奇迹之冠"
+CROWN_PREFIXED = frozenset({"奇迹之冠搭配赛", "巅峰赛", "赛事嘉奖"})
+CROWN_LABELS = CROWN_PREFIXED | {CROWN_MENU}
+# Upstream taps the 搭配赛 arena above its label (MatchOpen's target (240,300) over the label's roi [180,380,340,100]:
+# "the label identifies the mode; the arena above it receives the click"): the tap goes CROWN_MATCH_RISE px above
+# the label's top at its centre, guarded around the label and the point together.
+CROWN_MATCH, CROWN_MATCH_RISE = "奇迹之冠搭配赛", 90
+# A 速报 row anywhere (the 巅峰赛速报 layer, upstream MaaNikki_Crown_ReportTitle) refuses every crown label.
+CROWN_REPORT = re.compile("速报")
+# Labels tapped only on the page titled exactly so (CROWN_PREFIXED: whose title starts so) and checked by
+# realm_check (crown labels: crown_check) on both frames.
+DANGER_CHECKED = REALM_LABELS | {PARADISE_TAB} | CROWN_LABELS
 REALM_DANGER = re.compile("挑战|确认|确定|注入|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
 REALM_GUARD = "REALM_DANGER"
 # A row that holds a REALM_DANGER word but is no control: the 活跃能量 refill timer the game 3.0 calendar shows right
@@ -1519,6 +1541,8 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     redeem, dig = m.redeem, m.dig
     if back:
         return back_check(screen, image, recognize, target)
+    if label in CROWN_LABELS:
+        return crown_check(recognize, label, target)
     if label in DANGER_CHECKED:
         return realm_check(recognize, label, target)
     if label == PARADISE_LABEL and dig.layer_evidence(recognize):
@@ -1612,6 +1636,29 @@ def realm_check(recognize, label, target) -> tuple[str | None, str | None]:
     if label == REALM_COST_LABEL:
         rows = without_cost_row(rows, target)
     return (None, REALM_GUARD) if danger_near(rows, target, target, label) else (None, None)
+
+
+def crown_check(recognize, label, target) -> tuple[str | None, str | None]:
+    """A crown survey label on one frame: realm_check (no reward layer, the whole frame read, no dialog button, the
+    UID corner's edge, no REALM_DANGER row within the margin of ``target`` but the label's own), and no row holding
+    速报 anywhere (the 巅峰赛速报 layer: the survey stops there, nothing tapped). For 奇迹之冠搭配赛 ``target`` is the
+    label's box; the guard covers the label and the tap point above it (crown_aim)."""
+    rows = frame_rows(recognize)
+    if rows is None:
+        return "the whole-frame text check could not run", None
+    if any(CROWN_REPORT.search(text) for text, _box in rows):
+        return "a 速报 row is read on the frame (the summit report layer: nothing is tapped)", None
+    # No crown label holds a REALM_DANGER word, so the own-row exception (the label's box) is not needed when the
+    # guard box is the label and the point above it together.
+    return realm_check(recognize, label, crown_aim(target)[1] if label == CROWN_MATCH else target)
+
+
+def crown_aim(label) -> tuple[list[int], list[int]]:
+    """``(tap box, guard box)`` for the 奇迹之冠搭配赛 label box: a one-pixel box CROWN_MATCH_RISE px above the label's
+    top at its centre (upstream taps the arena above the label), and the label joined with that point."""
+    x, y, w, h = label
+    point = (x + (w - 1) // 2, max(0, y - CROWN_MATCH_RISE))
+    return _point_box(point), _union(label, _point_box(point))
 
 
 def cost_row_at(row, target) -> bool:
@@ -2488,7 +2535,10 @@ class PageTap:
         pages = _android().pages
         if self.node in SURVEY_MODALS:
             return pages.is_modal(screen, self.title)
-        # The realm labels, 乐园纪事 and 乐园构想 only on the page titled exactly so.
+        # The realm labels, 乐园纪事, 乐园构想 and the crown menu entry only on the page titled exactly so; the other
+        # crown labels on a page whose title starts with 奇迹之冠.
+        if self.label in CROWN_PREFIXED:
+            return pages.is_page(screen, self.title)
         exact = self.node or self.label in DANGER_CHECKED or self.label == PARADISE_LABEL
         return pages.is_exactly(screen, self.title) if exact else pages.is_page(screen, self.title)
 
@@ -2507,6 +2557,8 @@ class PageTap:
     def _aim(self, target):
         """``(tap box, guard box)`` for the recognised ``target``: the target itself, except 一键收获, tapped on its
         icon above the label and guarded around both (harvest_aim)."""
+        if self.label == CROWN_MATCH:
+            return crown_aim(target)
         return harvest_aim(target) if self.node == DIG_HARVEST_ALL else (target, target)
 
     def _target(self, screen, recognize):

@@ -1845,7 +1845,65 @@ class GuardedTapTests(unittest.TestCase):
         for label, wrong in (("普通", "幻境挑战"), ("乐园纪事", "奇迹之旅"), ("乐园纪事", "乐园")):
             with self.subTest(label=label, title=wrong), self.assertRaises(probe.ProbeError):
                 probe.PageTap(wrong, False, label)
-        self.assertEqual(probe.DANGER_CHECKED, probe.REALM_LABELS | {"乐园纪事"})
+        self.assertEqual(probe.DANGER_CHECKED, probe.REALM_LABELS | {"乐园纪事"} | probe.CROWN_LABELS)
+
+    def test_crown_labels_lead_to_the_awards_list_reading_only(self):
+        # lead 43: the 巅峰赛 survey. 奇迹之冠 on the menu (saved menu frames: [461,349,85,22]); the crown pages were never
+        # seen on the phone, so their places here are upstream's PC ones. 开始挑战, 晶石兑换, 领取奖励 near a label refuse,
+        # and so does a 速报 row anywhere (the 巅峰赛速报 layer: the survey stops there).
+        menu, match, summit, award = [461, 349, 85, 22], [230, 410, 200, 30], [600, 20, 70, 28], [60, 580, 80, 24]
+        match_point = (match[0] + (match[2] - 1) // 2, match[1] - probe.CROWN_MATCH_RISE)
+
+        def centre(box):
+            return box[0] + (box[2] - 1) // 2, box[1] + (box[3] - 1) // 2
+        for name, title, page, label, box, blocks, outcome in (
+                ("menu entry clear", "美鸭梨", "美鸭梨", "奇迹之冠", menu,
+                 [("搭配势力", [338, 348, 86, 23]), ("美鸭梨挖掘", [572, 349, 104, 22]), ("共鸣", [114, 346, 47, 27])],
+                 centre(menu)),
+                ("menu entry on the dig page", "美鸭梨", "美鸭梨挖掘", "奇迹之冠", menu, [], "title"),
+                ("menu entry with 前往 near", "美鸭梨", "美鸭梨", "奇迹之冠", menu, [("前往", [461, 380, 60, 24])],
+                 probe.REALM_GUARD),
+                ("match arena above its label", "奇迹之冠", "奇迹之冠", "奇迹之冠搭配赛", match,
+                 [("奇迹之冠争锋赛", [880, 240, 200, 30])], match_point),
+                ("match with 开始挑战 by the point above", "奇迹之冠", "奇迹之冠", "奇迹之冠搭配赛", match,
+                 [("开始挑战", [match_point[0] + 20, match_point[1] - 10, 110, 30])], probe.REALM_GUARD),
+                ("match on a page not titled 奇迹之冠", "奇迹之冠", "活动大厅", "奇迹之冠搭配赛", match, [], "title"),
+                ("summit tab clear", "奇迹之冠", "奇迹之冠搭配赛", "巅峰赛", summit, [("搭配赛", [480, 20, 70, 28])],
+                 centre(summit)),
+                ("summit tab with 开始挑战 near", "奇迹之冠", "奇迹之冠搭配赛", "巅峰赛", summit,
+                 [("开始挑战", [600, 60, 110, 30])], probe.REALM_GUARD),
+                ("awards clear", "奇迹之冠", "奇迹之冠巅峰赛", "赛事嘉奖", award, [("晶石兑换", [60, 480, 80, 24])],
+                 centre(award)),
+                ("awards with 晶石兑换 near", "奇迹之冠", "奇迹之冠巅峰赛", "赛事嘉奖", award,
+                 [("晶石兑换", [60, 545, 80, 24])], probe.REALM_GUARD),
+                ("awards with 领取奖励 near", "奇迹之冠", "奇迹之冠巅峰赛", "赛事嘉奖", award,
+                 [("领取奖励", [150, 580, 100, 30])], probe.REALM_GUARD),
+                ("awards under the 速报 layer", "奇迹之冠", "奇迹之冠巅峰赛", "赛事嘉奖", award,
+                 [("巅峰赛速报", [560, 170, 160, 40])], "report"),
+                ("summit tab with a dialog open", "奇迹之冠", "奇迹之冠搭配赛", "巅峰赛", summit,
+                 [("确认", [720, 400, 120, 40])], "dialog"),
+                ("awards under a reward layer", "奇迹之冠", "奇迹之冠巅峰赛", "赛事嘉奖", award, [], "layer")):
+            with self.subTest(case=name):
+                self.out = self.root / f"crown-{name}"
+                nodes = {probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]} if outcome == "layer" else {}
+                frame = self.page(title=page, blocks=[(label, box), *blocks], nodes=nodes)
+                status = self.pagetap([frame, frame], ["--text", label], title=title)
+                if isinstance(outcome, tuple):
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", *outcome, 0)])
+                elif outcome in ("title", "dialog", "layer", "report"):
+                    self.assert_refused(status, "decide")
+                    self.assertIn({"title": "not the page with that title", "dialog": "a dialog's button",
+                                   "layer": "reward layer", "report": "速报"}[outcome], self.record["outcome"])
+                else:
+                    self.assert_refused(status, "decide", outcome)
+                self.assert_no_ocr_text("开始挑战", "晶石兑换", "领取奖励", "巅峰赛速报", "前往")
+        for label, wrong in (("奇迹之冠", "奇想日历"), ("巅峰赛", "奇想日历"), ("赛事嘉奖", "美鸭梨"),
+                             ("奇迹之冠搭配赛", "美鸭梨")):
+            with self.subTest(label=label, title=wrong), self.assertRaises(probe.ProbeError):
+                probe.PageTap(wrong, False, label)
+        self.assertEqual(probe.CROWN_LABELS, {"奇迹之冠", "奇迹之冠搭配赛", "巅峰赛", "赛事嘉奖"})
+        self.assertLessEqual(probe.CROWN_LABELS, probe.DANGER_CHECKED)
 
     def test_quick_challenge_passes_only_its_own_cost_label(self):
         # Device slot 1 (12-05): 快速挑战 at [706,648,129,34], 「收取奖励消耗：40」 at [805,603,196,27] above and right of it;
