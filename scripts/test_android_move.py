@@ -2249,22 +2249,23 @@ class FloatStepTests(unittest.TestCase):
         self.addCleanup(bound.stop)
 
     def test_only_holds_flown_clean_are_planned(self):
-        # lead 40 (the orchestrator's decision of 12-07 22:05): floats past 2.0 s are not verified with over-travel
-        # (the one 3 s flight drifted 4.85 u off its line); route 2's 8.39 u fits, 9.5 u, 14.2 u and 17.25 u do not
+        # the orchestrator 12-08 19:1x (lead 42): screen-up floats up to 3.0 s (lead 40's bound was 2.0 s); route 2's
+        # 8.39 u and 13.3 u fit, 14.2 u and 17.25 u do not
         from unittest.mock import patch
         real = round(min(move.FLOAT_MAX_S - move.HOLD_MARGIN_S, move.FLOAT_MODEL_HOLD_S), 3)
-        self.assertEqual((move.FLOAT_MODEL_HOLD_S, real), (2.0, 2.0))
+        self.assertEqual((move.FLOAT_MODEL_HOLD_S, move.FLOAT_ANY_DIRECTION_HOLD_S, real), (3.0, 2.0, 3.0))
         bound = patch.object(move, "FLOAT_MAX_HOLD_S", real)  # setUp's 3.2 lifted for this test
         bound.start()
         self.addCleanup(bound.stop)
         self.assertEqual(move.float_hold(8.39, 1.25)[0], round((8.39 - 0.37) / 4.41, 3))
-        self.assertIsNotNone(move.float_hold(move.float_distance(2.0), 1.25)[0])
-        for distance in (9.5, 14.2, 17.25):
+        self.assertIsNotNone(move.float_hold(13.3, 1.25)[0])
+        self.assertIsNotNone(move.float_hold(move.float_distance(3.0), 1.25)[0])
+        for distance in (14.2, 17.25):
             with self.subTest(distance=distance):
                 hold, predicted, why = move.float_hold(distance, 1.25)
                 self.assertIsNone(hold)
-                self.assertIn("最长按住 2.0 秒（更长的漂浮还没有验证）", why)
-                self.assertAlmostEqual(predicted, move.float_distance(2.0))
+                self.assertIn("最长按住 3.0 秒（更长的漂浮还没有验证）", why)
+                self.assertAlmostEqual(predicted, move.float_distance(3.0))
 
     def walk(self, goals=None, world=None, timeout=60, **options):
         world = world or World((0, 0), yaw=0.0)
@@ -2537,6 +2538,23 @@ class FloatCameraTests(unittest.TestCase):
         self.assertAlmostEqual(move.camera_ratio(-160, 0, 40), -4.0)
         self.assertIsNone(move.camera_ratio(-160, 0, 3))  # too small a turn to tell
         self.assertIsNone(move.camera_ratio(-160, 0, 170))  # under CAMERA_RATIO_RANGE
+
+    def test_a_hold_over_two_seconds_only_screen_up(self):
+        # the orchestrator 12-08 19:1x (lead 42): the 3.0 s bound holds for screen-up floats only; with the alignment
+        # skipped, a 12 u float (2.64 s) decided 60 deg off up is refused before anything is sent, a 7 u one (1.5 s) flies
+        from unittest.mock import patch
+        far = [Goal(0, -1), Goal(0, -13, 1.25, jump=True, jump_mode="float")]
+        with patch.object(move, "FLOAT_MAX_HOLD_S", 3.0), patch.object(move.Walker, "_camera_align", lambda *a: None):
+            result, io, world, records = self.walk(60.0, goals=far)
+            self.assertFalse(result.ok)
+            self.assertIn("只朝屏幕正上方", result.message)
+            self.assertEqual(io.floats, [])
+            result, io, world, records = self.walk(60.0)
+            self.assertTrue(result.ok, result.message)
+            self.assertEqual(len(io.floats), 1)
+            result, io, world, records = self.walk(20.0, goals=far)
+            self.assertTrue(result.ok, result.message)
+            self.assertGreater(io.floats[0]["seconds"], move.FLOAT_ANY_DIRECTION_HOLD_S)
 
     def test_a_float_already_up_sends_no_camera_drag(self):
         result, io, world, records = self.walk(20.0)  # the float 20 deg from up: inside the cone

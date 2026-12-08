@@ -174,7 +174,9 @@ class MarkerTests(unittest.TestCase):
         routes = cm.load_routes(RESOURCE)
         self.assertEqual([number for number, _ in routes], list(cm.ROUTE_ORDER))
         refused = {number: cm.float_refusal(r) for number, r in routes}
-        self.assertTrue(all(refused.values()))  # 2.0 s floats and the shortest float: every route refused today
+        # 12-08 19:1x: screen-up floats up to 3.0 s, short segments by the half push: routes 2 and 3 plan, the others
+        # still have a segment over 3.0 s (or a short one outside the half push's range)
+        self.assertEqual(sorted(number for number, why in refused.items() if not why), [2, 3])
 
 
 # ---- the flow ----
@@ -470,8 +472,14 @@ class ChooseTests(unittest.TestCase):
         self.assertFalse([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
 
     def test_the_day_limit_ends_the_bells(self):
-        result, error, log, lines, tp = self.choose([RUNG, RUNG, RUNG], [], {}, extras=2)
+        # the dev sessions' day limit is DEV_EXTRA_PER_DAY (6, the orchestrator 12-08 19:1x); the run's stays 3
+        result, error, log, lines, tp = self.choose([RUNG] * 4, [], {}, extras=crystal_scan.DEV_EXTRA_PER_DAY - 1)
         self.assertEqual(len([s for s in log if isinstance(s, tuple) and s[0] == "ring"]), 1)
+        self.assertEqual(crystal_scan.DEV_EXTRA_PER_DAY, 6)
+        result, error, log, lines, tp = self.choose([RUNG] * 5, [], {}, extras=2,
+                                                    routes=[(5, route((5000, 5000), (5010, 5000)))])
+        rings = [s for s in log if isinstance(s, tuple) and s[0] == "ring"]
+        self.assertEqual(len(rings), len(cm.VIEWS) - 1)  # one per view (the opening one needs none), past the old 3/day
 
     def test_more_markers_than_the_card_allows_stops(self):
         cards = [Card("rung", 4, ((3, 2), (30, 4), (100, 20)))]

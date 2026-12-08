@@ -236,6 +236,9 @@ class Run:
             from android import account as accounts
         self.accounts = accounts  # identify, confirm, Unidentified, refusal (android.account; tests: a stand-in)
         self.binding = None  # the account told at the start, renewed by each confirmation
+        # further presses a game day: EXTRA_PER_DAY; only the dev route-choice sessions raise it (crystal_scan,
+        # DEV_EXTRA_PER_DAY: the orchestrator's development allowance of 12-08 19:1x)
+        self.extra_per_day = EXTRA_PER_DAY
 
     @property
     def reader(self):
@@ -339,7 +342,7 @@ class Run:
         from android.session import ForegroundChanged
         same_day(day)
         record = self.record
-        reserve = (lambda: record.add_extra(day)) if extra else (lambda: record.mark(day, "pressing"))
+        reserve = (lambda: record.add_extra(day, limit=self.extra_per_day)) if extra else (lambda: record.mark(day, "pressing"))
         unreserve = (lambda: record.clear_extra(day)) if extra else (lambda: record.clear(day))
         settle = (lambda state: record.mark_extra(day, state)) if extra else (lambda state: record.mark(day, state))
         self.bell_lift = None
@@ -349,8 +352,8 @@ class Run:
                 return False
             if extra:
                 count = self.record.extras(day)
-                if count >= EXTRA_PER_DAY:
-                    raise Stop(EXTRA_LIMIT.format(count=count, limit=EXTRA_PER_DAY), [])
+                if count >= self.extra_per_day:
+                    raise Stop(EXTRA_LIMIT.format(count=count, limit=self.extra_per_day), [])
             elif self.record.attempt(day) is not None:
                 raise Stop(MANUAL, [])
             pair = self.map.hud_pair("按铃", self.bell_target(hub), STARSEA_MAP, (BELL_POINT, BELL_RADIUS_PX),

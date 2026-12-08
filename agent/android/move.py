@@ -155,7 +155,14 @@ FLOAT_MIN_HOLD_S = round(FLOAT_AT_S + FLOAT_PRESSES[FLOAT_PRESS_COUNT][-1][1] + 
 # the left (the 2 s ones 1.2-1.8 u, the same side), growing faster than the distance: longer floats are not
 # verified until that drift is understood, so a segment needing more than 2.0 s (about 9.2 u) is refused before
 # anything is sent. Lead 35's 3 s flights (13.5-13.7 u, before over-travel) keep the model's slope only.
-FLOAT_MODEL_HOLD_S = 2.0
+# The orchestrator's decision of 12-08 19:1x (walking lead 42): floats that go screen-up (the camera aligned, the
+# direction within FLOAT_CONE_DEG of straight up on the deciding frame) may hold up to 3.0 s: with the slow ramp,
+# over-travel and the alignment, ten of ten screen-up flights on 12-08 landed at 80-110 % of the model on their line
+# (2 s 7.40-10.06 u, 3 s 11.05-14.20 u), last night's four 3 s ones 14.10/13.42/14.52 and one slow 8.02. A hold above
+# FLOAT_ANY_DIRECTION_HOLD_S is refused unless the deciding frame shows the float inside the cone (Walker._float); the
+# alignment step only lets a float go inside it anyway, the guard keeps the bound tied to the condition.
+FLOAT_MODEL_HOLD_S = 3.0
+FLOAT_ANY_DIRECTION_HOLD_S = 2.0
 FLOAT_MAX_HOLD_S = round(min(FLOAT_MAX_S - HOLD_MARGIN_S, FLOAT_MODEL_HOLD_S), 3)
 FLOAT_LAND_WAIT_S = 4.5  # from the lift: the jump key's template came back at most 3.2 s after it (lead 35)
 FLOAT_ALONG_MIN_U = 2.0  # along the flight line the landing may differ from the model by max(this, the fraction x
@@ -743,6 +750,10 @@ class Walker:
                        details={"fix": fix.log(), "remaining": round(remaining, 2)})
         world = bearing(goal.x - fix.x, goal.y - fix.y)
         angle = screen_angle(world, heading)
+        if hold > FLOAT_ANY_DIRECTION_HOLD_S and camera_off(world, heading) > FLOAT_CONE_DEG:
+            self._fail("refused", f"第 {index} 个点是漂浮点：要按住 {hold:.2f} 秒，超过 {FLOAT_ANY_DIRECTION_HOLD_S} 秒的漂浮只朝屏幕"
+                                  f"正上方（{FLOAT_CONE_DEG:.0f} 度以内）飞，这张图上偏了 {camera_off(world, heading):.0f} 度，"
+                                  "没有起跳，已停止", obs, details={"fix": fix.log(), "remaining": round(remaining, 2)})
         if not self._gestured:
             self._check_start(obs, fix, first, start_radius)
         self._check_deadline(obs)

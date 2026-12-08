@@ -65,6 +65,9 @@ SOUL_TOTAL = 3  # 星之魄's n/3 on the rung card
 # The day's first press plays a cinematic with the HUD hidden (device 12-08 18:25, lead 42: 0.55 s after the lift a sky
 # of flying stars, no HUD; the HUD was back within a minute): waited through without input up to this long.
 CINEMATIC_WAIT_S = 90.0
+# scan=choose only: further presses a game day for development sessions (the orchestrator 12-08 19:1x: the product's
+# three a day are prudence, not the game's limit; one per view and EXTRA_PER_RUN a run are unchanged)
+DEV_EXTRA_PER_DAY = 6
 CINEMATIC_HUD_FRAMES = 2  # frames in a row read as the open world before the wait ends
 
 
@@ -288,6 +291,7 @@ class Scan:
         self.refuse_on_map()
         if not self.run.identify_account():
             return False
+        self.run.extra_per_day = DEV_EXTRA_PER_DAY
         routes = cm.load_routes()
         refusals = {number: cm.float_refusal(route) for number, route in routes}
         self.note("routes", refused={str(n): why for n, why in refusals.items() if why},
@@ -391,7 +395,7 @@ class Scan:
             if kind in (cm.SELECTED, cm.ALREADY, cm.NOTHING) or choice.complete():
                 break  # all markers known: another bell cannot change the choice
             view = nxt
-            if nxt is None or extras >= cr.EXTRA_PER_RUN or self.run.record.extras(day) >= cr.EXTRA_PER_DAY:
+            if nxt is None or extras >= cr.EXTRA_PER_RUN or self.run.record.extras(day) >= self.run.extra_per_day:
                 break
             if self.run.map.leave() is None:
                 return False
