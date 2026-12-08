@@ -1375,6 +1375,37 @@
   - 形状规则要从「触点 1 最多一对」改成「触点 1 最多 N 对、互不重叠、都在触点 0 里面」，`not_after`、上限、抬起确认都不变。
   - 风险：漂浮如果要求摇杆抬起之后再按跳跃（触点 0 已经抬起），那一下的抬起就是 `ACTION_UP`，必须拆成单独的手势，各自确认。
 
+## 页面线：第四十五任，交接（2026-12-08 20:xx）
+
+**接任和交接**：12-08 19:29 接第四十三任，20:xx 交接（上下文快到三分之二）。做了协调者的第 1、2 项，单独推了（协调者 20:1x：它们修的是维护者手里预设的失败）；第 3、4 项和设备窗口交给下一任。
+
+**推了什么**（`origin android-on-upstream`，在走路线 `0fec9ae9` 之上）：第三十三任、第四十三任的交接（只有文档）；帧的时钟；小地图那一下的例外；这一节。**没推、留在本地的**：巅峰赛的三个提交（探针的文字目标、任务骨架、按设备帧改的探针目标），在 `p8-pages` 上，已经 rebase 到推上去的提交之上；`test_android_crown.py` 里有 1 条照旧不过，任务按帧改完就该过（见第四十三任交接）。
+
+**1. 决定期限从发截图命令那一刻算**：
+- `AndroidRuntime._capture` 在截图前的读取（焦点、触点、等输入锁）之后、`post_screencap()` 之前取一次时间，和调用截图的时间一起作为 `android.device.FrameClock(requested, dispatched)` 存进帧的标记。`device.decision_deadline(frame, 秒数)` = dispatched + 秒数；`device.frame_dispatched(frame)` 给走路的 `Observation.at` 和 teleport 的 `Look.at`。没有时钟的帧（没被 `_capture` 接受过）给 0.0，也就是早就过期，什么都不会依据它发出去。`DeviceInputState.mark()` 只给测试用，默认时钟是「现在」。
+- 所有页面的点击、滑动、快捷入口、弹层点击、文字输入、`_touch_key`，都在确认那张帧截完之后才算期限；数值都没变（1.8、2.2、MAP_INPUT_AGE_S、MAX_DECISION_AGE_S 1.6 和 DEADLINE_MARGIN_S）。
+- **唯一的例外**（协调者 20:1x 定的 B，风险 374）：开大地图前点小地图那一下（`move.RuntimeIo.confirm_capture` → `teleport.confirm_minimap`）照旧从调用截图时算，因为它的确认帧不读任务栏位置的点击提示；走路线在确认帧上加了这条检查之后再去掉，注释里写了。
+- 性能日志：`confirm.elapsed` 是确认帧从发命令起到发送前最后一次检查的时间，`confirm.elapsed_call` 是从调用截图起算的（旧定义）。滑动的 `confirm.elapsed` 现在是真实时间（以前比真实少 0.4 秒）。
+- 测试：`test_android_backend` 的 `test_the_frame_age_starts_at_the_screencap_dispatch_after_the_pre_capture_reads`（截图前读 5 秒不过期，截图本身 2 秒过期）、`test_a_frame_without_a_clock_has_no_decision_time`；`test_android_actions` 的期限测试（期限 = 确认帧的 dispatched + 1.8）；`test_android_move` 的 `test_capture_age_counts_from_the_real_timestamp_source`（含例外）。变异 8 个都抓到了（`.build/l45/mutate_clock.py`：起点放到调用时、截图结束时、交出帧时，没时钟当作现在，页面用自己的钟，提示语，FramePredatesInput 当成过期，走路用调用时间）。
+
+**2. 提示语**：`pages.Expiries` 记下每次因为过期被取消的尝试和当时确认帧的年龄（运行时在 `DecisionExpired.age` 里带上最后一次检查时的年龄；`FramePredatesInput` 算帧失效，不算过期）。全部过期时报「连续 3 次决定之后来不及发出：确认那张截图到发送前最后一次检查用了 X 秒，超过了 Y 秒的期限，什么都没有发出去」；有过期也有失效时两样都说，不说「焦点在变」；没有过期时照旧。`tap_on_page`、`swipe_on_page`、`tap_shortcut`、`tap_on_layer`、文字输入、`_touch_key` 都这样。
+
+**Codex 一轮**（`p8-clock-r1`，20:03，简报 `.build/reviews/p8-clock-r1.md`，结果 `.out.md`）：
+- 第 1 条 FIX-NOW：小地图那一对帧的确认帧不读任务栏，新起点会让两帧隔得更久 → 协调者定 B（上面的例外，风险 374），协调者转告走路线。
+- 第 2 条（风险 371）：落地等待、抬起后稳定等待、第一张过渡帧开始的 HUD 等待跟着变成按画面截下来的时间算。
+- 第 3 条（改了）：文字输入过期时也带上最后一次检查时的年龄。
+- 第 4 条（改了）：混合的重试不再说「焦点在变」。
+- 第 5 条（风险 372）：teleport 里用识别之后的时间重建 `Look` 的 3 处：`open_map` 里打开大地图之后（`entry = Look(time.monotonic(), found…)`，「打开大地图」的 wait 之后）、`region` 里读地图区域（「读取地图区域」的 wait 之后）、`select` 的结尾（「打开「…」的详情」的 wait 之后返回的 `Look`）。都不授权输入。
+- 第 6 条（改了）：测试钉得更严（模拟的发送检查依据的是最后截的那张帧；走路测试两边的边界都断言）。
+- 第 7 条（风险 373）：探针 hudtap、pagetap、layertap 自己的 3 秒期限还用旧起点。
+
+**下一任要做的**（协调者的顺序）：
+1. （第 3 项，小一点的手段，超过一小时就不做）拿着锁，给滑动确认帧上的每项识别计时，只削明显安全的，每削一项写清楚为什么还覆盖得到。
+2. （第 4 项）巅峰赛入口：照第四十三任交接里的帧和地方改 `crown.py`，注册入口（第四十三任列了要改的文件），加进安卓预设放在领取之后；亮着的嘉奖行和速报弹层照上游流程写、按邮件的方式守卫、标明从没见过，第一次遇到确认不了样子的就停下存帧。开始挑战、门旁边的领取奖励、晶石兑换、进赛场的都不点。
+3. 然后找协调者要约 10 分钟的窗口：经运行器单跑一次巅峰赛、单跑一次每周礼包（这周已售罄，测的是滑动；开始和结束记 1 分钟负载）；看性能 JSON 里的 `confirm.elapsed` 和 `confirm.elapsed_call`。
+
+**工具**（`.build/l45/`）：`heavy.sh`（锁）、`suites.sh FILE...`（每个测试文件单独拿锁跑，115 秒上限）、`mutate_clock.py`。
+
 ## 页面线：第四十三任，交接（2026-12-08 19:3x）
 
 **接任和交接**：12-08 18:21 接第三十三任，19:3x 交接（上下文到了大约三分之二）。`p8-pages` 已经 rebase 到 `origin android-on-upstream` = `d13c4744`，上面有本地提交（**都没推**）：第三十三任的交接；`5a066546`（探针的巅峰赛文字目标）；`61e869f5`（巅峰赛任务骨架：`agent/android/crown.py`、`scripts/test_android_crown.py`、`resource_android/pipeline/android_crown.json`）；`dd23de13`（按设备帧改的探针目标）；这一节。
