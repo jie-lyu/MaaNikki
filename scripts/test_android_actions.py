@@ -574,34 +574,76 @@ class ExposedTests(unittest.TestCase):
                 self.assertEqual(rt.clicks, [("Click", [927, 34])])
 
     def test_a_confirmed_tap_carries_its_deadline_and_an_expired_one_is_decided_again(self):
-        # Review p1-exposed r1, 5: the strict paths send with _not_after (the confirming capture's request +
-        # CONFIRM_DEADLINE_S); an expiry at the dispatch (DecisionExpired) sends nothing and decides again.
-        import time as real_time
+        # Review p1-exposed r1, 5: the strict paths send with _not_after; an expiry at the dispatch (DecisionExpired)
+        # sends nothing and decides again. The orchestrator 2026-12-08: the deadline is the confirming frame's
+        # screencap dispatch (its FrameClock) + CONFIRM_DEADLINE_S, whenever the helper asked for the frame: here
+        # every frame was dispatched long before (1000 + n), so a deadline counted from the helper's own clock fails.
+        from android.device import FrameClock
         from android.gesture import DecisionExpired
         for helper in ("duck", "shortcut"):
             with self.subTest(helper=helper):
-                rt = FrameRt([Scripted(duck=True)])
+                rt = FrameRt([Scripted(duck=True) for _ in range(8)])
+                clocks = {}
+                serve = rt._fresh_device_frame
+
+                def fresh():
+                    frame = serve()
+                    clocks[id(frame)] = FrameClock(990.0 + len(clocks), 1000.0 + len(clocks))
+                    return frame
+                rt._fresh_device_frame = fresh
                 answers = [DecisionExpired("late"), True]
 
                 def action(name, target, source_frame, _not_after=None, **_fields):
-                    rt.deadlines.append(_not_after)
+                    self.assertIs(source_frame, rt.served[-1])  # the confirming frame: the last one captured
+                    rt.deadlines.append((_not_after, source_frame))
                     answer = answers.pop(0)
                     if isinstance(answer, Exception):
                         raise answer
                     rt.clicks.append((name, target))
                     return answer
                 rt.deadlines, rt.action = [], action
-                before = real_time.monotonic()
-                self.assertTrue(pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "monthly"))
+                state = SimpleNamespace(clock_of=lambda frame: clocks.get(id(frame)))
+                with patch("android.device.device_input", return_value=state):
+                    self.assertTrue(pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "monthly"))
                 self.assertEqual(len(rt.clicks), 1)
                 self.assertEqual(len(rt.deadlines), 2)  # decided again after the expiry
-                for deadline in rt.deadlines:
-                    self.assertTrue(before < deadline <= real_time.monotonic() + actions.CONFIRM_DEADLINE_S)
+                for deadline, source in rt.deadlines:  # each from its own confirming frame, never the deciding one
+                    self.assertEqual(deadline, clocks[id(source)].dispatched + actions.CONFIRM_DEADLINE_S)
+                first, second = (rt.served.index(source) for _d, source in rt.deadlines)
+                self.assertGreater(second, first)
+
+    def test_always_late_stops_with_the_measured_age_not_a_focus_change(self):
+        # Risk 369: three expiries in a row stop with what happened (the confirming frame's age against the limit,
+        # nothing sent), never "焦点在变"; a voided frame among them keeps the focus wording.
+        from android.gesture import DecisionExpired
+        from android.runtime import FramePredatesInput
+
+        def late(age):
+            error = DecisionExpired("late")
+            error.age = age
+            return error
+        for helper in ("duck", "shortcut"):
+            with self.subTest(helper=helper):
                 rt = FrameRt([Scripted(duck=True)])
-                rt.action = Mock(side_effect=DecisionExpired("late"))
-                with self.assertRaises(pages.PageMismatch):  # always late: stops, nothing sent
+                rt.action = Mock(side_effect=[late(1.9), late(2.37), late(1.85)])
+                with self.assertRaises(pages.PageMismatch) as caught:  # always late: stops, nothing sent
                     pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "monthly")
                 self.assertEqual(rt.action.call_count, rt.TOUCH_KEY_ATTEMPTS)
+                text = str(caught.exception)
+                self.assertIn("来不及发出", text)
+                self.assertIn("2.37 秒", text)
+                self.assertIn("1.8 秒的期限", text)
+                self.assertIn("什么都没有发出去", text)
+                self.assertNotIn("焦点在变", text)
+                rt = FrameRt([Scripted(duck=True)])  # one voided frame (an input since): not all late
+                rt.action = Mock(side_effect=[late(1.9), FramePredatesInput("before"), late(2.0)])
+                with self.assertRaises(pages.PageMismatch) as caught:
+                    pages.tap_duck(rt) if helper == "duck" else pages.tap_shortcut(rt, "monthly")
+                text = str(caught.exception)
+                self.assertIn("2 次是决定之后来不及发出", text)
+                self.assertIn("另外 1 次依据的截图失效了", text)
+                self.assertIn("2.00 秒", text)
+                self.assertNotIn("焦点在变", text)
 
     def test_the_strict_duck_tap_sends_the_point_verified_on_the_confirming_frame(self):
         # Review p1-exposed r2: the duck 2 px up and left on the confirming frame (its verified point (68,56)): the tap

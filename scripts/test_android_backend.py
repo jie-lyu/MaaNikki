@@ -1628,6 +1628,59 @@ class DeviceFocusCaptureTests(FreshAndroidState):
         self.assertEqual(order, ["touch", "capture"])
         self.assertIs(self.state.touch_of(image), reading)
 
+    def test_the_frame_age_starts_at_the_screencap_dispatch_after_the_pre_capture_reads(self):
+        """The orchestrator 2026-12-08: every decision deadline counts from the moment the screencap command is issued
+        (the frame's FrameClock.dispatched), after the focus and touch reads; the capture call's start is kept as
+        FrameClock.requested for the performance log. A slow pre-capture read (5 s) leaves the frame's decision valid;
+        a slow screencap (2 s) expires it. Mutation checks: the clock started at the capture call fails the first,
+        started at the screencap's end or at the frame's delivery fails the second."""
+        import time as real_time
+        from android.actions import CONFIRM_DEADLINE_S
+        from android.device import decision_deadline, frame_dispatched
+        for slow, expired in (("touch", False), ("screencap", True)):
+            with self.subTest(slow=slow):
+                rt, _inputs = self.runtime([True] * 3)
+                now = [100.0]
+                fake = SimpleNamespace(monotonic=lambda: now[0], perf_counter=real_time.perf_counter,
+                                       sleep=Mock(side_effect=AssertionError("no sleep in a capture with focus")))
+
+                def touch():
+                    if slow == "touch":
+                        now[0] += 5.0
+                    return SETTLED
+                rt._device_target.touch_snapshot.side_effect = touch
+                post = rt.controller.post_screencap.side_effect
+
+                def screencap():
+                    now[0] += 0.01  # the command on its way: already counted
+                    job = post()
+
+                    def wait():
+                        if slow == "screencap":
+                            now[0] += 2.0
+                    return SimpleNamespace(wait=wait, succeeded=True, get=job.get)
+                rt.controller.post_screencap.side_effect = screencap
+                with android_run(), patch("android.runtime.active_session", return_value=None), \
+                        patch.object(self.runtime_module, "wall_time", fake):
+                    image = rt.capture()
+                now[0] += 0.3  # the transfer's rest, the recognition, the send path up to its last check
+                clock = self.state.clock_of(image)
+                self.assertEqual(clock.requested, 100.0)
+                self.assertEqual(clock.dispatched, 105.0 if slow == "touch" else 100.0)
+                self.assertEqual(frame_dispatched(image), clock.dispatched)
+                self.assertEqual(now[0] > decision_deadline(image, CONFIRM_DEADLINE_S), expired)
+
+    def test_a_frame_without_a_clock_has_no_decision_time(self):
+        """A frame never accepted by the capture (no mark, or a mark without a clock): every deadline taken from it
+        has passed, so nothing is ever sent on it."""
+        import numpy as np
+        import time as real_time
+        from android.device import decision_deadline
+        frame = np.zeros((4, 4, 3), np.uint8)
+        self.assertLess(decision_deadline(frame, 1.8), real_time.monotonic())
+        self.state.mark_if_unchanged(frame, 0, self.state.epoch, None)
+        self.assertLess(decision_deadline(frame, 1.8), real_time.monotonic())
+
     def test_a_frame_with_focus_before_and_after_is_kept(self):
         image, rt, inputs = self.capture([True, True, True])
         self.assertEqual(int(image[0, 0, 0]), 1)

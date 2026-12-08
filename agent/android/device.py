@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import threading
+from typing import NamedTuple
 
 from android.target import UnsupportedInput
 
@@ -299,11 +300,14 @@ class DeviceInputState:
                 self.game_instance = instance
                 self._advance("instance_first" if first else "instance")
 
-    def mark_if_unchanged(self, frame, generation, epoch, touch=None, inputs=None, capture=None) -> bool:
+    def mark_if_unchanged(self, frame, generation, epoch, touch=None, inputs=None, capture=None,
+                          clock=None) -> bool:
         """Record the frame's (focus generation, epoch), the device's touch reading taken right before it was
-        captured (``touch``: a TouchSnapshot, or None), the input count read then (``inputs``; None: the count now)
-        and its capture number (``capture``, from completed_capture; None: counted as completed now), if ``epoch``
-        is still current."""
+        captured (``touch``: a TouchSnapshot, or None), the input count read then (``inputs``; None: the count now),
+        its capture number (``capture``, from completed_capture; None: counted as completed now) and its clock
+        (``clock``: a FrameClock, the capture call's start and the screencap's dispatch; None: no clock, so every
+        decision deadline taken from the frame has already passed: decision_deadline), if ``epoch`` is still
+        current."""
         import weakref
         with self.lock:
             if self.epoch != epoch:
@@ -313,8 +317,13 @@ class DeviceInputState:
             self._marks[id(frame)] = (weakref.ref(frame), (generation, epoch), touch,
                                       self.inputs if inputs is None else inputs,
                                       self.completed_capture() if capture is None else capture,
-                                      (generation, self.account_epoch))
+                                      (generation, self.account_epoch), clock)
             return True
+
+    def clock_of(self, frame):
+        """The FrameClock recorded with ``frame``'s mark, or None (no mark, or a mark without a clock)."""
+        entry = self._marks.get(id(frame)) if frame is not None else None
+        return entry[6] if entry is not None and entry[0]() is frame else None
 
     def completed_capture(self) -> int:
         """Count a completed Android screencap (inside the capture's locked section); its number."""
@@ -339,9 +348,15 @@ class DeviceInputState:
         with self.lock:
             self.last_lift = (snapshot.boot_id, snapshot.injected_up)
 
-    def mark(self, frame, generation, touch=None):
+    def mark(self, frame, generation, touch=None, clock=None):
+        """Tests only (AndroidRuntime._capture marks through mark_if_unchanged with the frame's own clock): ``clock``
+        None stands for a screencap requested and dispatched now."""
+        import time
+        if clock is None:
+            now = time.monotonic()
+            clock = FrameClock(now, now)
         with self.lock:
-            return self.mark_if_unchanged(frame, generation, self.epoch, touch)
+            return self.mark_if_unchanged(frame, generation, self.epoch, touch, clock=clock)
 
     def sent_input(self, *, gesture=False):
         """Count an Android input as it is sent (under the lock, inside the dispatch)."""
@@ -482,6 +497,29 @@ def android_user_stop(*, ask_tasker: bool = True) -> bool:
     off the Android backend; this package runs only on it.)"""
     from android.target import user_stop
     return user_stop(ask_tasker=ask_tasker)
+
+
+class FrameClock(NamedTuple):
+    """When a frame's capture began (time.monotonic): ``requested``, as AndroidRuntime.capture was called, before the
+    focus and touch reads and the wait for the input lock; ``dispatched``, right before the screencap command was
+    issued to the device, after those reads. Every decision deadline of the Android runtime counts from
+    ``dispatched`` (the orchestrator, 2026-12-08: the transfer, the recognition and the send path up to the last check
+    before sending count, the pre-capture reads do not); ``requested`` is kept for the performance log."""
+    requested: float
+    dispatched: float
+
+
+def frame_dispatched(frame) -> float:
+    """The moment the screencap that produced ``frame`` was dispatched (time.monotonic): the origin of every decision
+    age and deadline taken from the frame. 0.0 for a frame without a clock (never accepted by AndroidRuntime._capture):
+    any deadline counted from it has long passed, so nothing is ever sent on it."""
+    clock = device_input().clock_of(frame)
+    return 0.0 if clock is None else clock.dispatched
+
+
+def decision_deadline(frame, seconds: float) -> float:
+    """``frame``'s decision deadline (time.monotonic): its screencap's dispatch + ``seconds`` (frame_dispatched)."""
+    return frame_dispatched(frame) + seconds
 
 
 def device_input() -> DeviceInputState:

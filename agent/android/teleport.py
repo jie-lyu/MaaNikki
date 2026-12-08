@@ -49,8 +49,8 @@ import numpy as np
 from android import actions, pages
 from android.far_bar import CICIA_REGIONS
 
-# How old the frame confirming a tap may be (from its capture request to submission) for the minimap tap and the map
-# page's inputs (Teleport.open_map and every Teleport.send: the region card, 地图切换 and its collapse, zoom, the drag,
+# How old the frame confirming a tap may be (from its screencap's dispatch to submission) for the minimap tap and the
+# map page's inputs (Teleport.open_map and every Teleport.send: the region card, 地图切换 and its collapse, zoom, the drag,
 # the point's icon, 传送, the back arrow; the 星忆晶树 marker and its panel's ✕): the bound the reviews settled for a
 # tap's confirming frame, actions.CONFIRM_DEADLINE_S itself, not a number of its own (orchestrator 2026-12-05 22:58,
 # risk 285: these are taps on the open-world HUD and on pages, the class of the duck and shortcut taps). 1.2 s until
@@ -730,7 +730,7 @@ def show(rt, text):
 @dataclass
 @dataclass(frozen=True)
 class Confirming:
-    """The minimap tap's confirming frame (Teleport.confirm_minimap): its capture request and return times, the
+    """The minimap tap's confirming frame (Teleport.confirm_minimap): its screencap's dispatch and return times, the
     frame, and whether its focus mark was still current."""
     at: float
     captured: float
@@ -816,11 +816,13 @@ class Teleport:
     # -- looking --
 
     def capture(self) -> Look | None:
-        at = time.monotonic()
+        from android.device import frame_dispatched
         screen, frame, recognize = pages.screen_now(self.rt)
         if frame is None:
             return None
-        return Look(at, screen, frame, recognize, map_state(self.rt, screen, frame, recognize))
+        # Look.at: the frame's screencap dispatch, the origin of every input deadline taken from it (MAP_INPUT_AGE_S,
+        # move.MAX_DECISION_AGE_S)
+        return Look(frame_dispatched(frame), screen, frame, recognize, map_state(self.rt, screen, frame, recognize))
 
     def look(self):
         """``(state, screen, frame, recognize)`` on a fresh frame; state None when the run stopped."""
@@ -897,7 +899,7 @@ class Teleport:
         frame shows the whole expected state and None when it does not (a guard raises GuardRefusal itself). Decided
         on a fresh frame, confirmed on the next (same fields within actions.CONFIRM_TOLERANCE), sent with that second
         frame with the gesture freshness rule (``_movement``: refused when captured before the last input or
-        superseded by a later capture) and its expiry (``_not_after``: its capture request + MAP_INPUT_AGE_S,
+        superseded by a later capture) and its expiry (``_not_after``: its screencap dispatch + MAP_INPUT_AGE_S,
         checked by Runtime._dispatch_touch right before submission). A frame that is not the state stops with it (no
         second attempt); only a focus change or an expired confirmation decides again. False when the run stopped."""
         from android.gesture import DecisionExpired

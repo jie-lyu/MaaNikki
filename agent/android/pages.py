@@ -12,6 +12,7 @@ import re
 import time
 
 from android import actions
+from android.device import decision_deadline, frame_dispatched
 
 FORBIDDEN = "MaaNikki_Android_Forbidden"
 FORBIDDEN_MARGIN = 40  # pixels around the tap point that may not hold a forbidden word
@@ -423,7 +424,7 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
     place = place or f"「{title}」{SCREEN_WORDS[kind]}"
-    last = None
+    last, expiries = None, Expiries(actions.CONFIRM_DEADLINE_S)
     for _attempt in range(rt.TOUCH_KEY_ATTEMPTS):
         screen, decided, recognize = screen_now(rt)
         if decided is None:
@@ -445,10 +446,10 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
             raise FrameMismatch(f"{place}上要点的东西状态不对", screen, decided, recognize)
         if not rt._frame_still_valid(decided):
             continue
-        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
+        not_after = decision_deadline(confirming, actions.CONFIRM_DEADLINE_S)  # from its screencap's dispatch
         if not rt._frame_still_valid(confirming):
             continue
         last = fresh, confirming, recognize_b
@@ -483,13 +484,47 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
             if not rt.action("Click", target=confirmed if aim is None else _point_box(point), source_frame=confirming,
                              _not_after=not_after):
                 return False
-        except (ForegroundChanged, DecisionExpired):
+        except (ForegroundChanged, DecisionExpired) as error:
+            expiries.note(error, confirming)
             continue
         return rt.pause(delay)
-    reason = f"在{place}上连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要点的位置"
+    reason = f"在{place}上" + expiries.text(rt.TOUCH_KEY_ATTEMPTS,
+                                          f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要点的位置")
     if last is not None:
         raise FrameMismatch(reason, *last)
     raise PageMismatch(reason)
+
+
+class Expiries:
+    """The attempts of a two-frame tap or swipe that were cancelled at the dispatch's last check because the confirming
+    frame had outlived ``limit`` (DecisionExpired; a frame that predates an input, FramePredatesInput, is a voided
+    frame, not an expiry), with each confirming frame's age then, for the stop message after the last attempt: when
+    every attempt expired, the message says so with the measured age instead of "焦点在变" (risk 369)."""
+
+    def __init__(self, limit: float):
+        self.limit, self.ages = limit, []
+
+    def note(self, error, frame):
+        from android.gesture import DecisionExpired
+        from android.runtime import FramePredatesInput
+        if not isinstance(error, DecisionExpired) or isinstance(error, FramePredatesInput):
+            return
+        age = getattr(error, "age", None)  # Runtime._dispatch_touch: at its last check, from the frame's dispatch
+        self.ages.append(time.monotonic() - frame_dispatched(frame) if age is None else age)
+
+    def text(self, attempts: int, default: str) -> str:
+        """``default`` (the helper's message for frames that were voided or never settled) when no attempt expired;
+        otherwise what happened, with the slowest confirming frame against the limit, never the default's wording."""
+        if not self.ages:
+            return default
+        late = (f"决定之后来不及发出：确认那张截图到发送前最后一次检查用了 {max(self.ages):.2f} 秒，"
+                f"超过了 {self.limit:g} 秒的期限")
+        if len(self.ages) >= attempts:
+            return f"连续 {attempts} 次{late}，什么都没有发出去"
+        # Mixed: the other attempts' frames were voided (a focus change, an input since, an unsettled frame), so the
+        # helper's default wording (which may say 焦点在变) is not used (Codex p8-clock-r1, finding 4).
+        return (f"连续 {attempts} 次没能发出：{len(self.ages)} 次是{late}，另外 {attempts - len(self.ages)} 次依据的"
+                f"截图失效了（焦点变过、之后有过输入或画面没稳定），什么都没有发出去")
 
 
 def _point_box(point):
@@ -530,7 +565,8 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
 
     On each frame every check runs as before (the whole screen read, the guard at both points, ``accept``), but each
     recognition at most once (once_per_frame: the guard's OCR serves both points, ``accept`` reuses what was already
-    read on that frame). The confirming frame's decision stays valid for ``deadline`` seconds, by default a tap's
+    read on that frame). The confirming frame's decision stays valid for ``deadline`` seconds from its screencap's
+    dispatch (android.device.decision_deadline), by default a tap's
     actions.CONFIRM_DEADLINE_S; only a caller whose ``accept`` checks the start point's own pixels on both frames
     (blank list background, a dark column gap: the weekly gifts' swipes) passes actions.SWIPE_CONFIRM_DEADLINE_S. The
     runner's performance JSON records the confirming side (from that capture's request to the dispatch call, for
@@ -539,6 +575,7 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
     from android.runtime import record
     from android.session import ForegroundChanged
     points = (_point_box(begin), _point_box(end))
+    expiries = Expiries(actions.CONFIRM_DEADLINE_S if deadline is None else deadline)
     for _attempt in range(rt.TOUCH_KEY_ATTEMPTS):
         screen, decided, recognize = screen_now(rt)
         if decided is None:
@@ -555,10 +592,10 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
         if not accept(decided, recognize):
             raise SwipeMismatch(f"「{title}」页面的状态不对，没有滑动", screen, decided, recognize)
         started = time.perf_counter()  # the confirming side: recorded below only for an attempt that is sent
-        not_after = time.monotonic() + (actions.CONFIRM_DEADLINE_S if deadline is None else deadline)
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
+        not_after = decision_deadline(confirming, actions.CONFIRM_DEADLINE_S if deadline is None else deadline)
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         recognize_b = once_per_frame(recognize_b)
@@ -578,12 +615,14 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
             if not rt.action("Swipe", begin=points[0][:2], end=points[1][:2], duration=int(duration),
                              source_frame=confirming, _not_after=not_after):
                 return False
-        except (ForegroundChanged, DecisionExpired):
+        except (ForegroundChanged, DecisionExpired) as error:
+            expiries.note(error, confirming)
             continue
         finally:
             record("confirm.swipe", confirmed)
         return rt.pause(delay)
-    raise PageMismatch(f"在「{title}」页面上连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要滑动的位置（焦点在变）")
+    raise PageMismatch(f"在「{title}」页面上滑动：" + expiries.text(
+        rt.TOUCH_KEY_ATTEMPTS, f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要滑动的位置（焦点在变）"))
 
 
 SETTLE_STEP = .4  # seconds between two fresh tap frames while a target is not settled yet (until_settled)
@@ -796,6 +835,7 @@ def _tap_shortcut_once(rt, action: str, *, delay: float = .35, words: str | None
     name = actions.ACTION_NAMES[action]
     if action not in actions.HUD_SHORTCUTS:
         raise ValueError(action)
+    expiries = Expiries(actions.CONFIRM_DEADLINE_S)
     for _attempt in range(rt.TOUCH_KEY_ATTEMPTS):
         screen, decided, recognize = screen_now(rt)
         if decided is None:
@@ -812,10 +852,11 @@ def _tap_shortcut_once(rt, action: str, *, delay: float = .35, words: str | None
         if word:
             raise GuardRefusal(f"「{name}」快捷入口旁边有危险按钮，没有点，任务停止", decided, word)
         started = time.perf_counter()  # the confirming side: recorded below only for an attempt that is sent
-        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S  # checked by Runtime._dispatch_touch
         confirming = rt._fresh_device_frame()
         if confirming is None:
             return False
+        # from its screencap's dispatch; checked by Runtime._dispatch_touch
+        not_after = decision_deadline(confirming, actions.CONFIRM_DEADLINE_S)
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         recognize_b = rt._recognizer_on(confirming)
@@ -837,12 +878,14 @@ def _tap_shortcut_once(rt, action: str, *, delay: float = .35, words: str | None
         try:
             if not rt.action("Click", target=target, source_frame=confirming, _not_after=not_after):
                 return False
-        except (ForegroundChanged, DecisionExpired):
+        except (ForegroundChanged, DecisionExpired) as error:
+            expiries.note(error, confirming)
             continue
         finally:
             record("confirm.shortcut", confirmed)
         return rt.pause(delay)
-    raise PageMismatch(f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认「{name}」快捷入口（焦点在变或确认超时）")
+    raise PageMismatch(f"点「{name}」快捷入口：" + expiries.text(
+        rt.TOUCH_KEY_ATTEMPTS, f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认「{name}」快捷入口（焦点在变）"))
 
 
 def tap_duck(rt, *, words=None, check=None) -> bool:
@@ -932,6 +975,7 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
     if guard is None:
         def guard(_screen, recognize_):
             return _forbidden_near(recognize_, box)
+    expiries = Expiries(actions.CONFIRM_DEADLINE_S)
     for _attempt in range(rt.TOUCH_KEY_ATTEMPTS):
         screen, decided, recognize = screen_now(rt)
         if decided is None:
@@ -945,10 +989,10 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
             raise GuardRefusal(GUARD_TAP, decided, word)
         if not rt._frame_still_valid(decided):
             continue
-        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
+        not_after = decision_deadline(confirming, actions.CONFIRM_DEADLINE_S)  # from its screencap's dispatch
         confirmed = locate(fresh, recognize_b) if locate is not None else box[:2]
         if not accept(fresh, recognize_b) or (verify is not None and not verify(confirming)) \
                 or not (actions._near(confirmed, box[:2]) and actions._near(confirmed, found)):
@@ -962,10 +1006,12 @@ def tap_on_layer(rt, what: str, accept, point, *, delay: float = .5, verify=None
             if not rt.action("Click", target=[int(v) for v in confirmed], source_frame=confirming,
                              _not_after=not_after):
                 return False
-        except (ForegroundChanged, DecisionExpired):
+        except (ForegroundChanged, DecisionExpired) as error:
+            expiries.note(error, confirming)
             continue
         return rt.pause(delay)
-    raise PageMismatch(f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认{what}（焦点在变或确认超时）")
+    raise PageMismatch(f"点{what}：" + expiries.text(
+        rt.TOUCH_KEY_ATTEMPTS, f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认{what}（焦点在变）"))
 
 
 TEXT_ACTION = "InputText"  # how a text input is named in logs/android-input.jsonl (AndroidRuntime.TEXT_ACTION)
@@ -979,13 +1025,14 @@ def input_text_on_screen(rt, text: str, what: str, accept) -> bool:
     modal recognised, its field focused and empty), confirmed on a second fresh frame that it also takes, both frames
     still valid, and sent with the confirming frame as its source through send_text (logged intent first, refused
     when a stop is requested or input is halted). The confirmation stands for actions.CONFIRM_DEADLINE_S from the
-    confirming capture's request, as a tap's does: past it at the dispatch's last check, nothing is sent and this
-    decides again on new frames. False when the run stopped or the input was not sent; FrameMismatch (nothing sent,
+    confirming capture's screencap dispatch, as a tap's does: past it at the dispatch's last check, nothing is sent
+    and this decides again on new frames. False when the run stopped or the input was not sent; FrameMismatch (nothing sent,
     no second attempt) with the first frame that ``accept`` refuses. Only a frame voided by a focus change or a
     confirmation that expired is decided again. Whether the field then holds ``text`` is for the caller to read
     back."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
+    expiries = Expiries(actions.CONFIRM_DEADLINE_S)
     for _attempt in range(rt.TOUCH_KEY_ATTEMPTS):
         screen, decided, recognize = screen_now(rt)
         if decided is None:
@@ -994,19 +1041,21 @@ def input_text_on_screen(rt, text: str, what: str, accept) -> bool:
             continue
         if not accept(screen, decided, recognize):
             raise FrameMismatch(f"要输入文字时画面不是{what}", screen, decided, recognize)
-        not_after = time.monotonic() + actions.CONFIRM_DEADLINE_S
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
+        not_after = decision_deadline(confirming, actions.CONFIRM_DEADLINE_S)  # from its screencap's dispatch
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         if not accept(fresh, confirming, recognize_b):
             raise FrameMismatch(f"确认输入文字时画面已经不是{what}", fresh, confirming, recognize_b)
         try:
             return send_text(rt, text, confirming, not_after=not_after)
-        except (ForegroundChanged, DecisionExpired):
+        except (ForegroundChanged, DecisionExpired) as error:
+            expiries.note(error, confirming)
             continue
-    raise PageMismatch(f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认{what}（焦点在变或确认超时）")
+    raise PageMismatch(f"在{what}上输入文字：" + expiries.text(
+        rt.TOUCH_KEY_ATTEMPTS, f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认{what}（焦点在变）"))
 
 
 def send_text(rt, text: str, source_frame, *, not_after) -> bool:

@@ -925,14 +925,15 @@ class ReviewRound2Tests(unittest.TestCase):
             with self.subTest(name):
                 rt = SimpleNamespace(stopped=False, _fresh_device_frame=lambda: frame,
                                      _frame_still_valid=lambda f: valid, _recognizer_on=lambda f: (lambda *a: None))
-                state = SimpleNamespace(touch_of=lambda f: touch)
+                state = SimpleNamespace(touch_of=lambda f: touch, clock_of=lambda f: None)
                 with patch("android.device.device_input", return_value=state), patch("android.device.android_user_stop",
                                                                            return_value=False), \
                         patch("android.actions.read_screen", return_value=Screen("unknown", reason="认不出")):
                     obs = move.RuntimeIo(rt).observe()
                 self.assertEqual(obs.kind, kind)
         hud_rows = Ocr([Row(*row) for row in HUD_TEXT])
-        with patch("android.device.device_input", return_value=SimpleNamespace(touch_of=lambda f: TouchSnapshot("none", 1, 1))), \
+        with patch("android.device.device_input", return_value=SimpleNamespace(touch_of=lambda f: TouchSnapshot("none", 1, 1),
+                                                                                clock_of=lambda f: None)), \
                 patch("android.actions.read_screen", return_value=Screen("hud", {"duck": [30, 18, 54, 54]})), \
                 patch("android.walk_hud.missing", return_value=()), \
                 patch("android.minimap.chevron_at_pivot", return_value=True):
@@ -1255,14 +1256,24 @@ class ReviewRound4Tests(unittest.TestCase):
             return frame
         rt = SimpleNamespace(stopped=False, _fresh_device_frame=capture, _frame_still_valid=lambda f: True,
                              _recognizer_on=lambda f: (lambda node, override=None: Ocr([Row(*r) for r in HUD_TEXT])))
-        with patch("android.device.device_input", return_value=SimpleNamespace(touch_of=lambda f: TouchSnapshot("none", 1, 1))), \
+        # The orchestrator 2026-12-08: the expiry base is the frame's screencap dispatch (its FrameClock), after the
+        # pre-capture reads (0.5 s of them here), not the capture call's start nor its end.
+        from android.device import FrameClock
+        state = SimpleNamespace(touch_of=lambda f: TouchSnapshot("none", 1, 1),
+                                clock_of=lambda f: FrameClock(100.0, 100.5) if f is frame else None)
+        with patch("android.device.device_input", return_value=state), \
                 patch("android.device.android_user_stop", return_value=False), \
                 patch("android.actions.read_screen", return_value=Screen("hud", {"duck": [30, 18, 54, 54]})):
             obs = move.RuntimeIo(rt, clock=clock).observe()
-        self.assertEqual((obs.at, obs.captured), (100.0, 102.0))  # the expiry base is before the capture request
+        self.assertEqual((obs.at, obs.captured), (100.5, 102.0))
         walk = Walker(FakeIo(World((0, 0)), clock), FakeReader(World((0, 0))), clock=clock)
         walk.deadline = 1000
-        self.assertEqual(walk._not_after(obs, 1.0), 100.0 + move.MAX_DECISION_AGE_S)  # already expired at 102
+        self.assertEqual(walk._not_after(obs, 1.0), 100.5 + move.MAX_DECISION_AGE_S)  # 102.1: valid at 102.0
+        self.assertLess(102.0, walk._not_after(obs, 1.0))
+        self.assertLess(walk._not_after(obs, 1.0), 102.2)  # expired at 102.2 (a clock from the call: 101.6)
+        with patch("android.device.device_input", return_value=state):  # the map tap's light confirmation too
+            at, captured, seen, _valid, _clear = move.RuntimeIo(rt, clock=clock).confirm_capture()
+        self.assertEqual((at, captured - at), (100.5, 3.5))
 
 
 
@@ -1665,7 +1676,7 @@ class Game30WalkTests(unittest.TestCase):
         rt = SimpleNamespace(stopped=False, _fresh_device_frame=lambda: frame, _frame_still_valid=lambda f: True)
         rt._recognizer_on = lambda f: (lambda node, override=None, ocr=next(readings): ocr)
         with patch("android.device.device_input", return_value=SimpleNamespace(
-                touch_of=lambda f: TouchSnapshot("none", 1, 1))), \
+                touch_of=lambda f: TouchSnapshot("none", 1, 1), clock_of=lambda f: None)), \
                 patch("android.actions.read_screen", return_value=Screen("hud", {"duck": [30, 18, 54, 54]})), \
                 patch("android.walk_hud.missing", return_value=()), \
                 patch("android.minimap.chevron_at_pivot", return_value=True):

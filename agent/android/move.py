@@ -35,7 +35,7 @@ the only touch this module sends; the bell press, off by default, is the one oth
    left before the deadline. The camera is never turned. The yaw is the one read from the deciding frame itself
    (Walker._step_heading: the last minimap reading was made on that frame and is that fix); a frame without one sends
    nothing, one more frame is captured, and a second miss stops with the frame saved. A decision is sent
-   with its frame's expiry (capture requested + MAX_DECISION_AGE_S, and early enough that its hold ends before the
+   with its frame's expiry (screencap dispatched + MAX_DECISION_AGE_S, and early enough that its hold ends before the
    deadline: gesture ``not_after``): Runtime refuses it right before
    contact-down once expired (DecisionExpired) and the walk captures again and replans; the bell follows the same rule
    and starts only when its whole press fits before the deadline.
@@ -105,9 +105,9 @@ WIDE_SEARCH = 75  # the one wider retry, around the last good fix
 PLAUSIBLE_FACTOR = 1.3  # the farthest measured step was ~1.1x the model
 PLAUSIBLE_SLACK_U = 3.0  # the previous step's lag plus the match spread
 REFIX_SHIFT_U = LAG_U + 0.5  # without input in between, a new fix moves at most the lag plus the match spread
-# From before a frame's capture was requested (Observation.at: earlier than the screencap's submission) to its
-# gesture's contact-down (a joystick step, the bell); older, the screen may have changed unseen. Each step logs its
-# decision age. 1.2 s until 2026-12-05 (set in November from a ~0.25 s night-time capture); under daytime host load
+# From a frame's screencap dispatch (Observation.at, android.device.frame_dispatched: after the pre-capture focus and
+# touch reads, the orchestrator 2026-12-08; before that, from the capture call) to its gesture's contact-down (a
+# joystick step, the bell); older, the screen may have changed unseen. Each step logs its decision age. 1.2 s until 2026-12-05 (set in November from a ~0.25 s night-time capture); under daytime host load
 # the same decision measured 1.24-1.43 s (capture call ~0.62 s with the focus reads that must stay, recognition
 # ~0.32 s), so the orchestrator set 1.6 s: under the 1.8 s bound the reviews settled for a frame authorising a tap,
 # the last widening (risk 278). The map page's inputs, taps, use actions.CONFIRM_DEADLINE_S (android.teleport.MAP_INPUT_AGE_S).
@@ -254,8 +254,9 @@ class Observation:
     """One classified frame. ``kind``: "hud" (move), "hud_prompt" (move: the HUD with an interaction prompt in its
     column, never tapped; ``prompts``: each prompt's extent, x0, y0, x1, y1), "narration" (pause), "misread" (one
     recapture), "blank" (the capture returned no image: tried again once) or "other" (stop; ``reason`` says what, a
-    fixed Chinese text). ``at``: the clock when its capture
-    started; ``captured``: when it ended (the decision's age counts from there; ``at`` when not given). ``regions``:
+    fixed Chinese text). ``at``: the clock when its screencap was
+    dispatched (android.device.frame_dispatched; for a "blank", when its capture call started); ``captured``: when
+    the capture call ended (the decision's age counts from there; ``at`` when not given). ``regions``:
     Verdict.regions, compared with the walk's first frame."""
     frame: object
     kind: str
@@ -3129,13 +3130,14 @@ class RuntimeIo:
         """The next frame and its class. Only a capture that returned no image is "blank" (tried again once); a frame
         whose focus mark is no longer current, or whose touch reading shows a contact held (or none readable), is
         "other": it cannot stand for the screen a gesture would act on, so the walk stops on it."""
-        from android.device import device_input
+        from android.device import device_input, frame_dispatched
         from android import actions
         at = self.clock()
         frame = self.rt._fresh_device_frame()
         captured = self.clock()
         if frame is None:
             return None if self.stopped() else Observation(None, "blank", at, captured=captured)
+        at = frame_dispatched(frame)  # every decision age counts from the frame's screencap dispatch
         if not self.rt._frame_still_valid(frame):
             return Observation(frame, "other", at, "画面（截图之后游戏焦点变过）", captured)
         touch = device_input().touch_of(frame)
@@ -3151,12 +3153,13 @@ class RuntimeIo:
         recognised: ``(at, captured, frame, valid, touch_clear)``; frame None when the capture returned no image,
         valid False when its focus mark is no longer current, touch_clear False when its touch reading shows a contact
         held or none readable."""
-        from android.device import device_input
+        from android.device import device_input, frame_dispatched
         at = self.clock()
         frame = self.rt._fresh_device_frame()
         captured = self.clock()
         if frame is None:
             return at, captured, None, False, False
+        at = frame_dispatched(frame)  # every decision age counts from the frame's screencap dispatch
         touch = device_input().touch_of(frame)
         return at, captured, frame, self.rt._frame_still_valid(frame), \
             touch is not None and getattr(touch, "state", None) == "none"

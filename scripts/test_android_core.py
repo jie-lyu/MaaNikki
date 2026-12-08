@@ -200,8 +200,11 @@ class TextInputTests(FreshAndroidState):
                 pass
             return True
         self.rt._device_target.foreground = Mock(side_effect=slow_focus)
-        with self.assertRaises(DecisionExpired):
+        with self.assertRaises(DecisionExpired) as caught:
             self.send(not_after=real_time.monotonic() + 0.05)
+        # its age at that check, from the frame's screencap dispatch, for the stop message (Codex p8-clock-r1, 3)
+        self.assertGreater(caught.exception.age, 0.05)
+        self.assertLess(caught.exception.age, 30)
         self.assertEqual(self.posted, [])
         self.assertFalse(self.state.marker().exists())
         self.assertFalse(self.state.halted)
@@ -219,12 +222,14 @@ class TextInputTests(FreshAndroidState):
         modal = SimpleNamespace(kind="modal", title="兑换奖励", reason="")
         frames = [(modal, np.zeros((2, 2, 3), np.uint8), None) for _ in range(2)]
         rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=3, _frame_still_valid=Mock(return_value=True))
-        clock = iter([100.0])
+        from android.device import FrameClock
+        clocks = {id(frames[0][1]): FrameClock(90.0, 90.4), id(frames[1][1]): FrameClock(99.6, 100.0)}
+        state = SimpleNamespace(clock_of=lambda frame: clocks.get(id(frame)))
         with patch.object(pages, "screen_now", side_effect=frames), \
-                patch.object(pages.time, "monotonic", side_effect=lambda: next(clock)), \
+                patch("android.device.device_input", return_value=state), \
                 patch.object(pages, "send_text", return_value=True) as send:
             self.assertTrue(pages.input_text_on_screen(rt, "X1", "输入框", lambda s, f, r: True))
-        # The deadline is read right before the confirming capture: its request + CONFIRM_DEADLINE_S, as for a tap.
+        # The deadline: the confirming frame's screencap dispatch + CONFIRM_DEADLINE_S, as for a tap (2026-12-08).
         send.assert_called_once_with(rt, "X1", frames[1][1], not_after=100.0 + actions.CONFIRM_DEADLINE_S)
         refused = [(modal, np.zeros((2, 2, 3), np.uint8), None),
                    (SimpleNamespace(kind="unknown", title="", reason="x"), np.ones((2, 2, 3), np.uint8), None)]

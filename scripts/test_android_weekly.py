@@ -2475,11 +2475,12 @@ class SwipeOnPageTests(unittest.TestCase):
         self.assertEqual(actions.CONFIRM_DEADLINE_S, 1.8)  # taps and every other swipe: unchanged
         self.assertGreater(actions.SWIPE_CONFIRM_DEADLINE_S, actions.CONFIRM_DEADLINE_S)
         self.assertLessEqual(actions.SWIPE_CONFIRM_DEADLINE_S, 2.5)
+        # Counted from the confirming frame's screencap dispatch (2026-12-08), here 100.0.
         # A caller that does not opt in (e.g. 兑换码's list swipe, redeem.open_modal) keeps CONFIRM_DEADLINE_S.
         for deadline, kwargs in ((actions.CONFIRM_DEADLINE_S, {}),
                                  (actions.SWIPE_CONFIRM_DEADLINE_S, {"deadline": actions.SWIPE_CONFIRM_DEADLINE_S})):
             rt, patched = self.rt([self.frame(tag=1), self.frame(tag=2)])
-            with patched, patch("time.monotonic", return_value=100.0), patch("android.runtime.record") as record:
+            with patched, patch("android.device.frame_dispatched", return_value=100.0), patch("android.runtime.record") as record:
                 self.assertTrue(pages.swipe_on_page(rt, "商城", (1070, 640), (1070, 390), duration=1000,
                                                     accept=lambda f, r: True, **kwargs))
             (_name, fields), = rt.sent
@@ -2498,7 +2499,7 @@ class SwipeOnPageTests(unittest.TestCase):
                                  action=lambda name, **fields: taps.append(fields) or True)
         page = (Screen("page", {"back": BACK_BOX}, title="邮件"), np.zeros((720, 1280, 3), np.uint8),
                 lambda node, override=None: result([row("", BACK_BOX)]) if node == actions.BACK_ARROW else MISS)
-        with patch.object(pages, "screen_now", side_effect=[page, page]), patch("time.monotonic", return_value=100.0):
+        with patch.object(pages, "screen_now", side_effect=[page, page]), patch("android.device.frame_dispatched", return_value=100.0):
             self.assertTrue(pages.tap_on_page(tap_rt, "邮件", actions.BACK_ARROW, retry=False))
         (fields,) = taps
         self.assertAlmostEqual(fields["_not_after"], 100.0 + actions.CONFIRM_DEADLINE_S)

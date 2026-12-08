@@ -20,7 +20,8 @@ from game_view import require_game_frame
 from performance import count, measure
 
 from android import check_touch_fields, touch_point
-from android.device import InputUnconfirmed, android_user_stop, device_input, post_stop_unless_lift_queued
+from android.device import (FrameClock, InputUnconfirmed, android_user_stop, decision_deadline, device_input,
+                            frame_dispatched, post_stop_unless_lift_queued)
 from android.messages import write_message
 from android.session import ForegroundChanged, active_session, android_time as time, message_override
 from android.gesture import DecisionExpired
@@ -306,8 +307,9 @@ class AndroidRuntime:
         (DeviceInputState.captures), and its device confirmation ends by a wall-clock deadline.
         Every touch is confirmed by an UP newer than its frame's baseline and the last UP that confirmed a touch.
         ``not_after`` (a gesture's, or a tap's or swipe's from AndroidRuntime.action's _not_after: a movement input's
-        frame age, or a confirmed tap's actions.CONFIRM_DEADLINE_S; wall_time.monotonic): past it at the very last
-        check before sending, android.gesture.DecisionExpired, nothing sent, nothing halted."""
+        frame age, or a confirmed tap's actions.CONFIRM_DEADLINE_S, each counted from the source frame's screencap
+        dispatch, android.device.decision_deadline; wall_time.monotonic): past it at the very last check before
+        sending, android.gesture.DecisionExpired, nothing sent, nothing halted."""
         if send is not None:
             from android.gesture import ABORTED, DONE, EXPIRED, MISTIMED, OVERRUN, GestureMistimed
         _require_deadline(not_after, f"「{action}」")
@@ -438,9 +440,11 @@ class AndroidRuntime:
                             outcome = "mistimed, lifted early: confirmed" if mistimed else \
                                 "stopped early: confirmed" if cut_short else "confirmed"
                 except _ExpiredBeforeSend:
-                    self._record_confirm_elapsed(not_after, checked, send, movement)
-                    raise DecisionExpired(f"安卓模拟器上的「{action}」依据的截图已经超过了有效时间，没有发送；"
-                                          "要在新截图上重新判断。") from None
+                    self._record_confirm_elapsed(source_frame, checked, send, movement)
+                    late = DecisionExpired(f"安卓模拟器上的「{action}」依据的截图已经超过了有效时间，没有发送；"
+                                           "要在新截图上重新判断。")
+                    late.age = checked - frame_dispatched(source_frame)  # for the stop message (pages.Expiries)
+                    raise late from None
                 except BaseException as error:
                     state.record_touch(action, fields, f"raised {type(error).__name__}")
                     self._halt_unconfirmed()
@@ -467,7 +471,7 @@ class AndroidRuntime:
                 raise InputUnconfirmed(f"安卓模拟器上的「{action}」没有确认完成（可能留下按住的触点），已停止所有输入；"
                                        "请检查模拟器后重新启动 MaaNikki。")
         # sent and confirmed (a refusal or an expiry returned or raised above)
-        self._record_confirm_elapsed(not_after, checked, send, movement)
+        self._record_confirm_elapsed(source_frame, checked, send, movement)
         if mistimed:
             raise GestureMistimed("安卓模拟器上的漂浮跳有一次按键没能按准时间，已提前抬起所有触点（设备确认已抬起）。")
         if cut_short:
@@ -482,15 +486,20 @@ class AndroidRuntime:
         return True
 
     @staticmethod
-    def _record_confirm_elapsed(not_after, checked, send, movement):
+    def _record_confirm_elapsed(source_frame, checked, send, movement):
         """For a tap or swipe confirmed on a fresh frame (pages.py, AndroidRuntime._touch_key; its not_after is the
-        confirming capture's request + CONFIRM_DEADLINE_S), the time from that request to the dispatch's last check
-        (``checked``), sent or expired, as "confirm.elapsed": the performance JSON's max_ms is the worst case against
-        the deadline. Movement inputs and gestures carry other deadlines and are not recorded."""
+        confirming frame's screencap dispatch + its limit), the confirming frame's age at the dispatch's last check
+        (``checked``), sent or expired, twice: "confirm.elapsed" from the screencap's dispatch (what the deadline
+        counts) and "confirm.elapsed_call" from the capture call (the pre-capture reads included, the old definition).
+        The performance JSON's max_ms is the worst case. Movement inputs and gestures carry other deadlines and are
+        not recorded; nor is a frame without a clock (android.device.FrameClock)."""
         if send is not None or movement:
             return
-        from android.actions import CONFIRM_DEADLINE_S
-        record("confirm.elapsed", CONFIRM_DEADLINE_S - (not_after - checked))
+        clock = device_input().clock_of(source_frame)
+        if clock is None:
+            return
+        record("confirm.elapsed", checked - clock.dispatched)
+        record("confirm.elapsed_call", checked - clock.requested)
 
     def gesture(self, gesture, *, source_frame, not_after):
         """Send a scripted multi-contact gesture (android.gesture: joystick steps, the bell press) decided on
@@ -639,8 +648,11 @@ class AndroidRuntime:
                 if self._stopped_now() or state.stop_requested():
                     return False
                 # The deciding frame's expiry, as for a tap (_dispatch_touch): the last check before the send.
-                if wall_time.monotonic() > not_after:
-                    raise DecisionExpired("安卓模拟器上的文字输入依据的截图已经超过了有效时间，没有输入；要在新截图上重新判断。")
+                checked = wall_time.monotonic()
+                if checked > not_after:
+                    late = DecisionExpired("安卓模拟器上的文字输入依据的截图已经超过了有效时间，没有输入；要在新截图上重新判断。")
+                    late.age = checked - frame_dispatched(source_frame)  # at this check (pages.Expiries)
+                    raise late
                 sent = True
                 state.sent_input()  # a gesture after this needs a frame captured after it
                 try:
@@ -698,6 +710,7 @@ class AndroidRuntime:
             raise UnsupportedInput(f"安卓模拟器上还不支持「{name}」这个游戏动作，任务已停止。")
         guard_taps = 0
         focus_change = None
+        expiries = pages.Expiries(actions.CONFIRM_DEADLINE_S)
 
         def sent_so_far():
             return f"已点过 {guard_taps} 次退出确认框的「取消」" if guard_taps else "没有发送任何输入"
@@ -739,13 +752,14 @@ class AndroidRuntime:
             # Right before sending: the same screen with the same thing in the same place on a fresh frame, which
             # the tap then carries, so a page that changed during the (long) search is not tapped (a shortcut: only
             # what its tap needs, actions.confirm_shortcut, without reading the screen again). The confirmation
-            # stands for CONFIRM_DEADLINE_S from that capture's request: past it at the dispatch's last check
-            # (under the input lock), nothing is sent and this decides again on new frames.
+            # stands for CONFIRM_DEADLINE_S from that capture's screencap dispatch (android.device.decision_deadline):
+            # past it at the dispatch's last check (under the input lock), nothing is sent and this decides again on
+            # new frames.
             started = wall_time.perf_counter()
-            not_after = wall_time.monotonic() + actions.CONFIRM_DEADLINE_S
             confirming = self._fresh_device_frame()
             if confirming is None:
                 return False
+            not_after = decision_deadline(confirming, actions.CONFIRM_DEADLINE_S)
             recognize_confirming = self._recognizer_on(confirming)
             target = actions.confirm_tap(plan, screen, recognize_confirming)
             # Both frames must still carry the current focus generation and epoch: a loss observed at any point
@@ -762,7 +776,8 @@ class AndroidRuntime:
             except ForegroundChanged as error:
                 focus_change = error  # cancelled before sending: decide again within the same limit
                 continue
-            except DecisionExpired:
+            except DecisionExpired as error:
+                expiries.note(error, confirming)
                 continue  # the confirmation outlived its deadline before sending: decide again on new frames
             finally:
                 if plan.key == "label":
@@ -773,6 +788,9 @@ class AndroidRuntime:
             self.pause(delay)  # the quit confirmation was cancelled: look again before the asked action
         if focus_change is not None and not guard_taps:
             raise focus_change
+        if expiries.ages and not guard_taps:
+            raise NavigationError(f"「{actions.ACTION_NAMES[name]}」：" + expiries.text(
+                self.TOUCH_KEY_ATTEMPTS, f"连续 {self.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上完成") + "，已停止。")
         raise NavigationError(f"「{actions.ACTION_NAMES[name]}」连续 {self.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上完成，"
                               f"{sent_so_far()}，已停止。")
 
@@ -845,8 +863,11 @@ class AndroidRuntime:
         raise UnsupportedInput("安卓模拟器上还不能按住按键（移动和摇杆在导航阶段实现），任务已停止。")
 
     def capture(self):
+        """A fresh focus-confirmed frame, marked with its clock (android.device.FrameClock): this call's start and the
+        moment its screencap command was issued; every decision deadline counts from the latter."""
+        requested = wall_time.monotonic()
         with measure("capture.call"):  # the whole capture: focus and touch reads, screencap, transfer, checks
-            return self._capture()
+            return self._capture(requested)
 
     def _sessionless_target(self):
         target = getattr(self, "_device_target", None)
@@ -906,8 +927,10 @@ class AndroidRuntime:
             require_game_frame(image)
         self._frame_validated = True
 
-    def _capture(self):
+    def _capture(self, requested=None):
         self.invalidate_frame()
+        if requested is None:
+            requested = wall_time.monotonic()
         if self.stopped:
             return None
         self.check_focus()
@@ -935,6 +958,10 @@ class AndroidRuntime:
                 touch = self._sessionless_target().touch_snapshot()
                 obs_gen = self.observation_generation()
                 with measure("capture"):
+                    # The frame's age starts here, after the pre-capture reads (focus, touch, the input lock) and
+                    # right before the screencap command is issued: every decision deadline taken from this frame
+                    # (android.device.decision_deadline) counts from this sample (the orchestrator, 2026-12-08).
+                    dispatched = wall_time.monotonic()
                     with measure("capture.post"):
                         result = self.controller.post_screencap()
                     # Drain the one native job even on Stop/focus exceptions;
@@ -984,7 +1011,8 @@ class AndroidRuntime:
                     return None
                 self.validate_frame(image)
                 marked = device_input().mark_if_unchanged(image, self._focus_generation, epoch, touch,
-                                                             inputs=inputs_sent, capture=capture_no)
+                                                             inputs=inputs_sent, capture=capture_no,
+                                                             clock=FrameClock(requested, dispatched))
             if not marked:
                 count("capture.discarded")
                 continue

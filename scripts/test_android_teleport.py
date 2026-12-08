@@ -18,6 +18,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -604,6 +605,8 @@ def patched(game, step=.25):
     stack.enter_context(patch("android.move.classify", side_effect=stub_classify))
     stack.enter_context(patch("android.paths.RESOURCE_ROOT", ROOT))
     stack.enter_context(patch("time.monotonic", side_effect=itertools.count(0, step).__next__))
+    # The fake frames carry no FrameClock: each is taken as dispatched when the capture returns (on the fake clock).
+    stack.enter_context(patch("android.device.frame_dispatched", side_effect=lambda frame: time.monotonic()))
     return stack
 
 
