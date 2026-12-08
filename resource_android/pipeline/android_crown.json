@@ -1,0 +1,46 @@
+{
+  "MaaNikki_Android_MenuCrown": {
+    "recognition": "OCR",
+    "roi": [
+      91,
+      176,
+      587,
+      395
+    ],
+    "expected": "^奇迹之冠$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_CrownMatchLabel": {
+    "recognition": "OCR",
+    "roi": [
+      120,
+      340,
+      480,
+      180
+    ],
+    "expected": "^奇迹之冠搭配赛$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_CrownSummitTab": {
+    "recognition": "OCR",
+    "roi": [
+      280,
+      0,
+      720,
+      80
+    ],
+    "expected": "^巅峰赛$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_CrownAwardEntry": {
+    "recognition": "OCR",
+    "roi": [
+      20,
+      480,
+      220,
+      170
+    ],
+    "expected": "^赛事嘉奖$",
+    "action": "DoNothing"
+  }
+}
