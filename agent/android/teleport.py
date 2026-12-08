@@ -49,9 +49,10 @@ import numpy as np
 from android import actions, pages
 from android.far_bar import CICIA_REGIONS
 
-# How old the frame confirming a tap may be (from its screencap's dispatch to submission) for the minimap tap and the
-# map page's inputs (Teleport.open_map and every Teleport.send: the region card, 地图切换 and its collapse, zoom, the drag,
-# the point's icon, 传送, the back arrow; the 星忆晶树 marker and its panel's ✕): the bound the reviews settled for a
+# How old the frame confirming a tap may be (from its screencap's dispatch to submission; the minimap tap alone from its
+# capture call, move.RuntimeIo.confirm_capture, risk 374) for the minimap tap and the map page's inputs
+# (Teleport.open_map and every Teleport.send: the region card, 地图切换 and its collapse, zoom, the drag, the point's icon,
+# 传送, the back arrow; the 星忆晶树 marker and its panel's ✕): the bound the reviews settled for a
 # tap's confirming frame, actions.CONFIRM_DEADLINE_S itself, not a number of its own (orchestrator 2026-12-05 22:58,
 # risk 285: these are taps on the open-world HUD and on pages, the class of the duck and shortcut taps). 1.2 s until
 # 22:15 (November's ~0.25 s night-time capture), then 1.6 s; on game 3.0 the minimap tap's confirming frame measured
@@ -730,7 +731,8 @@ def show(rt, text):
 @dataclass
 @dataclass(frozen=True)
 class Confirming:
-    """The minimap tap's confirming frame (Teleport.confirm_minimap): its screencap's dispatch and return times, the
+    """The minimap tap's confirming frame (Teleport.confirm_minimap): its capture call's start (the frame clock's one
+    exception, move.RuntimeIo.confirm_capture, risk 374) and return times, the
     frame, and whether its focus mark was still current."""
     at: float
     captured: float

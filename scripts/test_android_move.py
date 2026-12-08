@@ -1271,9 +1271,12 @@ class ReviewRound4Tests(unittest.TestCase):
         self.assertEqual(walk._not_after(obs, 1.0), 100.5 + move.MAX_DECISION_AGE_S)  # 102.1: valid at 102.0
         self.assertLess(102.0, walk._not_after(obs, 1.0))
         self.assertLess(walk._not_after(obs, 1.0), 102.2)  # expired at 102.2 (a clock from the call: 101.6)
-        with patch("android.device.device_input", return_value=state):  # the map tap's light confirmation too
+        # The one exception (risk 374): the minimap tap's light confirmation keeps its stopwatch from the capture call
+        # (102.0 here, before the 2 s capture), not its frame's dispatch (100.5), until teleport.confirm_minimap reads
+        # the quest bar's place for tap-prompt text on that frame.
+        with patch("android.device.device_input", return_value=state):
             at, captured, seen, _valid, _clear = move.RuntimeIo(rt, clock=clock).confirm_capture()
-        self.assertEqual((at, captured - at), (100.5, 3.5))
+        self.assertEqual((at, captured), (102.0, 104.0))
 
 
 

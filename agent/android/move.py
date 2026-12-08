@@ -3153,13 +3153,19 @@ class RuntimeIo:
         recognised: ``(at, captured, frame, valid, touch_clear)``; frame None when the capture returned no image,
         valid False when its focus mark is no longer current, touch_clear False when its touch reading shows a contact
         held or none readable."""
-        from android.device import device_input, frame_dispatched
+        from android.device import device_input
+        # THE ONE EXCEPTION to the frame clock (every other decision deadline counts from the frame's screencap
+        # dispatch, android.device.frame_dispatched; the orchestrator 2026-12-08): the minimap tap that opens the map
+        # (teleport.confirm_minimap -> open_map's MAP_INPUT_AGE_S) keeps its stopwatch from this capture call, as
+        # reviewed, because its confirming frame does not read the quest bar's place for tap-prompt text, so a longer
+        # gap between its two frames must not open up (Codex p8-clock-r1, finding 1; risk 374). It can go, to
+        # frame_dispatched(frame) after the capture, once teleport.confirm_minimap reads the quest bar's place for
+        # tap-prompt text on the confirming frame.
         at = self.clock()
         frame = self.rt._fresh_device_frame()
         captured = self.clock()
         if frame is None:
             return at, captured, None, False, False
-        at = frame_dispatched(frame)  # every decision age counts from the frame's screencap dispatch
         touch = device_input().touch_of(frame)
         return at, captured, frame, self.rt._frame_still_valid(frame), \
             touch is not None and getattr(touch, "state", None) == "none"
