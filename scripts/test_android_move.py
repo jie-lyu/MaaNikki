@@ -2483,13 +2483,14 @@ class HalfPushTests(unittest.TestCase):
     12-07 23:1x): hold 2.0 s, the magnitude interpolated between the measured points, at the ring; else refused."""
 
     def test_the_interpolation(self):
-        self.assertEqual(move.half_push_magnitude(2.96), 0.3)
-        self.assertEqual(move.half_push_magnitude(2.98), 0.3)
-        self.assertEqual(move.half_push_magnitude(5.21), 0.5)
-        self.assertAlmostEqual(move.half_push_magnitude(4.095), 0.4, places=3)
+        self.assertEqual(move.half_push_magnitude(2.96), 0.37)  # below the lowest point: its magnitude
+        self.assertEqual(move.half_push_magnitude(3.28), 0.37)
+        self.assertEqual(move.half_push_magnitude(4.85), 0.52)
+        self.assertAlmostEqual(move.half_push_magnitude(3.34), 0.376, places=3)  # route 2's short segment
+        self.assertAlmostEqual(move.half_push_magnitude(4.62), 0.498, places=3)  # route 3's
         self.assertIsNone(move.half_push_magnitude(2.95))
         self.assertIsNone(move.half_push_magnitude(6.31))
-        for magnitude in (0.3, 0.35, 0.45, 0.5, 0.6):
+        for magnitude in (0.37, 0.4, 0.45, 0.5, 0.6):
             self.assertAlmostEqual(move.half_push_magnitude(move.half_push_distance(magnitude)), magnitude, places=3)
 
     def test_float_push_picks_full_half_or_refuses(self):
@@ -2497,7 +2498,7 @@ class HalfPushTests(unittest.TestCase):
         hold, magnitude, predicted, why = move.float_push(3.34, 1.15)  # route 2's point 31
         self.assertEqual((hold, why), (2.0, None))
         self.assertAlmostEqual(predicted, 3.34, delta=0.01)
-        self.assertAlmostEqual(magnitude, 0.332, places=3)
+        self.assertAlmostEqual(magnitude, 0.376, places=3)
         hold, magnitude, predicted, why = move.float_push(2.5, 1.15)
         self.assertIsNone(hold)
         self.assertIn("推一半的漂浮只用在 2.96–6.3 单位", why)

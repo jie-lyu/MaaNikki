@@ -113,8 +113,8 @@ JUMP_TAP_S = 0.08
 # and then every REASSERT_BEAT_S until REASSERT_TAIL_S before the lift, so a move lost at any time is repaired within a
 # beat. A pair (its first move REASSERT_CLEAR_S before to its second REASSERT_CLEAR_S after) never comes near a
 # contact-1 step: a beat that would is left out at build time. The pair's moves are optional on the device: one that
-# cannot be posted within REASSERT_LATE_S of its time is skipped (with its partner), never sent late, and one posted
-# must be done by REASSERT_DONE_S after its time (inside the clearance), else the gesture ends as any late move does.
+# cannot be posted within REASSERT_LATE_S of its time is skipped (with its partner), never sent late; one posted has
+# an ordinary move's completion limit (a press after a slow one is judged by its own tolerance, as before).
 # Contact 0 stays down throughout, so the confirmation by one ACTION_UP (lift) is unchanged.
 REASSERT = True  # the product always re-asserts; tests that address a gesture's calls by index turn it off
 REASSERT_OFF_PX = 1
@@ -124,7 +124,6 @@ REASSERT_BEAT_S = 0.27
 REASSERT_TAIL_S = 0.1
 REASSERT_CLEAR_S = 0.05
 REASSERT_LATE_S = 0.02
-REASSERT_DONE_S = 0.045
 
 # The float's presses of the jump button, (down, up) after the first press, as upstream's Motion sends them
 # (agent/navigation/engine.py: JUMP_HOLD .3, JUMP_GAP .1, FLOAT_PRESS .08, AIR_JUMP_GAP .36): two presses enter the
@@ -498,8 +497,8 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
                 LAST_TIMINGS.append({"step": index, "kind": "move", "contact": 0, "due": round(step.at, 4),
                                      "skipped": True})
                 continue
-            submit_by = due + REASSERT_LATE_S
-            complete_by = ordinary_complete_by = min(complete_by, due + REASSERT_DONE_S)
+            submit_by = due + REASSERT_LATE_S  # completion keeps a move's ordinary limit (device 12-08 20:33: a
+            # tighter one turned a loaded host's slow move into a halted, unconfirmed walk step)
         # The first down follows the dispatch's own last checks at once (a stop seen here, before anything was
         # sent, would leave nothing for the device to confirm).
         stopped = _wait_until(due, submit_by, abort if index else None)

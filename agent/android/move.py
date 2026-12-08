@@ -218,9 +218,11 @@ CAMERA_SETTLE_S = 0.9  # SETTLE_S: with the 0.3 s end hold the yaw read final 0.
 # measured points HALF_PUSH_POINTS (walking lead 37, 12-07 16:xx, 2 s holds, three presses, at the ring (reach 1):
 # 0.3 -> 2.96/3.03/2.96 u, 0.5 -> 5.21 u clean (the 5.27 one had the NPC's badge in front), and the full push's model
 # at 2.0 s), only for segments in HALF_PUSH_RANGE; never past the ring (reach 1, as measured; over-travel at a half
-# magnitude would come near a full push). Flown before the S ramp and over-travel existed: re-measured in B2.
+# magnitude would come near a full push). Re-measured by walking lead 44 (12-08, screen-up, line 13, the joystick
+# crops showing the drawn knob): 0.37 -> 3.15/3.40 (knob as sent), and with the re-assertion pairs (gesture.REASSERT_*)
+# 0.52 -> 4.95/5.00/4.60/5.00/4.45/5.07 (knob as sent on every held frame); the means are the points.
 HALF_PUSH_HOLD_S = 2.0
-HALF_PUSH_POINTS = ((0.3, 2.98), (0.5, 5.21), (1.0, round(FLOAT_U_PER_S * 2.0 + FLOAT_OFFSET_U, 2)))
+HALF_PUSH_POINTS = ((0.37, 3.28), (0.52, 4.85), (1.0, round(FLOAT_U_PER_S * 2.0 + FLOAT_OFFSET_U, 2)))
 HALF_PUSH_RANGE = (2.96, 6.3)
 CAMERA_ALIGN_STOP = ("转了 {n} 次镜头，漂浮的方向在屏幕上仍偏离正上方 {off:.0f} 度（要在 {cone:.0f} 度以内），没有起跳，已停止")
 

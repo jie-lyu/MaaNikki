@@ -1612,18 +1612,21 @@ class ReassertTests(GestureTestCase):
         self.assertEqual(len(backs), len(opens))
         self.assertTrue(all(b == o + 1 for o, b in zip(opens, backs)))
 
-    def test_a_pair_move_done_late_ends_the_hold_with_everything_lifted(self):
+    def test_a_slow_pair_move_is_no_failure_of_a_walk_step(self):
+        # device 12-08 20:33: a re-assertion move done ~0.05 s late on a loaded host halted a walk step as unconfirmed
         rt = self.runtime()
         first_pair = g.RAMP_MOVES + 1  # call index of the first re-assertion move
-        self.controller.delay = {first_pair: g.REASSERT_DONE_S + .02}
+        self.controller.delay = {first_pair: .12}
         with android_run():
-            try:
-                g.float_step(rt, self.frame, 270, .52, 2.0, 3, not_after=LATER)
-            except Exception:  # the overrun's own outcome; what matters is below
-                pass
-        self.assertEqual(self.controller.held(), set())
-        self.assertLess(self.controller.calls[-1][0], .35)  # lifted before the first press
-        self.assertFalse(any(args[-1] == 1 and kind == "down" for _t, kind, args, _m, _l in self.controller.calls))
+            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, 1.3, not_after=LATER))
+        self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "confirmed")])
+        self.assertFalse(self.state.halted)
+        self.setUp()
+        rt = self.runtime()
+        self.controller.delay = {first_pair: g.OVERRUN_S + .05}  # past a move's ordinary limit: as any late move
+        with android_run(), self.assertRaises(device.InputUnconfirmed):
+            g.joystick_step(rt, self.frame, 270, 1, 1.3, not_after=LATER)
+        self.assertTrue(self.state.halted)  # an ordinary late move's outcome, unchanged
 
 
 class DispatchTests(unittest.TestCase):
