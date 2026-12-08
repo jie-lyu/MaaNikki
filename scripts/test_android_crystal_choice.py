@@ -191,9 +191,12 @@ class FakeTp:
         self.world = SimpleNamespace(residual=lambda frame, pose: np.zeros((720, 1280), np.float32))
         self.drags = []
 
-    def card(self):
+    def card(self, *, unknown_ok=False):
         self.log.append("card")
-        return self.cards.pop(0)
+        card = self.cards.pop(0)
+        if card.kind == "unknown" and not unknown_ok:
+            raise Stop("读不出地图卡片上今天是否已经召唤摇铃", [self.card_frame])
+        return card
 
     def leave(self, *a, **k):
         self.log.append("leave")
@@ -243,10 +246,17 @@ POSES = {"hub": Pose(cm.VIEWS[2][0], cm.VIEWS[2][1], .8, .6)}
 class FakeRun:
     def __init__(self, log, tp, at_hub=True, extras=0, attempt=None, lift_ago=4.5):
         self.log, self.map, self.at_hub, self.lift_ago = log, tp, at_hub, lift_ago
-        self.io = SimpleNamespace(observe=lambda: None)
+        self.screens = []  # what io.observe shows before the open world (the first press's cinematic)
+        self.io = SimpleNamespace(observe=self.observe)
         self.bell_lift = None
         self.record = SimpleNamespace(attempt=lambda day: attempt, extras=lambda day: extras + self.pressed)
         self.pressed = 0
+
+    def observe(self):
+        self.map.clock[0] += 0.5
+        kind = self.screens.pop(0) if self.screens else "hud"
+        self.log.append(("observe", kind))
+        return SimpleNamespace(kind=kind, frame=kind, reason=None)
 
     def identify_account(self):
         self.log.append("account")
@@ -266,6 +276,16 @@ class FakeRun:
 def hits_for(markers=(), edges=()):
     return [cm.Hit((x - 20, y - 20, 40, 40), .9, None, "marker") for x, y in markers] + \
         [cm.Hit((x - 20, y - 20, 40, 40), .9, .9, "edge") for x, y in edges]
+
+
+def _with_screens(screens):
+    """FakeRun.__init__ whose io shows ``screens`` (then the open world) after the first press."""
+    original = FakeRun.__init__
+
+    def init(self, *a, **k):
+        original(self, *a, **k)
+        self.screens = list(screens)
+    return init
 
 
 class ChooseTests(unittest.TestCase):
@@ -369,8 +389,57 @@ class ChooseTests(unittest.TestCase):
     def test_the_card_after_the_first_press_bounds_the_markers(self):
         cards = [Card("not_rung"), Card("rung", 4, ((3, 2), (30, 4), (100, 20)))]
         result, error, log, lines, tp = self.choose(cards, ["a"], {"a": hits_for([(500, 360), (700, 360)])})
+        self.assertIsInstance(error, Stop)  # the card read after the cinematic bounds the scan from its first frame
+        self.assertIn("比应有的多（最多 1 个）", str(error))
+
+    def test_the_first_press_waits_out_its_cinematic_and_scans_only_further_presses(self):
+        # device 12-08 18:25: the day's first press hides the HUD behind a cinematic; nothing is scanned after it
+        cards = [Card("not_rung"), Card("rung", 4, ((3, 1), (30, 4), (100, 20))), RUNG, RUNG, RUNG]
+        far = route((5000, 5000), (5010, 5000))
+        with patch.object(FakeRun, "__init__", _with_screens(["other"] * 5 + ["hud", "other"])):
+            result, error, log, lines, tp = self.choose(cards, [], {}, routes=[(2, far), (5, far)])
+        first = log.index(("ring", False))
+        extra = log.index(("ring", True))
+        between = log[first + 1:extra]
+        self.assertEqual([s for s in between if isinstance(s, tuple) and s[0] == "observe"][:9],  # two in a row
+                         [("observe", "other")] * 5 + [("observe", "hud"), ("observe", "other")]
+                         + [("observe", "hud")] * 2)
+        self.assertNotIn("zoom", between)
+        self.assertFalse([s for s in between if isinstance(s, tuple) and s[0] in ("drag", "ring")])
+        self.assertLess(between.index(("open_map", "starsea")), between.index("card"))
+        self.assertLess(between.index("card"), between.index("leave"))
+        kinds = [line["kind"] for line in lines]
+        self.assertLess(kinds.index("cinematic_over"), kinds.index("first_bell_map"))
+        self.assertNotIn("marker_frame", kinds[:kinds.index("first_bell_map") + 1])
+        self.assertEqual(next(line for line in lines if line["kind"] == "card_after")["counters"][0], [3, 1])
+
+    def test_a_cinematic_that_never_ends_stops_without_input(self):
+        with patch.object(FakeRun, "__init__", _with_screens(["other"] * 1000)):
+            result, error, log, lines, tp = self.choose([Card("not_rung")], [], {})
         self.assertIsInstance(error, Stop)
-        self.assertIn("比卡片上还没收集的", str(error))
+        self.assertIn("没有回来", str(error))
+        after = log[log.index(("ring", False)) + 1:]
+        self.assertEqual({s for s in after if not (isinstance(s, tuple) and s[0] == "observe")}, set())
+
+    def test_a_view_with_no_drag_is_not_served(self):
+        # device 12-08 18:30: a bell with no time for a drag marked its view served; the next bell went elsewhere
+        scripted = {k: hits_for(edges=[(1226, 343)]) for k in "abcdefghijklmnop"}
+        far = route((5000, 5000), (5010, 5000))
+        result, error, log, lines, tp = self.choose([RUNG] * 6, list("abcdefghijklmnop"), scripted, lift_ago=10.5,
+                                                    routes=[(5, far)])
+        self.assertEqual(tp.drags, [])
+        results = [line for line in lines if line["kind"] == "bell_result"]
+        self.assertEqual([line["view"] for line in results], [1] * len(results))
+        self.assertTrue(all(line["served"] == [] and line["next_view"] == 1 for line in results))
+
+    def test_an_unreadable_card_after_a_drag_keeps_the_count(self):
+        cards = [Card("rung", 4, ((3, 2), (30, 4), (100, 20))), Card("unknown"), Card("unknown"), Card("unknown")]
+        scripted = {k: hits_for(edges=[(1226, 343)]) for k in "abcdefgh"}
+        far = route((5000, 5000), (5010, 5000))
+        result, error, log, lines, tp = self.choose(cards, list("abcdefgh"), scripted, routes=[(5, far)])
+        self.assertIsNone(error)
+        after = [line for line in lines if line["kind"] == "card_after"]
+        self.assertEqual(after[0]["card"], "unknown")
 
     def test_already_three_souls_presses_nothing(self):
         result, error, log, lines, tp = self.choose([Card("rung", 30, ((3, 3), (30, 30), (100, 100)))], [], {})

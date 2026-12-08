@@ -1421,6 +1421,12 @@ class TeleportFlowTests(unittest.TestCase):
         with patched(game), self.assertRaises(Stop):
             teleporter(rt).card()
         self.assertEqual(game.taps, [])
+        # unknown_ok (crystal_scan's read after a drag, lead 42): the unreadable card comes back as "unknown"
+        game = Game(where="map", card=("12/30",))
+        rt = scripted_rt(game)
+        with patched(game):
+            self.assertEqual(teleporter(rt).card(unknown_ok=True).kind, "unknown")
+        self.assertEqual(game.taps, [])
 
     def test_the_card_day_comes_from_its_own_captures(self):
         # Route review round 3, finding 6: the day is bound to the card's captures, not to when it is used; a pair

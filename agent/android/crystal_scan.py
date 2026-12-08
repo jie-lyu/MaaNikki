@@ -25,8 +25,10 @@ goes to DATA_ROOT/logs/android/android_scan/<time>/scan.jsonl.
 scan=choose, session (c) (walking lead 41; the plan and decisions in «走路线：第三十六任»): the crystals task's whole route
 choice, no route walked. As (a), the card read first: 星之魄 3/3 ends here ("already", nothing pressed). Only at 无界枢纽
 (no teleport here either). Then bells under the bell rule, each followed at once by the map (android.crystal_markers):
-- the day's first press when the card read "not rung" (the ordinary first press, its own record and rules), every
-  later one a further press (Run.ring(extra=True): the card read "rung" with 星之魄 under 3 after the previous bell);
+- the day's first press when the card read "not rung" (the ordinary first press, its own record and rules): its
+  cinematic hides the HUD (device 12-08, lead 42), so no scan follows it: the open world waited for (cinematic), the
+  map's first frame logged for measurement only, the card read (星之魄 3/3 ends here), the map left; every scanning
+  press is a further press (Run.ring(extra=True): the card read "rung" with 星之魄 under 3 after the previous bell);
 - at most one bell per map view (crystal_markers.VIEWS: the view each bell's drags go toward, chosen from the edge
   indicators of its first frame, crystal_markers.steer; the view the map opens on is read on every bell), at most
   EXTRA_PER_RUN further presses a run and the record's EXTRA_PER_DAY a game day;
@@ -36,7 +38,9 @@ choice, no route walked. As (a), the card read first: 星之魄 3/3 ends here ("
   allows a drag and a frame after it, at most DRAGS_PER_BELL drags toward the bell's view (Teleport.send with the
   map flow's two-frame rule; both ends on blank terrain, clear of every star hit and of the card and controls,
   guarded by OCR); edge indicators and markers are never tapped;
-- after the markers faded the card read again (星之魄: how many markers are still out), then the outcome: all of them
+- a view counts as served only once a drag toward it went out (a bell with no time for a drag leaves it open);
+- after the markers faded the card read again (星之魄: how many markers are still out; unreadable after a drag: the
+  count read before is kept, the game day checked by the clock), then the outcome: all of them
   and a route within crystal_markers.SELECT_MAX ("selected"); fewer but at least two and a route ("partial",
   upstream's fallback); none while every route point was seen ("nothing"); else another bell toward a view not yet
   served, or "incomplete".
@@ -58,6 +62,10 @@ DRAGS_PER_BELL = 2
 CHOICE_LINE = "marker_frame"  # scan.jsonl kind of a counted map frame in scan=choose
 DRAG_DELAY_S = 0.5  # after a drag's lift before the next frame (Teleport.send's pause; the drag holds still 300 ms first)
 SOUL_TOTAL = 3  # 星之魄's n/3 on the rung card
+# The day's first press plays a cinematic with the HUD hidden (device 12-08 18:25, lead 42: 0.55 s after the lift a sky
+# of flying stars, no HUD; the HUD was back within a minute): waited through without input up to this long.
+CINEMATIC_WAIT_S = 90.0
+CINEMATIC_HUD_FRAMES = 2  # frames in a row read as the open world before the wait ends
 
 
 def souls(card):
@@ -133,6 +141,7 @@ class Scan:
         entry = self.run.map.open_map(map_id)
         if entry is None:
             return False
+        self.entry = entry
         self.note("map_entry", state=entry.state, frame=self.keep("entry", entry.frame))
         if entry.state == "map" and region_card(entry.recognize) == STARSEA:
             return True
@@ -247,6 +256,28 @@ class Scan:
                 return False
         return True
 
+    def cinematic(self) -> bool:
+        """After the day's first press: frames only, no input, until CINEMATIC_HUD_FRAMES in a row read as the open
+        world (move.MOVE_KINDS), at most CINEMATIC_WAIT_S; anything may show meanwhile (the cinematic, a timed
+        event), nothing is tapped. Stop with the last frame when the time is over; False when the run stopped."""
+        from android.move import MOVE_KINDS
+        from android.teleport import STEP, Stop
+        start, row, obs = time.monotonic(), 0, None
+        while not self.rt.stopped:
+            obs = self.run.io.observe()
+            if obs is None:
+                return False
+            row = row + 1 if obs.kind in MOVE_KINDS else 0
+            if row >= CINEMATIC_HUD_FRAMES:
+                self.note("cinematic_over", seconds=round(time.monotonic() - start, 3))
+                return True
+            if time.monotonic() - start >= CINEMATIC_WAIT_S:
+                raise Stop(f"今天第一次按铃之后 {CINEMATIC_WAIT_S:.0f} 秒大世界的界面没有回来，没有再操作",
+                           [getattr(obs, "frame", None)])
+            if not self.rt.pause(STEP):
+                return False
+        return False
+
     # -- scan=choose: the whole route choice --
 
     def choose(self) -> bool:
@@ -287,23 +318,20 @@ class Scan:
         self.choice = choice = cm.Choice(routes, remaining=None if first else SOUL_TOTAL - have)
         self.star, self.ring_tpl = cm.templates()
         self.watch()
-        extras, view = 0, None  # view: the one the next bell's drags go toward (the first bell's: from its first frame)
-        while True:
-            say(self.rt, "结晶选路：按铃（今天第一次）。" if first else "结晶选路：在无界枢纽多按一次铃（结晶任务的附加按铃，记在这个账号今天的记录里）。")
-            if not self.run.ring(hub, day, extra=not first):
+        if first:  # the day's first press: its cinematic hides everything (CINEMATIC_WAIT_S), so no scan after it;
+            # the card read once the open world is back, then the further presses scan (upstream: the bell task
+            # rings first, the crystals task's own presses come after it)
+            say(self.rt, "结晶选路：按铃（今天第一次）。")
+            if not self.run.ring(hub, day, extra=False):
                 return False
-            extras += 0 if first else 1
-            first = False
             self.lift = self.run.bell_lift
-            self.note("bell_lift", extras=extras)
-            if not self.starsea_map(STARSEA_MAP) or not self.run.map.zoom():
+            self.note("bell_lift", extras=0, first=True)
+            if not self.cinematic() or not self.starsea_map(STARSEA_MAP):
                 return False
-            if view is not None:
-                choice.served.add(view)
-            view = self.window(choice, view)
-            if self.rt.stopped:
-                return False
-            card = self.run.map.card()  # the markers have faded: the card's counters, read on two frames
+            # measurement only: what the map shows once the open world is back (not counted: no visibility window)
+            self.note("first_bell_map", frame=self.keep("first-bell-map", self.entry.frame),
+                      hits=[hit.log() for hit in cm.classify(self.entry.frame, self.star, self.ring_tpl)])
+            card = self.run.map.card()
             if card is None:
                 return False
             have = souls(card)
@@ -312,7 +340,46 @@ class Scan:
                 raise Stop("按铃之后地图卡片仍然没有读成「已召唤摇铃」", [self.run.map.card_frame])
             if self.run.map.card_day != day:
                 raise Stop("选路的途中过了每日 4 点重置，停下", [self.run.map.card_frame])
+            if have >= SOUL_TOTAL:
+                self.note("outcome", outcome=cm.ALREADY)
+                announce(self.rt, "结晶选路：星之魄已经 3/3，今天的结晶已收集，不再按铃、不选路线。")
+                return self.run.map.leave() is not None and not stopping(self.rt)
             choice.remaining = SOUL_TOTAL - have
+            if self.run.map.leave() is None:
+                return False
+            found = self.run.map.clean_hud("看是否在无界枢纽", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX), contact="bell")
+            if found is None:
+                return False
+            if not self.run.at_point(found[0], hub):
+                raise Stop("小地图上的位置不在无界枢纽附近，这次选路不传送、不按铃", [found[0].frame])
+        extras, view = 0, None  # view: the one the next bell's drags go toward (the first bell's: from its first frame)
+        while True:
+            say(self.rt, "结晶选路：在无界枢纽多按一次铃（结晶任务的附加按铃，记在这个账号今天的记录里）。")
+            if not self.run.ring(hub, day, extra=True):
+                return False
+            extras += 1
+            self.lift = self.run.bell_lift
+            self.note("bell_lift", extras=extras)
+            if not self.starsea_map(STARSEA_MAP) or not self.run.map.zoom():
+                return False
+            view = self.window(choice, view)  # a view counts as served once a drag toward it went out (window)
+            if self.rt.stopped:
+                return False
+            # the markers have faded: the card's counters on two frames; after a drag the map behind the card may
+            # add text (12-08 18:30, lead 42), so an unreadable card keeps the count read before (no press collects)
+            card = self.run.map.card(unknown_ok=True)
+            if card is None:
+                return False
+            have = souls(card)
+            self.note("card_after", card=card.kind, counters=[list(c) for c in card.counters])
+            if card.kind == "unknown":
+                cr.same_day(day, [self.run.map.card_frame])
+            elif have is None:
+                raise Stop("按铃之后地图卡片仍然没有读成「已召唤摇铃」", [self.run.map.card_frame])
+            elif self.run.map.card_day != day:
+                raise Stop("选路的途中过了每日 4 点重置，停下", [self.run.map.card_frame])
+            else:
+                choice.remaining = SOUL_TOTAL - have
             if len(choice.locations) > choice.remaining:
                 raise Stop(f"地图上认出的结晶标记（{len(choice.locations)} 个）比卡片上还没收集的（{choice.remaining} 个）多",
                            [self.run.map.card_frame])
@@ -392,7 +459,6 @@ class Scan:
                 view = cm.steer(pose, choice.edges, choice.served | choice.shown)
                 if view is None:
                     break
-                choice.served.add(view)
             if drags >= DRAGS_PER_BELL:
                 break
             cost = sorted(costs)[len(costs) // 2]
@@ -423,6 +489,7 @@ class Scan:
             if not tp.send("拖动地图找结晶标记", drag, action="Swipe", delay=DRAG_DELAY_S):
                 return None
             drags += 1
+            choice.served.add(view)  # only a drag that went out serves its view (12-08: one with no time did not)
             moves = ((end[0] - begin[0]) * DRAG_GAIN, (end[1] - begin[1]) * DRAG_GAIN)
             expected = Pose(pose.x - moves[0] * pose.scale, pose.y - moves[1] * pose.scale, pose.score, pose.second,
                             pose.scale)

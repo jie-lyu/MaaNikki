@@ -649,14 +649,25 @@ def prompt_clear(obs, centre, radius, *, contact=None) -> bool:
     move.CONTROL_CLEAR_PX of a target drawn as a disc of ``radius`` around ``centre`` (move.clear_of: the walker's
     rule for its own controls); with ``contact`` (the name of the gesture's control: "bell"), nothing readable there
     at all beyond the HUD's own text (move.fragments_clear over Verdict.fragments, as move.contacts_clear)."""
+    return not prompt_blockers(obs, centre, radius, contact=contact)
+
+
+def prompt_blockers(obs, centre, radius, *, contact=None) -> list:
+    """What makes prompt_clear refuse: ``[(kind, extent, text)]`` with kind "prompt", "label", "world" or "fragment"
+    (text "" where the source has none; digits masked), for the refusal's detail log (walking lead 42: a refusal
+    next to the minimap on 12-08 the saved frame did not reproduce offline)."""
+    import re
     from android.move import clear_of, fragments_clear, icon_reading
-    world = tuple(extent for extent, text in (((b[0], b[1], b[0] + b[2], b[1] + b[3]), t)
-                                              for t, b in getattr(obs, "world", ()) or ())
+    world = tuple((extent, text) for extent, text in (((b[0], b[1], b[0] + b[2], b[1] + b[3]), t)
+                                                      for t, b in getattr(obs, "world", ()) or ())
                   if not icon_reading(extent, text))  # the bell's own 「Q」 (Codex p7-float-u4-r1 finding 6)
-    if not all(clear_of(extent, centre, radius)
-               for extent in (*obs.prompts, *getattr(obs, "world_labels", ()), *world)):
-        return False
-    return contact is None or fragments_clear(getattr(obs, "fragments", ()), [(centre, radius)])
+    found = [(kind, tuple(extent), re.sub(r"[0-9]", "#", text)) for kind, extent, text in
+             (*(("prompt", e, "") for e in obs.prompts), *(("label", e, "") for e in getattr(obs, "world_labels", ())),
+              *(("world", e, t) for e, t in world)) if not clear_of(extent, centre, radius)]
+    if contact is not None:
+        found += [("fragment", tuple(extent), re.sub(r"[0-9]", "#", text)) for extent, text in
+                  getattr(obs, "fragments", ()) or () if not fragments_clear([(extent, text)], [(centre, radius)])]
+    return found
 
 
 def observation(look, verdict):
@@ -965,6 +976,7 @@ class Teleport:
                 burst = []
             verdict, reason, shape = judged
             if verdict == "ok" and not prompt_clear(obs, *disc, contact=contact):
+                self.rt.log(f"{what}：旁边的提示 {prompt_blockers(obs, *disc, contact=contact)}", detail=True)
                 raise Stop(f"要{what}时要点的地方旁边有交互提示，没有点", [obs.frame])
             if verdict == "ok":
                 return obs, shape
@@ -1071,6 +1083,7 @@ class Teleport:
             if second.kind not in MOVE_KINDS:
                 raise Stop(f"确认{what}时画面不是干净的大世界（{second.reason or '认不出的画面'}），没有点", [second.frame])
             if not prompt_clear(second, *disc, contact=contact):
+                self.rt.log(f"确认{what}：旁边的提示 {prompt_blockers(second, *disc, contact=contact)}", detail=True)
                 raise Stop(f"确认{what}时要点的地方旁边有交互提示，没有点", [second.frame])
             again = locate(second)
             if not actions._near(again, target):
@@ -1466,7 +1479,7 @@ class Teleport:
         say(self.rt, f"已传送到「{name}」。")
         return x, y
 
-    def card(self) -> Card | None:
+    def card(self, *, unknown_ok=False) -> Card | None:
         """The 星海 card read the same on two consecutive frames of the map (rung or not rung); a reading that flips
         between the two, or nothing positive within CARD_WAIT, stops with the frame. ``card_day``: the game day of
         that evidence, from the captures' own times (the clock before the first frame's capture was requested and
@@ -1495,6 +1508,8 @@ class Teleport:
                 return card
             last, last_before = card, before
             if time.monotonic() - start >= CARD_WAIT:
+                if unknown_ok and card.kind == "unknown":
+                    return card  # the caller keeps what it read before (crystal_scan's read after a drag)
                 raise Stop("读不出地图卡片上今天是否已经召唤摇铃（不是认得的未摇铃提示，也不是认得的已摇铃状态）", [frame])
             self.rt.pause(STEP)
         return None
