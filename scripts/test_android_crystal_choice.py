@@ -503,5 +503,84 @@ class ChooseTests(unittest.TestCase):
         self.assertFalse(crystal_scan.run(rt, "walk"))
 
 
+class CrystalWalkTests(unittest.TestCase):
+    """walk=N:M (android.crystal_walk, walking lead 44, the orchestrator's decision 4 of 12-08): route N's points
+    0..M with the walker's own rules, floats allowed only as the float plan admits; nothing else sent."""
+
+    def test_the_spec_is_a_route_and_a_last_point(self):
+        from android import crystal_walk as cw
+        self.assertEqual(cw.parse("2:12"), (2, 12))
+        self.assertEqual(cw.parse(" 2 : 12 "), (2, 12))
+        for bad in ("2", "0:3", "9:3", "2:0", "x:1", "2:12:1", "", None, "-2:3"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                cw.parse(bad)
+
+    def test_the_cut_keeps_points_0_to_m_and_refuses_what_the_float_plan_refuses(self):
+        from android import crystal_walk as cw
+        from navigation.models import NavigationError, load_route
+        route = load_route(RESOURCE, "xinghai_crystal_2")
+        goals = cw.goals_for(route, 12)
+        self.assertEqual(len(goals), 13)
+        self.assertEqual((goals[3].jump, goals[3].jump_mode), (True, "single"))
+        self.assertEqual((goals[12].jump, goals[12].jump_mode, goals[12].x, goals[12].y), (True, "float", 804.8, 1071.5))
+        self.assertEqual(len(cw.goals_for(route, 3)), 4)
+        with self.assertRaises(ValueError):
+            cw.goals_for(route, len(route.points))
+        with self.assertRaises(NavigationError):  # route 1's point 37: a 15.58 u float, beyond the 3.0 s bound
+            cw.goals_for(load_route(RESOURCE, "xinghai_crystal_1"), 37)
+
+    def run_walk(self, value, outcome="arrived"):
+        from android import crystal_walk as cw
+        from android.move import WalkResult
+        made = []
+
+        class FakeWalker:
+            def __init__(self, io, reader, **options):
+                made.append(options)
+
+            def walk(self, goals, hint, timeout, start_radius=None):
+                made[-1].update(goals=goals, hint=hint, timeout=timeout, start_radius=start_radius)
+                return WalkResult(outcome, "已到达" if outcome == "arrived" else "停下", (804.8, 1071.4))
+
+        logs, shown = [], []
+        rt = SimpleNamespace(stopped=False, log=lambda text, **k: logs.append(text))
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("android.paths.android_output_dir", lambda *parts: Path(folder)), \
+                patch("android.move.Walker", FakeWalker), patch("android.minimap.MinimapReader", lambda m: m), \
+                patch("android.walk_probe.DiagnosticIo", lambda rt, f: SimpleNamespace(folder=f, record=lambda *a: None)), \
+                patch.object(cw, "capture_after", lambda rt, io: 4), \
+                patch.object(cw, "announce", lambda rt, text: shown.append(text)), \
+                patch("android.device.android_user_stop", lambda: False):
+            ok = cw.run(rt, value)
+        return ok, made, logs, shown
+
+    def test_the_walk_goes_with_jumps_and_floats_from_point_0_and_reports(self):
+        ok, made, logs, shown = self.run_walk("2:12")
+        self.assertTrue(ok)
+        self.assertEqual(len(made), 1)
+        options = made[0]
+        self.assertEqual((options["allow_jump"], options["allow_float"], options["map_id"]), (True, True, "starsea"))
+        self.assertEqual(len(options["goals"]), 13)
+        self.assertEqual(options["hint"], (834.33, 1019.07))
+        self.assertEqual(options["start_radius"], 9)
+        self.assertIn("截图 4 张", shown[-1])
+        self.assertFalse(self.run_walk("2:12", outcome="stopped")[0])
+
+    def test_a_refused_cut_constructs_no_walker(self):
+        for value in ("1:40", "2:99", "2:x"):
+            with self.subTest(value=value):
+                ok, made, logs, shown = self.run_walk(value)
+                self.assertFalse(ok)
+                self.assertEqual(made, [])
+                self.assertTrue(any("没有执行" in text for text in logs))
+                self.assertEqual(shown, [])
+
+    def test_the_route_entry_dispatches_walk_alone(self):
+        rt = SimpleNamespace(stopped=False, log=lambda *a, **k: None)
+        with patch("android.crystal_walk.run", lambda rt, value: value == "2:12") as _run:
+            self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "2:12"}))
+            self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "2:12", "scan": "card"}))
+
+
 if __name__ == "__main__":
     unittest.main()

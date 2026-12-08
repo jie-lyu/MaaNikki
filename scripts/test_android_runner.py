@@ -175,6 +175,13 @@ class RunnerTests(unittest.TestCase):
         for mode in ("card", "bell", "choose"):
             scan = runner.dev_override(runner.CRYSTAL_ROUTE, {"scan": mode})[0][runner.CRYSTAL_ROUTE]
             self.assertEqual(scan["custom_action_param"], {"kind": "android_crystal_route", "scan": mode})
+        walk = runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": " 2:12 "})[0][runner.CRYSTAL_ROUTE]
+        self.assertEqual(walk["custom_action_param"], {"kind": "android_crystal_route", "walk": "2:12"})
+        for bad in ("2", "2:x", "2:12:1", "", "123:1"):
+            with self.subTest(walk=bad), self.assertRaises(runner.RunnerError):
+                runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": bad})
+        with self.assertRaises(runner.RunnerError):
+            runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": "2:12", "scan": "card"})
         for entry, chosen in ((runner.CRYSTAL_ROUTE, {"x": "1"}), (runner.CRYSTAL_ROUTE, {"look": " "}),
                               (runner.CRYSTAL_ROUTE, {"tree": "drain"}), (runner.CRYSTAL_ROUTE, {"scan": "route"}),
                               (runner.CRYSTAL_ROUTE, {"scan": "bell", "tree": "look"}),

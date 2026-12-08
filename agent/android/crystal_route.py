@@ -537,12 +537,15 @@ def same_day(day, frames=()) -> float:
 def run(rt, options: dict) -> bool:
     """The route; True when the walk arrived at the route's end, both counts were read and the final HUD confirmed.
     Android only (refused before anything else)."""
-    if set(options) - {"kind", "look", "tree", "scan"} or len({"look", "tree", "scan"} & set(options)) > 1:
+    if set(options) - {"kind", "look", "tree", "scan", "walk"} or len({"look", "tree", "scan", "walk"} & set(options)) > 1:
         rt.log("星海结晶路线没有可选参数，没有执行。")
         return False
     if "scan" in options:  # the dev-only crystal-marker sessions (android.crystal_scan): scan=card, bell or choose
         from android import crystal_scan
         return crystal_scan.run(rt, options["scan"]) and not rt.stopped
+    if "walk" in options:  # the dev-only partial walk of one route (android.crystal_walk): walk=N:M
+        from android import crystal_walk
+        return crystal_walk.run(rt, options["walk"]) and not rt.stopped
     if "tree" in options:  # the dev-only 星忆晶树 (android.crystal_tree): look or collect
         from android import crystal_tree
         return crystal_tree.run(rt, options["tree"]) and not rt.stopped
