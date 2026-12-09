@@ -4,8 +4,11 @@ orchestrator's narrow exception to the 共鸣 danger word (pages.resonance_shop_
 Offline, scripted frames only (no recognition)."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import itertools
+import json
 import os
+import tempfile
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -61,18 +64,55 @@ def card_rows(cards, offset):
     return rows, prices
 
 
+# The 共鸣水晶 商品详情 as the device read it (2026-12-10 03:58:09, count 1); {total} is the struck total and the total.
+DETAIL_ROWS = (("-60%", [248, 422, 57, 42]), ("共鸣水晶", [329, 395, 100, 29]), ("40100", [329, 446, 109, 31]),
+               ("本月限购5/5", [374, 161, 118, 24]), ("22日", [429, 187, 64, 24]), ("共鸣水晶", [517, 156, 125, 33]),
+               ("已拥有184", [520, 461, 89, 23]), ("可用于常驻共鸣。", [530, 217, 131, 18]), ("商品详情", [581, 96, 112, 33]),
+               ("合计", [742, 506, 84, 30]), ("确认", [789, 546, 71, 40]), ("{total}", [828, 506, 81, 28]))
+BLUE, PINK = (230, 150, 150), (170, 156, 229)
+
+
 class ResonanceGame(weekly.Game):
     """The scripted 商城 (game 3.0's column), the 共鸣商店 label read by RESONANCE_TAB and, as the shared forbidden
     words read it, as its own row (``own_row``: the text and place FORBIDDEN reads for it; None: not read there);
     ``forbidden`` rows besides. After the label's tap the shop shows 共鸣商店 selected (violet)."""
 
     def __init__(self, *, own_row=(RESONANCE, (0, 0, 0, 0)), selected_at_start=False, cards=GRID_CARDS,
-                 look=None, icons="blue", grid_end=800, **kwargs):
+                 look=None, icons="blue", grid_end=800, count=1, after_max=5, detail=None, detail_icons=BLUE,
+                 max_mark=True, **kwargs):
         super().__init__(opening="column", column_step=182, column_end=800, **kwargs)
         self.own_row, self.resonance_taps = own_row, 0
         self.selected = selected_at_start
         self.cards, self.look, self.icons, self.grid, self.grid_end = cards, look, icons, 0, grid_end
         self.quiet_taps, self.card_taps, self.grid_swipes = 0, [], 0
+        # the 商品详情: the count shown, the count after >|, a change to its rows, its icons' colour, >| matched
+        self.count, self.after_max, self.detail, self.detail_icons, self.max_mark = count, after_max, detail, \
+            detail_icons, max_mark
+        self.recorded, self.root = None, None
+
+    def detail_rows(self):
+        rows = [(text.format(total=f"{100 * self.count}{40 * self.count}"), list(box)) for text, box in DETAIL_ROWS]
+        return self.detail(rows) if self.detail else rows
+
+    def detail_frame(self):
+        frame = np.full((720, 1280, 3), 60, np.uint8)
+        frame[446:477, 336:356] = self.detail_icons  # the price's icon
+        frame[506:536, 804:824] = self.detail_icons  # the total's icon
+        return frame
+
+    def detail_recognize(self, node, override=None):
+        rows = self.detail_rows()
+        if node == shop.DETAIL_TEXT:
+            found = result(row(text, box) for text, box in rows)
+            found.all_results = [row(text, box) for text, box in rows]
+            return found
+        if node == exchange.COUNT:
+            return result([row(str(self.count), [395, 515, 100, 40])])
+        if node == exchange.MAX_MARK:
+            return result([row("", list(exchange.MAX_BOX))]) if self.max_mark else MISS
+        if node == pages.FORBIDDEN:
+            return result(row(text, box) for text, box in rows if "共鸣" in text)
+        return MISS
 
     def tab(self):
         """Which sub-tab shows: "surge" right after 共鸣商店 opens, "quiet" after its tap (``look`` overrides)."""
@@ -141,13 +181,27 @@ class ResonanceGame(weekly.Game):
         if self.where in ("resonance", "quiet"):
             return SHOP, self.page_frame(), self.recognize
         if self.where == "detail":
-            return weekly.unknown_frame({actions.MODAL_CLOSE: result([row("", [929, 177, 36, 36])])})
+            return Screen("unknown", reason="认不出当前画面"), self.detail_frame(), self.detail_recognize
+        if self.where == "after":
+            return weekly.unknown_frame()
         if self.where == "column":
             selected = RESONANCE if self.selected else None
             return SHOP, weekly.column_frame(self.column, selected=selected), self.recognize
         return super().screen_now(rt)
 
     def action(self, name, source_frame=None, **fields):
+        if name == "Click" and self.where == "detail":
+            target = list(fields.get("target"))[:2]
+            fields.pop("_not_after")
+            if target == list(exchange.MAX_POINT):
+                self.touches.append("max")
+                self.count = self.after_max
+                return True
+            assert target == [824, 566], target  # 「确认」's centre as read
+            self.touches.append("confirm")
+            self.recorded = pending(self.root)
+            self.where = "after"
+            return True
         if name == "Click" and self.where == "column" and fields.get("target") == self.resonance_box():
             fields.pop("_not_after")
             self.touches.append("resonance")
@@ -180,9 +234,28 @@ class ResonanceGame(weekly.Game):
         return super().action(name, source_frame, **fields)
 
 
-def play(game, spend=False):
+def pending(root):
+    files = list(Path(root).rglob(exchange.PENDING_NAME)) if root else []
+    return set(json.loads(files[0].read_text(encoding="utf-8"))["pending"]) if files else set()
+
+
+def write_pending(root, names, sent_at):
     from android import account
-    told = account.Binding("0123456789abcdef", np.zeros((1, 1, 3), np.uint8))
+    path = account.record_path(root, weekly.ACCOUNT_KEY, exchange.PENDING_NAME)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account", "account": weekly.ACCOUNT_KEY,
+                                "pending": {name: {"sent_at": sent_at} for name in names}}), encoding="utf-8")
+
+
+def play(game, spend=False, root=None, keys=(), sent_at=None):
+    if root is None:
+        with tempfile.TemporaryDirectory() as tmp:
+            return play(game, spend, Path(tmp), keys, sent_at)
+    if keys:
+        write_pending(root, keys, sent_at or datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    game.root = root
+    from android import account
+    told = account.Binding(weekly.ACCOUNT_KEY, np.zeros((1, 1, 3), np.uint8))
     rt = SimpleNamespace(stopped=False, logs=[], key=Mock(side_effect=AssertionError("no named action")),
                          _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
                          diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.action)
@@ -202,8 +275,14 @@ def play(game, spend=False):
             patch.object(actions, "confirm_shortcut", side_effect=weekly.confirm_shortcut), \
             patch.object(shop, "keep_frame"), \
             patch.object(exchange.options, "switch_on", side_effect=lambda rt, node: spend), \
+            patch.object(exchange, "data_root", return_value=root), \
+            patch.object(exchange.claim_records, "sent_inputs", side_effect=lambda: len(game.touches) + game.shortcuts), \
+            patch.object(exchange, "end_run") as ended, \
+            patch.object(account.Binding, "valid", return_value=True), \
             patch("time.monotonic", side_effect=itertools.count(0, .25).__next__):
         outcome = exchange.run(rt)
+        rt.ended = ended.call_count
+        rt.left = pending(root)
     return outcome, rt
 
 
@@ -276,15 +355,93 @@ class QuietPageTests(unittest.TestCase):
         self.assertTrue(ok, rt.logs)
         self.assertTrue(any("没有看到「启示水晶」" in line for line in rt.logs), rt.logs)
 
-    def test_switch_on_opens_the_first_open_card_on_the_first_screen_then_stops_by_design(self):
+    def test_switch_on_exchanges_the_first_open_card_at_the_maximum_once_then_stops_by_design(self):
         game = ResonanceGame()
         ok, rt = play(game, spend=True)
         self.assertFalse(ok)
         self.assertEqual(game.card_taps, ["共鸣水晶"])
         self.assertEqual(game.grid_swipes, 0)
-        self.assertEqual(game.touches[-1], "card")
+        self.assertEqual(game.touches[-3:], ["card", "max", "confirm"])
+        self.assertEqual(game.recorded, {"共鸣水晶"})  # written before the 确认
+        self.assertEqual(rt.left, {"共鸣水晶"})  # kept: what follows has never been seen
         self.assertEqual(len(stops(rt)), exchange.SURVEY_FRAMES)
-        self.assertIn("商品详情在手机上还没有拟合过", rt.logs[-1])
+        self.assertGreaterEqual(rt.ended, 1)
+        self.assertIn("点了一次「确认」（共鸣水晶 5 个，共 200 静谧水滴）", rt.logs[-1])
+
+    def test_a_count_already_at_the_limit_left_is_confirmed_without_the_max_tap(self):
+        game = ResonanceGame(count=5)
+        play(game, spend=True)
+        self.assertEqual(game.touches[-2:], ["card", "confirm"])
+
+    def test_a_crystal_recorded_this_month_is_not_opened_again(self):
+        game = ResonanceGame()
+        ok, rt = play(game, spend=True, keys=("共鸣水晶",))
+        self.assertNotIn("共鸣水晶", game.card_taps)
+        self.assertNotIn("confirm", game.touches)
+        self.assertTrue(any("这个月已经点过一次「共鸣水晶」的「确认」" in line for line in rt.logs), rt.logs)
+
+    def test_a_record_of_an_earlier_month_is_cleared(self):
+        game = ResonanceGame()
+        old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat(timespec="seconds")
+        play(game, spend=True, keys=("共鸣水晶",), sent_at=old)
+        self.assertEqual(game.touches[-1], "confirm")
+
+    def test_a_detail_that_does_not_read_as_the_card_is_never_confirmed(self):
+        def replace(old, new):
+            return lambda rows: [(new, box) if text == old else (text, box) for text, box in rows]
+
+        def add(text, box):
+            return lambda rows: [*rows, (text, box)]
+        cases = {
+            "the price disagrees with the card": {"detail": replace("40100", "50100")},
+            "the limit disagrees with the card": {"detail": replace("本月限购5/5", "本月限购4/5")},
+            "another name": {"detail": lambda rows: [("启示水晶" if t == "共鸣水晶" and b[0] > 480 else t, b)
+                                                     for t, b in rows]},
+            "a 澎湃浪花 word in the dialog": {"detail": add("澎湃浪花", [600, 300, 80, 24])},
+            "a diamond price": {"detail": add("钻石", [600, 300, 60, 24])},
+            "pink icons": {"detail_icons": PINK},
+            "no 确认 at its place": {"detail": lambda rows: [(t, [b[0], b[1] + 40, b[2], b[3]] if t == "确认" else b)
+                                                           for t, b in rows]},
+            "a second 合计": {"detail": add("合计", [742, 560, 84, 30])},
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(case=name):
+                game = ResonanceGame(**kwargs)
+                ok, rt = play(game, spend=True)
+                self.assertFalse(ok)
+                self.assertEqual(game.card_taps, ["共鸣水晶"])
+                self.assertNotIn("max", game.touches)
+                self.assertNotIn("confirm", game.touches)
+                self.assertEqual(rt.left, set())
+                self.assertEqual(rt.ended, 0)
+
+    def test_a_count_or_total_after_max_that_is_not_the_limit_left_times_the_price_is_never_confirmed(self):
+        cases = {
+            "the count stops at 4": {"after_max": 4},
+            "a total that is not count x price": {"detail": lambda rows: [
+                ("500240" if t == "500200" else t, b) for t, b in rows]},
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(case=name):
+                game = ResonanceGame(**kwargs)
+                ok, rt = play(game, spend=True)
+                self.assertFalse(ok)
+                self.assertIn("max", game.touches)
+                self.assertNotIn("confirm", game.touches)
+                self.assertEqual(rt.left, set())
+
+    def test_no_max_mark_in_place_sends_nothing_on_the_dialog(self):
+        game = ResonanceGame(max_mark=False)
+        ok, rt = play(game, spend=True)
+        self.assertFalse(ok)
+        self.assertNotIn("max", game.touches)
+        self.assertNotIn("confirm", game.touches)
+
+    def test_read_total(self):
+        self.assertEqual(exchange.read_total("10040", "60"), 40)
+        self.assertEqual(exchange.read_total("500200", "60"), 200)
+        self.assertIsNone(exchange.read_total("40100", "60"))
+        self.assertEqual(exchange.read_total("200", None), 200)
 
     def test_nothing_is_tapped_past_the_tab_unless_quiet_is_positively_selected(self):
         for look in ("surge", "unreadable"):
@@ -299,14 +456,17 @@ class QuietPageTests(unittest.TestCase):
                 self.assertEqual(game.grid_swipes, 0)
 
     def test_a_pink_currency_or_a_price_that_disagrees_with_its_badge_opens_nothing(self):
-        for name, kwargs in (("pink icons", {"icons": "pink"}),
-                             ("bad split", {"cards": (("共鸣水晶", 0, 0, "50100", "-60%"),) + GRID_CARDS[1:]})):
+        # pink icons: the page never counts as 静谧水滴兑换 (quiet_grid), so it stops before reading any card
+        for name, kwargs, why in (("pink icons", {"icons": "pink"}, "没有停在预期的地方"),
+                                  ("bad split", {"cards": (("共鸣水晶", 0, 0, "50100", "-60%"),) + GRID_CARDS[1:]},
+                                   "读不全")):
             with self.subTest(case=name):
                 game = ResonanceGame(**kwargs)
                 ok, rt = play(game, spend=True)
                 self.assertFalse(ok)
                 self.assertEqual(game.card_taps, [])
-                self.assertIn("读不全", rt.logs[-1])
+                self.assertEqual(game.grid_swipes, 0)
+                self.assertIn(why, rt.logs[-1])
 
     def test_read_price(self):
         self.assertEqual(exchange.read_price("40100", "60"), 40)
@@ -315,6 +475,29 @@ class QuietPageTests(unittest.TestCase):
         self.assertIsNone(exchange.read_price("40", "60"))
         self.assertIsNone(exchange.read_price("4O", None))
         self.assertEqual(exchange.read_price("20", None), 20)
+
+
+class DetailTextTests(unittest.TestCase):
+    """detail_text on one scripted frame of the 共鸣水晶 dialog (the rows as the device read them)."""
+    card = exchange.Card("共鸣水晶", (370, 242, 85, 26), (5, 5), 40, True)
+    screen = Screen("unknown", reason="认不出当前画面")
+
+    def read(self, **kwargs):
+        game = ResonanceGame(**kwargs)
+        return exchange.detail_text(self.screen, game.detail_recognize, self.card)
+
+    def test_the_device_reading_reads(self):
+        detail = self.read()
+        self.assertEqual((detail.count, detail.total, detail.confirm), (1, 40, (789, 546, 71, 40)))
+
+    def test_a_total_that_is_not_count_times_price_does_not_read(self):
+        self.assertIsNone(self.read(detail=lambda rows: [("10050" if t == "10040" else t, b) for t, b in rows]))
+        self.assertIsNone(self.read(count=2, detail=lambda rows: [("10040" if t == "20080" else t, b) for t, b in rows]))
+        self.assertIsNotNone(self.read(count=2))  # 「20080」: 200 struck, 80 = 2 x 40
+
+    def test_a_confirm_off_its_place_does_not_read(self):
+        self.assertIsNone(self.read(detail=lambda rows: [(t, [b[0] + 20, b[1], b[2], b[3]] if t == "确认" else b)
+                                                         for t, b in rows]))
 
 
 class ExceptionTests(unittest.TestCase):

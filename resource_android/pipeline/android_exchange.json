@@ -31,5 +31,28 @@
     ],
     "expected": "^(共鸣水晶|启示水晶)$",
     "action": "DoNothing"
+  },
+  "MaaNikki_Android_ExchangeMax": {
+    "recognition": "TemplateMatch",
+    "template": "android/exchange_max.png",
+    "roi": [
+      540,
+      500,
+      75,
+      70
+    ],
+    "threshold": 0.9,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_ExchangeCount": {
+    "recognition": "OCR",
+    "roi": [
+      395,
+      515,
+      100,
+      40
+    ],
+    "expected": "^\\d{1,2}$",
+    "action": "DoNothing"
   }
 }

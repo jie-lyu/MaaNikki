@@ -259,6 +259,14 @@ class Stop(Exception):
         self.detail = f"{reason}（读到 {read}）" if read else reason
 
 
+class LabelReached(Exception):
+    """swipe_column: the tab's label read in reach on a swipe frame of the unchanged column; nothing was sent."""
+
+    def __init__(self, frame, recognize):
+        super().__init__("label reached")
+        self.frame, self.recognize = frame, recognize
+
+
 @dataclass(frozen=True)
 class Card:
     """One free gift's card read on one frame. state: "sold_out", "claimable", "unknown" (counter unreadable and no
@@ -851,6 +859,11 @@ def swipe_column(rt, frame, recognize, number, state, tab=GIFTS_TAB, task="每�
                 and column_points_clear(frame, recognize, begin, end))
 
     def label_flicker(screen, frame, recognize):
+        if pages.is_exactly(screen, TITLE) and column_diff(reference, frame) < UNCHANGED_DIFF \
+                and tab_state(frame, recognize, tab) == "unselected" and tab_reachable(gifts_tab(recognize, tab)):
+            # The label read in reach on a swipe frame of the same column (it was not read, or read lower, on the
+            # frame the stroke was decided on; device 2026-12-10 03:49): no stroke, the caller taps it.
+            raise LabelReached(frame, recognize)
         # A refusing swipe frame of the 商城 page showing the column in the same place as the frame the stroke was
         # decided on, the label in the state it was decided on (or, from "below", not read: OCR flicker): not settled
         # yet, decided again on fresh frames within UNREAD_WAIT (every check runs again there). A drifting sparkle
@@ -858,8 +871,12 @@ def swipe_column(rt, frame, recognize, number, state, tab=GIFTS_TAB, task="每�
         # nothing sent); a column that moved, another tab state or another screen still stops at once.
         return (pages.is_exactly(screen, TITLE) and column_diff(reference, frame) < UNCHANGED_DIFF
                 and (column_state(frame, recognize, tab) == state or label_unread(screen, frame, recognize, tab)))
-    if not swipe(rt, begin, end, COLUMN_SWIPE_MS, same_column, label_flicker):
-        return None
+    try:
+        if not swipe(rt, begin, end, COLUMN_SWIPE_MS, same_column, label_flicker):
+            return None
+    except LabelReached as reached:
+        rt.log(f"{task}：商城左栏没有滑：「{TAB_NAMES[tab]}」已经在可以点的地方。")
+        return reached.frame, reached.recognize, False
     frame, recognize = watch(rt, "滑动商城左栏", SHOP_VIEWS, seconds=SETTLE_SECONDS, settle=column_diff, tab=tab)
     if frame is None:
         return None
