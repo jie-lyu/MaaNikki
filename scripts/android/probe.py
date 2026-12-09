@@ -1612,66 +1612,32 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     return None, None
 
 
-# The 星绘图册 page as it opened on 12-10 06:41 and 07:09: 首页推荐 (left column) and 绘色橱窗 (top) selected, gold
-# shares 0.48 and 0.83 of LIKE_TABS' boxes, the other four tabs 0.00; 「剩余投票次数：52」 top right; the first card's
-# like count left of its thumb. The node only places the thumb (lookbook_like.png, threshold 0.6 in a roi of the first
-# card's slot: 1.0 and 0.83 on the two frames); whether it is a thumb not liked yet is lookbook.thumb_unliked's (the
-# translucent glyph's shape and veil, independent of the photo under it), the node's box within LIKE_AGREE of its box.
+# D, the 星绘图册 like: the task's own rule (agent/android/lookbook.py): lookbook.view_refusal on each tap frame
+# (星绘图册 as it opens, the votes and the first card's count read once, no layer or dialog) with the first card's
+# thumb not liked yet (a red thumb is never tapped: that would take the like back), and the node's box on the judged
+# glyph within lookbook.NODE_AGREE. The votes and the count must also read the same on both tap frames (PageTap).
 LOOKBOOK_LIKE = "MaaNikki_Android_LookbookLike"
-LIKE_TITLE = "星绘图册"
-LIKE_TABS = {"首页推荐": (8, 100, 120, 105), "绘色橱窗": (180, 72, 225, 42)}
-LIKE_OTHER_TABS = {"好友分享": (8, 215, 120, 85), "个人收藏": (8, 325, 120, 85), "我的作品": (8, 435, 120, 85),
-                   "流光相簿": (410, 72, 225, 42)}
-LIKE_SELECTED, LIKE_OFF = .3, .05
-LIKE_AGREE = 3  # px the node's box and lookbook.thumb_unliked's may differ
-LIKE_COUNT_PLACE = [405, 128, 90, 42]  # the card's count row must lie inside (read [425,139,60,24]: into the thumb)
-LIKE_VOTES = re.compile(r"^剩余投票次数[:：]?(\d{1,4})$")
-
-
-def like_gold(image, box) -> float:
-    import cv2
-    x, y, w, h = box
-    hsv = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
-    return float(((hsv[..., 0] >= 10) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 60) & (hsv[..., 2] >= 120)).mean())
 
 
 def like_check(screen, image, recognize, target) -> tuple[str | None, str | None]:
-    """The like thumb's rule on one frame: the page titled exactly 星绘图册 with 首页推荐 and 绘色橱窗 selected (and no
-    other tab), the first card's thumb not liked yet (lookbook.thumb_unliked) where the node found it, 「剩余投票次数：N」
-    read once with N >= 1, one count row left of the thumb,
-    no reward layer and no dialog button anywhere."""
-    m = _android()
-    if not m.pages.is_exactly(screen, LIKE_TITLE):
-        return "the page is not titled exactly 星绘图册", None
-    if image is None or any(like_gold(image, box) < LIKE_SELECTED for box in LIKE_TABS.values()) \
-            or any(like_gold(image, box) > LIKE_OFF for box in LIKE_OTHER_TABS.values()):
-        return "首页推荐 and 绘色橱窗 are not the selected tabs (or the frame is missing)", None
+    """The like thumb's rule on one frame (see LOOKBOOK_LIKE); fixed reasons only."""
     from android import lookbook
-    thumb, why = lookbook.thumb_unliked(image)
-    if thumb is None:
-        return f"the first card's thumb is not a thumb not liked yet: {why}", None
-    if target is None or any(abs(a - b) > LIKE_AGREE for a, b in zip(list(target)[:2], thumb[:2])):
+    view, why = lookbook.view_refusal(screen, image, recognize)
+    if view is None:
+        return why, None
+    if view.thumb != lookbook.UNLIKED:
+        return "第一张卡已经点过赞（红色拇指），不点", None
+    thumb, _why = lookbook.thumb_unliked(image)
+    if target is None or thumb is None \
+            or any(abs(a - b) > lookbook.NODE_AGREE for a, b in zip(list(target)[:2], thumb[:2])):
         return "the thumb found is not the first card's", None
-    if m.dig.layer_evidence(recognize):
-        return "a reward layer is read on the frame (or its check could not run)", None
-    rows = frame_rows(recognize)
-    if not rows:
-        return "the whole-frame text check could not run or read nothing", None
-    if any(DIALOG_BUTTON.match(text) for text, _box in rows):
-        return "a dialog's button is read on the frame (a dialog is open)", None
-    votes, counts = like_numbers(rows)
-    if len(votes) != 1 or votes[0] < 1:
-        return "the votes left are not read once as at least 1", None
-    if len(counts) != 1:
-        return "the first card's like count is not read once beside the thumb", None
     return None, None
 
 
 def like_numbers(rows) -> tuple[list[int], list[int]]:
-    """``(votes, counts)`` read on a frame's rows: every 「剩余投票次数：N」 and every number in LIKE_COUNT_PLACE."""
-    votes = [LIKE_VOTES.match(text) for text, _box in rows]
-    counts = [int(text) for text, box in rows if re.fullmatch(r"\d{1,6}", text) and _inside(list(box), LIKE_COUNT_PLACE)]
-    return [int(v.group(1)) for v in votes if v], counts
+    """``(votes, counts)`` read on a frame's rows (lookbook.numbers)."""
+    from android import lookbook
+    return lookbook.numbers(rows)
 
 
 def resonance_check(screen, target) -> tuple[str | None, str | None]:

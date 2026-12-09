@@ -17,11 +17,31 @@ Fitted on the two saved frames (12-10 06:41 and 07:09), every card's thumb on th
 lies across a photo's edge, shape 0.74), no other place of either frame passes (best other shapes 0.74-0.77 with a
 darkening of 0.73-0.99 or a spread of 0.08-0.35); cards still fading in (darkening 0.83-0.87) are refused; over 31
 frames of other pages (camera, exchange, menu, HUD) no place passes (four passed the first three, not the parts).
-The liked look has never been seen (NEVER SEEN: the first like is its survey).
+
+The liked look, ``thumb_red`` (seen once: the first like, 12-10 07:26, the probe's guarded tap): the thumb turns a
+solid salmon red (BGR ~105/101/239) and the card gets a cream selection frame, which lifts it a few px (the count row
+from y 139 to 127). The red is found as pixels of red hue, saturation >= RED_S and value >= RED_V in RED_REGION: the
+palm (18 x 22 px, 276 px, fill 0.70) and, left of it, the cuff bar (3 x 13 px, 37 px) as two components; the
+not-yet-liked thumbs and their photos on the four 12-10 frames have no such pixel in RED_REGION.
+
+The task step, ``like`` (星海拾光's switch options.XINGHAI_LIKE, off by default; the orchestrator's bounds of 12-10):
+HUD -> the duck -> 美鸭梨 -> 「星绘图册」 (MENU_LOOKBOOK) -> 星绘图册 as it opens, read the same on two frames
+(page_view: titled exactly so, 首页推荐 and 绘色橱窗 the selected tabs and no other, no reward layer, no dialog button,
+「剩余投票次数：N」 read once (any N: a tripwire, the like costs no vote), the first card's count read once beside its
+thumb, the thumb not liked yet (thumb_unliked and not thumb_red) or liked (thumb_red)). A liked first card is
+reported and nothing is tapped (a second tap would take the like back), no other card is tried. Otherwise the record
+(once per game day per account, LikeRecord) is written, then one tap on the thumb (pages.tap_on_page, no retry; the
+same view on both tap frames). Success, on two settled frames after it: the votes the same, the count up by exactly
+1, the thumb red. Anything else is the designed stop: its frames saved, nothing tapped but the page's own back arrow
+when 星绘图册 is still recognised, and the run ends (end_run). Back on the HUD by the back arrows (pages.to_hud).
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
+
+from android import actions, claim_records, pages
 
 # The glyph's box on the 1280x720 frame (32 x 30, the template lookbook_like.png's own pixels, '#' the glyph), its
 # top-left at (463, 134) on the first card on both frames; the empty rows and columns hold the ring around it.
@@ -149,3 +169,346 @@ def thumb_unliked(frame):
     look = thumb_look(frame)
     refusal = thumb_refusal(look)
     return (look["box"], None) if refusal is None else (None, refusal)
+
+
+# ---- the liked look (seen once, 12-10 07:26) ----
+
+RED_REGION = (440, 108, 90, 70)  # the first card's corner, the selection frame's lift included
+RED_HUE, RED_S, RED_V = 8, 120, 150  # hue within 8 of red (OpenCV's 0-180), saturation and value at least
+PALM_W, PALM_H, PALM_AREA, PALM_FILL = (14, 24), (17, 27), (180, 420), (.55, .85)  # seen 18, 22, 276, 0.70
+CUFF_AREA, CUFF_H, CUFF_W_MAX, CUFF_GAP = (15, 80), (8, 20), 6, 6  # seen 37 px, 13 tall, 3 wide, 2 px left of the palm
+RED_STRAY_MAX = 20  # red pixels in RED_REGION besides the palm and the cuff (seen 0)
+
+
+def red_mask(frame, region=RED_REGION):
+    import cv2
+    x, y, w, h = region
+    hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
+    hue = hsv[..., 0]
+    return (((hue <= RED_HUE) | (hue >= 180 - RED_HUE)) & (hsv[..., 1] >= RED_S) & (hsv[..., 2] >= RED_V)).astype(
+        np.uint8)
+
+
+def thumb_red(frame):
+    """``(box, refusal)``: the first card's thumb in the liked look (the palm's box on the frame), or (None, why not)."""
+    import cv2
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[0] < 200 or frame.shape[1] < 560:
+        return None, "the frame is missing"
+    mask = red_mask(frame)
+    count, _labels, stats, _centres = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    parts = sorted((tuple(int(v) for v in row) for row in stats[1:]), key=lambda row: -row[4])
+    if not parts:
+        return None, "no red in the first card's corner"
+    px, py, pw, ph, parea = parts[0]
+    if not (PALM_W[0] <= pw <= PALM_W[1] and PALM_H[0] <= ph <= PALM_H[1] and PALM_AREA[0] <= parea <= PALM_AREA[1]
+            and PALM_FILL[0] <= parea / (pw * ph) <= PALM_FILL[1]):
+        return None, f"the red is not a thumb's palm ({pw}x{ph}, {parea} px)"
+    cuffs = [row for row in parts[1:] if CUFF_AREA[0] <= row[4] <= CUFF_AREA[1] and CUFF_H[0] <= row[3] <= CUFF_H[1]
+             and row[2] <= CUFF_W_MAX and px - CUFF_GAP <= row[0] + row[2] <= px
+             and abs((row[1] + row[3]) - (py + ph)) <= 4]
+    if len(cuffs) != 1:
+        return None, "the red thumb's cuff is not found once left of its palm"
+    stray = int(mask.sum()) - parea - cuffs[0][4]
+    if stray > RED_STRAY_MAX:
+        return None, f"other red lies in the first card's corner ({stray} px)"
+    return [RED_REGION[0] + px, RED_REGION[1] + py, pw, ph], None
+
+
+def thumb_state(frame) -> tuple[str | None, str | None]:
+    """``("unliked" | "liked", None)`` or ``(None, why neither)``: never both (a red thumb is never taken as not
+    liked)."""
+    red, _why_red = thumb_red(frame)
+    if red is not None:
+        return LIKED, None
+    box, why = thumb_unliked(frame)
+    return (UNLIKED, None) if box is not None else (None, why)
+
+
+# ---- the page and its view ----
+
+TASK = "星绘图册点赞"
+MENU = "美鸭梨"
+TITLE = "星绘图册"
+MENU_LOOKBOOK = "MaaNikki_Android_MenuLookbook"  # OCR 「星绘图册」 on the 美鸭梨 menu (the first row's 4th, (502,199))
+LIKE = "MaaNikki_Android_LookbookLike"  # places the thumb (template, threshold 0.6 in the first card's slot)
+LIKED, UNLIKED = "liked", "unliked"
+# 首页推荐 (left column) and 绘色橱窗 (top) selected: their gold shares 0.48 and 0.81-0.84 on every 星绘图册 frame of
+# 12-10, the other four tabs 0.00.
+TABS = {"首页推荐": (8, 100, 120, 105), "绘色橱窗": (180, 72, 225, 42)}
+OTHER_TABS = {"好友分享": (8, 215, 120, 85), "个人收藏": (8, 325, 120, 85), "我的作品": (8, 435, 120, 85),
+              "流光相簿": (410, 72, 225, 42)}
+SELECTED, OFF = .3, .05
+VOTES = re.compile(r"^剩余投票次数[:：]?(\d{1,4})$")
+COUNT_PLACE = (405, 128, 90, 42)  # the first card's count row before the like (read [425-431,139,59-60,23-24])
+COUNT_PLACE_AFTER = (400, 112, 110, 60)  # after it the selection frame lifts the row (read [430,127,64,28])
+NODE_AGREE = 3  # px the like node's box and the judged glyph's may differ
+DIALOG_BUTTON = re.compile("^(取消|确认|确定)$")
+OPEN_WAIT = 6.0
+RECORD_NAME = "like_record.json"
+KEY = "like"
+RECORD_BROKEN = ("星绘图册点赞的安卓记录（数据目录里的 config/android/accounts/<账号>/like_record.json）读不出或写不进，"
+                 "没有点赞")
+# Development only: a device run of the task step on a game day whose like the probe gave already (the
+# orchestrator 12-10). Set to that game day (YYYY-MM-DD) it lets one run past today's record, once: the run's mark
+# carries "dev" and a later run that day is refused again. Never set by the client or the package.
+DEV_AGAIN_ENV = "MAANIKKI_ANDROID_DEV_LIKE_AGAIN"
+
+
+class Stop(Exception):
+    """Something unexpected, or the designed stop after the like: report it and send nothing more. ``frames`` are
+    saved."""
+
+    def __init__(self, reason, frames=()):
+        super().__init__(reason)
+        self.frames = [frame for frame in frames if frame is not None]
+
+
+def gold(frame, box) -> float:
+    import cv2
+    x, y, w, h = box
+    hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
+    return float(((hsv[..., 0] >= 10) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 60) & (hsv[..., 2] >= 120)).mean())
+
+
+def tabs_as_opened(frame) -> bool:
+    return frame is not None and all(gold(frame, box) >= SELECTED for box in TABS.values()) \
+        and all(gold(frame, box) <= OFF for box in OTHER_TABS.values())
+
+
+def _inside(box, roi) -> bool:
+    x, y, w, h = box
+    rx, ry, rw, rh = roi
+    return x >= rx and y >= ry and x + w <= rx + rw and y + h <= ry + rh
+
+
+def numbers(rows, count_place=COUNT_PLACE) -> tuple[list[int], list[int]]:
+    """``(votes, counts)``: every 「剩余投票次数：N」 and every number row inside ``count_place``."""
+    votes = [VOTES.match(row[0]) for row in rows]
+    counts = [int(row[0]) for row in rows if re.fullmatch(r"\d{1,6}", row[0]) and _inside(list(row[1]), count_place)]
+    return [int(v.group(1)) for v in votes if v], counts
+
+
+class View:
+    """The first card as read on one frame: ``votes``, ``count``, ``thumb`` (LIKED or UNLIKED)."""
+
+    def __init__(self, votes, count, thumb):
+        self.votes, self.count, self.thumb = votes, count, thumb
+
+    def key(self):
+        return self.votes, self.count, self.thumb
+
+    def __eq__(self, other):
+        return isinstance(other, View) and self.key() == other.key()
+
+    def __repr__(self):
+        return f"View(votes={self.votes}, count={self.count}, thumb={self.thumb})"
+
+
+def view_refusal(screen, frame, recognize, count_place=COUNT_PLACE):
+    """``(View, None)`` for 星绘图册 as it opens, or ``(None, why not)`` (fixed reasons, no OCR text)."""
+    from android import dig, realm
+    if not pages.is_exactly(screen, TITLE):
+        return None, "不是「星绘图册」页面"
+    if not tabs_as_opened(frame):
+        return None, "「首页推荐」和「绘色橱窗」不是选中的页签"
+    if dig.layer_evidence(recognize):
+        return None, "画面上有奖励层（或者检查不了）"
+    rows = realm.frame_rows(recognize)
+    if not rows:
+        return None, "整个画面的文字读不出"
+    if any(DIALOG_BUTTON.match(row[0]) for row in rows):
+        return None, "画面上有对话框的按钮"
+    votes, counts = numbers(rows, count_place)
+    if len(votes) != 1:
+        return None, "「剩余投票次数」没有正好读到一次"
+    if len(counts) != 1:
+        return None, "第一张卡的点赞数没有正好读到一次"
+    thumb, _why = thumb_state(frame)
+    if thumb is None:
+        return None, "第一张卡的拇指既不是没点过的样子，也不是点过的样子"
+    return View(votes[0], counts[0], thumb), None
+
+
+def page_view(screen, frame, recognize):
+    return view_refusal(screen, frame, recognize)[0]
+
+
+def after_view(screen, frame, recognize):
+    return view_refusal(screen, frame, recognize, COUNT_PLACE_AFTER)[0]
+
+
+def like_accept(expected):
+    """tap_on_page's accept for the thumb: the frame's view is ``expected`` (not liked) and the like node's box lies
+    on the judged glyph."""
+    def accept(frame, recognize):
+        view = page_view(actions.read_screen(recognize), frame, recognize)
+        if view != expected or view.thumb != UNLIKED:
+            return False
+        box, _why = thumb_unliked(frame)
+        result = recognize(LIKE)
+        if box is None or not actions._hit(result):
+            return False
+        node = list(actions._box(result))
+        return all(abs(a - b) <= NODE_AGREE for a, b in zip(node[:2], box[:2]))
+    return accept
+
+
+# ---- the record ----
+
+class LikeRecord(claim_records.PendingRecord):
+    def __init__(self, root, binding):
+        super().__init__(root, binding, RECORD_NAME, {KEY}, RECORD_BROKEN)
+
+    def mark_dev(self):
+        self._change(lambda pending: pending.__setitem__(KEY, {"sent_at": claim_records.now_text(), "dev": True})
+                     or True)
+
+
+def dev_again(entry, now=None) -> bool:
+    """Whether DEV_AGAIN_ENV lets this run past today's ``entry``: set to today's game day, and today's mark not
+    itself a dev run's."""
+    import os
+    from account_state import game_day
+    wanted = os.environ.get(DEV_AGAIN_ENV, "").strip()
+    return bool(wanted) and wanted == str(game_day(now)) and not entry.get("dev")
+
+
+def today_done(record, rt) -> tuple[bool, bool]:
+    """``(done, dev)``: whether today's like is recorded (or its tap may have gone out), and whether the dev override
+    let this run past it. One of an earlier game day is cleared first (the account told at the start still valid)."""
+    from android.daily import sent_on_earlier_day
+    entries = record.load()["pending"]
+    if KEY not in entries:
+        return False, False
+    if not sent_on_earlier_day(entries[KEY]):
+        if dev_again(entries[KEY]):
+            return False, True
+        return True, False
+    if not record.binding.valid(rt):
+        raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有点赞，记录也没有改")
+    record.clear(KEY)
+    return False, False
+
+
+# ---- the step ----
+
+def open_lookbook(rt):
+    """HUD -> the duck -> 美鸭梨 -> 「星绘图册」 -> the page. True, or False when the run stopped (FrameMismatch on
+    anything else)."""
+    from android import realm
+    if not pages.tap_duck(rt, check=lambda _screen, recognize: not realm._layer(recognize)):
+        return False
+    if pages.wait_screen(rt, "打开美鸭梨菜单", realm._titled(MENU),
+                         lambda s, f, r: s.kind == "hud" or pages.half_read(s), 5, fade=pages.FADE_ALLOWANCE) is None:
+        return False
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, MENU, MENU_LOOKBOOK, retry=False, exact=True),
+                               realm._label_unsettled(MENU), OPEN_WAIT) or rt.stopped:
+        return False
+    return realm.wait(rt, "打开星绘图册", realm._titled(TITLE), realm._titled(MENU)) is not None and not rt.stopped
+
+
+def settled_view(rt, what, read):
+    """realm.settled with View.key: two fresh frames realm.SETTLE_GAP apart with the same view (``read``), within
+    realm.OPEN_WAIT: ``(view, frame)``, None when the run stopped; Stop with the last frame when none settles."""
+    from android import realm
+    try:
+        return realm.settled(rt, what, read, key=lambda view: view.key())
+    except realm.Stop as error:
+        raise Stop(str(error), getattr(error, "frames", ())) from None
+
+
+def like(rt, root, binding, sent_inputs) -> bool | None:
+    """Today's one like for the account ``binding`` (told on the HUD, which the run is on), back on the HUD after it:
+    True when given (or already recorded today, or the first card already liked: nothing sent), None when the run
+    stopped before the tap, Stop or a pages error otherwise. After the tap any failure saves its frames, ends the run
+    (end_run) and raises. ``sent_inputs()``: the process's input count (claim_records.sent_inputs)."""
+    record = LikeRecord(root, binding)
+    done, dev = today_done(record, rt)
+    if done:
+        rt.log("星绘图册点赞：这个游戏账号今天（游戏日）已经点过一个赞（或者点了还没确认），这次不再点。")
+        return True
+    if dev:
+        rt.log("星绘图册点赞：开发开关放行了今天的第二次（只这一次）。")
+    if not open_lookbook(rt):
+        return None
+    settled = settled_view(rt, "星绘图册第一张卡（投票次数、点赞数、拇指）", page_view)
+    if settled is None or rt.stopped:
+        return None
+    before, _frame = settled
+    if before.thumb == LIKED:
+        rt.log("星绘图册点赞：「星绘图册」第一屏第一张卡已经点过赞，没有点（再点会取消），也没有换别的卡。")
+        return bool(pages.to_hud(rt, single=True)) or None
+    if not binding.valid(rt):
+        raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有点赞")
+    start = sent_inputs()
+    (record.mark_dev if dev else lambda: record.mark(KEY))()  # RecordError: no tap
+    sent = False
+    try:
+        if not pages.tap_on_page(rt, TITLE, LIKE, accept=like_accept(before), retry=False, exact=True, delay=1.0):
+            return None
+        sent = True
+    finally:
+        now = sent_inputs()
+        if not sent and (now is None or start is None or now != start):
+            end_run(rt)  # the tap may have gone out: no later task starts from what follows it
+        elif not sent:
+            claim_records.take_back_if_unsent(start, now, lambda: record.clear(KEY))
+    try:
+        after, frame = after_like(rt, before)
+    except Stop as error:
+        stop_after_like(rt, str(error), error.frames)
+        raise Stop(f"点了一次赞之后：{error}") from None
+    except pages.PageMismatch as error:
+        stop_after_like(rt, str(error), [getattr(error, "frame", None)])
+        raise Stop(f"点了一次赞之后：{error}") from None
+    except BaseException:
+        end_run(rt)
+        raise
+    if after is None:
+        return None
+    rt.log(f"星绘图册点赞：在「星绘图册」首页推荐第一屏第一张卡点了一个赞（点赞数 {before.count} → {after.count}），"
+           f"没有用投票次数（剩余投票次数 {after.votes}）。")
+    try:
+        back = pages.to_hud(rt, single=True)
+    except BaseException:
+        end_run(rt)
+        raise
+    return bool(back) or None
+
+
+def after_like(rt, before):
+    """The tap went out: two settled frames of 星绘图册 (after_view) within realm.OPEN_WAIT, judged against ``before``:
+    ``(view, frame)`` on success (the votes the same, the count up by exactly 1, the thumb red); Stop otherwise."""
+    settled = settled_view(rt, "点赞之后的星绘图册", after_view)
+    if settled is None:
+        return None, None
+    after, frame = settled
+    if after.votes != before.votes:
+        raise Stop(f"剩余投票次数变了（{before.votes} → {after.votes}）", [frame])
+    if after.thumb != LIKED:
+        raise Stop("拇指没有变成点过的红色", [frame])
+    if after.count != before.count + 1:
+        raise Stop(f"点赞数不是正好多 1（{before.count} → {after.count}）", [frame])
+    return after, frame
+
+
+def stop_after_like(rt, reason, frames) -> None:
+    """After the tap, the designed stop: its frames saved and the reason logged, then only 星绘图册's own back arrow
+    while the page is still recognised (pages.to_hud, single), and the run ends (end_run)."""
+    try:
+        for index, frame in enumerate(frame for frame in frames if frame is not None):
+            rt.diagnostic(f"android_like_after_tap_{index}", reason, image=frame)
+        rt.log(f"星绘图册点赞：点了一次赞之后{reason}，没有再点赞；这一轮后面的任务不再开始，请在游戏里看一下。")
+        screen, _frame, _recognize = pages.screen_now(rt)
+        if pages.is_exactly(screen, TITLE):
+            pages.to_hud(rt, single=True)
+    except Exception as error:  # noqa: BLE001 - the stop itself stands; the way back is best effort
+        rt.log(f"星绘图册点赞：停下以后没能回到大世界（{type(error).__name__}），请在游戏里看一下。")
+    finally:
+        end_run(rt)
+
+
+def end_run(rt) -> None:
+    """realm.end_run (here, so that the tests can see it)."""
+    from android.realm import end_run as end
+    end(rt)

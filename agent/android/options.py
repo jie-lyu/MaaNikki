@@ -6,7 +6,7 @@ the synthesised interface.
 
 Every switch is on only when the node's data says ``enabled`` is exactly True: a missing node, data that cannot be read
 or any other value is off. The spending switches (and the photo switches, which save a photo) guard a step that
-spends or commits something on the game account, so off is their safe side; REALM_LEVEL_FUMING picks the 幻境 level,
+spends or commits something on the game account (the like gives a like in the account's name), so off is their safe side; REALM_LEVEL_FUMING picks the 幻境 level,
 and off is the maintainer's default (the list's last level).
 """
 from __future__ import annotations
@@ -19,9 +19,11 @@ REALM_LEVEL_FUMING = "MaaNikki_Android_RealmLevelFuming"
 ZHAOXI_PHOTO = "MaaNikki_Android_ZhaoxiPhoto"
 XINGHAI_PHOTO = "MaaNikki_Android_XinghaiPhoto"
 DAILY_PHOTO = {"zhaoxi": ZHAOXI_PHOTO, "xinghai": XINGHAI_PHOTO}
+# 星海拾光: today's one like on 星绘图册's first card before the rewards (android.lookbook; it costs no vote)
+XINGHAI_LIKE = "MaaNikki_Android_XinghaiLike"
 # 每月五抽兑换: exchange 静谧水滴 for this month's 启示水晶/共鸣水晶 instead of only reporting the cards (android.exchange)
 EXCHANGE_SPEND = "MaaNikki_Android_ExchangeSpend"
-SWITCHES = (DIG_REPEAT, REALM_SPEND, REALM_LEVEL_FUMING, ZHAOXI_PHOTO, XINGHAI_PHOTO, EXCHANGE_SPEND)
+SWITCHES = (DIG_REPEAT, REALM_SPEND, REALM_LEVEL_FUMING, ZHAOXI_PHOTO, XINGHAI_PHOTO, XINGHAI_LIKE, EXCHANGE_SPEND)
 
 
 def switch_on(rt, node: str) -> bool:

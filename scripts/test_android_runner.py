@@ -116,7 +116,7 @@ class RunnerTests(unittest.TestCase):
         switches = {"MaaNikki_Android_Dig": ["MaaNikki_Android_DigRepeat"],
                     "MaaNikki_Android_Realm": ["MaaNikki_Android_RealmSpend", "MaaNikki_Android_RealmLevelFuming"],
                     "MaaNikki_Android_Zhaoxi": ["MaaNikki_Android_ZhaoxiPhoto"],
-                    "MaaNikki_Android_Xinghai": ["MaaNikki_Android_XinghaiPhoto"],
+                    "MaaNikki_Android_Xinghai": ["MaaNikki_Android_XinghaiPhoto", "MaaNikki_Android_XinghaiLike"],
                     "MaaNikki_Android_MonthlyExchange": ["MaaNikki_Android_ExchangeSpend"]}
         for entry in runner.PUBLIC_ENTRIES:  # the dig, the realm and the two daily tasks have options, each off by default
             expected = [{node: {"enabled": False}} for node in switches.get(entry, [])]
@@ -131,9 +131,11 @@ class RunnerTests(unittest.TestCase):
                           {"MaaNikki_Android_RealmLevelFuming": {"enabled": True}}])
         for entry, option, node in (("MaaNikki_Android_Zhaoxi", "AndroidZhaoxiPhoto", "MaaNikki_Android_ZhaoxiPhoto"),
                                     ("MaaNikki_Android_Xinghai", "AndroidXinghaiPhoto", "MaaNikki_Android_XinghaiPhoto"),
+                                    ("MaaNikki_Android_Xinghai", "AndroidXinghaiLike", "MaaNikki_Android_XinghaiLike"),
                                     ("MaaNikki_Android_MonthlyExchange", "AndroidExchangeSpend",
                                      "MaaNikki_Android_ExchangeSpend")):
-            self.assertEqual(runner.task_override(self.interface, entry, {option: "Yes"}), [{node: {"enabled": True}}])
+            expected = [{n: {"enabled": n == node}} for n in switches[entry]]
+            self.assertEqual(runner.task_override(self.interface, entry, {option: "Yes"}), expected)
         with self.assertRaises(runner.RunnerError):  # a desktop task is limited to the desktop controllers
             runner.task_override(self.interface, "MaaNikki_MonthlyPass", {})
 

@@ -65,7 +65,9 @@ deadline. Another page, a popup, another tab, a mixed column or a reading other 
 
 With the task's photo switch on (options.DAILY_PHOTO, off by default), today's one photo is taken from the HUD
 before 奇想日历 opens (android.photo: once a game day per account, shared by both tasks; for now the run stops by design
-right after the shutter, whose next screen has not been seen).
+right after the shutter, whose next screen has not been seen). With 星海拾光's like switch on (options.XINGHAI_LIKE,
+off by default), today's one like on 星绘图册's first card is given from the HUD after that (android.lookbook: once a
+game day per account; it costs no vote).
 
 A claim sent and not yet seen to land survives a stop (PENDING_NAME per game account, claim_records): a circle found
 lit while its claim is pending is not tapped again (review p7-daily-r1, 1).
@@ -80,7 +82,7 @@ import time
 import cv2
 import numpy as np
 
-from android import actions, claim_records, pages, photo
+from android import actions, claim_records, lookbook, pages, photo
 from android.claim_records import RecordError
 
 TITLE, CALENDAR = "每日灵感", "奇想日历"
@@ -1096,6 +1098,8 @@ def collect(rt, mode) -> bool:
         return False
     if not photo_first(rt, mode, pending.binding):
         return False
+    if not like_first(rt, mode, pending.binding):
+        return False
     if not (open_page(rt, mode) and open_tab(rt, mode)):
         return False
     settled = settle(rt, mode)
@@ -1143,6 +1147,17 @@ def photo_first(rt, mode, binding) -> bool:
     return bool(photo.take(rt, data_root(), binding, sent_inputs)) and not rt.stopped
 
 
+def like_first(rt, mode, binding) -> bool:
+    """星海拾光 with its like switch on (options.XINGHAI_LIKE, off by default): today's one like on 星绘图册
+    (android.lookbook.like) from the HUD before the page opens, so the score read afterwards shows it. False when the
+    run stopped; lookbook.Stop otherwise (after the tap: the designed stop)."""
+    from android import options
+    if mode != XINGHAI or not options.switch_on(rt, options.XINGHAI_LIKE):
+        return True
+    rt.log(f"{NAMES[mode]}：点赞开关已开启，先在星绘图册给第一屏第一张卡点一个赞（不用投票次数）。")
+    return bool(lookbook.like(rt, data_root(), binding, sent_inputs)) and not rt.stopped
+
+
 def run(rt, mode) -> bool:
     from navigation.models import NavigationError
     if mode not in MODES:
@@ -1150,7 +1165,7 @@ def run(rt, mode) -> bool:
     rt.log(f"{NAMES[mode]}（安卓）：只读取积分并领取已达成的奖励，不做心愿任务。")
     try:
         return bool(collect(rt, mode)) and not rt.stopped
-    except (Stop, photo.Stop) as error:
+    except (Stop, photo.Stop, lookbook.Stop) as error:
         for index, frame in enumerate(error.frames):
             rt.diagnostic(f"android_daily_stop_{index}", str(error), image=frame)
         fail(rt, mode, str(error))

@@ -4,10 +4,15 @@ The thumb's frames here are made up: a smooth background with the glyph (lookboo
 saved frame (other players' photos lie under the real thumbs)."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # Windows CI's maa package has no bin of its own
@@ -16,7 +21,12 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import numpy as np  # noqa: E402
 
-from android import lookbook  # noqa: E402
+from android import actions, daily, lookbook, options, pages  # noqa: E402
+from android.actions import Screen  # noqa: E402
+from android.claim_records import RecordError  # noqa: E402
+
+KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
+RED = (105, 101, 239)  # the liked thumb's BGR (12-10 07:26)
 
 
 def background(kind="flat"):
@@ -49,6 +59,17 @@ def veiled(kind="flat", factor=.65, tint=(1.0, 1.0, 1.0), place=lookbook.THUMB_P
     region = frame[y:y + h, x:x + w]
     region[glyph > 0] = region[glyph > 0] * factor * np.array(tint, np.float32)
     return np.clip(frame, 0, 255).astype(np.uint8)
+
+
+def red_thumb(frame, place=(468, 124), color=RED, glyph=None):
+    """``frame`` with the glyph painted solid ``color`` with its box at ``place`` (the palm lands at (479, 130), where
+    the liked palm lay, the cuff left of it)."""
+    frame = frame.copy()
+    glyph = lookbook.GLYPH if glyph is None else glyph
+    x, y = place
+    h, w = glyph.shape
+    frame[y:y + h, x:x + w][glyph > 0] = color
+    return frame
 
 
 def without(rows, cols):
@@ -111,6 +132,353 @@ class ThumbTests(unittest.TestCase):
         self.assertEqual((lookbook.THUMB_PLACE, lookbook.THUMB_SLOT, lookbook.SHAPE_MIN), ((463, 134), 6, .75))
         self.assertEqual((lookbook.DARK_RANGE, lookbook.SPREAD_MAX, lookbook.PART_RANGE), ((.45, .80), .25, (.45, .80)))
         self.assertEqual(lookbook.GLYPH.shape, (30, 32))
+
+
+class RedTests(unittest.TestCase):
+    def test_the_red_thumb_is_liked_and_never_unliked(self):
+        for kind in ("light", "gradient", "dark"):
+            with self.subTest(kind=kind):
+                frame = red_thumb(veiled(kind, 1.0))
+                box, why = lookbook.thumb_red(frame)
+                self.assertIsNone(why)
+                self.assertEqual(box, [479, 130, 16, 20])
+                self.assertEqual(lookbook.thumb_state(frame), (lookbook.LIKED, None))
+        # a red thumb that would also pass as veiled is still liked (red first)
+        with patch.object(lookbook, "thumb_unliked", return_value=([463, 134, 32, 30], None)):
+            self.assertEqual(lookbook.thumb_state(red_thumb(veiled("light", 1.0)))[0], lookbook.LIKED)
+
+    def test_the_grey_thumb_and_a_red_photo_under_it_are_not_red(self):
+        self.assertEqual(lookbook.thumb_red(veiled("light"))[1], "no red in the first card's corner")
+        red_photo = veiled("flat", 1.0).astype(np.float32)
+        red_photo[100:200, 420:540] = (60, 60, 230)
+        frame = red_photo.astype(np.uint8)
+        frame[134:164, 463:495][lookbook.GLYPH > 0] = (frame[134:164, 463:495][lookbook.GLYPH > 0] * .65).astype(np.uint8)
+        self.assertIsNone(lookbook.thumb_red(frame)[0])
+        self.assertEqual(lookbook.thumb_state(frame), (lookbook.UNLIKED, None))
+
+    def test_each_red_bound(self):
+        light = veiled("light", 1.0)
+        big = np.zeros((30, 32), np.uint8)
+        big[2:30, 2:30] = 1
+        self.assertTrue(lookbook.thumb_red(red_thumb(light, glyph=big))[1].startswith("the red is not a thumb's palm"))
+        self.assertIn("cuff", lookbook.thumb_red(red_thumb(light, glyph=without((0, 30), (7, 9))))[1])
+        moved = lookbook.GLYPH.copy()
+        moved[:, 2:4], moved[:, 7:9] = moved[:, 7:9], 0  # the cuff 7 px left of the palm (6 allowed)
+        self.assertIn("cuff", lookbook.thumb_red(red_thumb(light, glyph=moved))[1])
+        stray = red_thumb(light)
+        stray[110:116, 500:510] = RED
+        self.assertIn("other red", lookbook.thumb_red(stray)[1])
+        self.assertIn("no red", lookbook.thumb_red(red_thumb(light, color=(150, 150, 200)))[1])  # pale: not red
+        self.assertEqual(lookbook.thumb_red(None), (None, "the frame is missing"))
+
+
+GOLD = (40, 180, 230)
+
+
+def page_frame(thumb="unliked", tabs=tuple(lookbook.TABS)):
+    frame = red_thumb(veiled("light", 1.0)) if thumb == "liked" else veiled("light", .65 if thumb else 1.0)
+    for name in tabs:
+        x, y, w, h = {**lookbook.TABS, **lookbook.OTHER_TABS}[name]
+        frame[y:y + h, x:x + w] = GOLD
+    return frame
+
+
+PAGE = Screen("page", {"back": [37, 22, 40, 40]}, title=lookbook.TITLE)
+VOTES = ("剩余投票次数：52", [1000, 20, 200, 30])
+COUNT = ("131", [425, 139, 30, 20])
+
+
+def rows(*extra, votes=VOTES, count=COUNT):
+    return [(text, box, [box]) for text, box in [r for r in (votes, count, *extra) if r is not None]]
+
+
+class ViewTests(unittest.TestCase):
+    def view(self, screen=PAGE, frame=None, found=None, layer=False, place=lookbook.COUNT_PLACE):
+        frame = page_frame() if frame is None else frame
+        with patch("android.realm.frame_rows", return_value=rows() if found is None else found), \
+                patch("android.dig.layer_evidence", return_value=layer):
+            return lookbook.view_refusal(screen, frame, None, place)
+
+    def test_the_page_as_it_opens(self):
+        self.assertEqual(self.view()[0], lookbook.View(52, 131, lookbook.UNLIKED))
+        self.assertEqual(self.view(frame=page_frame("liked"))[0], lookbook.View(52, 131, lookbook.LIKED))
+        self.assertEqual(self.view(found=rows(votes=("剩余投票次数：0", VOTES[1])))[0].votes, 0)  # any N
+
+    def test_each_refusal(self):
+        lifted = ("117", [430, 127, 64, 28])  # the count after the like (the selection frame lifts it)
+        for name, kwargs, start in (
+                ("another page", {"screen": Screen("page", {}, title="星绘图册 我的作品")}, "不是「星绘图册」"),
+                ("the HUD", {"screen": Screen("hud", {})}, "不是「星绘图册」"),
+                ("流光相簿 selected", {"frame": page_frame(tabs=(*lookbook.TABS, "流光相簿"))}, "「首页推荐」"),
+                ("首页推荐 not selected", {"frame": page_frame(tabs=("绘色橱窗",))}, "「首页推荐」"),
+                ("a layer", {"layer": True}, "画面上有奖励层"),
+                ("no text", {"found": []}, "整个画面的文字"),
+                ("a dialog", {"found": rows(("取消", [500, 500, 80, 30]))}, "画面上有对话框"),
+                ("votes twice", {"found": rows(("剩余投票次数：52", [1000, 60, 200, 30]))}, "「剩余投票次数」"),
+                ("no votes", {"found": rows(votes=None)}, "「剩余投票次数」"),
+                ("no count", {"found": rows(count=None)}, "第一张卡的点赞数"),
+                ("two counts", {"found": rows(("9", [470, 150, 10, 10]))}, "第一张卡的点赞数"),
+                ("the lifted count before", {"found": rows(count=lifted)}, "第一张卡的点赞数"),
+                ("no thumb", {"frame": page_frame(thumb=None)}, "第一张卡的拇指")):
+            with self.subTest(case=name):
+                view, why = self.view(**kwargs)
+                self.assertIsNone(view)
+                self.assertTrue(why.startswith(start), why)
+        self.assertEqual(self.view(found=rows(count=lifted), place=lookbook.COUNT_PLACE_AFTER)[0].count, 117)
+
+
+class Binding:
+    def __init__(self, valid=True):
+        self.key, self.valid_ = KEY, valid
+
+    def valid(self, _rt):
+        return self.valid_
+
+
+BEFORE = lookbook.View(52, 116, lookbook.UNLIKED)
+AFTER = lookbook.View(52, 117, lookbook.LIKED)
+
+
+class LikeTests(unittest.TestCase):
+    """lookbook.like with the pages helpers replaced: what is opened, tapped, recorded and ended."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.sent, self.taps = 0, []
+        for name, value in (("end_run", Mock()), ("open_lookbook", Mock(return_value=True))):
+            patcher = patch.object(lookbook, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.ended, self.opened = lookbook.end_run, lookbook.open_lookbook
+        self.to_hud = Mock(return_value=True)
+        patcher = patch.object(pages, "to_hud", self.to_hud)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @property
+    def record_file(self):
+        from android.account import record_path
+        return record_path(self.root, KEY, lookbook.RECORD_NAME)
+
+    def record(self):
+        return json.loads(self.record_file.read_text(encoding="utf-8"))["pending"] if self.record_file.exists() \
+            else None
+
+    def set_record(self, sent_at, **extra):
+        self.record_file.parent.mkdir(parents=True, exist_ok=True)
+        self.record_file.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                                                "pending": {lookbook.KEY: {"sent_at": sent_at, **extra}}}),
+                                    encoding="utf-8")
+
+    def rt(self):
+        rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
+        rt.log = rt.logs.append
+        return rt
+
+    def tap(self, outcome=True, sends=True):
+        def tap_on_page(rt, title, node, **kwargs):
+            self.taps.append((title, node, kwargs))
+            self.sent += bool(sends)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        return tap_on_page
+
+    def like(self, rt, *, tap=None, views=((BEFORE, "f0"), (AFTER, "f1")), binding=None, screen=PAGE):
+        views = list(views)
+
+        def settled(_rt, _what, _read):
+            value = views.pop(0)
+            if isinstance(value, BaseException):
+                raise value
+            return value
+        with patch.object(pages, "tap_on_page", side_effect=tap or self.tap()), \
+                patch.object(lookbook, "settled_view", side_effect=settled), \
+                patch.object(pages, "screen_now", return_value=(screen, "fx", None)):
+            return lookbook.like(rt, self.root, binding or Binding(), lambda: self.sent)
+
+    def test_one_like_then_back_to_the_hud(self):
+        rt = self.rt()
+        self.assertTrue(self.like(rt))
+        self.assertEqual(len(self.taps), 1)
+        title, node, kwargs = self.taps[0]
+        self.assertEqual((title, node, kwargs["retry"], kwargs["exact"]), (lookbook.TITLE, lookbook.LIKE, False, True))
+        self.assertEqual(set(self.record()), {lookbook.KEY})  # kept: today's like
+        self.to_hud.assert_called_once_with(rt, single=True)
+        self.ended.assert_not_called()
+        line = next(text for text in rt.logs if "点了一个赞" in text)
+        self.assertIn("「星绘图册」", line)
+        self.assertIn("116 → 117", line)
+        self.assertIn("没有用投票次数（剩余投票次数 52）", line)
+
+    def test_the_tap_accepts_only_the_settled_unliked_view_with_the_node_on_the_glyph(self):
+        accept = lookbook.like_accept(lookbook.View(52, 131, lookbook.UNLIKED))
+        frame = page_frame()
+        hit = SimpleNamespace(hit=True, box=[464, 135, 32, 30])
+
+        def run(view, node=hit, box=([463, 134, 32, 30], None)):
+            with patch.object(lookbook, "page_view", return_value=view), \
+                    patch.object(lookbook, "thumb_unliked", return_value=box), \
+                    patch.object(actions, "read_screen", return_value=PAGE):
+                return accept(frame, lambda name: node)
+        self.assertTrue(run(lookbook.View(52, 131, lookbook.UNLIKED)))
+        self.assertFalse(run(lookbook.View(51, 131, lookbook.UNLIKED)))
+        self.assertFalse(run(lookbook.View(52, 132, lookbook.UNLIKED)))
+        self.assertFalse(run(lookbook.View(52, 131, lookbook.LIKED)))
+        self.assertFalse(run(None))
+        self.assertFalse(run(lookbook.View(52, 131, lookbook.UNLIKED), node=SimpleNamespace(hit=True, box=[468, 135, 32, 30])))
+        self.assertFalse(run(lookbook.View(52, 131, lookbook.UNLIKED), node=SimpleNamespace(hit=False, box=None)))
+        self.assertFalse(run(lookbook.View(52, 131, lookbook.UNLIKED), box=(None, "x")))
+
+    def test_an_already_liked_first_card_is_reported_and_never_tapped(self):
+        rt = self.rt()
+        self.assertTrue(self.like(rt, views=[(lookbook.View(52, 117, lookbook.LIKED), "f0")]))
+        self.assertEqual(self.taps, [])
+        self.assertIsNone(self.record())
+        self.assertTrue(any("已经点过赞" in text and "没有换别的卡" in text for text in rt.logs), rt.logs)
+        self.to_hud.assert_called_once()
+
+    def test_each_outcome_after_the_tap_other_than_success_is_the_designed_stop(self):
+        for name, after, words in (
+                ("votes down", lookbook.View(51, 117, lookbook.LIKED), "剩余投票次数变了"),
+                ("votes up", lookbook.View(53, 117, lookbook.LIKED), "剩余投票次数变了"),
+                ("thumb not red", lookbook.View(52, 117, lookbook.UNLIKED), "拇指没有变成"),
+                ("count unchanged", lookbook.View(52, 116, lookbook.LIKED), "点赞数不是正好多 1"),
+                ("count down", lookbook.View(52, 115, lookbook.LIKED), "点赞数不是正好多 1"),
+                ("count up 2", lookbook.View(52, 118, lookbook.LIKED), "点赞数不是正好多 1")):
+            with self.subTest(case=name):
+                self.setUp()
+                rt = self.rt()
+                order = []
+                rt.diagnostic = Mock(side_effect=lambda *a, **k: order.append("saved"))
+                self.ended.side_effect = lambda _rt: order.append("ended")
+                with self.assertRaises(lookbook.Stop) as caught:
+                    self.like(rt, views=[(BEFORE, "f0"), (after, "f1")])
+                self.assertIn(words, str(caught.exception))
+                self.assertEqual(order, ["saved", "ended"])
+                self.assertEqual(rt.diagnostic.call_args.kwargs["image"], "f1")
+                self.assertEqual(len(self.taps), 1)  # no second tap, ever
+                self.assertEqual(set(self.record()), {lookbook.KEY})
+                self.to_hud.assert_called_once_with(rt, single=True)  # 星绘图册's own back arrow
+
+    def test_after_the_tap_an_unsettled_or_other_screen_stops_without_the_way_back(self):
+        rt = self.rt()
+        with self.assertRaises(lookbook.Stop):
+            self.like(rt, views=[(BEFORE, "f0"), lookbook.Stop("点赞之后的星绘图册一直读不稳", ["fz"])],
+                      screen=Screen("unknown", {}))
+        self.to_hud.assert_not_called()  # not on 星绘图册: nothing tapped
+        self.ended.assert_called_once_with(rt)
+        self.assertEqual(rt.diagnostic.call_args.kwargs["image"], "fz")
+        self.setUp()
+        rt = self.rt()
+        with self.assertRaises(RuntimeError):
+            self.like(rt, views=[(BEFORE, "f0"), RuntimeError("lost")])
+        self.ended.assert_called_once_with(rt)
+
+    def test_a_like_recorded_today_is_not_given_again(self):
+        self.set_record(datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        rt = self.rt()
+        self.assertTrue(self.like(rt))
+        self.opened.assert_not_called()
+        self.assertEqual(self.taps, [])
+
+    def test_an_earlier_days_record_is_cleared_and_todays_like_given(self):
+        self.set_record((datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds"))
+        self.assertTrue(self.like(self.rt()))
+        self.assertEqual(len(self.taps), 1)
+        self.assertNotIn("dev", self.record()[lookbook.KEY])
+
+    def test_the_dev_override_lets_one_run_past_today_only_on_that_game_day(self):
+        from account_state import game_day
+        today = str(game_day())
+        self.set_record(datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        with patch.dict(os.environ, {lookbook.DEV_AGAIN_ENV: "2001-01-01"}):
+            self.assertTrue(self.like(self.rt()))
+        self.assertEqual(self.taps, [])  # another day's value: no override
+        with patch.dict(os.environ, {lookbook.DEV_AGAIN_ENV: today}):
+            self.assertTrue(self.like(self.rt()))
+            self.assertEqual(len(self.taps), 1)
+            self.assertTrue(self.record()[lookbook.KEY]["dev"])
+            self.assertTrue(self.like(self.rt()))  # the dev run's own mark: refused again
+            self.assertEqual(len(self.taps), 1)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(lookbook.DEV_AGAIN_ENV, None)
+            self.assertTrue(self.like(self.rt()))
+        self.assertEqual(len(self.taps), 1)
+
+    def test_a_void_binding_after_opening_sends_nothing(self):
+        with self.assertRaises(lookbook.Stop):
+            self.like(self.rt(), binding=Binding(valid=False))
+        self.assertEqual(self.taps, [])
+        self.assertIsNone(self.record())
+
+    def test_a_refused_tap_takes_the_record_back(self):
+        self.assertIsNone(self.like(self.rt(), tap=self.tap(False, sends=False)))
+        self.assertEqual(self.record(), {})
+        self.ended.assert_not_called()
+
+    def test_an_error_after_an_input_went_out_keeps_the_record_and_ends_the_run(self):
+        rt = self.rt()
+        with self.assertRaises(RuntimeError):
+            self.like(rt, tap=self.tap(RuntimeError("lost"), sends=True))
+        self.assertEqual(set(self.record()), {lookbook.KEY})
+        self.ended.assert_called_once_with(rt)
+
+    def test_a_record_that_cannot_be_written_sends_nothing(self):
+        with patch.object(lookbook.LikeRecord, "mark", side_effect=RecordError("x")):
+            with self.assertRaises(RecordError):
+                self.like(self.rt())
+        self.assertEqual(self.taps, [])
+
+    def test_a_page_that_does_not_open_sends_nothing_more(self):
+        self.opened.return_value = False
+        self.assertIsNone(self.like(self.rt()))
+        self.assertEqual(self.taps, [])
+        self.assertIsNone(self.record())
+
+
+class SwitchTests(unittest.TestCase):
+    def test_only_xinghai_and_only_with_its_switch_on(self):
+        rt = SimpleNamespace(stopped=False, logs=[])
+        rt.log = rt.logs.append
+        binding = Binding()
+        with patch.object(options, "switch_on", return_value=True) as switch, patch.object(lookbook, "like") as like:
+            self.assertTrue(daily.like_first(rt, daily.ZHAOXI, binding))
+        switch.assert_not_called()
+        like.assert_not_called()
+        with patch.object(options, "switch_on", return_value=False) as switch, patch.object(lookbook, "like") as like:
+            self.assertTrue(daily.like_first(rt, daily.XINGHAI, binding))
+        switch.assert_called_once_with(rt, options.XINGHAI_LIKE)
+        like.assert_not_called()
+        with patch.object(options, "switch_on", return_value=True), \
+                patch.object(lookbook, "like", return_value=True) as like:
+            self.assertTrue(daily.like_first(rt, daily.XINGHAI, binding))
+        self.assertIs(like.call_args.args[2], binding)
+        with patch.object(options, "switch_on", return_value=True), patch.object(lookbook, "like", return_value=None):
+            self.assertFalse(daily.like_first(rt, daily.XINGHAI, binding))
+
+    def test_the_designed_stop_fails_the_task_with_its_frames(self):
+        rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
+        rt.log = rt.logs.append
+        with patch.object(daily, "collect", side_effect=lookbook.Stop("点了一次赞之后", ["a"])), \
+                patch("android.device.android_user_stop", return_value=False):
+            self.assertFalse(daily.run(rt, daily.XINGHAI))
+        self.assertEqual([c.kwargs["image"] for c in rt.diagnostic.call_args_list], ["a"])
+        self.assertTrue(any("点了一次赞之后" in text and "本项未完成" in text for text in rt.logs), rt.logs)
+
+    def test_the_switch_and_the_nodes(self):
+        self.assertIn(options.XINGHAI_LIKE, options.SWITCHES)
+        node = json.loads((ROOT / "resource_android/pipeline/android_options.json").read_text("utf-8"))[
+            options.XINGHAI_LIKE]
+        self.assertEqual((node["recognition"], node["action"], node["enabled"]), ("DirectHit", "DoNothing", False))
+        nodes = json.loads((ROOT / "resource_android/pipeline/android_lookbook.json").read_text("utf-8"))
+        self.assertEqual(nodes[lookbook.MENU_LOOKBOOK]["expected"], "^星绘图册$")
+        like = nodes[lookbook.LIKE]
+        x, y, w, h = like["roi"]
+        px, py = lookbook.THUMB_PLACE
+        self.assertEqual((x, y, x + w, y + h), (px - 6, py - 6, px + 32 + 6, py + 30 + 6))  # the slot exactly
 
 
 if __name__ == "__main__":

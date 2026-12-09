@@ -82,13 +82,14 @@ pub const PIPELINE_OVERRIDE: &str = "{}";
 /// DoNothing, in no node's `next`; resource_android/pipeline/android_options.json) whose `enabled` flag a request may
 /// set. The agent reads the flag (agent/android/options.py); every option node defaults to off (the realm's level node
 /// off is the list's last level, the maintainer's default; on is 福鸣之井试炼; the photo nodes on take today's one
-/// photo before 朝夕心愿's or 星海拾光's rewards; the exchange node on exchanges 静谧水滴 for the monthly crystals). Nothing else of a request's override is ever posted (android_override).
-pub const OPTION_NODES: [(&str, &str); 6] = [
+/// photo before 朝夕心愿's or 星海拾光's rewards; the like node on gives today's one like on 星绘图册 before 星海拾光's; the exchange node on exchanges 静谧水滴 for the monthly crystals). Nothing else of a request's override is ever posted (android_override).
+pub const OPTION_NODES: [(&str, &str); 7] = [
     ("MaaNikki_Android_Dig", "MaaNikki_Android_DigRepeat"),
     ("MaaNikki_Android_Realm", "MaaNikki_Android_RealmSpend"),
     ("MaaNikki_Android_Realm", "MaaNikki_Android_RealmLevelFuming"),
     ("MaaNikki_Android_Zhaoxi", "MaaNikki_Android_ZhaoxiPhoto"),
     ("MaaNikki_Android_Xinghai", "MaaNikki_Android_XinghaiPhoto"),
+    ("MaaNikki_Android_Xinghai", "MaaNikki_Android_XinghaiLike"),
     ("MaaNikki_Android_MonthlyExchange", "MaaNikki_Android_ExchangeSpend"),
 ];
 
