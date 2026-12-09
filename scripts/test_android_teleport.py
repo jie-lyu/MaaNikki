@@ -461,7 +461,7 @@ class Game:
         if where in ("loading", "loading text", "loading prompt"):
             return LOADING, frame, self.recognize_for(where)
         if where.startswith("fade"):  # 3.0's cross-fade after 传送 (12-06 17:36): page title gone, panel fading
-            title = "星梦群屿·海滩" if where == "fade wrong" else MAIN["name"]
+            title = "星梦群屿·海滩" if "wrong" in where else MAIN["name"]
 
             def fading(node, override=None):
                 if node == actions.BACK_ARROW:
@@ -472,9 +472,11 @@ class Game:
                     return rows((title, [177, 481, 177, 28]))
                 if node == teleport.PANEL_BUTTONS:
                     return rows(("传送", BUTTON_BOXES["传送"]), ("冈", [330, 655, 22, 22]), ("详情", BUTTON_BOXES["详情"]))
-                if node == teleport.MAP_WORDS and where == "fade word":
+                if node == teleport.MAP_WORDS and where.endswith("word"):
                     return rows(("立即前往", BUTTON_BOXES["立即前往"]))
                 return MISS
+            if "titled" in where:  # 12-10: the page title 地图 still read over the fading panel
+                return Screen("page", {"back": BACK}, title=teleport.MAP_TITLE), frame, fading
             return Screen("unknown", reason=""), frame, fading
         if where == "other":
             return Screen("unknown", reason="画面上有弹窗"), frame, \
@@ -971,7 +973,20 @@ class TeleportFlowTests(unittest.TestCase):
                 _result, _rt, error = transport(game)
                 self.assertIsInstance(error, Stop)
                 self.assertEqual(game.taps[-1], "teleport")
+        # 12-10 00:59 (risk 498): the page title still read, so a "panel" frame; its buttons with a stray
+        game = Game(after_teleport=["fade titled", "loading", "hud"])
+        result, _rt, error = transport(game)
+        self.assertIsNone(error)
+        self.assertEqual(result, (MAIN["x"], MAIN["y"]))
+        for sequence in (["fade titled wrong", "hud"], ["fade titled word", "hud"]):
+            with self.subTest(sequence=sequence):
+                _result, _rt, error = transport(Game(after_teleport=sequence))
+                self.assertIsInstance(error, Stop)
+                self.assertIn("别的地点的详情", str(error))
         # only within MAP_LINGER
+        with patch.object(teleport, "MAP_LINGER", -1):
+            _result, _rt, error = transport(Game(after_teleport=["fade titled", "hud"]))
+            self.assertIsInstance(error, Stop)
         with patch.object(teleport, "MAP_LINGER", -1):
             _result, _rt, error = transport(Game(after_teleport=["fade", "hud"]))
             self.assertIsInstance(error, Stop)

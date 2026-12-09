@@ -1410,7 +1410,10 @@ class Teleport:
                 if self.hud_verdict(look, what, bar=False) == "ok":
                     return look
             elif look.state in ("map", "panel") and destination is not None and elapsed <= MAP_LINGER:
-                if look.state == "panel" and not panel_ok(read_panel(look.recognize), destination):
+                # the destination's panel fading with the map, the page title still read (12-10 00:59: a stray 「区」
+                # from the scene among its buttons): waited through like the untitled cross-fade below (risk 498)
+                if look.state == "panel" and not panel_ok(read_panel(look.recognize), destination) \
+                        and not fading_panel(look.recognize, destination):
                     raise Stop(f"{what}出现了别的地点的详情", [look.frame])
             elif look.state == "other" and destination is not None and elapsed <= MAP_LINGER \
                     and fading_panel(look.recognize, destination):
