@@ -46,14 +46,34 @@ class FakeMap:
 
     def open_map(self, map_id=None):
         self.log.append(("open_map", map_id))
-        return SimpleNamespace(state=self.entry_state, frame="map-frame", recognize=self.region_shown)
+        if "leave" in self.log and not self.keeps_zoom:
+            self.right = 248
+        return SimpleNamespace(state=self.entry_state, frame=SimpleNamespace(right=self.right),
+                               recognize=self.region_shown)
 
     def region(self, name, entry=None):
         raise AssertionError("the scan never selects a region")
 
     def zoom(self):
         self.log.append("zoom")
+        self.right = 333
         return True
+
+    right = 248  # the zoom bar's right end (scan=zoom; the map opens at the default level)
+    keeps_zoom = False
+    minus_stops_at = None  # the "−" tap number whose bar does not move (Stop)
+
+    def zoom_out(self):
+        self.log.append("zoom_out")
+        taps = sum(1 for step in self.log if step == "zoom_out")
+        if taps == self.minus_stops_at:
+            raise Stop("点了「−」缩放条没有变小", ["bar"])
+        self.right = {333: 248, 248: 160}[self.right]
+        return self.right
+
+    def map_frame(self, what):
+        self.log.append("frame")
+        return "map", None, SimpleNamespace(right=self.right), None
 
     def capture(self):
         self.log.append("look")
@@ -83,7 +103,8 @@ class FakeRun:
 
 
 class ScanTests(unittest.TestCase):
-    def scan(self, mode, blank=False, **kwargs):
+    def scan(self, mode, blank=False, shown_attrs=None, **kwargs):
+        shown_attrs = shown_attrs or {}
         log = []
         run = FakeRun(log, **kwargs)
         folder = Path(tempfile.mkdtemp())
@@ -96,9 +117,14 @@ class ScanTests(unittest.TestCase):
                 patch("android.teleport.announce", lambda rt_, text: log.append(("announce", text))), \
                 patch("android.teleport.say", lambda rt_, text, **k: None), \
                 patch.object(crystal_scan.Scan, "keep", lambda self, name, frame: f"{name}.png"), \
-                patch("android.teleport.region_card", lambda recognize: recognize):
+                patch("android.teleport.region_card", lambda recognize: recognize), \
+                patch("android.teleport.zoom_right", lambda frame: frame.right), \
+                patch("android.crystal_markers.templates", lambda: (None, None)), \
+                patch("android.crystal_markers.classify", lambda frame, star, ring: []):
+            for name, value in shown_attrs.items():
+                setattr(run.map, name, value)
             try:
-                result, error = (scan.card_only() if mode == "card" else scan.bell()), None
+                result, error = {"card": scan.card_only, "bell": scan.bell, "zoom": scan.zoom_levels}[mode](), None
             except Stop as caught:
                 result, error = None, caught
         lines = [json.loads(line) for line in (folder / "scan.jsonl").read_text(encoding="utf-8").splitlines()] \
@@ -178,6 +204,36 @@ class ScanTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertNotIn(("open_map", "starsea"), log)  # the map after the bell never opened
         self.assertEqual(frames, [])
+
+    def test_zoom_levels_without_a_bell(self):
+        result, error, log, lines, _frames = self.scan("zoom")
+        self.assertEqual((result, error), (True, None))
+        steps = [step for step in log if not isinstance(step, tuple) or step[0] != "announce"]
+        level = ["frame"] * crystal_scan.ZOOM_FRAMES
+        self.assertEqual(steps, ["look", "account", ("open_map", None), *level, "zoom", *level, "zoom_out", *level,
+                                 "zoom_out", *level, "leave", ("open_map", None), "zoom", *level, "leave"])
+        rights = {line["kind"]: line.get("right") for line in lines if line["kind"] in ("zoom_open", "zoom_reopen")}
+        self.assertEqual(rights, {"zoom_open": 248, "zoom_reopen": 248})
+        self.assertEqual([line["right"] for line in lines if line["kind"] == "zoomed_out"], [248, 160])
+        self.assertEqual([line["level"] for line in lines if line["kind"] == "zoom_frame"],
+                         [name for name in ("opened", "max", "out1", "out2", "back")
+                          for _ in range(crystal_scan.ZOOM_FRAMES)])
+        self.assertIn("没有保留缩放", [step for step in log if isinstance(step, tuple)][-1][1])
+        kept = self.scan("zoom", shown_attrs={"keeps_zoom": True})
+        self.assertEqual(next(line for line in kept[3] if line["kind"] == "zoom_reopen")["right"], 160)
+        self.assertIn("保留了缩放", [step for step in kept[2] if isinstance(step, tuple)][-1][1])
+
+    def test_zoom_never_rings_and_a_bar_that_does_not_move_stops_there(self):
+        _result, error, log, _lines, _frames = self.scan("zoom", shown_attrs={"minus_stops_at": 2})
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(log[-1], "zoom_out")  # nothing after the stop: the map is left as it is, frame saved
+        self.assertEqual(log.count("zoom_out"), 2)
+        for mode_log in (log, self.scan("zoom")[2]):
+            self.assertFalse([step for step in mode_log if isinstance(step, tuple) and step[0] in ("ring", "transport")])
+        for state in ("map", "menu", "panel"):
+            _result, error, log, _lines, _frames = self.scan("zoom", start=state)
+            self.assertIn("返回箭头", str(error))
+            self.assertEqual(log, ["look"])
 
     def test_the_entry_takes_card_or_bell_only_and_one_option(self):
         rt = SimpleNamespace(stopped=False, logs=[])

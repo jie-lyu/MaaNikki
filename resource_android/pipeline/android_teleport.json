@@ -45,6 +45,14 @@
     "action": "DoNothing",
     "green_mask": true
   },
+  "MaaNikki_Android_MapZoomOut": {
+    "recognition": "TemplateMatch",
+    "template": "android/map_zoom_out.png",
+    "roi": [0, 635, 75, 66],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
   "MaaNikki_Android_MapPillar": {
     "recognition": "TemplateMatch",
     "template": "android/map_pillar.png",

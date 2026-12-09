@@ -1,6 +1,6 @@
 """Dev-only: the crystals task's first looks on the phone (walking track, lead 36; orchestrator 2026-12-07 14:3x,
 sessions (a) and (b) of the route-choice plan). Reached only through the runner-only crystal-route entry with
-``--option scan=card|bell`` (android.crystal_route.run hands over before anything of the route runs), so the same
+``--option scan=card|bell|choose|zoom`` (android.crystal_route.run hands over before anything of the route runs), so the same
 switch and gates hold (android.dev_actions).
 
 scan=card, session (a): the account told from the HUD; the map opened by its minimap tap (Teleport.open_map, the map
@@ -44,6 +44,15 @@ choice, no route walked. As (a), the card read first: 星之魄 3/3 ends here ("
   and a route within crystal_markers.SELECT_MAX ("selected"); fewer but at least two and a route ("partial",
   upstream's fallback); none while every route point was seen ("nothing"); else another bell toward a view not yet
   served, or "incomplete".
+scan=zoom (walking lead 50; the orchestrator 12-10 02:20): the zoom levels measured, no bell. As (a) up to the map
+(account, the map's first frame the 星海 card); the opening zoom bar logged; ZOOM_FRAMES frames kept at each level:
+the level it opened on, the maximum (Teleport.zoom, "+" only), then after each of ZOOM_OUT_TAPS taps on "−"
+(Teleport.zoom_out: one tap a call, decided and confirmed like every map tap, seen to move the bar); every kept frame's
+star hits logged (crystal_markers.classify, for the icons' sizes); the map left by its back arrow; opened again, its
+first frame's zoom bar logged (does the map keep its zoom between openings?) and kept; Teleport.zoom back to the maximum
+(at most two "+" taps, each seen to take effect); the map left. Nothing on the map is tapped but "−", "+" and the back
+arrow. The scales are fitted offline on the kept frames.
+
 The chosen route's floats are checked as the walker would (android.move.float_plan); a refusal is reported (nothing of
 the route runs in this mode anyway). The map is left by its back arrow. Nothing on the map is tapped but "+" and the
 back arrow; the drags are the only other map input.
@@ -57,7 +66,9 @@ import time
 
 SCAN_S = 20.0
 SCAN_INTERVAL_S = 0.6
-MODES = ("card", "bell", "choose")
+MODES = ("card", "bell", "choose", "zoom")
+ZOOM_FRAMES = 3  # scan=zoom: frames kept at each zoom level (the scale fitted offline on them)
+ZOOM_OUT_TAPS = 2  # scan=zoom: "−" taps from the maximum (星海's three levels: the map survey 2026-11-26)
 DRAGS_PER_BELL = 2
 CHOICE_LINE = "marker_frame"  # scan.jsonl kind of a counted map frame in scan=choose
 DRAG_DELAY_S = 0.5  # after a drag's lift before the next frame (Teleport.send's pause; the drag holds still 300 ms first)
@@ -280,6 +291,62 @@ class Scan:
             if not self.rt.pause(STEP):
                 return False
         return False
+
+    # -- scan=zoom: the zoom levels, no bell --
+
+    def level(self, name):
+        """ZOOM_FRAMES fresh map frames kept (masked) with the zoom bar's right end and their star hits logged."""
+        from android import crystal_markers as cm
+        from android.teleport import zoom_right
+        star, ring = cm.templates()
+        for index in range(ZOOM_FRAMES):
+            found = self.run.map.map_frame("记录地图缩放")
+            if found is None:
+                return False
+            frame = found[2]
+            self.note("zoom_frame", level=name, index=index, right=zoom_right(frame),
+                      hits=[hit.log() for hit in cm.classify(frame, star, ring)],
+                      file=self.keep(f"zoom-{name}-{index}", frame))
+            if not self.rt.pause(0.3):
+                return False
+        return True
+
+    def zoom_levels(self) -> bool:
+        from android.teleport import announce, stopping, zoom_right
+        self.refuse_on_map()
+        if not self.run.identify_account():
+            return False
+        if not self.starsea_map(None):
+            return False
+        opened = zoom_right(self.entry.frame)
+        self.note("zoom_open", right=opened)
+        if not self.level("opened") or not self.run.map.zoom() or not self.level("max"):
+            return False
+        rights = []
+        for tap in range(ZOOM_OUT_TAPS):
+            right = self.run.map.zoom_out()
+            if right is None:
+                return False
+            rights.append(right)
+            self.note("zoomed_out", tap=tap + 1, right=right)
+            if not self.level(f"out{tap + 1}"):
+                return False
+        if self.run.map.leave() is None:
+            return False
+        self.note("left")
+        if not self.starsea_map(None):
+            return False
+        again = zoom_right(self.entry.frame)
+        self.note("zoom_reopen", right=again, kept=again == rights[-1])
+        if not self.run.map.zoom() or not self.level("back"):
+            return False
+        if self.run.map.leave() is None:
+            return False
+        self.note("left")
+        announce(self.rt, f"地图缩放测量：打开时缩放条右端 {opened}；缩小后 {'、'.join(map(str, rights))}；"
+                          f"关图再打开是 {again}（{'保留了缩放' if again == rights[-1] else '没有保留缩放'}），"
+                          "已放回最大并返回大世界。")
+        return not stopping(self.rt)
 
     # -- scan=choose: the whole route choice --
 
@@ -527,14 +594,14 @@ class Scan:
 
 
 def run(rt, mode) -> bool:
-    """scan=card or scan=bell (see the module docstring); errors end as in crystal_route.run."""
+    """scan=card, bell, choose or zoom (see the module docstring); errors end as in crystal_route.run."""
     from android import actions, pages
     from android import crystal_route as cr
     from android.paths import android_output_dir
     from android.teleport import Stop, say
     from navigation.models import NavigationError
     if mode not in MODES:
-        rt.log("结晶标记测量：参数 scan 只能是 card、bell 或 choose，没有执行。")
+        rt.log("结晶标记测量：参数 scan 只能是 card、bell、choose 或 zoom，没有执行。")
         return False
     try:
         scan = Scan(rt, android_output_dir("android_scan", datetime.now().strftime("%Y%m%d-%H%M%S")))
@@ -542,6 +609,10 @@ def run(rt, mode) -> bool:
         if mode == "choose":
             say(rt, "结晶选路（开发用，不走路线）：在无界枢纽按铃后打开地图认结晶标记、选路线，报告选到的路线和距离，然后返回大世界。")
             return bool(scan.choose()) and not rt.stopped
+        if mode == "zoom":
+            say(rt, "地图缩放测量（开发用，不按铃）：打开星海地图，放到最大再缩小两次，每一档截图；关图再打开看是否保留缩放，"
+                    "然后放回最大、返回大世界。")
+            return bool(scan.zoom_levels()) and not rt.stopped
         if mode == "card":
             say(rt, "结晶标记测量（只看卡片）：打开星海地图读卡片上的计数，然后返回；不按铃、不传送。")
             return bool(scan.card_only()) and not rt.stopped

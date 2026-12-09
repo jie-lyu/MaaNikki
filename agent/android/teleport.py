@@ -69,6 +69,7 @@ REGION_MENU = "MaaNikki_Android_MapRegionMenu"
 MENU_STARSEA = "MaaNikki_Android_MapMenuStarsea"
 MENU_COLLAPSE = "MaaNikki_Android_MapMenuCollapse"
 ZOOM_IN = "MaaNikki_Android_MapZoomIn"
+ZOOM_OUT = "MaaNikki_Android_MapZoomOut"  # the zoom bar's "−" (~(35, 667); template from 12-09 frames, lead 46)
 PILLAR = "MaaNikki_Android_MapPillar"
 PANEL_TITLE = "MaaNikki_Android_MapPanelTitle"
 PANEL_BUTTONS = "MaaNikki_Android_MapPanelButtons"
@@ -78,8 +79,8 @@ MAP_WORDS = "MaaNikki_Android_MapWords"
 SCREEN_TEXT_NODE = "MaaNikki_Android_ScreenText"  # move.SCREEN_TEXT (full-frame OCR)
 HUD_BELL = "MaaNikki_Android_HudBell"
 CARD_DROPDOWN = "MaaNikki_Android_MapCardDropdown"
-NODES = (REGION_NAME, CARD_DROPDOWN, CARD_TEXT, REGION_MENU, MENU_STARSEA, MENU_COLLAPSE, ZOOM_IN, PILLAR, PANEL_TITLE,
-         PANEL_BUTTONS, TELEPORT, PANEL_CLOSE, MAP_WORDS, HUD_BELL)
+NODES = (REGION_NAME, CARD_DROPDOWN, CARD_TEXT, REGION_MENU, MENU_STARSEA, MENU_COLLAPSE, ZOOM_IN, ZOOM_OUT, PILLAR,
+         PANEL_TITLE, PANEL_BUTTONS, TELEPORT, PANEL_CLOSE, MAP_WORDS, HUD_BELL)
 
 # ---- the world map ----
 # World px per screen px at the maximum zoom: 0.4655 (map survey 2026-11-26, 1.452 x the default ~0.676), confirmed on
@@ -903,10 +904,11 @@ class Teleport:
         """A fresh frame of the map page with nothing over it, else Stop with it."""
         return self.wait(what, lambda state, f, r: state == "map", (), 0)
 
-    def located(self, frame, what, expected=None):
+    def located(self, frame, what, expected=None, scale=MAX_ZOOM_SCALE):
         """The trusted pose of ``frame``: by the whole-map match's margin, or, given ``expected`` (the pose the run's
-        own last located view predicts for this frame), by agreeing with it (agrees); else Stop with the frame."""
-        pose = self.world.locate(frame)
+        own last located view predicts for this frame), by agreeing with it (agrees); else Stop with the frame.
+        ``scale``: the zoom level's (world px per screen px; ``expected``'s when given)."""
+        pose = self.world.locate(frame, expected.scale if expected is not None else scale)
         if pose.trusted or (expected is not None and agrees(pose, expected)):
             return pose
         if expected is not None:
@@ -1294,6 +1296,34 @@ class Teleport:
                          ("map", "transition"), ZOOM_WAIT) is None:
                 return False
         raise Stop("点了两次「+」地图仍然没有放到最大", [frame])
+
+    def zoom_out(self):
+        """One tap on the zoom bar's "−" (decided and confirmed like every map tap: the map page titled exactly 地图
+        with nothing over it, the zoom bar's orange segment read, the "−" recognised, guarded), then fresh frames until
+        the segment's right end moves left (ZOOM_WAIT). Returns that new right end (zoom_right); Stop when the bar does
+        not change (the minimum, or the tap not taken); None when the run stopped. Never more than one tap a call."""
+        def minus(look):
+            if look.state != "map" or not pages.is_exactly(look.screen, MAP_TITLE) or zoom_right(look.frame) is None:
+                return None
+            result = look.recognize(ZOOM_OUT)
+            if not actions._hit(result):
+                return None
+            guard(look.recognize, actions._box(result), look.frame)
+            return {"target": actions._box(result)}
+        found = self.map_frame("缩小地图")
+        if found is None:
+            return None
+        right = zoom_right(found[2])
+        if right is None:
+            raise Stop("缩小地图前读不出缩放条", [found[2]])
+        if not self.send("点地图的缩小按钮", minus):
+            return None
+        try:
+            done = self.wait("缩小地图", lambda state_, f, r: state_ == "map" and zoom_right(f) is not None
+                             and zoom_right(f) < right, ("map", "transition"), ZOOM_WAIT)
+        except Stop as error:
+            raise Stop(f"点了「−」缩放条没有变小（{error}）", error.frames) from None
+        return None if done is None else zoom_right(done[2])
 
     # -- drag and select --
 

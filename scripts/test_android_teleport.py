@@ -337,6 +337,8 @@ DROPDOWN_BOX = [1199, 90, 25, 22]
 COLLAPSE_BOX = [1205, 105, 27, 21]
 STARSEA_BOX = [888, 100, 57, 32]
 ZOOM_BOX = [356, 659, 18, 18]
+ZOOM_OUT_BOX = [19, 651, 33, 33]
+ZOOM_RIGHT = {"max": 333, "below": 248, "min": 160}  # the zoom bar's orange segment's right end per level
 CLOSE_BOX = [1067, 466, 51, 51]
 TELEPORT_BOX = [1000, 637, 70, 40]
 DETAIL_BOX = [766, 639, 74, 39]
@@ -452,6 +454,10 @@ class Game:
             if where == "map":
                 if node == teleport.ZOOM_IN:
                     return hit(ZOOM_BOX)
+                if node == teleport.ZOOM_OUT:
+                    return hit(ZOOM_OUT_BOX)
+                if node == teleport.MAP_WORDS and getattr(self, "minus_word", False):
+                    return rows(("追踪", [60, 650, 50, 30]))  # beside the "−"
                 if node == teleport.PILLAR:
                     for checkpoint in (MAIN, HUB):
                         box = self.pillar_box(checkpoint)
@@ -557,7 +563,11 @@ class Game:
             self.where, self.region = "map", "星海"
         elif target == ZOOM_BOX:
             self.taps.append("zoom")
-            self.zoom = "max"
+            self.zoom = "max" if self.zoom in ("max", "below") else "below"
+        elif target == ZOOM_OUT_BOX:
+            self.taps.append("zoom out")
+            if not getattr(self, "minus_ignored", False):
+                self.zoom = {"max": "below"}.get(self.zoom, "min")
         elif target == CLOSE_BOX:
             self.taps.append("close")
             self.where = "map"
@@ -647,9 +657,10 @@ def scripted_rt(game):
 def patched(game, step=.25):
     stack = contextlib.ExitStack()
     stack.enter_context(patch.object(pages, "screen_now", side_effect=game.screen_now))
-    stack.enter_context(patch.object(teleport, "zoom_state", side_effect=lambda frame: frame.zoom))
+    stack.enter_context(patch.object(teleport, "zoom_state",
+                                     side_effect=lambda frame: "below" if frame.zoom == "min" else frame.zoom))
     stack.enter_context(patch.object(teleport, "zoom_right",
-                                     side_effect=lambda frame: {"max": 333, "below": 248}.get(frame.zoom)))
+                                     side_effect=lambda frame: ZOOM_RIGHT.get(frame.zoom)))
     stack.enter_context(patch("android.move.classify", side_effect=stub_classify))
     stack.enter_context(patch("android.paths.RESOURCE_ROOT", ROOT))
     stack.enter_context(patch("time.monotonic", side_effect=itertools.count(0, step).__next__))
@@ -860,6 +871,54 @@ class ConfirmMinimapTests(unittest.TestCase):
         _look, game, error = self.open_with(io=HudIo(confirms=[(False, True, True)] * 3))
         self.assertIsInstance(error, Stop)
         self.assertEqual(game.taps, [])
+
+
+class ZoomOutTests(unittest.TestCase):
+    """Teleport.zoom_out: one "−" tap per call, decided and confirmed like every map tap, seen to take effect."""
+
+    def zoom_out(self, game, calls=1):
+        rt = scripted_rt(game)
+        tp = teleport.Teleport(rt, FakeWorld(), io=HudIo(), reader=READER)
+        with patched(game):
+            try:
+                return [tp.zoom_out() for _ in range(calls)], None
+            except (Stop, pages.GuardRefusal) as error:
+                return None, error
+
+    def test_each_call_taps_once_and_returns_the_new_right_end(self):
+        game = Game(where="map", zoom="max")
+        rights, error = self.zoom_out(game, 2)
+        self.assertIsNone(error)
+        self.assertEqual(rights, [248, 160])
+        self.assertEqual(game.taps, ["zoom out", "zoom out"])
+        self.assertTrue(all(call["movement"] for call in game.calls))
+
+    def test_a_bar_that_does_not_move_stops_after_the_one_tap(self):
+        for case in ({"zoom": "min"}, {"zoom": "max", "ignored": True}):
+            with self.subTest(**case):
+                game = Game(where="map", zoom=case["zoom"])
+                game.minus_ignored = case.get("ignored", False)
+                rights, error = self.zoom_out(game)
+                self.assertIsInstance(error, Stop)
+                self.assertIn("没有变小", str(error))
+                self.assertEqual(game.taps, ["zoom out"])
+
+    def test_nothing_is_tapped_off_the_map_or_without_the_bar_or_beside_a_map_word(self):
+        for case in ({"title": "地图册"}, {"zoom": None}, {"word": True}, {"where": "panel"}):
+            with self.subTest(**case):
+                game = Game(where=case.get("where", "map"), zoom=case.get("zoom", "max"), title=case.get("title", "地图"))
+                game.minus_word = case.get("word", False)
+                rights, error = self.zoom_out(game)
+                self.assertIsInstance(error, (Stop, pages.GuardRefusal))
+                self.assertEqual(game.taps, [])
+
+    def test_zoom_brings_the_lowest_level_back_to_the_maximum(self):
+        game = Game(where="map", zoom="min")
+        rt = scripted_rt(game)
+        tp = teleport.Teleport(rt, FakeWorld(), io=HudIo(), reader=READER)
+        with patched(game):
+            self.assertTrue(tp.zoom())
+        self.assertEqual((game.taps, game.zoom), (["zoom", "zoom"], "max"))
 
 
 class TeleportFlowTests(unittest.TestCase):

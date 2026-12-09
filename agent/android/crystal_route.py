@@ -540,7 +540,7 @@ def run(rt, options: dict) -> bool:
     if set(options) - {"kind", "look", "tree", "scan", "walk"} or len({"look", "tree", "scan", "walk"} & set(options)) > 1:
         rt.log("星海结晶路线没有可选参数，没有执行。")
         return False
-    if "scan" in options:  # the dev-only crystal-marker sessions (android.crystal_scan): scan=card, bell or choose
+    if "scan" in options:  # the dev-only crystal-marker sessions (android.crystal_scan): scan=card, bell, choose or zoom
         from android import crystal_scan
         return crystal_scan.run(rt, options["scan"]) and not rt.stopped
     if "walk" in options:  # the dev-only partial walk of one route (android.crystal_walk): walk=N:M
