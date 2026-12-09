@@ -3816,6 +3816,41 @@ class ItemPipsTests(unittest.TestCase):
                 self.assertFalse(result.message.startswith(move.PIP_STOP))
                 self.assertEqual(io.observed, 1)
 
+    def float_walk(self, pips_frames):
+        """A float route whose float decision frames show the pips: on the first ``pips_frames`` frames after the
+        alignment step (None: on every frame)."""
+        from unittest.mock import patch
+        bound = patch.object(move, "FLOAT_MAX_HOLD_S", 3.2)
+        bound.start()
+        self.addCleanup(bound.stop)
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        shown = set()
+
+        def fragments(n):
+            if not io.steps or (pips_frames is not None and n not in shown and len(shown) >= pips_frames):
+                return ()
+            shown.add(n)
+            return (self.PIPS,)
+        io.fragments = fragments
+        return walk.walk(FloatStepTests.ROUTE, (0, 0), 60), io, shown
+
+    def test_a_float_waits_out_the_pips_too(self):
+        # 12-10 06:45:38 (route 2 before the float at point 20): the pips alone stopped the float's decision at once
+        result, io, shown = self.float_walk(2)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.floats), 1)
+        self.assertGreater(io.floats[0]["frame"].number, max(shown))
+        self.assertEqual(len(self.float_waits(io)), 1)  # the settle frame after the alignment step, then one wait
+
+    def test_pips_that_stay_before_a_float_stop_it(self):
+        result, io, shown = self.float_walk(None)
+        self.assertEqual((result.outcome, result.message.startswith(move.PIP_STOP), io.floats), ("screen", True, []))
+        self.assertEqual(len(self.float_waits(io)), move.PIP_RECAPTURES)
+
+    @staticmethod
+    def float_waits(io):
+        return [text for detail, text in io.logs if detail and "before a float: captured again" in text]
+
     def test_a_step_without_a_jump_ignores_the_pips(self):
         walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
         io.fragments = lambda n: (self.PIPS,)

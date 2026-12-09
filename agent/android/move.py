@@ -726,10 +726,21 @@ class Walker:
                     obs, fix = turned
                     continue
                 landed = self._float(index, goal, obs, fix, here, remaining, heading, start_radius, goals[0])
+                if landed is PIPS_WAIT:  # as a jumping step's pips wait below: nothing sent, captured again
+                    pip_waits += 1
+                    if pip_waits > PIP_RECAPTURES:
+                        self._fail("screen", PIP_STOP, obs,
+                                   details={"fragments": [list(extent) for extent, _text in obs.fragments]})
+                    self._detail(f"the item button's pips read as text next to the jump key before a float: "
+                                 f"captured again ({pip_waits})")
+                    self._pause(POLL_S, obs)
+                    obs, fix = self._refix(self._look(), fix)
+                    continue
                 if landed is None:  # the decision aged out: nothing sent; decided again on a fresh frame
                     stale = self._stale(stale, self.clock() - obs.at, obs)
                     obs, fix = self._refix(self._look(), fix)
                     continue
+                pip_waits = 0
                 obs, fix = landed
                 stale, stalls, previous = 0, 0, here
                 since_best += 1
@@ -879,6 +890,8 @@ class Walker:
         age = self.clock() - obs.at
         if age > MAX_DECISION_AGE_S:
             return None
+        if pips_only(obs):  # the item button's pips alone next to the jump key: the caller's recognised wait
+            return PIPS_WAIT
         self._check_controls(obs, jump=True)
         if "jump" in walk_hud.missing(obs.frame):  # the jump key's own template, positively, on the deciding frame
             self._fail("screen", "跳跃键没有完整露出，没有起跳，已停止所有输入", obs)
@@ -1979,8 +1992,11 @@ def fragments_clear(fragments, controls) -> bool:
 # behind it (route 2, the step before the single jump at point 48). A frame whose only text near the controls of a
 # jumping step lies wholly in ITEM_PIPS (the button with its pips) is a recognised wait: nothing is decided or sent on
 # it and the walker captures again, PIP_RECAPTURES times at most in a row; then it stops as before (PIP_STOP).
+# The float's deciding frame has the same wait (12-10 06:45:38, route 2 before the float at point 20: the pips,
+# [946, 610, 978, 626], stopped the float's decision at once; Walker._float answers PIPS_WAIT, the walk loop counts).
 ITEM_PIPS = (940, 604, 1000, 692)  # x0, y0, x1, y1
 PIP_RECAPTURES = 3
+PIPS_WAIT = "pips"  # Walker._float's answer for a frame failing the clearance for the pips alone (pips_only)
 PIP_STOP = "移动要用的跳跃键旁边一直读到文字（道具按钮和它上方的两个小点，连续几张图都读成了文字），已停止所有输入"
 
 
