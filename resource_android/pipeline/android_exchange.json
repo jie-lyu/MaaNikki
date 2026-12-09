@@ -44,6 +44,13 @@
     "threshold": 0.9,
     "action": "DoNothing"
   },
+  "MaaNikki_Android_ExchangeTop": {
+    "recognition": "TemplateMatch",
+    "template": "android/exchange_top.png",
+    "roi": [1150, 596, 90, 90],
+    "threshold": 0.8,
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_ExchangeCount": {
     "recognition": "OCR",
     "roi": [

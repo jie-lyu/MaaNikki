@@ -78,6 +78,9 @@ DETAIL_ROWS = (("-60%", [248, 422, 57, 42]), ("共鸣水晶", [329, 395, 100, 29
 BLUE, PINK = (230, 150, 150), (170, 156, 229)
 
 
+TOP_BOX = [1174, 620, 40, 40]  # where exchange_top.png matched on the 04:20 frame
+
+
 class ResonanceGame(weekly.Game):
     """The scripted 商城 (game 3.0's column), the 共鸣商店 label read by RESONANCE_TAB and, as the shared forbidden
     words read it, as its own row (``own_row``: the text and place FORBIDDEN reads for it; None: not read there);
@@ -85,7 +88,7 @@ class ResonanceGame(weekly.Game):
 
     def __init__(self, *, own_row=(RESONANCE, (0, 0, 0, 0)), selected_at_start=False, cards=GRID_CARDS,
                  look=None, icons="blue", grid_end=800, count=1, after_max=5, detail=None, detail_icons=BLUE,
-                 max_mark=True, lands="sold", **kwargs):
+                 max_mark=True, lands="sold", scrolled=0, top_sticks=False, top_check=True, flip=False, **kwargs):
         super().__init__(opening="column", column_step=182, column_end=800, **kwargs)
         self.own_row, self.resonance_taps = own_row, 0
         self.selected = selected_at_start
@@ -98,6 +101,11 @@ class ResonanceGame(weekly.Game):
         # after the 确认: "sold" (the layer, then the card 已售罄), "nolayer" (the list back at once, sold), "same"
         # (the layer, then the card as before), "unseen" (an unrecognised screen)
         self.lands, self.sold, self.dismissals = lands, {}, 0
+        # the list as an earlier visit left it (``scrolled`` px down: 「回到顶部」 shown); whether that button's tap
+        # leaves it there (``top_sticks``); whether the button's check can run (``top_check``)
+        self.grid, self.top_sticks, self.top_check = scrolled, top_sticks, top_check
+        # ``flip``: right after the button is first seen the page shows 澎湃浪花兑换 selected, the button still there
+        self.flip = flip
 
     def detail_rows(self):
         rows = [(text.format(total=f"{100 * self.count}{40 * self.count}"), list(box)) for text, box in DETAIL_ROWS]
@@ -178,6 +186,13 @@ class ResonanceGame(weekly.Game):
                 return result([row("澎湃浪花兑换", SURGE_LABEL)])
             if node == shop.CARD_TEXT:
                 return result(row(text, box) for text, box in self.page_cards()[0])
+            if node == exchange.TOP_MARK:
+                if not self.top_check:
+                    return None
+                if self.flip and self.grid > 0:
+                    self.look = "surge"
+                    return result([row("", list(TOP_BOX))])
+                return result([row("", list(TOP_BOX))]) if self.tab() == "quiet" and self.grid > 0 else MISS
             if node == exchange.CARD_NAME:
                 wanted = (override or {}).get("expected", "")
                 return result(row(text, box) for text, box in self.page_cards()[0]
@@ -248,6 +263,13 @@ class ResonanceGame(weekly.Game):
                 self.touches.append(("swipe", tuple(fields["begin"]), tuple(fields["end"]), fields["duration"]))
                 self.grid_swipes += 1
                 self.grid = min(self.grid_end, self.grid + 200)
+                return True
+            if target is not None and list(target) == TOP_BOX:
+                fields.pop("_not_after")
+                assert self.grid > 0, "「回到顶部」 is tapped only where it shows"
+                self.touches.append("top")
+                if not self.top_sticks:
+                    self.grid = 0
                 return True
             if target == QUIET_LABEL:
                 fields.pop("_not_after")
@@ -383,6 +405,55 @@ class QuietPageTests(unittest.TestCase):
         self.assertEqual(game.grid_swipes, 0)
         self.assertIn("每月五抽兑换：这一页没有看到「启示水晶」，没有兑换。", rt.logs)
         self.assertTrue(any("「共鸣水晶」本月还能兑换 5 个" in line for line in rt.logs), rt.logs)
+
+    def test_a_list_left_scrolled_is_returned_to_its_top_by_its_own_button_first(self):
+        # Risk 396 (04:22): the list kept the position an earlier fling left it in, and the first screen read had
+        # neither crystal. 「回到顶部」 shown: one tap on it, then the list read from its top.
+        with patch.object(exchange, "MAX_GRID_SWIPES", 0):
+            game = ResonanceGame(scrolled=400)
+            ok, rt = play(game)
+        self.assertTrue(ok, rt.logs)
+        self.assertEqual(game.touches.count("top"), 1)
+        self.assertEqual(game.touches.index("top"), game.touches.index("quiet") + 1)
+        self.assertIn("每月五抽兑换：卡片列表停在上次的位置，点了一次「回到顶部」。", rt.logs)
+        self.assertTrue(any("「共鸣水晶」本月还能兑换 5 个" in line for line in rt.logs), rt.logs)
+        # At the top already: no such tap.
+        with patch.object(exchange, "MAX_GRID_SWIPES", 0):
+            game = ResonanceGame()
+            ok, rt = play(game)
+        self.assertTrue(ok, rt.logs)
+        self.assertNotIn("top", game.touches)
+
+    def test_a_list_still_scrolled_after_the_button_or_an_unchecked_button_stops(self):
+        game = ResonanceGame(scrolled=400, top_sticks=True)
+        ok, rt = play(game, spend=True)
+        self.assertFalse(ok)
+        self.assertEqual(game.touches[-1], "top")
+        self.assertEqual(game.card_taps, [])
+        self.assertTrue(any("点了「回到顶部」以后列表仍然不在顶部" in line for line in rt.logs), rt.logs)
+        self.assertEqual(len(stops(rt)), 1)
+        for scrolled in (0, 400):
+            with self.subTest(scrolled=scrolled):
+                game = ResonanceGame(scrolled=scrolled, top_check=False)
+                ok, rt = play(game, spend=True)
+                self.assertFalse(ok)
+                self.assertNotIn("top", game.touches)
+                self.assertEqual(game.card_taps, [])
+                self.assertTrue(any("检查不了卡片列表是不是在顶部" in line for line in rt.logs), rt.logs)
+
+    def test_the_top_button_is_tapped_only_on_frames_of_the_quiet_tab(self):
+        game = ResonanceGame(scrolled=400, flip=True)
+        ok, rt = play(game, spend=True)
+        self.assertFalse(ok)
+        self.assertNotIn("top", game.touches)
+        self.assertEqual(game.card_taps, [])
+
+    def test_a_forbidden_word_by_the_top_button_refuses_its_tap(self):
+        game = ResonanceGame(scrolled=400, forbidden=[row("购买", [1160, 585, 60, 24])])
+        ok, rt = play(game, spend=True)
+        self.assertFalse(ok)
+        self.assertNotIn("top", game.touches)
+        self.assertEqual(game.card_taps, [])
 
     def test_switch_off_reads_both_crystals_swiping_the_list_and_leaves(self):
         game = ResonanceGame()

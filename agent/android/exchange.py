@@ -103,6 +103,11 @@ WAIT_S = 6.0
 
 # ---- 商品详情 (fitted from the frames of 2026-12-10 03:56:05 (two) and 03:58:09, the 共鸣水晶 card opened, count 1)
 COUNT = "MaaNikki_Android_ExchangeCount"  # the stepper's number (read 「1」; on the shop beneath it reads other digits)
+# 「回到顶部」, the round button the card list shows once it is scrolled (device 04:20: the list kept the position a
+# fling left it in and the next run read a screen without either crystal: risk 396). exchange_top.png is cut from the
+# 04:20 stop frame (inside the button's dark disc, x 1174-1213, y 620-659); on the saved 720p frames it scores 0.95-1.0
+# on the same button over the weekly gifts' list (2.11 and 3.0 places) and at most 0.58 anywhere else (threshold 0.8).
+TOP_MARK = "MaaNikki_Android_ExchangeTop"
 MAX_MARK = "MaaNikki_Android_ExchangeMax"  # the stepper's >|, by its pixels (exchange_max.png, cut from 03:58:09)
 # The popup's rows lie within DETAIL_PANEL (x 240-1050, y 85-605); the shop beneath shows right of it (x >= 1053).
 DETAIL_PANEL = (240, 85, 810, 520)
@@ -497,12 +502,44 @@ def grid_swipe(rt, frame, recognize, number):
     return frame, recognize, moved
 
 
+def top_shown(recognize) -> bool:
+    """「回到顶部」 matched (TOP_MARK); a check that could not run stops (the list's position cannot be told)."""
+    result = recognize(TOP_MARK)
+    if result is None:
+        raise shop.Stop("检查不了卡片列表是不是在顶部（「回到顶部」按钮）", [])
+    return actions._hit(result)
+
+
+def to_top(rt, frame, recognize):
+    """The card list at its top before it is read: with 「回到顶部」 shown (the list scrolled, kept from an earlier
+    visit), one guarded tap on that button (a navigation tap: both tap frames on 静谧水滴兑换, quiet_frame, the button
+    matched in the same place, no forbidden word near it), then two settled frames of 静谧水滴兑换 without the button.
+    ``(frame, recognize)`` to read; (None, None) when the run stopped."""
+    if not top_shown(recognize):
+        return frame, recognize
+
+    def attempt():
+        return pages.tap_on_page(rt, shop.TITLE, TOP_MARK, accept=quiet_frame, retry=False, exact=True)
+    if not pages.until_settled(rt, attempt, lambda s, f, r: quiet_state(s, f, r), shop.UNREAD_WAIT):
+        return None, None
+    frame, recognize = wait_view(rt, "点了「回到顶部」", "quiet")
+    if frame is None:
+        return None, None
+    if top_shown(recognize):
+        raise shop.Stop("点了「回到顶部」以后列表仍然不在顶部", [frame])
+    rt.log(f"{TASK}：卡片列表停在上次的位置，点了一次「回到顶部」。")
+    return frame, recognize
+
+
 def scan(rt, spend, told=None):
     """The two crystals as first read whole on settled frames of 静谧水滴兑换, by name; with ``spend``, the first card
     read open on the first screen, not recorded as sent this month, is exchanged (exchange: a stop by design after its
     确认, None). A card read but not whole on UNKNOWN_REREADS frames in a row stops; the list is swiped until both were
     read, it stops moving twice or MAX_GRID_SWIPES were made. ``cards["_exchanged"]``: the crystals exchanged here."""
     frame, recognize = wait_view(rt, "确认静谧水滴兑换", "quiet")
+    if frame is None:
+        return None
+    frame, recognize = to_top(rt, frame, recognize)
     if frame is None:
         return None
     cards, swipes, unchanged, rereads, exchanged = {}, 0, 0, 0, set()
