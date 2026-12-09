@@ -112,6 +112,7 @@ class Game:
         FOLDERS.append(self.folder)
         self.root = Path(self.folder.name)
         self.identify = Mock(side_effect=lambda rt: account.Binding(KEY, np.zeros((1, 1, 3), np.uint8)))
+        self.tasker, self.post_stop, self.device = object(), Mock(return_value=True), Mock()
 
     def rows(self, where):
         base = {"calendar": CAL_ROWS + [(f"{self.energy}/350", [602, 97, 102, 25])], "hub": HUB_ROWS,
@@ -229,7 +230,7 @@ def runtime(game, spend=False):
                          pause=Mock(return_value=True), diagnostic=Mock(return_value={"image_status": "saved"}),
                          TOUCH_KEY_ATTEMPTS=3, action=game.action,
                          context=SimpleNamespace(get_node_data=lambda node: {"enabled": spend}
-                                                 if node == options.REALM_SPEND else {}))
+                                                 if node == options.REALM_SPEND else {}, tasker=game.tasker))
     rt.log = lambda text, **kwargs: rt.logs.append(text)
     game.rt = rt
     return rt
@@ -241,6 +242,8 @@ def play(game, spend=False):
         for patcher in (patch.object(pages, "screen_now", side_effect=game.screen_now),
                         patch.object(pages, "tap_shortcut", side_effect=game.shortcut),
                         patch("android.device.android_user_stop", lambda **_kwargs: False),
+                        patch("android.device.post_stop_unless_lift_queued", game.post_stop),
+                        patch.object(realm, "halt_inputs", game.device.halt),
                         patch("time.monotonic", side_effect=itertools.count(0, .25).__next__),
                         patch.object(account, "identify", game.identify),
                         patch.object(realm, "data_root", return_value=game.root),
@@ -781,6 +784,96 @@ class SpendTests(unittest.TestCase):
         game.on_tap = lambda what: setattr(game, "dialog_energy", 228) if what == "max" else None
         outcome, _rt = play(game, spend=True)
         self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
+
+    def test_a_refill_past_the_next_multiple_before_the_tap_sends_no_commit(self):
+        # Codex p8-spend-r1, finding 4: 239 -> 240 on the tap frames makes the maximum 6, the count still 5.
+        game = Game(dialog_energy=239)
+        game.screens = {6: [game.frozen("dialog", count=5)] * 4 + [game.frozen("dialog", count=5, dialog_energy=240)]}
+        outcome, _rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, TO_DIALOG + ["max"])
+        self.assertEqual(json.loads(record_file(game).read_text(encoding="utf-8"))["pending"], {})
+        game.post_stop.assert_not_called()
+
+    def test_the_commit_needs_its_dialog_recognised_positively_on_both_tap_frames(self):
+        # Codex p8-spend-r1, finding 1: on the confirming frame (the 5th after >|) each veto alone refuses the commit.
+        def confirming(game, rows=(), nodes=None, reason=None):
+            saved, game.count = game.count, 5
+            screen, frame, recognize = adding(game, "dialog", *rows) if rows else game.frozen("dialog")
+            game.count = saved
+            if reason is not None:
+                screen = Screen("unknown", reason=reason)
+            if nodes:
+                recognize = (lambda node, override=None, r=recognize:
+                             nodes[node] if node in nodes else r(node, override))
+            return screen, frame, recognize
+        cases = {
+            "another layer's close mark": {"nodes": {actions.MODAL_CLOSE: result([row("", [1000, 120, 40, 40])])}},
+            "the close-mark check could not run": {"nodes": {actions.MODAL_CLOSE: None}},
+            "the duplicate-login check could not run": {"nodes": {actions.DUPLICATE_LOGIN: None}},
+            "an energy shortage away from the button": {"rows": [("活跃能量不足", [1040, 400, 180, 30])]},
+            "an offer word away from the button": {"rows": [("使用花露", [1040, 400, 120, 30])]},
+            "a danger row inside the panel": {"rows": [("兑换", [440, 300, 60, 30])]},
+            "another unknown screen": {"reason": "画面上有弹窗，但认不出是哪一个（没有确认过它的关闭按钮）"},
+        }
+        for name, kwargs in cases.items():
+            for index in (3, 4):  # the deciding frame, the confirming frame
+                with self.subTest(name, frame=index):
+                    game = Game()
+                    frames = [game.frozen("dialog", count=5)] * 5
+                    frames[index] = confirming(game, **kwargs)
+                    game.screens = {6: frames}
+                    outcome, _rt = play(game, spend=True)
+                    self.assertFalse(outcome)
+                    self.assertEqual(game.touches, TO_DIALOG + ["max"])
+                    self.assertEqual(json.loads(record_file(game).read_text(encoding="utf-8"))["pending"], {})
+                    game.post_stop.assert_not_called()
+
+    def test_the_dialogs_own_close_mark_at_its_place_still_commits(self):
+        game = Game()
+        own = result([row("", list(realm.TRIAL_MODAL_CLOSE))])
+        original = game.recognize
+        game.recognize = lambda where, node, override, *rest: (own if where == "dialog" and node == actions.MODAL_CLOSE
+                                                               else original(where, node, override, *rest))
+        play(game, spend=True)
+        self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
+
+    def test_the_commit_ends_the_whole_run(self):
+        # Codex p8-spend-r1, finding 3: no later task of the batch starts from the unseen screen after the commit.
+        game = Game()
+        outcome, rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        game.post_stop.assert_called_once_with(game.tasker)
+        game.device.halt.assert_not_called()
+        self.assertIn("这一轮后面的任务也不再开始", rt.logs[-1])
+        game = Game()
+        game.post_stop.return_value = False  # a lift still queued (or no tasker): this process sends nothing more
+        play(game, spend=True)
+        game.device.halt.assert_called_once_with()
+
+    def test_a_commit_that_may_have_gone_out_before_an_error_ends_the_run_too(self):
+        game = Game()
+        original = game.action
+
+        def action(name, target=None, **fields):
+            done = original(name, target, **fields)
+            if game.touches[-1] == "commit":
+                raise RuntimeError("the device stopped answering")
+            return done
+        game.action = action  # runtime() takes game.action
+        with self.assertRaises(RuntimeError):
+            play(game, spend=True)
+        game.post_stop.assert_called_once_with(game.tasker)
+        self.assertIn("bless", json.loads(record_file(game).read_text(encoding="utf-8"))["pending"])
+
+    def test_the_default_and_a_refused_commit_never_end_the_run(self):
+        game = Game()
+        play(game)
+        game.post_stop.assert_not_called()
+        game = Game(max_count=3)
+        play(game, spend=True)
+        game.post_stop.assert_not_called()
+        game.device.halt.assert_not_called()
 
     def test_an_unidentified_account_opens_nothing(self):
         game = Game()

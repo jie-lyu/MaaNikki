@@ -796,17 +796,29 @@ def sent_inputs():
     return claim_records.sent_inputs()
 
 
-def clear_landed(rt, told, running=False) -> None:
+def again_tied(before, after) -> bool:
+    """Whether the queue read after 再次挖掘 (``after``) is this dispatch's (Codex p8-spend-r1, finding 2; the
+    orchestrator 12-10: confirmed against this dispatch, the queue's state before and after, not against any queue):
+    digging (RUNNING) with the same count of the same total as the harvested queue (``before``, read HARVEST on the
+    harvest's frame) and the same slots not plain. A job started by hand meanwhile, or any other queue, is not."""
+    return (before is not None and after is not None and before.kind == HARVEST and after.kind == RUNNING
+            and before.count is not None and after.count == before.count and after.total == before.total
+            and bool(after.busy_slots) and after.busy_slots == before.busy_slots)
+
+
+def clear_landed(rt, told, again=False) -> None:
     """After a run that read the queue empty or digging again on two frames: a harvest recorded for the account told
-    at the start has landed (or was done by hand), so its record is cleared; a 再次挖掘 recorded (AGAIN_KEY) only when
-    the queue reads digging (``running``). Kept (the safe side: it only refuses) when the account was not told or the
+    at the start has landed (or was done by hand), so its record is cleared; a 再次挖掘 recorded (AGAIN_KEY) only with
+    ``again``: this run's 再次挖掘 tied to its queue (again_tied), or a run that harvested nothing reading the queue
+    empty (no dig of that 再次挖掘 is going on). A digging queue alone never clears it (Codex p8-spend-r1, finding 2: a
+    job started by hand would). Kept (the safe side: it only refuses) when the account was not told or the
     focus changed since; RecordError when the record cannot be read or written."""
     from android import account
     if isinstance(told, account.Binding) and told.valid(rt):
         pending = PendingHarvest(data_root(), told)
         if pending.path.exists():  # no record yet: nothing is written (not even its lock file)
             pending.clear(HARVEST_KEY)
-            if running:
+            if again:
                 pending.clear(AGAIN_KEY)
 
 
@@ -989,6 +1001,34 @@ def choice_buttons(screen, recognize):
     return confirm, again
 
 
+def again_committable(screen, recognize) -> bool:
+    """The 「挖掘产出」 choice on a 再次挖掘 tap frame, recognised positively (Codex p8-spend-r1, finding 1; the
+    orchestrator 12-10): read_screen's exact actions.UNRECOGNISED reason (every check ran: no duplicate-login screen,
+    no quit dialog or its 取消, no close mark, no duck or back arrow; the choice's four saved frames of 12-05 read so),
+    the 「重复登录提醒」 check run and negative, the shared ✕ template run and not matched, choice_buttons, and on the whole
+    frame's rows (realm.frame_rows, read and not empty) no offer word (realm.TRIAL_OFFER: 补充, 恢复, 钻石, 水晶, 花露,
+    使用, 获取, 开通, 充值, 购买, 不足, 不够) and no REALM_DANGER row but 「确认收获」 at its place (the saved frames read
+    only the title, the weight, the counts, the four 「20小时」 and the two buttons). A check that could not run: no."""
+    from android import realm
+    if screen is None or screen.kind != "unknown" or screen.reason != actions.UNRECOGNISED:
+        return False
+    if actions.duplicate_login(recognize) is not False:
+        return False
+    close = recognize(actions.MODAL_CLOSE)
+    if close is None or actions._hit(close) or choice_buttons(screen, recognize) is None:
+        return False
+    rows = realm.frame_rows(recognize)
+    if not rows:
+        return False
+    for text, box, every in rows:
+        if realm.TRIAL_OFFER.search(text):
+            return False
+        if realm.REALM_DANGER.search(text) and not (text == GATHER_CONFIRM and all(
+                _at_place(found, CHOICE_CONFIRM_BOX) for found in every)):
+            return False
+    return True
+
+
 def choice_guard(index):
     """tap_on_layer's ``guard`` for the choice button ``index`` (0: 确认收获, 1: 再次挖掘): a shared forbidden word, or a
     DIG_WORDS row (消耗, 小时, 选择物资, the other button, ...) within pages.FORBIDDEN_MARGIN of the button's box, the
@@ -1070,7 +1110,9 @@ def tap_choice(rt, told, index) -> bool:
 
     def locate(screen, recognize):
         buttons = choice_buttons(screen, recognize)
-        return touch_point(buttons[index]) if buttons is not None and told.valid(rt) else None
+        if buttons is None or not told.valid(rt) or (index and not again_committable(screen, recognize)):
+            return None  # 再次挖掘 (it spends): the choice recognised positively on both tap frames
+        return touch_point(buttons[index])
 
     def unsettled(screen, _frame, recognize):
         return index == 0 and choice_partial(screen, recognize) and told.valid(rt)
@@ -1271,6 +1313,7 @@ def run(rt) -> bool:
     view, frame = seen
     harvested = None
     if view.kind == HARVEST:
+        before = view
         result = harvest(rt, frame, told[0])
         if not result or stopped(rt):
             return False
@@ -1278,6 +1321,13 @@ def run(rt) -> bool:
         if view.kind not in SETTLED:  # plan risk 302: after the harvest only an empty or a digging queue goes back
             saved = save_queue(rt, view, frame)
             return fail(rt, f"收获之后认不出挖掘队列的状态（{view.summary()}），停在挖掘页上没有再点，请在游戏里看一下；"
+                            f"{'画面已保存' if saved else '画面没能保存'}")
+        if harvested == "again" and view.kind == RUNNING and not again_tied(before, view):
+            # A digging queue that is not the harvested one's (Codex p8-spend-r1, finding 2): the record is kept, the
+            # task stops on the dig page with the frame saved and reports what it read.
+            saved = save_queue(rt, view, frame)
+            return fail(rt, f"点了「再次挖掘」之后读到正在挖的队列（{view.summary()}），和收获前的队列（{before.summary()}）"
+                            f"对不上，没法确认是这次重新开始的挖掘；「再次挖掘」的记录留着，停在挖掘页上没有再点，请在游戏里看一下；"
                             f"{'画面已保存' if saved else '画面没能保存'}")
     # Saved before anything else is sent: a queue neither empty nor digging, never seen yet, for the survey.
     saved = False if view.kind in SETTLED else save_queue(rt, view, frame)
@@ -1294,7 +1344,8 @@ def run(rt) -> bool:
         return False
     if view.kind in SETTLED:
         try:
-            clear_landed(rt, told[0], running=view.kind == RUNNING)
+            clear_landed(rt, told[0], again=(harvested == "again" and view.kind == RUNNING)
+                         or (harvested is None and view.kind == EMPTY))
         except RecordError as error:
             return fail(rt, str(error))
         if stopped(rt):  # a stop requested meanwhile reports nothing

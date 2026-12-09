@@ -255,6 +255,13 @@ HUD_TEXT_UNREAD = "看到了大世界的鸭子图标，但读不出快捷栏的�
 TITLE_UNREAD = "看到了返回箭头，但读不出页面标题（文字识别可能不可用）"
 
 
+# read_screen's reason when the quit dialog's 取消 (or its title alone) is read without the other: the realm's
+# 「试炼奖励」 dialog reads so (its 取消 sits where the quit dialog's does), and its commit requires exactly this reason.
+CONFIRM_LIKE = "画面上像是有确认框，但不是认得的退出确认框"
+# read_screen's last reason: every check ran and found nothing it knows (the dig's 「挖掘产出」 choice reads so).
+UNRECOGNISED = "认不出当前画面（既不是大世界也不是带返回箭头的页面）"
+
+
 def read_screen(recognize) -> Screen:
     """Classify one frame. ``recognize(node, override=None)`` runs a node on that same frame and returns a result
     with ``hit``, ``box`` and ``best_result`` (None when the recognition could not run: the screen is then
@@ -270,7 +277,7 @@ def read_screen(recognize) -> Screen:
     if _hit(title) and _hit(cancel):
         return Screen("quit_dialog", {"cancel": _box(cancel)})
     if _hit(title) or _hit(cancel):
-        return Screen("unknown", reason="画面上像是有确认框，但不是认得的退出确认框")
+        return Screen("unknown", reason=CONFIRM_LIKE)
     close = recognize(MODAL_CLOSE)
     if close is None:
         return Screen("unknown", reason="弹窗的检查没能完成")
@@ -297,7 +304,7 @@ def read_screen(recognize) -> Screen:
         if not _hit(page_title) or _cjk(_text(page_title)) < 2:
             return Screen("unknown", reason=TITLE_UNREAD)
         return Screen("page", {"back": _box(arrow)}, title=_text(page_title))
-    return Screen("unknown", reason="认不出当前画面（既不是大世界也不是带返回箭头的页面）")
+    return Screen("unknown", reason=UNRECOGNISED)
 
 
 def duplicate_login(recognize):

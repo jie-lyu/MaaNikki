@@ -47,7 +47,7 @@ FINISHED = {"count": "(4/4)", "button": CAPTION, "busy_slots": (1, 2, 4)}
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 
 HUD = Screen("hud", {"duck": DUCK})
-UNKNOWN = Screen("unknown", reason="认不出当前画面")
+UNKNOWN = Screen("unknown", reason=actions.UNRECOGNISED)  # read_screen's own reason when nothing is known
 TITLES = {"menu": "美鸭梨", "menu2": "美鸭梨", "dig": "美鸭梨挖掘", "mail": "邮件8/300", "stuck": "美鸭梨挖掘"}
 BACK_TO = {"dig": "menu", "stuck": "stuck", "menu": "hud", "menu2": "hud", "mail": "hud"}
 
@@ -946,8 +946,13 @@ class ChoiceGame(Game):
 
     def recognize(self, where, state, node):
         if where == "choice":
+            if node == actions.EXPOSED_TEXT and self.override != {"roi": dig.CHOICE_READ,
+                                                                 "expected": dig.CHOICE_WORDING}:
+                # the whole frame's rows (realm.frame_rows, the 再次挖掘 tap's positive check): by the region asked
+                roi = (self.override or {}).get("roi", [0, 0, 1280, 720])
+                return result([row(*item) for item in self.choice_rows + self.choice_words
+                               if roi[0] <= item[1][0] < roi[0] + roi[2] and roi[1] <= item[1][1] < roi[1] + roi[3]])
             if node == actions.EXPOSED_TEXT:  # the dialog's wording (dig.CHOICE_WORDING in dig.CHOICE_READ)
-                assert self.override == {"roi": dig.CHOICE_READ, "expected": dig.CHOICE_WORDING}, self.override
                 wording = re.compile(dig.CHOICE_WORDING)
                 return result([row(*item) for item in self.choice_rows + self.choice_words
                                if wording.search(item[0])])
@@ -969,8 +974,11 @@ class ChoiceGame(Game):
             what = "confirm" if target == CONFIRM_TAP else "again"
             if what == "again":
                 self.where, self.button = "dig", None
-                self.count, self.timers = ("(4/4)", TIMERS) if self.again_lands else ("(0/4)", ())
-                self.busy_slots = (1, 2, 4) if self.again_lands else ()
+                if isinstance(self.again_lands, tuple):  # (count, timers, busy slots): some other digging queue
+                    self.count, self.timers, self.busy_slots = self.again_lands
+                else:
+                    self.count, self.timers = ("(4/4)", TIMERS) if self.again_lands else ("(0/4)", ())
+                    self.busy_slots = (1, 2, 4) if self.again_lands else ()
             else:
                 self.where = "layer" if self.layer else "dig"
                 self.count, self.button, self.busy_slots = "(0/4)", None, ()
@@ -1042,6 +1050,59 @@ class ChoiceTests(unittest.TestCase):
         outcome, rt = play_fitted(game, repeat=True)
         self.assertFalse(outcome)
         self.assertEqual(list(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"]), [dig.AGAIN_KEY])
+
+    def test_an_again_followed_by_a_digging_queue_that_is_not_the_harvested_one_keeps_its_record(self):
+        # Codex p8-spend-r1, finding 2: one job started by hand (1 of 4) is not this dispatch's queue (4 of 4).
+        for name, queue in (("another count", ("(1/4)", TIMERS[:1], (1,))),
+                            ("other slots", ("(4/4)", TIMERS, (1, 2, 3)))):
+            with self.subTest(name):
+                game = ChoiceGame(again_lands=queue)
+                outcome, rt = play_fitted(game, repeat=True)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, INTO + ["harvest", "again"])  # stops on the dig page
+                self.assertIn(dig.AGAIN_KEY, json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
+                self.assertTrue(any("对不上" in line for line in rt.logs), rt.logs)
+
+    def test_again_needs_its_choice_recognised_positively(self):
+        # Codex p8-spend-r1, finding 1: each veto alone keeps 再次挖掘 from being tapped (the record taken back).
+        class Odd(ChoiceGame):
+            nodes = {}
+
+            def recognize(self, where, state, node):
+                if where == "choice" and node in self.nodes:
+                    return self.nodes[node]
+                return super().recognize(where, state, node)
+        cases = {
+            "another unknown screen": {"choice_screen": Screen("unknown", reason=actions.CONFIRM_LIKE)},
+            "an offer word away from the buttons": {"choice_words": [("使用花露", [1000, 300, 120, 30])]},
+            "a danger row away from the buttons": {"choice_words": [("前往", [1000, 300, 60, 30])]},
+            "a close mark": {"nodes": {actions.MODAL_CLOSE: result([row("", [1000, 120, 40, 40])])}},
+            "the close-mark check not run": {"nodes": {actions.MODAL_CLOSE: None}},
+            "the duplicate-login check not run": {"nodes": {actions.DUPLICATE_LOGIN: None}},
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                nodes = kwargs.pop("nodes", {})
+                game = Odd(**kwargs)
+                game.nodes = nodes
+                outcome, _rt = play_fitted(game, repeat=True)
+                self.assertFalse(outcome)
+                self.assertNotIn("again", game.touches)
+                pending = json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"]
+                self.assertNotIn(dig.AGAIN_KEY, pending)
+
+    def test_a_later_run_clears_an_again_record_only_on_an_empty_queue(self):
+        for name, state, kept in (("digging", RUNNING, True), ("empty", {}, False)):
+            with self.subTest(name):
+                game = Game(**state)
+                path = pending_file(game)
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                                            "pending": {dig.AGAIN_KEY: {"sent_at": "x"}}}), encoding="utf-8")
+                outcome, rt = play(game)
+                self.assertTrue(outcome, rt.logs)
+                pending = json.loads(path.read_text(encoding="utf-8"))["pending"]
+                self.assertEqual(dig.AGAIN_KEY in pending, kept)
 
     def test_a_choice_that_does_not_read_whole_is_never_tapped(self):
         title = ("挖掘产出", TITLE_BOX)

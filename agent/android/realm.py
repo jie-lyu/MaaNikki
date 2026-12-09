@@ -100,6 +100,18 @@ TRIAL_COST_PLACE = (496, 422, 293, 28)
 TRIAL_TIMES = re.compile(r"^今日剩余高倍次数[：:](\d{1,2})[/／](\d{1,2})$")
 TRIAL_TIMES_PLACE = (536, 97, 238, 24)  # the dialog's own (the page's shows at [884,28] beneath it): reported only
 TRIAL_ROW_DY, TRIAL_CLEAR = 40, 100
+# The commit's own checks on each tap frame (Codex p8-spend-r1, finding 1; the orchestrator 12-10: the dialog
+# recognised positively, any stop screen, unknown layer mark or offer word a veto, an unreadable check a refusal):
+# - TRIAL_OFFER: an energy shortage's or a purchase's wording anywhere on the frame (the page beneath reads none of it
+#   on the saved dialog frames: its rows are the level list, 困难, 挑战, 快速挑战 and its cost label);
+# - TRIAL_PANEL: the dialog's panel (x, y, w, h); a REALM_DANGER row inside it other than the dialog's own rows (its
+#   line, the commit, the cost line in place) refuses (the saved frames read inside it only the energy, the times left,
+#   the title, the line, 换取次数, the stepper, the cost line, the 2倍 badge, 取消 and the commit);
+# - TRIAL_MODAL_CLOSE: where the shared ✕ template (actions.MODAL_CLOSE) matches on the dialog's saved frames; a match
+#   anywhere else is another layer's close mark.
+TRIAL_OFFER = re.compile("补充|恢复|钻石|水晶|花露|使用|获取|开通|充值|购买|不足|不够")
+TRIAL_PANEL = (420, 80, 580, 460)
+TRIAL_MODAL_CLOSE, TRIAL_MODAL_SLACK = (962, 161, 36, 36), 8  # the dialog's frames of 12-06 00:31 and 00:36: all three
 # The stepper's >| (OCR read it once, as 「H」): TRIAL_MAX matches its pixels (trial_max.png, cut from slot 2's frame at
 # MAX_BOX) at 1.0 on all eight saved dialog frames and at most 0.47 on the 1,499 other saved frames (threshold 0.9);
 # its box within MAX_SLACK of MAX_BOX is the evidence that the control is where it was (OCR reads its neighbour 「+」
@@ -357,6 +369,37 @@ def trial_partial(screen, recognize) -> bool:
     return any(row[0] in (TRIAL_TITLE, TRIAL_LINE, TRIAL_COMMIT) for row in own)
 
 
+def committable(screen, recognize):
+    """The 「试炼奖励」 dialog on a commit tap frame, recognised positively (Codex p8-spend-r1, finding 1): read_screen's
+    exact CONFIRM_LIKE reason for an unknown screen (the duplicate-login and quit checks ran and only the dialog's 取消
+    matched); the 「重复登录提醒」 check run and negative; trial_dialog (the title, the line, both buttons in place, no
+    other dialog's wording, no reward layer, no forbidden word) with the count, the cost line and the energy all read
+    and agreeing (Trial.per); the shared ✕ template not matched, or matched only at TRIAL_MODAL_CLOSE; no TRIAL_OFFER
+    row anywhere; no REALM_DANGER row inside TRIAL_PANEL but the dialog's own. The Trial, or None (a check that could
+    not run: None)."""
+    if screen is None or screen.kind != "unknown" or screen.reason != actions.CONFIRM_LIKE:
+        return None
+    if actions.duplicate_login(recognize) is not False:
+        return None
+    trial = trial_dialog(screen, recognize)
+    if trial is None or trial.per is None or trial.energy is None:
+        return None
+    close = recognize(actions.MODAL_CLOSE)
+    if close is None or (actions._hit(close) and not _at(actions._box(close), TRIAL_MODAL_CLOSE, TRIAL_MODAL_SLACK)):
+        return None
+    rows = frame_rows(recognize)
+    if not rows or any(TRIAL_OFFER.search(row[0]) for row in rows):
+        return None
+    own = [row for row in rows if row[0] in (TRIAL_LINE, TRIAL_COMMIT)
+           or (TRIAL_COST.match(row[0]) and all(_at(box, TRIAL_COST_PLACE, TRIAL_TOLERANCE) for box in row[2]))]
+    x, y, w, h = TRIAL_PANEL
+    for row in rows:
+        if REALM_DANGER.search(row[0]) and not any(row is mine for mine in own) and any(
+                x <= bx + bw / 2 < x + w and y <= by + bh / 2 < y + h for bx, by, bw, bh in row[2]):
+            return None
+    return trial
+
+
 def commit_guard(screen, recognize) -> str | None:
     """tap_on_layer's guard for 注入活跃能量 on one tap frame: a shared forbidden word, or a REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of the button (every box it was read at), the button's own row and the dialog's own cost
@@ -571,9 +614,11 @@ def tap_commit(rt, told, expected, day=None) -> bool:
         raise Stop("「试炼奖励」弹窗没有停稳，没有点「注入活跃能量」", [frame])
 
     def locate(screen_, recognize_):
-        trial = trial_dialog(screen_, recognize_)
-        if trial is None or trial.order() != expected or trial.energy is None \
-                or trial.energy[0] < trial.count * trial.per or not told.valid(rt) \
+        # The count must still be the maximum the energy allows on this frame (Codex p8-spend-r1, finding 4: a refill
+        # past the next multiple between the reads and the tap would otherwise inject less than the maximum).
+        trial = committable(screen_, recognize_)
+        if trial is None or trial.order() != expected \
+                or trial.energy[0] // trial.per != trial.count or not told.valid(rt) \
                 or (day is not None and game_day(now() + SPEND_MARGIN) != day):
             return None
         return locate_commit(screen_, recognize_)
@@ -750,19 +795,57 @@ def spend(rt, told, trial, frame) -> bool:
     try:
         sent = tap_commit(rt, told, trial.order(), day)
     except BaseException:
-        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: record.clear(SPEND_KEY))
+        after_count = sent_inputs()
+        claim_records.take_back_if_unsent(before, after_count, lambda: record.clear(SPEND_KEY))
+        if not provably_unsent(before, after_count):  # the commit may have gone out: no later task starts
+            end_run(rt)
         raise
     if not sent:
-        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: record.clear(SPEND_KEY))
+        after_count = sent_inputs()
+        claim_records.take_back_if_unsent(before, after_count, lambda: record.clear(SPEND_KEY))
+        if not provably_unsent(before, after_count):
+            end_run(rt)
         return False
     if rt.stopped:
         return False
     saved = keep_after(rt)
     if rt.stopped:
+        end_run(rt)
         return False
     rt.log(f"{NAME}：已点了一次「注入活跃能量」（{times} 次，共 {times * per} 活跃能量）。之后的画面在安卓上还没见过，这一版点完就停下，"
-           f"不再点别的，也不返回；{'之后的画面已保存' if saved else '之后的画面没能保存'}。请在游戏里看一下。本项未完成。")
+           f"不再点别的，也不返回；{'之后的画面已保存' if saved else '之后的画面没能保存'}。这一轮后面的任务也不再开始"
+           f"（游戏停在没见过的画面上）。请在游戏里看一下。本项未完成。")
+    end_run(rt)
     return False
+
+
+def provably_unsent(before, after) -> bool:
+    """The input counts before and after the commit call prove nothing went down (claim_records.take_back_if_unsent's
+    rule)."""
+    return before is not None and after is not None and before == after
+
+
+def end_run(rt) -> None:
+    """After the committing tap went out: the whole run ends here (the orchestrator 12-10, Codex p8-spend-r1, finding
+    3): what follows the commit has never been seen, so no later task of the batch may start from it. The tasker's
+    queue is stopped (device.post_stop_unless_lift_queued, as a closed game window stops it); when that cannot be
+    posted (no tasker, a lift still queued, an error) this process sends nothing more (DeviceInputState.halt)."""
+    from android.device import post_stop_unless_lift_queued
+    tasker = getattr(getattr(rt, "context", None), "tasker", None)
+    posted = False
+    if tasker is not None:
+        try:
+            posted = bool(post_stop_unless_lift_queued(tasker))
+        except Exception:
+            posted = False
+    if not posted:
+        halt_inputs()
+
+
+def halt_inputs() -> None:
+    """This process sends nothing more (DeviceInputState.halt)."""
+    from android.device import device_input
+    device_input().halt()
 
 
 def flow(rt) -> bool:
