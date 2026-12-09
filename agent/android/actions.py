@@ -13,6 +13,8 @@ frame as its source; docs/android-support-plan.md decisions 2 and 7):
 - ``map`` taps the minimap, and the HUD shortcuts (商城, 奇迹之旅, 奇想日历, 换装) tap the icon above their label, found
   by OCR on the label row, only on the HUD; the HUD layout can be customised, so there is no fallback position:
   a label that cannot be read refuses the action (共鸣, the gacha, sits between them);
+- ``camera`` taps the camera icon right of the minimap (拍照; no label), only on the HUD, only where its own icon shows
+  at its fixed place (camera_exposed); the camera page itself is the photo task's (page track lead 49, 2026-12-10);
 - anything else (an unrecognised screen, a known screen where the action means nothing) sends nothing.
 
 The open-world HUD and a page each need text read by OCR as well as their icon (the shortcut labels; the page title
@@ -63,8 +65,8 @@ EXPOSED_TEXT = "MaaNikki_Android_ExposedText"
 MINIMAP = [130, 75, 60, 60]
 
 HUD_SHORTCUTS = {"shop": "商城", "monthly": "奇迹之旅", "calendar": "奇想日历", "dress": "换装"}
-ACTIONS = frozenset({"menu", "leave", "map", *HUD_SHORTCUTS})
-ACTION_NAMES = {"menu": "打开美鸭梨菜单", "leave": "离开当前页面", "map": "地图", **HUD_SHORTCUTS}
+ACTIONS = frozenset({"menu", "leave", "map", "camera", *HUD_SHORTCUTS})
+ACTION_NAMES = {"menu": "打开美鸭梨菜单", "leave": "离开当前页面", "map": "地图", "camera": "拍照", **HUD_SHORTCUTS}
 # THE HUD label row: each label under the shortcut icons and its x centre on the 1280x720 frame, as on the saved frames
 # of the account they came from (single-label OCR boxes: 商城 656.5, 共鸣 727, 任务 1078, 设计图 1152, 换装 1222; the
 # middle four, always read as one row, at the same spacing). Another account's HUD may show other labels: this is the
@@ -153,6 +155,18 @@ SHORTCUT_ICONS = {"shop": Icon("MaaNikki_Android_ShopIcon", 380, "MaaNikki_Andro
                   "dress": Icon("MaaNikki_Android_DressIcon", 290, "MaaNikki_Android_DressTap", (15, 13), 46)}
 DUCK = Icon(DUCK_EXPOSED, 0, "MaaNikki_Android_DuckTap", (30, 32), 35, ((36, 0, 18, 24),))  # lit: HUD_DUCK_LIT's own
 DUCK_CORNERS = DUCK.corners  # the duck's gift bubble, relative to its 54x54 box
+# The camera icon (拍照) right of the minimap, page track lead 49 (2026-12-10): a cat-shaped camera with no label and no
+# badge seen. Over the 2,685 saved HUD frames where it was found near its place (29 directories, 2.x and 3.0, dark to
+# light scenery) its best match was always at (261, 20): a fixed element, like the duck. Its ring, its eye hole and the
+# edges of its ears are translucent (the scene shows through), so both templates keep only the pixels whose 95th-
+# percentile deviation from the median icon over those frames is at most 6 levels (648 of 48x42; the rest pure green):
+# the masked icon scores at least 0.995 on every one of them. The tap region (20x16 at (13, 18): the tan lens and the
+# white body around it, centre (284, 46)) scores 0.9986-1.0 there, at most 0.9895 when 10% darker; its TAP_TINT pixels
+# number at least 53 (32 required: about 60%). ICON_LIT over the icon box: at least 845 undimmed (422 required: half),
+# at most 519 at 80% brightness and 0 at 70%.
+CAMERA = Icon("MaaNikki_Android_CameraIcon", 422, "MaaNikki_Android_CameraTap", (13, 18), 32, ())
+CAMERA_BOX = (261, 20, 48, 42)  # the icon's place (the template's box) on every saved HUD frame
+CAMERA_STILL = DUCK_STILL  # a fixed element: its tap point may not move between the two frames
 CORNER_SHARE = 0.6  # a text block counts as a badge's when this share of its box lies in a badge corner
 LABEL_EDGE = 6  # a clipped glyph of a neighbouring label: within this many pixels of the label window's side
 # How long a confirmed HUD or page tap stays valid: from the request of the confirming capture to the dispatch's last
@@ -200,6 +214,7 @@ CONFIRM_DEADLINE_S = 1.8
 SWIPE_CONFIRM_DEADLINE_S = 2.2
 NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, DUPLICATE_LOGIN, HUD_DUCK, HUD_DUCK_LIT, BACK_ARROW,
          BACK_ARROW_LIT, HUD_LABEL, PAGE_TITLE, DUCK_EXPOSED, ICON_LIT, EXPOSED_TEXT, TAP_TINT, DUCK.tap,
+         CAMERA.node, CAMERA.tap,
          *(icon.node for icon in SHORTCUT_ICONS.values()), *(icon.tap for icon in SHORTCUT_ICONS.values()))
 
 
@@ -525,6 +540,32 @@ def duck_exposed(recognize, duck):
     return point, None
 
 
+def camera_exposed(recognize):
+    """``(point, None)`` when the camera icon is exposed on this frame: its own template matches within
+    CONFIRM_TOLERANCE of CAMERA_BOX, at full brightness (ICON_LIT over the matched box), with no text in its box, and
+    its tap region (whose centre is ``point``) matches its artwork with its tint; else ``(None, reason)``. Only
+    meaningful on a frame already recognised as the HUD."""
+    matched = recognize(CAMERA.node)
+    if matched is None:
+        return None, "拍照图标的检查没能完成，没有点"
+    if not _hit(matched) or not _near(_box(matched), CAMERA_BOX):
+        return None, "拍照图标不完整或不在原位（可能被别的东西盖住了），没有点"
+    box = _box(matched)
+    lit = _lit(recognize, ICON_LIT, box, CAMERA.lit)
+    if lit is None:
+        return None, "拍照图标亮度的检查没能完成，没有点"
+    if not lit:
+        return None, "拍照图标被压暗了，前面可能有认不出的弹窗，没有点"
+    seen = _icon_text(recognize, box, CAMERA.corners)
+    if seen:
+        return None, ("拍照图标上文字的检查没能完成，没有点" if seen == "check"
+                      else "拍照图标的框里有不属于它的文字（可能被横幅或弹窗盖住了），没有点")
+    point, seen = _tap_region(recognize, CAMERA, box, TAP_TINT)
+    if seen:
+        return None, f"拍照图标{TAP_REASONS[seen]}"
+    return point, None
+
+
 def locate_shortcut(recognize, label: str):
     """``(target, window_x)`` for the HUD shortcut whose label is ``label`` (the tap target and the centre of the
     window it was read in), or None when the label row does not show it consistently. Only meaningful on a frame
@@ -590,6 +631,11 @@ def plan_tap(action: str, screen: Screen, recognize) -> Plan:
         if reason:
             raise ScreenUnrecognised(reason)
         return Plan(point, "duck", True)
+    if action == "camera":  # the point on the camera's verified artwork at its fixed place
+        point, reason = camera_exposed(recognize)
+        if reason:
+            raise ScreenUnrecognised(reason)
+        return Plan(point, "camera", True)
     if action == "map":  # not covered by the exposed-control check (plan risk 158)
         return Plan(list(MINIMAP), "minimap", True)
     label = HUD_SHORTCUTS[action]
@@ -666,5 +712,8 @@ def confirm_tap(plan: Plan, screen: Screen, recognize):
             return None
         point, _reason = duck_exposed(recognize, fresh.targets["duck"])
         return point if _near(point, plan.target, DUCK_STILL) else None
+    if plan.key == "camera":  # exposed on the fresh frame too, its point not moved
+        point, _reason = camera_exposed(recognize)
+        return point if _near(point, plan.target, CAMERA_STILL) else None
     box = fresh.targets.get(plan.key)
     return box if _near(box, plan.target) else None

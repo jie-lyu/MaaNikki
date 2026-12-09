@@ -51,6 +51,9 @@ def tap_region(action, labels=None):
     if action == "menu":
         x, y = 30, 18
         dx, dy = actions.DUCK.tap_at
+    elif action == "camera":  # its icon at its fixed place
+        x, y = actions.CAMERA_BOX[:2]
+        dx, dy = actions.CAMERA.tap_at
     else:
         label = actions.HUD_SHORTCUTS[action]
         if label not in labels:
@@ -70,8 +73,8 @@ class Scripted:
     wholly inside its region (as one merged box, like the real OCR). ``ocr=False`` models an OCR engine that cannot
     run: every OCR node reports an ordinary miss (what MaaFramework 5.16.1 does without its model). ``banner``:
     ``(text, box)`` of a banner over the top of the screen (game 3.0's skip-tutorial prompt), read by the label OCR
-    in any region that overlaps its box. The HUD's controls are exposed (their icons in place above their labels, the
-    duck in its corner, lit, no other text) unless ``covered`` names icon nodes that do not match there,
+    in any region that overlaps its box. The HUD's controls are exposed (their icons in place above their labels,
+    the duck in its corner, the camera at its place, lit, no other text) unless ``covered`` names icon nodes that do not match there,
     ``dim_icons`` dims the shortcut icons, ``texts`` adds ``(text, box)`` blocks that the exposure OCR reads in any
     region that overlaps them, or ``veiled`` takes the tint of every tap region (a translucent layer over them). A tap
     region (TAPS, covered like an icon) sits at its place in its icon."""
@@ -79,7 +82,8 @@ class Scripted:
     OCR_NODES = {actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.REDEEM_TITLE, actions.HUD_LABEL, actions.PAGE_TITLE,
                  FORBIDDEN, actions.EXPOSED_TEXT, actions.DUPLICATE_LOGIN}
     ICONS = {icon.node: actions.HUD_SHORTCUTS[action] for action, icon in actions.SHORTCUT_ICONS.items()}
-    TAPS = {icon.tap: action for action, icon in actions.SHORTCUT_ICONS.items()} | {actions.DUCK.tap: "menu"}
+    TAPS = {icon.tap: action for action, icon in actions.SHORTCUT_ICONS.items()} | {actions.DUCK.tap: "menu",
+                                                                                  actions.CAMERA.tap: "camera"}
 
     def __init__(self, *, quit=False, cancel=False, modal=False, redeem=True, duck=False, arrow=False, lit=None,
                  title="设置", labels=LABELS, ocr=True, errors=(), forbidden=None, glyphs=None, banner=None,
@@ -117,6 +121,8 @@ class Scripted:
             return MISS
         if node == actions.DUCK_EXPOSED:
             return hit([30, 18, 54, 54])
+        if node == actions.CAMERA.node:
+            return hit(list(actions.CAMERA_BOX))
         x, y, w, h = override["roi"]
         if node == actions.ICON_LIT:
             return MISS if self.dim_icons else hit([x, y, w, h])
@@ -172,7 +178,8 @@ class Scripted:
                 return MISS
             return hit(override["roi"]) if self.fixed[node] and node not in self.covered else MISS
         if node in self.ICONS or node in self.TAPS or node in (actions.DUCK_EXPOSED, actions.ICON_LIT,
-                                                               actions.EXPOSED_TEXT, actions.TAP_TINT):
+                                                               actions.CAMERA.node, actions.EXPOSED_TEXT,
+                                                               actions.TAP_TINT):
             return self.exposure(node, override)
         if node != actions.HUD_LABEL:
             return self.fixed[node] or MISS
@@ -329,7 +336,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.plan("map", Scripted(duck=True)).target, actions.MINIMAP)
 
     def test_hud_actions_are_refused_off_the_hud(self):
-        for action in ("menu", "map", "shop", "monthly", "calendar", "dress"):
+        for action in ("menu", "map", "camera", "shop", "monthly", "calendar", "dress"):
             for screen in (Scripted(arrow=True), Scripted(modal=True, arrow=True)):
                 with self.subTest(action=action), self.assertRaises(actions.ScreenUnrecognised):
                     self.plan(action, screen)
@@ -446,13 +453,23 @@ class ExposedTests(unittest.TestCase):
     def refusals(self, action):
         """(case, Scripted keyword arguments, words the reason must hold) for each way ``action``'s control can fail
         to be exposed on a HUD that is otherwise recognised."""
-        tap = actions.DUCK.tap if action == "menu" else actions.SHORTCUT_ICONS[action].tap
+        tap = {"menu": actions.DUCK.tap, "camera": actions.CAMERA.tap}.get(action) \
+            or actions.SHORTCUT_ICONS.get(action, actions.DUCK).tap
         taps = [("tap point covered", {"covered": {tap}}, "要点的位置和图标对不上"),  # review p1-exposed r1, 1-3
                 ("tap point veiled", {"veiled": True}, "要点的位置颜色变淡"),
                 ("tap check failed", {"errors": {tap}}, "没能完成")]
         return taps + self._refusals(action)
 
     def _refusals(self, action):
+        if action == "camera":  # page track lead 49: the camera icon at its fixed place right of the minimap
+            node = actions.CAMERA.node
+            return [("icon covered", {"covered": {node}}, "不完整或不在原位"),
+                    ("icon dimmed", {"dim_icons": True}, "压暗"),
+                    ("text in the icon box", {"texts": [("限时活动", [265, 30, 40, 20])]}, "框里有不属于它的文字"),
+                    ("three letters in the icon box", {"texts": [("NEW", [262, 22, 30, 14])]}, "框里有不属于它的文字"),
+                    ("icon check failed", {"errors": {node}}, "没能完成"),
+                    ("brightness check failed", {"errors": {actions.ICON_LIT}}, "没能完成"),
+                    ("text check failed", {"errors": {actions.EXPOSED_TEXT}}, "没能完成")]
         if action == "menu":
             node = actions.DUCK_EXPOSED
             return [("icon covered", {"covered": {node}}, "不完整或不在原位"),
@@ -475,8 +492,8 @@ class ExposedTests(unittest.TestCase):
                 ("text check failed", {"errors": {actions.EXPOSED_TEXT}}, "没能完成")]
 
     def test_every_hud_tap_is_refused_on_a_deciding_frame_where_its_control_is_not_exposed(self):
-        for action in ("menu", *SHORTCUT_NAMES):
-            name = SHORTCUT_NAMES.get(action, "鸭子")
+        for action in ("menu", "camera", *SHORTCUT_NAMES):
+            name = SHORTCUT_NAMES.get(action, {"menu": "鸭子", "camera": "拍照"}.get(action))
             for case, options, words in self.refusals(action):
                 with self.subTest(action=action, case=case):
                     recognize = Scripted(duck=True, **options)
@@ -491,7 +508,7 @@ class ExposedTests(unittest.TestCase):
                         self.assertNotIn(text, reason)  # never the OCR'd text
 
     def test_every_hud_tap_is_refused_on_a_confirming_frame_where_its_control_is_not_exposed(self):
-        for action in ("menu", *SHORTCUT_NAMES):
+        for action in ("menu", "camera", *SHORTCUT_NAMES):
             decided = Scripted(duck=True)
             screen = actions.read_screen(decided)
             plan = actions.plan_tap(action, screen, decided)
@@ -499,6 +516,52 @@ class ExposedTests(unittest.TestCase):
             for case, options, _words in self.refusals(action):
                 with self.subTest(action=action, case=case):
                     self.assertIsNone(actions.confirm_tap(plan, screen, Scripted(duck=True, **options)))
+
+    def test_the_camera_is_tapped_on_its_lens_only_at_its_fixed_place(self):
+        # Page track lead 49: the tap region's centre (the tan lens), on the HUD only; its own icon matched beyond
+        # CONFIRM_TOLERANCE of CAMERA_BOX refuses; on the confirming frame its point may move at most CAMERA_STILL.
+        recognize = Scripted(duck=True)
+        screen = actions.read_screen(recognize)
+        plan = actions.plan_tap("camera", screen, recognize)
+        self.assertEqual((plan.target, plan.key, plan.completes), ([284, 46], "camera", True))
+        self.assertEqual(plan.target, tap_point("camera"))
+        self.assertIn((actions.ICON_LIT, {"roi": list(actions.CAMERA_BOX), "count": actions.CAMERA.lit}),
+                      recognize.calls)  # the brightness on the matched icon with the camera's own count
+
+        class Moved(Scripted):
+            def __init__(self, dx, **options):
+                super().__init__(**options)
+                self.dx = dx
+
+            def __call__(self, node, override=None):
+                if node == actions.CAMERA.node:
+                    self.calls.append((node, override))
+                    x, y, w, h = actions.CAMERA_BOX
+                    return hit([x + self.dx, y, w, h])
+                if node == actions.CAMERA.tap:  # the whole icon moved: its tap region with it
+                    self.calls.append((node, override))
+                    x, y, w, h = tap_point("camera")[0] - 10 + self.dx, tap_point("camera")[1] - 8, 20, 16
+                    rx, ry, rw, rh = override["roi"]
+                    return hit([x, y, w, h]) if rx <= x and x + w <= rx + rw and ry <= y and y + h <= ry + rh \
+                        else MISS
+                return super().__call__(node, override)
+        for dx, decides in ((actions.CONFIRM_TOLERANCE, True), (actions.CONFIRM_TOLERANCE + 1, False),
+                            (-actions.CONFIRM_TOLERANCE - 1, False)):
+            with self.subTest(dx=dx):
+                moved = Moved(dx, duck=True)
+                if decides:
+                    self.assertEqual(actions.plan_tap("camera", screen, moved).target, [284 + dx, 46])
+                else:
+                    with self.assertRaises(actions.ScreenUnrecognised) as caught:
+                        actions.plan_tap("camera", screen, moved)
+                    self.assertIn("拍照图标不完整或不在原位", str(caught.exception))
+        for dx, confirms in ((actions.CAMERA_STILL, True), (actions.CAMERA_STILL + 1, False),
+                             (-actions.CAMERA_STILL - 1, False)):
+            with self.subTest(confirm_dx=dx):
+                found = actions.confirm_tap(plan, screen, Moved(dx, duck=True))
+                self.assertEqual(found, [284 + dx, 46] if confirms else None)
+        for other in (Scripted(arrow=True), Scripted(duck=True, arrow=True)):  # a page, an unknown screen
+            self.assertIsNone(actions.confirm_tap(plan, screen, other))
 
     def test_a_dimmed_duck_is_refused_by_its_own_check_too(self):
         # read_screen already refuses a dimmed duck; the duck's own check reads the same node on its box.
@@ -1346,6 +1409,25 @@ class RuntimeKeyTests(FreshAndroidState):
                 self.assertIn("购买", str(caught.exception))
                 self.assertEqual(self.sent(rt), [])
 
+    def test_the_named_camera_tap_guards_the_whole_camera_box(self):
+        # Page track lead 49: as the duck, the guard covers the camera's whole box (CAMERA_BOX), not only its lens: a
+        # word within the margin of the box and beyond it from the tap point refuses, on either frame.
+        from navigation.models import NavigationError
+        rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
+        with android_run(), patch("android.runtime.active_session", return_value=None):
+            self.assertTrue(rt.key("camera"))
+        self.assertEqual(self.sent(rt), [("Click", [284, 46])])
+        paid = [("购买", [325, 70, 25, 20])]  # 16 px right of and 8 px below the box [261,20,48,42]; 41 px from x 284
+        for screens in ([Scripted(duck=True, forbidden=paid)],
+                        [Scripted(duck=True), Scripted(duck=True, forbidden=paid)]):
+            with self.subTest(frames=len(screens)):
+                rt = self.runtime(screens)
+                with android_run(), patch("android.runtime.active_session", return_value=None):
+                    with self.assertRaises(NavigationError) as caught:
+                        rt.key("camera")
+                self.assertIn("购买", str(caught.exception))
+                self.assertEqual(self.sent(rt), [])
+
     def test_the_tap_carries_the_confirming_frame(self):
         rt = self.runtime([Scripted(duck=True), Scripted(duck=True)])
         sources = []
@@ -1892,6 +1974,98 @@ class ExposureFrameworkTests(unittest.TestCase):
                                                for action, point in EXPOSURE_POINTS.items()}
                     for condition, refused in EXPOSURE_REFUSALS[strip].items()}
         self.assertEqual(outcome, expected, state)
+
+
+# The camera icon's exposed check with the real nodes, templates and OCR (page track lead 49, 2026-12-10), on the three
+# HUD top strips (dark and light 3.0 scenery, the 2.x strip of 2026-12-05; no UID in the top 95 rows): the clean HUD
+# exposes it at its lens; a 10% darkening, a dialog's dim, a white veil, a grey bar across it, an opaque patch on the
+# lens (white, red, grey), only the tap region a little darker and the neighbouring album icon in its place each refuse.
+CAMERA_CHECK = EXPOSURE_CHECK.split("strips = {", 1)[0] + r"""
+strips = {name: crop(file) for name, file in (("dark", "hud_top_strip_30.png"), ("light", "hud_top_strip_light_30.png"),
+                                             ("2nd", "hud_top_strip_2nd.png"))}
+px, py = 284, 46  # the lens: the tap point on the clean strips
+
+def hud(strip):
+    frame = np.full((720, 1280, 3), 90, np.uint8)
+    frame[0:95] = strip
+    return frame
+
+frames = {}
+for name, strip in strips.items():
+    base = hud(strip).astype(np.float32)
+    frames[(name, "clean")] = hud(strip)
+    frames[(name, "dimmed 10%")] = (base * 0.9).astype(np.uint8)
+    frames[(name, "dialog dim")] = (base * 0.45).astype(np.uint8)
+    frames[(name, "white veil")] = (base * 0.75 + 255 * 0.25).astype(np.uint8)
+    frame = hud(strip)
+    frame[24:40, 250:330] = (200, 200, 205)
+    frames[(name, "bar across it")] = frame
+    for colour_name, colour in (("white", (240, 242, 245)), ("red", (60, 60, 230)), ("grey", (200, 200, 205))):
+        frame = hud(strip)
+        frame[py - 4:py + 4, px - 4:px + 4] = colour
+        frames[(name, f"{colour_name} patch")] = frame
+    frame = hud(strip)
+    region = frame[py - 8:py + 8, px - 10:px + 10].astype(np.float32)
+    frame[py - 8:py + 8, px - 10:px + 10] = (region * 0.85).astype(np.uint8)
+    frames[(name, "tap region dimmed")] = frame
+    frame = hud(strip)
+    frame[14:68, 255:315] = strip[14:68, 327:387]  # the album icon right of it
+    frames[(name, "neighbour icon")] = frame
+CHECKS = (("要点的位置和图标对不上", "tap"), ("颜色变淡", "tint"), ("不完整或不在原位", "icon"), ("压暗", "lit"),
+          ("框里有不属于", "icon text"), ("没能完成", "check"))
+current, results = {}, {}
+
+class Frame(CustomController):
+    def connect(self): return True
+    def request_uuid(self): return "android-camera-test"
+    def screencap(self): return current["frame"]
+    def refuse(self, *args): return False
+    start_app = stop_app = click = swipe = touch_down = touch_move = touch_up = refuse
+    click_key = input_text = key_down = key_up = refuse
+
+class Judge(CustomAction):
+    def run(self, context, argv):
+        image = context.tasker.controller.post_screencap().wait().get()
+        def recognize(node, override=None):
+            return context.run_recognition(node, image, {node: override} if override else None)
+        point, reason = actions.camera_exposed(recognize)
+        results[" / ".join(current["name"])] = list(point) if point else next((k for t, k in CHECKS if t in reason),
+                                                                               reason)
+        return CustomAction.RunResult(success=True)
+""" + EXPOSURE_CHECK.split("resource = Resource()", 1)[1].join(["resource = Resource()", ""])
+# The check that refuses each condition (the same on every strip): a patch of the lens's own tan is no cover (left out).
+CAMERA_REFUSED = {"dimmed 10%": "tap", "dialog dim": "lit", "white veil": "tint", "bar across it": "icon",
+                  "white patch": "icon", "red patch": "icon", "grey patch": "tap", "tap region dimmed": "tap",
+                  "neighbour icon": "icon"}
+CAMERA_REFUSALS = {f"{strip} / {condition}": check for strip in ("dark", "light", "2nd")
+                   for condition, check in CAMERA_REFUSED.items()}
+
+
+@unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")
+class CameraFrameworkTests(unittest.TestCase):
+    """The camera icon's exposed check with the real nodes, templates and OCR, in a fresh interpreter (heavy: run it
+    under the machine's heavy-job lock, see the plan doc)."""
+
+    def test_on_three_strips(self):
+        import subprocess
+        if not (ROOT / "resource_android").is_dir():
+            self.assertFalse((ROOT / ".git").exists(), "resource_android/ is missing from the checkout")
+            return
+        env = {**os.environ, "MAAFW_BINARY_PATH": str(ROOT / "maafw"), "OMP_NUM_THREADS": "2"}
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import framework_state  # noqa: E402
+        result = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c",
+                                 CAMERA_CHECK + framework_state.CHILD, str(ROOT)],
+                                capture_output=True, text=True, encoding="utf-8", timeout=300, env=env,
+                                cwd=tempfile.gettempdir())
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        outcome = json.loads(result.stdout.strip().splitlines()[-1])
+        state = framework_state.describe(result.stderr)
+        for strip in ("dark", "light", "2nd"):
+            clean = outcome.pop(f"{strip} / clean")
+            self.assertIsInstance(clean, list, (strip, clean, state))
+            self.assertLessEqual(max(abs(a - b) for a, b in zip(clean, (284, 46))), 2, (strip, clean))
+        self.assertEqual(outcome, CAMERA_REFUSALS, state)
 
 
 class ForbiddenWordTests(unittest.TestCase):

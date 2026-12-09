@@ -188,7 +188,7 @@ class ComparePortTests(unittest.TestCase):
             self.assertRegex(pair.step, r"^P\d$")
 
 
-ACTIONS = ["calendar", "dress", "leave", "map", "menu", "monthly", "shop"]
+ACTIONS = ["calendar", "camera", "dress", "leave", "map", "menu", "monthly", "shop"]
 
 
 # The guarded taps the probe plans (step P4), keyed as replay_compare.guarded_specs keys them.
@@ -232,7 +232,7 @@ class ReplayCompareTests(unittest.TestCase):
     def test_the_guarded_taps_are_every_one_the_probe_plans(self):
         # Step P4: hudtap on each control, pagetap on each survey node and label (with the task modules' rules:
         # redeem, dig, the shop) and the back arrow on any page.
-        self.assertEqual(GUARDED[:5], [f"hudtap:{action}" for action in probe.HUD_TAP_ACTIONS])
+        self.assertEqual(GUARDED[:6], [f"hudtap:{action}" for action in probe.HUD_TAP_ACTIONS])
         self.assertEqual({key for key in GUARDED if key.startswith("node:")},
                          {f"node:{node}" for node in probe.SURVEY_NODES})
         self.assertEqual(sum(key.startswith("label") for key in GUARDED),
@@ -330,7 +330,7 @@ class ReplayCompareTests(unittest.TestCase):
         good = classification()
         self.assertEqual(replay_compare.problems(good, ACTIONS), [])
         summary = replay_compare.compare({1: good}, {1: classification()}, 1, ACTIONS, self.scrub)
-        self.assertEqual((summary["identical"], summary["planned_taps_compared"]), (1, 7))
+        self.assertEqual((summary["identical"], summary["planned_taps_compared"]), (1, 8))
         missing_plan = classification()
         del missing_plan["plans"]["shop"]
         bad_plan = classification()

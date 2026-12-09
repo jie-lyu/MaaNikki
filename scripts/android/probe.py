@@ -14,7 +14,8 @@ the check and the dispatch, and a touchable overlay can take a tap while the gam
     python -I scripts/android/probe.py gesture FILE.json --purpose TEXT
     python -I scripts/android/probe.py key KEYCODE --purpose TEXT
     python -I scripts/android/probe.py text STRING --purpose TEXT
-    python -I scripts/android/probe.py hudtap menu|shop|monthly|calendar|dress --purpose TEXT --out DIR [--after-ms MS]
+    python -I scripts/android/probe.py hudtap menu|shop|monthly|calendar|dress|camera --purpose TEXT --out DIR
+                                       [--after-ms MS]
     python -I scripts/android/probe.py pagetap --title TITLE (--back | --text LABEL [--roi x,y,w,h] | --node NODE)
                                                --purpose TEXT --out DIR [--after-ms MS]
     python -I scripts/android/probe.py layertap (--dig-confirm | --realm-cancel | --realm-overflow | --reward [--point X,Y]) --purpose TEXT --out DIR
@@ -1280,7 +1281,7 @@ def cmd_text(args) -> int:
 
 # hudtap: the HUD taps the agent's exposed-control check covers (actions.duck_exposed, shortcut_exposed); not the
 # minimap, which that check does not cover yet (plan risk 158).
-HUD_TAP_ACTIONS = ("menu", "shop", "monthly", "calendar", "dress")
+HUD_TAP_ACTIONS = ("menu", "shop", "monthly", "calendar", "dress", "camera")
 # pagetap --text never OCRs the bottom-left corner of the 720p frame, where the HUD shows the game UID.
 UID_CORNER_X, UID_CORNER_Y = 260, 660  # the corner: x < 260 and y > 660
 # pagetap --text taps only these labels, each only on the pages (by title) where the Android task code already taps it
@@ -2573,7 +2574,8 @@ def find_label(recognize, label: str, roi=None):
 class HudTap:
     """hudtap ACTION: the agent's shortcut and duck rules (pages.tap_shortcut, pages.tap_duck): the HUD on both frames,
     actions.plan_tap (with the exposed-control check) on the deciding frame, actions.confirm_tap on the fresh one, and
-    pages.forbidden_word_near around the target on both (for the duck, around the whole duck box)."""
+    pages.forbidden_word_near around the target on both (for the duck, around the whole duck box; for the camera, its
+    fixed box)."""
 
     command = "hudtap"
 
@@ -2582,6 +2584,12 @@ class HudTap:
 
     def args(self) -> dict:
         return {"action": self.action}
+
+    def around(self, m, screen, target):
+        """The guard's area: the whole duck box for the duck, the camera's fixed box for the camera, else the point."""
+        if self.action == "menu":
+            return screen.targets["duck"]
+        return list(m.actions.CAMERA_BOX) if self.action == "camera" else target
 
     def decide(self, recognize, image=None) -> dict:
         m = _android()
@@ -2594,7 +2602,7 @@ class HudTap:
         except m.actions.ScreenUnrecognised as error:  # a fixed reason naming the control, never OCR text
             return {**result, "refused": "the control is not exposed on the deciding frame", "detail": str(error)}
         # For the duck, around the whole duck box as recognised on this frame (pages.tap_duck); else around the point.
-        found = m.pages.forbidden_word_near(recognize, screen.targets["duck"] if self.action == "menu" else plan.target)
+        found = m.pages.forbidden_word_near(recognize, self.around(m, screen, plan.target))
         return {**result, "target": list(plan.target), "guard": guard_label(found), "_screen": screen, "_plan": plan}
 
     def confirm(self, recognize, decided: dict, image=None) -> dict:
@@ -2608,7 +2616,7 @@ class HudTap:
         target = m.actions.confirm_tap(decided["_plan"], decided["_screen"], recognize)
         if target is None:
             return {**result, "refused": "the control is not exposed in the same place on the confirming frame"}
-        around = fresh.targets["duck"] if self.action == "menu" else target
+        around = self.around(m, fresh, target)
         return {**result, "target": list(target), "guard": guard_label(m.pages.forbidden_word_near(recognize, around))}
 
 

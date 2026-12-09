@@ -132,6 +132,23 @@
     "expected": ".+",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_CameraIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_camera.png",
+    "roi": [249, 8, 72, 66],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_CameraTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_camera.png",
+    "roi": [249, 8, 72, 66],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
   "MaaNikki_Android_DuckTap": {
     "recognition": "TemplateMatch",
     "template": "android/hud_tap_duck.png",

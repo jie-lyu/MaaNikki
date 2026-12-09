@@ -741,13 +741,15 @@ class AndroidRuntime:
             # The duck's danger-word guard covers its whole box as recognised on the deciding frame (as pages.tap_duck
             # does), not only the tap point on its artwork; on the confirming frame that box widened by the
             # tolerance within which confirm_tap found the duck again.
+            # The camera icon's (a fixed element, actions.camera_exposed) covers its whole box the same way.
             guard_area = plan.target
-            if plan.key == "duck":
-                x, y, w, h = screen.targets["duck"]
+            boxed = plan.key in ("duck", "camera")
+            if boxed:
+                x, y, w, h = screen.targets["duck"] if plan.key == "duck" else actions.CAMERA_BOX
                 tol = actions.CONFIRM_TOLERANCE
                 guard_area = [x, y, w, h]
             refuse_near_forbidden(recognize, guard_area)
-            if plan.key == "duck":
+            if boxed:
                 guard_area = [max(0, x - tol), max(0, y - tol), w + 2 * tol, h + 2 * tol]
             # Right before sending: the same screen with the same thing in the same place on a fresh frame, which
             # the tap then carries, so a page that changed during the (long) search is not tapped (a shortcut: only
@@ -766,7 +768,7 @@ class AndroidRuntime:
             # since the decision began voids it (the dispatch then rechecks the confirming frame under its lock).
             if target is None or not (self._frame_still_valid(decided) and self._frame_still_valid(confirming)):
                 continue
-            refuse_near_forbidden(recognize_confirming, guard_area if plan.key == "duck" else target)
+            refuse_near_forbidden(recognize_confirming, guard_area if boxed else target)
             # A shortcut's confirming side up to the dispatch call, recorded (as "confirm.shortcut") after that call
             # and only for attempts that reach it, so the recording cannot use up the confirmation's time.
             confirmed = wall_time.perf_counter() - started
