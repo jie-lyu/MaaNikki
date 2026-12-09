@@ -2795,6 +2795,41 @@ class FloatCameraTests(unittest.TestCase):
         self.assertGreater(io.floats[0]["frame"].number, io.cameras[0]["frame"].number + 2)
         self.assertLessEqual(move.turn_angle(io.floats[0]["angle"], 270), move.FLOAT_CONE_DEG)
 
+    def weak_cone(self, yaw, weak, wrong=0.0):
+        """A float route whose first ``weak`` minimap readings after the alignment step come from the cone finder's
+        fallback (strength ~1e11), their yaw ``wrong`` degrees off the true one (12-10 07:05 and 07:30: ~59)."""
+        from dataclasses import replace as _replace
+        world = World((0, 0), yaw=yaw)
+        reader = FakeReader(world)
+        walk, io = walker(world, reader=reader, allow_jump=True, allow_float=True)
+        fix, left = reader.fix, [weak]
+
+        def weak_fix(frame, hint, radius):
+            reading = fix(frame, hint, radius)
+            if io.steps and left[0] > 0:
+                left[0] -= 1
+                return _replace(reading, heading=(reading.heading - wrong) % 360, heading_strength=5.0e11)
+            return reading
+        reader.fix = weak_fix
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        return result, io, [r for kind, r in io.records if kind == "step"], \
+            [text for detail, text in io.logs if detail and "(weak cone reading)" in text]
+
+    def test_a_weak_cone_reading_is_never_dragged_or_floated_on(self):
+        # 12-10 07:30 (route 2, point 20): the yaw read 23.8 from the fallback where it was ~82; the drag planned on
+        # it turned the camera 55 deg the wrong way
+        for yaw in (90.0, 0.0):  # a drag needed / the float already screen-up
+            with self.subTest(yaw=yaw):
+                result, io, records, weak = self.weak_cone(yaw, 2, wrong=59.0)
+                self.assertTrue(result.ok, result.message)
+                self.assertGreaterEqual(len(weak), 1)  # (a settle frame may take one)
+                self.assertLessEqual(move.turn_angle(io.floats[0]["angle"], 270), move.FLOAT_CONE_DEG)
+                self.assertEqual(len([r for r in records if r.get("camera")]), 1 if yaw else 0)
+        result, io, records, weak = self.weak_cone(0.0, 100)
+        self.assertEqual((result.outcome, result.message.startswith(move.CAMERA_TURNING_STOP)), ("refused", True))
+        self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
+        self.assertEqual(move.HEADING_WEAK_STRENGTH, 1e7)  # between 1e4 (3498 readings on 12-10) and 1e11 (8)
+
     def test_text_on_the_path_stops_without_the_drag(self):
         world = World((0, 0), yaw=90.0)
         walk, io = walker(world, allow_jump=True, allow_float=True)

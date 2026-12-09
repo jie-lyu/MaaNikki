@@ -286,9 +286,14 @@ HALF_PUSH_RANGE = (2.96, 6.3)
 # the deciding frame's own; otherwise nothing is sent and a frame is captured again, at most CAMERA_STEADY_FRAMES
 # times per float point and gesture, then a stop before the float. After a drag the float is decided only on such a
 # frame too (its confirmation), inside the cone or not.
+# A yaw from navigation.camera's low-prominence fallback (the cone signal's prominence <= 0.3: the product of three
+# profiles, strengths ~1e11-1e12 against 1e3-1e4 otherwise; 12-10: 8 of 3506 readings, 3 of them ~59 deg off, the two
+# at route 2's point 20 at 07:05 and 07:30 among them) is never what a camera drag or a float is decided on: the frame
+# is captured again within the same CAMERA_STEADY_FRAMES.
+HEADING_WEAK_STRENGTH = 1e7
 CAMERA_STEADY_DEG = 5.0  # 12-10's walks: 23 of 24 pairs of readings with no input between within 3.6 deg, one 58.3
 CAMERA_STEADY_FRAMES = 6
-CAMERA_TURNING_STOP = "镜头一直在自己转，转镜头之前的朝向读不稳，没有起跳，已停止"
+CAMERA_TURNING_STOP = "镜头朝向一直读不稳（镜头可能在自己转，或小地图上的视野看不清），没有转镜头也没有起跳，已停止"
 CAMERA_ALIGN_STOP = ("转了 {n} 次镜头，漂浮的方向在屏幕上仍偏离正上方 {off:.0f} 度（要在 {cone:.0f} 度以内），没有起跳，已停止")
 
 
@@ -979,18 +984,21 @@ class Walker:
         sent = self._camera.setdefault(index, [])
         if sent:  # the confirmation on this fresh frame, from the minimap's view cone
             self._detail(f"camera: after drag {len(sent)} the yaw reads {heading:.1f}, the float {off:.1f} deg from up")
-        if off <= FLOAT_CONE_DEG and not sent:
+        weak = (getattr(fix, "heading_strength", None) or 0.0) > HEADING_WEAK_STRENGTH
+        if off <= FLOAT_CONE_DEG and not sent and not weak:
             return None
         prev = self._yaws[-2] if len(self._yaws) >= 2 and self._yaws[-1][1] is obs.frame else None
-        if prev is None or prev[0] != self._lift_at or abs(signed_turn(prev[2], heading)) > CAMERA_STEADY_DEG:
-            # the yaw still turning by itself (or not yet read twice since the last gesture): no drag on it
+        if weak or prev is None or prev[0] != self._lift_at \
+                or abs(signed_turn(prev[2], heading)) > CAMERA_STEADY_DEG:
+            # the yaw still turning by itself, not yet read twice since the last gesture, or read from the cone
+            # finder's low-prominence fallback (HEADING_WEAK_STRENGTH): no drag and no float on it
             key = (index, self._lift_at)
             waits = self._yaw_waits[key] = self._yaw_waits.get(key, 0) + 1
             if waits > CAMERA_STEADY_FRAMES:
                 self._fail("refused", CAMERA_TURNING_STOP, obs,
                            details={"fix": fix.log(), "heading": round(heading, 1),
                                     "before": None if prev is None else round(prev[2], 1)})
-            self._detail(f"camera: the yaw reads {heading:.1f}"
+            self._detail(f"camera: the yaw reads {heading:.1f}" + (" (weak cone reading)" if weak else "")
                          + ("" if prev is None or prev[0] != self._lift_at else f" after {prev[2]:.1f}")
                          + f": no drag before it holds, captured again ({waits})")
             self._pause(POLL_S, obs)
