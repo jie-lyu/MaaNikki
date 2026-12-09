@@ -1386,6 +1386,29 @@ class TeleportFlowTests(unittest.TestCase):
             self.assertEqual(tp.hud_verdict(look(14.0), "测试", verdict=hidden), "wait")  # a new row
             self.assertEqual(tp.hud_verdict(look(18.9), "测试", verdict=hidden), "wait")
 
+    def test_the_tree_toast_on_arrival_is_waited_through(self):
+        # 2026-12-10 01:55 (risk 496): the teleport to 无界枢纽 arrived under the 星忆晶树's toast and stopped on it
+        game = Game()
+        rt = scripted_rt(game)
+        tp = teleporter(rt)
+        notice = move.Verdict(move.NOTICE, move.NOTICE_REASON)
+        clean = move.Verdict("hud", "", ("登上鸣鸣列车",), (), True)
+
+        def look(at):
+            return teleport.Look(at, HUD, Frame(view=None, zoom=None, where="hud"), lambda n, override=None: MISS, "hud")
+        with patched(game):
+            for bar in (True, False):
+                tp._notice = None
+                self.assertEqual(tp.hud_verdict(look(0.0), "测试", verdict=notice, bar=bar), "wait")
+                self.assertEqual(tp.hud_verdict(look(39.0), "测试", verdict=notice, bar=bar), "wait")
+                with self.assertRaisesRegex(Stop, "星忆晶树的通知"):
+                    tp.hud_verdict(look(40.0), "测试", verdict=notice, bar=bar)
+            tp._notice = None
+            self.assertEqual(tp.hud_verdict(look(50.0), "测试", verdict=notice), "wait")
+            self.assertEqual(tp.hud_verdict(look(60.0), "测试", verdict=clean), "ok")
+            self.assertEqual(tp.hud_verdict(look(95.0), "测试", verdict=notice), "wait")  # a new row
+        self.assertEqual(game.taps, [])
+
     def test_the_bell_s_own_reading_in_world_text_does_not_refuse_the_bell(self):
         # Codex p7-float-u4-r1 finding 6: 「Q」 over the bell icon (m2-fb10) reaches Verdict.world
         bell = (crystal_route.BELL_POINT, move.BELL_RADIUS_PX)

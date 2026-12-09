@@ -1409,6 +1409,17 @@ class Teleport:
                 obs, self.reader,
                 map_id, map_unknown_ok=map_unknown_ok, linked=linked_bar(self.rt, map_id),
                 recorded=_recorded(self.rt, map_id, map_unknown_ok))
+        # the 星忆晶树's toast (move.NOTICE, risk 496; by 无界枢纽 it greets the arrival, 2026-12-10 01:55) is waited
+        # through, nothing sent, up to move.NOTICE_WAIT_S from its first frame in a row, as the walker does
+        from android.move import NOTICE, NOTICE_STOP, NOTICE_WAIT_S
+        if obs.kind == NOTICE:
+            since = getattr(self, "_notice", None)
+            since = look.at if since is None else since
+            self._notice = since
+            if look.at - since >= NOTICE_WAIT_S:
+                raise Stop(f"{what}{NOTICE_STOP}", [look.frame])
+            return "wait"
+        self._notice = None
         if result == "stop":
             raise Stop(f"{what}大世界上{reason}", [look.frame])
         # a transition (the HUD not fully exposed) is waited through up to move.HUD_WAIT_S from its first frame in a row
