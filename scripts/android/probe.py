@@ -1449,6 +1449,9 @@ SURVEY_NODES = {
     # around that point (the 晶石兑换 caption ends 29 px above the icon's box, 49 px above the point) with the caption
     # read right under the icon (crown_icon_check).
     "MaaNikki_Android_CrownAwardIcon": "奇迹之冠",
+    # D, the 星绘图册 like (orchestrator 12-10 after the maintainer's 12-09 approval; page track lead 53): the thumb at
+    # the top right of the first card of the first screen, only on 星绘图册 as it opens, by like_check.
+    "MaaNikki_Android_LookbookLike": "星绘图册",
 }
 SURVEY_MODALS = frozenset({"MaaNikki_Android_ModalClose"})
 # The dig harvest survey (no task code taps these yet): the dig page's 「一键收获」 button (its label, OCR'd 「键收获」
@@ -1604,6 +1607,59 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
         return crown_check(recognize, None, target)
     if node == CROWN_AWARD_ICON:
         return crown_icon_check(recognize, target)
+    if node == LOOKBOOK_LIKE:
+        return like_check(screen, image, recognize, target)
+    return None, None
+
+
+# The 星绘图册 page as it opened on 12-10 06:41 (one frame): 首页推荐 (left column) and 绘色橱窗 (top) selected, gold
+# shares 0.48 and 0.83 of LIKE_TABS' boxes, the other four tabs 0.00; 「剩余投票次数：52」 top right; the first card's
+# like count 「141」 ~[431,146,28,13] left of its thumb ~[471,141,20,20] (lookbook_like.png: the thumb's own pixels,
+# the rest green; 1.0 there, 0.67-0.85 on the five other cards' thumbs, which lie outside the node's roi).
+LOOKBOOK_LIKE = "MaaNikki_Android_LookbookLike"
+LIKE_TITLE = "星绘图册"
+LIKE_TABS = {"首页推荐": (8, 100, 120, 105), "绘色橱窗": (180, 72, 225, 42)}
+LIKE_OTHER_TABS = {"好友分享": (8, 215, 120, 85), "个人收藏": (8, 325, 120, 85), "我的作品": (8, 435, 120, 85),
+                   "流光相簿": (410, 72, 225, 42)}
+LIKE_SELECTED, LIKE_OFF = .3, .05
+LIKE_PLACE = [456, 125, 50, 50]  # the thumb's whole match box must lie inside
+LIKE_COUNT_PLACE = [405, 128, 90, 42]  # the card's count row must lie inside (read [425,139,60,24]: into the thumb)
+LIKE_VOTES = re.compile(r"^剩余投票次数[:：]?(\d{1,4})$")
+
+
+def like_gold(image, box) -> float:
+    import cv2
+    x, y, w, h = box
+    hsv = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
+    return float(((hsv[..., 0] >= 10) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 60) & (hsv[..., 2] >= 120)).mean())
+
+
+def like_check(screen, image, recognize, target) -> tuple[str | None, str | None]:
+    """The like thumb's rule on one frame: the page titled exactly 星绘图册 with 首页推荐 and 绘色橱窗 selected (and no
+    other tab), the thumb inside LIKE_PLACE, 「剩余投票次数：N」 read once with N >= 1, one count row left of the thumb,
+    no reward layer and no dialog button anywhere."""
+    m = _android()
+    if not m.pages.is_exactly(screen, LIKE_TITLE):
+        return "the page is not titled exactly 星绘图册", None
+    if image is None or any(like_gold(image, box) < LIKE_SELECTED for box in LIKE_TABS.values()) \
+            or any(like_gold(image, box) > LIKE_OFF for box in LIKE_OTHER_TABS.values()):
+        return "首页推荐 and 绘色橱窗 are not the selected tabs (or the frame is missing)", None
+    if target is None or not _inside(list(target), LIKE_PLACE):
+        return "the thumb is not the first card's", None
+    if m.dig.layer_evidence(recognize):
+        return "a reward layer is read on the frame (or its check could not run)", None
+    rows = frame_rows(recognize)
+    if not rows:
+        return "the whole-frame text check could not run or read nothing", None
+    if any(DIALOG_BUTTON.match(text) for text, _box in rows):
+        return "a dialog's button is read on the frame (a dialog is open)", None
+    votes = [LIKE_VOTES.match(text) for text, _box in rows]
+    votes = [int(v.group(1)) for v in votes if v]
+    if len(votes) != 1 or votes[0] < 1:
+        return "the votes left are not read once as at least 1", None
+    counts = [text for text, box in rows if re.fullmatch(r"\d{1,6}", text) and _inside(list(box), LIKE_COUNT_PLACE)]
+    if len(counts) != 1:
+        return "the first card's like count is not read once beside the thumb", None
     return None, None
 
 

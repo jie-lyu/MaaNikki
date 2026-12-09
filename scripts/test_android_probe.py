@@ -1259,7 +1259,8 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(probe.SURVEY_NODES, {
             "MaaNikki_Android_MenuMail": "美鸭梨", redeem.MENU_SETTINGS: redeem.MENU, redeem.OTHER_TAB: redeem.SETTINGS,
             redeem.ROW_USE: redeem.SETTINGS, m.actions.MODAL_CLOSE: redeem.MODAL, dig.MENU_DIG: dig.MENU,
-            probe.DIG_HARVEST_ALL: dig.DIG, probe.CROWN_SUMMIT_TAB: "奇迹之冠", probe.CROWN_AWARD_ICON: "奇迹之冠"})
+            probe.DIG_HARVEST_ALL: dig.DIG, probe.CROWN_SUMMIT_TAB: "奇迹之冠", probe.CROWN_AWARD_ICON: "奇迹之冠",
+            probe.LOOKBOOK_LIKE: "星绘图册"})
         self.assertEqual(probe.SURVEY_MODALS, {m.actions.MODAL_CLOSE})
         titles = ("美鸭梨", "设置", "兑换奖励", "美鸭梨挖掘", "设置 其他", "奇迹之旅")
         for node, title in probe.SURVEY_NODES.items():
