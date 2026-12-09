@@ -1067,6 +1067,31 @@ class ChoiceTests(unittest.TestCase):
                 self.assertTrue(any("对不上" in line for line in rt.logs), rt.logs)
                 game.end_run.assert_called_once()  # Codex p8-spend-r2, 4: no later task starts from the dig page
 
+    def test_round_3_the_mismatch_report_failing_still_ends_the_run(self):
+        # Codex p8-spend-r3, 3: the stop is in a finally after the report.
+        game = ChoiceGame(again_lands=("(1/4)", TIMERS[:1], (1,)))
+        with patch.object(dig, "fail", side_effect=RuntimeError("delivery")):
+            with self.assertRaises(RuntimeError):
+                play_fitted(game, repeat=True)
+        self.assertEqual(game.touches, INTO + ["harvest", "again"])
+        game.end_run.assert_called_once()
+
+    def test_round_3_after_again_other_busy_slots_on_the_way_back_contradict_the_settled_queue(self):
+        # Codex p8-spend-r3, 2: after 再次挖掘 the busy slots are part of the result; elsewhere they are not.
+        game = Game(**RUNNING)
+        settled = dig.read_view(*game.snapshot("dig", count="(1/4)", timers=TIMERS[:1], busy_slots=(1,)))
+        self.assertEqual((settled.kind, settled.busy_slots), (dig.RUNNING, (1,)))
+        _screen, frame, recognize = game.snapshot("dig", count="(1/4)", timers=TIMERS[1:2], busy_slots=(2,))
+        self.assertIsNone(dig.contradiction(settled, frame, recognize))
+        self.assertIsNone(dig.contradiction(settled, frame, recognize, slots=False, exact=True))
+        self.assertIsNotNone(dig.contradiction(settled, frame, recognize, exact=True))
+        _s, same, same_recognize = game.snapshot("dig", count="(1/4)", timers=TIMERS[:1], busy_slots=(1,))
+        self.assertIsNone(dig.contradiction(settled, same, same_recognize, exact=True))
+        with patch.object(dig, "save_queue", return_value=True):
+            later = dig.Later(None, settled, exact=True)
+            later(frame, recognize)
+        self.assertIs(later.frame, frame)
+
     def test_again_needs_its_choice_recognised_positively(self):
         # Codex p8-spend-r1, finding 1: each veto alone keeps 再次挖掘 from being tapped (the record taken back).
         class Odd(ChoiceGame):
@@ -1085,6 +1110,9 @@ class ChoiceTests(unittest.TestCase):
             "the duplicate-login check not run": {"nodes": {actions.DUPLICATE_LOGIN: None}},
             "the duck matched (with the arrow: the same reason)": {"nodes": {actions.HUD_DUCK: result([row("", DUCK)])}},
             "the back arrow matched": {"nodes": {actions.BACK_ARROW: result([row("", BACK)])}},
+            # Codex p8-spend-r3, 1: a shared forbidden word the whole-frame rows read and the FORBIDDEN read missed
+            "a forbidden word only the rows read": {"choice_words": [("删除", [1000, 300, 60, 30])],
+                                                   "nodes": {pages.FORBIDDEN: result([])}},
         }
         for name, kwargs in cases.items():
             with self.subTest(name):

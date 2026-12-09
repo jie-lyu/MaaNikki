@@ -375,7 +375,8 @@ def committable(screen, recognize):
     matched); the 「重复登录提醒」 check run and negative; trial_dialog (the title, the line, both buttons in place, no
     other dialog's wording, no reward layer, no forbidden word) with the count, the cost line and the energy all read
     and agreeing (Trial.per); the shared ✕ template not matched, or matched only at TRIAL_MODAL_CLOSE; no TRIAL_OFFER
-    row anywhere; no REALM_DANGER row inside TRIAL_PANEL but the dialog's own. The Trial, or None (a check that could
+    row and no shared forbidden word (pages.FORBIDDEN_WORDS) in any row; no REALM_DANGER row inside TRIAL_PANEL but
+    the dialog's own. The Trial, or None (a check that could
     not run: None)."""
     if screen is None or screen.kind != "unknown" or screen.reason != actions.CONFIRM_LIKE:
         return None
@@ -387,7 +388,9 @@ def committable(screen, recognize):
     if not close_marks_only_at(recognize, TRIAL_MODAL_CLOSE) or not regions_read(recognize, TRIAL_COMMIT):
         return None
     rows = frame_rows(recognize)
-    if not rows or any(TRIAL_OFFER.search(row[0]) for row in rows):
+    # The shared forbidden words too, on the rows already read (Codex p8-spend-r3, 1: the full-frame FORBIDDEN read
+    # may miss a word these regional reads found).
+    if not rows or any(TRIAL_OFFER.search(row[0]) or re.search(pages.FORBIDDEN_WORDS, row[0]) for row in rows):
         return None
     own = [row for row in rows if row[0] in (TRIAL_LINE, TRIAL_COMMIT)
            or (TRIAL_COST.match(row[0]) and all(_at(box, TRIAL_COST_PLACE, TRIAL_TOLERANCE) for box in row[2]))]

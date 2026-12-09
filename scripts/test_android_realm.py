@@ -815,6 +815,9 @@ class SpendTests(unittest.TestCase):
             "an offer word away from the button": {"rows": [("使用花露", [1040, 400, 120, 30])]},
             "a danger row inside the panel": {"rows": [("兑换", [440, 300, 60, 30])]},
             "another unknown screen": {"reason": "画面上有弹窗，但认不出是哪一个（没有确认过它的关闭按钮）"},
+            # Codex p8-spend-r3, 1: a shared forbidden word the regional reads found and the full-frame read missed
+            "a forbidden word only the regions read": {"rows": [("删除", [1040, 400, 60, 30])],
+                                                      "nodes": {pages.FORBIDDEN: result([])}},
         }
         for name, kwargs in cases.items():
             for index in (3, 4):  # the deciding frame, the confirming frame

@@ -388,15 +388,19 @@ def contradicts(settled, view, timers, captioned) -> bool:
         or timers is None or len(timers) > settled.count
 
 
-def contradiction(settled, frame, recognize, slots=True) -> View | None:
+def contradiction(settled, frame, recognize, slots=True, exact=False) -> View | None:
     """The queue on a frame (counter possibly unread) when it contradicts ``settled`` (contradicts, or any plausible
     counter read in the counter's place other than the settled one, whatever else that place reads), else None; ``slots``: the slots' brightness counts too (only on frames titled
     exactly as the dig page: a frame on which nothing is recognised may be bright anywhere). A recognition that could
-    not run is no evidence here (the callers' own checks refuse such frames)."""
+    not run is no evidence here (the callers' own checks refuse such frames). ``exact`` (after 再次挖掘, whose result
+    is tied to the slots read: Codex p8-spend-r3, 2): with ``slots``, busy slots other than a running ``settled``'s
+    contradict it too."""
     counted = read_count(recognize)
     view = View(*(counted or (None, None)), _texts(recognize(HARVEST_LIKE)), busy_slots(frame) if slots else ())
     timers = recognize(COUNTDOWN)
     plausible = {value for value in read_counts(recognize) if value is not None}
+    if exact and slots and settled.kind == RUNNING and view.busy_slots != settled.busy_slots:
+        return view
     if any(value != (settled.count, settled.total) for value in plausible) or \
             contradicts(settled, view, [] if timers is None else countdowns(timers),
                         bool(_box_rows(recognize(HARVEST_ALL)))):
@@ -411,13 +415,14 @@ class Later:
     recognize)`` of frames known to be the dig page, and with ``slots=False`` of frames on which nothing is recognised
     while the dig page is being left; a recognition that could not run is no evidence."""
 
-    def __init__(self, rt, settled):
+    def __init__(self, rt, settled, exact=False):
         self.rt, self.settled, self.view, self.frame, self.saved = rt, settled, None, None, False
+        self.exact = exact  # contradiction's ``exact``: after 再次挖掘
 
     def __call__(self, frame, recognize, slots=True):
         if self.frame is not None:
             return
-        view = contradiction(self.settled, frame, recognize, slots)
+        view = contradiction(self.settled, frame, recognize, slots, exact=self.exact)
         if view is not None:
             self.view, self.frame = view, frame
             self.saved = save_queue(self.rt, view, frame)
@@ -1014,7 +1019,7 @@ def again_committable(screen, recognize) -> bool:
     no quit dialog or its 取消, no close mark, no duck or back arrow; the choice's four saved frames of 12-05 read so),
     the 「重复登录提醒」 check run and negative, the shared ✕ template run and not matched, choice_buttons, and on the whole
     frame's rows (realm.frame_rows, read and not empty) no offer word (realm.TRIAL_OFFER: 补充, 恢复, 钻石, 水晶, 花露,
-    使用, 获取, 开通, 充值, 购买, 不足, 不够) and no REALM_DANGER row but 「确认收获」 at its place (the saved frames read
+    使用, 获取, 开通, 充值, 购买, 不足, 不够), no shared forbidden word (pages.FORBIDDEN_WORDS) and no REALM_DANGER row but 「确认收获」 at its place (the saved frames read
     only the title, the weight, the counts, the four 「20小时」 and the two buttons). A check that could not run: no."""
     from android import realm
     if screen is None or screen.kind != "unknown" or screen.reason != actions.UNRECOGNISED:
@@ -1034,7 +1039,8 @@ def again_committable(screen, recognize) -> bool:
     if not rows:
         return False
     for text, box, every in rows:
-        if realm.TRIAL_OFFER.search(text):
+        # The shared forbidden words too, on the rows already read (Codex p8-spend-r3, 1).
+        if realm.TRIAL_OFFER.search(text) or re.search(pages.FORBIDDEN_WORDS, text):
             return False
         if realm.REALM_DANGER.search(text) and not (text == GATHER_CONFIRM and all(
                 _at_place(found, CHOICE_CONFIRM_BOX) for found in every)):
@@ -1358,14 +1364,15 @@ def run(rt) -> bool:
             # task stops on the dig page with the frame saved and reports what it read.
             saved = save_queue(rt, view, frame)
             from android import realm
-            failed = fail(rt, f"点了「再次挖掘」之后读到正在挖的队列（{view.summary()}），和收获前的队列（{before.summary()}）"
-                            f"对不上，没法确认是这次重新开始的挖掘；「再次挖掘」的记录留着，停在挖掘页上没有再点，请在游戏里看一下；"
-                            f"{'画面已保存' if saved else '画面没能保存'}")
-            realm.end_run(rt)  # the run ends on the dig page (Codex p8-spend-r2, 4), after the report
-            return failed
+            try:
+                return fail(rt, f"点了「再次挖掘」之后读到正在挖的队列（{view.summary()}），和收获前的队列（{before.summary()}）"
+                                f"对不上，没法确认是这次重新开始的挖掘；「再次挖掘」的记录留着，停在挖掘页上没有再点，请在游戏里看一下；"
+                                f"{'画面已保存' if saved else '画面没能保存'}")
+            finally:  # the run ends on the dig page (Codex p8-spend-r2, 4), after the report, whatever it raised (r3, 3)
+                realm.end_run(rt)
     # Saved before anything else is sent: a queue neither empty nor digging, never seen yet, for the survey.
     saved = False if view.kind in SETTLED else save_queue(rt, view, frame)
-    later = Later(rt, view) if view.kind in SETTLED else None
+    later = Later(rt, view, exact=harvested == "again") if view.kind in SETTLED else None
     back = attempt(rt, lambda: to_hud(rt, "返回大世界", watch=later))
     # A stop (also one only requested so far) reports nothing: neither the outcome nor a failure.
     if back is None or stopped(rt):
