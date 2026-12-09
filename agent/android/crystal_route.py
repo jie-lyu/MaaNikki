@@ -306,12 +306,14 @@ class Run:
     # -- the bell --
 
     def at_point(self, obs, record) -> bool:
-        """The minimap fix on ``obs`` (hinted with the point) is trusted and within AT_POINT_U of it."""
+        """The minimap fix on ``obs`` (hinted with the point) is trusted, no ridge reading, and within AT_POINT_U of
+        it."""
         point = (float(record["x"]), float(record["y"]))
         if not self.reader.present(obs.frame):
             return False
         fix = self.reader.fix(obs.frame, point, 40.0)
-        return bool(fix.reliable) and math.dist((fix.x, fix.y), point) <= AT_POINT_U
+        return bool(fix.reliable) and getattr(fix, "ridge", None) is None \
+            and math.dist((fix.x, fix.y), point) <= AT_POINT_U
 
     def bell_target(self, hub):
         """locate for hud_pair: at the hub (minimap fix), the bell button recognised where it belongs, guarded."""
@@ -448,13 +450,16 @@ class Run:
         before = crystal_count(scan.last_card)
         if number not in WALKED_ROUTES:
             announce(self.rt, f"选到的是 {number} 号路线：这条路线有比现在能走的更长的漂浮跳，预览版只走 2 号和 3 号路线，"
-                              "这次没有走；传送回无界枢纽。")
-            self.map.transport(hub)
+                              "这次没有走。")
+            self.back_to_hub(hub)
             return False
         route = load_crystal_route(number)
         start = checkpoint((route.document.get("teleport") or {}).get("name", ""))
         if dev_route is None and start["name"] == cm.SCAN_POINT:
             hint = (float(start["x"]), float(start["y"]))  # the scan left the character there (its minimap checked)
+        elif self.already_at(start):
+            hint = (float(start["x"]), float(start["y"]))
+            announce(self.rt, f"角色已经在{start['name']}，没有传送。")
         else:
             hint = self.map.transport(start)
             if hint is None:
@@ -469,9 +474,8 @@ class Run:
         self.report(before, after, after_card)
         if after_card is None:
             return False
-        if self.map.transport(hub) is None or stopping(self.rt):
+        if self.back_to_hub(hub) is None or stopping(self.rt):
             return False
-        announce(self.rt, "已传送回无界枢纽。")
         return walked.ok and before is not None and after is not None
 
     def choose(self, scan, dev_route):
@@ -494,6 +498,26 @@ class Run:
         if kind == cm.ALREADY:
             return cm.ALREADY
         return chosen
+
+    def already_at(self, point) -> bool:
+        """The open world shows and a confident minimap fix (trusted, no ridge reading) puts the character within
+        AT_POINT_U of ``point``: its teleport is skipped, nothing sent (the orchestrator 12-10 07:5x). Standing there,
+        the character's own arrow marker covers the point's pillar icon on the map, which opens centred on it (12-10
+        07:41: the 无界枢纽 pillar under the arrow scored 0.53 against 0.94 on frames without it), so the teleport
+        would stop on "icon not as expected" anyway."""
+        look = self.map.capture()
+        return look is not None and look.state == "hud" and self.at_point(look, point)
+
+    def back_to_hub(self, hub):
+        """Back to the hub at the end of a run: skipped when already_at(hub); otherwise Teleport.transport. Returns a
+        position, None when the run stopped."""
+        if self.already_at(hub):
+            announce(self.rt, "角色已经在无界枢纽，没有再传送。")
+            return float(hub["x"]), float(hub["y"])
+        if self.map.transport(hub) is None:
+            return None
+        announce(self.rt, "已传送回无界枢纽。")
+        return float(hub["x"]), float(hub["y"])
 
     def close_map(self):
         """After a stop of the choice: the map left by its back arrow when the map page is what shows (Teleport.leave,

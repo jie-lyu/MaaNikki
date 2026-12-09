@@ -183,6 +183,9 @@ MAX_COLLAPSES = 3
 STEP = .4
 
 
+MAP_CLOSED = "（停下之前已点地图左上角的返回箭头关掉了地图）"
+
+
 class Stop(Exception):
     """Something unexpected: report it and send nothing more. ``frames`` are saved; the message is fixed text (it
     reaches the user), never what OCR read."""
@@ -857,6 +860,7 @@ class Teleport:
         self.now = now or _utc_now  # wall clock (UTC) for the card's game day
         self.card_frame = None  # the frame the last card reading was taken on
         self.card_day = None  # the game day of the last card reading: both its captures' own times (card)
+        self.last_state = None  # the state of the last frame capture() read (transport's close after a stop)
 
     @property
     def world(self):
@@ -887,7 +891,9 @@ class Teleport:
             return None
         # Look.at: the frame's screencap dispatch, the origin of every input deadline taken from it (MAP_INPUT_AGE_S,
         # move.MAX_DECISION_AGE_S)
-        return Look(frame_dispatched(frame), screen, frame, recognize, map_state(self.rt, screen, frame, recognize))
+        look = Look(frame_dispatched(frame), screen, frame, recognize, map_state(self.rt, screen, frame, recognize))
+        self.last_state = look.state  # transport: the state of the last frame read before a stop
+        return look
 
     def look(self):
         """``(state, screen, frame, recognize)`` on a fresh frame; state None when the run stopped."""
@@ -1560,6 +1566,27 @@ class Teleport:
     # -- the whole teleport --
 
     def transport(self, checkpoint, entry=None):
+        """Teleport to ``checkpoint`` (_transport). A stop (Stop) raised on a frame of the map page (the last frame
+        read was the map) closes the map by its own guarded back arrow before it ends (leave, its own rules on fresh
+        frames; the orchestrator 12-10 07:5x, after a stop at the hub's icon left the map open) and says so in the
+        stop's message. A stop on any other frame (a prompt, a stop screen, a frame in hand that was not read here),
+        a user stop or a failed close: nothing more is tapped and the stop reported stays the one that counts."""
+        self.last_state = None
+        try:
+            return self._transport(checkpoint, entry)
+        except Stop as error:
+            if stopping(self.rt) or self.last_state != "map":
+                raise
+            try:
+                closed = self.leave(map_unknown_ok=True) is not None
+            except Exception as failure:  # the stop being reported stays the one that counts
+                self.rt.log(f"停下以后关地图没有成功：{failure}", detail=True)
+                closed = False
+            if not closed:
+                raise
+            raise Stop(f"{error}{MAP_CLOSED}", error.frames) from error
+
+    def _transport(self, checkpoint, entry=None):
         """Teleport to ``checkpoint`` (a checkpoints.json record of 星海: name, x, y) from the HUD or from the map page
         of 星海; returns ``(x, y)``, the walker's position hint, once a HUD the walker would start on shows. ``entry``:
         the frame the caller already has of the map (carried, not replaced); without it the first frame captured here

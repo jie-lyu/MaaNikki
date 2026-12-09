@@ -1044,7 +1044,55 @@ class TeleportFlowTests(unittest.TestCase):
         game = Game(region="纪念山地", region_text="详情")
         _result, _rt, error = transport(game)
         self.assertIsInstance(error, Stop)
-        self.assertEqual(game.taps, ["minimap"])
+        self.assertEqual(game.taps, ["minimap", "back"])  # the map closed by its back arrow (transport)
+
+    def test_a_stop_on_the_map_page_closes_the_map_and_says_so(self):
+        # the orchestrator 12-10 07:5x: 07:41 the hub teleport stopped on "icon not as expected" with the map left open
+        game = Game(zoom="max", view=(1394.5, 1010.4), pillar_shift=(30, 0))
+        _result, _rt, error = transport(game)
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(game.taps[-1], "back")
+        self.assertNotIn("pillar main", game.taps)
+        self.assertTrue(str(error).endswith(teleport.MAP_CLOSED), str(error))
+        self.assertTrue(error.frames)  # the stop's own frames are kept
+        self.assertIsInstance(error.__cause__, Stop)
+
+    def test_after_a_stop_nothing_more_is_tapped_on_a_user_stop_or_another_screen(self):
+        game = Game(zoom="max", view=(1394.5, 1010.4), pillar_shift=(30, 0))
+        original = game.action
+
+        def stop_published_then(*args, **kwargs):
+            done = original(*args, **kwargs)
+            stops.append(True)
+            return done
+        stops = []
+        game.action = stop_published_then
+        with patch("android.device.android_user_stop", side_effect=lambda *a, **k: bool(stops)):
+            _result, _rt, error = transport(game)
+        self.assertIsInstance(error, Stop)
+        self.assertNotIn("back", game.taps)
+        self.assertNotIn(teleport.MAP_CLOSED, str(error))
+        game = Game()  # a stop on a prompt frame: not closed even when the next frame would be the map
+        game.queue = ["tracker prompt", "map"]
+        _result, _rt, error = transport(game)
+        self.assertIsInstance(error, Stop)
+        self.assertEqual(game.taps, [])
+
+    def test_a_close_that_fails_keeps_the_stop_that_counts(self):
+        for failure in (Stop("返回箭头不在"), RuntimeError("boom"), None):
+            with self.subTest(failure=failure):
+                game = Game(zoom="max", view=(1394.5, 1010.4), pillar_shift=(30, 0))
+
+                def leave(self_, map_id=teleport.STARSEA_MAP, *, map_unknown_ok=False):
+                    if failure is not None:
+                        raise failure
+                    return None
+                with patch.object(teleport.Teleport, "leave", leave):
+                    _result, rt, error = transport(game)
+                self.assertIsInstance(error, Stop)
+                self.assertNotIn(teleport.MAP_CLOSED, str(error))
+                self.assertIsNone(error.__cause__)
+                self.assertNotIn("back", game.taps)
 
     def test_the_hub_is_dragged_in_from_off_screen(self):
         game = Game(zoom="max", view=(1394.5, 1010.4))  # survey 05b: the hub ~1160 px left of the screen
@@ -1124,7 +1172,7 @@ class TeleportFlowTests(unittest.TestCase):
         _result, _rt, error = transport(game)
         self.assertIsInstance(error, Stop)
         self.assertEqual(game.taps.count("teleport"), 1)
-        self.assertEqual(game.taps[-1], "teleport")
+        self.assertEqual(game.taps[-2:], ["teleport", "back"])  # the map still showing is closed, nothing else
 
     def test_arrival_accepts_loading_and_the_destinations_own_panel(self):
         game = Game(after_teleport=["panel lingering", "loading", "loading", "hud"])
@@ -1183,7 +1231,7 @@ class TeleportFlowTests(unittest.TestCase):
         game = Game(zoom="max")
         _result, _rt, error = transport(game, world_=FakeWorld(blank=False))
         self.assertIsInstance(error, Stop)
-        self.assertEqual(game.taps, ["minimap"])
+        self.assertEqual(game.taps, ["minimap", "back"])
 
     def test_a_list_without_starsea_or_a_province_to_collapse_is_not_swiped(self):
         game = Game(region="纪念山地", menu_has_chevron=False)
@@ -1787,14 +1835,15 @@ SOULS3 = Card("rung", 30, ((3, 3), (30, 30), (100, 100)))  # 星之魄 3/3: the 
 
 def route_run(cards, *, chosen=3, outcome="arrived", transient=None, ring=True, record=None, leave=True,
               user_stop=False, stop_after_walk=False, clock=None, identify=None, options=None, states=(),
-              away=True, failing=(), refusal=None):
+              away=True, failing=(), refusal=None, walk_ends_at_hub=False):
     """crystal_route.run (the product flow, Run.run; ``options``: the dev options) with the map, the bells, the walk
     and the scan's marker part faked. The route choice is the real crystal_scan.Scan.choose(product=True) up to its
     zoomed scan: the card, the day's first press at the hub (``away``: the minimap fix puts the character elsewhere
     until a teleport to the hub) and its record and day rules. Scan.zoomed is a stand-in: the teleport to the scan
     point, one further press there, the map opened, the card read and kept, the outcome ("selected", ``chosen``) or,
     for None, ("nothing", None), the map left. ``refusal``: the walker's float plan refusing the chosen route;
-    ``user_stop``: True, or a function of the map calls so far, for the published stop.
+    ``user_stop``: True, or a function of the map calls so far, for the published stop; ``walk_ends_at_hub``: the
+    minimap fix after the walk puts the character at the hub.
     Returns (result, rt, map calls, rings) with rings [(point name, extra)]; rt.walks [(route, hint, len(calls) when
     the walk began)], rt.chooses (Scan.choose calls), rt.run (the Run) and rt.captured (the capture states)."""
     from android import crystal_markers, crystal_scan, route_resume
@@ -1818,7 +1867,13 @@ def route_run(cards, *, chosen=3, outcome="arrived", transient=None, ring=True, 
         return ring
 
     def fake_at_point(self, obs, point):
-        return point["name"] != crystal_route.HUB or not away or f"transport {crystal_route.HUB}" in calls
+        # at a point: after a teleport there with no walk or other teleport since; at the hub also (``away`` False)
+        # from the start until the first walk or teleport elsewhere
+        moves = [(i, c) for i, c in enumerate(calls) if c.startswith("transport ")]
+        moves += [(w[2] - 0.5, f"transport {crystal_route.HUB}" if walk_ends_at_hub else "walk") for w in rt.walks]
+        if not moves:
+            return point["name"] == crystal_route.HUB and not away
+        return max(moves)[1] == f"transport {point['name']}"
 
     def fake_zoomed(scan, choice, day, refusals):
         point = crystal_route.checkpoint(crystal_markers.SCAN_POINT)
@@ -2279,7 +2334,9 @@ class RouteTests(unittest.TestCase):
         # the card read for the count, the map left, the route's start (a teleport: the scan did not put it there)
         self.assertEqual(calls[:at], ["open", "card", "leave", "transport 星梦群屿·主岛"])
         self.assertEqual(calls[at:], ["open starsea", "region", "card", "leave", "transport 无界枢纽"])
-        self.assertEqual(rt.captured, ["hud"])  # the start on the map page is refused (Scan.refuse_on_map)
+        # the start on the map page is refused (Scan.refuse_on_map); the route's start and the hub each looked at
+        # first for a character already there (Run.already_at)
+        self.assertEqual(rt.captured, ["hud", "hud", "hud"])
         self.assertIn("星光结晶：路线前 4/30，路线后 9/30（本趟 +5）。星之魄 1/3。", rt.logs)
 
     def test_dev_route_2_starts_at_the_hub(self):
@@ -2289,6 +2346,45 @@ class RouteTests(unittest.TestCase):
         (route, hint, at), = rt.walks
         self.assertEqual((route.id, hint), ("xinghai_crystal_2", (HUB["x"], HUB["y"])))
         self.assertEqual(calls[:at], ["open", "card", "leave", "transport 无界枢纽"])
+
+    def test_at_point_needs_a_trusted_fix_without_a_ridge_reading_near_the_point(self):
+        rt = SimpleNamespace(stopped=False, logs=[], log=lambda text, detail=False: None)
+        cases = ((True, dict(reliable=True, ridge=None, x=HUB["x"] + 10, y=HUB["y"] - 10), True),
+                 (False, dict(reliable=True, ridge=None, x=HUB["x"], y=HUB["y"]), False),  # no minimap
+                 (True, dict(reliable=False, ridge=None, x=HUB["x"], y=HUB["y"]), False),
+                 (True, dict(reliable=True, ridge=(1.0, 2.0), x=HUB["x"], y=HUB["y"]), False),
+                 (True, dict(reliable=True, ridge=None, x=HUB["x"] + crystal_route.AT_POINT_U + 1, y=HUB["y"]), False))
+        for present, fix, expected in cases:
+            with self.subTest(present=present, fix=fix):
+                reader = SimpleNamespace(present=lambda frame, p=present: p,
+                                         fix=lambda frame, point, radius, f=fix: SimpleNamespace(**f))
+                run = crystal_route.Run(rt, reader=reader, world=FakeWorld(), io=HudIo(),
+                                        record=crystal_route.BellRecord(tempfile.mkdtemp(), ACCOUNT),
+                                        accounts=Accounts())
+                self.assertIs(run.at_point(SimpleNamespace(frame="hud frame"), HUB), expected)
+
+    def test_a_character_already_at_a_teleports_point_is_not_teleported(self):
+        # 12-10 07:41: standing at the hub, the character's arrow covered the hub's pillar icon on the map and the
+        # teleport stopped on "icon not as expected" (the orchestrator 12-10 07:5x: skip it when a fix puts it there)
+        result, rt, calls, rings = route_run([RUNG4, RUNG9], options={"route": "2"}, away=False)
+        self.assertTrue(result, rt.logs)
+        (route, hint, at), = rt.walks
+        self.assertEqual((route.id, hint), ("xinghai_crystal_2", (HUB["x"], HUB["y"])))
+        self.assertEqual(calls[:at], ["open", "card", "leave"])  # no teleport to the route's start
+        self.assertIn("角色已经在无界枢纽，没有传送。", rt.logs)
+        self.assertEqual(calls[at:][-1], "transport 无界枢纽")  # the walk ended elsewhere: back by teleport
+        self.assertIn("已传送回无界枢纽。", rt.logs)
+        result, rt, calls, rings = route_run([RUNG4, RUNG9], options={"route": "3"}, walk_ends_at_hub=True)
+        self.assertTrue(result, rt.logs)
+        (route, hint, at), = rt.walks
+        self.assertEqual(calls[at:], ["open starsea", "region", "card", "leave"])  # no teleport back
+        self.assertIn("角色已经在无界枢纽，没有再传送。", rt.logs)
+        self.assertNotIn("已传送回无界枢纽。", rt.logs)
+        for states in (["hud", "map"], ["hud", "transition"]):  # the open world must show for the skip
+            with self.subTest(states=states):
+                result, rt, calls, rings = route_run([RUNG4, RUNG9], options={"route": "2"}, away=False, states=states)
+                (route, hint, at), = rt.walks
+                self.assertEqual(calls[:at], ["open", "card", "leave", "transport 无界枢纽"])
 
     def test_dev_route_on_the_map_page_or_with_an_unreadable_card_does_nothing_more(self):
         for options in ({"route": "3"}, None):  # the product's choice refuses the same way
