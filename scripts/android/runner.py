@@ -186,7 +186,8 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     the crystal-marker sessions (android.crystal_scan; choose: the whole route choice, no route walked, walking
     lead 42)). The agent checks the ranges again."""
     if entry == CRYSTAL_ROUTE:
-        if set(chosen) - {"look", "tree", "scan", "walk"} or len(chosen) > 1 \
+        if set(chosen) - {"look", "tree", "scan", "walk", "route"} or len(chosen) > 1 \
+                or ("route" in chosen and chosen["route"].strip() not in ("2", "3")) \
                 or ("walk" in chosen and not re.fullmatch(r"\s*\d{1,2}\s*:\s*(?:\d{1,3}\s*-\s*)?\d{1,3}\s*", chosen["walk"])) \
                 or ("look" in chosen and not chosen["look"].strip()) \
                 or ("tree" in chosen and chosen["tree"].strip() not in ("look", "collect", "walk")) \
@@ -194,9 +195,10 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
             raise RunnerError(f"{entry} 只有一个选项：look=星海传送点名（只传送、截图，不走路线），"
                               "或 tree=look|collect|walk（星忆晶树：只看详情、整个收集，或开发验证：不论读数都走路线和按铃），"
                               "或 scan=card|bell|choose|zoom|view|leave（结晶标记测量：只读地图卡片，或多按一次铃后打开地图只截图，或整个选路、不走路线，或不按铃只测地图缩放或读标记的视图，或只关闭开着的地图），"
-                              "或 walk=路线号:最后一个点 或 路线号:第一个点-最后一个点（开发验证：只走这条路线的这几个点，走完只截图）")
+                              "或 walk=路线号:最后一个点 或 路线号:第一个点-最后一个点（开发验证：只走这条路线的这几个点，走完只截图），"
+                              "或 route=2|3（开发验证：不摇铃、不读标记，读卡片后走这条路线、再读卡片、回无界枢纽）")
         param = {"kind": "android_crystal_route"}
-        for name in ("look", "tree", "scan", "walk"):
+        for name in ("look", "tree", "scan", "walk", "route"):
             if name in chosen:
                 param[name] = chosen[name].strip()
         return [{entry: {"custom_action_param": param}}]

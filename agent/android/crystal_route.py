@@ -1,27 +1,24 @@
-"""Dev-only Android entry MaaNikki_AndroidCrystalRoute: the first 星海 crystal route on the phone client, end to end.
+"""Android entry MaaNikki_AndroidCrystalRoute: the day's 星海 crystals on the phone client, end to end (walking lead 54,
+the orchestrator's decision 3 of 2026-12-10; still a development entry until it goes into the Android preset as
+「星光结晶（预览）」).
 
-HUD (the game account told from the UID in its corner, android.account.identify, nothing sent; an account that
-cannot be told stops the run here, whatever the card says) -> big map on 星海 -> the card read: today's bell rung or not,
-positively (teleport.card_state: exactly the observed not-rung message, or exactly the PC card's three counters;
-anything else: stop, nothing pressed) -> not rung: unless this account (confirmed again on a fresh HUD right before its
-record decides, Run.confirm_account) already recorded a bell attempt for today's game day (then stop: the bell needs a
-manual check), teleport to 无界枢纽, the minimap fix confirms the hub, the attempt recorded, the bell pressed once (~4 s,
-gesture.bell_step, the one gesture allowed past 1.5 s) decided and confirmed on clean HUD frames with the bell button
-recognised, the map opened again and the card must now read rung (still not rung: stop, never a second press) ->
-teleport to 星梦群屿·主岛 -> xinghai_crystal_3 walked with android.move (the teleport point as the first position hint,
-the route's start radius, its jumps and its wait) -> after the walk, unless it ended on a screen that stops all input,
-the map card read again for the 星光结晶 count and the map left by its back arrow onto a confirmed HUD (the character stays
-where the walk ended: on the route, on the ground). Success: the walk arrived, both counts read, the final HUD confirmed
-and no stop requested.
+The run (Run.run): the game account told from the HUD (android.account.identify, nothing sent; an account that cannot be
+told stops here) -> the route choice of android.crystal_scan.Scan.choose(product=True): the 星海 card read (星之魄 3/3:
+"already collected", reported, nothing else done); the day's first bell press at 无界枢纽 when the card reads not rung
+(a teleport there first; the cinematic waited out; the card must then read rung); a teleport to 星梦群屿·主岛, the map
+at its smallest zoom, ONE further press there, the markers read on the map frames until they fade (no drag, except
+toward route points the view does not show), the card read again, the route chosen (crystal_markers) -> routes 2 and 3
+only (WALKED_ROUTES: the others have floats longer than the walker's bound; reported, not walked) -> a teleport to the
+route's start (none for route 3, whose start is the scan's point where the character already stands) -> the route
+walked with its floats and the bounded resume (android.route_resume) -> the card read again and the difference
+reported -> a teleport back to 无界枢纽. Any stop during the choice closes the map when the map page is what shows
+(Run.close_map); a stop screen, another page or a user stop gets no tap. The dev option ``route=N`` (2 or 3) skips
+the bell and the markers: the card read for the count, then the route's start, the walk, the card, the hub.
 
-The run starts from the open world: before the map opens the map is not known; the tap that opens it may be decided
-on a name-only tracker (a restart on 星海), and the map must then show the 星海 card positively (Teleport.open_map);
-walking and the bell accept a name-only tracker only on 星海 (move.first_frame_rule), which the teleports establish.
-Nothing on the route is a prompt to tap: route 3 has only plain points and one wait, and its crystals are collected by walking through them (as on PC, navigation.daily_route: crystal routes complete by traversal).
-
-This version always walks route 3 (PC picks one of eight routes from the crystal markers the bell reveals on the map;
-reading those markers on the phone is not done yet), so on a day the crystals lie on another route it collects
-little or nothing, which is expected.
+Nothing on the route is a prompt to tap: the crystals and dust are collected by walking through them (as on PC,
+navigation.daily_route: crystal routes complete by traversal). The bell presses: the game day's first one, and the
+crystals task's further presses (EXTRA_PER_RUN a run, EXTRA_PER_DAY a game day, one per scan view; the zoomed scan
+has one view, so one).
 
 The bell record (BellRecord): per game account, config/android/accounts/<key>/bell_attempts.json in the data directory
 (android.account.record_path), keyed by the game day (account_state.game_day: 04:00 UTC+8). The record of the data
@@ -33,7 +30,7 @@ day: the card's from its own captures' times (Teleport.card), no press within RE
 (inclusive) or once the day changed, and the press's deadline capped at the next window's start. A record dated after
 the current game day is refused, never pruned.
 
-Never a user task, gated like MaaNikki_AndroidWalkProbe: its pipeline node exists only in
+Not yet a user task, gated like MaaNikki_AndroidWalkProbe: its pipeline node exists only in
 resource_android/pipeline/android_crystal_route.json; it is not in agent/host/android/tasks.json, interface.json or any
 overlay; the agent refuses it unless scripts/android/runner.py names it in MAANIKKI_ANDROID_DEV_ENTRIES;
 nikki.android.crystal_route runs it only when both the task entry and the parameter's kind say so. Every walk step's
@@ -53,11 +50,27 @@ from android.teleport import HUD_BELL, STARSEA, STARSEA_MAP, Stop, Teleport, ann
 
 ENTRY = "MaaNikki_AndroidCrystalRoute"
 KIND = "android_crystal_route"
-ROUTE = "xinghai_crystal_3"
+ROUTE = "xinghai_crystal_{number}"
 MAP_ID = "starsea"
 HUB = "无界枢纽"
-NOTICE = ("星海星光结晶路线（安卓，开发用）：这个版本固定走 3 号路线（星梦群屿），当天结晶在其他路线上时收集得很少或没有收集，"
-          "这是预期的。")
+WALKED_ROUTES = (2, 3)  # decision 3: the routes walked; the others' floats exceed the walker's bound (reported only)
+# The text for the user (the orchestrator's decision 5 of 2026-12-10; Chinese, plain).
+NOTICE = (
+    "星光结晶（预览）：这是预览版，在安卓模拟器上收每天星海的星光结晶。它会做这些事："
+    "打开星海地图看卡片，星之魄已经 3/3 就说明今天已经收完，什么都不做；"
+    "今天还没有召唤摇铃时，先传送到无界枢纽长按铃铛约 4 秒（当天第一次摇铃），等动画结束；"
+    "然后传送到星梦群屿·主岛，把地图缩到最小，再摇一次铃，读地图上出现的结晶标记，选出结晶所在的路线。"
+    "现在只走 2 号和 3 号路线；选到别的路线（漂浮跳太长）时会告诉你是哪条，不走。"
+    "走路线时经过的星光结晶和星光微尘会自动拾取；不点任何提示、对话、面板或任务追踪。"
+    "摇铃次数：当天第一次摇铃之外，每次运行通常再摇 1 次，最多 3 次，同一个游戏日最多 3 次；每日 4 点重置前后 10 分钟内不摇铃。"
+    "走完再看一次卡片，报告这次收到多少，然后传送回无界枢纽，角色停在无界枢纽。"
+)
+STOP_NOTE = (
+    "中途停下时：拾取提示、晶树通知一类很快会过去的画面，任务会自己等一会儿、确认位置后从路线上最近的点接着走，"
+    "每次运行最多 5 次，结束时会列出每次的原因；对话、剧情、认不出的画面、重复登录或断线的提示、账号或游戏变了、"
+    "位置对不上、被挡住走不动时，任务马上停下，什么都不点，角色留在停下的地方（可能不在无界枢纽）。"
+    "停下以后请把任务日志里停下的原因那几行发给我们；数据目录 logs 里有截图，截图左下角有你的 UID，发截图前请先遮住。"
+)
 # A run stopped after the bell press but before its result was read: what the user can do (the coordinator's note).
 BELL_NOTE = ("如果按铃之后、读到结果之前任务停了：当天的记录会阻止再按一次；可以手动打开星海地图看卡片，"
              "仍显示尚未召唤摇铃就手动摇一次铃；如果铃其实已经响过，不会有任何损失。"
@@ -406,78 +419,124 @@ class Run:
             return None
         return self.card()
 
-    def run(self) -> bool:
-        from navigation.models import NavigationError, load_route
-        from android.paths import RESOURCE_ROOT
-        route = load_route(RESOURCE_ROOT / "resource", ROUTE)
-        if route is None or route.map_id != MAP_ID:
-            raise NavigationError("读不出 3 号星光结晶路线，没有开始。")
-        from android.move import FLOAT_REFUSAL, float_jumps, route_goals
-        if float_jumps(route_goals(route)):  # the walk would refuse them: no map, bell or teleport before that
-            raise NavigationError(FLOAT_REFUSAL)
-        island = checkpoint((route.document.get("teleport") or {}).get("name", ""))
+    def run(self, dev_route=None) -> bool:
+        """The crystals task (the module's docstring); ``dev_route`` (2 or 3): the bell and the markers skipped. True
+        when the card read 星之魄 3/3 at the start ("already collected"), or when the chosen route was walked to its
+        end, both counts were read and the character is back at the hub."""
+        from android import crystal_markers as cm
+        from android import crystal_scan
+        from android.paths import android_output_dir
         hub = checkpoint(HUB)
         if not self.identify_account():
             return False
-        card = self.open_card(None)
-        if card is None:
+        scan = crystal_scan.Scan(self.rt, android_output_dir("android_scan", datetime.now().strftime("%Y%m%d-%H%M%S")),
+                                 run=self)
+        scan.refuse_on_map()  # a start on the map page: stopped with nothing tapped (before close_map can apply)
+        try:
+            number = self.choose(scan, dev_route)
+        except BaseException:
+            self.close_map()
+            raise
+        if number is None or stopping(self.rt):
+            self.close_map()
             return False
-        day = self.map.card_day  # the card's own day (its captures): the record's key, the only day to press on
-        if card.kind == "not_rung":
-            same_day(day, [self.map.card_frame])
-            if self.record.attempt(day) is not None:
-                raise Stop(MANUAL, [self.map.card_frame])
-            say(self.rt, "今天还没有召唤摇铃：先传送到无界枢纽按铃。")
-            if self.map.transport(hub) is None or not self.ring(hub, day):
-                return False
-            if self.map.await_hud("按铃之后", AFTER_BELL_WAIT) is None:
-                return False
-            card = self.open_card(STARSEA_MAP)
-            if card is None:
-                return False
-            if self.map.card_day != day:
-                raise Stop("按铃之后已经过了每日 4 点重置，卡片读数不能说明这次按铃的结果", [self.map.card_frame])
-            if card.kind != "rung":
-                raise Stop("按铃之后地图卡片仍然显示今天尚未召唤摇铃，没有再按", [self.map.card_frame])
-            say(self.rt, "地图卡片显示已召唤摇铃。")
+        if number == cm.ALREADY:
+            rung = getattr(self, "bell_lift", None) is not None  # the day's first press went out in this run
+            announce(self.rt, "今天的星光结晶已经收完（星之魄 3/3），" + ("按过今天第一次铃，没有走路线。" if rung
+                                                                    else "没有摇铃，也没有走路线。"))
+            return not stopping(self.rt)
+        before = crystal_count(scan.last_card)
+        if number not in WALKED_ROUTES:
+            announce(self.rt, f"选到的是 {number} 号路线：这条路线有比现在能走的更长的漂浮跳，预览版只走 2 号和 3 号路线，"
+                              "这次没有走；传送回无界枢纽。")
+            self.map.transport(hub)
+            return False
+        route = load_crystal_route(number)
+        start = checkpoint((route.document.get("teleport") or {}).get("name", ""))
+        if dev_route is None and start["name"] == cm.SCAN_POINT:
+            hint = (float(start["x"]), float(start["y"]))  # the scan left the character there (its minimap checked)
         else:
-            say(self.rt, "地图卡片显示今天已经召唤摇铃，不再按铃。")
-        before = card.crystals
-        hint = self.map.transport(island)
-        if hint is None:
-            return False
-        result = self.walk(route, hint)
+            hint = self.map.transport(start)
+            if hint is None:
+                return False
+        walked = self.walk(route, hint)
         if stopping(self.rt):
             return False
-        after = self.read_after(result)
+        after_card = self.read_after(walked.result)
         if stopping(self.rt):  # checked again after the blocking reads and writes, before anything is reported
             return False
-        self.report(before, after)
-        if stopping(self.rt):
+        after = crystal_count(after_card)
+        self.report(before, after, after_card)
+        if after_card is None:
             return False
-        return result.ok and before is not None and after is not None
+        if self.map.transport(hub) is None or stopping(self.rt):
+            return False
+        announce(self.rt, "已传送回无界枢纽。")
+        return walked.ok and before is not None and after is not None
+
+    def choose(self, scan, dev_route):
+        """The route number to walk, crystal_markers.ALREADY when the card read 星之魄 3/3, or None when the run
+        stopped or no route was chosen (the scan reported why). The map is left open only by a stop (Run.run closes
+        it)."""
+        from android import crystal_markers as cm
+        if dev_route is not None:
+            card = scan.read_card()
+            if card is None:
+                return None
+            scan.report_card(card)
+            if self.map.leave() is None:
+                return None
+            say(self.rt, f"（开发用）不摇铃、不读标记，直接走 {dev_route} 号路线。")
+            return dev_route
+        if not scan.choose(product=True):
+            return None  # stopped (a 3/3 card whose map was not left included: Run.run closes it)
+        kind, chosen = scan.outcome or (None, None)
+        if kind == cm.ALREADY:
+            return cm.ALREADY
+        return chosen
+
+    def close_map(self):
+        """After a stop of the choice: the map left by its back arrow when the map page is what shows (Teleport.leave,
+        its own rules); a stop screen, any other page or a user stop gets nothing."""
+        if stopping(self.rt):
+            return
+        try:
+            look = self.map.capture()
+            if look is not None and look.state == "map":
+                self.map.leave(map_unknown_ok=True)
+        except Exception as error:  # the stop being reported stays the one that counts
+            self.rt.log(f"停下以后关地图没有成功：{error}", detail=True)
 
     def walk(self, route, hint):
+        """The route walked from ``hint`` with the bounded resume (android.route_resume); every step's frame and
+        numbers in DATA_ROOT/logs/android/android_route/<time>/walk.jsonl. Returns the RouteWalk."""
+        from android import route_resume
+        from android.move import route_goals
         from android.paths import android_output_dir
-        from android.move import Walker, route_goals
         from android.walk_probe import DiagnosticIo
+        number = route.id.rsplit("_", 1)[-1]
         folder = android_output_dir("android_route", datetime.now().strftime("%Y%m%d-%H%M%S"))
         io = DiagnosticIo(self.rt, folder)
         io.record("start", {"route": route.id, "hint": list(hint), "start_radius": route.start_radius,
                             "timeout": route.timeout}, None)
-        walker = Walker(io, self.reader, allow_jump=True, map_id=route.map_id)
-        result = walker.walk(route_goals(route), hint, route.timeout, start_radius=route.start_radius)
+        walked = route_resume.walk(io, self.reader, route_goals(route), hint, route.timeout,
+                                   start_radius=route.start_radius, map_id=route.map_id)
+        result = walked.result
         io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
-                             "attempted": result.attempted, "confirmed": result.confirmed}, None)
+                             "attempted": result.attempted, "confirmed": result.confirmed, "resumes": walked.resumes,
+                             "refusal": walked.refusal, "transient": result.transient}, None)
+        refusal = f"（没有再接着走：{walked.refusal}）" if walked.refusal else ""
         # after the blocking write: a stop published meanwhile, or during the message's own write, shows nothing
-        announce(self.rt, f"3 号路线：{result.message}（发出 {result.attempted} 步，完成 {result.confirmed} 步）")
-        return result
+        announce(self.rt, f"{number} 号路线：{result.message}{refusal}（最后一段发出 {result.attempted} 步，完成 "
+                          f"{result.confirmed} 步）{route_resume.report(walked)}")
+        return walked
 
     def read_after(self, result):
-        """The card's crystal count after a walk that ended on the open world (WALK_READ), then the map left onto a
-        HUD the walker would start on. None when not read: nothing is sent after a walk that stopped on another
-        screen. A screen that is not what must be there stops with that frame (open_map, leave)."""
-        if result.outcome not in WALK_READ:
+        """The card after a walk that ended on the open world (WALK_READ, or a transient stop the resume did not
+        continue), then the map left onto a HUD the walker would start on. None when not read: nothing is sent after a
+        walk that stopped on another screen. A screen that is not what must be there stops with that frame (open_map,
+        leave)."""
+        if result.outcome not in WALK_READ and not result.transient:
             return None
         card = self.open_card(STARSEA_MAP)
         if card is None:
@@ -486,15 +545,39 @@ class Run:
             raise Stop("路线结束后地图卡片读不出星光结晶的数量", [self.map.card_frame])
         if self.map.leave() is None:
             return None
-        return card.crystals
+        return card
 
-    def report(self, before, after):
+    def report(self, before, after, card=None):
         if before is not None and after is not None:
             gained = after - before
-            announce(self.rt, f"星光结晶：路线前 {before}/30，路线后 {after}/30（本趟 +{gained}）。" if gained >= 0
-                     else f"星光结晶：路线前 {before}/30，路线后 {after}/30（读数变少，收集情况不确定）。")
+            line = (f"星光结晶：路线前 {before}/30，路线后 {after}/30（本趟 +{gained}）。" if gained >= 0
+                    else f"星光结晶：路线前 {before}/30，路线后 {after}/30（读数变少，收集情况不确定）。")
         else:
-            announce(self.rt, "没有读到路线前后的星光结晶数量，收集情况没有看到。")
+            line = "没有读到路线前后的星光结晶数量，收集情况没有看到。"
+        souls = dict(card.counters).get(3) if card is not None and card.kind == "rung" else None
+        if souls is not None:
+            line += f"星之魄 {souls}/3。"
+        announce(self.rt, line)
+
+
+def crystal_count(card):
+    """星光结晶's n of n/30 on a rung card, None otherwise."""
+    if card is None or card.kind != "rung":
+        return None
+    return dict(card.counters).get(30)
+
+
+def load_crystal_route(number):
+    from navigation.models import NavigationError, load_route
+    from android.paths import RESOURCE_ROOT
+    from android.move import float_plan, route_goals
+    route = load_route(RESOURCE_ROOT / "resource", ROUTE.format(number=number))
+    if route is None or route.map_id != MAP_ID:
+        raise NavigationError(f"读不出 {number} 号星光结晶路线，没有开始。")
+    refusal = float_plan(route_goals(route))
+    if refusal:
+        raise NavigationError(refusal)
+    return route
 
 
 def now_utc():
@@ -537,9 +620,19 @@ def same_day(day, frames=()) -> float:
 def run(rt, options: dict) -> bool:
     """The route; True when the walk arrived at the route's end, both counts were read and the final HUD confirmed.
     Android only (refused before anything else)."""
-    if set(options) - {"kind", "look", "tree", "scan", "walk"} or len({"look", "tree", "scan", "walk"} & set(options)) > 1:
-        rt.log("星海结晶路线没有可选参数，没有执行。")
+    dev = {"look", "tree", "scan", "walk", "route"}
+    if set(options) - {"kind"} - dev or len(dev & set(options)) > 1:
+        rt.log("星海结晶路线的参数不对，没有执行。")
         return False
+    dev_route = None
+    if "route" in options:  # dev: the bell and the markers skipped, route N walked (2 or 3)
+        try:
+            dev_route = int(str(options["route"]).strip())
+        except ValueError:
+            dev_route = None
+        if dev_route not in WALKED_ROUTES:
+            rt.log(f"route 只能是 {' 或 '.join(map(str, WALKED_ROUTES))}，没有执行。")
+            return False
     if "scan" in options:  # the dev-only crystal-marker sessions (android.crystal_scan): scan=card, bell, choose or zoom
         from android import crystal_scan
         return crystal_scan.run(rt, options["scan"]) and not rt.stopped
@@ -553,10 +646,11 @@ def run(rt, options: dict) -> bool:
         from android import teleport_look
         return teleport_look.run(rt, options["look"]) and not rt.stopped
     say(rt, NOTICE)
+    say(rt, STOP_NOTE)
     say(rt, BELL_NOTE)
     from navigation.models import NavigationError
     try:
-        return bool(Run(rt).run()) and not rt.stopped
+        return bool(Run(rt).run(dev_route)) and not rt.stopped
     except Stop as error:
         for index, frame in enumerate(error.frames):
             rt.diagnostic(f"android_route_stop_{index}", str(error), image=frame)

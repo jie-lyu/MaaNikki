@@ -342,7 +342,7 @@ def _with_screens(screens):
 
 
 class ChooseTests(unittest.TestCase):
-    def choose(self, cards, looks, scripted, routes=None, step=0.8, zoomed=False, right=148, **run):
+    def choose(self, cards, looks, scripted, routes=None, step=0.8, zoomed=False, right=148, product=False, **run):
         log, clock = [], [100.0]
         tp = FakeTp(log, cards, ["start", *looks], clock, step)
         tp.right, tp.bands = right, set()
@@ -367,11 +367,13 @@ class ChooseTests(unittest.TestCase):
                 patch.object(crystal_scan, "SCAN_ZOOMED", zoomed), \
                 patch("android.teleport.zoom_right", lambda frame: frame.right):
             try:
-                result, error = scan.choose(), None
+                if product:  # crystal_route.Run.run refuses a start on the map page before the product's choice
+                    scan.refuse_on_map()
+                result, error = scan.choose(product=product), None
             except Stop as caught:
                 result, error = None, caught
         lines = [json.loads(line) for line in (folder / "scan.jsonl").read_text(encoding="utf-8").splitlines()]
-        tp.run = fake
+        tp.run, tp.scan = fake, scan
         return result, error, log, lines, tp
 
     def test_all_markers_at_the_opening_view_choose_without_a_drag(self):
@@ -617,6 +619,36 @@ class ChooseTests(unittest.TestCase):
             result, error, log, lines, tp = self.choose(cards, ["a"], {"a": hits_for([(600, 360), (680, 360)])})
         text = next(s for s in log if isinstance(s, tuple) and s[0] == "announce" and "结晶选路" in s[1])[1]
         self.assertIn("走路会拒绝", text)
+
+    def test_the_product_s_choice_keeps_the_day_limit_and_does_not_tell_the_account_again(self):
+        # crystal_route.Run.run tells the account first, then Scan.choose(product=True): the product's day limit
+        # (crystal_route.EXTRA_PER_DAY), not the development allowance of scan=choose
+        cards = [Card("rung", 4, ((3, 1), (30, 4), (100, 20)))] * 4
+        scripted = {"a": hits_for([(665, 372)]), "b": hits_for([(665, 372), (693, 400)])}
+        for product, limit in ((True, crystal_route.EXTRA_PER_DAY), (False, crystal_scan.DEV_EXTRA_PER_DAY)):
+            with self.subTest(product=product):
+                result, error, log, lines, tp = self.zoomed_choose(cards, list("abcdef"), scripted, product=product)
+                self.assertEqual((result, error), (True, None))
+                self.assertEqual(tp.run.extra_per_day, limit)
+                self.assertEqual("account" in log, not product)
+                self.assertEqual(tp.scan.outcome, (cm.SELECTED, 3))
+                self.assertIs(tp.scan.last_card, cards[-1])  # the card after the scan: the count before the walk
+        self.assertNotEqual(crystal_route.EXTRA_PER_DAY, crystal_scan.DEV_EXTRA_PER_DAY)
+
+    def test_the_outcome_says_already_on_three_souls_before_or_after_the_first_press(self):
+        three = Card("rung", 30, ((3, 3), (30, 30), (100, 100)))
+        result, error, log, lines, tp = self.choose([three], [], {}, product=True)
+        self.assertEqual((result, error, tp.scan.outcome), (True, None, (cm.ALREADY, None)))
+        self.assertFalse([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
+        with patch.object(FakeRun, "__init__", _with_screens(["hud", "hud"])):
+            result, error, log, lines, tp = self.zoomed_choose([Card("not_rung"), three], [], {}, product=True)
+        self.assertEqual((result, error, tp.scan.outcome), (True, None, (cm.ALREADY, None)))
+        self.assertEqual([s for s in log if isinstance(s, tuple) and s[0] == "ring"], [("ring", False)])
+        result, error, log, lines, tp = self.zoomed_choose([Card("not_rung")], [], {}, product=True,
+                                                           attempt={"state": "pressed"})
+        self.assertIsInstance(error, Stop)  # a recorded first attempt: no outcome, nothing pressed
+        self.assertIsNone(tp.scan.outcome)
+        self.assertFalse([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
 
     def test_the_entry_takes_choose(self):
         rt = SimpleNamespace(stopped=False, logs=[])

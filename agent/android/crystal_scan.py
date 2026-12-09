@@ -120,6 +120,8 @@ class Scan:
         self.run = run if run is not None else cr.Run(rt)
         self.lift = None  # the bell press's confirmed lift (time.monotonic)
         self.count = 0
+        self.outcome = None  # (kind, chosen route number or None) once choose decided (crystal_markers' outcome)
+        self.last_card = None  # the last card read with its counters (rung): the crystals count before a walk
         folder.mkdir(parents=True, exist_ok=True)
 
     # -- records --
@@ -203,7 +205,12 @@ class Scan:
             return None
         self.note("card", card=card.kind, counters=[list(c) for c in card.counters], day=str(self.run.map.card_day),
                   frame=self.keep("card", self.run.map.card_frame))
+        self.keep_card(card)
         return card
+
+    def keep_card(self, card):
+        if card is not None and card.kind == "rung":
+            self.last_card = card
 
     def report_card(self, card):
         from android.teleport import announce
@@ -502,15 +509,20 @@ class Scan:
 
     # -- scan=choose: the whole route choice --
 
-    def choose(self) -> bool:
+    def choose(self, product=False) -> bool:
+        """scan=choose (the module's docstring); ``product``: the crystals task's own run (android.crystal_route.Run.run,
+        the orchestrator's decision 4 of 12-10): further presses under the product's day limit (crystal_route.EXTRA_PER_DAY)
+        instead of the development allowance, and the account already identified by the caller. The outcome is kept
+        in ``self.outcome``."""
         from android import crystal_markers as cm
         from android.teleport import STARSEA_MAP, Stop, announce, say, stopping
         from android.move import BELL_RADIUS_PX
         cr = self.cr
-        self.refuse_on_map()
-        if not self.run.identify_account():
+        if not product:  # the product's run refused a start on the map page itself, before anything else
+            self.refuse_on_map()
+        if not product and not self.run.identify_account():
             return False
-        self.run.extra_per_day = DEV_EXTRA_PER_DAY
+        self.run.extra_per_day = cr.EXTRA_PER_DAY if product else DEV_EXTRA_PER_DAY
         routes = cm.load_routes()
         refusals = {number: cm.float_refusal(route) for number, route in routes}
         self.note("routes", refused={str(n): why for n, why in refusals.items() if why},
@@ -522,6 +534,7 @@ class Scan:
         have = souls(card)
         if have is not None and have >= SOUL_TOTAL:
             self.note("outcome", outcome=cm.ALREADY)
+            self.outcome = (cm.ALREADY, None)
             announce(self.rt, "结晶选路：星之魄已经 3/3，今天的结晶已收集，不按铃、不选路线。")
             return self.run.map.leave() is not None and not stopping(self.rt)
         day = self.run.map.card_day
@@ -573,6 +586,7 @@ class Scan:
             if card is None:
                 return False
             have = souls(card)
+            self.keep_card(card)
             self.note("card_after", card=card.kind, counters=[list(c) for c in card.counters])
             if have is None:
                 raise Stop("按铃之后地图卡片仍然没有读成「已召唤摇铃」", [self.run.map.card_frame])
@@ -580,6 +594,7 @@ class Scan:
                 raise Stop("选路的途中过了每日 4 点重置，停下", [self.run.map.card_frame])
             if have >= SOUL_TOTAL:
                 self.note("outcome", outcome=cm.ALREADY)
+                self.outcome = (cm.ALREADY, None)
                 announce(self.rt, "结晶选路：星之魄已经 3/3，今天的结晶已收集，不再按铃、不选路线。")
                 return self.run.map.leave() is not None and not stopping(self.rt)
             choice.remaining = SOUL_TOTAL - have
@@ -611,6 +626,7 @@ class Scan:
             if card is None:
                 return False
             have = souls(card)
+            self.keep_card(card)
             self.note("card_after", card=card.kind, counters=[list(c) for c in card.counters])
             if card.kind == "unknown":
                 cr.same_day(day, [self.run.map.card_frame])
@@ -683,6 +699,7 @@ class Scan:
         if card is None:
             return False
         have = souls(card)
+        self.keep_card(card)
         self.note("card_after", card=card.kind, counters=[list(c) for c in card.counters])
         if card.kind == "unknown":
             cr.same_day(day, [self.run.map.card_frame])
@@ -819,6 +836,7 @@ class Scan:
         choice = self.choice
         known = "、".join(f"({x:.1f}, {y:.1f})" for x, y in choice.locations) or "无"
         top = "；".join(f"{c['route']} 号 最远 {c['distance']:.1f}、平均 {c['mean_distance']:.1f}" for c in candidates[:3])
+        self.outcome = (kind, None if chosen is None else chosen["route"])
         self.note("outcome", outcome=kind, chosen=None if chosen is None else chosen["route"],
                   candidates=[{**c, "marker_distances": [round(d, 2) for d in c["marker_distances"]]} for c in candidates],
                   known=[[round(v, 2) for v in p] for p in choice.locations], remaining=choice.remaining,
