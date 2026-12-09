@@ -4546,6 +4546,15 @@ class PromptColumnTests(unittest.TestCase):
         three = (((66, 543, 166, 566), "星光结晶×1"), ((66, 577, 166, 603), "星光结晶×1"), ((68, 508, 166, 530), "星光结晶×1"))
         self.assertTrue(move.pickup_only(replace(obs, fragments=three)))  # 12-10 05:25, the third row's bottom at 603
         self.assertFalse(move.pickup_only(replace(obs, fragments=(((66, 612, 166, 637), "星光结晶×1"),))))
+        dropped = (((65, 543, 140, 566), "星光微尘"), ((66, 508, 166, 530), "星光微尘×1"))  # 12-10 05:31
+        self.assertTrue(move.pickup_only(replace(obs, fragments=dropped)))
+        for fragments in ((dropped[0],),  # no full row beside it
+                          (((75, 543, 150, 566), "星光微尘"), dropped[1]),  # not in its column
+                          (((65, 543, 140, 566), "点击继续吧"), dropped[1]),  # an action word
+                          (((65, 560, 140, 583), "星光微尘"), dropped[1]),  # not one row's pitch below it
+                          (((65, 612, 140, 637), "星光微尘"), ((65, 543, 165, 566), "星光微尘×1"))):  # below the zone
+            with self.subTest(dropped=fragments):
+                self.assertFalse(move.pickup_only(replace(obs, fragments=fragments)))
         for fragments in ((((66, 509, 165, 528), "星光结晶"),),  # no count
                           (((300, 409, 400, 428), "星光结晶×1"),),  # out of its zone
                           ()):

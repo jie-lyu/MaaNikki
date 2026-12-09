@@ -1646,6 +1646,9 @@ WORLD_LABELS_MAX = 3
 PICKUP_ZONE = (20, 380, 380, 610)  # x0, y0, x1, y1: the notice row inside entirely
 PICKUP_FORM = re.compile(r"[\u4e00-\u9fff·]{2,10}[×xX]\d{1,3}")
 PICKUP_MAX = 3
+PICKUP_NAME = re.compile(r"[\u4e00-\u9fff·]{2,10}")
+PICKUP_COLUMN_PX = 4
+PICKUP_PITCH_PX = 34.5  # 12-10: stacked rows at y 508, 543, 577
 
 
 def pickup_notice(squashed: str, box) -> bool:
@@ -3024,9 +3027,22 @@ def pickup_only(obs) -> bool:
     """Whether ``obs`` fails the joystick's clearance (contacts_clear) only for pickup notices (pickup_notice: an
     item's name and count in PICKUP_ZONE, at most PICKUP_MAX of them), and passes it without them."""
     fragments = tuple(getattr(obs, "fragments", ()) or ())
-    pickups = tuple(row for row in fragments
-                    if pickup_notice(re.sub(r"\s", "", row[1]),
-                                     (row[0][0], row[0][1], row[0][2] - row[0][0], row[0][3] - row[0][1])))
+
+    def box(row):
+        return row[0][0], row[0][1], row[0][2] - row[0][0], row[0][3] - row[0][1]
+    pickups = tuple(row for row in fragments if pickup_notice(re.sub(r"\s", "", row[1]), box(row)))
+    # a stacked row whose count OCR dropped (12-10 05:31: 「星光微尘」 under 「星光微尘×1」): the item's name alone, in
+    # the zone, no action word, stacked on a full notice row of the same frame (left edges within PICKUP_COLUMN_PX,
+    # tops one or two PICKUP_PITCH_PX apart, within PICKUP_COLUMN_PX)
+    def stacked(row, full):
+        dy = abs(row[0][1] - full[0][1])
+        return abs(row[0][0] - full[0][0]) <= PICKUP_COLUMN_PX \
+            and any(abs(dy - k * PICKUP_PITCH_PX) <= PICKUP_COLUMN_PX for k in (1, 2))
+    pickups += tuple(row for row in fragments if row not in pickups
+                     and PICKUP_NAME.fullmatch(re.sub(r"\s", "", row[1]))
+                     and not any(word in row[1] for word in ACTION_WORDS)
+                     and pickup_notice(re.sub(r"\s", "", row[1]) + "×1", box(row))
+                     and any(stacked(row, full) for full in pickups))
     if not pickups or len(pickups) > PICKUP_MAX or contacts_clear(obs):
         return False
     return contacts_clear(replace(obs, fragments=tuple(row for row in fragments if row not in pickups)))
