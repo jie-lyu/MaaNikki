@@ -1324,6 +1324,9 @@ SURVEY_LABELS = {
     # 「奇迹之冠巅峰赛」 as their titles). Each is checked by crown_check (realm_check, and no 速报 anywhere: the survey
     # stops at the 巅峰赛速报 layer); 开始挑战, 晶石兑换, 领取奖励 near any of them refuse (REALM_DANGER).
     "奇迹之冠": ("美鸭梨",),
+    # The 星绘图册 survey (page track lead 53; upstream MaaNikki_Xinghai_OpenLookbook, 「星绘图册」 in the menu's first
+    # row at ~[480,190,50,22] on the 12-10 06:40 menu frame): the menu entry only on the menu titled exactly 美鸭梨.
+    "星绘图册": ("美鸭梨",),
     "奇迹之冠搭配赛": ("奇迹之冠",),  # upstream MaaNikki_Crown_MatchOpen (tapped above the label: crown_aim)
     "巅峰赛": ("奇迹之冠",),  # upstream MaaNikki_Crown_SummitTab (a template on PC; the phone's tab text assumed)
     "赛事嘉奖": ("奇迹之冠",),  # upstream ButtonMiraCrownAward (an icon on PC; its caption assumed)
