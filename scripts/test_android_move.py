@@ -4504,15 +4504,37 @@ class PromptColumnTests(unittest.TestCase):
                 result = walk.walk([Goal(0, -30)], (0, 0), 120)
                 self.assertFalse(result.ok)
                 self.assertTrue(result.message.startswith(move.HUD_WAIT_STOP), result.message)
-        # a row of transitions that began with something else keeps HUD_WAIT_S when the notice follows
-        clock = Clock()
-        walk, io = walker(World((0, 0), yaw=0.0), clock=clock)
-        notice = shown(io, clock, 8.0)
-        io.fragments = lambda n: (((300, 600, 312, 620), "1"),) if io.steps and n == len(io.frames) and \
-            not getattr(io, "stray_done", False) and not setattr(io, "stray_done", True) else notice(n)
-        result = walk.walk([Goal(0, -30)], (0, 0), 120)
-        self.assertFalse(result.ok)
-        self.assertTrue(result.message.startswith(move.HUD_WAIT_STOP), result.message)
+        # a row mixing runs: each run its own bound, the row both together (05:20: something else, then the notice)
+        stray = (((300, 600, 312, 620), "1"),)
+
+        def runs(io, clock, plan):
+            start = []
+
+            def fragments(n):
+                if not io.steps:
+                    return ()
+                start.append(start[0] if start else clock())
+                elapsed = clock() - start[0]
+                for what, seconds in plan:
+                    if elapsed < seconds:
+                        return what
+                    elapsed -= seconds
+                return ()
+            return fragments
+        for plan, ok, message in (([(stray, 3.0), (rows, 8.0)], True, None),
+                                  ([(rows, 8.0), (stray, 3.0)], True, None),
+                                  ([(stray, 6.0), (rows, 2.0)], False, move.HUD_WAIT_STOP),
+                                  ([(rows, 4.0), (stray, 6.0)], False, move.HUD_WAIT_STOP),
+                                  ([(stray, 4.5), (rows, 11.0), (stray, 4.5)], False, move.HUD_WAIT_STOP),
+                                  ([(stray, 4.5), (rows, 6.0), (stray, 4.5), (rows, 6.0)], False, move.PICKUP_STOP)):
+            with self.subTest(plan=[(len(what), seconds) for what, seconds in plan]):
+                clock = Clock()
+                walk, io = walker(World((0, 0), yaw=0.0), clock=clock)
+                io.fragments = runs(io, clock, plan)
+                result = walk.walk([Goal(0, -30)], (0, 0), 120)
+                self.assertEqual(result.ok, ok, result.message)
+                if message:
+                    self.assertTrue(result.message.startswith(message), result.message)
 
     def test_pickup_only_reads_the_notice_rows_alone(self):
         obs = move.Observation(object(), "hud", 0.0, fragments=(((66, 509, 165, 528), "星光结晶 ×1"),))

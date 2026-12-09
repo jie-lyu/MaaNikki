@@ -1179,14 +1179,14 @@ class Walker:
         from android import walk_hud
         transition_since, blanks, retries, distance_missed, notice_since = None, 0, 0, False, None
         wait, stop = (FLOAT_LAND_WAIT_S, FLOAT_LAND_STOP) if landing else (HUD_WAIT_S, HUD_WAIT_STOP)
-        pickups_only = not landing  # every transition in this row so far a pickup notice by the joystick
+        pickup_since = other_since = None  # the current run of pickup-notice / other transitions in the row
         landed_by = None
         if landing:
             # One absolute deadline from the float's confirmed lift (the reference of lead 35's measurements: the jump
             # key back at most 3.2 s, on nine saved flights 1.8-3.7 s, after the gesture returned), checked before every
             # capture and on the frame that would count as landed (Codex l36-r1 finding 1): a frame captured after it
             # never authorises the next step, whatever it shows.
-            transition_since = self._lift_at
+            transition_since = other_since = self._lift_at
             landed_by = self._lift_at + FLOAT_LAND_WAIT_S
         while True:
             self._check_stop()
@@ -1240,13 +1240,24 @@ class Walker:
                 elif self.clock() - notice_since >= NOTICE_WAIT_S:
                     self._fail("screen", NOTICE_STOP, obs)
             elif obs.kind == TRANSITION:
-                pickups_only = pickups_only and obs.reason == PICKUP_TEXT
-                limit, why = (PICKUP_WAIT_S, PICKUP_STOP) if pickups_only else (wait, stop)
+                # each run bounded by its own wait (a pickup notice's PICKUP_WAIT_S from its first frame, anything
+                # else's from its run's first frame), the whole row by both together (risk 507)
+                pickup = not landing and obs.reason == PICKUP_TEXT
+                if pickup:
+                    pickup_since, other_since = obs.at if pickup_since is None else pickup_since, None
+                else:
+                    other_since = obs.at if other_since is None else other_since
                 if transition_since is None:
                     transition_since = obs.at  # from the first transition frame's capture (Codex u4-r1 finding 7)
-                    self._detail(f"transition ({obs.reason}): waiting up to {limit:.0f} s, nothing decided")
-                elif self.clock() - transition_since >= limit:
-                    self._fail("screen", why, obs, details={"reason": obs.reason})
+                    self._detail(f"transition ({obs.reason}): waiting up to "
+                                 f"{PICKUP_WAIT_S if pickup else wait:.0f} s, nothing decided")
+                now = self.clock()
+                if pickup and now - pickup_since >= PICKUP_WAIT_S:
+                    self._fail("screen", PICKUP_STOP, obs, details={"reason": obs.reason})
+                elif not pickup and now - other_since >= wait:
+                    self._fail("screen", stop, obs, details={"reason": obs.reason})
+                elif now - transition_since >= wait + (PICKUP_WAIT_S if pickup_since is not None else 0):
+                    self._fail("screen", PICKUP_STOP if pickup else stop, obs, details={"reason": obs.reason})
             else:
                 self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs,
                            details={"recaptured": retries} if retries else None)
@@ -2909,7 +2920,10 @@ PASS_SILENT = "画面（全画面文字识别没有在原位读到大世界快�
 JOYSTICK_TEXT = "移动要用的摇杆旁边有文字"
 # A pickup notice by the joystick (pickup_only; risk 507): walking route 3 on 12-10 05:14 the crystal's two stacked
 # rows 「星光结晶×1」「星光微尘×1」 showed about 6 s, past HUD_WAIT_S, and the walk stopped. A row of transitions that are
-# all such frames is waited through up to PICKUP_WAIT_S instead (nothing decided or sent, never tapped).
+# all such frames is waited through up to PICKUP_WAIT_S instead (nothing decided or sent, never tapped). At 05:20 the
+# next stretch stopped the same way after collecting a 星之魄: the row began with another transition (its frame not
+# kept) and went on with a pickup notice; so each run in a row has its own bound (a pickup notice's PICKUP_WAIT_S,
+# anything else's HUD_WAIT_S from its run's first frame) and the row as a whole HUD_WAIT_S + PICKUP_WAIT_S.
 PICKUP_TEXT = "移动要用的摇杆旁边有拾取提示"
 PICKUP_WAIT_S = 12.0
 PICKUP_STOP = f"移动要用的摇杆旁边的拾取提示 {PICKUP_WAIT_S:.0f} 秒还没有消失，已停止所有输入"
