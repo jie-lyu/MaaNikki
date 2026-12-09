@@ -105,6 +105,13 @@ WIDE_SEARCH = 75  # the one wider retry, around the last good fix
 PLAUSIBLE_FACTOR = 1.3  # the farthest measured step was ~1.1x the model
 PLAUSIBLE_SLACK_U = 3.0  # the previous step's lag plus the match spread
 REFIX_SHIFT_U = LAG_U + 0.5  # without input in between, a new fix moves at most the lag plus the match spread
+# A step whose origin fix was taken before the minimap settled (the walk does not wait far from a precise goal) may
+# show the previous step's unshown travel on top of its own: up to CARRY = PLAUSIBLE_FACTOR x the previous step's
+# expected distance less what its fix showed. The bound's slack is then max(PLAUSIBLE_SLACK_U, CARRY + MATCH_SPREAD_U)
+# (Walker._good). Device 12-10 00:02 (route 2, steps 0-1): step 0 (1.3 s) showed 3.78 u on an unsettled frame, step 1
+# (0.805 s, bound 7.07 u) then showed 8.0 u and the walk stopped as lost; both fixes were right (the character had run
+# 11.6 u, 1.24x the model). With the carry (4.28 u) the bound is 8.85 u. Risk 500.
+MATCH_SPREAD_U = 0.5
 # From a frame's screencap dispatch (Observation.at, android.device.frame_dispatched: after the pre-capture focus and
 # touch reads, the orchestrator 2026-12-08; before that, from the capture call) to its gesture's contact-down (a
 # joystick step, the bell); older, the screen may have changed unseen. Each step logs its decision age. 1.2 s until 2026-12-05 (set in November from a ~0.25 s night-time capture); under daytime host load
@@ -568,6 +575,7 @@ class Walker:
         self._recaptures = []  # the text-class re-captures before the next step (its record's "recaptures")
         self._fixed = (None, None)  # (frame, fix) of the last minimap reading: a step's yaw must be that frame's own
         self._unstuck = {}  # goal index -> unstuck jump steps sent towards it (UNSTUCK_JUMPS)
+        self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
 
     # -- entry --
 
@@ -758,8 +766,9 @@ class Walker:
                 raise Halt(WalkResult("stopped", STOPPED))
             self._check_stop()
             origin = here
-            self._last_step = (origin, seconds, world, None)
-            obs, fix = self._track(self._look(), origin, seconds, world)
+            carry, self._carry = self._carry, 0.0
+            self._last_step = (origin, seconds, world, None, carry)
+            obs, fix = self._track(self._look(), origin, seconds, world, carry=carry)
             moved = _distance(origin, (fix.x, fix.y))
             self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2), "after": fix.log(),
                                             "settled": self._settled(obs)}, None))
@@ -785,6 +794,8 @@ class Walker:
                 if moved < max(STALL_MIN_U, STALL_FRACTION * expected_distance(seconds)):
                     self._fail("blocked", f"连续 {STALL_STEPS} 步几乎没有移动（可能被挡住了），已停止", obs)
                 stalls = 0
+            # what this step may still show on the next fix (unsettled frames only; the stall path settles first)
+            self._carry = 0.0 if self._settled(obs) else max(0.0, PLAUSIBLE_FACTOR * expected_distance(seconds) - moved)
             previous = origin
 
     def _float(self, index, goal, obs, fix, here, remaining, heading, start_radius, first):
@@ -833,6 +844,7 @@ class Walker:
         except GestureMistimed as error:  # every contact lifted early, confirmed: the character may be in the air
             self._floated.add(index)
             self._lift_at = self.clock()
+            self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
             self._anchor, self._gestured = None, True
             record.update(confirmed=True, mistimed=str(error))
             self.steps.append(record)
@@ -841,6 +853,7 @@ class Walker:
             self._fail("stopped", "漂浮跳有一次按键没按准时间（已提前抬起所有触点，设备确认），已停止", obs)
         self._floated.add(index)
         self._lift_at = self.clock()
+        self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
         self._anchor, self._gestured = None, True
         record["confirmed"] = bool(sent)
         self.steps.append(record)
@@ -923,6 +936,7 @@ class Walker:
             return self._refix(self._look(), fix)
         sent.append((px, heading))
         self._lift_at = self.clock()
+        self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
         self._anchor, self._gestured = None, True
         record["confirmed"] = bool(done)
         self.steps.append(record)
@@ -977,7 +991,7 @@ class Walker:
         last = self._last_step
         if last is None or last[2] is None:
             return "no step before it"
-        origin, seconds, previous, reach = last
+        origin, seconds, previous, reach = last[:4]
         turn = turn_angle(previous, world)
         if turn > FLOAT_TURN_MAX_DEG:
             return f"the step before turned {turn:.0f} degrees from it"
@@ -1250,17 +1264,18 @@ class Walker:
             far_bar.note_map(rt, self.reader.map_id)
         return self._accept(obs, fix)
 
-    def _good(self, fix, origin, seconds, anchor, reach=None) -> bool:
+    def _good(self, fix, origin, seconds, anchor, reach=None, carry=0.0) -> bool:
         """Trusted, plausible for the last step (a float's: within PLAUSIBLE_FACTOR x its predicted ``reach`` plus the
         slack), and without input since the anchor: within REFIX_SHIFT_U of both the anchor and the preceding accepted
         fix (two false peaks on either side of the anchor cannot add up)."""
         here = (fix.x, fix.y)
-        limit = plausible_distance(seconds) if reach is None else PLAUSIBLE_FACTOR * reach + PLAUSIBLE_SLACK_U
+        limit = plausible_distance(seconds) + max(0.0, carry + MATCH_SPREAD_U - PLAUSIBLE_SLACK_U) \
+            if reach is None else PLAUSIBLE_FACTOR * reach + PLAUSIBLE_SLACK_U
         return fix.reliable and _distance(here, origin) <= limit and (
             anchor is None or (_distance(here, anchor) <= REFIX_SHIFT_U
                                and _distance(here, self.position) <= REFIX_SHIFT_U))
 
-    def _track(self, obs, origin, seconds, world, reach=None):
+    def _track(self, obs, origin, seconds, world, reach=None, carry=0.0):
         """Fix ``obs`` after a step of ``seconds`` along ``world`` from ``origin``, and within REFIX_SHIFT_U of the
         first fix after the last input (self._anchor; set by the first fix accepted after an input). A frame without
         the minimap's player chevron stops the walk (something covers the HUD: no position retry); a bad fix gets one
@@ -1277,7 +1292,7 @@ class Walker:
         self._require_minimap(obs)
         fix = self._fix_on(obs, predicted, TRACK_SEARCH)
         after_misread, self._after_misread = self._after_misread, False
-        if self._good(fix, origin, seconds, anchor, reach):
+        if self._good(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
         if after_misread:  # the recapture after a misread must pass fully: no second chance for its fix either
             self._fail("lost", "重新截的图上小地图定位不可信，已停止", obs, details={"fix": fix.log()})
@@ -1287,7 +1302,7 @@ class Walker:
         obs = self._look()
         self._require_minimap(obs)
         fix = self._fix_on(obs, anchor or origin, WIDE_SEARCH)
-        if self._good(fix, origin, seconds, anchor, reach):
+        if self._good(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
         self._fail("lost", "小地图定位不可信（匹配分数太低或位置跳变），已停止", obs,
                    details={"origin": list(origin), "anchor": list(anchor) if anchor else None,
@@ -1341,6 +1356,7 @@ class Walker:
             except DecisionExpired:
                 return (*self._refix(self._look(), fix), False)
             self._lift_at = self.clock()
+            self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
             self._anchor, self._gestured = None, True
             self._pending.append(("bell", {"fix": fix.log(), "confirmed": bool(sent)}, obs.frame))
             self._flush()

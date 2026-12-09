@@ -3363,6 +3363,58 @@ class UnstuckJumpTests(unittest.TestCase):
         self.assertTrue(all(step["jump_at"] is None for step in io.steps))
 
 
+class CarriedLagTests(unittest.TestCase):
+    """Risk 500 (device 12-10 00:02, route 2 steps 0-1): a step's origin fix taken on an unsettled minimap may hide part
+    of that step; the next step's plausibility bound carries it (MATCH_SPREAD_U)."""
+
+    def two_steps(self, first, settled_first, extra_after_second=0.0):
+        """Step 0 moves ``first`` x the model; its fix lags (half its travel) unless ``settled_first``; step 1 moves
+        1.24 x the model plus ``extra_after_second`` u along x; later steps plain."""
+        world = World((0, 0), yaw=90.0)
+        walk, io = walker(world)
+        original = io.step
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            n = len(io.steps)
+            world.gain = first if n == 0 else (1.24 if n == 1 else 1.0)
+            world.lag = 0.5 if n == 0 and not settled_first else 0.0
+            if n == 0 and settled_first:
+                io.delay_next = move.SETTLE_S
+            ok = original(frame, angle, seconds, jump_at, **kw)
+            if n == 1 and extra_after_second:
+                x, y = world.position
+                world.position = (x + extra_after_second, y)
+            return ok
+        io.step = step
+        return walk.walk([Goal(7.0, 0, 1.25), Goal(7.0, 20)], (0, 0), 60), io
+
+    def test_the_lagging_fix_then_the_jump_of_12_10_is_believed(self):
+        result, io = self.two_steps(1.24, settled_first=False)
+        self.assertTrue(result.ok, result.message)
+        moved = [r["moved"] for kind, r in io.records if kind == "moved"]
+        self.assertLess(moved[0], 4.5)  # step 0 showed about half of its 7.7 u
+        self.assertGreater(moved[1], move.plausible_distance(io.steps[1]["seconds"]))  # over the old bound
+
+    def test_a_settled_short_step_carries_nothing(self):
+        # step 0 settles at 2.5 u (blocked part of the way): its fix is final; a 5 u jump on top of step 1 stays a
+        # misfix
+        result, io = self.two_steps(0.4, settled_first=True, extra_after_second=5.0)
+        self.assertEqual(result.outcome, "lost", result.message)
+
+    def test_the_bound_with_and_without_a_carry(self):
+        walk, _io = walker(World((0, 0)))
+        walk.position = (0.0, 0.0)
+        fix = SimpleFix(8.0, 0.0)
+        self.assertFalse(walk._good(fix, (0.0, 0.0), 0.805, None))
+        self.assertFalse(walk._good(fix, (0.0, 0.0), 0.805, None, None, 2.0))  # under PLAUSIBLE_SLACK_U: no change
+        self.assertTrue(walk._good(fix, (0.0, 0.0), 0.805, None, None, 4.28))
+
+
+class SimpleFix:
+    def __init__(self, x, y, reliable=True):
+        self.x, self.y, self.reliable = x, y, reliable
+
+
 class DevEntryTests(unittest.TestCase):
     """The dev-only walk entry: run by the runner only, through the agent's Runtime, never offered to a user."""
 
