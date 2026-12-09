@@ -2742,6 +2742,58 @@ class FloatCameraTests(unittest.TestCase):
         self.assertIn("转了 2 次镜头", result.message)
         self.assertEqual(len(io.cameras), move.CAMERA_ATTEMPTS)
         self.assertEqual(io.floats, [])
+        # a reading from before a drag never pairs with one after it (CAMERA_STEADY_DEG): two after each drag
+        self.assertGreaterEqual(io.cameras[1]["frame"].number - io.cameras[0]["frame"].number, 2)
+
+    def drifting(self, yaw, turning, after_drag=0, step=20.0):
+        """A sideways float whose camera keeps turning by itself (``step`` deg per reading) on the first ``turning``
+        minimap readings after the alignment step, and on ``after_drag`` readings after the first drag."""
+        world = World((0, 0), yaw=yaw)
+        reader = FakeReader(world)
+        walk, io = walker(world, reader=reader, allow_jump=True, allow_float=True)
+        fix, left = reader.fix, {"before": turning, "after": after_drag}
+
+        def turning_fix(frame, hint, radius):
+            phase = "after" if getattr(io, "cameras", None) else "before" if io.steps else None
+            if phase and left[phase] > 0:
+                left[phase] -= 1
+                world.yaw = (world.yaw + step) % 360
+            return fix(frame, hint, radius)
+        reader.fix = turning_fix
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        return result, io, [r for kind, r in io.records if kind == "step"], \
+            [text for detail, text in io.logs if detail and "no drag before it holds" in text]
+
+    def test_no_drag_while_the_yaw_turns_by_itself(self):
+        # 12-10 07:05 (route 2 before the float at point 20): the yaw turned by itself after a sideways step; the
+        # first drag, planned from a turning yaw, showed twice its turn and the float stopped 56 deg off
+        result, io, records, waits = self.drifting(90.0, turning=3)
+        self.assertTrue(result.ok, result.message)
+        cameras = [r for r in records if r.get("camera")]
+        self.assertEqual(len(cameras), 1)
+        self.assertEqual(cameras[0]["heading"], 150.0)  # planned once the yaw held (90 + 3 x 20)
+        self.assertGreaterEqual(len(waits), 1)
+        self.assertLessEqual(move.turn_angle(io.floats[0]["angle"], 270), move.FLOAT_CONE_DEG)
+
+    def test_a_yaw_that_never_holds_stops_before_any_drag(self):
+        result, io, records, waits = self.drifting(90.0, turning=100)
+        self.assertEqual((result.outcome, result.message.startswith(move.CAMERA_TURNING_STOP)), ("refused", True))
+        self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
+        self.assertEqual(len(waits), move.CAMERA_STEADY_FRAMES)  # then the stop on the next
+
+    def test_a_small_wobble_is_steady(self):
+        result, io, records, waits = self.drifting(90.0, turning=100, step=move.CAMERA_STEADY_DEG - 0.5)
+        self.assertTrue(result.ok, result.message)
+        self.assertLessEqual(len(waits), 1)  # at most the first reading since the gesture
+
+    def test_the_drag_is_confirmed_on_a_yaw_that_holds(self):
+        result, io, records, waits = self.drifting(90.0, turning=0, after_drag=2, step=10.0)  # ends inside the cone
+        self.assertTrue(result.ok, result.message)
+        cameras = [r for r in records if r.get("camera")]
+        self.assertEqual(len(cameras), 1)
+        self.assertGreaterEqual(len(waits), 2)  # the yaw read twice the same after the drag before the float
+        self.assertGreater(io.floats[0]["frame"].number, io.cameras[0]["frame"].number + 2)
+        self.assertLessEqual(move.turn_angle(io.floats[0]["angle"], 270), move.FLOAT_CONE_DEG)
 
     def test_text_on_the_path_stops_without_the_drag(self):
         world = World((0, 0), yaw=90.0)

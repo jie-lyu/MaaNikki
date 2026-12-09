@@ -279,6 +279,16 @@ CAMERA_SETTLE_S = 0.9  # SETTLE_S: with the 0.3 s end hold the yaw read final 0.
 HALF_PUSH_HOLD_S = 2.0
 HALF_PUSH_POINTS = ((0.37, 3.28), (0.52, 4.85), (1.0, round(FLOAT_U_PER_S * 2.0 + FLOAT_OFFSET_U, 2)))
 HALF_PUSH_RANGE = (2.96, 6.3)
+# The yaw a camera drag is planned from must hold (device 12-10 07:05-07:06, route 2 the float from point 20 to 21:
+# after a sideways step the camera kept turning by itself, 82.9 -> 22.9 deg between two steps; the first drag asked
+# +55.9 and the yaw then read +114.7, the second drag planned from that ratio, and the float stopped 56 deg off after
+# CAMERA_ATTEMPTS): two minimap readings since the last gesture within CAMERA_STEADY_DEG of each other, the later one
+# the deciding frame's own; otherwise nothing is sent and a frame is captured again, at most CAMERA_STEADY_FRAMES
+# times per float point and gesture, then a stop before the float. After a drag the float is decided only on such a
+# frame too (its confirmation), inside the cone or not.
+CAMERA_STEADY_DEG = 5.0  # 12-10's walks: 23 of 24 pairs of readings with no input between within 3.6 deg, one 58.3
+CAMERA_STEADY_FRAMES = 6
+CAMERA_TURNING_STOP = "镜头一直在自己转，转镜头之前的朝向读不稳，没有起跳，已停止"
 CAMERA_ALIGN_STOP = ("转了 {n} 次镜头，漂浮的方向在屏幕上仍偏离正上方 {off:.0f} 度（要在 {cone:.0f} 度以内），没有起跳，已停止")
 
 
@@ -611,6 +621,8 @@ class Walker:
         self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
         self._goal = None  # the goal index walked to (WalkResult.goal)
         self._flight = None  # the float in the air: WalkResult.flight when its landing is not recognised
+        self._yaws = []  # (last lift, frame, yaw) of the last two minimap readings with a yaw (_camera_align)
+        self._yaw_waits = {}  # (float goal, last lift) -> frames captured again for a yaw still turning
 
     # -- entry --
 
@@ -967,7 +979,23 @@ class Walker:
         sent = self._camera.setdefault(index, [])
         if sent:  # the confirmation on this fresh frame, from the minimap's view cone
             self._detail(f"camera: after drag {len(sent)} the yaw reads {heading:.1f}, the float {off:.1f} deg from up")
-        if off <= FLOAT_CONE_DEG:
+        if off <= FLOAT_CONE_DEG and not sent:
+            return None
+        prev = self._yaws[-2] if len(self._yaws) >= 2 and self._yaws[-1][1] is obs.frame else None
+        if prev is None or prev[0] != self._lift_at or abs(signed_turn(prev[2], heading)) > CAMERA_STEADY_DEG:
+            # the yaw still turning by itself (or not yet read twice since the last gesture): no drag on it
+            key = (index, self._lift_at)
+            waits = self._yaw_waits[key] = self._yaw_waits.get(key, 0) + 1
+            if waits > CAMERA_STEADY_FRAMES:
+                self._fail("refused", CAMERA_TURNING_STOP, obs,
+                           details={"fix": fix.log(), "heading": round(heading, 1),
+                                    "before": None if prev is None else round(prev[2], 1)})
+            self._detail(f"camera: the yaw reads {heading:.1f}"
+                         + ("" if prev is None or prev[0] != self._lift_at else f" after {prev[2]:.1f}")
+                         + f": no drag before it holds, captured again ({waits})")
+            self._pause(POLL_S, obs)
+            return self._refix(self._look(), fix)
+        if off <= FLOAT_CONE_DEG:  # a drag's confirmation, on a yaw that holds
             return None
         if len(sent) >= CAMERA_ATTEMPTS:
             self._fail("refused", CAMERA_ALIGN_STOP.format(n=len(sent), off=off, cone=FLOAT_CONE_DEG), obs,
@@ -1449,6 +1477,8 @@ class Walker:
         if getattr(fix, "ridge", None) is not None:
             fix = self._on_ridge(fix, prediction)
         self._fixed = (obs.frame, fix)
+        if getattr(fix, "heading", None) is not None:  # the last two yaws read since a gesture (CAMERA_STEADY_DEG)
+            self._yaws = (self._yaws + [(self._lift_at, obs.frame, fix.heading)])[-2:]
         return fix
 
     def _on_ridge(self, fix, prediction):
