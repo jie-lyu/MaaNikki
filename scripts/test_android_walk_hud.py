@@ -204,9 +204,10 @@ class ClassifyTests(unittest.TestCase):
             return move.joystick_wait(move.observation_of(hud_frame(), 0.0, verdict))
         verdict = judge(hud_frame(), *HUD_TEXT, ("星光结晶×1", [66, 508, 99, 22]))
         self.assertEqual(verdict.kind, "hud")
-        self.assertEqual((walker_view(verdict).kind, walker_view(verdict).reason), (move.TRANSITION, move.JOYSTICK_TEXT))
+        # (a pickup notice alone: its own reason and wait, risk 507)
+        self.assertEqual((walker_view(verdict).kind, walker_view(verdict).reason), (move.TRANSITION, move.PICKUP_TEXT))
         verdict = judge(hud_frame(), *HUD_TEXT, ("口", [200, 560, 14, 14], 0.3))  # any score
-        self.assertEqual(walker_view(verdict).kind, move.TRANSITION)
+        self.assertEqual((walker_view(verdict).kind, walker_view(verdict).reason), (move.TRANSITION, move.JOYSTICK_TEXT))
         verdict = judge(hud_frame(), *HUD_TEXT)
         self.assertEqual((verdict.kind, walker_view(verdict).kind), ("hud", "hud"))  # the UID row is the HUD's own
         # the minimap tap is not held up by the pickup notice by the joystick (its own clearance only)

@@ -4471,6 +4471,60 @@ class PromptColumnTests(unittest.TestCase):
         io.fragments = lambda n: (((940, 525, 986, 549), "确认"),)  # by the jump button, the step does not jump
         self.assertTrue(walk.walk([Goal(0, -5)], (0, 0), 60).ok)
 
+    def test_a_pickup_notice_by_the_joystick_is_waited_through_up_to_its_own_bound(self):
+        # risk 507: route 3, 12-10 05:14, the crystal's two stacked rows by the joystick showed ~6 s (past HUD_WAIT_S)
+        rows = (((66, 509, 165, 528), "星光结晶×1"), ((65, 543, 165, 566), "星光微尘×1"))
+
+        def shown(io, clock, seconds, what=rows):
+            start = []
+
+            def fragments(n):
+                if not io.steps:
+                    return ()
+                start.append(start[0] if start else clock())
+                return what if clock() - start[0] < seconds else ()
+            return fragments
+        for seconds, ok in ((8.0, True), (move.PICKUP_WAIT_S + 3, False)):
+            with self.subTest(seconds=seconds):
+                clock = Clock()
+                walk, io = walker(World((0, 0), yaw=0.0), clock=clock)
+                io.fragments = shown(io, clock, seconds)
+                result = walk.walk([Goal(0, -30)], (0, 0), 120)
+                self.assertEqual(result.ok, ok, result.message)
+                if not ok:
+                    self.assertTrue(result.message.startswith(move.PICKUP_STOP), result.message)
+                    self.assertEqual(io.saved[-1][0], "android_move_screen")
+        # anything else by the joystick keeps HUD_WAIT_S: a third row of another form, or one row and a stray glyph
+        for what in (rows + (((70, 470, 160, 490), "点击继续"),), rows[:1] + (((300, 600, 312, 620), "1"),),
+                     tuple(rows * 2)):
+            with self.subTest(what=what):
+                clock = Clock()
+                walk, io = walker(World((0, 0), yaw=0.0), clock=clock)
+                io.fragments = shown(io, clock, 8.0, what)
+                result = walk.walk([Goal(0, -30)], (0, 0), 120)
+                self.assertFalse(result.ok)
+                self.assertTrue(result.message.startswith(move.HUD_WAIT_STOP), result.message)
+        # a row of transitions that began with something else keeps HUD_WAIT_S when the notice follows
+        clock = Clock()
+        walk, io = walker(World((0, 0), yaw=0.0), clock=clock)
+        notice = shown(io, clock, 8.0)
+        io.fragments = lambda n: (((300, 600, 312, 620), "1"),) if io.steps and n == len(io.frames) and \
+            not getattr(io, "stray_done", False) and not setattr(io, "stray_done", True) else notice(n)
+        result = walk.walk([Goal(0, -30)], (0, 0), 120)
+        self.assertFalse(result.ok)
+        self.assertTrue(result.message.startswith(move.HUD_WAIT_STOP), result.message)
+
+    def test_pickup_only_reads_the_notice_rows_alone(self):
+        obs = move.Observation(object(), "hud", 0.0, fragments=(((66, 509, 165, 528), "星光结晶 ×1"),))
+        self.assertTrue(move.pickup_only(obs))
+        self.assertEqual((move.joystick_wait(obs).kind, move.joystick_wait(obs).reason),
+                         (move.TRANSITION, move.PICKUP_TEXT))
+        for fragments in ((((66, 509, 165, 528), "星光结晶"),),  # no count
+                          (((300, 409, 400, 428), "星光结晶×1"),),  # out of its zone
+                          ()):
+            with self.subTest(fragments=fragments):
+                self.assertFalse(move.pickup_only(replace(obs, fragments=fragments)))
+
     def test_nothing_in_the_walk_taps(self):
         source = Path(move.__file__).read_text(encoding="utf-8")
         # the one swipe: the camera drag before a float (decision 1, 12-07 22:4x), through the io and its gesture only

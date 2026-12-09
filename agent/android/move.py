@@ -1179,6 +1179,7 @@ class Walker:
         from android import walk_hud
         transition_since, blanks, retries, distance_missed, notice_since = None, 0, 0, False, None
         wait, stop = (FLOAT_LAND_WAIT_S, FLOAT_LAND_STOP) if landing else (HUD_WAIT_S, HUD_WAIT_STOP)
+        pickups_only = not landing  # every transition in this row so far a pickup notice by the joystick
         landed_by = None
         if landing:
             # One absolute deadline from the float's confirmed lift (the reference of lead 35's measurements: the jump
@@ -1239,11 +1240,13 @@ class Walker:
                 elif self.clock() - notice_since >= NOTICE_WAIT_S:
                     self._fail("screen", NOTICE_STOP, obs)
             elif obs.kind == TRANSITION:
+                pickups_only = pickups_only and obs.reason == PICKUP_TEXT
+                limit, why = (PICKUP_WAIT_S, PICKUP_STOP) if pickups_only else (wait, stop)
                 if transition_since is None:
                     transition_since = obs.at  # from the first transition frame's capture (Codex u4-r1 finding 7)
-                    self._detail(f"transition ({obs.reason}): waiting up to {wait:.0f} s, nothing decided")
-                elif self.clock() - transition_since >= wait:
-                    self._fail("screen", stop, obs, details={"reason": obs.reason})
+                    self._detail(f"transition ({obs.reason}): waiting up to {limit:.0f} s, nothing decided")
+                elif self.clock() - transition_since >= limit:
+                    self._fail("screen", why, obs, details={"reason": obs.reason})
             else:
                 self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs,
                            details={"recaptured": retries} if retries else None)
@@ -2904,6 +2907,12 @@ HUD_HIDDEN = "大世界的界面没有完整露出"
 PASS_LABELS = 1
 PASS_SILENT = "画面（全画面文字识别没有在原位读到大世界快捷栏的任何文字，不能确认触点旁边没有文字）"
 JOYSTICK_TEXT = "移动要用的摇杆旁边有文字"
+# A pickup notice by the joystick (pickup_only; risk 507): walking route 3 on 12-10 05:14 the crystal's two stacked
+# rows 「星光结晶×1」「星光微尘×1」 showed about 6 s, past HUD_WAIT_S, and the walk stopped. A row of transitions that are
+# all such frames is waited through up to PICKUP_WAIT_S instead (nothing decided or sent, never tapped).
+PICKUP_TEXT = "移动要用的摇杆旁边有拾取提示"
+PICKUP_WAIT_S = 12.0
+PICKUP_STOP = f"移动要用的摇杆旁边的拾取提示 {PICKUP_WAIT_S:.0f} 秒还没有消失，已停止所有输入"
 HUD_WAIT_STOP = f"大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出（可能在空中、界面正在淡入，或有东西盖住了界面），已停止所有输入"
 
 
@@ -2988,8 +2997,20 @@ def joystick_wait(obs):
     up to HUD_WAIT_S, nothing decided; a pickup notice fades). Only the walker applies it: the map flow's taps and
     the bell pairs check their own contact's clearance (teleport.prompt_clear; Codex p7-float-u4-r1 finding 6)."""
     if obs.kind in MOVE_KINDS and not contacts_clear(obs):
-        return replace(obs, kind=TRANSITION, reason=JOYSTICK_TEXT)
+        return replace(obs, kind=TRANSITION, reason=PICKUP_TEXT if pickup_only(obs) else JOYSTICK_TEXT)
     return obs
+
+
+def pickup_only(obs) -> bool:
+    """Whether ``obs`` fails the joystick's clearance (contacts_clear) only for pickup notices (pickup_notice: an
+    item's name and count in PICKUP_ZONE, at most PICKUP_MAX of them), and passes it without them."""
+    fragments = tuple(getattr(obs, "fragments", ()) or ())
+    pickups = tuple(row for row in fragments
+                    if pickup_notice(re.sub(r"\s", "", row[1]),
+                                     (row[0][0], row[0][1], row[0][2] - row[0][0], row[0][3] - row[0][1])))
+    if not pickups or len(pickups) > PICKUP_MAX or contacts_clear(obs):
+        return False
+    return contacts_clear(replace(obs, fragments=tuple(row for row in fragments if row not in pickups)))
 
 
 def note_shadow(rt, frame, verdict, where) -> None:
