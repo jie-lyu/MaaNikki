@@ -403,7 +403,8 @@ class QuietPageTests(unittest.TestCase):
             ok, rt = play(game)
         self.assertTrue(ok, rt.logs)
         self.assertEqual(game.grid_swipes, 0)
-        self.assertIn("每月五抽兑换：这一页没有看到「启示水晶」，没有兑换。", rt.logs)
+        self.assertIn("每月五抽兑换：这一页没有看到「启示水晶」，没有兑换（本月已兑换完的卡片会移到列表后面，可能已经兑换完）。",
+                      rt.logs)
         self.assertTrue(any("「共鸣水晶」本月还能兑换 5 个" in line for line in rt.logs), rt.logs)
         # The screen read is kept as a local record of where the list stood.
         unseen = [c for c in rt.diagnostic.call_args_list if c.args[0] == exchange.UNSEEN_STAGE]

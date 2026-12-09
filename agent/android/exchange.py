@@ -964,7 +964,9 @@ def report(rt, cards) -> None:
     for name in ITEMS:
         card = cards.get(name)
         if card is None:
-            rt.log(f"{TASK}：这一页没有看到「{name}」，没有兑换。")
+            # 12-10 06:22: the list at its top after 共鸣水晶 sold out (04:13) began with 噗灵; at 03:36, still open, it
+            # was the first card: a card sold out this month moves down the list (seen once).
+            rt.log(f"{TASK}：这一页没有看到「{name}」，没有兑换（本月已兑换完的卡片会移到列表后面，可能已经兑换完）。")
         elif name in cards.get("_exchanged", ()):
             continue
         else:
