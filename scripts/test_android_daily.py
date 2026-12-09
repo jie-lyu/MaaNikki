@@ -156,11 +156,12 @@ HUD_SCREEN = (HUD, np.zeros((720, 1280, 3), np.uint8), lambda node, override=Non
 UNKNOWN = Screen("unknown", reason="认不出当前画面")
 
 
-def page_recognizer(name, score, *, words=(), lit=None, pointer=None, refresh=True):
+def page_recognizer(name, score, *, words=(), lit=None, pointer=None, refresh=True, digits=None):
     """``recognize`` for the composed page ``name``: the OCR nodes as the real framework reads them there. The score
     as game 3.0 shows it: no pointer at 0; else the pointer beside the circle the score names (beside the 100 circle
     for a text that is no score, e.g. 「1OO」) and ``score`` read as its digits. The pointer is the page's own tab's
-    unless ``pointer`` names the tab whose pointer the column shows."""
+    unless ``pointer`` names the tab whose pointer the column shows; ``digits``: the score's OCR text, when not
+    ``score`` itself."""
     tab = daily.XINGHAI if name in ("xinghai", "xinghai 500", "xinghai claimed preview", "xinghai lit") else daily.ZHAOXI
     lit = (name.startswith("zhaoxi lit")) if lit is None else lit
     row = daily.CIRCLE_YS[score // 100 - 1] if isinstance(score, int) and 100 <= score <= 500 else daily.CIRCLE_YS[0]
@@ -169,7 +170,7 @@ def page_recognizer(name, score, *, words=(), lit=None, pointer=None, refresh=Tr
         nodes[daily.REFRESH] = hit([1115, 55, 103, 23], "每日4点刷新")
     if score != 0:
         nodes[daily.POINTERS[pointer or tab]] = hit([1138, row - 15, 32, 32])
-        nodes[daily.SCORE] = hit([1094, row - 14, 42, 28], str(score))
+        nodes[daily.SCORE] = hit([1094, row - 14, 42, 28], digits or str(score))
     if name in ("xinghai", "xinghai 500", "xinghai claimed preview", "xinghai lit", "mixed"):
         nodes[daily.SHOP_LABEL] = hit([37, 668, 75, 22], "星光小铺")
     if words:
@@ -632,6 +633,58 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         self.assertNotIn("claim", game.taps)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["pending"], {})
 
+    def test_one_tap_claiming_every_lit_circle_lands(self):
+        # Device 2026-12-10 06:03: 朝夕心愿 at 200 (the bottle's label run into the score: 「2200」), the 100 and 200
+        # circles lit; the one tap on the 100 circle claimed both. Success after that one tap, nothing more tapped.
+        def circles(name, looks):
+            frame = FRAMES[name].copy()
+            for index, source in looks.items():
+                y = daily.CIRCLE_YS[index]
+                frame[y - 26:y + 27, daily.CIRCLE_X - 26:daily.CIRCLE_X + 27] = \
+                    FRAMES[source][daily.CIRCLE_YS[0] - 26:daily.CIRCLE_YS[0] + 27,
+                                   daily.CIRCLE_X - 26:daily.CIRCLE_X + 27]
+            return frame
+        L, C, N = daily.LIT, daily.CLAIMED, daily.LOCKED
+        lit = daily_page("zhaoxi lit 200 a", 200, digits="2200")
+        self.assertEqual(daily.read_view(lit[1], lit[2]), daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)))
+        both = (lit[0], circles("zhaoxi lit 200 a", {0: "zhaoxi claimed", 1: "zhaoxi claimed"}),
+                page_recognizer("zhaoxi claimed 200", 200, lit=False))
+        first = (lit[0], circles("zhaoxi lit 200 a", {0: "zhaoxi claimed"}), both[2])
+        self.assertEqual(daily.read_view(both[1], both[2]), daily.View(daily.ZHAOXI, 200, (C, C, N, N, N)))
+        self.assertEqual(daily.read_view(first[1], first[2]), daily.View(daily.ZHAOXI, 200, (C, L, N, N, N)))
+        # The 200 circle turning claimed a frame after the 100 one: the settle starts over on the new reading.
+        for after_dismiss in ((), (first,)):
+            with self.subTest(after_dismiss=len(after_dismiss)):
+                game = Game(page=lit, claimed=both, after_claim=[BLANK, "layer"], after_dismiss=after_dismiss)
+                result, rt = play(game)
+                self.assertTrue(result, rt.logs)
+                self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss", "back", "back"])
+                self.assertTrue(any("100 分的奖励已领取（同一下也领取了 200 分的奖励）" in text for text in rt.logs),
+                                rt.logs)
+                self.assertTrue(any("领取了 2 个奖励（点了 1 次）" in text for text in rt.logs), rt.logs)
+                rt.diagnostic.assert_not_called()
+        # A claimed reading must hold on two frames: one frame of both claimed right after one of the 100 alone, then
+        # anything else, is not landed (here the 300 circle claimed: stop).
+        odd = (lit[0], circles("zhaoxi lit 200 a", {0: "zhaoxi claimed", 1: "zhaoxi claimed", 2: "zhaoxi claimed"}),
+               both[2])
+        game = Game(page=lit, claimed=odd, after_claim=[BLANK, "layer"], after_dismiss=(first, both))
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertIs(saved(rt)[0], odd[1])
+        # Only a circle lit before may turn claimed: the 200 circle locked, or the 300 circle claimed, after the tap
+        # stops with that frame, no back arrow.
+        # The 200 circle claimed while the tapped 100 circle still reads lit: not "not landed yet" either.
+        for looks in ({0: "zhaoxi claimed", 1: "zhaoxi none"}, {0: "zhaoxi claimed", 1: "zhaoxi claimed",
+                                                                  2: "zhaoxi claimed"}, {1: "zhaoxi claimed"}):
+            with self.subTest(looks=looks):
+                odd = (lit[0], circles("zhaoxi lit 200 a", looks), both[2])
+                game = Game(page=lit, claimed=odd, after_claim=[BLANK, "layer"])
+                result, rt = play(game)
+                self.assertFalse(result)
+                self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss"])
+                self.assertIs(saved(rt)[0], odd[1])
+                self.assertTrue(any("不该出现的画面" in text for text in rt.logs), rt.logs)
+
     def test_an_unexplained_score_after_the_claim_stops(self):
         # Session 3c's stop, now only without a preview: the claimed circle with no pointer and nothing covering its
         # place (score 0 after 100) stops with that frame, no back arrow; so does the pointer read at another score.
@@ -699,6 +752,28 @@ class FlowTests(RecordsMixin, unittest.TestCase):
                 patch.object(daily, "back_home", return_value=True):
             self.assertTrue(daily.collect(rt, daily.ZHAOXI))
         self.assertEqual(claim.call_args_list[1].args[2:], (1, plain, records))
+        # One claim that turned both claimed (device 2026-12-10 06:03): no second tap.
+        with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
+                patch.object(daily, "open_tab", return_value=True), \
+                patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
+                patch.object(daily, "open_record", return_value=records), patch.object(daily, "scan_wish", return_value=""), \
+                patch.object(daily, "claim", return_value=(daily.View(daily.ZHAOXI, 200, (C, C, N, N, N), 0), frame)) \
+                as claim, patch.object(daily, "back_home", return_value=True):
+            self.assertTrue(daily.collect(rt, daily.ZHAOXI))
+        claim.assert_called_once()
+        self.assertEqual(claim.call_args.args[2], 0)
+        # Never more taps than circles lit at the start: a circle still lit after them stops with the last frame.
+        still = daily.View(daily.ZHAOXI, 200, (C, L, N, N, N))
+        with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
+                patch.object(daily, "open_tab", return_value=True), \
+                patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
+                patch.object(daily, "open_record", return_value=records), patch.object(daily, "scan_wish", return_value=""), \
+                patch.object(daily, "claim", side_effect=[(still, frame)] * 3) as claim, \
+                patch.object(daily, "back_home") as back, self.assertRaises(daily.Stop) as caught:
+            daily.collect(rt, daily.ZHAOXI)
+        self.assertEqual(claim.call_count, 2)
+        back.assert_not_called()
+        self.assertIn("仍有可领取", str(caught.exception))
 
     def test_nothing_lit_taps_only_the_way_there_and_back(self):
         for game in (Game(page=daily_page("zhaoxi none", 0)),

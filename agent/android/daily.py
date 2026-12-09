@@ -684,7 +684,8 @@ def dismiss_layer(rt, mode, expected):
 def claim(rt, mode, index, before, pending):
     """Claim the lit circle ``index`` of ``before`` (the settled view): one tap, decided and confirmed on frames that
     show exactly ``before``. Returns ``(view, frame)`` once the frames show that circle claimed and every other circle
-    as before, on ``mode``'s tab, on two frames at least SETTLE_SECONDS apart; the score read as before, or covered:
+    as before (a circle lit before may read claimed too: one tap claims them all), the same reading on ``mode``'s tab
+    on two frames at least SETTLE_SECONDS apart; the score read as before, or covered:
     no pointer found while the preview of this very circle is open and the score before put the pointer beside it
     (session 3c: score 100, the 100 circle claimed and its preview over the pointer). None when the run stopped; Stop
     on anything else (the first frame with the tapped circle in an unknown look stops at once: Codex refit review
@@ -700,10 +701,14 @@ def claim(rt, mode, index, before, pending):
         return read_view(frame, recognize) == before
 
     def landed(view, look_):
-        """``view`` is ``before`` with circle ``index`` in ``look_`` and the score explained."""
-        if view is None or view.tab != mode \
-                or view.circles != before.circles[:index] + (look_,) + before.circles[index + 1:]:
+        """``view`` is ``before`` with circle ``index`` in ``look_`` and the score explained; with ``look_`` CLAIMED,
+        the other circles lit before may read claimed too (one tap claims every lit circle: device 2026-12-10 06:03,
+        朝夕心愿 at 200, the tap on the 100 circle claimed the 200 one as well)."""
+        if view is None or view.tab != mode or view.circles[index] != look_ or len(view.circles) != len(before.circles):
             return False
+        for position, (now, then) in enumerate(zip(view.circles, before.circles)):
+            if position != index and now != then and not (look_ == CLAIMED and then == LIT and now == CLAIMED):
+                return False
         return view.score == before.score or (view.score is None and view.preview == index
                                               and before.score // 100 - 1 == index)
     roi = {"roi": circle_roi(index)}
@@ -734,6 +739,7 @@ def claim(rt, mode, index, before, pending):
         return None
     marked = time.monotonic()
     deadline, settled_at, settled_frames, dismissed, frame, kind = marked + CLAIM_WAIT, None, 0, False, None, None
+    settled_view = None  # the claimed reading the settled frames must all show
     tapped = False  # whether the one dismissal was a tap ("tapped") or the layer went before it ("gone")
     while not rt.stopped and time.monotonic() < deadline:
         requested = time.monotonic()
@@ -741,22 +747,26 @@ def claim(rt, mode, index, before, pending):
         if kind is None:
             return None
         if kind == "view" and landed(view, CLAIMED):
+            if view != settled_view:  # another claimed reading (a further circle turned claimed): from this frame
+                settled_view, settled_at, settled_frames = view, None, 0
             settled_frames += 1
             if settled_at is None:
                 settled_at = time.monotonic()  # the end of this frame's reading: it was captured before
             elif requested - settled_at >= SETTLE_SECONDS:
                 bound(rt, pending, what, frame)  # seen claimed for the account told at the start, else kept
                 pending.clear(key)
-                rt.log(f"{what}已领取。")
+                also = [(position + 1) * 100 for position, (now, then) in enumerate(zip(view.circles, before.circles))
+                        if position != index and now != then]
+                rt.log(f"{what}已领取" + (f"（同一下也领取了 {'、'.join(map(str, also))} 分的奖励）。" if also else "。"))
                 return view, frame
         elif kind == "view" and landed(view, lit):
-            settled_at, settled_frames = None, 0  # not landed yet
+            settled_view, settled_at, settled_frames = None, None, 0  # not landed yet
         elif kind == "view" and landed(view, UNKNOWN):
             # The tapped circle in a look neither lit nor claimed: stop on this first frame, nothing more sent (no
             # dismissal of a layer that may follow).
             raise Stop(f"领取{what}之后，这个奖励圆圈的样子认不出（既不是可领取也不是已领取），任务停止", [frame])
         elif kind == "layer":
-            settled_at, settled_frames = None, 0
+            settled_view, settled_at, settled_frames = None, None, 0
             if not layer_over_tab(frame, mode):  # every layer frame, before and after the one tap
                 raise Stop(f"领取{what}之后出现的「恭喜获得」奖励层下面认不出每日灵感的「{NAMES[mode]}」页签"
                            + ("" if tapped else "，没有点"), [frame])
@@ -774,7 +784,7 @@ def claim(rt, mode, index, before, pending):
         elif kind == "unsettled" and shown_tab(frame, recognize) not in (None, mode):
             raise Stop(f"领取{what}之后每日灵感显示的是另一个页签（积分读不出）", [frame])
         elif kind == "unsettled" or (kind == "other" and partial_layer(screen, frame, recognize, mode)):
-            settled_at, settled_frames = None, 0  # not settled (some reading or a layer text unread): until deadline
+            settled_view, settled_at, settled_frames = None, None, 0  # not settled (some reading or a layer text unread): until deadline
         elif kind == "invalid" or (kind == "other" and pages.nothing_recognised(screen, recognize)
                                    and time.monotonic() - marked <= TRANSITION_ALLOWANCE):
             pass
@@ -1101,17 +1111,23 @@ def collect(rt, mode) -> bool:
             return False
         if report:
             rt.log(report)
-    for position, index in enumerate(lit):
-        if position and view.preview is not None:
+    taps = 0
+    # What is left lit is read again after each claim: one tap claims every lit circle (device 2026-12-10 06:03), or
+    # (as 2.11 did) only the tapped one. At most one tap per circle lit at the start.
+    while (left := [index for index, look_ in enumerate(view.circles) if look_ == LIT]) and taps < len(lit):
+        if taps and view.preview is not None:
             # A tap on the next lit circle while the last claim's preview is open has not been seen (game 3.0).
-            raise Stop(f"{name}领取了 {position} 个奖励；还有可领取的圆圈，但上一个奖励的预览还开着（游戏 3.0 上没见过），"
+            raise Stop(f"{name}领取了 {taps} 次；还有可领取的圆圈，但上一个奖励的预览还开着（游戏 3.0 上没见过），"
                        "没有继续领取", [frame])
-        claimed_ = claim(rt, mode, index, view, pending)
+        claimed_ = claim(rt, mode, left[0], view, pending)
         if claimed_ is None:
             return False
         view, frame = claimed_
+        taps += 1
+    if any(look_ == LIT for look_ in view.circles):
+        raise Stop(f"{name}点了 {taps} 次领取，仍有可领取的圆圈，没有继续领取", [frame])
     claimed = sum(look_ == CLAIMED for look_ in view.circles)
-    rt.log(f"{name}：领取了 {len(lit)} 个奖励。" if lit else
+    rt.log(f"{name}：领取了 {len(lit)} 个奖励（点了 {taps} 次）。" if lit else
            f"{name}：没有可领取的奖励（已领取 {claimed} 个，积分 {view.score}）。")
     return back_home(rt, mode)
 
