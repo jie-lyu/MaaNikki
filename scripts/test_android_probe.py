@@ -747,7 +747,7 @@ class GuardedTapTests(unittest.TestCase):
             mock.patch.object(m.actions, "duck_exposed", side_effect=lambda frame, duck: (None, frame.duck) if frame.duck
                               else ([duck[0] + (duck[2] - 1) // 2, duck[1] + (duck[3] - 1) // 2], None)),
             mock.patch.object(m.pages, "forbidden_word_near", side_effect=lambda frame, target: frame.word),
-            mock.patch.object(m.pages, "_forbidden_near", side_effect=lambda frame, box: frame.word),
+            mock.patch.object(m.pages, "_forbidden_near", side_effect=lambda frame, box, allowed=None: frame.word),
             mock.patch.object(probe, "RELEASE_PAUSE_S", 0),
             # A fixed wall clock: the tool writes the time into frame names and records, and the no-OCR-text checks
             # look for short numbers ("100", "1050") that a real time of day can contain (Windows CI, 10:06 UTC).
@@ -1079,8 +1079,10 @@ class GuardedTapTests(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(probe.ProbeError):
                 probe.PageTap(title, False, label)
         for label, titles in probe.SURVEY_LABELS.items():
-            self.assertIsNone(re.search(self.pages.FORBIDDEN_WORDS, label), label)
-            self.assertIsNone(re.search("领取|购买|兑换|充值|抽|补签|一键", label), label)
+            if label != probe.RESONANCE_LABEL:  # the orchestrator's one exception (2026-12-10), its own test
+                self.assertIsNone(re.search(self.pages.FORBIDDEN_WORDS, label), label)
+            if label not in probe.EXCHANGE_LABELS:  # the 共鸣商店 page's survey labels: their own test
+                self.assertIsNone(re.search("领取|购买|兑换|充值|抽|补签|一键", label), label)
             for title in titles:
                 probe.PageTap(title, False, label)
         with self.assertRaises(probe.ProbeError):
@@ -1872,6 +1874,91 @@ class GuardedTapTests(unittest.TestCase):
             with self.subTest(label=label, title=wrong), self.assertRaises(probe.ProbeError):
                 probe.PageTap(wrong, False, label)
         self.assertEqual(probe.DANGER_CHECKED, probe.REALM_LABELS | {"乐园纪事"} | probe.CROWN_LABELS)
+
+    def test_resonance_shop_label_only_under_the_narrow_exception(self):
+        # lead 52 (the orchestrator, 2026-12-10): 共鸣 stays a forbidden word except the 商城 page's left-column row that
+        # reads exactly 共鸣商店 and is the tapped label itself; the gacha's 共鸣 anywhere near still refuses
+        m = probe._android()
+        forbidden = m.pages.FORBIDDEN
+        label = [20, 386, 85, 26]
+        guard = mock.patch.object(m.pages, "_forbidden_near", side_effect=self.real_guards[1])
+        guard.start()
+        self.addCleanup(guard.stop)
+        for name, box, rows, page, outcome in (
+                ("clear", label, [("共鸣商店", label)], None, "tap"),
+                ("the label's own row read a few px off", label, [("共鸣商店", [22, 388, 84, 25])], None, "tap"),
+                ("another 共鸣 row near", label, [("共鸣商店", label), ("共鸣", [20, 430, 60, 24])], None, "guard"),
+                ("a 共鸣 row in the label's place but merged", label, [("共鸣商店 SHOP", label)], None, "guard"),
+                ("a second 共鸣商店 row near, not the label", label,
+                 [("共鸣商店", label), ("共鸣商店", [20, 420, 85, 26])], None, "guard"),
+                ("another forbidden word near", label, [("共鸣商店", label), ("购买", [110, 386, 60, 26])], None,
+                 "guard"),
+                ("the label right of the rail", [60, 386, 85, 26], [("共鸣商店", [60, 386, 85, 26])], None, "rail"),
+                ("the label below the tap zone", [20, 630, 85, 26], [("共鸣商店", [20, 630, 85, 26])], None, "zone"),
+                ("a prefixed page", label, [("共鸣商店", label)], "商城共鸣", "title"),
+                ("another page", label, [("共鸣商店", label)], "共鸣", "title")):
+            with self.subTest(case=name):
+                self.out = self.root / f"resonance-{name}"
+                frame = self.page(title=page or "商城", blocks=[("共鸣商店", box), ("甄选礼包", [20, 295, 85, 26])],
+                                  rows={forbidden: rows})
+                status = self.pagetap([frame, frame], ["--text", "共鸣商店"], title="商城")
+                if outcome == "tap":
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", box[0] + (box[2] - 1) // 2,
+                                                      box[1] + (box[3] - 1) // 2, 0)])
+                elif outcome == "guard":
+                    self.assert_refused(status, "decide")
+                    self.assertIn("forbidden word", self.record["outcome"])
+                    self.assertEqual(self.clicks(), [])
+                else:
+                    self.assert_refused(status, "decide")
+                    self.assertIn({"rail": "left column (x 0-130)", "zone": "tap zone",
+                                   "title": "not the page with that title"}[outcome], self.record["outcome"])
+                    self.assertEqual(self.clicks(), [])
+        for wrong in ("美鸭梨", "奇迹之旅", "共鸣"):
+            with self.subTest(title=wrong), self.assertRaises(probe.ProbeError):
+                probe.PageTap(wrong, False, "共鸣商店")
+        self.assertNotIn("共鸣商店", probe.DANGER_CHECKED)
+
+    def test_resonance_shop_page_labels_only_with_the_tab_selected_and_no_surge_row_near(self):
+        import numpy as np
+        m = probe._android()
+        rail = [8, 386, 100, 26]
+        quiet, crystal = [150, 110, 120, 28], [420, 200, 90, 26]
+
+        def frame(box, label, *, selected=True, extra=(), title="商城"):
+            image = np.full((720, 1280, 3), 20, np.uint8)
+            if selected:
+                image[rail[1]:rail[1] + rail[3], rail[0]:rail[0] + rail[2]] = (60, 150, 210)  # gold (a selected 3.0 tab)
+            return self.page(title=title, blocks=[(label, box), ("共鸣商店", rail), *extra],
+                             rows={m.shop.RESONANCE_TAB: [("共鸣商店", rail)]}, image=image)
+        for name, label, box, kwargs, outcome in (
+                ("tab clear", "静谧水滴兑换", quiet, {"extra": [("澎湃浪花兑换", [150, 200, 120, 28])]}, "tap"),
+                ("card clear", "启示水晶", crystal, {"extra": [("本月限购5/5", [400, 150, 130, 22])]}, "tap"),
+                ("tab with the surge tab touching", "静谧水滴兑换", quiet,
+                 {"extra": [("澎湃浪花兑换", [150, 145, 120, 28])]}, "SURGE"),
+                ("card with a surge price by it", "启示水晶", crystal, {"extra": [("澎湃浪花", [515, 200, 60, 24])]},
+                 "SURGE"),
+                ("tab not selected", "静谧水滴兑换", quiet, {"selected": False}, "selected tab"),
+                ("card on a prefixed page", "启示水晶", crystal, {"title": "商城活动"}, "not the page with that title"),
+                ("tab out of place", "静谧水滴兑换", [600, 110, 120, 28], {}, "where the page shows it"),
+                ("card in the rail", "启示水晶", [8, 480, 90, 26], {}, "where the page shows it"),
+                ("card with a dialog open", "启示水晶", crystal, {"extra": [("确认", [700, 520, 80, 30])]},
+                 "a dialog's button")):
+            with self.subTest(case=name):
+                self.out = self.root / f"exchange-{name}"
+                shown = frame(box, label, **kwargs)
+                status = self.pagetap([shown, shown], ["--text", label], title="商城")
+                if outcome == "tap":
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", box[0] + (box[2] - 1) // 2,
+                                                      box[1] + (box[3] - 1) // 2, 0)])
+                elif outcome == "SURGE":
+                    self.assert_refused(status, "decide", "SURGE")
+                else:
+                    self.assert_refused(status, "decide")
+                    self.assertIn(outcome, self.record["outcome"])
+        self.assertNotIn("澎湃浪花兑换", probe.SURVEY_LABELS)
 
     def test_crown_labels_lead_to_the_awards_list_reading_only(self):
         # lead 43: the 巅峰赛 survey. 奇迹之冠 on the menu (saved menu frames: [461,349,85,22]); the crown pages were never

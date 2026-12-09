@@ -19,7 +19,9 @@ REALM_LEVEL_FUMING = "MaaNikki_Android_RealmLevelFuming"
 ZHAOXI_PHOTO = "MaaNikki_Android_ZhaoxiPhoto"
 XINGHAI_PHOTO = "MaaNikki_Android_XinghaiPhoto"
 DAILY_PHOTO = {"zhaoxi": ZHAOXI_PHOTO, "xinghai": XINGHAI_PHOTO}
-SWITCHES = (DIG_REPEAT, REALM_SPEND, REALM_LEVEL_FUMING, ZHAOXI_PHOTO, XINGHAI_PHOTO)
+# 每月五抽兑换: exchange 静谧水滴 for this month's 启示水晶/共鸣水晶 instead of only reporting the cards (android.exchange)
+EXCHANGE_SPEND = "MaaNikki_Android_ExchangeSpend"
+SWITCHES = (DIG_REPEAT, REALM_SPEND, REALM_LEVEL_FUMING, ZHAOXI_PHOTO, XINGHAI_PHOTO, EXCHANGE_SPEND)
 
 
 def switch_on(rt, node: str) -> bool:

@@ -49,9 +49,9 @@ mod framework_frames;
 // The entry list, the agent, the refusals
 // ============================================================================
 
-/// The nine public Android entries (resource_android/pipeline/android_entries.json; scripts/android/runner.py
+/// The eleven public Android entries (resource_android/pipeline/android_entries.json; scripts/android/runner.py
 /// PUBLIC_ENTRIES). The client accepts these and nothing else: the runner's dev-only entries never.
-pub const PUBLIC_ENTRIES: [&str; 10] = [
+pub const PUBLIC_ENTRIES: [&str; 11] = [
     "MaaNikki_Android_Check",
     "MaaNikki_Android_Mailbox",
     "MaaNikki_Android_MonthlyPass",
@@ -62,6 +62,7 @@ pub const PUBLIC_ENTRIES: [&str; 10] = [
     "MaaNikki_Android_WeeklyFreeGifts",
     "MaaNikki_Android_Realm",
     "MaaNikki_Android_Crown",
+    "MaaNikki_Android_MonthlyExchange",
 ];
 
 /// The controller a run must have been submitted with (PI_CONTROLLER; build/android/interface-overlay.json).
@@ -81,13 +82,14 @@ pub const PIPELINE_OVERRIDE: &str = "{}";
 /// DoNothing, in no node's `next`; resource_android/pipeline/android_options.json) whose `enabled` flag a request may
 /// set. The agent reads the flag (agent/android/options.py); every option node defaults to off (the realm's level node
 /// off is the list's last level, the maintainer's default; on is 福鸣之井试炼; the photo nodes on take today's one
-/// photo before 朝夕心愿's or 星海拾光's rewards). Nothing else of a request's override is ever posted (android_override).
-pub const OPTION_NODES: [(&str, &str); 5] = [
+/// photo before 朝夕心愿's or 星海拾光's rewards; the exchange node on exchanges 静谧水滴 for the monthly crystals). Nothing else of a request's override is ever posted (android_override).
+pub const OPTION_NODES: [(&str, &str); 6] = [
     ("MaaNikki_Android_Dig", "MaaNikki_Android_DigRepeat"),
     ("MaaNikki_Android_Realm", "MaaNikki_Android_RealmSpend"),
     ("MaaNikki_Android_Realm", "MaaNikki_Android_RealmLevelFuming"),
     ("MaaNikki_Android_Zhaoxi", "MaaNikki_Android_ZhaoxiPhoto"),
     ("MaaNikki_Android_Xinghai", "MaaNikki_Android_XinghaiPhoto"),
+    ("MaaNikki_Android_MonthlyExchange", "MaaNikki_Android_ExchangeSpend"),
 ];
 
 /// What a cancelled start returns (the shared flow's marker; the frontend shows no error for it).

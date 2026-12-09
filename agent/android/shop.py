@@ -98,6 +98,11 @@ from android.claim_records import RecordError
 TITLE = "商城"
 GIFTS = ("虹迹赠礼", "芳馨赠礼", "星实置业之礼")
 GIFTS_TAB = "MaaNikki_Android_ShopGiftsTab"
+# The monthly exchange's way in (page track lead 52; android.exchange): the left column's 「共鸣商店」, read in the same
+# place as 甄选礼包 (x 0-130, y 95-655) and tapped only under the orchestrator's narrow exception to the 共鸣 danger word
+# (pages.resonance_shop_row). The column helpers below take the tab's node (``tab``), 甄选礼包 by default.
+RESONANCE_TAB = "MaaNikki_Android_ShopResonanceTab"
+TAB_NAMES = {GIFTS_TAB: "甄选礼包", RESONANCE_TAB: "共鸣商店"}
 GIFT_TITLE = "MaaNikki_Android_ShopGiftTitle"
 CARD_TEXT = "MaaNikki_Android_ShopCardText"
 SOLD_OUT = "MaaNikki_Android_ShopSoldOut"
@@ -285,17 +290,18 @@ def _grow(box, margin):
     return [x - margin, y - margin, w + 2 * margin, h + 2 * margin]
 
 
-def _tab_rows(recognize):
-    """The boxes of every 甄选礼包 label read on this frame, or None when the recognition could not run."""
-    result = recognize(GIFTS_TAB)
+def _tab_rows(recognize, tab=GIFTS_TAB):
+    """The boxes of every ``tab`` label (甄选礼包 by default) read on this frame, or None when the recognition could not
+    run."""
+    result = recognize(tab)
     if result is None:
         return None
     return [box for _text, box in _rows(result)] if actions._hit(result) else []
 
 
-def gifts_tab(recognize):
-    """The 甄选礼包 label's box when it is read exactly once on this frame, else None."""
-    boxes = _tab_rows(recognize)
+def gifts_tab(recognize, tab=GIFTS_TAB):
+    """The 甄选礼包 (``tab``) label's box when it is read exactly once on this frame, else None."""
+    boxes = _tab_rows(recognize, tab)
     return boxes[0] if boxes is not None and len(boxes) == 1 else None
 
 
@@ -318,11 +324,11 @@ def tab_look(frame, box) -> bool:
     return tab_gold(frame, box) >= TAB_SELECTED or tab_violet(frame, box) >= TAB_SELECTED
 
 
-def tab_state(frame, recognize):
+def tab_state(frame, recognize, tab=GIFTS_TAB):
     """"selected", "unselected", "absent" (the recognition ran and found no 甄选礼包 in the left list), "twice" (read
     more than once: which one is the tab is not known) or None (the recognition could not run: that says nothing
-    about the list)."""
-    boxes = _tab_rows(recognize)
+    about the list). ``tab``: another left-column label's node (RESONANCE_TAB) instead of 甄选礼包."""
+    boxes = _tab_rows(recognize, tab)
     if boxes is None:
         return None
     if not boxes:
@@ -332,10 +338,10 @@ def tab_state(frame, recognize):
     return "selected" if tab_look(frame, boxes[0]) else "unselected"
 
 
-def label_unread(screen, frame, recognize) -> bool:
+def label_unread(screen, frame, recognize, tab=GIFTS_TAB) -> bool:
     """A frame of the page titled exactly 商城 on which the 甄选礼包 label is not read (the recognition ran and found
     none, tab_state "absent"): on 甄选礼包 itself, OCR flicker; never tapped or swiped on, read again (until_settled)."""
-    return pages.is_exactly(screen, TITLE) and tab_state(frame, recognize) == "absent"
+    return pages.is_exactly(screen, TITLE) and tab_state(frame, recognize, tab) == "absent"
 
 
 def in_rail(box) -> bool:
@@ -350,15 +356,15 @@ def tab_reachable(box) -> bool:
     return in_rail(box) and top <= box[1] and box[1] + box[3] <= bottom
 
 
-def column_state(frame, recognize):
+def column_state(frame, recognize, tab=GIFTS_TAB):
     """What a column swipe may start from, read positively on this frame: "absent" (the recognition ran and found no
     甄选礼包), "below" (read exactly once, unselected, in the rail but outside TAB_TAP_ZONE), else None (a failed
     read, the label read twice, selected, reachable or outside the rail)."""
-    state = tab_state(frame, recognize)
+    state = tab_state(frame, recognize, tab)
     if state == "absent":
         return "absent"
     if state == "unselected":
-        box = gifts_tab(recognize)
+        box = gifts_tab(recognize, tab)
         if in_rail(box) and not tab_reachable(box):
             return "below"
     return None
@@ -725,15 +731,16 @@ def frame_now(rt):
     return frame
 
 
-def shop_view(screen, frame, recognize):
+def shop_view(screen, frame, recognize, tab=GIFTS_TAB):
     """What one valid frame shows, for the waits: "gifts" (the 商城 page on 甄选礼包), "unselected" (the 商城 page on
     another tab, 甄选礼包 in the left list), "absent" (the 商城 page, 甄选礼包 not in the left list), "hud", "pending"
     (nothing recognisable yet: an unknown screen on which nothing at all was recognised, pages.nothing_recognised, or
     the 甄选礼包 recognition could not run) or "other" (anything else: the quit dialog, a popup's close mark, a back
     arrow or the duck on an unrecognised screen, a dimmed page or HUD (pages.fading, forgiven only by the opening),
-    another page, 甄选礼包 read twice, a check that could not run on an unknown screen)."""
+    another page, 甄选礼包 read twice, a check that could not run on an unknown screen). ``tab``: the views are those of
+    another left-column label (RESONANCE_TAB) instead of 甄选礼包 ("gifts" then means that tab selected)."""
     if pages.is_exactly(screen, TITLE):  # 商城 exactly (whitespace aside), not any title starting with it
-        state = tab_state(frame, recognize)
+        state = tab_state(frame, recognize, tab)
         return {"selected": "gifts", "unselected": "unselected", "absent": "absent", "twice": "other"}.get(
             state, "pending")
     if screen.kind == "hud":
@@ -747,7 +754,7 @@ SHOP_VIEWS = ("gifts", "unselected", "absent")
 
 
 def watch(rt, what, done, source=(), seconds=SETTLE_SECONDS, settle=None, *, fade=0.0, source_until=None,
-          loading=0.0, page_fade=None, half_read=False):
+          loading=0.0, page_fade=None, half_read=False, tab=GIFTS_TAB):
     """Poll fresh frames until one shows a view in ``done`` (with ``settle``, a function of two frames such as
     list_diff: two in a row that differ by less than UNCHANGED_DIFF) and return ``(frame, recognize)``. Times are
     taken when a frame is requested (it is captured after that), from the start of the wait; a frame requested at or
@@ -758,8 +765,8 @@ def watch(rt, what, done, source=(), seconds=SETTLE_SECONDS, settle=None, *, fad
     expected, only within TRANSITION_ALLOWANCE in a row, or with ``loading`` within that many seconds of the start
     (the shop's loading screen); any other frame, or the time running out, stops with that frame saved. With
     ``half_read``, a lit HUD whose shortcut row is not read or a lit back arrow whose title is not read
-    (pages.half_read: OCR flicker, neither the HUD nor another page yet) counts as "pending" too. ``(None, None)``
-    when the run stopped."""
+    (pages.half_read: OCR flicker, neither the HUD nor another page yet) counts as "pending" too. ``tab``: the views
+    of another left-column label (shop_view). ``(None, None)`` when the run stopped."""
     start, pending_since, previous = time.monotonic(), None, None
     while not rt.stopped:
         requested = time.monotonic()
@@ -770,7 +777,7 @@ def watch(rt, what, done, source=(), seconds=SETTLE_SECONDS, settle=None, *, fad
         if elapsed >= seconds:  # a frame requested after the deadline counts for nothing, settled or voided alike
             raise Stop(f"{what}之后画面没有停在预期的地方（超时）", [frame])
         if rt._frame_still_valid(frame):  # a frame voided by a focus change shows nothing either way
-            view = shop_view(screen, frame, recognize)
+            view = shop_view(screen, frame, recognize, tab)
             if view == "absent" and view not in done and view not in source:
                 view = "pending"
             if view == "other" and half_read and pages.half_read(screen):
@@ -821,18 +828,18 @@ def swipe(rt, begin, end, ms, accept, unsettled=None) -> bool:
         raise Stop(str(error), [error.frame]) from error
 
 
-def swipe_column(rt, frame, recognize, number, state):
+def swipe_column(rt, frame, recognize, number, state, tab=GIFTS_TAB, task="每周免费礼包"):
     """One stroke up the 3.0 left column, decided on ``frame`` (choose_column_swipe) and sent by swipe_on_page with
     both swipe frames positively showing ``state`` (column_state, as the caller validated it on ``frame``: "absent" or
     "below"; a failed read refuses) and the column in the same place as ``frame``, both ends still in a dark gap
     between rail labels and clear of every price zone (column_points_clear; forbidden words, the exact 商城 title:
-    swipe_on_page). Returns ``(frame,
-    recognize, moved)`` once the column settled again (two frames in a row in the same place), or None when the run
+    swipe_on_page). ``tab``: the left-column label looked for (RESONANCE_TAB for the monthly exchange), ``task`` the
+    run's name in the log. Returns ``(frame, recognize, moved)`` once the column settled again (two frames in a row in the same place), or None when the run
     stopped; Stop with the frame when no stroke fits."""
     choice = choose_column_swipe(frame, recognize)
     if choice is None:
         raise Stop("商城左栏上找不到可以安全开始滑动的暗色空隙，没有滑动", [frame])
-    if state not in ("absent", "below") or column_state(frame, recognize) != state:
+    if state not in ("absent", "below") or column_state(frame, recognize, tab) != state:
         raise Stop("商城左栏的状态没能确认，没有滑动", [frame])
     begin, end = choice
     reference = frame
@@ -840,74 +847,92 @@ def swipe_column(rt, frame, recognize, number, state):
         keep_frame("before_first_column_swipe", frame)
 
     def same_column(frame, recognize):
-        return (column_state(frame, recognize) == state and column_diff(reference, frame) < UNCHANGED_DIFF
+        return (column_state(frame, recognize, tab) == state and column_diff(reference, frame) < UNCHANGED_DIFF
                 and column_points_clear(frame, recognize, begin, end))
 
     def label_flicker(screen, frame, recognize):
-        # From "below": the label read on the frame the stroke was decided on, not read on this one, the column in the
-        # same place and both points still clear: OCR flicker, decided again. (From "absent" such a frame passes
-        # same_column itself.)
-        return (label_unread(screen, frame, recognize) and column_diff(reference, frame) < UNCHANGED_DIFF
-                and column_points_clear(frame, recognize, begin, end))
+        # A refusing swipe frame of the 商城 page showing the column in the same place as the frame the stroke was
+        # decided on, the label in the state it was decided on (or, from "below", not read: OCR flicker): not settled
+        # yet, decided again on fresh frames within UNREAD_WAIT (every check runs again there). A drifting sparkle
+        # over a gap point refused the first stroke on the device (2026-12-10 03:34, the gap check at the start point,
+        # nothing sent); a column that moved, another tab state or another screen still stops at once.
+        return (pages.is_exactly(screen, TITLE) and column_diff(reference, frame) < UNCHANGED_DIFF
+                and (column_state(frame, recognize, tab) == state or label_unread(screen, frame, recognize, tab)))
     if not swipe(rt, begin, end, COLUMN_SWIPE_MS, same_column, label_flicker):
         return None
-    frame, recognize = watch(rt, "滑动商城左栏", SHOP_VIEWS, seconds=SETTLE_SECONDS, settle=column_diff)
+    frame, recognize = watch(rt, "滑动商城左栏", SHOP_VIEWS, seconds=SETTLE_SECONDS, settle=column_diff, tab=tab)
     if frame is None:
         return None
     moved = column_diff(reference, frame) >= UNCHANGED_DIFF
     shift = column_movement(reference, frame) if moved else 0
     result = ("左栏没有移动。" if not moved else "左栏移动太多或没量出。" if shift is None
               else f"左栏移动 {shift} 像素。")
-    rt.log(f"每周免费礼包：第 {number} 次滑动商城左栏 {begin}→{end}，{result}")
+    rt.log(f"{task}：第 {number} 次滑动商城左栏 {begin}→{end}，{result}")
     return frame, recognize, moved
 
 
 def open_gifts(rt) -> bool:
-    """From the HUD shortcut tap to the 甄选礼包 tab. The opening waits through the HUD and its fading within
-    OPENING_FADE, the loading screen (nothing recognisable) and a page fading in within LOADING_WAIT, until the 商城
-    page's column settled; anything else positively recognised stops. While 甄选礼包 is not in the left column (or below
-    TAB_TAP_ZONE), the column is swiped up (swipe_column) at most MAX_COLUMN_SWIPES times, and two strokes in a row
-    that do not move it stop; a label read outside the rail stops. Then a guarded tap on its label (the page titled
-    商城 exactly, the label read once, unselected, in the rail inside TAB_TAP_ZONE and clear of every price zone on
-    both tap frames; a tap frame that is not raises pages.FrameMismatch with that frame, no
-    second attempt)."""
+    """From the HUD shortcut tap to the 甄选礼包 tab (open_tab)."""
+    return open_tab(rt)
+
+
+def open_tab(rt, tab=GIFTS_TAB, task="每周免费礼包") -> bool:
+    """From the HUD shortcut tap to the left-column tab ``tab`` (甄选礼包 by default; RESONANCE_TAB, 共鸣商店, for the
+    monthly exchange). The opening waits through the HUD and its fading within OPENING_FADE, the loading screen
+    (nothing recognisable) and a page fading in within LOADING_WAIT, until the 商城 page's column settled; anything
+    else positively recognised stops. While the label is not in the left column (or below TAB_TAP_ZONE), the column is
+    swiped up (swipe_column) at most MAX_COLUMN_SWIPES times, and two strokes in a row that do not move it stop; a
+    label read outside the rail stops. Then a guarded tap on its label (the page titled 商城 exactly, the label read
+    once, unselected, in the rail inside TAB_TAP_ZONE and clear of every price zone on both tap frames; a tap frame
+    that is not raises pages.FrameMismatch with that frame, no second attempt). 共鸣商店's own row is let through the
+    forbidden-word check only under pages.resonance_shop_row (the page titled exactly 商城, the row exactly 共鸣商店 in
+    x 0-130, the tapped label itself); every other 共鸣 still refuses. ``task`` names the run in the log."""
+    name = TAB_NAMES[tab]
     frame, recognize = watch(rt, "打开商城", SHOP_VIEWS, ("hud",), OPENING_WAIT, settle=column_diff,
                              fade=OPENING_FADE, source_until=OPENING_FADE, loading=LOADING_WAIT,
-                             page_fade=LOADING_WAIT)
+                             page_fade=LOADING_WAIT, tab=tab)
     if frame is None:
         return False
     swipes, unchanged = 0, 0
     while True:
-        state = tab_state(frame, recognize)
+        state = tab_state(frame, recognize, tab)
         if state == "selected":
             if swipes:  # a stroke from gap to gap is not expected to select any tab
-                raise Stop("滑动商城左栏之后「甄选礼包」成了选中的页签，任务停止", [frame])
+                raise Stop(f"滑动商城左栏之后「{name}」成了选中的页签，任务停止", [frame])
             return True
         if state not in ("absent", "unselected"):  # the waits return no other state; never decided past
-            raise Stop("商城左侧「甄选礼包」的识别没能完成", [frame])
-        if state == "unselected" and not in_rail(gifts_tab(recognize)):
-            raise Stop("读到的「甄选礼包」不在商城左栏里，没有点", [frame])
-        if state == "unselected" and tab_reachable(gifts_tab(recognize)):
+            raise Stop(f"商城左侧「{name}」的识别没能完成", [frame])
+        if state == "unselected" and not in_rail(gifts_tab(recognize, tab)):
+            raise Stop(f"读到的「{name}」不在商城左栏里，没有点", [frame])
+        if state == "unselected" and tab_reachable(gifts_tab(recognize, tab)):
             break
         if swipes >= MAX_COLUMN_SWIPES:
-            raise Stop(f"商城左栏滑了 {MAX_COLUMN_SWIPES} 次仍没有看到可以点的「甄选礼包」", [frame])
-        swiped = swipe_column(rt, frame, recognize, swipes + 1, "absent" if state == "absent" else "below")
+            raise Stop(f"商城左栏滑了 {MAX_COLUMN_SWIPES} 次仍没有看到可以点的「{name}」", [frame])
+        swiped = swipe_column(rt, frame, recognize, swipes + 1, "absent" if state == "absent" else "below", tab, task)
         if swiped is None:
             return False
         frame, recognize, moved = swiped
         swipes, unchanged = swipes + 1, 0 if moved else unchanged + 1
         if unchanged >= 2:
-            raise Stop("商城左栏连续两次滑不动，仍没有看到可以点的「甄选礼包」", [frame])
+            raise Stop(f"商城左栏连续两次滑不动，仍没有看到可以点的「{name}」", [frame])
 
     def unselected(frame, recognize):
-        box, zones = gifts_tab(recognize), price_zones(recognize)
+        box, zones = gifts_tab(recognize, tab), price_zones(recognize)
         return (box is not None and not tab_look(frame, box) and tab_reachable(box) and zones is not None
                 and not any(_overlaps(box, zone) for zone in zones))
+
+    def unread(screen, frame, recognize):
+        return label_unread(screen, frame, recognize, tab)
+    allowed = pages.resonance_shop_row if tab == RESONANCE_TAB else None
     # A tap frame of the 商城 page with the label not read (label_unread) is decided again within UNREAD_WAIT.
-    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, TITLE, GIFTS_TAB, accept=unselected, retry=False,
-                                                             exact=True), label_unread, UNREAD_WAIT):
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, TITLE, tab, accept=unselected, retry=False,
+                                                             exact=True, allowed_row=allowed), unread, UNREAD_WAIT):
         return False
-    frame, _recognize = settled(rt, "点了「甄选礼包」", source=("unselected",))
+    if tab == GIFTS_TAB:
+        frame, _recognize = settled(rt, "点了「甄选礼包」", source=("unselected",))
+    else:
+        frame, _recognize = watch(rt, f"点了「{name}」", ("gifts",), ("unselected",), SETTLE_SECONDS,
+                                  settle=list_diff, tab=tab)
     return frame is not None
 
 

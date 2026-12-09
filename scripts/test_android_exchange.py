@@ -1,0 +1,376 @@
+"""Android 每月五抽兑换's way in (agent/android/exchange.py, shop.open_tab with shop.RESONANCE_TAB) and the
+orchestrator's narrow exception to the 共鸣 danger word (pages.resonance_shop_row): python scripts/test_android_exchange.py
+
+Offline, scripted frames only (no recognition)."""
+from __future__ import annotations
+
+import itertools
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
+
+import numpy as np  # noqa: E402
+
+from android import actions, exchange, pages, shop  # noqa: E402
+from android.actions import Screen  # noqa: E402
+import test_android_weekly as weekly  # noqa: E402
+from test_android_weekly import MISS, SHOP, result, row  # noqa: E402
+
+# The 3.0 left column as the weekly tests script it, with 共鸣商店 one row below 甄选礼包 (its place on the phone has
+# not been seen yet).
+LABELS = weekly.COLUMN_LABELS + ("共鸣商店",)
+RESONANCE = "共鸣商店"
+
+
+def label_box(offset):
+    top = weekly.column_top(LABELS.index(RESONANCE), offset)
+    return [8, top, 100, 26] if 95 <= top and top + 26 <= 655 else None
+
+
+# The 静谧水滴兑换 grid as the survey showed it (name tops 242 + 237 per row, columns 213 apart from x 370), with
+# 启示水晶 placed below the first screen (not seen on the phone yet).
+GRID_CARDS = (("共鸣水晶", 0, 0, "40100", "-60%"), ("噗灵×2000", 1, 0, "4", None), ("纯真丝线×10", 2, 0, "4", None),
+              ("闪亮泡泡×10", 3, 0, "4", None), ("万象星实×1250", 0, 1, "8", None), ("璨光棱镜", 1, 1, "16", None),
+              ("流辉棱镜", 2, 1, "8", None), ("虹彩棱镜", 3, 1, "4", None), ("噗灵×500", 1, 2, "4", None),
+              ("纯真丝线×5", 2, 2, "4", None), ("流辉棱镜", 1, 3, "8", None), ("闪亮泡泡×5", 2, 3, "4", None),
+              ("启示水晶", 0, 3, "20", None))
+SURGE_CARDS = (("启示水晶", 0, 0, "20", None), ("共鸣水晶", 1, 0, "20", None), ("慢慢恢复花露", 3, 0, "15", None),
+               ("缓速花露", 1, 1, "10", None))
+QUIET_LABEL, SURGE_LABEL = [156, 247, 114, 23], [161, 153, 107, 23]
+
+
+def card_rows(cards, offset):
+    """``[(text, box)]`` of every card part wholly in the grid at list ``offset``, and the price boxes."""
+    rows, prices = [], []
+    for name, col, line, price, badge in cards:
+        x, y = 370 + 213 * col, 242 + 237 * line - offset
+        parts = [(name, [x, y, 85, 26]), ("本月限购5/5", [x + 30, y - 143, 104, 21]), (price, [x + 6, y + 38, 86, 27])]
+        if badge:
+            parts.append((badge, [x - 65, y + 17, 56, 38]))
+        if all(exchange._in_grid(box) for _text, box in parts):
+            rows += parts
+            prices.append(parts[2][1])
+    return rows, prices
+
+
+class ResonanceGame(weekly.Game):
+    """The scripted 商城 (game 3.0's column), the 共鸣商店 label read by RESONANCE_TAB and, as the shared forbidden
+    words read it, as its own row (``own_row``: the text and place FORBIDDEN reads for it; None: not read there);
+    ``forbidden`` rows besides. After the label's tap the shop shows 共鸣商店 selected (violet)."""
+
+    def __init__(self, *, own_row=(RESONANCE, (0, 0, 0, 0)), selected_at_start=False, cards=GRID_CARDS,
+                 look=None, icons="blue", grid_end=800, **kwargs):
+        super().__init__(opening="column", column_step=182, column_end=800, **kwargs)
+        self.own_row, self.resonance_taps = own_row, 0
+        self.selected = selected_at_start
+        self.cards, self.look, self.icons, self.grid, self.grid_end = cards, look, icons, 0, grid_end
+        self.quiet_taps, self.card_taps, self.grid_swipes = 0, [], 0
+
+    def tab(self):
+        """Which sub-tab shows: "surge" right after 共鸣商店 opens, "quiet" after its tap (``look`` overrides)."""
+        return self.look or ("quiet" if self.where == "quiet" else "surge")
+
+    def page_cards(self):
+        return card_rows(self.cards if self.tab() == "quiet" else SURGE_CARDS, self.grid if self.tab() == "quiet"
+                         else 0)
+
+    def page_frame(self):
+        frame = weekly.column_frame(self.column, selected=RESONANCE)
+        frame[:, 145:] = 180
+        lit, dim = 205, 170
+        if self.tab() == "quiet":
+            frame[195:276, 155:290] = lit
+            frame[148:180, 158:273] = 185
+        elif self.tab() == "surge":
+            frame[148:180, 158:273] = lit
+            frame[195:276, 162:290] = dim
+        frame[85:655, 1170:1215] = 230
+        rows, prices = self.page_cards()
+        for text, box in rows:
+            if text in [c[0] for c in GRID_CARDS + SURGE_CARDS]:
+                x, y, w, h = box
+                frame[y:y + h, x:x + w] = 50
+        for x, y, w, h in prices:
+            colour = (230, 150, 150) if self.icons == "blue" else (170, 156, 229)
+            frame[y - 4:y + h + 4, x - 40:x - 4] = colour  # left of the digits (as 「4」 on the survey frame)
+        return frame
+
+    def resonance_box(self):
+        return label_box(self.column) if self.where in ("column", "resonance", "quiet") else None
+
+    def recognize(self, node, override=None):
+        if node == shop.RESONANCE_TAB:
+            box = self.resonance_box()
+            return result([row(RESONANCE, box)]) if box else MISS
+        if node == pages.FORBIDDEN:
+            rows = list(self.forbidden)
+            box = self.resonance_box()
+            if box and self.own_row is not None:
+                text, delta = self.own_row
+                rows.append(row(text, [b + d for b, d in zip(box, delta)]))
+            if self.where in ("resonance", "quiet"):
+                rows += [row(text, box) for text, box in self.page_cards()[0] if "共鸣" in text]
+            return result(rows)
+        if self.where in ("resonance", "quiet"):
+            if node == exchange.QUIET_TAB:
+                return result([row("静谧水滴兑换", QUIET_LABEL)])
+            if node == exchange.SURGE_TAB:
+                return result([row("澎湃浪花兑换", SURGE_LABEL)])
+            if node == shop.CARD_TEXT:
+                return result(row(text, box) for text, box in self.page_cards()[0])
+            if node == exchange.CARD_NAME:
+                wanted = (override or {}).get("expected", "")
+                return result(row(text, box) for text, box in self.page_cards()[0]
+                              if text in exchange.ITEMS and f"^{text}$" == wanted)
+        if node == shop.GIFTS_TAB and self.where == "resonance":
+            box = self.column_tab()
+            return result([row("甄选礼包", box)]) if box else MISS
+        return super().recognize(node, override)
+
+    def screen_now(self, rt):
+        if self.screens.get(len(self.touches) + self.shortcuts):
+            return self.screens[len(self.touches) + self.shortcuts].pop(0)
+        if self.where in ("resonance", "quiet"):
+            return SHOP, self.page_frame(), self.recognize
+        if self.where == "detail":
+            return weekly.unknown_frame({actions.MODAL_CLOSE: result([row("", [929, 177, 36, 36])])})
+        if self.where == "column":
+            selected = RESONANCE if self.selected else None
+            return SHOP, weekly.column_frame(self.column, selected=selected), self.recognize
+        return super().screen_now(rt)
+
+    def action(self, name, source_frame=None, **fields):
+        if name == "Click" and self.where == "column" and fields.get("target") == self.resonance_box():
+            fields.pop("_not_after")
+            self.touches.append("resonance")
+            self.resonance_taps += 1
+            self.where = "resonance"
+            return True
+        if self.where in ("resonance", "quiet"):
+            target = fields.get("target")
+            if name == "Swipe":
+                fields.pop("_not_after")
+                assert fields["begin"][0] == exchange.GRID_SWIPE_X and self.where == "quiet"
+                self.touches.append(("swipe", tuple(fields["begin"]), tuple(fields["end"]), fields["duration"]))
+                self.grid_swipes += 1
+                self.grid = min(self.grid_end, self.grid + 200)
+                return True
+            if target == QUIET_LABEL:
+                fields.pop("_not_after")
+                self.touches.append("quiet")
+                self.quiet_taps += 1
+                self.where = "quiet"
+                return True
+            names = {tuple(box): text for text, box in self.page_cards()[0] if text in exchange.ITEMS}
+            if target is not None and tuple(target) in names:
+                fields.pop("_not_after")
+                assert self.tab() == "quiet", "a card is opened only on 静谧水滴兑换"
+                self.touches.append("card")
+                self.card_taps.append(names[tuple(target)])
+                self.where = "detail"
+                return True
+        return super().action(name, source_frame, **fields)
+
+
+def play(game, spend=False):
+    from android import account
+    told = account.Binding("0123456789abcdef", np.zeros((1, 1, 3), np.uint8))
+    rt = SimpleNamespace(stopped=False, logs=[], key=Mock(side_effect=AssertionError("no named action")),
+                         _frame_still_valid=Mock(return_value=True), pause=Mock(return_value=True),
+                         diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.action)
+    rt.log = rt.logs.append
+    game.rt = rt
+    captured = []
+
+    def capture():
+        _screen, frame, recognize = game.screen_now(rt)
+        captured.append((frame, recognize))
+        return frame
+    rt._fresh_device_frame = capture
+    rt._recognizer_on = lambda frame: next(recognize for shown, recognize in reversed(captured) if shown is frame)
+    with patch.object(weekly, "COLUMN_LABELS", LABELS), patch.object(shop, "tell_account", return_value=told), \
+            patch.object(pages, "screen_now", side_effect=game.screen_now), \
+            patch.object(actions, "plan_tap", side_effect=weekly.plan_shortcut), \
+            patch.object(actions, "confirm_shortcut", side_effect=weekly.confirm_shortcut), \
+            patch.object(shop, "keep_frame"), \
+            patch.object(exchange.options, "switch_on", side_effect=lambda rt, node: spend), \
+            patch("time.monotonic", side_effect=itertools.count(0, .25).__next__):
+        outcome = exchange.run(rt)
+    return outcome, rt
+
+
+def stops(rt):
+    return [c for c in rt.diagnostic.call_args_list if c.args[0].startswith("android_exchange_stop_")]
+
+
+class WayInTests(unittest.TestCase):
+    def test_the_column_is_swiped_to_the_label_which_is_tapped_once_then_the_unfitted_page_stops(self):
+        game = ResonanceGame()
+        ok, rt = play(game)
+        self.assertTrue(ok, rt.logs)
+        self.assertEqual(game.resonance_taps, 1)
+        self.assertGreaterEqual(game.column_swipes, 1)
+        self.assertTrue(any("每月五抽兑换：第 1 次滑动商城左栏" in line for line in rt.logs), rt.logs)
+
+    def test_the_label_own_row_read_a_few_px_off_still_passes(self):
+        game = ResonanceGame(own_row=(RESONANCE, (3, -2, -1, 1)))
+        play(game)
+        self.assertEqual(game.resonance_taps, 1)
+
+    def test_another_gacha_word_by_the_label_refuses_the_tap(self):
+        # 共鸣 read as its own row 30 px under the label once the label is in reach: still a danger word
+        class Near(ResonanceGame):
+            def recognize(self, node, override=None):
+                found = super().recognize(node, override)
+                box = self.resonance_box()
+                if node == pages.FORBIDDEN and box and shop.tab_reachable(box):
+                    rows = list(found.filtered_results) + [row("共鸣", [box[0], box[1] + 30, 60, 24])]
+                    return result(rows)
+                return found
+        game = Near()
+        ok, rt = play(game)
+        self.assertFalse(ok)
+        self.assertEqual(game.resonance_taps, 0)
+        self.assertEqual(len(stops(rt)), 1)
+
+    def test_a_merged_or_misplaced_own_row_refuses_the_tap(self):
+        for own_row in (("共鸣商店SHOP", (0, 0, 0, 0)), ("前往共鸣商店", (0, 0, 0, 0)), (RESONANCE, (12, 0, 0, 0)),
+                        (RESONANCE, (0, 20, 0, 0))):
+            with self.subTest(own_row=own_row):
+                game = ResonanceGame(own_row=own_row)
+                ok, _rt = play(game)
+                self.assertFalse(ok)
+                self.assertEqual(game.resonance_taps, 0)
+
+    def test_the_gifts_task_gets_no_exception(self):
+        # the weekly gifts' tab tap passes no allowance: a 共鸣商店 row by 甄选礼包 still refuses it
+        game = weekly.Game(forbidden=[row("共鸣商店", [8, 370, 100, 26])])  # 35 px under TAB_BOX
+        ok, rt = weekly.play(game)
+        self.assertFalse(ok)
+        self.assertNotIn("tab", game.touches)
+
+
+class QuietPageTests(unittest.TestCase):
+    def test_switch_off_reads_both_crystals_swiping_the_list_and_leaves(self):
+        game = ResonanceGame()
+        ok, rt = play(game)
+        self.assertTrue(ok, rt.logs)
+        self.assertEqual(game.quiet_taps, 1)
+        self.assertEqual(game.card_taps, [])
+        self.assertGreaterEqual(game.grid_swipes, 1)
+        self.assertEqual(game.touches[-1], "back")
+        self.assertTrue(any("「共鸣水晶」本月还能兑换 5 个（本月限购 5/5），每个 40 静谧水滴" in line for line in rt.logs), rt.logs)
+        self.assertTrue(any("「启示水晶」本月还能兑换 5 个（本月限购 5/5），每个 20 静谧水滴" in line for line in rt.logs), rt.logs)
+
+    def test_a_crystal_never_found_is_reported_at_the_list_end(self):
+        game = ResonanceGame(cards=GRID_CARDS[:-1], grid_end=600)
+        ok, rt = play(game)
+        self.assertTrue(ok, rt.logs)
+        self.assertTrue(any("没有看到「启示水晶」" in line for line in rt.logs), rt.logs)
+
+    def test_switch_on_opens_the_first_open_card_on_the_first_screen_then_stops_by_design(self):
+        game = ResonanceGame()
+        ok, rt = play(game, spend=True)
+        self.assertFalse(ok)
+        self.assertEqual(game.card_taps, ["共鸣水晶"])
+        self.assertEqual(game.grid_swipes, 0)
+        self.assertEqual(game.touches[-1], "card")
+        self.assertEqual(len(stops(rt)), exchange.SURVEY_FRAMES)
+        self.assertIn("商品详情在手机上还没有拟合过", rt.logs[-1])
+
+    def test_nothing_is_tapped_past_the_tab_unless_quiet_is_positively_selected(self):
+        for look in ("surge", "unreadable"):
+            with self.subTest(look=look):
+                class Stuck(ResonanceGame):
+                    def tab(self):
+                        return "surge" if self.where == "resonance" or look == "surge" else "none"
+                game = Stuck()
+                ok, rt = play(game, spend=True)
+                self.assertFalse(ok)
+                self.assertEqual(game.card_taps, [])
+                self.assertEqual(game.grid_swipes, 0)
+
+    def test_a_pink_currency_or_a_price_that_disagrees_with_its_badge_opens_nothing(self):
+        for name, kwargs in (("pink icons", {"icons": "pink"}),
+                             ("bad split", {"cards": (("共鸣水晶", 0, 0, "50100", "-60%"),) + GRID_CARDS[1:]})):
+            with self.subTest(case=name):
+                game = ResonanceGame(**kwargs)
+                ok, rt = play(game, spend=True)
+                self.assertFalse(ok)
+                self.assertEqual(game.card_taps, [])
+                self.assertIn("读不全", rt.logs[-1])
+
+    def test_read_price(self):
+        self.assertEqual(exchange.read_price("40100", "60"), 40)
+        self.assertEqual(exchange.read_price("4", None), 4)
+        self.assertIsNone(exchange.read_price("50100", "60"))
+        self.assertIsNone(exchange.read_price("40", "60"))
+        self.assertIsNone(exchange.read_price("4O", None))
+        self.assertEqual(exchange.read_price("20", None), 20)
+
+
+class ExceptionTests(unittest.TestCase):
+    page = Screen("page", {"back": [37, 22, 40, 40]}, title="商城")
+    box = [8, 386, 100, 26]
+
+    def test_only_the_label_itself_on_the_exact_shop_page_in_the_rail(self):
+        good = (self.page, "共鸣商店", self.box, self.box)
+        self.assertTrue(pages.resonance_shop_row(*good))
+        self.assertTrue(pages.resonance_shop_row(self.page, "共 鸣 商 店", self.box, self.box))
+        for name, args in (
+                ("prefixed page", (Screen("page", {}, title="商城共鸣"), "共鸣商店", self.box, self.box)),
+                ("another page", (Screen("page", {}, title="共鸣"), "共鸣商店", self.box, self.box)),
+                ("the HUD", (Screen("hud", {}), "共鸣商店", self.box, self.box)),
+                ("merged text", (self.page, "共鸣商店 SHOP", self.box, self.box)),
+                ("only 共鸣", (self.page, "共鸣", self.box, self.box)),
+                ("right of the rail", (self.page, "共鸣商店", [40, 386, 100, 26], [40, 386, 100, 26])),
+                ("left of the frame", (self.page, "共鸣商店", [-2, 386, 100, 26], [-2, 386, 100, 26])),
+                ("not the target", (self.page, "共鸣商店", self.box, [8, 420, 100, 26])),
+                ("no box", (self.page, "共鸣商店", None, self.box)),
+                ("no target", (self.page, "共鸣商店", self.box, None))):
+            with self.subTest(case=name):
+                self.assertFalse(pages.resonance_shop_row(*args))
+
+    def test_the_forbidden_check_lets_through_only_the_allowed_row(self):
+        rows = [row("共鸣商店", self.box), row("共鸣", [8, 430, 60, 24])]
+        recognize = lambda node, override=None: result(rows) if node == pages.FORBIDDEN else MISS  # noqa: E731
+        allowed = lambda text, found: pages.resonance_shop_row(self.page, text, found, self.box)  # noqa: E731
+        self.assertEqual(pages._forbidden_near(recognize, self.box, allowed), "共鸣")
+        rows.pop()
+        self.assertIsNone(pages._forbidden_near(recognize, self.box, allowed))
+        self.assertEqual(pages._forbidden_near(recognize, self.box), "共鸣商店")  # no allowance: refused as before
+        failed = lambda node, override=None: None  # noqa: E731
+        self.assertIsNotNone(pages._forbidden_near(failed, self.box, allowed))  # a check that could not run refuses
+
+    def test_the_crystal_card_exception_only_for_its_own_name_in_the_card_area(self):
+        box = [370, 242, 85, 26]
+        self.assertTrue(pages.crystal_card_row(self.page, "共鸣水晶", box, box))
+        for name, args in (("prefixed page", (Screen("page", {}, title="商城共鸣"), "共鸣水晶", box, box)),
+                           ("merged", (self.page, "共鸣水晶×5", box, box)), ("the shop label", (self.page, "共鸣商店", box, box)),
+                           ("left of the cards", (self.page, "共鸣水晶", [290, 242, 85, 26], [290, 242, 85, 26])),
+                           ("right of the cards", (self.page, "共鸣水晶", [1100, 242, 85, 26], [1100, 242, 85, 26])),
+                           ("not the target", (self.page, "共鸣水晶", box, [583, 242, 85, 26]))):
+            with self.subTest(case=name):
+                self.assertFalse(pages.crystal_card_row(*args))
+        self.assertFalse(pages.resonance_shop_row(self.page, "共鸣水晶", [8, 386, 100, 26], [8, 386, 100, 26]))
+
+    def test_the_allowance_never_goes_with_an_aimed_point(self):
+        rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=1, stopped=False)
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        recognize = lambda node, override=None: result([row("共鸣商店", self.box)])  # noqa: E731
+        with patch.object(pages, "screen_now", return_value=(self.page, frame, recognize)):
+            with self.assertRaises(ValueError):
+                pages.tap_on_page(rt, "商城", shop.RESONANCE_TAB, exact=True, aim=lambda f, r, b: b[:2],
+                                  allowed_row=pages.resonance_shop_row)
+
+
+if __name__ == "__main__":
+    unittest.main()

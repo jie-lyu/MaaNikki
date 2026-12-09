@@ -2,7 +2,7 @@
 
     .venv/bin/python scripts/android/runner.py run MaaNikki_Android_Check --purpose "why this run"
     .venv/bin/python scripts/android/runner.py run MaaNikki_Android_Mailbox --option NAME=CASE --purpose "..."
-    .venv/bin/python scripts/android/runner.py tasks          # the ten public Android entries (PUBLIC_ENTRIES)
+    .venv/bin/python scripts/android/runner.py tasks          # the eleven public Android entries (PUBLIC_ENTRIES)
     .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidWalkProbe --option hint=X,Y --option target=X,Y \
         [--option map=miraland --option timeout=S --option leash=U --option radius=U --option jump=single] \
         --purpose "..."
@@ -13,7 +13,7 @@
                                                               # dev-only: one teleport and a look (android.teleport_look)
 
 What it does, the way the client will (docs/android-support-plan.md, B6; docs/android-on-upstream-design.md 2.1, 3.2):
-- runs only the exact entry list: the ten public MaaNikki_Android_* entries (PUBLIC_ENTRIES) and, behind the dev
+- runs only the exact entry list: the eleven public MaaNikki_Android_* entries (PUBLIC_ENTRIES) and, behind the dev
   switch, its own dev-only entries (RUNNER_DEV_ENTRIES);
 - holds the host-unique Android device lock (agent/android/device.py DEVICE_LOCK_PATH, the one the client takes) for
   the whole run;
@@ -151,13 +151,13 @@ def task_override(interface: dict, entry: str, chosen: dict[str, str]) -> list[d
     return overrides
 
 
-# The exact entry list (docs/android-on-upstream-design.md 2.1): the ten public Android entries, each limited to
+# The exact entry list (docs/android-on-upstream-design.md 2.1): the eleven public Android entries, each limited to
 # nikki_android in the synthesised interface (build/android/interface-overlay.json) and defined in
 # resource_android/pipeline/android_entries.json. The client's run slot accepts these and nothing else.
 PUBLIC_ENTRIES = ("MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikki_Android_MonthlyPass",
                   "MaaNikki_Android_Zhaoxi", "MaaNikki_Android_Xinghai", "MaaNikki_Android_RedeemCodes",
                   "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts", "MaaNikki_Android_Realm",
-                  "MaaNikki_Android_Crown")
+                  "MaaNikki_Android_Crown", "MaaNikki_Android_MonthlyExchange")
 # Dev-only entries: not in the Android interface (so no client offers them) nor in the client's list. The
 # runner alone runs them: their --option values are free values (NAME=VALUE, not cases) turned into the entry node's
 # custom_action_param, and the agent of that one run is told it may run the entry (DEV_ENTRIES_ENV, the old stack's

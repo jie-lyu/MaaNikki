@@ -1,0 +1,35 @@
+{
+  "MaaNikki_Android_ExchangeQuietTab": {
+    "recognition": "OCR",
+    "roi": [
+      125,
+      75,
+      175,
+      225
+    ],
+    "expected": "^静\\s*谧\\s*水\\s*滴\\s*兑\\s*换$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_ExchangeSurgeTab": {
+    "recognition": "OCR",
+    "roi": [
+      125,
+      75,
+      175,
+      225
+    ],
+    "expected": "^澎\\s*湃\\s*浪\\s*花\\s*兑\\s*换$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_ExchangeCardName": {
+    "recognition": "OCR",
+    "roi": [
+      300,
+      85,
+      860,
+      570
+    ],
+    "expected": "^(共鸣水晶|启示水晶)$",
+    "action": "DoNothing"
+  }
+}

@@ -376,18 +376,65 @@ def forbidden_word_near(recognize, target, extra: str | None = None) -> str | No
     return None
 
 
-def _forbidden_near(recognize, box) -> str | None:
+def _forbidden_near(recognize, box, allowed=None) -> str | None:
     """A forbidden label whose box comes within FORBIDDEN_MARGIN of ``box``, read whole on the full frame (a region
-    cropped around the point could cut 删除 off a label that ends just inside the margin)."""
+    cropped around the point could cut 删除 off a label that ends just inside the margin). ``allowed(text, row_box)``,
+    when given, names the one row that is not taken as a danger (resonance_shop_row's exception); every other row
+    counts as before."""
     result = recognize(FORBIDDEN)
     if result is None:
         return "检查不了要点的地方附近有没有危险按钮"
     if not getattr(result, "hit", False):
         return None
     for row in _rows(result):
-        if _within_margin([int(v) for v in getattr(row, "box", None) or []], box):
-            return str(getattr(row, "text", "") or "危险按钮")
+        found = [int(v) for v in getattr(row, "box", None) or []]
+        if not _within_margin(found, box):
+            continue
+        text = str(getattr(row, "text", "") or "")
+        if allowed is not None and len(found) == 4 and allowed(text, found):
+            continue
+        return text or "危险按钮"
     return None
+
+
+# The orchestrator's narrow exception to the 共鸣 danger word (2026-12-10, the monthly exchange, page track lead 52):
+# 共鸣 stays a forbidden word everywhere (the gacha) except one row: the 商城 page's left-column label 「共鸣商店」, the way
+# to 静谧水滴兑换. A forbidden row is that exception only when the frame's page is titled exactly 商城, the row reads
+# exactly 共鸣商店 (whitespace aside: nothing merged into it), its whole box lies in the left column (x 0 to
+# RESONANCE_SHOP_RIGHT) and it is the tapped label itself (its box within actions.CONFIRM_TOLERANCE of the target's).
+RESONANCE_SHOP_LABEL, RESONANCE_SHOP_TITLE, RESONANCE_SHOP_RIGHT = "共鸣商店", "商城", 130
+
+
+# The orchestrator's second narrow exception (2026-12-10): the 共鸣水晶 card on 静谧水滴兑换. A forbidden row is that
+# exception only when the frame's page is titled exactly 商城, the row reads exactly 共鸣水晶, its whole box lies in the
+# card area (x CRYSTAL_CARD_X), and it is the tapped name itself. That 共鸣商店 is selected in the left column and
+# 静谧水滴兑换 positively selected on the same frame is the caller's accept (android.exchange.quiet_state), checked on
+# both tap frames before this allowance can matter.
+CRYSTAL_CARD_LABEL, CRYSTAL_CARD_X = "共鸣水晶", (300, 1160)
+
+
+def crystal_card_row(screen, text, row_box, target) -> bool:
+    """Whether the forbidden row ``text`` at ``row_box`` is the 共鸣水晶 card exception on this frame (see above)."""
+    if not is_exactly(screen, RESONANCE_SHOP_TITLE) or _squash(text) != CRYSTAL_CARD_LABEL:
+        return False
+    if row_box is None or len(row_box) != 4 or target is None or len(target) != 4:
+        return False
+    x, _y, w, _h = row_box
+    if x < CRYSTAL_CARD_X[0] or x + w > CRYSTAL_CARD_X[1]:
+        return False
+    return actions._near(list(row_box), list(target))
+
+
+def resonance_shop_row(screen, text, row_box, target) -> bool:
+    """Whether the forbidden row ``text`` at ``row_box`` is the 共鸣商店 exception on this frame (see above)."""
+    if not is_exactly(screen, RESONANCE_SHOP_TITLE) or _squash(text) != RESONANCE_SHOP_LABEL:
+        return False
+    if row_box is None or len(row_box) != 4 or target is None or len(target) != 4:
+        return False
+    x, _y, w, _h = row_box
+    if x < 0 or x + w > RESONANCE_SHOP_RIGHT:
+        return False
+    return actions._near(list(row_box), list(target))
 
 
 def _shop_back_clear(node, screen, frame, recognize) -> bool:
@@ -401,7 +448,7 @@ def _shop_back_clear(node, screen, frame, recognize) -> bool:
 
 def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, verify=None, accept=None,
                 retry: bool = True, exact: bool = False, kind: str = "page", place: str | None = None,
-                aim=None) -> bool:
+                aim=None, allowed_row=None) -> bool:
     """Tap ``node`` on the page titled ``title`` (decided and confirmed on fresh frames; ``kind="modal"``: on the
     recognised modal named ``title`` instead, e.g. 兑换奖励, with the same rules). ``verify(frame)`` and
     ``accept(frame, recognize)``, when given, must hold on both of them too (e.g. a button that is enabled, the whole
@@ -420,7 +467,9 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     the target's box the tap goes to (None: no such point, as a target in the wrong state), found on each tap frame:
     the two must lie within actions.CONFIRM_TOLERANCE of each other, no forbidden label may come within
     FORBIDDEN_MARGIN of either point (besides the check around the box), and the tap goes to the confirming frame's
-    (by default the box's middle pixel)."""
+    (by default the box's middle pixel). ``allowed_row(screen, text, row_box, target)``, when given (only
+    resonance_shop_row), lets that one forbidden row through the check around the target's box on each tap frame
+    (not around an aimed point); it is never given with ``aim``."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
     place = place or f"「{title}」{SCREEN_WORDS[kind]}"
@@ -433,7 +482,10 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
             target = _target(screen, recognize, title, node, override, exact, kind, place)
         except PageMismatch as error:
             raise FrameMismatch(str(error), screen, decided, recognize) from None
-        word = _forbidden_near(recognize, target)
+        if allowed_row is not None and aim is not None:
+            raise ValueError("allowed_row goes without aim")
+        word = _forbidden_near(recognize, target, None if allowed_row is None else
+                               (lambda text, box, screen=screen, target=target: allowed_row(screen, text, box, target)))
         if word:
             raise GuardRefusal(GUARD_TAP, decided, word)
         aimed = aim(decided, recognize, target) if aim is not None else None
@@ -463,7 +515,9 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
             if retry:
                 continue
             raise FrameMismatch(f"确认时{place}上要点的东西不在原处", fresh, confirming, recognize_b)
-        word = _forbidden_near(recognize_b, confirmed)
+        word = _forbidden_near(recognize_b, confirmed, None if allowed_row is None else
+                               (lambda text, box, fresh=fresh, confirmed=confirmed:
+                                allowed_row(fresh, text, box, confirmed)))
         if word:
             raise GuardRefusal(GUARD_TAP, confirming, word)
         point = aim(confirming, recognize_b, confirmed) if aim is not None else None

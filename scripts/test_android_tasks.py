@@ -42,10 +42,11 @@ TASKS = (
     ("DigAction", task_actions.DIG_ACTION, "dig", ()),  # kind dig (Gameplay.dig)
     ("RealmAction", task_actions.REALM_ACTION, "realm", ()),
     ("CrownAction", task_actions.CROWN_ACTION, "crown", ()),  # new on Android (unit 2): handled as the five kinds
+    ("ExchangeAction", task_actions.EXCHANGE_ACTION, "exchange", ()),  # new on Android (lead 52): likewise
     ("ZhaoxiAction", task_actions.ZHAOXI_ACTION, "daily", ("zhaoxi",)),  # nikki.daily_tasks mode zhaoxi
     ("XinghaiAction", task_actions.XINGHAI_ACTION, "daily", ("xinghai",)),  # nikki.daily_tasks mode xinghai
 )
-GAMEPLAY_KINDS = ("mailbox", "monthly", "shop", "redeem", "dig", "realm", "crown")  # the old nikki.gameplay exception handling
+GAMEPLAY_KINDS = ("mailbox", "monthly", "shop", "redeem", "dig", "realm", "crown", "exchange")  # the old nikki.gameplay exception handling
 
 
 def call(cls_name, runtime):

@@ -145,6 +145,22 @@
       "description": "读取奇想日历里巅峰赛的星数，再从美鸭梨菜单进入奇迹之冠的巅峰赛页面，打开「赛事嘉奖」列表：每一行都是已领的勾就报告「都已领完」；有可以领取的行就点一次领取、关掉奖励层、再读列表。页面上弹出「巅峰赛速报」时点一次「领取奖励」并关掉奖励层。每次领取之前先认出游戏账号并记下来，之前点过一次、之后还没看到领到就不再点。不挑战（挑战要进赛场），不点门旁边的「领取奖励」，不进晶石兑换。认不出的行或弹层不点，尝试保存截图后停下。预览：巅峰赛页面、赛事嘉奖列表（全部已领）和关闭列表在游戏 3.0.1 的设备上看过（2026-12-08、12-09）；可以领取的行和「巅峰赛速报」在安卓上还没见过，按上游的流程写，第一次遇到会尽量照做，认不全就停下。"
     },
     {
+      "name": "android_monthly_exchange",
+      "label": "每月五抽兑换（预览）",
+      "entry": "MaaNikki_Android_MonthlyExchange",
+      "controller": [
+        "nikki_android"
+      ],
+      "group": [
+        "periodic"
+      ],
+      "default_check": false,
+      "option": [
+        "AndroidExchangeSpend"
+      ],
+      "description": "用快捷入口打开商城，按每周免费礼包的办法小幅滑动左栏，找到并点开「共鸣商店」（只认左栏里正好写着「共鸣商店」的那一行；别处的「共鸣」一律不点，抽卡页面不进）。这一版到共鸣商店的页面为止：页面还没有在手机上拟合过，任务存下截图后照设计停下，不点「静谧水滴兑换」和卡片，什么都不兑换，游戏会停在商城里。「澎湃浪花兑换」永远不点。预览：还没在设备上跑过。"
+    },
+    {
       "name": "android_weekly_free_gifts",
       "label": "每周免费礼包（预览）",
       "entry": "MaaNikki_Android_WeeklyFreeGifts",
@@ -297,6 +313,35 @@
           "label": "开启",
           "pipeline_override": {
             "MaaNikki_Android_XinghaiPhoto": {
+              "enabled": true
+            }
+          }
+        }
+      ],
+      "default_case": "No"
+    },
+    "AndroidExchangeSpend": {
+      "type": "switch",
+      "label": "兑换静谧水滴（每月五抽）",
+      "description": "默认关闭：只读出启示水晶和共鸣水晶这个月还能换几个、要多少静谧水滴，不兑换。开启后会用静谧水滴兑换这个月限购的启示水晶和共鸣水晶（各 5 个）。这一版还没有写兑换的那一步，开关开着也只走到共鸣商店的页面为止。",
+      "controller": [
+        "nikki_android"
+      ],
+      "cases": [
+        {
+          "name": "No",
+          "label": "关闭",
+          "pipeline_override": {
+            "MaaNikki_Android_ExchangeSpend": {
+              "enabled": false
+            }
+          }
+        },
+        {
+          "name": "Yes",
+          "label": "开启",
+          "pipeline_override": {
+            "MaaNikki_Android_ExchangeSpend": {
               "enabled": true
             }
           }

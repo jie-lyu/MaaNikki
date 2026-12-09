@@ -5,6 +5,12 @@
     "expected": "^甄\\s*选\\s*礼\\s*包$",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_ShopResonanceTab": {
+    "recognition": "OCR",
+    "roi": [0, 95, 130, 560],
+    "expected": "^共\\s*鸣\\s*商\\s*店$",
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_ShopGiftTitle": {
     "recognition": "OCR",
     "roi": [150, 60, 1100, 600],

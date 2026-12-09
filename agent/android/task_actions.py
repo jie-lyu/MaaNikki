@@ -35,6 +35,7 @@ XINGHAI_ACTION = "nikki.android.xinghai"
 DIG_ACTION = "nikki.android.dig"
 REALM_ACTION = "nikki.android.realm"
 CROWN_ACTION = "nikki.android.crown"
+EXCHANGE_ACTION = "nikki.android.exchange"
 
 
 def _runtime(context):
@@ -105,6 +106,13 @@ class CrownAction(CustomAction):
     def run(self, context, argv):
         from android import crown
         return _gameplay(context, crown.run)
+
+
+@android_action(EXCHANGE_ACTION)
+class ExchangeAction(CustomAction):
+    def run(self, context, argv):
+        from android import exchange
+        return _gameplay(context, exchange.run)
 
 
 def _daily(context, mode) -> bool:

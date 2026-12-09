@@ -1153,6 +1153,32 @@ class SettleTests(unittest.TestCase):
         self.assertEqual(len(column_swipes(game)), 1)
         self.assertIs(stop_diagnostics(rt)[0].kwargs["image"], moved[1])
 
+    def test_a_sparkle_over_a_gap_point_on_a_swipe_frame_is_waited_out(self):
+        # 2026-12-10 03:34 on the device: the first stroke's deciding frame failed the gap check at its start point
+        # (a drifting sparkle), the column in place: decided again on fresh frames, then sent. A sparkle that stays
+        # stops within the wait, nothing sent.
+        real, calls = shop.column_points_clear, {"n": 0}
+        for stays in (False, True):
+            with self.subTest(stays=stays):
+                game, calls["n"] = Game(opening="column"), 0
+
+                def points(frame, recognize, begin, end, zones=None):
+                    # the swipe frames' check of both points: the start point's gap fails once (or always) before
+                    # the first stroke is sent
+                    if game.column_swipes == 0:
+                        calls["n"] += 1
+                        if stays or calls["n"] == 1:
+                            return False
+                    return real(frame, recognize, begin, end, zones)
+                with patch.object(shop, "column_points_clear", side_effect=points):
+                    outcome, rt = play(game)
+                if stays:
+                    self.assertFalse(outcome)
+                    self.assertEqual(column_swipes(game), [])
+                else:
+                    self.assertTrue(outcome, rt.logs)
+                    self.assertGreaterEqual(len(column_swipes(game)), 1)
+
     def test_a_card_read_unknown_is_read_again_on_settled_frames(self):
         # [settled after the tab (2), then the scan's settled frames]: the scan's frame and one re-read unknown.
         game = Game(ALL_VISIBLE)
@@ -1456,12 +1482,13 @@ class OpeningTests(unittest.TestCase):
         self.assertEqual(game.touches[2], "tab")
 
     def test_a_label_in_the_gap_on_a_swipe_frame_stops_with_that_frame(self):
-        # The column settled, then on the confirming swipe frame a bright line crosses the begin's gap: no swipe.
+        # The column settled, then from the confirming swipe frame on a bright line crosses the begin's gap and stays:
+        # decided again within the settle wait (2026-12-10, the sparkle ruling), then no swipe, that frame saved.
         game = Game(opening="column")
         image = column_frame(0)
         image[538:548, 30:100] = 220
         settled = [(SHOP, column_frame(0), game.recognize)] * 3  # two to settle, then the deciding frame
-        game.screens = {1: settled + [(SHOP, image, game.recognize)]}
+        game.screens = {1: settled + [(SHOP, image, game.recognize)] * 80}
         outcome, rt = play(game)
         self.assertFalse(outcome)
         self.assertEqual((game.touches, game.shortcuts), ([], 1))
@@ -2537,7 +2564,13 @@ class ResourceTests(unittest.TestCase):
             return
         nodes = json.loads((ROOT / "resource_android/pipeline/android_shop.json").read_text(encoding="utf-8"))
         self.assertEqual(set(nodes), {shop.GIFTS_TAB, shop.GIFT_TITLE, shop.CARD_TEXT, shop.SOLD_OUT,
-                                      shop.WEEKLY_LIMIT, shop.PRICE_GUARD, shop.COLUMN_TEXT, shop.DETAIL_TEXT})
+                                      shop.WEEKLY_LIMIT, shop.PRICE_GUARD, shop.COLUMN_TEXT, shop.DETAIL_TEXT,
+                                      shop.RESONANCE_TAB})
+        resonance = re.compile(nodes[shop.RESONANCE_TAB]["expected"])  # exactly the label (the 共鸣 exception's row)
+        self.assertEqual(nodes[shop.RESONANCE_TAB]["roi"], nodes[shop.GIFTS_TAB]["roi"])
+        for text, hit in (("共鸣商店", True), ("共 鸣 商 店", True), ("共鸣", False), ("共鸣商店SHOP", False),
+                          ("前往共鸣商店", False), ("共鸣水晶", False)):
+            self.assertEqual(bool(resonance.search(text)), hit, text)
         self.assertLessEqual(sum(nodes[shop.COLUMN_TEXT]["roi"][1::2]), 655)  # above the corner that may show the UID
         title = re.compile(nodes[shop.GIFT_TITLE]["expected"])
         for name in shop.GIFTS:

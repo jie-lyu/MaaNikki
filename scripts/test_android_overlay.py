@@ -27,7 +27,7 @@ ANDROID = "nikki_android"
 PUBLIC_ENTRIES = {"MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikki_Android_MonthlyPass",
                   "MaaNikki_Android_Zhaoxi", "MaaNikki_Android_Xinghai", "MaaNikki_Android_RedeemCodes",
                   "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts", "MaaNikki_Android_Realm",
-                  "MaaNikki_Android_Crown"}
+                  "MaaNikki_Android_Crown", "MaaNikki_Android_MonthlyExchange"}
 
 
 def android_layer_present(test) -> bool:
@@ -72,7 +72,7 @@ class InterfaceTests(unittest.TestCase):
         repository = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
         self.assertEqual(result["agent"], repository["agent"])  # upstream's agent command, unchanged
         tasks = [task for task in result["task"] if task["entry"] in PUBLIC_ENTRIES]
-        self.assertEqual(len(tasks), 10)
+        self.assertEqual(len(tasks), 11)
         for task in tasks:
             with self.subTest(task=task["name"]):
                 self.assertEqual(task["controller"], [ANDROID])
@@ -179,7 +179,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertGreater(sum(not task.get("controller") for task in upstream), 0)  # what the synthesis restricts
         android_tasks = [task for task in result["task"] if offered(task, ANDROID)]
         self.assertEqual({task["entry"] for task in android_tasks}, PUBLIC_ENTRIES)
-        self.assertEqual(len(android_tasks), 10)
+        self.assertEqual(len(android_tasks), 11)
         for task in result["task"]:
             with self.subTest(task=task["name"]):
                 self.assertIn("controller", task)

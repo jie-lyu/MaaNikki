@@ -1292,6 +1292,14 @@ SURVEY_LABELS = {
     "旅行秘宝": ("奇迹之旅",),  # monthly.TAB_NODES
     "旅行任务": ("奇迹之旅",),  # monthly.TAB_NODES
     "甄选礼包": ("商城",),  # shop.GIFTS_TAB (the left list entry)
+    # The monthly exchange's way in (page track lead 52; shop.RESONANCE_TAB): the left column's 「共鸣商店」 under the
+    # orchestrator's narrow exception to the 共鸣 danger word (pages.resonance_shop_row; resonance_check below).
+    "共鸣商店": ("商城",),
+    # The 共鸣商店 page's survey (lead 52; upstream MaaNikki_Shop_QuietTab and the crystal cards): the 静谧水滴兑换 tab
+    # and the 启示水晶 card (opens its 商品详情, left by layertap --detail-close), only with 共鸣商店 selected
+    # (exchange_check); 澎湃浪花兑换 (another currency) is never a label, and a row holding 澎湃 near either refuses.
+    "静谧水滴兑换": ("商城",),
+    "启示水晶": ("商城",),
     # The realm survey (page track, lead 18; no task code taps these yet): the way to a 祝福闪光幻境 level's quick
     # challenge dialog, never past it. Each is checked by realm_check as well.
     "幻境挑战": ("奇想日历",),  # the calendar's realm card (upstream ui.realm: RealmPageReady from the calendar)
@@ -1363,6 +1371,18 @@ CROWN_AWARD_CAPTION, CROWN_CAPTION_BELOW = "赛事嘉奖", 30  # the caption's t
 # Labels tapped only on the page titled exactly so (CROWN_PREFIXED: whose title starts so) and checked by
 # realm_check (crown labels: crown_check) on both frames.
 DANGER_CHECKED = REALM_LABELS | {PARADISE_TAB} | CROWN_LABELS
+# 「共鸣商店」 (2026-12-10, the orchestrator's narrow exception): only on the page titled exactly 商城, only with its box
+# wholly in the left column's rail (x 0-pages.RESONANCE_SHOP_RIGHT) and inside shop.TAB_TAP_ZONE, and the shared
+# forbidden-word check lets through only the label's own row (pages.resonance_shop_row); any other row holding 共鸣 (or
+# any other forbidden word) within the margin still refuses.
+RESONANCE_LABEL = "共鸣商店"
+# The 共鸣商店 page's survey labels: on the page titled exactly 商城 with 共鸣商店 selected in the left column
+# (shop.tab_state), the label's box where upstream reads it (EXCHANGE_PLACES, with slack), no reward layer, no dialog
+# button on the frame, and as the guard no row holding 澎湃 (the other currency's tab or price) within
+# EXCHANGE_SURGE_CLEAR px of the label's box (the shared forbidden words: the usual margin).
+EXCHANGE_LABELS = {"静谧水滴兑换": [125, 75, 175, 225], "启示水晶": [270, 80, 985, 590]}
+EXCHANGE_SURGE = re.compile("澎湃")
+EXCHANGE_SURGE_CLEAR = 12
 REALM_DANGER = re.compile("挑战|确认|确定|注入|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
 REALM_GUARD = "REALM_DANGER"
 # A row that holds a REALM_DANGER word but is no control: the 活跃能量 refill timer the game 3.0 calendar shows right
@@ -1559,6 +1579,10 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
         return crown_check(recognize, label, target)
     if label in DANGER_CHECKED:
         return realm_check(recognize, label, target)
+    if label == RESONANCE_LABEL:
+        return resonance_check(screen, target)
+    if label in EXCHANGE_LABELS:
+        return exchange_check(screen, image, recognize, label, target)
     if label == PARADISE_LABEL and dig.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
     if node == redeem.OTHER_TAB and not redeem.image_view(screen, recognize):
@@ -1579,6 +1603,48 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     if node == CROWN_AWARD_ICON:
         return crown_icon_check(recognize, target)
     return None, None
+
+
+def resonance_check(screen, target) -> tuple[str | None, str | None]:
+    """The 共鸣商店 label's own rule on one frame: the page titled exactly 商城, the label's whole box in the left rail
+    and inside shop.TAB_TAP_ZONE (as shop.tab_reachable)."""
+    m = _android()
+    if not m.pages.is_exactly(screen, m.pages.RESONANCE_SHOP_TITLE):
+        return "the page is not titled exactly 商城", None
+    box = list(target) if target is not None else None
+    if box is None or len(box) != 4 or box[0] < 0 or box[0] + box[2] > m.pages.RESONANCE_SHOP_RIGHT:
+        return "the label is not wholly in the left column (x 0-130)", None
+    if not m.shop.tab_reachable(box):
+        return "the label is outside the left column's tap zone", None
+    return None, None
+
+
+def exchange_check(screen, image, recognize, label, target) -> tuple[str | None, str | None]:
+    """A 共鸣商店 page survey label on one frame (see EXCHANGE_LABELS)."""
+    m = _android()
+    if not m.pages.is_exactly(screen, m.shop.TITLE):
+        return "the page is not titled exactly 商城", None
+    if image is None or m.shop.tab_state(image, recognize, m.shop.RESONANCE_TAB) != "selected":
+        return "共鸣商店 is not the selected tab of the left column (or the frame is missing)", None
+    if target is None or not _inside(list(target), EXCHANGE_LABELS[label]):
+        return "the label is not where the page shows it", None
+    if m.dig.layer_evidence(recognize):
+        return "a reward layer is read on the frame (or its check could not run)", None
+    rows = frame_rows(recognize)
+    if not rows:
+        return "the whole-frame text check could not run or read nothing", None
+    if any(DIALOG_BUTTON.match(text) for text, _box in rows):
+        return "a dialog's button is read on the frame (a dialog is open)", None
+    x, y, w, h = target
+    clear = [x - EXCHANGE_SURGE_CLEAR, y - EXCHANGE_SURGE_CLEAR, w + 2 * EXCHANGE_SURGE_CLEAR,
+             h + 2 * EXCHANGE_SURGE_CLEAR]
+    if any(EXCHANGE_SURGE.search(text) and _overlap(box, clear) for text, box in rows):
+        return None, "SURGE"
+    return None, None
+
+
+def _overlap(a, b) -> bool:
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
 
 def frame_rows(recognize, boxes: bool = False) -> list | None:
@@ -2675,7 +2741,8 @@ class PageTap:
         # crown labels on a page whose title starts with 奇迹之冠.
         if self.label in CROWN_PREFIXED:
             return pages.is_page(screen, self.title)
-        exact = self.node or self.label in DANGER_CHECKED or self.label == PARADISE_LABEL
+        exact = self.node or self.label in DANGER_CHECKED or self.label in (PARADISE_LABEL, RESONANCE_LABEL) \
+            or self.label in EXCHANGE_LABELS
         return pages.is_exactly(screen, self.title) if exact else pages.is_page(screen, self.title)
 
     def _checked(self, result: dict, screen, image, recognize, target, stage: str) -> dict:
@@ -2687,6 +2754,10 @@ class PageTap:
         if refusal:
             return {**result, "refused": f"on the {stage} frame: {refusal}"}
         tap, around = self._aim(target)
+        if self.label == RESONANCE_LABEL:
+            guard = m.pages._forbidden_near(recognize, around, lambda text, box: m.pages.resonance_shop_row(
+                screen, text, box, around))
+            return {**result, "target": tap, "guard": guard_label(guard) or task_guard}
         near = paradise_forbidden_near if self.label == PARADISE_LABEL else m.pages._forbidden_near
         return {**result, "target": tap, "guard": guard_label(near(recognize, around)) or task_guard}
 
