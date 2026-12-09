@@ -25,7 +25,7 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 import numpy as np  # noqa: E402
 
-from android import account, actions, dig, options, pages, realm, touch_point  # noqa: E402
+from android import account, actions, dig, options, pages, realm, redeem, touch_point  # noqa: E402
 from android.actions import Screen  # noqa: E402
 
 LAYER = ROOT / "resource_android"
@@ -64,6 +64,9 @@ OVERFLOW_ROWS = [("祝福闪光幻境", [92, 27, 162, 29]), ("222/350+", [1090, 
                  ("是否前往消耗?", [549, 356, 167, 29]), ("取消", OV_CANCEL), ("确认", OV_CONFIRM),
                  ("收取奖励消耗：40", [805, 603, 195, 27]), ("挑战", [1000, 647, 70, 36]), ("快速挑战", [707, 648, 127, 34])]
 PAGE_ENERGY = ("227/350+", [1119, 27, 113, 26])
+# The 「恭喜获得」 layer after the commit as the device read it 12-10 01:24 (five rewards, the bottom hint).
+LAYER_ROWS = [("恭喜获得", [569, 165, 137, 40]), ("额外获得", [172, 289, 68, 29]), ("额外获得", [312, 291, 66, 25]),
+              ("6000", [225, 386, 56, 27]), ("点击空白区域继续", [567, 637, 143, 21])]
 
 # The level list's last entry (the option's default), as the device read 祝福闪光幻境 12-10 00:52 (lead 47's survey,
 # .build/l47/sv/lv-*): at the list's end (END_LIST) and scrolled up about 430 px (UP_LIST, a group header across
@@ -185,7 +188,7 @@ class Game:
     def rows(self, where):
         base = {"calendar": CAL_ROWS + [(f"{self.energy}/350", [602, 97, 102, 25])], "hub": HUB_ROWS,
                 "bless": BLESS_ROWS, "dialog": dialog_rows(self.count, self.dialog_energy),
-                "overflow": OVERFLOW_ROWS}.get(where, [])
+                "overflow": OVERFLOW_ROWS, "layer": LAYER_ROWS}.get(where, [])
         if where == "bless" and not self.level:
             base = [r for r in base if r[1] != [684, 139, 200, 38]]
         if where == "bless" and self.mode == "last":
@@ -228,6 +231,9 @@ class Game:
                 else MISS
         if node == actions.QUIT_CANCEL:  # the dialog's 取消 sits where the quit dialog's would
             return result([row("取消", CANCEL)]) if where == "dialog" else MISS
+        if node in (dig.LAYER_TITLE, dig.LAYER_HINT) and where == "layer":  # the layer's title and hint, in place
+            wanted = "恭喜获得" if node == dig.LAYER_TITLE else "点击空白区域继续"
+            return result([row(*r) for r in rows_of(where) if r[0] == wanted])
         if node in (actions.QUIT_TITLE, actions.MODAL_CLOSE, actions.REDEEM_TITLE, actions.DUPLICATE_LOGIN,
                     pages.FORBIDDEN, dig.LAYER_TITLE, dig.LAYER_HINT):
             rows = [r for r in rows_of(where) if node == pages.FORBIDDEN and re.search(pages.FORBIDDEN_WORDS, r[0])]
@@ -236,6 +242,8 @@ class Game:
             return result([row("", DUCK)]) if where == "hud" else MISS
         if node in (actions.BACK_ARROW, actions.BACK_ARROW_LIT):
             return result([row("", BACK)]) if where in TITLES or where == "dialog" else MISS
+        if node == actions.PAGE_TITLE and (override or {}).get("roi"):  # a read of a region (the layer's close point)
+            return result([row(*r) for r in rows_of(where) if inside(r[1], override["roi"])])
         if node == actions.PAGE_TITLE:
             title = TITLES.get(where, realm.BLESS if where in ("dialog", "overflow") else None)
             return result([row(title, [92, 24, 164, 33])]) if title else MISS
@@ -299,7 +307,8 @@ class Game:
                  ("dialog", tuple(touch_point(CANCEL))): ("cancel", "bless"),
                  ("dialog", tuple(realm.MAX_POINT)): ("max", "dialog"),
                  ("dialog", tuple(touch_point(COMMIT))): ("commit", self.after),
-                 ("overflow", tuple(touch_point(OV_CANCEL))): ("ov-cancel", "dialog")}
+                 ("overflow", tuple(touch_point(OV_CANCEL))): ("ov-cancel", "dialog"),
+                 ("layer", tuple(redeem.DISMISS_POINT)): ("close", "bless")}
         if target == BACK and self.where in BACK_TO:
             what, where = "back", BACK_TO[self.where]
         elif (self.where, tuple(target)) in moves:
@@ -1285,6 +1294,65 @@ class LevelTests(unittest.TestCase):
                                             realm.PAGE_ENERGY_AREA))
         self.assertIsNone(realm.area_energy([("229/350+", [842, 92, 148, 33], [])], realm.PAGE_ENERGY_AREA))
         self.assertEqual(realm.area_energy([("229/350+", [842, 92, 148, 33], [])], realm.TRIAL_ENERGY_AREA), (229, 350))
+
+    def injected(self, **kwargs):
+        """The switch on, the last level, the commit answered by the 「恭喜获得」 layer; the page's energy afterwards
+        ``after`` (the dialog read 227: 5 times, 200)."""
+        after = kwargs.pop("after_energy", "27/350+")
+        game = Game(mode="last", after="layer", extra={"bless": [(after, PAGE_ENERGY[1])]},
+                    drop={"bless": ("223/350+",)}, **kwargs)
+        outcome, rt = play(game, spend=True)
+        return game, outcome, rt
+
+    def test_the_layer_after_the_commit_is_closed_the_energy_checked_and_the_run_goes_on(self):
+        game, outcome, rt = self.injected()
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertEqual(game.touches, LAST_TO_DIALOG + ["max", "commit", "close"] + HOME)
+        self.assertEqual(game.where, "hud")
+        self.assertIn("注入了 5 次活跃能量（共 200），活跃能量 227 → 27", rt.logs[-1])
+        self.assertEqual(list(json.loads(record_file(game).read_text(encoding="utf-8"))["pending"]), ["bless"])
+        game.post_stop.assert_not_called()
+        game.device.halt.assert_not_called()
+        game, outcome, rt = self.injected(after_energy="29/350+")  # a refill of two meanwhile
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+
+    def test_energy_not_dropped_by_the_injection_keeps_the_record_stops_and_ends_the_run(self):
+        for energy in ("227/350+", "30/350+", "26/350+"):
+            with self.subTest(energy):
+                game, outcome, rt = self.injected(after_energy=energy)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, LAST_TO_DIALOG + ["max", "commit", "close"])
+                self.assertEqual(list(json.loads(record_file(game).read_text(encoding="utf-8"))["pending"]), ["bless"])
+                self.assertTrue(any("没法确认注入了多少" in reason for reason in stops(rt)), stops(rt))
+                game.post_stop.assert_called_once()
+
+    def test_a_layer_with_text_at_the_close_point_is_never_tapped(self):
+        game = Game(mode="last", after="layer", extra={"layer": [("前往", [570, 690, 60, 24])]})
+        outcome, rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, LAST_TO_DIALOG + ["max", "commit"])
+        game.post_stop.assert_called_once()
+
+    def test_a_layer_whose_close_point_is_not_plain_is_never_tapped(self):
+        game = Game(mode="last", after="layer")
+        screen, frame, recognize = game.frozen("layer")
+        busy = frame.copy()
+        busy[690:720:4, 580:620] = 255  # stripes across the close point: an icon or a button drawn there
+        game.screens = {8: [(screen, busy, recognize)] * 200}
+        outcome, rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, LAST_TO_DIALOG + ["max", "commit"])
+        game.post_stop.assert_called_once()
+
+    def test_the_layer_drawing_in_is_waited_through_and_closed_on_two_whole_frames(self):
+        game = Game(mode="last", after="layer", extra={"bless": [("27/350+", PAGE_ENERGY[1])]},
+                    drop={"bless": ("223/350+",)})
+        whole = game.frozen("layer")
+        half = without(game, "layer", "点击空白区域继续")
+        game.screens = {8: [half, whole, half, whole, whole]}  # after the commit (touch 8)
+        outcome, rt = play(game, spend=True)
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertEqual(game.touches, LAST_TO_DIALOG + ["max", "commit", "close"] + HOME)
 
     def test_label_guard_needs_the_level_on_each_tap_frame(self):
         game = Game(mode="last")

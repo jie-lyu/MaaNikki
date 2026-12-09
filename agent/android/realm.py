@@ -9,15 +9,20 @@ count, cost line and energy read on two frames -> with the switch AndroidRealmSp
 would do is reported (how many times the energy allows, how much energy), then the dialog's 取消 and the back arrows of
 祝福闪光幻境, 幻境挑战 and 奇想日历 to the HUD.
 
-With the switch on (written from upstream's flow, never run on the device): the account told on the HUD at the start;
+With the switch on (written from upstream's flow; run once on the device 12-10 01:23 on 「“理想之城”试炼」: the count
+stepped to 5, one commit, 230 -> 30 energy): the account told on the HUD at the start;
 the dialog's count set to the maximum by one tap on the stepper's right end (>|, MAX_POINT); the count read again on
 two frames must be what the energy allows (energy // cost per time) and the cost line must say so, else 取消 and back,
 nothing spent; then the one committing tap 「注入活跃能量」, decided and confirmed on two frames that both identify the
 dialog with that count (pages.tap_on_layer), guarded like the mail claim (no shared forbidden word and no REALM_DANGER
 row within pages.FORBIDDEN_MARGIN of the button but its own row and the dialog's own cost line in place), the
 per-account record (SpendRecord: one spend per account and game day) written before it, taken back only when the input
-count proves nothing went down, no retry; then the next frames are saved and the task stops by design without going
-back (what follows the commit has never been seen on the phone).
+count proves nothing went down, no retry. What follows the commit: the 「恭喜获得」 layer (device 12-10 01:24) closed at
+redeem.DISMISS_POINT as the mail's (close_layer), the page's energy read lower by what was injected, the record kept
+for the day, the back arrows to the HUD, and the run goes on (after_layer); the 「祝福闪光数量溢出」 dialog (device 12-10
+00:46) left by its 取消 (leave_overflow); anything else: the next frames saved, the task and the run stop there.
+
+The level (the option AndroidRealmLevel, see the level section): the list's last entry by default, or 福鸣之井试炼.
 
 What the phone showed (game 3.0.1, frames of 2026-12-05 21:36 and 2026-12-06 00:30, 1280x720): 奇想日历 reads the
 energy 「192/350」 at [602,97,102,25] (CALENDAR_ENERGY), the refill timer 「13:07:38后全部恢复」 at [601,191,204,27] and the
@@ -145,6 +150,8 @@ MAX_BOX, MAX_SLACK = (781, 335, 36, 31), 6
 MAX_POINT = (798, 350)
 OPEN_WAIT, SETTLE_GAP = 6.0, 1.0
 AFTER_COMMIT_GAPS = (0, 1.5, 1.5)
+LAYER = "layer"  # watch_after: the 「恭喜获得」 layer after the commit
+INJECT_REFILL = 2  # the page's energy after the layer may be this much above (energy - injected): a refill meanwhile
 SPEND_KEY = "bless"
 # No commit within SPEND_MARGIN of the game's daily reset (account_state.game_day, 04:00 at UTC+8): the record is kept
 # per game day, and a record marked before the reset and a tap sent after it would let the next day's run spend again
@@ -1174,7 +1181,7 @@ def keep_after(rt) -> int:
         _screen, frame, _recognize = pages.screen_now(rt)
         if frame is None:
             break
-        reference = rt.diagnostic(f"android_realm_after_commit_{index}", "点了「注入活跃能量」之后的画面（还没见过，没有再点）",
+        reference = rt.diagnostic(f"android_realm_after_commit_{index}", "点了「注入活跃能量」之后认不出的画面（不是奖励层也不是溢出框，没有再点）",
                                   image=frame)
         saved += isinstance(reference, dict) and reference.get("image_status") == "saved"
     return saved
@@ -1201,8 +1208,11 @@ def _overflow_drawing(screen, recognize) -> bool:
 
 def watch_after(rt):
     """After the commit: fresh frames within OPEN_WAIT while the 「试炼奖励」 dialog still shows (whole or not read
-    whole yet) or the overflow dialog's title draws in; the overflow dialog recognised (overflow_dialog): that
-    Overflow; anything else, or the time out: None (the frames after the commit are then kept as before)."""
+    whole yet), the overflow dialog's title draws in or the 「恭喜获得」 layer's texts are read but not the whole layer
+    (drawing in); the overflow dialog recognised (overflow_dialog): that Overflow; the layer recognised whole
+    (mailbox.is_claim_layer): LAYER; anything else, or the time out: None (the frames after the commit are then kept
+    as before)."""
+    from android import mailbox
     start = time.monotonic()
     while not rt.stopped:
         screen, frame, recognize = pages.screen_now(rt)
@@ -1212,13 +1222,59 @@ def watch_after(rt):
             found = overflow_dialog(screen, recognize)
             if found is not None:
                 return found
+            if mailbox.is_claim_layer(screen, recognize):
+                return LAYER
             if time.monotonic() - start >= OPEN_WAIT or not (
                     trial_dialog(screen, recognize) is not None or trial_partial(screen, recognize)
-                    or _overflow_drawing(screen, recognize)):
+                    or _overflow_drawing(screen, recognize)
+                    or (screen is not None and screen.kind == "unknown" and _layer(recognize))):
                 return None
         if not rt.pause(.3):
             return None
     return None
+
+
+def close_layer(rt, told) -> bool:
+    """The 「恭喜获得」 layer after the commit (device 12-10 01:24: five 「额外获得」 rewards and 「点击空白区域继续」),
+    closed with one tap at redeem.DISMISS_POINT as the mail claim closes it: both tap frames show the whole layer
+    (mailbox.is_claim_layer), nothing read around the point (mailbox.blank_at_point), its pixels plain
+    (mailbox.point_plain), no input strip, the account told at the start still holding; never sent twice. A refusing
+    tap frame that is an unknown screen with the layer's texts read (whole or not: drawing in, its first frame's point
+    not plain yet, a text flickering), the account still holding, is read again on fresh frames within OPEN_WAIT; any
+    other screen stops at once."""
+    from android import mailbox, redeem
+
+    def accept(screen, recognize):
+        return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and told.valid(rt)
+
+    def unsettled(screen, _frame, recognize):
+        return screen.kind == "unknown" and _layer(recognize) and told.valid(rt)
+    return pages.until_settled(rt, lambda: pages.tap_on_layer(
+        rt, "注入活跃能量之后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+        verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame)), unsettled, OPEN_WAIT)
+
+
+def after_layer(rt, told, trial, times, level):
+    """After the commit the layer showed: closed (close_layer), then the 祝福闪光幻境 page with ``level`` (the layer
+    fading out waited through); the page's energy read the same on two frames must have dropped by what was injected
+    (``times`` x the cost per time; up to INJECT_REFILL more for a refill), else Stop (the record kept); then the back
+    arrows to the HUD. ``(before, after)`` energies when the HUD is reached, None when the run stopped."""
+    if not close_layer(rt, told) or rt.stopped:
+        return None
+    if wait(rt, "关掉奖励层", lambda s, f, r: _bless_page(s, f, r, level),
+            lambda s, f, r: (s is not None and s.kind == "unknown" and _layer(r))
+            or (pages.is_exactly(s, BLESS) and not _layer(r))) is None or rt.stopped:
+        return None
+    read = settled(rt, "祝福闪光幻境上的活跃能量", lambda s, f, r: page_energy(r) if _bless_page(s, f, r, level) else None)
+    if read is None or rt.stopped:
+        return None
+    before, after, spent = trial.energy[0], read[0][0], times * trial.per
+    if not before - spent <= after <= before - spent + INJECT_REFILL:
+        raise Stop(f"注入之后祝福闪光幻境上的活跃能量是 {after}，不是 {before} 减去 {spent}，没法确认注入了多少；"
+                   f"今天的注入记录留着，停在祝福闪光幻境上，请在游戏里看一下", [read[1]])
+    if not back_home(rt) or rt.stopped:
+        return None
+    return before, after
 
 
 def leave_overflow(rt, record, energy, found, level):
@@ -1273,7 +1329,8 @@ def back_home(rt) -> bool:
 
 
 def spend(rt, told, trial, frame, level) -> bool:
-    """The switch on: Max, the count read again, the record, the one commit, the frames after it; stops by design."""
+    """The switch on: Max, the count read again, the record, the one commit; then the layer (after_layer: True when
+    the HUD is reached), the overflow (leave_overflow) or anything else (the frames kept, the run ended)."""
     per, energy = trial.per, trial.energy[0]
     times = energy // per
     record = SpendRecord(data_root(), told)
@@ -1322,6 +1379,14 @@ def spend(rt, told, trial, frame, level) -> bool:
         found = watch_after(rt)
         if rt.stopped:
             return False
+        if found == LAYER:
+            done = after_layer(rt, told, trial, times, level)
+            if done is None or rt.stopped:
+                return False
+            home = True
+            rt.log(f"{NAME}：在关卡「{level.name}」注入了 {times} 次活跃能量（共 {times * per}），活跃能量 {done[0]} → {done[1]}；"
+                   f"关掉了「恭喜获得」奖励层，回到了大世界。")
+            return True
         if found is not None:
             left = leave_overflow(rt, record, trial.energy, found, level)
             if left is None or rt.stopped:
@@ -1335,9 +1400,9 @@ def spend(rt, told, trial, frame, level) -> bool:
         saved = keep_after(rt)
         if rt.stopped:
             return False
-        rt.log(f"{NAME}：已点了一次「注入活跃能量」（{times} 次，共 {times * per} 活跃能量）。之后的画面在安卓上还没见过，这一版点完就停下，"
-               f"不再点别的，也不返回；{'之后的画面已保存' if saved else '之后的画面没能保存'}。这一轮后面的任务也不再开始"
-               f"（游戏停在没见过的画面上）。请在游戏里看一下。本项未完成。")
+        rt.log(f"{NAME}：已点了一次「注入活跃能量」（{times} 次，共 {times * per} 活跃能量）。之后出现的不是认得的奖励层或溢出框，"
+               f"停在这里，不再点别的，也不返回；{'之后的画面已保存' if saved else '之后的画面没能保存'}。这一轮后面的任务也不再开始"
+               f"（游戏停在认不出的画面上）。请在游戏里看一下。本项未完成。")
         return False
     finally:
         if not home:
