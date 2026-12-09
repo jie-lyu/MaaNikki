@@ -58,7 +58,10 @@ BLESS_HARD = "MaaNikki_Android_BlessHard"  # 「困难」
 BLESS_HARD_SELECTED = "MaaNikki_Android_BlessHardSelected"
 BLESS_QUICK = "MaaNikki_Android_BlessQuick"  # 「快速挑战」
 TRIAL_COUNT = "MaaNikki_Android_TrialCount"  # the stepper's count
-TRIAL_ENERGY = "MaaNikki_Android_TrialEnergy"  # 「227/350+」 in the dialog
+TRIAL_ENERGY = "MaaNikki_Android_TrialEnergy"  # 「227/350+」 in the dialog (its roi: TRIAL_ENERGY_AREA)
+# The dialog's energy is read from the frame's rows centred in the node's roi (area_energy): on the device 12-10 01:19
+# the node's own OCR over that roi read nothing on two frames whose whole-frame rows read 「229/350+」 at [842,92,148,33].
+TRIAL_ENERGY_AREA = (824, 80, 190, 56)
 TRIAL_MAX = "MaaNikki_Android_TrialMax"  # the stepper's >|, by its pixels (trial_max.png)
 NODES = (CALENDAR_ENERGY, CALENDAR_CARD, HUB_BLESS, BLESS_LEVEL, BLESS_HARD, BLESS_HARD_SELECTED, BLESS_QUICK,
          TRIAL_COUNT, TRIAL_ENERGY, TRIAL_MAX)
@@ -67,7 +70,7 @@ LEVEL = "福鸣之井试炼"
 LEVEL_PLACE = (660, 125, 250, 65)  # BLESS_LEVEL's roi: where the selected level's heading reads (selected_level)
 LEVEL_NAME = "福鸣之井"  # a heading holding it is this level read with a particle beside it, never another level
 LEVEL_STOP = f"祝福闪光幻境上选中的不是「{LEVEL}」（选别的关卡还没做），没有点"
-ENERGY_TEXT = re.compile(r"^(\d{1,4})[/／](\d{2,4})\+?$")
+ENERGY_TEXT = re.compile(r"^(\d{1,4})[/／](\d{2,4})[+十]?$")  # the dialog's 「+」 read once as 「十」 (device 12-10)
 MIN_ENERGY = 40  # upstream Gameplay.MIN_ENERGY["bless"]
 
 # Every row read on the frame minus the UID corner (x < 260, y > 660; the probe's ocr_rects): the part above it and the
@@ -361,7 +364,7 @@ def trial_dialog(screen, recognize):
     times = [TRIAL_TIMES.match(row[0]) for row in rows
              if TRIAL_TIMES.match(row[0]) and all(_at(box, TRIAL_TIMES_PLACE, TRIAL_TOLERANCE) for box in row[2])]
     times_left = (int(times[0].group(1)), int(times[0].group(2))) if len(times) == 1 else None
-    return Trial(cancel[1], found[TRIAL_COMMIT][1], count, cost, times_line, node_energy(recognize, TRIAL_ENERGY),
+    return Trial(cancel[1], found[TRIAL_COMMIT][1], count, cost, times_line, area_energy(rows, TRIAL_ENERGY_AREA),
                  times_left)
 
 
@@ -1179,10 +1182,16 @@ def keep_after(rt) -> int:
 
 def page_energy(recognize):
     """The page's own energy (PAGE_ENERGY_AREA) as ``(energy, cap)``, or None (not read exactly once there)."""
-    x, y, w, h = PAGE_ENERGY_AREA
-    found = [read_energy(text) for text, box, _every in frame_rows(recognize) or []
-             if x <= box[0] + box[2] / 2 < x + w and y <= box[1] + box[3] / 2 < y + h and ENERGY_TEXT.match(text)]
-    return found[0] if len(found) == 1 and found[0] is not None else None
+    return area_energy(frame_rows(recognize) or [], PAGE_ENERGY_AREA)
+
+
+def area_energy(rows, area):
+    """``(energy, cap)`` of the one ENERGY_TEXT row centred inside ``area`` among ``rows`` (frame_rows), else None
+    (none, or several that differ: the same value read twice, as 「229/350+」 and 「229/350十」, counts once)."""
+    x, y, w, h = area
+    found = {read_energy(text) for text, box, _every in rows
+             if x <= box[0] + box[2] / 2 < x + w and y <= box[1] + box[3] / 2 < y + h and ENERGY_TEXT.match(text)}
+    return found.pop() if len(found) == 1 and None not in found else None
 
 
 def _overflow_drawing(screen, recognize) -> bool:

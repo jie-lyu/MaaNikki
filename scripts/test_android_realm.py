@@ -1272,6 +1272,20 @@ class LevelTests(unittest.TestCase):
         self.assertFalse(outcome)
         self.assertEqual(game.touches, LAST_TO_DIALOG + ["cancel"])
 
+    def test_the_dialog_energy_is_read_from_the_rows_when_the_node_reads_nothing(self):
+        # device 12-10 01:19: TRIAL_ENERGY's own OCR read nothing while the whole-frame rows read 「229/350+」
+        game = Game(mode="last", hits={realm.TRIAL_ENERGY: ()})
+        outcome, rt = play(game)
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertIn("活跃能量 227/350", rt.logs[-1])
+        self.assertEqual(realm.area_energy([("229/350+", [1118, 27, 114, 26], [[1118, 27, 114, 26]]),
+                                            ("229/350十", [1114, 26, 118, 29], [[1114, 26, 118, 29]])],
+                                           realm.PAGE_ENERGY_AREA), (229, 350))
+        self.assertIsNone(realm.area_energy([("229/350+", [1118, 27, 114, 26], []), ("228/350", [1114, 26, 118, 29], [])],
+                                            realm.PAGE_ENERGY_AREA))
+        self.assertIsNone(realm.area_energy([("229/350+", [842, 92, 148, 33], [])], realm.PAGE_ENERGY_AREA))
+        self.assertEqual(realm.area_energy([("229/350+", [842, 92, 148, 33], [])], realm.TRIAL_ENERGY_AREA), (229, 350))
+
     def test_label_guard_needs_the_level_on_each_tap_frame(self):
         game = Game(mode="last")
         screen, frame, recognize = game.snapshot("bless")
