@@ -1,7 +1,9 @@
 """Dev-only partial walk of one 星海 crystal route (walking lead 44; the orchestrator's decision 4 of 2026-12-08, the
 first real float): MaaNikki_AndroidCrystalRoute --option walk=N:M walks route N's points 0..M (upstream's route data,
 android.move.route_goals, cut after point M) with the walker's own rules, then only captures frames. No bell, no map,
-no markers, no teleport, nothing recorded per account.
+no markers, no teleport, nothing recorded per account. walk=N:K-M (lead 46, verifying a route a stretch at a time
+from where the last stretch ended): points K..M, the first trusted fix within MID_START_RADIUS of point K; point K
+must be a plain point (no jump, no float: the walk does not know the way into it).
 
 The start: wherever the character stands; the walker's first trusted fix must lie within the route's start radius of
 point 0 (otherwise nothing is sent), so the caller puts the character there first (route 2: 无界枢纽). The cut route
@@ -22,31 +24,37 @@ from android.teleport import announce, say, stopping
 ROUTES = range(1, 9)  # xinghai_crystal_1 .. _8
 CAPTURES = 4
 AFTER_GAP_S = 0.5
-_SPEC = re.compile(r"^\s*(\d{1,2})\s*:\s*(\d{1,3})\s*$")
+MID_START_RADIUS = 3.0  # walk=N:K-M with K > 0: the character must already stand at point K
+_SPEC = re.compile(r"^\s*(\d{1,2})\s*:\s*(?:(\d{1,3})\s*-\s*)?(\d{1,3})\s*$")
 
 
-def parse(value) -> tuple[int, int]:
-    """``(route, last)`` from "N:M"; ValueError (Chinese) unless N is a crystal route and M at least 1."""
+def parse(value) -> tuple[int, int, int]:
+    """``(route, first, last)`` from "N:M" (first 0) or "N:K-M"; ValueError (Chinese) unless N is a crystal route,
+    M at least 1 and K under M."""
     match = _SPEC.match(str(value or ""))
     if not match:
-        raise ValueError("walk 的格式是 路线号:最后一个点（例如 2:12）")
-    route, last = int(match.group(1)), int(match.group(2))
+        raise ValueError("walk 的格式是 路线号:最后一个点 或 路线号:第一个点-最后一个点（例如 2:12、2:12-16）")
+    route, first, last = int(match.group(1)), int(match.group(2) or 0), int(match.group(3))
     if route not in ROUTES:
         raise ValueError(f"walk 的路线号 {route} 不是 1–8")
     if last < 1:
         raise ValueError("walk 的最后一个点至少是 1")
-    return route, last
+    if first >= last:
+        raise ValueError("walk 的第一个点要小于最后一个点")
+    return route, first, last
 
 
-def goals_for(route, last):
-    """The route's goals 0..``last``; ValueError when the route has no point ``last``; the float plan's refusal
-    (NavigationError) when a float point of the cut does not fit."""
+def goals_for(route, last, first=0):
+    """The route's goals ``first``..``last``; ValueError when the route has no point ``last`` or point ``first`` is
+    a jump or float point; the float plan's refusal (NavigationError) when a float point of the cut does not fit."""
     from navigation.models import NavigationError
     from android.move import float_plan, route_goals
     goals = route_goals(route)
     if last >= len(goals):
         raise ValueError(f"walk 的最后一个点 {last} 超出路线（共 {len(goals)} 个点，从 0 数）")
-    goals = goals[:last + 1]
+    if goals[first].jump:
+        raise ValueError(f"walk 的第一个点 {first} 是跳跃或漂浮的点，不能从那里开始")
+    goals = goals[first:last + 1]
     refusal = float_plan(goals)
     if refusal:
         raise NavigationError(refusal)
@@ -58,25 +66,26 @@ def run(rt, value) -> bool:
     from navigation.models import NavigationError, load_route
     from android.paths import RESOURCE_ROOT, android_output_dir
     try:
-        number, last = parse(value)
+        number, first_index, last = parse(value)
         route = load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{number}")
         if route is None or route.map_id != "starsea":
             raise NavigationError(f"读不出 {number} 号星光结晶路线，没有开始。")
-        goals = goals_for(route, last)
+        goals = goals_for(route, last, first_index)
     except (ValueError, NavigationError) as error:
         rt.log(f"结晶路线分段走（开发用）：{error}，没有执行。")
         return False
-    say(rt, f"结晶路线分段走（开发用）：{number} 号路线第 0–{last} 个点，走完只截图；不按铃、不开地图、不传送。")
+    say(rt, f"结晶路线分段走（开发用）：{number} 号路线第 {first_index}–{last} 个点，走完只截图；不按铃、不开地图、不传送。")
     from android.minimap import MinimapReader
     from android.move import Walker
     from android.walk_probe import DiagnosticIo
     folder = android_output_dir("android_route", datetime.now().strftime("%Y%m%d-%H%M%S"))
     io = DiagnosticIo(rt, folder)
     first = goals[0]
-    io.record("start", {"route": route.id, "last": last, "points": len(goals), "start_radius": route.start_radius,
-                        "timeout": route.timeout}, None)
+    start_radius = route.start_radius if first_index == 0 else MID_START_RADIUS
+    io.record("start", {"route": route.id, "first": first_index, "last": last, "points": len(goals),
+                        "start_radius": start_radius, "timeout": route.timeout}, None)
     walker = Walker(io, MinimapReader(route.map_id), allow_jump=True, allow_float=True, map_id=route.map_id)
-    result = walker.walk(goals, (first.x, first.y), route.timeout, start_radius=route.start_radius)
+    result = walker.walk(goals, (first.x, first.y), route.timeout, start_radius=start_radius)
     io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
                          "attempted": result.attempted, "confirmed": result.confirmed}, None)
     if stopping(rt):
@@ -85,7 +94,7 @@ def run(rt, value) -> bool:
     if stopping(rt):
         return False
     where = "" if result.position is None else f"，最后位置 ({result.position[0]:.1f}, {result.position[1]:.1f})"
-    announce(rt, f"{number} 号路线第 0–{last} 个点：{result.message}（发出 {result.attempted} 步，完成 "
+    announce(rt, f"{number} 号路线第 {first_index}–{last} 个点：{result.message}（发出 {result.attempted} 步，完成 "
                  f"{result.confirmed} 步{where}；之后截图 {captured} 张）")
     return bool(result.ok)
 

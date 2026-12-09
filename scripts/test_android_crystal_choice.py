@@ -509,9 +509,11 @@ class CrystalWalkTests(unittest.TestCase):
 
     def test_the_spec_is_a_route_and_a_last_point(self):
         from android import crystal_walk as cw
-        self.assertEqual(cw.parse("2:12"), (2, 12))
-        self.assertEqual(cw.parse(" 2 : 12 "), (2, 12))
-        for bad in ("2", "0:3", "9:3", "2:0", "x:1", "2:12:1", "", None, "-2:3"):
+        self.assertEqual(cw.parse("2:12"), (2, 0, 12))
+        self.assertEqual(cw.parse(" 2 : 12 "), (2, 0, 12))
+        self.assertEqual(cw.parse("2:12-16"), (2, 12, 16))  # lead 46: from point K
+        self.assertEqual(cw.parse("2: 13 - 16"), (2, 13, 16))
+        for bad in ("2", "0:3", "9:3", "2:0", "x:1", "2:12:1", "", None, "-2:3", "2:16-12", "2:12-12", "2:-3"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 cw.parse(bad)
 
@@ -528,6 +530,12 @@ class CrystalWalkTests(unittest.TestCase):
             cw.goals_for(route, len(route.points))
         with self.assertRaises(NavigationError):  # route 1's point 37: a 15.58 u float, beyond the 3.0 s bound
             cw.goals_for(load_route(RESOURCE, "xinghai_crystal_1"), 37)
+        # from point K: points K..M; never from a jump or float point
+        goals = cw.goals_for(route, 21, 13)
+        self.assertEqual((len(goals), goals[0].x, goals[0].y), (9, 805.5, 1072.5))
+        for first in (12, 3):
+            with self.subTest(first=first), self.assertRaises(ValueError):
+                cw.goals_for(route, 21, first)
 
     def run_walk(self, value, outcome="arrived"):
         from android import crystal_walk as cw
@@ -566,8 +574,18 @@ class CrystalWalkTests(unittest.TestCase):
         self.assertIn("截图 4 张", shown[-1])
         self.assertFalse(self.run_walk("2:12", outcome="stopped")[0])
 
+    def test_a_walk_from_point_k_starts_there_with_the_mid_route_radius(self):
+        from android import crystal_walk as cw
+        ok, made, logs, shown = self.run_walk("2:13-21")
+        self.assertTrue(ok)
+        options = made[0]
+        self.assertEqual(len(options["goals"]), 9)
+        self.assertEqual(options["hint"], (805.5, 1072.5))
+        self.assertEqual(options["start_radius"], cw.MID_START_RADIUS)
+        self.assertIn("第 13–21 个点", shown[-1])
+
     def test_a_refused_cut_constructs_no_walker(self):
-        for value in ("1:40", "2:99", "2:x"):
+        for value in ("1:40", "2:99", "2:x", "2:12-16"):
             with self.subTest(value=value):
                 ok, made, logs, shown = self.run_walk(value)
                 self.assertFalse(ok)
