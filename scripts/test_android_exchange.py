@@ -370,6 +370,20 @@ class WayInTests(unittest.TestCase):
 
 
 class QuietPageTests(unittest.TestCase):
+    def setUp(self):  # the swipe code runs with a bound above upstream's 0 (test_by_default_the_list_is_not_swiped)
+        bound = patch.object(exchange, "MAX_GRID_SWIPES", 4)
+        bound.start()
+        self.addCleanup(bound.stop)
+
+    def test_by_default_the_list_is_not_swiped_and_an_unseen_crystal_is_reported_as_not_seen(self):
+        with patch.object(exchange, "MAX_GRID_SWIPES", 0):
+            game = ResonanceGame()
+            ok, rt = play(game)
+        self.assertTrue(ok, rt.logs)
+        self.assertEqual(game.grid_swipes, 0)
+        self.assertIn("每月五抽兑换：这一页没有看到「启示水晶」，没有兑换。", rt.logs)
+        self.assertTrue(any("「共鸣水晶」本月还能兑换 5 个" in line for line in rt.logs), rt.logs)
+
     def test_switch_off_reads_both_crystals_swiping_the_list_and_leaves(self):
         game = ResonanceGame()
         ok, rt = play(game)

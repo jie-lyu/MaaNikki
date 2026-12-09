@@ -38,8 +38,8 @@ whole with the card's name, limit, price and 静谧水滴 icon as on the card an
 follows the 确认 (device 04:12:53): the 「恭喜获得」 layer, closed by one guarded tap on its blank space (after_confirm, as
 the weekly gifts close it), then the list with the card 已售罄 0/5: the record cleared, the scan goes on and the way back
 follows. Anything else after the 确认 keeps the record and stops, its frames saved, no later task starting. Upstream
-does not scroll for the crystals: a card not seen within MAX_GRID_SWIPES strokes is reported as not seen on this page
-(never as exchanged). With the switch off nothing is opened.
+does not scroll for the crystals (MAX_GRID_SWIPES 0): a card not seen on the first screen is reported as not seen on
+this page (never as exchanged). With the switch off nothing is opened.
 """
 from __future__ import annotations
 
@@ -93,9 +93,10 @@ QUIET_EDGE_ROWS, QUIET_EDGE_MAX = (200, 230, 258), 158
 # x 1170-1215, y 110-590), GRID_STROKE px up over GRID_SWIPE_MS.
 GRID_SWIPE_X, GRID_SWIPE_YS, GRID_STROKE, GRID_SWIPE_MS = 1192, (560, 540, 520, 580), 230, 1000
 STRIP_HALF, STRIP_STD, STRIP_V, STRIP_TEXT_CLEAR = (12, 10), 8, 200, 12
-# Upstream does not scroll the list for the crystals (its LIST_ROI is the first screen): a few strokes (about two
-# screenfuls) at most; 14 strokes did not reach the list's end on 2026-12-10 03:48.
-MAX_GRID_SWIPES = 4
+# Upstream does not scroll the list for the crystals (its LIST_ROI is the first screen), and neither does this task:
+# 14 strokes did not reach the list's end on 2026-12-10 03:48, and on 04:20 a second stroke flung the list several
+# rows on and did not settle within WAIT_S. grid_swipe stays (the tests run it with a bound above 0).
+MAX_GRID_SWIPES = 0
 MIN_PRICES = 2
 PRICE_MIN_H = 18  # a price's digits are 24-27 px tall on the survey frames; a cut 「1」 of a limit 14
 WAIT_S = 6.0
