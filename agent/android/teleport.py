@@ -104,6 +104,20 @@ LOCATE_SUPPRESS = 160  # world px around the best match left out when looking fo
 # device (2026-12-05 22:18, 星海 at the maximum zoom after the first drag toward 无界枢纽, a view mostly of open sea):
 # best 0.79-0.83, the runner-up 0.78-0.81 some 900 world px away; the sea half fit the map to a residual of ~1.
 LOCATE_PRIOR_MIN = 0.75
+# A view by the world map's edge (risk 495): the map opens centred on the character, and north of 无界枢纽 most of the
+# view is land the world map has no data for (on the device, 2026-12-10 01:37 and 01:38, the character at (830.9,
+# 936.0) by the minimap: 48 % of LOCATE_ROI on terrain at the true pose, so LOCATE_COVER left that pose out and the
+# best match fell 60 px away at 0.427, runner-up 0.406). When the whole-map match is not trusted, it is taken again
+# counting poses with at least EDGE_COVER of the patch on terrain; its best is an edge pose (Pose.edge) when it scores
+# at least EDGE_MIN and leads the runner-up by EDGE_MARGIN (on those frames: 0.624 at (831.5, 937.4), 1.5 px from the
+# minimap's position, runner-up 0.406). The smaller patch asks a larger lead than LOCATE_MARGIN. An edge pose is
+# followed into later frames (the drag's frames, the view after it) with the same cover and EDGE_PRIOR_MIN in place
+# of LOCATE_PRIOR_MIN. A wrong one cannot teleport anywhere: the drag needs blank terrain at both ends on its
+# residual, and the point's panel must read the point's name before 传送.
+EDGE_COVER = 0.45
+EDGE_MIN = 0.58
+EDGE_MARGIN = 0.18
+EDGE_PRIOR_MIN = 0.55
 # ---- blank terrain: the frame against the world map rendered at the located pose ----
 FIT_ZONE = (260, 130, 940, 470)  # where the brightness fit is taken (x0, y0, x1, y1): no fixed control, no panel
 RESIDUAL_BLUR = 9
@@ -212,17 +226,28 @@ class Pose:
     score: float
     second: float
     scale: float = MAX_ZOOM_SCALE
+    edge: bool = False  # located with EDGE_COVER (a view by the world map's edge, EDGE_COVER's note)
 
     @property
     def trusted(self) -> bool:
+        if self.edge:
+            return self.score >= EDGE_MIN and self.score - self.second >= EDGE_MARGIN
         return self.score >= LOCATE_MIN and self.score - self.second >= LOCATE_MARGIN
+
+    @property
+    def cover(self) -> float:
+        return EDGE_COVER if self.edge else LOCATE_COVER
+
+    @property
+    def prior_min(self) -> float:
+        return EDGE_PRIOR_MIN if self.edge else LOCATE_PRIOR_MIN
 
     def to_screen(self, x, y):
         return 640 + (x - self.x) / self.scale, 360 + (y - self.y) / self.scale
 
     def log(self) -> dict:
         return {"x": round(self.x, 1), "y": round(self.y, 1), "score": round(self.score, 3),
-                "second": round(self.second, 3)}
+                "second": round(self.second, 3), **({"edge": True} if self.edge else {})}
 
 
 def _resource():
@@ -271,9 +296,9 @@ class WorldMap:
                           interpolation=cv2.INTER_AREA).astype(np.float32)
 
     @staticmethod
-    def _masked_rates(world, valid, world2, patch):
+    def _masked_rates(world, valid, world2, patch, cover=LOCATE_COVER):
         """TM_CCOEFF_NORMED of ``patch`` over ``world`` counting only the pixels where ``valid`` (the world map has
-        terrain there); -1 where fewer than LOCATE_COVER of the patch lie on terrain or nothing varies."""
+        terrain there); -1 where fewer than ``cover`` of the patch lie on terrain or nothing varies."""
         ones = np.ones_like(patch)
         n = cv2.matchTemplate(valid, ones, cv2.TM_CCORR)
         sp = cv2.matchTemplate(valid, patch, cv2.TM_CCORR)
@@ -284,29 +309,40 @@ class WorldMap:
         safe = np.maximum(n, 1.0)
         var_p, var_w = sp2 - sp * sp / safe, sw2 - sw * sw / safe
         rates = (spw - sp * sw / safe) / np.sqrt(np.maximum(var_p, 1e-6) * np.maximum(var_w, 1e-6))
-        rates[(n < LOCATE_COVER * patch.size) | (var_p <= 1.0) | (var_w <= 1.0)] = -1.0
+        rates[(n < cover * patch.size) | (var_p <= 1.0) | (var_w <= 1.0)] = -1.0
         return np.nan_to_num(rates, nan=-1, posinf=-1, neginf=-1)
 
     def locate(self, frame, scale: float = MAX_ZOOM_SCALE, roi=LOCATE_ROI) -> Pose:
         """The pose of a map frame: LOCATE_ROI scaled to world px and matched on the world map's terrain only
         (masked TM_CCOEFF_NORMED, _masked_rates), with the best score more than LOCATE_SUPPRESS world px away as
-        ``second``."""
+        ``second``. When that is not trusted, the match taken again with EDGE_COVER: its best when the first left that
+        place out (under LOCATE_COVER on terrain) and it is trusted as an edge pose (EDGE_COVER's note), else the
+        first."""
         x0, y0, _w, _h = roi
         left, top, world, valid, world2 = self._prepared()
         patch = self._patch(frame, scale, roi)
         if patch.shape[0] > world.shape[0] or patch.shape[1] > world.shape[1]:
             return Pose(0.0, 0.0, -1.0, -1.0, scale)
-        rates = self._masked_rates(world, valid, world2, patch)
-        _, score, _, (lx, ly) = cv2.minMaxLoc(rates)
-        rest = rates.copy()
-        cv2.circle(rest, (lx, ly), LOCATE_SUPPRESS, -1.0, -1)
-        second = float(rest.max())
-        return Pose(left + lx + (640 - x0) * scale, top + ly + (360 - y0) * scale, float(score), second, scale)
+        first = None
+        for edge in (False, True):
+            rates = self._masked_rates(world, valid, world2, patch, EDGE_COVER if edge else LOCATE_COVER)
+            _, score, _, (lx, ly) = cv2.minMaxLoc(rates)
+            rest = rates.copy()
+            cv2.circle(rest, (lx, ly), LOCATE_SUPPRESS, -1.0, -1)
+            found = Pose(left + lx + (640 - x0) * scale, top + ly + (360 - y0) * scale, float(score),
+                         float(rest.max()), scale, edge)
+            if not edge:
+                if found.trusted:
+                    return found
+                first, first_rates = found, rates
+            elif first_rates[ly, lx] == -1.0 and found.trusted:
+                return found
+        return first
 
     def locate_near(self, frame, near: Pose, radius: float) -> Pose:
         """The best match of ``frame``'s LOCATE_ROI (at ``near``'s scale, masked as locate) within ``radius`` world
         px of ``near`` (the run's own predicted view), its score; ``second`` -1 (no runner-up is looked for). A window
-        reaching past the terrain box scores -1."""
+        reaching past the terrain box scores -1. An edge ``near`` is matched with its cover and gives an edge pose."""
         x0, y0, _w, _h = LOCATE_ROI
         scale = near.scale
         left0, top0, world, valid, world2 = self._prepared()
@@ -317,12 +353,12 @@ class WorldMap:
         left, top = int(round(tx)) - r, int(round(ty)) - r
         right, bottom = left + 2 * r + patch.shape[1], top + 2 * r + patch.shape[0]
         if left < 0 or top < 0 or right > world.shape[1] or bottom > world.shape[0]:
-            return Pose(near.x, near.y, -1.0, -1.0, scale)
+            return Pose(near.x, near.y, -1.0, -1.0, scale, near.edge)
         rates = self._masked_rates(world[top:bottom, left:right], valid[top:bottom, left:right],
-                                   world2[top:bottom, left:right], patch)
+                                   world2[top:bottom, left:right], patch, near.cover)
         _, score, _, (lx, ly) = cv2.minMaxLoc(rates)
         return Pose(left0 + left + lx + (640 - x0) * scale, top0 + top + ly + (360 - y0) * scale, float(score), -1.0,
-                    scale)
+                    scale, near.edge)
 
     def rendered(self, pose: Pose):
         """The world map drawn into screen space at ``pose`` (float32, 0 where the world map has no data)."""
@@ -354,8 +390,8 @@ class WorldMap:
 
 def agrees(pose: Pose, expected: Pose) -> bool:
     """``pose`` (a whole-map best match) lies where ``expected`` predicts, within DRAG_TOLERANCE screen px, with a
-    score of at least LOCATE_PRIOR_MIN (LOCATE_PRIOR_MIN's note)."""
-    return pose.score >= LOCATE_PRIOR_MIN \
+    score of at least LOCATE_PRIOR_MIN (LOCATE_PRIOR_MIN's note; EDGE_PRIOR_MIN when either is an edge pose)."""
+    return pose.score >= (EDGE_PRIOR_MIN if pose.edge or expected.edge else LOCATE_PRIOR_MIN) \
         and math.hypot(pose.x - expected.x, pose.y - expected.y) / expected.scale <= DRAG_TOLERANCE
 
 
@@ -875,7 +911,7 @@ class Teleport:
             return pose
         if expected is not None:
             near = self.world.locate_near(frame, expected, DRAG_TOLERANCE * expected.scale)
-            if near.score >= LOCATE_PRIOR_MIN:
+            if near.score >= expected.prior_min:
                 return near  # the predicted view, matched in its window (the whole-map best fell on a look-alike)
         raise Stop(f"{what}时认不出大地图显示的是哪里", [frame])
 
@@ -889,7 +925,7 @@ class Teleport:
         if cache is not None and cache[0] == key:
             return cache[1]
         near = self.world.locate_near(frame, pose, DRAG_TOLERANCE * pose.scale)
-        found = near if near.score >= LOCATE_PRIOR_MIN \
+        found = near if near.score >= pose.prior_min \
             and math.hypot(near.x - pose.x, near.y - pose.y) / pose.scale <= POSE_TOLERANCE else None
         self._views = (key, found, frame)  # the frame kept so its id is not reused while cached
         return found
@@ -1301,8 +1337,7 @@ class Teleport:
             if moved is None:
                 return None
             moves = ((end[0] - begin[0]) * DRAG_GAIN, (end[1] - begin[1]) * DRAG_GAIN)
-            expected = Pose(pose.x - moves[0] * pose.scale, pose.y - moves[1] * pose.scale, pose.score, pose.second,
-                            pose.scale)
+            expected = replace(pose, x=pose.x - moves[0] * pose.scale, y=pose.y - moves[1] * pose.scale)
             after = self.located(moved[2], "拖动地图", expected)
             # A view trusted on its own (its margin over any other place) stands for itself, wherever the drag left
             # it; one taken through the prediction (agrees, or the window around it) lies within DRAG_TOLERANCE of

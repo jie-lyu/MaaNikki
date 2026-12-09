@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -43,7 +44,7 @@ import numpy as np
 
 PLACES = {"map_title.png": (0, 0), "map_card_xinghai.jpg": (985, 75), "map_card_region.jpg": (985, 75),
           "map_zoom_default.jpg": (20, 640), "map_zoom_max.jpg": (20, 640), "map_terrain_max.jpg": (250, 110),
-          "map_terrain_max_30.jpg": (250, 110), "map_terrain_hub_30.jpg": (250, 110),
+          "map_terrain_max_30.jpg": (250, 110), "map_terrain_hub_30.jpg": (250, 110), "map_terrain_edge_30.jpg": (250, 110),
           "map_menu_expanded.jpg": (800, 0), "map_menu_collapsed.jpg": (800, 0), "map_panel.jpg": (100, 466),
           "hud_bell_purple.png": (576, 572), "hud_bell_waves.png": (576, 572)}
 FRAMES = {
@@ -148,6 +149,51 @@ class LookTests(unittest.TestCase):
         self.assertLess(abs(pose.x - 835.5) + abs(pose.y - 1018.4), 6)
         hub = pose.to_screen(HUB["x"], HUB["y"])
         self.assertLess(abs(hub[0] - 640) + abs(hub[1] - 360), 12)  # the character stands at the hub
+
+    def test_a_view_by_the_maps_edge_is_located_with_the_edge_cover(self):
+        # 2026-12-10 01:37 (risk 495): the map opened centred on the character north of 无界枢纽, (830.9, 936.0) by the
+        # minimap; under half of the locate area lies on the world map's terrain, so LOCATE_COVER leaves the true pose
+        # out (the best elsewhere at 0.427, the runner-up 0.406). The edge pass finds it.
+        frame = compose(FIXTURES, ("map_terrain_edge_30.jpg",))
+        pose = WORLD.locate(frame)
+        self.assertTrue(pose.edge and pose.trusted, pose)
+        self.assertLess(abs(pose.x - 830.9) + abs(pose.y - 936.0), 4)
+        hub = pose.to_screen(HUB["x"], HUB["y"])
+        self.assertLess(abs(hub[0] - 646) + abs(hub[1] - 536), 12)
+        self.assertEqual(pose.log()["edge"], True)
+        with patch.object(teleport, "EDGE_COVER", teleport.LOCATE_COVER):  # no edge pass: the old failure
+            self.assertFalse(WORLD.locate(frame).trusted)
+        # followed with its own cover: the same frame in a window around it, the edge floor
+        near = WORLD.locate_near(frame, pose, teleport.DRAG_TOLERANCE * pose.scale)
+        self.assertTrue(near.edge)
+        self.assertLess(abs(near.x - pose.x) + abs(near.y - pose.y), 2)
+        self.assertGreaterEqual(near.score, teleport.EDGE_PRIOR_MIN)
+        self.assertLess(WORLD.locate_near(frame, replace(pose, edge=False), 18.6).score, teleport.LOCATE_PRIOR_MIN)
+        self.assertTrue(teleport.agrees(near, pose))
+        self.assertFalse(teleport.agrees(replace(near, edge=False), replace(pose, edge=False)))
+        self.assertIsNotNone(teleport.Teleport(Mock(), WORLD).view_of(frame, pose))  # the drag's same-view check
+        self.assertIsNone(teleport.Teleport(Mock(), WORLD).view_of(frame, replace(pose, edge=False)))
+        # a drag plan with both ends on blank terrain (the world map's no-data area is never blank)
+        plan = teleport.plan_drag(WORLD.residual(frame, pose), hub)
+        self.assertIsNotNone(plan)
+
+    def test_an_edge_pose_needs_its_own_floors_and_the_place_left_out(self):
+        edge = Pose(0, 0, 0.6, 0.4, edge=True)
+        self.assertTrue(edge.trusted)
+        self.assertFalse(replace(edge, score=0.57, second=0.3).trusted)  # under EDGE_MIN
+        self.assertFalse(replace(edge, second=0.43).trusted)  # lead under EDGE_MARGIN
+        self.assertFalse(replace(edge, edge=False).trusted)
+        self.assertEqual((edge.cover, edge.prior_min), (teleport.EDGE_COVER, teleport.EDGE_PRIOR_MIN))
+        self.assertEqual((replace(edge, edge=False).cover, replace(edge, edge=False).prior_min),
+                         (teleport.LOCATE_COVER, teleport.LOCATE_PRIOR_MIN))
+        # a fully covered view is never taken by the edge floors: the view by the hub out at sea (0.917 / 0.743)
+        # with LOCATE_MIN raised over its score is refused, not passed as an edge pose (the view opened on the
+        # character at the hub, a third off the map, sits at LOCATE_COVER: its edge best lies 1 px into the place
+        # left out and is an edge pose)
+        frame = compose(FIXTURES, ("map_terrain_max_30.jpg",))
+        with patch.object(teleport, "LOCATE_MIN", 0.95):
+            pose = WORLD.locate(frame)
+            self.assertFalse(pose.trusted or pose.edge, pose)
 
     def test_the_off_map_area_does_not_count(self):
         # the masked match: a patch half over the map's no-data area scores on its terrain half only
