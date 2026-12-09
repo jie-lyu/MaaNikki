@@ -128,7 +128,14 @@ CIRCLE_HALF = 26  # CIRCLE_LIT's region around a circle's centre
 # In the region, on the 1,124 saved frames,
 # the sparkle's template scores at most 0.69 where no sparkle is (0.69 on the gold star), the star's at most 0.47 where
 # no star is. Only the 500 place has shown the sparkle so far.
+# The digits right before the pointer are the score: a wish bottle's value label drifting beside the score (12-10
+# 05:03-05:04, the 200 bottle's 「★200」 up to ~15 px above-left of the score 「200」 at 200 points) runs into the box,
+# and the OCR reads one row 「2200」 or 「20200」 (risk 398: no score on most frames, so neither the settle nor the claim's
+# tap frames held). At most SCORE_PREFIX_MAX stray digits before the last three are left out; the last three must
+# still name the circle beside the pointer.
 SCORE_DIGITS_LEFT = 1086
+SCORE_PREFIX_MAX = 3
+SCORE_TEXT = re.compile(r"[0-9]{0,%d}([1-5]00)" % SCORE_PREFIX_MAX)
 POINTER_ROW_SLACK = 10
 # The reward preview a tap on a circle opens left of it, its item tiles in a dark frame, left open after the claim and
 # the layer. Seen twice: game 3.0 device session 3c (朝夕心愿, three tiles, ~[925,399,245,88] beside the claimed 100
@@ -354,10 +361,11 @@ def mixed_column(frame, recognize) -> bool:
 
 def read_score(recognize, mode):
     """The score of ``mode``'s tab as game 3.0 shows it: 0 when neither tab's pointer is in the reward column (both
-    checks ran and found none: 3.0 draws nothing at 0); else the digits read just left of ``mode``'s own pointer, which
-    must be 100-500 and name the circle the pointer sits beside. None when a check could not run, the other tab's
-    pointer is in the column (not this tab's column: Codex p7-fit review rounds 1-3) or the digits do not fit
-    (unreadable, or beside another circle). A pointer missed while circles are reached reads 0 and View.consistent
+    checks ran and found none: 3.0 draws nothing at 0); else the digits read just left of ``mode``'s own pointer, whose
+    last three (SCORE_TEXT) must be 100-500 and name the circle the pointer sits beside. None when a check could not
+    run, the other tab's pointer is in the column (not this tab's column: Codex p7-fit review rounds 1-3) or the
+    digits do not fit (unreadable, more than SCORE_PREFIX_MAX digits before the last three, or beside another
+    circle). A pointer missed while circles are reached reads 0 and View.consistent
     refuses it."""
     pointer, other = recognize(POINTERS[mode]), other_pointer(recognize, mode)
     if pointer is None or other is None or other:
@@ -369,10 +377,10 @@ def read_score(recognize, mode):
     result = recognize(SCORE, {"roi": [SCORE_DIGITS_LEFT, round(centre) - 16, max(1, x + 4 - SCORE_DIGITS_LEFT), 32]})
     if not actions._hit(result):
         return None
-    text = actions._text(result).strip()
-    if not re.fullmatch(r"[1-5]00", text):
+    match = SCORE_TEXT.fullmatch(actions._text(result).strip())
+    if match is None:
         return None
-    score = int(text)
+    score = int(match.group(1))
     return score if abs(CIRCLE_YS[score // 100 - 1] - centre) <= POINTER_ROW_SLACK else None
 
 

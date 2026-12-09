@@ -109,7 +109,7 @@ print(json.dumps(results, ensure_ascii=False))
 
 # Each group is one child; together they name every frame of the script exactly once (the child checks that).
 GROUPS = {
-    "zhaoxi": ["zhaoxi lit", "zhaoxi lit go", "zhaoxi claimed"],
+    "zhaoxi": ["zhaoxi lit", "zhaoxi lit go", "zhaoxi claimed", "zhaoxi lit 200 a", "zhaoxi lit 200 b"],
     "zhaoxi_other": ["zhaoxi claimed preview", "zhaoxi none", "zhaoxi over xinghai 500", "mixed"],
     "xinghai": ["xinghai", "xinghai 500", "xinghai claimed preview"],
     "other_screens": ["calendar", "layer zhaoxi", "layer xinghai", "layer monthly", "layer redeem", "xinghai open",
@@ -119,6 +119,9 @@ L, C, N = daily.LIT, daily.CLAIMED, daily.LOCKED
 VIEWS = {"zhaoxi lit": ["zhaoxi", 100, [L, N, N, N, N], None],
          "zhaoxi lit go": ["zhaoxi", 100, [L, N, N, N, N], None],
          "zhaoxi claimed": ["zhaoxi", 100, [C, N, N, N, N], None],
+         # risk 398: the bottle's label run into the score's digits, the last three read
+         "zhaoxi lit 200 a": ["zhaoxi", 200, [L, L, N, N, N], None],
+         "zhaoxi lit 200 b": ["zhaoxi", 200, [L, L, N, N, N], None],
          # session 3c: the preview over the pointer, the score covered
          "zhaoxi claimed preview": ["zhaoxi", None, [C, N, N, N, N], 0],
          "xinghai": ["xinghai", 0, [N] * 5, None], "zhaoxi none": ["zhaoxi", 0, [N] * 5, None],
@@ -130,15 +133,20 @@ VIEWS = {"zhaoxi lit": ["zhaoxi", 100, [L, N, N, N, N], None],
 # Game 3.0's score: beside the 100 circle on 朝夕心愿 (not the wish bottle's 「100」 beside the 200 circle), none on
 # 星海拾光 at 0.
 SCORES = {"zhaoxi lit": 100, "zhaoxi lit go": 100, "zhaoxi claimed": 100, "xinghai": 0,
+          "zhaoxi lit 200 a": 200, "zhaoxi lit 200 b": 200,
           "zhaoxi none": 0, "mixed": 0, "zhaoxi claimed preview": 0, "xinghai 500": 500,
           "zhaoxi over xinghai 500": None, "xinghai claimed preview": 0}
 # Each tab's pointer is found only on its own column: the gold star on 朝夕心愿's, the sparkle on 星海拾光's.
 POINTERS = {name: ["zhaoxi"] if name.startswith("zhaoxi lit") or name == "zhaoxi claimed" else
             ["xinghai"] if name.endswith("xinghai 500") else [] for name in PAGES}
 SHOWN = {"zhaoxi lit": "zhaoxi", "zhaoxi lit go": "zhaoxi", "zhaoxi claimed": "zhaoxi",
+         "zhaoxi lit 200 a": "zhaoxi", "zhaoxi lit 200 b": "zhaoxi",
          "zhaoxi none": "zhaoxi", "zhaoxi claimed preview": "zhaoxi",
          "xinghai": "xinghai", "xinghai 500": "xinghai", "mixed": None,
          "zhaoxi over xinghai 500": "zhaoxi", "xinghai claimed preview": "xinghai"}
+
+# The circles CIRCLE_LIT finds lit (tap targets), by page; none elsewhere.
+LIT_CIRCLES = {"zhaoxi lit": (0,), "zhaoxi lit go": (0,), "zhaoxi lit 200 a": (0, 1), "zhaoxi lit 200 b": (0, 1)}
 
 
 def run(test, group):
@@ -164,10 +172,11 @@ def check_pages(test, out, state, names):
             for mode, (x, y) in {"zhaoxi": (88, 196), "xinghai": (89, 331)}.items():
                 test.assertLessEqual(max(abs(taps[mode][0] - x), abs(taps[mode][1] - y)), 6, (mode, taps[mode]))
             test.assertEqual(set(value["refused"].values()), {None})
-            lit = name.startswith("zhaoxi lit")
-            test.assertEqual({k for k in taps if k.startswith("circle")}, {"circle 0"} if lit else set())
-            if lit:
-                test.assertLessEqual(max(abs(taps["circle 0"][0] - 1196), abs(taps["circle 0"][1] - 429)), 4)
+            lit = LIT_CIRCLES.get(name, ())
+            test.assertEqual({k for k in taps if k.startswith("circle")}, {f"circle {i}" for i in lit})
+            for i in lit:
+                x, y = taps[f"circle {i}"]
+                test.assertLessEqual(max(abs(x - 1196), abs(y - daily.CIRCLE_YS[i])), 4, (i, x, y))
     test.assertEqual({name: out[name]["score"] for name in names}, {name: SCORES[name] for name in names})
     test.assertEqual({name: out[name]["pointers"] for name in names}, {name: POINTERS[name] for name in names})
     # No page is a page fading in.

@@ -45,7 +45,8 @@ PLACES = {"daily_title.png": (0, 0), "daily_tabs_zhaoxi.jpg": (15, 100), "daily_
           "daily_column_xinghai_2nd.png": (1086, 100),
           "daily_circle0_claimed.png": (1173, 404), "daily_title_fading_30.png": (0, 0),
           "daily_column_zhaoxi_30_claimed_preview.png": (880, 340),
-          "daily_column_xinghai_claimed_preview.png": (880, 340)}
+          "daily_column_xinghai_claimed_preview.png": (880, 340),
+          "daily_column_zhaoxi_200_label_a.png": (1040, 100), "daily_column_zhaoxi_200_label_b.png": (1040, 100)}
 # The reward column is game 3.0's (device session 2: 朝夕心愿 at 100 with the 100 circle lit and the score pointer
 # beside it, 星海拾光 at 0 with no pointer; the band x < 1181, y 285-340 blacked out of the crops); the tabs and the
 # description panel are 2.11 crops, which read the same as on the 3.0 frames. "zhaoxi claimed" puts device run 2's
@@ -57,13 +58,19 @@ PLACES = {"daily_title.png": (0, 0), "daily_tabs_zhaoxi.jpg": (15, 100), "daily_
 # own pointer (a white and lavender four-point sparkle, not 朝夕心愿's gold star; daily_score_pointer_xinghai.png).
 # "xinghai claimed preview" is the whole-preset client run's failure record (2026-12-06 19:04, x 880-1280, y 340-500 of
 # the JPEG, below its masked band): 星海拾光's claimed 100 circle with a two-tile reward preview open over the pointer,
-# 14 px higher than session 3c's three-tile one.
+# 14 px higher than session 3c's three-tile one. "zhaoxi lit 200 a/b" are the two stop frames of risk 398 (2026-12-10
+# 05:03:35 and 05:04:38, x 1040-1240, y 100-480, the same band blacked out): 朝夕心愿 at 200 with the 100 and 200
+# circles lit and the 200 wish bottle's 「★200」 drifted beside the score, the OCR reading 「2200」 and 「20200」 there.
 PAGES = {
     # session 2 (100 lit), device run 1 (the 立即前往 wish selected), the claimed circle (composed), 星海拾光 at 0
     "zhaoxi lit": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_left_zhaoxi.jpg",
                    "daily_right_zhaoxi_check.jpg"),
     "zhaoxi lit go": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_left_zhaoxi.jpg",
                       "daily_right_zhaoxi_go.jpg"),
+    "zhaoxi lit 200 a": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_200_label_a.png", "daily_left_zhaoxi.jpg",
+                         "daily_right_zhaoxi_check.jpg"),
+    "zhaoxi lit 200 b": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_200_label_b.png", "daily_left_zhaoxi.jpg",
+                         "daily_right_zhaoxi_check.jpg"),
     "zhaoxi claimed": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png", "daily_circle0_claimed.png",
                        "daily_left_zhaoxi.jpg", "daily_right_zhaoxi_go.jpg"),
     "zhaoxi claimed preview": ("daily_tabs_zhaoxi.jpg", "daily_column_zhaoxi_30.png",
@@ -501,10 +508,25 @@ class ScoreTests(unittest.TestCase):
             self.assertEqual(daily.read_score(recognize, mode), 0)  # session 2: 星海拾光 at 0 draws no pointer
             self.assertIsNone(daily.read_score(lambda node, override=None: None, mode))
 
+    def test_a_bottle_label_run_into_the_score_is_left_out(self):
+        # Risk 398 (12-10 05:03-05:04): the 200 bottle's 「★200」 drifted beside the score 「200」 at 200 points and the
+        # OCR read one row 「2200」 or 「20200」; the last three digits still name the circle beside the pointer.
+        beside_200 = [1138, 344, 32, 32]
+        for digits in ("2200", "20200", "100200", "200"):
+            with self.subTest(digits=digits):
+                recognize, _calls = self.recognize(beside_200, digits)
+                self.assertEqual(daily.read_score(recognize, daily.ZHAOXI), 200)
+        # The last three still decide: beside the 200 circle these are no score.
+        for digits in ("2100", "20100", "2280", "1200200", "2002", "x200", "200 200"):
+            with self.subTest(digits=digits):
+                recognize, _calls = self.recognize(beside_200, digits)
+                self.assertIsNone(daily.read_score(recognize, daily.ZHAOXI))
+
     def test_digits_that_do_not_fit_the_pointer_are_no_score(self):
         beside_100 = [1138, 414, 32, 32]
         for pointer, digits in ((beside_100, "200"), (beside_100, "1OO"), (beside_100, "0"), (beside_100, "600"),
-                                (beside_100, None), ([1138, 380, 32, 32], "100")):  # the last: between two circles
+                                (beside_100, "2200"), (beside_100, None),
+                                ([1138, 380, 32, 32], "100")):  # the last: between two circles
             with self.subTest(pointer=pointer, digits=digits):
                 recognize, _calls = self.recognize(pointer, digits)
                 self.assertIsNone(daily.read_score(recognize, daily.ZHAOXI))

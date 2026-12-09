@@ -48,7 +48,7 @@
   "MaaNikki_Android_DailyScore": {
     "recognition": "OCR",
     "roi": [1086, 120, 60, 350],
-    "expected": "^[1-5]00$",
+    "expected": "^[0-9]{0,3}[1-5]00$",
     "action": "DoNothing"
   },
   "MaaNikki_Android_DailyCircleLit": {
