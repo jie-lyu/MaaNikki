@@ -1519,9 +1519,10 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from android import actions, daily, dig, monthly, pages, realm, redeem, shop, signin, target, touch_point
-    return SimpleNamespace(actions=actions, daily=daily, dig=dig, monthly=monthly, pages=pages, realm=realm,
-                           redeem=redeem, shop=shop, signin=signin, target=target, touch_point=touch_point)
+    from android import actions, daily, dig, monthly, pages, photo, realm, redeem, shop, signin, target, touch_point
+    return SimpleNamespace(actions=actions, daily=daily, dig=dig, monthly=monthly, pages=pages, photo=photo,
+                           realm=realm, redeem=redeem, shop=shop, signin=signin, target=target,
+                           touch_point=touch_point)
 
 
 def guard_label(found) -> str | None:
@@ -2156,6 +2157,18 @@ def detail_close(screen, recognize) -> tuple[list[int] | None, str | None, str |
     return box, None, guard_label(m.pages._forbidden_near(recognize, box))
 
 
+def photo_back(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
+    """``(target, refusal, guard)`` for the back arrow of the camera's page after the shutter (photo.preview_back: an
+    untitled frame with the back arrow in place and lit, the labels 趣拼海报, 编辑照片, 投稿 and 留影 each read once in
+    place, no dialog, no shared forbidden word). The guard: no shared forbidden word near the arrow. The page's other
+    controls (share, rotate, the editors, 投稿, 留影) are never targets."""
+    m = _android()
+    target, refusal = m.photo.preview_back(screen, recognize)
+    if refusal:
+        return None, refusal, None
+    return target, None, guard_label(m.pages._forbidden_near(recognize, target))
+
+
 def dismiss_points() -> dict:
     """The tasks' verified dismissal points on the 「恭喜获得」 layer, by task: the only places layertap --reward taps
     (within DISMISS_POINT_TOLERANCE)."""
@@ -2733,7 +2746,8 @@ class LayerTap:
     Only kinds, the target, fixed labels and the pixel check's numbers are recorded."""
 
     command = "layertap"
-    MODES = ("dig-confirm", "reward", "realm-cancel", "realm-overflow", "signin", "detail-close", "crown-x")
+    MODES = ("dig-confirm", "reward", "realm-cancel", "realm-overflow", "signin", "detail-close", "crown-x",
+             "photo-back")
 
     def __init__(self, mode: str, point=None):
         if mode not in self.MODES:
@@ -2768,6 +2782,8 @@ class LayerTap:
             target, refusal, guard = detail_close(screen, recognize)
         elif self.mode == "crown-x":
             target, refusal, guard = crown_x(screen, image, recognize)
+        elif self.mode == "photo-back":
+            target, refusal, guard = photo_back(screen, recognize)
         else:
             target, refusal, guard = dig_choice(screen, recognize)
         if refusal:
@@ -3028,7 +3044,7 @@ def cmd_pagetap(args) -> int:
 def cmd_layertap(args) -> int:
     mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
             else "realm-overflow" if args.realm_overflow else "signin" if args.signin else "detail-close" if args.detail_close
-            else "crown-x" if args.crown_x else "reward")
+            else "crown-x" if args.crown_x else "photo-back" if args.photo_back else "reward")
     return _guarded_command(args, LayerTap(mode, args.point))
 
 
@@ -3316,6 +3332,9 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--crown-x", action="store_true",
                        help="the x-shaped star at the 赛事嘉奖 list panel's top-right corner (the list's title in place, "
                             "the star's bright pixels in their box, no text near it)")
+    group.add_argument("--photo-back", action="store_true",
+                       help="the back arrow of the camera's page after the shutter (untitled; the arrow in place and "
+                            "lit, 趣拼海报/编辑照片/投稿/留影 each read once in place, no dialog, no forbidden word)")
     group.add_argument("--detail-close", action="store_true",
                        help="the weekly gift's 商品详情 popup's close mark (its title read once inside the popup's "
                             "panel, the close mark at its place, no stop screen, quit dialog, layer or 确认 tapped), "

@@ -14,10 +14,12 @@ ring around it changes; the disk's inside, radius <= 32, reads BGR ~213/220/223 
 zoom 「3.2×」 left of it; a column of icons on the left (filters, poses, light, settings), a strip of thumbnails at the
 bottom, five icons at the top right; no text near the shutter, no Android dialog. The back arrow led back to the HUD.
 
-Never seen: anything after the shutter (upstream's PC client shows a taken mark at the bottom right and a delete
-button at the bottom left; the phone's has not been seen). So the first version stops by design right after the one
-tap: it saves the next frames, ends the run (realm.end_run: no later task starts from an unseen screen) and sends
-nothing more. What follows is fitted from those frames.
+After the shutter (first real shutter, 2026-12-10 03:09): a page showing the photo full-screen (PREVIEW_LABELS; its
+title not read, so read_screen leaves it unknown), left by its back arrow to the camera page, then by the camera's back
+arrow to the HUD (both done on the device by the probe's guarded taps at 03:11-03:12). Upstream's PC flow confirms the
+photo taken and leaves by Esc; it saves, uploads and edits nothing (the shutter alone takes the photo), and neither
+does this. Any other screen after the shutter has its frames saved, the run ended (realm.end_run: no later task starts
+from an unseen screen) and nothing more sent.
 
 The photo is recorded per game account before the tap (RECORD_NAME, claim_records.PendingRecord): a record written on
 the current game day means today's photo was taken (or its tap may have gone out), and no second shutter is pressed
@@ -38,8 +40,9 @@ SHUTTER_GREY_P5 = 185  # 5th percentile of the inside's grey: device frames 2026
 SHUTTER_GREY_STD = 14  # its spread (a flat disk; text, a dimming popup edge or a hand over it spread it)
 SHUTTER_CLEAR = (1143, 313, 100, 100)  # no text may be read over the shutter and its rim (OCR)
 OPEN_WAIT = 6  # seconds from the camera icon's tap to the ready camera page
-AFTER_FRAMES = 3  # frames saved after the shutter
-AFTER_STEP = .8  # seconds between them
+AFTER_WAIT = 6  # seconds from the shutter to the page after it (preview_back)
+LEAVE_WAIT = 5  # seconds from the preview's back arrow to the camera page
+PREVIEW = "拍完照片的预览页"
 RECORD_NAME = "photo_record.json"
 KEY = "photo"
 RECORD_BROKEN = ("拍照的安卓记录（数据目录里的 config/android/accounts/<账号>/photo_record.json）读不出或写不进，"
@@ -47,6 +50,17 @@ RECORD_BROKEN = ("拍照的安卓记录（数据目录里的 config/android/acco
 
 _YY, _XX = np.mgrid[-SHUTTER_INNER:SHUTTER_INNER + 1, -SHUTTER_INNER:SHUTTER_INNER + 1]
 _INSIDE = np.hypot(_XX, _YY) <= SHUTTER_INNER
+
+
+# The page after the shutter (device 2026-12-10 03:09, first real shutter): the photo full-screen with a dashed frame,
+# the back arrow at the top left (its title not read), a share button 「0/10」 on the right, a rotate button 「90」
+# bottom left, and at the bottom right 「趣拼海报」 and 「编辑照片」 (editors) and 「投稿」 (16/100) and 「留影」 (20/100,
+# a cloud icon: uploads). None of them is ever tapped; the page is left by its back arrow only.
+PREVIEW_LABELS = {"趣拼海报": (809, 651, 87, 26), "编辑照片": (923, 651, 86, 26), "投稿": (1058, 626, 46, 28),
+                  "留影": (1179, 626, 46, 29)}
+PREVIEW_READ = (780, 600, 500, 90)  # where the four labels are read (OCR)
+PREVIEW_TOLERANCE = 12  # px a label's box may lie off its place
+ARROW_PLACE = (37, 22, 40, 40)  # the back arrow's box on the camera page and the preview (the camera's back: (56,41))
 
 
 class Stop(Exception):
@@ -100,6 +114,51 @@ def ready(screen, frame, recognize) -> bool:
     return text_over_shutter(recognize) is None
 
 
+def preview_labels(recognize):
+    """True when the four labels of the page after the shutter are each read exactly once within PREVIEW_TOLERANCE
+    of their place (other blocks there, e.g. the counts 「16/100」, may be read too), False when not, None when the OCR
+    could not run."""
+    result = recognize(actions.EXPOSED_TEXT, {"roi": list(PREVIEW_READ)})
+    if result is None:
+        return None
+    blocks = actions._blocks(result)
+    for label, place in PREVIEW_LABELS.items():
+        found = [box for text, box in blocks if text == label]
+        if len(found) != 1 or any(abs(a - b) > PREVIEW_TOLERANCE for a, b in zip(found[0], place)):
+            return False
+    return True
+
+
+def preview_back(screen, recognize):
+    """``(target, refusal)`` for the back arrow of the page after the shutter on one frame: read_screen does not take
+    the frame for the HUD, a page, a modal, the quit dialog or the 重复登录提醒 (the page's title is not read: an
+    "unknown" frame); the back arrow matched at ARROW_PLACE and lit; the four labels in place (preview_labels); no
+    shared forbidden word on the frame."""
+    if screen is None or screen.kind != "unknown":
+        return None, f"the frame is recognised as {getattr(screen, 'kind', None)}"
+    seen = actions.duplicate_login(recognize)
+    if seen is not False:
+        return None, "the duplicate-login stop screen is read (or its check could not run)"
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return None, "a dialog's part is read (or its check could not run)"
+    arrow = recognize(actions.BACK_ARROW)
+    if arrow is None or not actions._hit(arrow) \
+            or any(abs(a - b) > PREVIEW_TOLERANCE for a, b in zip(actions._box(arrow), ARROW_PLACE)):
+        return None, "the back arrow is not at its place"
+    lit = recognize(actions.BACK_ARROW_LIT, {"roi": actions._box(arrow)})
+    if lit is None or not actions._hit(lit):
+        return None, "the back arrow is not lit"
+    labels = preview_labels(recognize)
+    if not labels:
+        return None, "the preview's four labels are not read in place" if labels is False else "the label OCR failed"
+    forbidden = recognize(pages.FORBIDDEN)
+    if forbidden is None or actions._hit(forbidden):
+        return None, "a forbidden word is read on the frame (or its check could not run)"
+    return actions._box(arrow), None
+
+
 def accept(frame, recognize) -> bool:
     """pages.tap_on_page's accept for the shutter: ready on that frame (its screen read again from ``recognize``)."""
     return ready(actions.read_screen(recognize), frame, recognize)
@@ -134,10 +193,10 @@ def open_camera(rt):
 
 
 def take(rt, root, binding, sent_inputs) -> bool | None:
-    """Today's one photo for the account ``binding`` (told on the HUD, which the run is on): True when today's photo
-    was already recorded (nothing sent), None when the run stopped, Stop otherwise; after the shutter it is always the
-    designed Stop for now (the run ended: end_run). ``sent_inputs()``: the process's input count
-    (claim_records.sent_inputs)."""
+    """Today's one photo for the account ``binding`` (told on the HUD, which the run is on), back on the HUD after it:
+    True when taken and back (or already recorded today: nothing sent), None when the run stopped before the shutter,
+    Stop or a pages error otherwise. After the shutter any failure saves its frames, ends the run (end_run) and
+    raises. ``sent_inputs()``: the process's input count (claim_records.sent_inputs)."""
     record = PhotoRecord(root, binding)
     if today_done(record, rt):
         rt.log("拍照：这个游戏账号今天（游戏日）已经拍过一张照片（或者按过快门还没确认），这次不再拍。")
@@ -153,20 +212,74 @@ def take(rt, root, binding, sent_inputs) -> bool | None:
         if not pages.tap_on_page(rt, TITLE, SHUTTER, accept=accept, retry=False, exact=True, delay=1.0):
             return None
         sent = True
-        frames = []
-        for index in range(AFTER_FRAMES):
-            if index:
-                rt.pause(AFTER_STEP)
-            _screen, frame, _recognize = pages.screen_now(rt)
-            frames.append(frame)
     finally:
         now = sent_inputs()
-        if sent or now is None or before is None or now != before:
-            end_run(rt)  # the shutter went out, or may have: no later task starts from what follows it
-        else:
+        if not sent and (now is None or before is None or now != before):
+            end_run(rt)  # the shutter may have gone out: no later task starts from what follows it
+        elif not sent:
             claim_records.take_back_if_unsent(before, now, lambda: record.clear(KEY))
-    raise Stop("按了一次快门（照片会存进相册，不会删除）；按快门之后的画面还没在设备上见过，按设计停在这里，"
-               "这一轮后面的任务不再开始，没有再点任何东西；请在游戏里看一下", frames)
+    try:
+        back = after_shutter(rt)
+    except (Stop, pages.PageMismatch) as error:
+        frames = getattr(error, "frames", None) or [getattr(error, "frame", None)]
+        stop_after_shutter(rt, str(error), frames)
+        raise Stop(f"按了一次快门（照片已存进相册，不会删除）之后：{error}") from None
+    except BaseException:
+        end_run(rt)
+        raise
+    if back:
+        rt.log("拍照：按了一次快门，照片存进了相册（不删除），已回到大世界。")
+    return back or None
+
+
+def preview_seen(screen, _frame, recognize) -> bool:
+    return preview_back(screen, recognize)[0] is not None
+
+
+def after_shutter(rt) -> bool:
+    """The shutter went out: the page after it (preview_back) within AFTER_WAIT (the camera page and frames with
+    nothing recognised are waited through), its back arrow (pages.tap_on_layer: preview_back on both tap frames, the
+    tap at the arrow found on the confirming frame), the camera page again within LEAVE_WAIT, its back arrow
+    (pages.tap_on_page, no retry), and the HUD (pages.left_page). False when the run stopped; Stop or a pages error
+    with the frame on anything else. Upstream's PC flow does the same: it confirms the photo taken and leaves by Esc;
+    no save, upload or edit step (the shutter alone takes the photo)."""
+    if pages.wait_screen(rt, "按快门之后等照片预览", preview_seen,
+                         lambda screen, _frame, _recognize: pages.is_exactly(screen, TITLE), AFTER_WAIT) is None:
+        return False
+
+    def arrow(screen, recognize):
+        box, _refusal = preview_back(screen, recognize)
+        return touch_point(box) if box is not None else None
+    if not pages.tap_on_layer(rt, PREVIEW, lambda screen, recognize: arrow(screen, recognize) is not None,
+                              touch_point(ARROW_PLACE), locate=arrow):
+        return False
+    if pages.wait_screen(rt, "从照片预览回到相机", lambda screen, _frame, _recognize: pages.is_exactly(screen, TITLE),
+                         preview_seen, LEAVE_WAIT, fade=pages.FADE_ALLOWANCE) is None:
+        return False
+    if not pages.tap_on_page(rt, TITLE, actions.BACK_ARROW, retry=False, exact=True):
+        return False
+    outcome, frame, screen = pages.left_page(rt, TITLE)
+    if outcome is None:
+        return False
+    if outcome != "left" or screen is None or screen.kind != "hud":
+        raise Stop("点了「大喵相机」的返回箭头之后没有回到大世界", [frame])
+    return True
+
+
+def stop_after_shutter(rt, reason, frames) -> None:
+    """After the shutter, something unseen: its frames saved and the reason logged while the run still runs, then the
+    run ends (end_run), so no later task starts from that screen."""
+    try:
+        for index, frame in enumerate(frame for frame in frames if frame is not None):
+            rt.diagnostic(f"android_photo_after_shutter_{index}", reason, image=frame)
+        rt.log(f"拍照：按了一次快门（照片已存进相册，不会删除）之后{reason}，没有再点；这一轮后面的任务不再开始，请在游戏里看一下。")
+    finally:
+        end_run(rt)
+
+
+def touch_point(box):
+    from android import touch_point as point
+    return point(list(box))
 
 
 def end_run(rt) -> None:

@@ -165,32 +165,65 @@ class TakeTests(unittest.TestCase):
             return outcome
         return tap_on_page
 
-    def take(self, rt, *, tap=None, wait=(CAMERA, "f", None), binding=None):
-        after = iter([(None, f"after {i}", None) for i in range(5)])
+    def take(self, rt, *, tap=None, wait=(CAMERA, "f", None), binding=None, after=True):
+        def after_shutter(rt_):
+            if isinstance(after, BaseException):
+                raise after
+            return after
         with patch.object(pages, "wait_screen", return_value=wait) as waited, \
                 patch.object(pages, "tap_on_page", side_effect=tap or self.tap()), \
-                patch.object(pages, "screen_now", side_effect=lambda _rt: next(after)):
+                patch.object(photo, "after_shutter", side_effect=after_shutter) as self.after:
             outcome = photo.take(rt, self.root, binding or Binding(), lambda: self.sent)
         return outcome, waited
 
-    def test_one_shutter_then_the_designed_stop(self):
+    def test_one_shutter_then_back_to_the_hud(self):
         rt = self.rt()
-        with self.assertRaises(photo.Stop) as caught:
-            self.take(rt)
+        outcome, _waited = self.take(rt)
+        self.assertTrue(outcome)
         rt.key.assert_called_once_with("camera")
         self.assertEqual(len(self.taps), 1)
         title, node, kwargs = self.taps[0]
         self.assertEqual((title, node), (photo.TITLE, photo.SHUTTER))
         self.assertEqual((kwargs["retry"], kwargs["exact"], kwargs["accept"]), (False, True, photo.accept))
-        self.assertEqual(caught.exception.frames, ["after 0", "after 1", "after 2"])
-        self.assertIn("按了一次快门", str(caught.exception))
-        self.ended.assert_called_once_with(rt)
+        self.after.assert_called_once_with(rt)
+        self.ended.assert_not_called()
         self.assertEqual(set(self.record()), {photo.KEY})  # kept: today's photo
+        self.assertTrue(any("已回到大世界" in text for text in rt.logs), rt.logs)
+
+    def test_an_unseen_screen_after_the_shutter_saves_its_frame_then_ends_the_run(self):
+        rt = self.rt()
+        order = []
+        rt.diagnostic = Mock(side_effect=lambda *a, **k: order.append("saved"))
+        self.ended.side_effect = lambda _rt: order.append("ended")
+        with self.assertRaises(photo.Stop) as caught:
+            self.take(rt, after=pages.FrameMismatch("按快门之后等照片预览时出现了不该出现的画面", HUD, "frame x", None))
+        self.assertEqual(order, ["saved", "ended"])
+        self.assertEqual(rt.diagnostic.call_args.kwargs["image"], "frame x")
+        self.assertIn("按了一次快门", str(caught.exception))
+        self.assertTrue(any("不该出现的画面" in text for text in rt.logs), rt.logs)
+        self.assertEqual(set(self.record()), {photo.KEY})
+        self.record_file.unlink()  # a new game day for the next two
+        rt = self.rt()
+        rt.diagnostic = Mock()
+        self.ended.reset_mock()
+        with self.assertRaises(photo.Stop):
+            self.take(rt, after=photo.Stop("x", ["a", "b"]))
+        self.assertEqual([c.kwargs["image"] for c in rt.diagnostic.call_args_list], ["a", "b"])
+        self.ended.assert_called_once_with(rt)
+        self.ended.reset_mock()
+        self.record_file.unlink()
+        with self.assertRaises(RuntimeError):  # anything else after the shutter ends the run too
+            self.take(self.rt(), after=RuntimeError("lost"))
+        self.ended.assert_called_once()
+
+    def test_a_stop_after_the_shutter_returns_none_and_keeps_the_record(self):
+        rt = self.rt()
+        outcome, _waited = self.take(rt, after=False)
+        self.assertIsNone(outcome)
+        self.assertEqual(set(self.record()), {photo.KEY})
 
     def test_the_camera_page_wait(self):
         rt = self.rt()
-        with self.assertRaises(photo.Stop):
-            _outcome, waited = self.take(rt)
         with patch.object(pages, "wait_screen", return_value=None) as waited:
             self.assertIsNone(photo.open_camera(rt))
         args = waited.call_args.args
@@ -214,8 +247,7 @@ class TakeTests(unittest.TestCase):
     def test_an_earlier_days_record_is_cleared_and_todays_photo_taken(self):
         self.set_record((datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds"))
         rt = self.rt()
-        with self.assertRaises(photo.Stop):
-            self.take(rt)
+        self.assertTrue(self.take(rt)[0])
         self.assertEqual(len(self.taps), 1)
         sent_at = datetime.fromisoformat(self.record()[photo.KEY]["sent_at"])
         self.assertLess(datetime.now(timezone.utc) - sent_at, timedelta(minutes=5))
@@ -256,6 +288,7 @@ class TakeTests(unittest.TestCase):
         rt = self.rt()
         with self.assertRaises(RuntimeError):
             self.take(rt, tap=self.tap(RuntimeError("lost"), sends=True))
+        self.after.assert_not_called()
         self.assertEqual(set(self.record()), {photo.KEY})
         self.ended.assert_called_once_with(rt)
 
@@ -291,6 +324,146 @@ class TakeTests(unittest.TestCase):
         self.assertIsNone(outcome)
         self.assertEqual(self.taps, [])
         self.assertIsNone(self.record())
+
+
+def preview_recognizer(*, labels=None, arrow=(37, 22, 40, 40), lit=True, missing=(), dialog=None, forbidden=False,
+                       duplicate=False):
+    """Node answers for the page after the shutter (03:09 frame): the four labels in place, the arrow lit."""
+    labels = dict(photo.PREVIEW_LABELS, **{"16/100": (1053, 655, 69, 20)}) if labels is None else labels
+
+    def recognize(node, override=None, image=None):
+        if node in missing:
+            return None
+        if node == actions.EXPOSED_TEXT:
+            assert override == {"roi": list(photo.PREVIEW_READ)}
+            return result(bool(labels), None, list(labels.items()))
+        if node == actions.BACK_ARROW:
+            return result(arrow is not None, list(arrow) if arrow else None)
+        if node == actions.BACK_ARROW_LIT:
+            return result(lit, list(arrow) if lit else None)
+        if node == pages.FORBIDDEN:
+            return result(forbidden, [600, 300, 60, 30] if forbidden else None)
+        if node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
+            return result(node == dialog, [500, 300, 40, 40] if node == dialog else None)
+        raise AssertionError(node)
+    return recognize
+
+
+UNTITLED = Screen("unknown", reason="看到了返回箭头，但读不出页面标题（文字识别可能不可用）")
+
+
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(actions, "duplicate_login", side_effect=lambda r: r.duplicate)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def recognize(self, duplicate=False, **kwargs):
+        r = preview_recognizer(**kwargs)
+        r.duplicate = duplicate
+        return r
+
+    def test_the_preview_is_left_by_its_back_arrow(self):
+        self.assertEqual(photo.preview_back(UNTITLED, self.recognize()), ([37, 22, 40, 40], None))
+        self.assertTrue(photo.preview_labels(self.recognize()))
+
+    def test_anything_else_refuses(self):
+        moved = dict(photo.PREVIEW_LABELS, 投稿=(1058, 660, 46, 28))
+        twice = list(photo.PREVIEW_LABELS.items()) + [("留影", (900, 610, 46, 29))]
+        cases = {
+            "the HUD": (HUD, {}), "a page": (CAMERA, {}), "no screen": (None, {}),
+            "a duplicate login": (UNTITLED, {"duplicate": True}),
+            "its check failed": (UNTITLED, {"duplicate": None}),
+            "the quit dialog": (UNTITLED, {"dialog": actions.QUIT_TITLE}),
+            "a modal": (UNTITLED, {"dialog": actions.MODAL_CLOSE}),
+            "a dialog check failed": (UNTITLED, {"missing": {actions.MODAL_CLOSE}}),
+            "no arrow": (UNTITLED, {"arrow": None}),
+            "the arrow elsewhere": (UNTITLED, {"arrow": (80, 22, 40, 40)}),
+            "the arrow dim": (UNTITLED, {"lit": False}),
+            "a label missing": (UNTITLED, {"labels": {k: v for k, v in photo.PREVIEW_LABELS.items() if k != "留影"}}),
+            "a label moved": (UNTITLED, {"labels": moved}),
+            "the label OCR failed": (UNTITLED, {"missing": {actions.EXPOSED_TEXT}}),
+            "a forbidden word": (UNTITLED, {"forbidden": True}),
+            "the forbidden read failed": (UNTITLED, {"missing": {pages.FORBIDDEN}}),
+        }
+        for name, (screen, kwargs) in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(photo.preview_back(screen, self.recognize(**kwargs))[0])
+        r = preview_recognizer(labels={})
+        with patch.object(actions, "_blocks", return_value=twice):
+            self.assertFalse(photo.preview_labels(r))  # a label read twice
+
+
+    def test_the_probe_target_is_the_same_rule_with_the_guard_around_the_arrow(self):
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import probe
+        with patch.object(pages, "_forbidden_near", return_value=None) as near:
+            self.assertEqual(probe.photo_back(UNTITLED, self.recognize()), ([37, 22, 40, 40], None, None))
+        self.assertEqual(near.call_args.args[1], [37, 22, 40, 40])
+        with patch.object(pages, "_forbidden_near", return_value="删除"):
+            self.assertEqual(probe.photo_back(UNTITLED, self.recognize())[2], "删除")
+        self.assertIsNone(probe.photo_back(CAMERA, self.recognize())[0])
+        self.assertIn("photo-back", probe.LayerTap.MODES)
+
+
+class AfterShutterTests(unittest.TestCase):
+    """photo.after_shutter with the pages helpers replaced."""
+
+    def run_after(self, *, preview=(UNTITLED, "p", None), layer=True, camera=(CAMERA, "c", None), back=True,
+                  left=("left", "h", HUD)):
+        rt = SimpleNamespace(stopped=False)
+        waits = iter([preview, camera])
+        with patch.object(pages, "wait_screen", side_effect=lambda *a, **k: next(waits)) as waited, \
+                patch.object(pages, "tap_on_layer", return_value=layer) as tapped, \
+                patch.object(pages, "tap_on_page", return_value=back) as backed, \
+                patch.object(pages, "left_page", return_value=left):
+            outcome = photo.after_shutter(rt)
+        return outcome, waited, tapped, backed
+
+    def test_preview_back_camera_back_hud(self):
+        outcome, waited, tapped, backed = self.run_after()
+        self.assertTrue(outcome)
+        first, second = waited.call_args_list
+        self.assertIs(first.args[2], photo.preview_seen)
+        self.assertTrue(first.args[3](CAMERA, None, None))  # the camera page still showing is waited through
+        self.assertFalse(first.args[3](HUD, None, None))
+        self.assertEqual(first.args[4], photo.AFTER_WAIT)
+        self.assertTrue(second.args[2](CAMERA, None, None))
+        self.assertFalse(second.args[2](HUD, None, None))
+        self.assertIs(second.args[3], photo.preview_seen)
+        _rt, _what, accept, point = tapped.call_args.args
+        self.assertEqual(point, [56, 41])
+        locate = tapped.call_args.kwargs["locate"]
+        with patch.object(photo, "preview_back", return_value=([37, 22, 40, 40], None)):
+            self.assertTrue(accept(UNTITLED, None))
+            self.assertEqual(locate(UNTITLED, None), [56, 41])
+        with patch.object(photo, "preview_back", return_value=(None, "x")):
+            self.assertFalse(accept(UNTITLED, None))
+            self.assertIsNone(locate(UNTITLED, None))
+        self.assertEqual(backed.call_args.args[1:], (photo.TITLE, actions.BACK_ARROW))
+        self.assertEqual((backed.call_args.kwargs["retry"], backed.call_args.kwargs["exact"]), (False, True))
+
+    def test_the_way_back_must_end_on_the_hud(self):
+        with self.assertRaises(photo.Stop) as caught:
+            self.run_after(left=("left", "m", Screen("page", {}, title="美鸭梨")))
+        self.assertEqual(caught.exception.frames, ["m"])
+        with self.assertRaises(photo.Stop):
+            self.run_after(left=("other", "q", Screen("quit_dialog", {})))
+        with self.assertRaises(photo.Stop):
+            self.run_after(left=("timeout", "c", CAMERA))
+
+    def test_a_stop_on_the_way_sends_nothing_more(self):
+        outcome, _w, tapped, _b = self.run_after(preview=None)
+        self.assertFalse(outcome)
+        tapped.assert_not_called()
+        outcome, _w, _t, backed = self.run_after(layer=False)
+        self.assertFalse(outcome)
+        backed.assert_not_called()
+        outcome, _w, _t, backed = self.run_after(camera=None)
+        self.assertFalse(outcome)
+        backed.assert_not_called()
+        self.assertFalse(self.run_after(back=False)[0])
+        self.assertFalse(self.run_after(left=(None, None, None))[0])
 
 
 class SwitchTests(unittest.TestCase):
