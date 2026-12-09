@@ -1551,6 +1551,44 @@ class WorldLabelTests(unittest.TestCase):
         self.assertTrue(teleport.prompt_clear(far, *teleport.minimap_disc()))
 
 
+class PickupStackRowTests(unittest.TestCase):
+    """The count-change and the day's cap notices count as rows of the pickup stack only at a stack slot (lead 54)."""
+
+    def test_the_count_change_row(self):
+        for text, box, ok in (("283", (64, 506, 78, 23), True), ("26", (69, 509, 24, 17), True),
+                              ("28→3", (64, 543, 80, 22), True), ("28►3", (66, 577, 80, 22), True),
+                              ("28→", (64, 506, 60, 23), False), ("→", (64, 506, 14, 14), False),
+                              ("28→3", (50, 506, 80, 22), False), ("28→3", (64, 520, 80, 22), False),
+                              ("28→3", (64, 506, 120, 22), False), ("28→3", (64, 506, 80, 30), False),
+                              ("星28→3", (64, 506, 80, 22), False), ("28→3", (300, 506, 80, 22), False)):
+            with self.subTest(text=text, box=box):
+                self.assertEqual(move.pickup_notice(text, box), ok)
+
+    def test_the_cap_row(self):
+        for text, box, ok in (("今日星光微尘已达上限：100", (69, 546, 208, 19), True),
+                              ("今日星光结晶已达上限:30", (66, 508, 200, 20), True),
+                              ("今日星光微尘已达上限：100", (69, 560, 208, 19), False),
+                              ("今日星光微尘已达上限：100", (90, 546, 208, 19), False),
+                              ("今日星光微尘已达上限：100", (69, 546, 230, 19), False),
+                              ("今日星光微尘已达上限，点击领取", (69, 546, 208, 19), False)):
+            with self.subTest(text=text, box=box):
+                self.assertEqual(move.pickup_notice(text, box), ok)
+
+    def test_a_stack_with_both_waits_as_pickups(self):
+        rows = (((64, 506, 142, 529), "28→3"), ((65, 542, 165, 567), "星光微尘×1"), ((65, 581, 166, 603), "星光微尘×1"))
+        obs = move.Observation(None, "hud", 0.0, fragments=rows)
+        self.assertTrue(move.pickup_only(obs))
+        self.assertEqual(move.joystick_wait(obs).reason, move.PICKUP_TEXT)
+        stray = rows[:2] + (((64, 581, 78, 600), "→"),)  # a lone arrow in the stack: not a pickup row
+        self.assertFalse(move.pickup_only(move.Observation(None, "hud", 0.0, fragments=stray)))
+
+    def test_the_sprint_reading_is_an_icon(self):
+        self.assertEqual(move.HUD_ICONS["sprint"], ((1020, 545, 1150, 665),))
+        self.assertTrue(move.icon_reading((1045, 565, 1118, 643), "華"))
+        self.assertTrue(move.icon_reading((1026, 550, 1137, 653), "茶"))
+        self.assertFalse(move.icon_reading((1026, 550, 1137, 653), "冲刺键"))
+
+
 class PickupNoticeTests(unittest.TestCase):
     """A pickup notice pauses the walk (12-06 00:56: 「星光结晶×1」 by the joystick on the 星忆晶树 approach)."""
     BAR = (("·寻找唱诗蓝龙", [140, 231, 112, 23]),)
@@ -2352,7 +2390,7 @@ class FloatStepTests(unittest.TestCase):
     def test_a_float_hanging_under_the_umbrella_is_waited_for(self):
         # 12-10 00:06: the first real float hung 3.9-4.4 s after the lift and was stopped at the old 4.5 s; a float
         # down from a height hangs longer (the orchestrator: 8.0 s, the upper end unmeasured, risk 499)
-        self.assertEqual(move.FLOAT_LAND_WAIT_S, 8.0)
+        self.assertEqual(move.FLOAT_LAND_WAIT_S, 12.0)  # 8 s until 12-10 (lead 54: route 3 landed 6.7-8.4 s after)
         for air in (4.4, 6.5):
             walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
             io.FLOAT_AIR_S = air
@@ -2361,6 +2399,35 @@ class FloatStepTests(unittest.TestCase):
                 self.assertTrue(result.ok, result.message)
                 self.assertEqual(len(io.floats), 1)
                 self.assertEqual(io.steps[1:], [])  # nothing but the alignment step was sent around the float
+
+    def test_a_landing_under_pickup_notices_is_a_landing_and_the_pickup_wait_follows(self):
+        # 12-10 05:35 and 05:47 (route 3): every HUD template back, the jump key's included, only the pickup rows by
+        # the joystick; the old landing wait ran out under them (lead 54)
+        rows = (((66, 509, 165, 528), "星光结晶×1"), ((65, 543, 165, 566), "星光微尘×1"))
+        for air, shown, landed in ((3.0, move.FLOAT_LAND_WAIT_S + 2.0, True),  # landed, notices past the old wait
+                                   (move.FLOAT_LAND_WAIT_S + 1.0, move.FLOAT_LAND_WAIT_S + 3.0, False),  # in the air
+                                   # landed, the notices outlasting their own wait: the landing never checked, so the
+                                   # stop is of the landing class (the resume needs the landing band)
+                                   (3.0, 3.0 + move.PICKUP_WAIT_S + 3.0, False)):
+            clock = Clock()
+            walk, io = walker(World((0, 0), yaw=0.0), clock=clock, allow_jump=True, allow_float=True)
+            io.FLOAT_AIR_S = air
+            lift = []
+
+            def fragments(n, io=io, clock=clock, lift=lift, shown=shown):
+                if not io.floats:
+                    return ()
+                lift.append(lift[0] if lift else clock())
+                return rows if clock() - lift[0] < shown else ()
+            io.fragments = fragments
+            with self.subTest(air=air):
+                result = walk.walk(self.ROUTE, (0, 0), 90)
+                self.assertEqual(result.ok, landed, result.message)
+                self.assertEqual(len(io.floats), 1)
+                if not landed:
+                    self.assertIn("没有认出落地" if air > 3.0 else "拾取提示", result.message)
+                    self.assertEqual(result.transient, "landing")
+                    self.assertIsNotNone(result.flight)
 
     def test_no_landing_within_the_wait_stops(self):
         world = World((0, 0), yaw=0.0)
@@ -4571,8 +4638,9 @@ class PromptColumnTests(unittest.TestCase):
                                   ([(rows, 8.0), (stray, 3.0)], True, None),
                                   ([(stray, 6.0), (rows, 2.0)], False, move.HUD_WAIT_STOP),
                                   ([(rows, 4.0), (stray, 6.0)], False, move.HUD_WAIT_STOP),
-                                  ([(stray, 4.5), (rows, 11.0), (stray, 4.5)], False, move.HUD_WAIT_STOP),
-                                  ([(stray, 4.5), (rows, 6.0), (stray, 4.5), (rows, 6.0)], False, move.PICKUP_STOP)):
+                                  # the row's bound HUD_WAIT_S + PICKUP_WAIT_S (25 s since 12-10, lead 54)
+                                  ([(stray, 4.5), (rows, 17.0), (stray, 4.5)], False, move.HUD_WAIT_STOP),
+                                  ([(stray, 4.5), (rows, 10.0), (stray, 4.5), (rows, 10.0)], False, move.PICKUP_STOP)):
             with self.subTest(plan=[(len(what), seconds) for what, seconds in plan]):
                 clock = Clock()
                 walk, io = walker(World((0, 0), yaw=0.0), clock=clock)

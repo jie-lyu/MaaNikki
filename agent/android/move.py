@@ -207,8 +207,11 @@ FLOAT_MAX_HOLD_S = round(min(FLOAT_MAX_S - HOLD_MARGIN_S, FLOAT_MODEL_HOLD_S), 3
 # It exists for a float that never lands (a fall into water or off the map, a scene). The jump key's template came
 # back at most 3.2 s after the lift on flat floats (lead 35, 4.5 s until 12-10); the first real float (route 2, 11 ->
 # 12, 12-10 00:06, up onto a platform) still hung under the umbrella 3.9-4.4 s after it and was stopped at 4.5 s; the
-# routes' other floats go down from a height and hang longer. The upper end is unmeasured (risk 499).
-FLOAT_LAND_WAIT_S = 8.0
+# routes' other floats go down from a height and hang longer. The upper end is unmeasured (risk 499). 12 s since lead 54
+# (12-10): on route 3 the HUD came back 6.7-8.4 s after the lift (05:36:56 +7.9 s with the float icon still showing at
+# +6.7 s, 05:44:29 +6.7 s), 8 s left no margin. A landed frame whose joystick clearance fails only for pickup notices
+# counts as landed (Walker._look): the pickup wait follows.
+FLOAT_LAND_WAIT_S = 12.0
 FLOAT_ALONG_MIN_U = 2.0  # along the flight line the landing may differ from the model by max(this, the fraction x
 FLOAT_ALONG_FRACTION = 0.2  # the predicted distance): the clean flights lay within 0.7 u; the blocked one 7.9 u short
 FLOAT_SIDE_U = 3.0  # sideways from the flight line (the clean flights: at most 1.83 u, the drift included)
@@ -1240,6 +1243,16 @@ class Walker:
             if obs is None:
                 raise Halt(WalkResult("stopped", STOPPED))
             obs = joystick_wait(obs)
+            if landing and obs.kind == TRANSITION and obs.reason == PICKUP_TEXT and obs.at < landed_by \
+                    and not walk_hud.missing(obs.frame):
+                # landed under pickup notices (12-10 05:35 and 05:47, route 3: every HUD template there, the jump key's
+                # included, the joystick clearance failing only for 星光结晶×1 / 星光微尘×1): the landing is recognised;
+                # from here the pickup wait applies, nothing is sent, and the fix and the model check run on the first
+                # frame a step could be decided on
+                landing, landed_by = False, None
+                wait, stop = HUD_WAIT_S, HUD_WAIT_STOP
+                transition_since = other_since = None
+                self._detail("landed under pickup notices: waiting for them, nothing decided")
             if landing and obs.kind in MOVE_KINDS and "jump" in walk_hud.missing(obs.frame):
                 obs = replace(obs, kind=TRANSITION, reason=f"{HUD_HIDDEN}（jump）")  # still in the air
             shape = Shape(self._regions, self._blocks, self._name_only, self._bar_distance, self._lines) \
@@ -1513,6 +1526,8 @@ class Walker:
         task may resume after (a wait that ran out; android.route_resume), "" for a final one."""
         if transient and transient not in TRANSIENT_STOPS:
             raise ValueError(transient)
+        if transient and self._flight is not None:
+            transient = "landing"  # its landing not checked against the model yet: the resume needs the landing band
         flight = self._flight if transient == "landing" else None
         saved = self.io.save(f"android_move_{outcome}", message, obs.frame if obs is not None else None,
                              {"position": self.position, "steps": len(self.steps), **(details or {}),
@@ -1715,12 +1730,40 @@ PICKUP_MAX = 3
 PICKUP_NAME = re.compile(r"[\u4e00-\u9fff·]{2,10}")
 PICKUP_COLUMN_PX = 4
 PICKUP_PITCH_PX = 34.5  # 12-10: stacked rows at y 508, 543, 577
+# Two more rows of the pickup stack (walking lead 54, route 3's frames of 12-10; orchestrator 12-10, decision 2), each
+# only at a stack slot (its left edge PICKUP_LEFT, its top within PICKUP_SLOT_PX of PICKUP_SLOTS_Y):
+# - the count-change notice 「[icon] 28 → 3」 (05:44:42, read '283' [64,506,78,23], its arrow read as an overlay glyph on
+#   the device, which stopped the walk as a tap marker; 05:49 「26 → 1」 read '26' [69,509,24,17]): digits with at most
+#   one arrow between two digit groups (COUNT_CHANGE_FORM), COUNT_CHANGE_H high, its right edge at most
+#   COUNT_CHANGE_RIGHT; a glyph anywhere else, next to CJK or alone is no such row;
+# - the day's cap notice 「今日星光微尘已达上限：100」 (05:49:15, [69,546,208,19], beside a 星光微尘×1 row over the faded
+#   HUD): CAP_FORM, its right edge at most CAP_RIGHT.
+PICKUP_SLOTS_Y = (508.0, 542.5, 577.0)
+PICKUP_SLOT_PX = 4
+PICKUP_LEFT = (62, 72)
+COUNT_CHANGE_FORM = re.compile(r"\d{1,4}(?:[→►▶>]\d{1,4})?")
+COUNT_CHANGE_H = (15, 26)
+COUNT_CHANGE_RIGHT = 170
+CAP_FORM = re.compile(r"今日[\u4e00-\u9fff]{2,6}已达上限[:：]\d{1,4}")
+CAP_RIGHT = 290
+
+
+def _stack_slot(box, right) -> bool:
+    x, y, w, _h = box
+    return PICKUP_LEFT[0] <= x <= PICKUP_LEFT[1] and x + w <= right \
+        and any(abs(y - slot) <= PICKUP_SLOT_PX for slot in PICKUP_SLOTS_Y)
 
 
 def pickup_notice(squashed: str, box) -> bool:
+    """A row of the pickup stack in the lower left: an item's name and count in PICKUP_ZONE, or at a stack slot the
+    count-change notice or the day's cap notice (see PICKUP_SLOTS_Y)."""
     x, y, w, h = box
-    return bool(PICKUP_FORM.fullmatch(squashed)) and PICKUP_ZONE[0] <= x and PICKUP_ZONE[1] <= y \
-        and x + w <= PICKUP_ZONE[2] and y + h <= PICKUP_ZONE[3]
+    if PICKUP_FORM.fullmatch(squashed) and PICKUP_ZONE[0] <= x and PICKUP_ZONE[1] <= y \
+            and x + w <= PICKUP_ZONE[2] and y + h <= PICKUP_ZONE[3]:
+        return True
+    if COUNT_CHANGE_FORM.fullmatch(squashed) and COUNT_CHANGE_H[0] <= h <= COUNT_CHANGE_H[1]:
+        return _stack_slot(box, COUNT_CHANGE_RIGHT)
+    return bool(CAP_FORM.fullmatch(squashed)) and _stack_slot(box, CAP_RIGHT)
 
 
 def world_label(squashed: str, box) -> bool:
@@ -1819,7 +1862,9 @@ def merge_fragments(rows) -> tuple:
 # boxes with at most ICON_NOISE_MAX_CJK CJK character is taken for the icon's own reading; two or more (确认: a button
 # over the control) stop, and so does anything elsewhere in a contact's clearance. x0, y0, x1, y1.
 HUD_ICONS = {"jump": ((925, 478, 1005, 597), (893, 481, 937, 525)), "bell": ((586, 582, 647, 643),),
-             "sprint": ((1050, 565, 1125, 650),),
+             # sprint: the gold ring and figure read '華' [1045,565,1118,643] / '茶' [1026,550,1137,653] (12-10 05:37,
+             # route 3, an unstuck jump's clearance): widened from (1050, 565, 1125, 650) by lead 54
+             "sprint": ((1020, 545, 1150, 665),),
              # inside the joystick's over-travel clearance (walking lead 39, 149 unmasked pre-flight frames of
              # leads 31-38): the bottom-left strip with the UID row and the ping readout (read as G, Hms, the UID),
              # and the red notification badge above it (read as Q)
@@ -3001,7 +3046,7 @@ JOYSTICK_TEXT = "移动要用的摇杆旁边有文字"
 # kept) and went on with a pickup notice; so each run in a row has its own bound (a pickup notice's PICKUP_WAIT_S,
 # anything else's HUD_WAIT_S from its run's first frame) and the row as a whole HUD_WAIT_S + PICKUP_WAIT_S.
 PICKUP_TEXT = "移动要用的摇杆旁边有拾取提示"
-PICKUP_WAIT_S = 12.0
+PICKUP_WAIT_S = 20.0  # 12 until 12-10 (lead 54): by a shell lamp the dust notices queued for about 15 s (05:46)
 PICKUP_STOP = f"移动要用的摇杆旁边的拾取提示 {PICKUP_WAIT_S:.0f} 秒还没有消失，已停止所有输入"
 HUD_WAIT_STOP = f"大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出（可能在空中、界面正在淡入，或有东西盖住了界面），已停止所有输入"
 
