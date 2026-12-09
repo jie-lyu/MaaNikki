@@ -210,10 +210,11 @@ class FakeTp:
 
     def open_map(self, map_id=None):
         self.log.append(("open_map", map_id))
-        return SimpleNamespace(state="map", frame="map-frame", recognize="星海")
+        return SimpleNamespace(state="map", frame=SimpleNamespace(right=self.right), recognize="星海")
 
     def zoom(self):
         self.log.append("zoom")
+        self.right = 320
         return True
 
     def capture(self):
@@ -222,8 +223,25 @@ class FakeTp:
         return SimpleNamespace(state="map" if label != "start" else "hud", screen=SCREEN, frame=label,
                                at=self.clock[0] - self.step, recognize=lambda *a: None)
 
-    def located(self, frame, what, expected=None):
-        return POSES.get(frame, POSES["hub"]) if expected is None else expected
+    right = 148  # the zoom bar's right end (SCAN_ZOOMED: the lowest level, kept between openings)
+
+    def located(self, frame, what, expected=None, scale=None):
+        if expected is not None:
+            return expected
+        pose = POSES.get(frame, POSES["hub"])
+        if scale is not None and scale != pose.scale:  # the zoomed scan: the lowest level's hub view
+            pose = Pose(875.8, 1018.0, .82, .55, scale, True)
+        self.log.append(("located", round(pose.scale, 3)))
+        return pose
+
+    def map_frame(self, what):
+        self.log.append("frame")
+        return "map", None, SimpleNamespace(right=self.right), None
+
+    def zoom_out(self):
+        self.log.append("zoom_out")
+        self.right = {320: 235, 235: 148}[self.right]
+        return self.right
 
     def view_of(self, frame, pose):
         return pose
@@ -291,9 +309,10 @@ def _with_screens(screens):
 
 
 class ChooseTests(unittest.TestCase):
-    def choose(self, cards, looks, scripted, routes=None, step=0.8, **run):
+    def choose(self, cards, looks, scripted, routes=None, step=0.8, zoomed=False, right=148, **run):
         log, clock = [], [100.0]
         tp = FakeTp(log, cards, ["start", *looks], clock, step)
+        tp.right = right
         fake = FakeRun(log, tp, **run)
         folder = Path(tempfile.mkdtemp())
         rt = SimpleNamespace(stopped=False, pause=lambda s: True, log=lambda *a, **k: None)
@@ -309,8 +328,10 @@ class ChooseTests(unittest.TestCase):
                 patch("android.teleport.guard", lambda recognize, box, frame: log.append(("guard", tuple(box[:2])))), \
                 patch.object(cm, "load_routes", lambda resource=None: routes), \
                 patch.object(cm, "templates", lambda resource=None: (None, None)), \
-                patch.object(cm, "classify", lambda frame, star, ring: scripted.get(frame, [])), \
-                patch.object(crystal_route, "same_day", lambda day, frames=(): 9999):
+                patch.object(cm, "classify", lambda frame, star, ring: scripted.get(frame, []) if isinstance(frame, str) else []), \
+                patch.object(crystal_route, "same_day", lambda day, frames=(): 9999), \
+                patch.object(crystal_scan, "SCAN_ZOOMED", zoomed), \
+                patch("android.teleport.zoom_right", lambda frame: frame.right):
             try:
                 result, error = scan.choose(), None
             except Stop as caught:
@@ -352,6 +373,47 @@ class ChooseTests(unittest.TestCase):
         drag = next(line for line in lines if line["kind"] == "drag")
         self.assertEqual(drag["view"], 1)
         self.assertLess(drag["end"][0], drag["begin"][0])
+
+    def test_zoomed_the_level_is_set_before_the_bell_and_one_drag_goes_to_the_scan_view(self):
+        cards = [Card("rung", 4, ((3, 1), (30, 4), (100, 20)))] * 4
+        # the opening (hub) view shows one marker, the dragged view the second
+        scripted = {"a": hits_for([(600, 340)]), "d": hits_for([(700, 300)])}
+        result, error, log, lines, tp = self.choose(cards, ["a", "b", "c", "d"], scripted, zoomed=True, right=320)
+        self.assertIsNone(error)
+        rings = [i for i, s in enumerate(log) if isinstance(s, tuple) and s[0] == "ring"]
+        self.assertEqual(len(rings), 1)
+        taps = [(i, s) for i, s in enumerate(log) if s in ("zoom", "zoom_out")]
+        self.assertEqual([s for _i, s in taps], ["zoom", "zoom_out", "zoom_out"])  # once, before the bell
+        self.assertTrue(all(i < rings[0] for i, _s in taps))
+        self.assertTrue(all(s[1] == cm.SCAN_SCALE for s in log if isinstance(s, tuple) and s[0] == "located"))
+        self.assertEqual(len(tp.drags), 1)
+        drag = next(line for line in lines if line["kind"] == "drag")
+        expected = drag["expected"]
+        self.assertLess(abs(expected["x"] - cm.SCAN_CENTRE[0]) + abs(expected["y"] - cm.SCAN_CENTRE[1]), 40)
+        self.assertLess(drag["end"][0] - drag["begin"][0], -400)
+        outcome = next(line for line in lines if line["kind"] == "outcome")
+        self.assertEqual(len(outcome["known"]), 2)
+
+    def test_zoomed_a_bell_whose_dragged_view_did_not_count_rings_again_up_to_the_run_limit(self):
+        cards = [RUNG] * 8
+        result, error, log, lines, tp = self.choose(cards, list("abcdefghijklmnop"), {}, zoomed=True, step=3.0)
+        rings = [s for s in log if isinstance(s, tuple) and s[0] == "ring"]
+        self.assertEqual(len(rings), crystal_route.EXTRA_PER_RUN)
+        self.assertFalse(any(line.get("label") == "look" and line.get("drags") for line in lines
+                             if line["kind"] == "marker_frame"))
+        # a counted frame of the dragged view: one bell however incomplete the markers (a route far off stays unseen)
+        far = route((3000, 3000), (3100, 3000))
+        result, error, log, lines, tp = self.choose(cards, list("abcdefgh"), {}, zoomed=True,
+                                                    routes=[(2, far), (5, route((1500, 1000), (1600, 1000)))])
+        self.assertEqual(len([s for s in log if isinstance(s, tuple) and s[0] == "ring"]), 1)
+        self.assertEqual(next(line for line in lines if line["kind"] == "outcome")["outcome"], "incomplete")
+        # a dragged view that never counts (its centre judged off): one drag a bell, then the next bell
+        with patch.object(cm, "SCAN_CENTRE_PX", 0.0):
+            result, error, log, lines, tp = self.choose(cards, list("abcdefghijklmnopqrstuvwx"), {}, zoomed=True,
+                                                        step=0.3, routes=[(2, far)])
+        rings = len([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
+        self.assertEqual(rings, crystal_route.EXTRA_PER_RUN)
+        self.assertEqual(len(tp.drags), rings)
 
     def test_no_drag_without_time_for_its_frame(self):
         cards = [RUNG] * 4

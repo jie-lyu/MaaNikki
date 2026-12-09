@@ -93,6 +93,11 @@ CINEMATIC_WAIT_S = 90.0
 # three a day are prudence, not the game's limit; one per view and EXTRA_PER_RUN a run are unchanged)
 DEV_EXTRA_PER_DAY = 6
 CINEMATIC_HUD_FRAMES = 2  # frames in a row read as the open world before the wait ends
+# scan=choose reads the markers at the map's lowest zoom level (walking lead 50, the orchestrator 12-10 02:20): the level
+# set once before the first bell (the map keeps its zoom between openings, device 12-10 02:46), each bell's map opening
+# on the hub's view (the dragged view is not kept: 03:02), then one drag toward crystal_markers.SCAN_CENTRE (a single
+# view showing at least 80 % of every route's points). A further bell only when no frame of the dragged view counted.
+SCAN_ZOOMED = True
 
 
 def souls(card):
@@ -519,6 +524,8 @@ class Scan:
             cr.same_day(day, [self.run.map.card_frame])
             if self.run.record.attempt(day) is not None:
                 raise Stop(cr.MANUAL, [self.run.map.card_frame])
+        if SCAN_ZOOMED and not self.scan_level():  # kept between openings: set before any bell
+            return False
         if self.run.map.leave() is None:
             return False
         hub = cr.checkpoint(cr.HUB)
@@ -572,7 +579,8 @@ class Scan:
             extras += 1
             self.lift = self.run.bell_lift
             self.note("bell_lift", extras=extras)
-            if not self.starsea_map(STARSEA_MAP) or not self.run.map.zoom():
+            if not self.starsea_map(STARSEA_MAP) or not (self.scan_level(self.entry) if SCAN_ZOOMED
+                                                         else self.run.map.zoom()):
                 return False
             view = self.window(choice, view)  # a view counts as served once a drag toward it went out (window)
             if self.rt.stopped:
@@ -602,6 +610,13 @@ class Scan:
                       next_view=nxt, served=sorted(choice.served), shown=sorted(choice.shown))
             if kind in (cm.SELECTED, cm.ALREADY, cm.NOTHING) or choice.complete():
                 break  # all markers known: another bell cannot change the choice
+            if SCAN_ZOOMED:  # one view: another bell only when no frame of it counted (one bell per view)
+                if self.scan_served or extras >= cr.EXTRA_PER_RUN \
+                        or self.run.record.extras(day) >= self.run.extra_per_day:
+                    break
+                if self.run.map.leave() is None:
+                    return False
+                continue
             view = nxt
             if nxt is None or extras >= cr.EXTRA_PER_RUN or self.run.record.extras(day) >= self.run.extra_per_day:
                 break
@@ -620,12 +635,13 @@ class Scan:
         over."""
         from android import crystal_markers as cm
         from android import pages
-        from android.teleport import DRAG_GAIN, DRAG_HOLD_MS, DRAG_MS, MAP_TITLE, Pose, Stop, guard
+        from android.teleport import DRAG_GAIN, DRAG_HOLD_MS, DRAG_MS, MAP_TITLE, MAX_ZOOM_SCALE, Pose, Stop, guard
         tp = self.run.map
         deadline = self.lift + cm.VISIBLE_S
         kept, costs = [], []
         drags, expected = 0, None
         self.opening = None
+        self.scan_served = False  # SCAN_ZOOMED: a counted frame showed SCAN_CENTRE near the screen's middle
         choice.edges_at_open = []
 
         def count(look, ended, pose, label):
@@ -641,6 +657,9 @@ class Scan:
                 sx, sy = pose.to_screen(*centre)
                 if abs(sx - 640) <= 120 and abs(sy - 360) <= 80:
                     choice.shown.add(index)
+            sx, sy = pose.to_screen(*cm.SCAN_CENTRE)
+            if SCAN_ZOOMED and abs(sx - 640) <= 2 * cm.SCAN_CENTRE_PX and abs(sy - 360) <= 2 * cm.SCAN_CENTRE_PX:
+                self.scan_served = True
             kept.append((label, look.frame))
             self.note(CHOICE_LINE, label=label, captured=round(look.at - self.lift, 3), ended=round(ended - self.lift, 3),
                       drags=drags, **record)
@@ -657,7 +676,7 @@ class Scan:
             costs.append(ended - asked)
             if look.state != "map" or not pages.is_exactly(look.screen, MAP_TITLE):
                 raise Stop("读取结晶标记时画面不是大地图", [look.frame])
-            pose = tp.located(look.frame, "读取结晶标记", expected)
+            pose = tp.located(look.frame, "读取结晶标记", expected, scale=cm.SCAN_SCALE if SCAN_ZOOMED else MAX_ZOOM_SCALE)
             expected = pose
             hits = count(look, ended, pose, "look")
             if hits is None:
@@ -667,17 +686,22 @@ class Scan:
                 choice.edges_at_open = list(choice.edges)
             if choice.complete():
                 break
-            if view is None:
-                view = cm.steer(pose, choice.edges, choice.served | choice.shown)
-                if view is None:
+            if SCAN_ZOOMED:
+                if self.scan_served or drags >= 1:
                     break
-            if drags >= DRAGS_PER_BELL:
-                break
+            else:
+                if view is None:
+                    view = cm.steer(pose, choice.edges, choice.served | choice.shown)
+                    if view is None:
+                        break
+                if drags >= DRAGS_PER_BELL:
+                    break
             cost = sorted(costs)[len(costs) // 2]
             if time.monotonic() + 3 * cost + (DRAG_MS + DRAG_HOLD_MS) / 1000 + DRAG_DELAY_S > deadline:
                 self.note("no_time", left=round(deadline - time.monotonic(), 3), capture=round(cost, 3))
                 break
-            plan = cm.plan_drag(tp.world.residual(look.frame, pose), pose, cm.VIEWS[view], hits)
+            plan = cm.plan_drag(tp.world.residual(look.frame, pose), pose,
+                                cm.SCAN_CENTRE if SCAN_ZOOMED else cm.VIEWS[view], hits)
             if plan is None:
                 self.note("no_drag", view=view)
                 break
@@ -701,7 +725,8 @@ class Scan:
             if not tp.send("拖动地图找结晶标记", drag, action="Swipe", delay=DRAG_DELAY_S):
                 return None
             drags += 1
-            choice.served.add(view)  # only a drag that went out serves its view (12-08: one with no time did not)
+            if not SCAN_ZOOMED:
+                choice.served.add(view)  # only a drag that went out serves its view (12-08: one with no time did not)
             moves = ((end[0] - begin[0]) * DRAG_GAIN, (end[1] - begin[1]) * DRAG_GAIN)
             expected = Pose(pose.x - moves[0] * pose.scale, pose.y - moves[1] * pose.scale, pose.score, pose.second,
                             pose.scale)
