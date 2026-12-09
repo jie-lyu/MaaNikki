@@ -2059,7 +2059,12 @@ class GuardedTapTests(unittest.TestCase):
         # D (orchestrator 12-10): the task's rule (lookbook.view_refusal): 星绘图册 as it opens (首页推荐 and 绘色橱窗
         # gold), 「剩余投票次数」 (any N: a tripwire) and the card's count read once each, the first card's thumb not liked
         # yet (made-up veiled glyph) and not red, the same numbers on both frames
-        from test_android_lookbook import red_thumb, veiled
+        # loaded by path: the Windows CI's embedded Python does not put scripts/ on sys.path
+        spec = importlib.util.spec_from_file_location("test_android_lookbook",
+                                                      Path(__file__).with_name("test_android_lookbook.py"))
+        helpers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helpers)
+        red_thumb, veiled = helpers.red_thumb, helpers.veiled
         from android import lookbook
         like = probe.LOOKBOOK_LIKE
         thumb = [463, 134, 32, 30]
