@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from dataclasses import replace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -3152,6 +3153,201 @@ class RealFrameTests(unittest.TestCase):
         moved = [record for kind, record in io.records if kind == "moved"]
         self.assertLessEqual(math.dist((moved[0]["after"]["x"], moved[0]["after"]["y"]), (9884.08, 10007.73)), 0.3)
         self.assertEqual(result.outcome, "stopped")  # the second gesture "returned False": nothing further
+
+
+class UnstuckJumpTests(unittest.TestCase):
+    """The unstuck jump (upstream engine's "unstuck" recovery, narrowed by the orchestrator 2026-12-09; device
+    12-08 20:53, route 2 before point 10): after UNSTUCK_AFTER blocked steps towards a point, one step with a single
+    hop straight at it; at most UNSTUCK_JUMPS per point; only with jumps allowed; never towards a float point."""
+
+    def blocked_walk(self, world, goals, *, until_jump=None, **options):
+        """A walk whose world stays blocked; with ``until_jump``, the first ``until_jump`` hops do not free it, the
+        next one does (the character mounts the step)."""
+        walk, io = walker(world, **options)
+        original = io.step
+        hops = []
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            if jump_at is not None:
+                hops.append(seconds)
+                if until_jump is not None and len(hops) > until_jump:
+                    world.blocked = False
+            return original(frame, angle, seconds, jump_at, **kw)
+        io.step = step
+        return walk.walk(goals, (0, 0), 60), io, hops
+
+    def records(self, io):
+        return [record for kind, record in io.records if kind == "step"]
+
+    def test_two_blocked_steps_then_a_hop_straight_at_the_point_and_the_walk_goes_on(self):
+        world = World((0, 0), yaw=0.0, blocked=True)
+        result, io, hops = self.blocked_walk(world, [Goal(0, -6)], until_jump=0, allow_jump=True)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual([step["jump_at"] for step in io.steps[:3]], [None, None, move.JUMP_AT_S])
+        self.assertEqual(len(hops), 1)
+        self.assertAlmostEqual(io.steps[2]["angle"], move.screen_angle(0.0, 0.0))  # straight at the point
+        self.assertTrue(move.UNSTUCK_MIN_S <= hops[0] <= move.UNSTUCK_MAX_S)
+        self.assertEqual([r.get("unstuck") for r in self.records(io)][:3], [None, None, 1])
+
+    def test_at_most_two_hops_per_point_then_the_stall_stop_as_before(self):
+        world = World((0, 0), yaw=0.0, blocked=True)
+        result, io, hops = self.blocked_walk(world, [Goal(0, -6)], allow_jump=True)
+        self.assertEqual(result.outcome, "blocked")
+        self.assertEqual([step["jump_at"] is not None for step in io.steps],
+                         [False, False, True, False, True, False, False, False])
+        self.assertEqual(len(hops), move.UNSTUCK_JUMPS)
+        self.assertIn(f"连续 {move.STALL_STEPS} 步几乎没有移动", result.message)
+
+    def test_no_hop_without_jumps_allowed(self):
+        world = World((0, 0), yaw=0.0, blocked=True)
+        result, io, hops = self.blocked_walk(world, [Goal(0, -6)])
+        self.assertEqual((result.outcome, len(io.steps), hops), ("blocked", move.STALL_STEPS, []))
+
+    def test_a_hop_that_moved_far_needs_two_blocked_steps_again(self):
+        world = World((0, 0), yaw=0.0, blocked=True)
+        walk, io = walker(world, allow_jump=True)
+        original = io.step
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            if jump_at is None:
+                return original(frame, angle, seconds, jump_at, **kw)
+            world.blocked = False  # the hop goes 1+ u, then the next rock
+            try:
+                return original(frame, angle, 0.5, jump_at, **kw)
+            finally:
+                world.blocked = True
+        io.step = step
+        result = walk.walk([Goal(0, -30)], (0, 0), 60)
+        self.assertEqual(result.outcome, "blocked")
+        self.assertEqual([s["jump_at"] is not None for s in io.steps][:6], [False, False, True, False, False, True])
+
+    def test_a_hop_that_moved_sideways_needs_two_blocked_steps_again(self):
+        # 1 u to the side: no progress, but the character moved (UNSTUCK_MOVED_U): the count starts again at 0
+        world = World((0, 0), yaw=0.0, blocked=True)
+        walk, io = walker(world, allow_jump=True)
+        original = io.step
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            ok = original(frame, angle, seconds, jump_at, **kw)
+            if jump_at is not None:
+                x, y = world.position
+                world.position = (x + 1.0, y)
+            return ok
+        io.step = step
+        result = walk.walk([Goal(0, -30)], (0, 0), 60)
+        self.assertEqual(result.outcome, "blocked")
+        self.assertEqual([s["jump_at"] is not None for s in io.steps][:6], [False, False, True, False, False, True])
+
+    def test_the_hop_count_is_per_point(self):
+        # blocked twice before point 0, a hop frees it; blocked again before point 1: its own hop
+        world = World((0, 0), yaw=90.0, blocked=True)
+        walk, io = walker(world, allow_jump=True)
+        original = io.step
+        state = {"hops": 0}
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            if jump_at is not None:
+                state["hops"] += 1
+                world.blocked = False
+            ok = original(frame, angle, seconds, jump_at, **kw)
+            if jump_at is not None and state["hops"] == 1:
+                world.blocked = True  # past point 0, blocked again
+            return ok
+        io.step = step
+        with unittest.mock.patch.object(move, "UNSTUCK_JUMPS", 1):
+            result = walk.walk([Goal(5, 0, 1.25), Goal(14, 0)], (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual([r.get("unstuck") for r in self.records(io) if r.get("unstuck")], [1, 1])
+        self.assertEqual(sorted({r["goal"] for r in self.records(io) if r.get("unstuck")}), [0, 1])
+
+    def test_slow_steps_that_still_close_in_are_not_blocked(self):
+        world = World((0, 0), yaw=0.0, gain=0.18)  # 1.1 u per 1.3 s step: under 0.95 u/s, but 0.5 u closer each time
+        walk, io = walker(world, allow_jump=True)
+        result = walk.walk([Goal(0, -200)], (0, 0), 20)
+        self.assertEqual(result.outcome, "timeout")
+        self.assertTrue(all(step["jump_at"] is None for step in io.steps))
+
+    def test_fast_steps_that_go_sideways_are_not_blocked(self):
+        # full-length steps that end level with where they began (sliding along a wall): no progress, but moving
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True)
+        original = io.step
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            x, y = world.position
+            ok = original(frame, angle, seconds, jump_at, **kw)
+            side = 1 if len(io.steps) % 2 else -1
+            world.position = (x + side * move.expected_distance(seconds), y)
+            return ok
+        io.step = step
+        result = walk.walk([Goal(0, -30)], (0, 0), 60)
+        self.assertEqual(result.outcome, "blocked")
+        self.assertIn("连续多步没有靠近目标", result.message)
+        self.assertTrue(all(step["jump_at"] is None for step in io.steps))
+
+    def test_slow_steps_that_close_in_after_a_setback_are_not_blocked(self):
+        # the first step throws the character 6 u back; the slow steps after it close in (1.1 u each) but do not
+        # beat the best distance yet
+        world = World((0, 0), yaw=0.0, gain=0.18)
+        walk, io = walker(world, allow_jump=True)
+        original = io.step
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            ok = original(frame, angle, seconds, jump_at, **kw)
+            if len(io.steps) == 1:
+                x, y = world.position
+                world.position = (x, y + 6.0)
+            return ok
+        io.step = step
+        result = walk.walk([Goal(0, -30)], (0, 0), 9)
+        self.assertEqual(result.outcome, "timeout")
+        self.assertGreaterEqual(len(io.steps), 4)
+        self.assertTrue(all(step["jump_at"] is None for step in io.steps))
+
+    def test_blocked_just_outside_the_radius_is_not_a_reason_to_hop(self):
+        world = World((0, 0), yaw=0.0, blocked=True)
+        result, io, hops = self.blocked_walk(world, [Goal(0, -2.0, 1.8)], allow_jump=True)
+        self.assertEqual((result.outcome, hops), ("blocked", []))
+
+    def test_progress_resets_the_blocked_count(self):
+        # blocked, moving, blocked, moving ...: never two blocked steps in a row
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True)
+        original = io.step
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            world.blocked = len(io.steps) % 2 == 0
+            return original(frame, angle, seconds, jump_at, **kw)
+        io.step = step
+        result = walk.walk([Goal(0, -30)], (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertTrue(all(step["jump_at"] is None for step in io.steps))
+
+    def test_the_hop_is_held_within_its_bounds(self):
+        for start, goal in (((0, 0), Goal(0, -40)), ((0, 0), Goal(0, -1.5, 0.5))):  # 1.5 u: a 0.54 s step
+            world = World(start, yaw=0.0, blocked=True)
+            with self.subTest(goal=goal):
+                result, io, hops = self.blocked_walk(world, [goal], until_jump=0, allow_jump=True)
+                self.assertTrue(hops)
+                self.assertTrue(all(move.UNSTUCK_MIN_S <= h <= move.UNSTUCK_MAX_S for h in hops), hops)
+
+    def test_never_towards_a_float_point(self):
+        world = World((0, 0), yaw=0.0)
+        world.float_gain = 0.817  # short: a correction step towards the float point follows
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        original = io.float_step
+
+        def float_step(*args, **kwargs):
+            ok = original(*args, **kwargs)
+            world.blocked = True  # the correction steps are blocked
+            return ok
+        io.float_step = float_step
+        with unittest.mock.patch.object(move, "FLOAT_MAX_HOLD_S", 3.2):
+            result = walk.walk(FloatStepTests.ROUTE, (0, 0), 60)
+        self.assertEqual(result.outcome, "blocked")
+        self.assertEqual(len(io.floats), 1)
+        self.assertGreaterEqual(len(io.steps), 3)
+        self.assertTrue(all(step["jump_at"] is None for step in io.steps))
 
 
 class DevEntryTests(unittest.TestCase):

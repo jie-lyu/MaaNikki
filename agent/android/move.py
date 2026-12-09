@@ -124,6 +124,24 @@ STALL_MIN_U = 0.4
 STALL_FRACTION = 0.15  # a step "barely moved" below max(STALL_MIN_U, this x its expected distance)
 GOAL_STALL_STEPS = 8
 GOAL_PROGRESS_U = 0.5
+# ---- the unstuck jump (allow_jump; upstream navigation.engine.Navigator.follow's "unstuck" recovery) ----
+# Upstream counts a step blocked when it moved slower than 0.95 u/s and the point is still beyond its radius + 0.35;
+# after 2 blocked steps its next step goes forward with a jump (0.50-1.05 s), the first attempt straight at the point.
+# The phone does the same, narrowed (the orchestrator 2026-12-09): a blocked step also brought the character no
+# closer than GOAL_PROGRESS_U; the jump step is a single hop (JUMP_AT_S) straight at the point, its hold within
+# [UNSTUCK_MIN_S, UNSTUCK_MAX_S] (the minimum leaves room for the hop after the ramp); at most UNSTUCK_JUMPS per point
+# (upstream's later sideways detours are not done); not towards a float point. A jump step that moved under
+# UNSTUCK_MOVED_U leaves one blocked step counted (upstream), so the second jump follows the next blocked step. The
+# jump step does not count towards STALL_STEPS (it restarts that count); GOAL_STALL_STEPS counts it as usual.
+# Device 12-08 20:53 (route 2, point 9 -> 10): the walk pushed against a knee-high rock at (813.2, 1060.6) for nine
+# steps of 0-0.7 u (0.7 = one minimap pixel of jitter) and stopped (risk 494).
+BLOCKED_U_S = 0.95
+BLOCKED_MARGIN_U = 0.35
+UNSTUCK_AFTER = 2
+UNSTUCK_JUMPS = 2
+UNSTUCK_MIN_S = 0.6
+UNSTUCK_MAX_S = 1.05
+UNSTUCK_MOVED_U = 0.8
 HEADING_MISSES = 2
 BLANK_RETRIES = 1  # a capture that returned no image is tried again once; every returned image is judged
 NARRATION_MAX_S = 20.0
@@ -543,6 +561,7 @@ class Walker:
         self._after_misread = False  # the frame just returned follows a misread one: its fix must hold, no retry
         self._recaptures = []  # the text-class re-captures before the next step (its record's "recaptures")
         self._fixed = (None, None)  # (frame, fix) of the last minimap reading: a step's yaw must be that frame's own
+        self._unstuck = {}  # goal index -> unstuck jump steps sent towards it (UNSTUCK_JUMPS)
 
     # -- entry --
 
@@ -587,6 +606,7 @@ class Walker:
         self._check_start(obs, fix, goals[0], start_radius)
         index = 0
         stalls, best, since_best, heading_misses, stale = 0, math.inf, 0, 0, 0
+        blocked = 0  # blocked steps since the last progress (a new point: best = inf) (UNSTUCK_AFTER)
         previous = None  # the fix before the last step, for passing intermediate points
         while True:
             self._check_stop()
@@ -620,7 +640,7 @@ class Walker:
                 continue
             self._check_deadline(obs)
             if remaining < best - GOAL_PROGRESS_U:
-                best, since_best = remaining, 0
+                best, since_best, blocked = remaining, 0, 0
             elif since_best >= GOAL_STALL_STEPS:
                 self._fail("blocked", "连续多步没有靠近目标（可能被挡住了），已停止", obs)
             floating = self.allow_float and goal.jump and goal.jump_mode == "float" and index not in self._floated
@@ -662,11 +682,18 @@ class Walker:
                 world, seconds = aim[1], aim[2]
             angle = screen_angle(world, heading)
             jump_at = None
+            # the unstuck jump (see BLOCKED_U_S): straight at the point, a plain step's goal only
+            unstuck = (self.allow_jump and blocked >= UNSTUCK_AFTER and goal.jump_mode != "float"
+                       and self._unstuck.get(index, 0) < UNSTUCK_JUMPS)
+            if unstuck:
+                seconds = min(UNSTUCK_MAX_S, max(UNSTUCK_MIN_S, seconds))
             # a single hop only at a "single" point (or one built without a route): never at a float point, whose
             # correction after its one float is a plain step (Codex l36-r1 finding 2)
             if goal.jump and goal.jump_mode != "float" and self.allow_jump \
                     and expected_distance(seconds) >= remaining - goal.radius \
                     and seconds > JUMP_AT_S + 0.2:
+                jump_at = JUMP_AT_S
+            if unstuck:
                 jump_at = JUMP_AT_S
             if not self._gestured:  # the fix that authorises the first gesture, whichever frame it came from
                 self._check_start(obs, fix, goals[0], start_radius)
@@ -675,9 +702,10 @@ class Walker:
             seconds = min(seconds, self.deadline - self.clock() - DEADLINE_MARGIN_S)
             if seconds < MIN_STEP_S:
                 self._fail("timeout", "移动超时（剩下的时间不够走一步），没有到达目标位置，已停止", obs)
-            if jump_at is not None and not (expected_distance(seconds) >= remaining - goal.radius
+            if jump_at is not None and not ((unstuck or expected_distance(seconds) >= remaining - goal.radius)
                                             and seconds > JUMP_AT_S + 0.2):
-                jump_at = None  # the shortened step no longer reaches the jump point
+                jump_at = None  # the shortened step no longer reaches the jump point (or fits the hop)
+                unstuck = False
             age = self.clock() - obs.at
             if age > MAX_DECISION_AGE_S:
                 stale = self._stale(stale, age, obs)
@@ -696,6 +724,10 @@ class Walker:
                       "old": obs.shadow}
             if aim is not None:
                 record["aim"] = aim[0]
+            if unstuck:
+                record["unstuck"] = self._unstuck.get(index, 0) + 1
+                self._detail(f"unstuck jump {record['unstuck']} of {UNSTUCK_JUMPS} towards point {index} "
+                             f"after {blocked} blocked steps")
             if obs.world:
                 record["world"] = [list(row) for row in obs.world]  # world text, logged and ignored
             if obs.glyph:
@@ -726,7 +758,16 @@ class Walker:
             self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2), "after": fix.log(),
                                             "settled": self._settled(obs)}, None))
             record.update(moved=round(moved, 2), after=fix.log())
-            stalls = stalls + 1 if moved < max(STALL_MIN_U, STALL_FRACTION * expected_distance(seconds)) else 0
+            left = _distance((fix.x, fix.y), (goal.x, goal.y))  # to the point after the step
+            if unstuck:  # upstream: one blocked step still counted when the jump step barely moved
+                self._unstuck[index] = self._unstuck.get(index, 0) + 1
+                blocked = 1 if moved < UNSTUCK_MOVED_U else 0
+                stalls = 0
+            else:
+                if moved < BLOCKED_U_S * seconds and left > remaining - GOAL_PROGRESS_U \
+                        and left > goal.radius + BLOCKED_MARGIN_U:
+                    blocked += 1
+                stalls = stalls + 1 if moved < max(STALL_MIN_U, STALL_FRACTION * expected_distance(seconds)) else 0
             since_best += 1
             if stalls >= STALL_STEPS:
                 if not self._settled(obs):  # judge "blocked" on a settled frame only
