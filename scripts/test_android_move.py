@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from unittest.mock import patch
 from dataclasses import replace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -3408,6 +3409,181 @@ class CarriedLagTests(unittest.TestCase):
         self.assertFalse(walk._good(fix, (0.0, 0.0), 0.805, None))
         self.assertFalse(walk._good(fix, (0.0, 0.0), 0.805, None, None, 2.0))  # under PLAUSIBLE_SLACK_U: no change
         self.assertTrue(walk._good(fix, (0.0, 0.0), 0.805, None, None, 4.28))
+
+
+class RidgeReader(FakeReader):
+    """Frames numbered ``from_frame`` on read as on a featureless shore: the reading itself slid ``slide`` u along x
+    (not reliable), with the outside-cone candidate ``offset`` (u, along x) from the true position, or none."""
+
+    def __init__(self, world, *, from_frame=2, slide=10.0, offset=0.0, candidate=True, **kw):
+        super().__init__(world, **kw)
+        self.from_frame, self.slide, self.offset, self.candidate = from_frame, slide, offset, candidate
+
+    def fix(self, frame, hint, search_radius):
+        plain = super().fix(frame, hint, search_radius)
+        if frame.number < self.from_frame:
+            return plain
+        x, y = frame.position
+        offset = self.offset(frame.number) if callable(self.offset) else self.offset
+        return replace(plain, x=x + self.slide, reliable=False, ridge=(25.0, 4.0, 90.0),
+                       ridge_candidate=(x + offset, y, 0.99) if self.candidate else None)
+
+
+class RidgeWalkTests(unittest.TestCase):
+    """Risk 501 (route 2, points 37-42, 12-10 00:36-00:38): on a ridge reading the walker takes the outside-cone
+    candidate only near the position predicted from its last trusted fix and the step (move.RIDGE_SLACK_U), never the
+    reading itself, and never starts from one."""
+
+    def walk(self, **ridge):
+        world = World((0, 0), yaw=0.0)
+        reader = RidgeReader(world, **ridge)
+        walk, io = walker(world, reader=reader)
+        return walk.walk([Goal(0, -20)], (0, 0), 60), io, world
+
+    def test_the_candidate_near_the_prediction_is_the_position(self):
+        result, io, world = self.walk()
+        self.assertTrue(result.ok, result.message)
+        after = [r["after"] for kind, r in io.records if kind == "moved"]
+        self.assertTrue(after and all(a["position_method"] == "ridge_outside_camera_cone" for a in after))
+        self.assertTrue(all(a["ridge"] == [25.0, 4.0, 90.0] for a in after))
+        self.assertLessEqual(math.dist(result.position, world.position), 0.01)  # the candidate, not the slid reading
+
+    def test_a_candidate_beyond_the_gate_stops_the_walk(self):
+        result, io, _world = self.walk(offset=6.0)  # a full step's gate: 3.5 + 0.3 x 6.2 = 5.36 u
+        self.assertEqual(result.outcome, "lost", result.message)
+        self.assertEqual(len(io.steps), 1)
+        self.assertTrue(any("ridge candidate" in text for _d, text in io.logs))
+
+    def test_a_ridge_reading_without_a_candidate_stops_the_walk(self):
+        result, io, _world = self.walk(candidate=False)
+        self.assertEqual(result.outcome, "lost", result.message)
+        self.assertEqual(len(io.steps), 1)
+
+    def test_the_first_fix_is_never_taken_on_a_ridge(self):
+        result, io, _world = self.walk(from_frame=1)
+        self.assertEqual(result.outcome, "refused", result.message)
+        self.assertIn("前后位置", result.message)
+        self.assertEqual(io.steps, [])
+
+    def test_the_gate_after_a_step_and_without_input(self):
+        seen = []
+        original = Walker._on_ridge
+
+        def spy(walk, fix, prediction):
+            seen.append(prediction)
+            return original(walk, fix, prediction)
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, reader=RidgeReader(world))
+        with patch.object(Walker, "_on_ridge", spy):
+            result = walk.walk([Goal(0, -8)], (0, 0), 60)  # one full step, then a settled refix near the goal
+        self.assertTrue(result.ok, result.message)
+        (px, py), gate = seen[0]
+        self.assertAlmostEqual(px, 0.0, places=6)
+        self.assertAlmostEqual(py, -move.expected_distance(io.steps[0]["seconds"]), places=6)
+        self.assertAlmostEqual(gate, move.RIDGE_SLACK_U + move.RIDGE_MODEL_FRACTION * 6.2, places=6)
+        anchor, gate = seen[1]  # no input since the step's fix: its anchor and the no-input shift
+        self.assertEqual(gate, move.REFIX_SHIFT_U)
+        self.assertLessEqual(math.dist(anchor, (0.0, -6.2)), 0.01)
+
+    def test_the_gate_edge(self):
+        walk, _io = walker(World((0, 0)))
+        ridge = Fix(10.0, 0.0, 0.96, 0.0, 1.0, False, "luma", ridge=(25.0, 4.0, 90.0),
+                    ridge_candidate=(5.3, 0.0, 0.99))
+        inside = walk._on_ridge(ridge, ((0.0, 0.0), 5.36))
+        self.assertTrue(inside.reliable)
+        self.assertEqual((inside.x, inside.y, inside.score), (5.3, 0.0, 0.99))
+        self.assertFalse(walk._on_ridge(replace(ridge, ridge_candidate=(5.4, 0.0, 0.99)), ((0.0, 0.0), 5.36)).reliable)
+        self.assertFalse(walk._on_ridge(ridge, None).reliable)  # no prediction (a first fix)
+
+
+class BeachRidgeTests(unittest.TestCase):
+    """The reader on minimap crops of the 12-10 beach frames (route 2, android_route 20261210-003637 and -003817; the
+    positions as the device and the offline replay read them, .build/tools/l48)."""
+
+    reader = None
+
+    @classmethod
+    def setUpClass(cls):
+        from android.minimap import MinimapReader
+        cls.reader = MinimapReader("starsea", ROOT / "resource")
+
+    def test_a_clean_frame_reads_as_before(self):
+        fix = self.reader.fix(_frame("move_minimap_beach_clean.png"), (860.33, 964.77), move.TRACK_SEARCH)
+        self.assertTrue(fix.reliable)
+        self.assertIsNone(fix.ridge)
+        self.assertLessEqual(math.dist((fix.x, fix.y), (860.33, 964.77)), 0.05)
+
+    def test_a_slid_reading_on_the_shore_is_a_ridge_with_the_cone_top(self):
+        for name, hint, slid, cone in (("beach_ridge_slid", (900.33, 937.42), (900.33, 937.42), (895.58, 941.58)),
+                                       ("beach_ridge_slid2", (898.6, 937.3), (908.33, 928.23), (898.77, 936.52)),
+                                       ("beach_ridge_cone", (890.42, 945.58), (890.42, 945.58), (890.42, 945.58))):
+            with self.subTest(name):
+                fix = self.reader.fix(_frame(f"move_minimap_{name}.png"), hint, move.TRACK_SEARCH)
+                self.assertFalse(fix.reliable)
+                long_u, short_u, axis = fix.ridge
+                self.assertGreater(long_u, 20)
+                self.assertLess(short_u, 6)
+                self.assertLess(abs(axis - 45), 6)  # along the shore, as the route runs there
+                self.assertLessEqual(math.dist((fix.x, fix.y), slid), 0.05)  # what the device read (and refused)
+                self.assertLessEqual(math.dist(fix.ridge_candidate[:2], cone), 0.05)
+                self.assertGreater(fix.ridge_candidate[2], 0.99)
+
+    def test_the_surfaces_are_the_locators_own(self):
+        import numpy as np
+        from android.minimap import to_pc
+        for name, hint in (("beach_clean", (860.33, 964.77)), ("beach_ridge_slid", (900.33, 937.42))):
+            frame = _frame(f"move_minimap_{name}.png")
+            self.reader.fix(frame, hint, move.TRACK_SEARCH)
+            diagnostics = self.reader.locator.heading_diagnostics
+            surfaces = self.reader.surfaces(to_pc(frame), hint, move.TRACK_SEARCH, diagnostics)
+            self.assertEqual(set(surfaces), {"luma", "outside_camera_cone"})
+            for method, (rates, (ox, oy), anchor) in surfaces.items():
+                match = diagnostics["position_matches"][method]
+                x, y = match["position"][0] - anchor[0] - ox, match["position"][1] - anchor[1] - oy
+                near = rates[math.floor(y) - 1:math.floor(y) + 3, math.floor(x) - 1:math.floor(x) + 3].max()
+                with self.subTest(name=name, method=method):
+                    self.assertLess(abs(float(near) - match["score"]), 0.01)
+                    if name == "beach_clean":  # a sharp peak: the surface's top is the locator's
+                        iy, ix = np.unravel_index(np.argmax(rates), rates.shape)
+                        self.assertLessEqual(math.dist((ix, iy), (x, y)), 0.75)
+
+    def test_the_plateau_shape(self):
+        import numpy as np
+        from android.minimap import is_ridge, plateau
+        yy, xx = np.indices((41, 41), dtype=np.float32)
+        line = 1 - 0.002 * np.abs(xx - 20) / 20 - 0.05 * np.abs(yy - 20)  # flat along x, steep across
+        long_u, short_u, axis = plateau(line)
+        self.assertTrue(is_ridge((long_u, short_u, axis)))
+        self.assertAlmostEqual(axis, 90.0, delta=1)
+        disc = 1 - 0.0004 * ((xx - 20) ** 2 + (yy - 20) ** 2) ** .5 * 2  # wide but round: no direction is untold
+        self.assertGreater(plateau(disc)[0], move.TRACK_SEARCH)
+        self.assertFalse(is_ridge(plateau(disc)))
+        peak = 1 - 0.05 * ((xx - 20) ** 2 + (yy - 20) ** 2) ** .5
+        self.assertFalse(is_ridge(plateau(peak)))
+        self.assertIsNone(plateau(np.full((5, 5), -1, np.float32)))
+
+    def test_surfaces_that_cannot_be_built_leave_the_reading_untrusted(self):
+        import cv2
+        frame = _frame("move_minimap_beach_clean.png")
+        with patch.object(self.reader, "surfaces", side_effect=cv2.error("window")):
+            fix = self.reader.fix(frame, (860.33, 964.77), move.TRACK_SEARCH)
+        self.assertFalse(fix.reliable)
+        self.assertIsNotNone(fix.ridge)
+        self.assertIsNone(fix.ridge_candidate)
+
+    def test_a_weak_cone_top_is_no_candidate(self):
+        import numpy as np
+        from android import minimap
+        yy, xx = np.indices((41, 41), dtype=np.float32)
+        line = 1 - 0.002 * np.abs(xx - 20) / 20 - 0.05 * np.abs(yy - 20)
+        surfaces = {"luma": (line, (0, 0), (0, 0)), "outside_camera_cone": (line, (0, 0), (0, 0))}
+        reader = minimap.MinimapReader("starsea", locator=object())
+        for score, expected in ((0.64, None), (0.66, (3.0, 4.0, 0.66))):
+            diagnostics = {"position_matches": {"outside_camera_cone": {"position": [3.0, 4.0], "score": score}}}
+            with self.subTest(score=score), patch.object(reader, "surfaces", return_value=surfaces):
+                ridge, candidate = reader.ridge(None, (0, 0), 12, diagnostics)
+                self.assertIsNotNone(ridge)
+                self.assertEqual(candidate, expected)
 
 
 class SimpleFix:

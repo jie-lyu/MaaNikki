@@ -26,7 +26,10 @@ the only touch this module sends; the bell press, off by default, is the one oth
    first gesture). Later fixes match around the predicted position and must be plausible for the step just made
    (PLAUSIBLE_FACTOR x the expected distance + PLAUSIBLE_SLACK_U from the step's origin) and within REFIX_SHIFT_U of
    the first fix after the last input (the whole no-input interval); a bad fix gets one wider retry on a fresh, settled
-   frame, then the walk stops.
+   frame, then the walk stops. A reading on a ridge (android.minimap: a featureless shore tells the position across it,
+   not along it) is not trusted by itself: the walker takes its outside-cone candidate only within RIDGE_GATE of the
+   position predicted from the origin fix and the step just made (Walker._on_ridge); the first fix is never taken on a
+   ridge.
 3. Plan: world bearing to the goal (0 = map up, clockwise; map y grows down) and the camera yaw read from the minimap's
    view cone on the same frame give the joystick's screen angle: screen_angle = bearing - yaw + 270 (screen angles: 0
    right, 90 down; the camera looks "up" the screen, 270). The joystick is always at full deflection; the distance is
@@ -112,6 +115,16 @@ REFIX_SHIFT_U = LAG_U + 0.5  # without input in between, a new fix moves at most
 # (0.805 s, bound 7.07 u) then showed 8.0 u and the walk stopped as lost; both fixes were right (the character had run
 # 11.6 u, 1.24x the model). With the carry (4.28 u) the bound is 8.85 u. Risk 500.
 MATCH_SPREAD_U = 0.5
+# A reading on a ridge (android.minimap.Fix.ridge) is accepted at its outside-cone candidate only within RIDGE_GATE of
+# the predicted position: the origin fix plus the step's modelled displacement (a float's: the model's landing), or,
+# without input since the anchor, the anchor itself (REFIX_SHIFT_U). The gate: the lag a frame right after a lift can
+# show (LAG_U) and the match spread, plus RIDGE_MODEL_FRACTION of the modelled displacement (the steps' spread around
+# the model, PLAUSIBLE_FACTOR) and the carried lag. Walking lead 48 on the 12-10 beach frames (route 2, points 37-42):
+# the candidate lay -0.4..+1.4 u along and at most 0.9 u across the commanded step on all twelve ridge steps; the
+# full-ring top 5-13 u off on six of them. Nothing else on a ridge is trusted: no candidate, a candidate below its
+# floor or outside the gate, and the reading gets the walker's one wider retry, then the walk stops.
+RIDGE_MODEL_FRACTION = PLAUSIBLE_FACTOR - 1.0
+RIDGE_SLACK_U = LAG_U + MATCH_SPREAD_U
 # From a frame's screencap dispatch (Observation.at, android.device.frame_dispatched: after the pre-capture focus and
 # touch reads, the orchestrator 2026-12-08; before that, from the capture call) to its gesture's contact-down (a
 # joystick step, the bell); older, the screen may have changed unseen. Each step logs its decision age. 1.2 s until 2026-12-05 (set in November from a ~0.25 s night-time capture); under daytime host load
@@ -1253,6 +1266,9 @@ class Walker:
         if not self.reader.present(obs.frame):
             self._fail("refused", "没有在默认位置认出小地图（界面布局可能改过），没有开始移动", obs)
         fix = self._fix_on(obs, hint, FIRST_FIX_RADIUS)
+        if getattr(fix, "ridge", None) is not None:
+            self._fail("refused", "起点处的小地图只认得出横向位置、认不出前后位置（例如平直的海岸），不从这里开始移动", obs,
+                       details={"hint": list(hint), "fix": fix.log()})
         if not fix.reliable or _distance((fix.x, fix.y), hint) > FIRST_FIX_RADIUS:
             self._fail("refused", "在提示的起点附近认不出小地图上的位置，不从猜测的位置开始移动", obs,
                        details={"hint": list(hint), "fix": fix.log()})
@@ -1282,15 +1298,16 @@ class Walker:
         wider retry on a fresh settled frame, then the walk stops. Returns (obs, fix): the frame it used."""
         anchor = self._anchor
         if world is None:
-            predicted = origin
+            predicted, ahead = origin, 0.0
         else:
             ahead = expected_distance(seconds) if reach is None else reach  # a float: the model's landing distance
             predicted = (origin[0] + ahead * math.sin(math.radians(world)),
                          origin[1] - ahead * math.cos(math.radians(world)))
+        gate = RIDGE_SLACK_U + RIDGE_MODEL_FRACTION * ahead + carry
         if anchor is not None:
-            predicted = anchor
+            predicted, gate = anchor, REFIX_SHIFT_U
         self._require_minimap(obs)
-        fix = self._fix_on(obs, predicted, TRACK_SEARCH)
+        fix = self._fix_on(obs, predicted, TRACK_SEARCH, (predicted, gate))
         after_misread, self._after_misread = self._after_misread, False
         if self._good(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
@@ -1301,19 +1318,37 @@ class Walker:
             self._pause(SETTLE_S - (self.clock() - self._lift_at), obs)
         obs = self._look()
         self._require_minimap(obs)
-        fix = self._fix_on(obs, anchor or origin, WIDE_SEARCH)
+        fix = self._fix_on(obs, anchor or origin, WIDE_SEARCH, (predicted, gate))
         if self._good(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
         self._fail("lost", "小地图定位不可信（匹配分数太低或位置跳变），已停止", obs,
                    details={"origin": list(origin), "anchor": list(anchor) if anchor else None,
                             "fix": fix.log() if fix else None})
 
-    def _fix_on(self, obs, hint, radius):
-        """The minimap reading of ``obs.frame``; remembered with that frame (Walker._step_heading)."""
+    def _fix_on(self, obs, hint, radius, prediction=None):
+        """The minimap reading of ``obs.frame`` (a ridge reading resolved against ``prediction``, (position, gate):
+        _on_ridge); remembered with that frame (Walker._step_heading)."""
         self._fixed = (None, None)
         fix = self.reader.fix(obs.frame, hint, radius)
+        if getattr(fix, "ridge", None) is not None:
+            fix = self._on_ridge(fix, prediction)
         self._fixed = (obs.frame, fix)
         return fix
+
+    def _on_ridge(self, fix, prediction):
+        """A reading on a ridge (RIDGE_GATE): its outside-cone candidate as a trusted fix when it lies within the gate
+        of the predicted position; otherwise the reading as it came (not reliable)."""
+        candidate = getattr(fix, "ridge_candidate", None)
+        if prediction is None or candidate is None:
+            self._detail(f"ridge reading not resolved: {fix.log()}")
+            return replace(fix, reliable=False)
+        (px, py), gate = prediction
+        off = _distance(candidate[:2], (px, py))
+        if off > gate:
+            self._detail(f"ridge candidate {off:.2f} u from the prediction ({px:.2f}, {py:.2f}), gate {gate:.2f} u")
+            return replace(fix, reliable=False)
+        return replace(fix, x=candidate[0], y=candidate[1], score=candidate[2], reliable=True,
+                       method="ridge_outside_camera_cone")
 
     def _require_minimap(self, obs):
         if not self.reader.present(obs.frame):

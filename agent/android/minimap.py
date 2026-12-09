@@ -16,6 +16,14 @@ Cost: building the Locator loads the whole map image (about 0.45 s for miraland)
 MinimapReader per walk and keep it: that, not the search radius, is the speed win (the Locator's window is never
 smaller than about +-45 map units around the hint, bounded by the sampled patch, whatever ``search_radius`` says).
 
+Along a featureless shore the match tells where the character is across the shore line but not along it (walking
+lead 48, route 2 points 37-42 on 星海, the walks of 12-10 00:36 and 00:38): the score surface is a ridge 10-31 u long
+and about 4 u wide within RIDGE_DELTA of its top, and the full-ring (luma) top slid 5-13 u along it while the outside-
+cone match stayed with the commanded steps (along-step -0.4..+1.4 u on all twelve beach steps). A reading on such a
+ridge is never reliable by itself (Fix.ridge; callers that only check ``reliable`` stop there): it carries the outside-
+cone top as Fix.ridge_candidate, which only the walker, holding a prediction from its last trusted fix and the step
+just made, may accept (move.Walker._fix_on).
+
 Not here: recognising a moved minimap. The player can rearrange the HUD; this reader only checks that the cyan player
 chevron sits at the default pivot (chevron_at_pivot) and the walk refuses when it does not.
 """
@@ -28,6 +36,8 @@ import cv2
 import numpy as np
 
 from navigation.camera import camera_heading
+from navigation.frames import minimap_sample
+from navigation.matching import correlation_rates
 from navigation.models import MINIMAP_CENTER, MINIMAP_RADIUS, NavigationError, maps
 from navigation.vision import Locator
 
@@ -38,6 +48,18 @@ SCORE_FLOOR = 0.55  # every map, also those whose catalog entry has no floor (mi
 CHEVRON_SEARCH = 22  # pixels around CENTER searched for the cyan chevron
 CHEVRON_TOLERANCE = 4.0  # its centroid must lie this close to CENTER (rotating it moves the centroid ~1-2 px)
 CHEVRON_MIN_AREA = 30
+# The ridge test (module docstring): the candidates within RIDGE_DELTA of a surface's top, their long axis (4 sigma)
+# at least RIDGE_LONG_U and RIDGE_ASPECT times the short one. On the saved frames: the ridge readings 10.4-31.2 u long,
+# all others (route 2 points 32-36, open ground) at most 4.0 u.
+RIDGE_DELTA = 0.01
+RIDGE_LONG_U = 8.0
+RIDGE_ASPECT = 2.5
+RIDGE_CANDIDATE_SCORE = 0.65  # the outside-cone top's own floor (upstream's cone_floor, navigation.vision)
+# The surfaces are recomputed as navigation.vision.Locator.locate builds them (its window, ring and outside-cone masks);
+# RealFrameTests check that their tops land on the locator's own candidates.
+CONE_RING = (16, 96)
+CONE_HALF_ANGLE = 55
+FULL_RING_INNER = 13
 
 
 @dataclass(frozen=True)
@@ -54,6 +76,8 @@ class Fix:
     candidate: tuple[float, float] | None = None
     heading_strength: float | None = None  # the selected view-cone candidate's signal strength (this reading's)
     heading_runner_up: tuple[float, float] | None = None  # (yaw, strength) of the strongest other cone candidate
+    ridge: tuple[float, float, float] | None = None  # (long u, short u, axis bearing): position along it untold
+    ridge_candidate: tuple[float, float, float] | None = None  # (x, y, score): the outside-cone top on a ridge
 
     def log(self) -> dict:
         return {"x": round(self.x, 2), "y": round(self.y, 2), "score": round(self.score, 3),
@@ -62,7 +86,10 @@ class Fix:
                 "heading_strength": None if self.heading_strength is None else round(self.heading_strength, 1),
                 "heading_runner_up": None if self.heading_runner_up is None else
                 [round(self.heading_runner_up[0], 1), round(self.heading_runner_up[1], 1)],
-                "reliable": self.reliable, "position_method": self.method}
+                "reliable": self.reliable, "position_method": self.method,
+                **({} if self.ridge is None else {"ridge": [round(v, 1) for v in self.ridge]}),
+                **({} if self.ridge_candidate is None else
+                   {"ridge_candidate": [round(v, 3 if i == 2 else 2) for i, v in enumerate(self.ridge_candidate)]})}
 
 
 def cone_candidates(diagnostics) -> tuple[float | None, tuple[float, float] | None]:
@@ -74,6 +101,26 @@ def cone_candidates(diagnostics) -> tuple[float | None, tuple[float, float] | No
     others = [c for c in candidates if c is not selected]
     runner = max(others, key=lambda c: float(c["strength"])) if others else None
     return strength, None if runner is None else (float(runner["heading"]), float(runner["strength"]))
+
+
+def plateau(rates, delta=RIDGE_DELTA):
+    """(long u, short u, axis bearing in [0, 180)) of the candidates within ``delta`` of ``rates``' top (4 sigma of
+    their spread; one map pixel is one map unit); None without valid candidates."""
+    valid = np.isfinite(rates) & (rates > -1)
+    if not valid.any():
+        return None
+    top = float(rates[valid].max())
+    points = np.argwhere(valid & (rates >= top - delta)).astype(np.float64)
+    if len(points) < 2:
+        return 0.0, 0.0, 0.0
+    spread, axes = np.linalg.eigh(np.cov((points - points.mean(0)).T))
+    dy, dx = axes[:, 1]
+    return (4 * math.sqrt(max(float(spread[1]), 0.0)), 4 * math.sqrt(max(float(spread[0]), 0.0)),
+            math.degrees(math.atan2(dx, -dy)) % 180)
+
+
+def is_ridge(shape) -> bool:
+    return shape is not None and shape[0] >= RIDGE_LONG_U and shape[0] >= RIDGE_ASPECT * max(shape[1], 1.0)
 
 
 def to_pc(frame, center=CENTER, radius=RADIUS):
@@ -163,15 +210,65 @@ class MinimapReader:
         locator.heading_diagnostics = {}  # nothing from an earlier frame can be read below
         if not self.within(float(hint[0]), float(hint[1])):
             raise NavigationError("位置提示在地图之外，不做小地图匹配。")
+        hint = (float(hint[0]), float(hint[1]))
+        placed = to_pc(frame)
         try:
-            pose = locator.locate(to_pc(frame), hint=(float(hint[0]), float(hint[1])), search_radius=search_radius,
-                                  commit=False)
+            pose = locator.locate(placed, hint=hint, search_radius=search_radius, commit=False)
         except cv2.error:  # a window the matcher cannot use (e.g. at the map's edge): no trusted position
-            return Fix(float(hint[0]), float(hint[1]), 0.0, None, 0.0, False, "match_error")
+            return Fix(hint[0], hint[1], 0.0, None, 0.0, False, "match_error")
         diagnostics = locator.heading_diagnostics or {}  # set by this locate's own camera_heading on this frame
         score = float(pose.score) if pose.score is not None and math.isfinite(pose.score) else 0.0
         candidate = diagnostics.get("candidate_position")
         strength, runner_up = cone_candidates(diagnostics)
+        reliable = bool(pose.position_reliable) and score >= SCORE_FLOOR
+        ridge, ridge_candidate = None, None
+        if reliable:
+            ridge, ridge_candidate = self.ridge(placed, hint, search_radius, diagnostics)
         return Fix(float(pose.x), float(pose.y), score, pose.heading, float(pose.heading_confidence or 0.0),
-                   bool(pose.position_reliable) and score >= SCORE_FLOOR, str(diagnostics.get("position_match", "")),
-                   tuple(float(v) for v in candidate) if candidate else None, strength, runner_up)
+                   reliable and ridge is None, str(diagnostics.get("position_match", "")),
+                   tuple(float(v) for v in candidate) if candidate else None, strength, runner_up,
+                   ridge, ridge_candidate)
+
+    def surfaces(self, placed, hint, search_radius, diagnostics) -> dict:
+        """The score surfaces of this reading's attempts as navigation.vision.Locator.locate builds them on the
+        placed frame (its sample, window and masks): {"luma": (rates, window origin, anchor), and
+        "outside_camera_cone" when that attempt ran with a usable heading}."""
+        locator = self.locator
+        spec = locator.spec
+        patch = minimap_sample(placed, spec)
+        scale = spec.scale / 1.5
+        anchor = ((patch.shape[1] - 1) / 2, (patch.shape[0] - 1) / 2)
+        yy, xx = np.indices(patch.shape, dtype=np.float32)
+        xx, yy = (xx - anchor[0]) / scale, (yy - anchor[1]) / scale
+        squared = xx ** 2 + yy ** 2
+        pad_x, pad_y = max(patch.shape[1] * 1.3 / 2, search_radius), max(patch.shape[0] * 1.3 / 2, search_radius)
+        x, y = max(0, round(hint[0] - pad_x)), max(0, round(hint[1] - pad_y))
+        local = locator.map[y:min(spec.height, round(hint[1] + pad_y)), x:min(spec.width, round(hint[0] + pad_x))]
+        masks = {"luma": (squared <= (spec.radius * 1.5) ** 2) & (squared > FULL_RING_INNER ** 2)}
+        cone = ((diagnostics or {}).get("position_matches") or {}).get("outside_camera_cone") or {}
+        direction = cone.get("heading")
+        if "position" in cone and direction is not None and float(cone.get("confidence") or 0.0) >= .5:
+            angles = np.degrees(np.arctan2(xx, -yy))
+            masks["outside_camera_cone"] = ((squared <= CONE_RING[1] ** 2) & (squared > CONE_RING[0] ** 2)
+                                            & (np.abs((angles - float(direction) + 180) % 360 - 180)
+                                               > CONE_HALF_ANGLE))
+        return {name: (correlation_rates(local, patch, mask.astype(np.uint8)), (x, y), anchor)
+                for name, mask in masks.items()}
+
+    def ridge(self, placed, hint, search_radius, diagnostics):
+        """(ridge, candidate): the plateau of the first surface that is a ridge (the outside-cone one first), None
+        when neither is; the candidate is the outside-cone attempt's own top (x, y, score) when the reading is on a
+        ridge, that attempt ran and its score reaches RIDGE_CANDIDATE_SCORE, else None."""
+        try:
+            surfaces = self.surfaces(placed, hint, search_radius, diagnostics)
+        except (cv2.error, NavigationError):  # surfaces the matcher could not build: nothing can be told
+            return (0.0, 0.0, 0.0), None
+        shapes = {name: plateau(rates) for name, (rates, _origin, _anchor) in surfaces.items()}
+        ridge = next((shapes[name] for name in ("outside_camera_cone", "luma") if is_ridge(shapes.get(name))), None)
+        if ridge is None:
+            return None, None
+        cone = ((diagnostics or {}).get("position_matches") or {}).get("outside_camera_cone") or {}
+        if "outside_camera_cone" not in surfaces or float(cone.get("score") or 0.0) < RIDGE_CANDIDATE_SCORE:
+            return ridge, None
+        cx, cy = cone["position"]
+        return ridge, (float(cx), float(cy), float(cone["score"]))
