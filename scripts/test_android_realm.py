@@ -56,6 +56,16 @@ BLESS_ROWS = [("祝福闪光幻境", [92, 24, 164, 33]), ("福鸣之井试炼", 
               ("普通", [878, 347, 46, 26]), ("困难", HARD), ("最佳时间记录：02:41.157", [778, 426, 230, 24])] + PAGE_ROWS
 
 
+OV_CANCEL, OV_CONFIRM = [460, 461, 72, 41], [745, 461, 72, 41]
+# The 祝福闪光数量溢出 dialog as the device read it 12-10 00:46 (over the trial dialog's top bar and the page).
+OVERFLOW_ROWS = [("祝福闪光幻境", [92, 27, 162, 29]), ("222/350+", [1090, 26, 142, 27]),
+                 ("今日剩余高倍次数：3/3", [534, 93, 242, 28]), ("祝福闪光数量溢出", [527, 180, 222, 30]),
+                 ("当前祝福闪光数量已超过容量上限。", [437, 280, 392, 32]), ("容量：1043/1000", [540, 325, 199, 29]),
+                 ("是否前往消耗?", [549, 356, 167, 29]), ("取消", OV_CANCEL), ("确认", OV_CONFIRM),
+                 ("收取奖励消耗：40", [805, 603, 195, 27]), ("挑战", [1000, 647, 70, 36]), ("快速挑战", [707, 648, 127, 34])]
+PAGE_ENERGY = ("227/350+", [1119, 27, 113, 26])
+
+
 def dialog_rows(count, energy):
     return [("祝福闪光幻境", [90, 24, 164, 33]), ("今日剩余高倍次数：3/3", [536, 97, 238, 24]),
             (f"{energy}/350+", [844, 92, 149, 33]), ("试炼奖励", [581, 163, 116, 35]),
@@ -99,12 +109,12 @@ class Game:
     a 困难 tap selects it, ``screens``: frames shown instead, keyed by the touch count."""
 
     def __init__(self, *, energy=192, dialog_energy=227, count=1, max_count=None, extra=None, drop=None, hits=None,
-                 level=True, hard=True, selects=True, screens=None, stop_on=None):
+                 level=True, hard=True, selects=True, screens=None, stop_on=None, after="after"):
         self.where, self.energy, self.dialog_energy, self.count = "hud", energy, dialog_energy, count
         self.max_count = dialog_energy // 40 if max_count is None else max_count
         self.extra, self.drop, self.hits = dict(extra or {}), dict(drop or {}), dict(hits or {})
         self.level, self.screens, self.stop_on = level, dict(screens or {}), stop_on
-        self.hard, self.selects = hard, selects
+        self.hard, self.selects, self.after = hard, selects, after
         self.touches, self.sends, self.sent, self.rt, self.last_frame = [], [], 0, None, None
         self.on_tap, self.max_box = None, list(realm.MAX_BOX)
         self.now = datetime.fromisoformat(NOON)
@@ -116,7 +126,8 @@ class Game:
 
     def rows(self, where):
         base = {"calendar": CAL_ROWS + [(f"{self.energy}/350", [602, 97, 102, 25])], "hub": HUB_ROWS,
-                "bless": BLESS_ROWS, "dialog": dialog_rows(self.count, self.dialog_energy)}.get(where, [])
+                "bless": BLESS_ROWS, "dialog": dialog_rows(self.count, self.dialog_energy),
+                "overflow": OVERFLOW_ROWS}.get(where, [])
         if where == "bless" and not self.level:
             base = [r for r in base if r[1] != [684, 139, 200, 38]]
         rows = [r for r in base if r[0] not in self.drop.get(where, ())] + list(self.extra.get(where, ())) \
@@ -164,7 +175,7 @@ class Game:
         if node in (actions.BACK_ARROW, actions.BACK_ARROW_LIT):
             return result([row("", BACK)]) if where in TITLES or where == "dialog" else MISS
         if node == actions.PAGE_TITLE:
-            title = TITLES.get(where, realm.BLESS if where == "dialog" else None)
+            title = TITLES.get(where, realm.BLESS if where in ("dialog", "overflow") else None)
             return result([row(title, [92, 24, 164, 33])]) if title else MISS
         if node == actions.EXPOSED_TEXT:
             roi = (override or {}).get("roi")
@@ -212,7 +223,8 @@ class Game:
                  ("bless", tuple(HARD)): ("hard", "bless"), ("bless", tuple(QUICK)): ("quick", "dialog"),
                  ("dialog", tuple(touch_point(CANCEL))): ("cancel", "bless"),
                  ("dialog", tuple(realm.MAX_POINT)): ("max", "dialog"),
-                 ("dialog", tuple(touch_point(COMMIT))): ("commit", "after")}
+                 ("dialog", tuple(touch_point(COMMIT))): ("commit", self.after),
+                 ("overflow", tuple(touch_point(OV_CANCEL))): ("ov-cancel", "dialog")}
         if target == BACK and self.where in BACK_TO:
             what, where = "back", BACK_TO[self.where]
         elif (self.where, tuple(target)) in moves:
@@ -872,6 +884,135 @@ class SpendTests(unittest.TestCase):
         with patch.object(realm, "keep_after", side_effect=RuntimeError("a stop screen")):
             with self.assertRaises(RuntimeError):
                 play(game, spend=True)
+        self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
+        game.post_stop.assert_called_once_with(game.tasker)
+
+    def overflow(self, **kwargs):
+        extra = kwargs.pop("extra", {})
+        game = Game(after="overflow", extra={"bless": [PAGE_ENERGY], **extra}, **kwargs)
+        outcome, rt = play(game, spend=True)
+        return game, outcome, rt
+
+    def test_the_overflow_dialog_is_cancelled_the_record_taken_back_and_the_run_goes_on_from_the_hud(self):
+        # 12-10 00:46: 注入活跃能量 with the 祝福闪光 over capacity: nothing injected, the game asks 是否前往消耗.
+        game, outcome, rt = self.overflow()
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, TO_DIALOG + ["max", "commit", "ov-cancel", "cancel"] + HOME)
+        self.assertEqual(game.where, "hud")
+        self.assertEqual(json.loads(record_file(game).read_text(encoding="utf-8"))["pending"], {})
+        game.post_stop.assert_not_called()
+        game.device.halt.assert_not_called()
+        self.assertIn("祝福闪光已满（1043/1000），游戏没有注入（活跃能量仍是 227/350）", rt.logs[-1])
+        # a refill of one between the reads is no injection
+        game, _outcome, _rt = self.overflow(extra={"bless": [("228/350+", PAGE_ENERGY[1])]})
+        self.assertEqual(json.loads(record_file(game).read_text(encoding="utf-8"))["pending"], {})
+
+    def test_overflow_energy_changed_keeps_the_record_and_ends_the_run(self):
+        for name, energy in (("dropped", "27/350+"), ("rose by two", "229/350+")):
+            with self.subTest(name):
+                game = Game(after="overflow", extra={"bless": [(energy, PAGE_ENERGY[1])]})
+                outcome, rt = play(game, spend=True)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, TO_DIALOG + ["max", "commit", "ov-cancel", "cancel"])
+                self.assertIn(realm.SPEND_KEY, json.loads(record_file(game).read_text(encoding="utf-8"))["pending"])
+                game.post_stop.assert_called_once_with(game.tasker)
+        # the page's energy not read at all: never cleared either
+        game = Game(after="overflow")
+        play(game, spend=True)
+        self.assertIn(realm.SPEND_KEY, json.loads(record_file(game).read_text(encoding="utf-8"))["pending"])
+        game.post_stop.assert_called_once_with(game.tasker)
+
+    def test_overflow_cancel_leading_elsewhere_stops_there(self):
+        game = Game(after="overflow", extra={"bless": [PAGE_ENERGY]})
+        original = game.tap
+        game.tap = lambda what, where: original(what, "hub" if what == "ov-cancel" else where)
+        outcome, rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, TO_DIALOG + ["max", "commit", "ov-cancel"])
+        self.assertIn(realm.SPEND_KEY, json.loads(record_file(game).read_text(encoding="utf-8"))["pending"])
+        game.post_stop.assert_called_once_with(game.tasker)
+
+    def test_an_overflow_dialog_not_recognised_whole_is_never_tapped(self):
+        # each condition alone: the frames are kept and the run stops by design, as before the overflow was known
+        cases = {
+            "no title": dict(drop={"overflow": ("祝福闪光数量溢出",)}),
+            "the title elsewhere": dict(drop={"overflow": ("祝福闪光数量溢出",)},
+                                        extra={"overflow": [("祝福闪光数量溢出", [527, 230, 222, 30])]}),
+            "the title twice": dict(extra={"overflow": [("祝福闪光数量溢出", [527, 120, 222, 30])]}),
+            "no capacity line": dict(drop={"overflow": ("容量：1043/1000",)}),
+            "the capacity line otherwise": dict(drop={"overflow": ("容量：1043/1000",)},
+                                                extra={"overflow": [("容量：1043", [540, 325, 199, 29])]}),
+            "no question": dict(drop={"overflow": ("是否前往消耗?",)}),
+            "no 取消": dict(drop={"overflow": ("取消",)}),
+            "取消 twice": dict(extra={"overflow": [("取消", [900, 600, 72, 41])]}),
+            "no 确认": dict(drop={"overflow": ("确认",)}),
+            "确认 elsewhere": dict(drop={"overflow": ("确认",)}, extra={"overflow": [("确认", [745, 520, 72, 41])]}),
+            "a second dialog title": dict(extra={"overflow": [("提示", [600, 120, 60, 30])]}),
+            "a second button row": dict(extra={"overflow": [("确定", [600, 600, 60, 30])]}),
+            "an offer word anywhere": dict(extra={"overflow": [("使用花露", [100, 560, 100, 30])]}),
+            "a forbidden word anywhere": dict(extra={"overflow": [("删除", [100, 650, 60, 30])]}),
+            "a danger row inside the panel": dict(extra={"overflow": [("前往兑换", [600, 400, 100, 30])]}),
+            "the quit dialog's title": dict(hits={actions.QUIT_TITLE: ["overflow"]}),
+            "the duplicate-login screen": dict(hits={actions.DUPLICATE_LOGIN: ["overflow"]}),
+            "another close mark": dict(hits={actions.MODAL_CLOSE: ["overflow"]}),
+            "a reward layer": dict(hits={dig.LAYER_TITLE: ["overflow"]}),
+            "the capacity line twice": dict(extra={"overflow": [("容量：1043/1000", [540, 600, 199, 29])]}),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                game = Game(after="overflow", **{**kwargs, "extra": {"bless": [PAGE_ENERGY], **kwargs.get("extra", {})}})
+                outcome, rt = play(game, spend=True)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
+                self.assertIn(realm.SPEND_KEY, json.loads(record_file(game).read_text(encoding="utf-8"))["pending"])
+                game.post_stop.assert_called_once_with(game.tasker)
+
+    def test_an_overflow_frame_read_otherwise_is_never_tapped(self):
+        # mutation check 12-10: the screen's reason, the title beneath, an empty region each refuse alone
+        cases = {
+            "another reason": ("snapshot", None),
+            "another title beneath": ("recognize", lambda where, node, override: result([row("商城", [94, 25, 80, 33])])
+                                      if where == "overflow" and node == actions.PAGE_TITLE else None),
+            "an empty region": ("recognize", lambda where, node, override: result([])
+                                if where == "overflow" and node == actions.EXPOSED_TEXT
+                                and (override or {}).get("roi") == list(realm.ROW_RECTS[1]) else None),
+        }
+        for name, (kind, change) in cases.items():
+            with self.subTest(name):
+                game = Game(after="overflow", extra={"bless": [PAGE_ENERGY]})
+                if kind == "snapshot":
+                    original_snapshot = game.snapshot
+
+                    def snapshot(where, original_snapshot=original_snapshot):
+                        screen, frame, recognize = original_snapshot(where)
+                        if where == "overflow":
+                            screen = Screen("unknown", reason=actions.UNRECOGNISED)
+                        return screen, frame, recognize
+                    game.snapshot = snapshot
+                else:
+                    original = game.recognize
+
+                    def recognize(where, node, override, *rest, change=change, original=original):
+                        answer = change(where, node, override)
+                        return answer if answer is not None else original(where, node, override, *rest)
+                    game.recognize = recognize
+                outcome, rt = play(game, spend=True)
+                self.assertFalse(outcome)
+                self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
+                game.post_stop.assert_called_once_with(game.tasker)
+
+    def test_the_overflow_dialog_own_close_mark_and_the_page_beneath_do_not_refuse_it(self):
+        own = result([row("", list(realm.OVERFLOW_CLOSE))])
+        game = Game(after="overflow", extra={"bless": [PAGE_ENERGY]})
+        original = game.recognize
+        game.recognize = lambda where, node, override, *rest: (own if where == "overflow" and node == actions.MODAL_CLOSE
+                                                               else original(where, node, override, *rest))
+        play(game, spend=True)
+        self.assertIn("ov-cancel", game.touches)
+
+    def test_a_danger_word_by_the_overflow_cancel_refuses_the_tap(self):
+        game = Game(after="overflow", extra={"bless": [PAGE_ENERGY], "overflow": [("前往", [380, 400, 60, 30])]})
+        outcome, rt = play(game, spend=True)
         self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
         game.post_stop.assert_called_once_with(game.tasker)
 

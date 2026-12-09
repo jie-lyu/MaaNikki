@@ -17,7 +17,7 @@ the check and the dispatch, and a touchable overlay can take a tap while the gam
     python -I scripts/android/probe.py hudtap menu|shop|monthly|calendar|dress --purpose TEXT --out DIR [--after-ms MS]
     python -I scripts/android/probe.py pagetap --title TITLE (--back | --text LABEL [--roi x,y,w,h] | --node NODE)
                                                --purpose TEXT --out DIR [--after-ms MS]
-    python -I scripts/android/probe.py layertap (--dig-confirm | --realm-cancel | --reward [--point X,Y]) --purpose TEXT --out DIR
+    python -I scripts/android/probe.py layertap (--dig-confirm | --realm-cancel | --realm-overflow | --reward [--point X,Y]) --purpose TEXT --out DIR
                                                 [--after-ms MS]
     python -I scripts/android/probe.py shell NAME [--grep REGEX]   (fixed read-only diagnostics)
     python -I scripts/android/probe.py reco NODE [NODE ...] (--frame PNG | --live) [--any-roi]
@@ -1518,9 +1518,9 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from android import actions, daily, dig, monthly, pages, redeem, shop, signin, target, touch_point
-    return SimpleNamespace(actions=actions, daily=daily, dig=dig, monthly=monthly, pages=pages, redeem=redeem,
-                           shop=shop, signin=signin, target=target, touch_point=touch_point)
+    from android import actions, daily, dig, monthly, pages, realm, redeem, shop, signin, target, touch_point
+    return SimpleNamespace(actions=actions, daily=daily, dig=dig, monthly=monthly, pages=pages, realm=realm,
+                           redeem=redeem, shop=shop, signin=signin, target=target, touch_point=touch_point)
 
 
 def guard_label(found) -> str | None:
@@ -2030,6 +2030,19 @@ def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str |
         if not guard and danger_near(guarded, box):
             guard = REALM_GUARD
     return cancel, None, guard
+
+
+def realm_overflow(screen, recognize) -> tuple[list[int] | None, str | None, str | None]:
+    """``(target, refusal, guard)`` for the 「祝福闪光数量溢出」 dialog's 取消 (what 注入活跃能量 opened on 12-10 with the
+    祝福闪光 over capacity) on one frame, from the product's own recognition (android.realm.overflow_dialog: title,
+    capacity line, question, 取消 and 确认 each exactly once at their places and on one row, the tap at least
+    TRIAL_CLEAR from 确认, no other dialog wording, stop screen, layer, other close mark or danger word but its own);
+    the guard: android.realm.overflow_guard (a forbidden or realm word near 取消). Never 确认, never the ✕."""
+    m = _android()
+    found = m.realm.overflow_dialog(screen, recognize)
+    if found is None:
+        return None, "the blessing-overflow dialog is not recognised whole (or a check could not run)", None
+    return found.cancel, None, REALM_GUARD if m.realm.overflow_guard(screen, recognize) else None
 
 
 def signin_row(screen, recognize):
@@ -2712,7 +2725,7 @@ class LayerTap:
     Only kinds, the target, fixed labels and the pixel check's numbers are recorded."""
 
     command = "layertap"
-    MODES = ("dig-confirm", "reward", "realm-cancel", "signin", "detail-close", "crown-x")
+    MODES = ("dig-confirm", "reward", "realm-cancel", "realm-overflow", "signin", "detail-close", "crown-x")
 
     def __init__(self, mode: str, point=None):
         if mode not in self.MODES:
@@ -2739,6 +2752,8 @@ class LayerTap:
                 result["patch"] = {"std": patch["std"], "edges": patch["edges"]}
         elif self.mode == "realm-cancel":
             target, refusal, guard = realm_cancel(screen, recognize)
+        elif self.mode == "realm-overflow":
+            target, refusal, guard = realm_overflow(screen, recognize)
         elif self.mode == "signin":
             target, refusal, guard, result["state"] = signin_row(screen, recognize)
         elif self.mode == "detail-close":
@@ -3004,7 +3019,7 @@ def cmd_pagetap(args) -> int:
 
 def cmd_layertap(args) -> int:
     mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
-            else "signin" if args.signin else "detail-close" if args.detail_close
+            else "realm-overflow" if args.realm_overflow else "signin" if args.signin else "detail-close" if args.detail_close
             else "crown-x" if args.crown_x else "reward")
     return _guarded_command(args, LayerTap(mode, args.point))
 
@@ -3281,6 +3296,11 @@ def build_parser() -> argparse.ArgumentParser:
                        help="the 试炼奖励 dialog's 取消 (what 快速挑战 opens): its title, line, 取消 and 注入活跃能量 each "
                             f"read once at their places, no other dialog wording, 注入活跃能量 and any badge at least "
                             f"{REALM_CONFIRM_CLEAR} px from the tap, no realm or forbidden word near it")
+    group.add_argument("--realm-overflow", action="store_true",
+                       help="the 祝福闪光数量溢出 dialog's 取消 (android.realm.overflow_dialog: its title, capacity line, "
+                            "question, 取消 and 确认 each read once at their places, 确认 at least "
+                            f"{REALM_CONFIRM_CLEAR} px from the tap, no other dialog wording or danger word but its own); "
+                            "never 确认")
     group.add_argument("--signin", action="store_true",
                        help="the daily sign-in screen's prompt 点击领取今日奖励 (android.signin.target: read exactly once "
                             "at its place, no other CJK text, no stop screen, dialog, layer, close mark or forbidden "

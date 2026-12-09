@@ -1484,7 +1484,7 @@ class GuardedTapTests(unittest.TestCase):
         argv = ["layertap", *extra]
         args = probe.build_parser().parse_args(argv + ["--purpose", "t", "--out", "x"])
         mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
-                else "signin" if args.signin else "detail-close" if args.detail_close
+                else "realm-overflow" if args.realm_overflow else "signin" if args.signin else "detail-close" if args.detail_close
                 else "crown-x" if args.crown_x else "reward")
         spec = probe.LayerTap(mode, args.point)
         return self.run_tap(argv, spec, frames, readings)
@@ -1685,6 +1685,31 @@ class GuardedTapTests(unittest.TestCase):
         frames = [self.realm_dialog(kind="page", title="祝福闪光幻境"),
                   self.realm_dialog(nodes={a.QUIT_CANCEL: [446, 483, 72, 41]})]
         self.assertEqual(self.layertap(frames, ["--realm-cancel"], "over its page, the quit 取消 node"), 0, self.stderr)
+
+    OVERFLOW = [("祝福闪光数量溢出", [527, 180, 222, 30]), ("当前祝福闪光数量已超过容量上限。", [437, 280, 392, 32]),
+                ("容量：1043/1000", [540, 325, 199, 29]), ("是否前往消耗?", [549, 356, 167, 29]),
+                ("取消", [460, 461, 72, 41]), ("确认", [745, 461, 72, 41]), ("快速挑战", [707, 648, 127, 34])]
+
+    def overflow_dialog(self, blocks=(), drop=()):
+        """The 祝福闪光数量溢出 dialog as the device read it 12-10 00:46."""
+        a = self.actions
+        shown = [row for row in self.OVERFLOW if row[0] not in drop]
+        return FakeFrame(a.Screen("unknown", {}, reason=a.CONFIRM_LIKE), blocks=[*shown, *blocks])
+
+    def test_realm_overflow_taps_its_cancel_and_never_confirm(self):
+        status = self.layertap([self.overflow_dialog(), self.overflow_dialog()], ["--realm-overflow"], "overflow ok")
+        self.assertEqual(status, 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", 460 + 35, 461 + 20, 0)])
+        self.assertEqual((self.record["args"], self.record["guard"]), ({"mode": "realm-overflow"}, [None, None]))
+
+    def test_realm_overflow_refused_on_either_frame(self):
+        whole = "not recognised whole"
+        self.run_refusals(self.overflow_dialog,
+                          lambda frames, name: self.layertap(frames, ["--realm-overflow"], name), {
+                              "no title": (dict(drop=("祝福闪光数量溢出",)), whole),
+                              "no 确认": (dict(drop=("确认",)), whole),
+                              "a second button row": (dict(blocks=[("确定", [600, 600, 60, 30])]), whole)},
+                          ("祝福闪光数量溢出", "容量", "是否前往消耗"))
 
     def test_realm_cancel_refused_on_either_frame(self):
         a = self.actions

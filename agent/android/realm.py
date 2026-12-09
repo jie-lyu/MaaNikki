@@ -117,6 +117,27 @@ TRIAL_MODAL_CLOSE, TRIAL_MODAL_SLACK = (962, 161, 36, 36), 8  # the dialog's fra
 # its box within MAX_SLACK of MAX_BOX is the evidence that the control is where it was (OCR reads its neighbour 「+」
 # as 「十」 or merged with >| on a composed frame, so the 「+」 is no evidence). MAX_POINT, the box's centre, is the
 # maximum by inference, never tapped on the device.
+# The 「祝福闪光数量溢出」 dialog the game shows after 注入活跃能量 when the 祝福闪光 are over capacity (device 12-10 00:46,
+# three frames, all alike: nothing injected, the energy unchanged; it asks 「是否前往消耗？」 and its 确认 leads to spending
+# 祝福闪光, never tapped). It identifies itself (overflow_dialog): each OVERFLOW_ROWS row exactly once at its place
+# (OVERFLOW_TOLERANCE), 取消 and 确认 on one row, the tap (取消's centre) at least TRIAL_CLEAR from every box of 确认; no
+# other dialog wording (OVERFLOW_OTHER) anywhere, no offer or forbidden word anywhere, no REALM_DANGER row inside
+# OVERFLOW_PANEL but its own question and 确认 (the page beneath reads 快速挑战, 挑战 and 收取奖励消耗 outside the panel);
+# its own close mark only at OVERFLOW_CLOSE, never tapped.
+OVERFLOW_TITLE, OVERFLOW_CANCEL, OVERFLOW_CONFIRM = "祝福闪光数量溢出", "取消", "确认"
+OVERFLOW_CAPACITY = re.compile(r"^容量[：:]\s*(\d{1,5})[/／](\d{1,5})$")
+OVERFLOW_QUESTION = re.compile(r"^是否前往消耗[?？]$")
+OVERFLOW_ROWS = ((OVERFLOW_TITLE, (527, 180, 222, 30)), (OVERFLOW_CAPACITY, (540, 325, 199, 29)),
+                 (OVERFLOW_QUESTION, (549, 356, 167, 29)), (OVERFLOW_CANCEL, (460, 461, 72, 41)),
+                 (OVERFLOW_CONFIRM, (745, 461, 72, 41)))
+OVERFLOW_TOLERANCE = 24
+OVERFLOW_OTHER = re.compile("取消|确认|确定|注入|试炼奖励|提示|退出|溢出")
+OVERFLOW_PANEL = (300, 165, 670, 390)
+OVERFLOW_CLOSE = (929, 177, 36, 36)
+# The page's own energy at the top right (「223/350+」: [1119,27,113,26] on the page, [1090,26,142,27] under the
+# overflow dialog): exactly one ENERGY_TEXT row centred inside PAGE_ENERGY_AREA; read after the overflow is left, to
+# prove nothing was injected before the record is taken back.
+PAGE_ENERGY_AREA = (1040, 10, 240, 50)
 MAX_BOX, MAX_SLACK = (781, 335, 36, 31), 6
 MAX_POINT = (798, 350)
 OPEN_WAIT, SETTLE_GAP = 6.0, 1.0
@@ -424,6 +445,84 @@ def regions_read(recognize, text) -> bool:
         if result is None or not any(found == text for found, _box in actions._blocks(result)):
             return False
     return True
+
+
+@dataclass
+class Overflow:
+    """The 「祝福闪光数量溢出」 dialog as read on one frame: 取消's box and the capacity line's two numbers."""
+    cancel: list
+    capacity: tuple
+
+
+def _matches(pattern, text) -> bool:
+    return pattern == text if isinstance(pattern, str) else bool(pattern.match(text))
+
+
+def overflow_dialog(screen, recognize):
+    """The 「祝福闪光数量溢出」 dialog on this frame (an Overflow), or None: read_screen's exact actions.CONFIRM_LIKE
+    reason; any page title read through the dim exactly 祝福闪光幻境; the 重复登录提醒, the quit dialog's title, the 兑换奖励
+    modal's title and the shared forbidden words each checked and not read; no reward layer; the shared ✕ template
+    matched only at OVERFLOW_CLOSE (or not at all); each region of frame_rows read 取消; then the rows as described at
+    OVERFLOW_ROWS. A check that could not run refuses."""
+    from android import dig, touch_point
+    if screen is None or screen.kind != "unknown" or screen.reason != actions.CONFIRM_LIKE:
+        return None
+    if actions.duplicate_login(recognize) is not False:
+        return None
+    title = recognize(actions.PAGE_TITLE)
+    if title is None or any(text != BLESS for text, _box in actions._blocks(title)):
+        return None
+    for node in (actions.QUIT_TITLE, actions.REDEEM_TITLE, pages.FORBIDDEN):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return None
+    if dig.layer_evidence(recognize) or not close_marks_only_at(recognize, OVERFLOW_CLOSE) \
+            or not regions_read(recognize, OVERFLOW_CANCEL):
+        return None
+    rows = frame_rows(recognize)
+    if not rows:
+        return None
+    found = []
+    for pattern, place in OVERFLOW_ROWS:
+        same = [row for row in rows if _matches(pattern, row[0])]
+        if len(same) != 1 or not all(_at(box, place, OVERFLOW_TOLERANCE) for box in same[0][2]):
+            return None
+        found.append(same[0])
+    _title, capacity, question, cancel, confirm = found
+
+    def own(row):
+        return any(row is mine for mine in found)
+    if any(OVERFLOW_OTHER.search(row[0]) and not own(row) for row in rows):
+        return None
+    if any(TRIAL_OFFER.search(row[0]) or re.search(pages.FORBIDDEN_WORDS, row[0]) for row in rows):
+        return None
+    x, y, w, h = OVERFLOW_PANEL
+    for row in rows:
+        if REALM_DANGER.search(row[0]) and row is not question and row is not confirm and any(
+                x <= bx + bw / 2 < x + w and y <= by + bh / 2 < y + h for bx, by, bw, bh in row[2]):
+            return None
+    if any(in_uid_corner(box) for box in cancel[2]):
+        return None
+    point = touch_point(cancel[1])
+    for box in confirm[2]:
+        if abs(point[1] - touch_point(box)[1]) >= TRIAL_ROW_DY or _distance(point, box) < TRIAL_CLEAR:
+            return None
+    numbers = OVERFLOW_CAPACITY.match(capacity[0])
+    return Overflow(cancel[1], (int(numbers.group(1)), int(numbers.group(2))))
+
+
+def overflow_guard(screen, recognize) -> str | None:
+    """tap_on_layer's guard for the overflow dialog's 取消: a shared forbidden word or a REALM_DANGER row within
+    pages.FORBIDDEN_MARGIN of 取消 (every box it was read at). A check that could not run refuses."""
+    if overflow_dialog(screen, recognize) is None:
+        return "检查不了要点的地方附近有没有危险按钮"
+    rows = frame_rows(recognize)
+    own = next(row for row in rows if row[0] == OVERFLOW_CANCEL)
+    for box in own[2]:
+        word = pages._forbidden_near(recognize, box) or danger_near(rows, box, [own])
+        if word:
+            return word
+    return None
 
 
 def commit_guard(screen, recognize) -> str | None:
@@ -775,6 +874,77 @@ def keep_after(rt) -> int:
     return saved
 
 
+def page_energy(recognize):
+    """The page's own energy (PAGE_ENERGY_AREA) as ``(energy, cap)``, or None (not read exactly once there)."""
+    x, y, w, h = PAGE_ENERGY_AREA
+    found = [read_energy(text) for text, box, _every in frame_rows(recognize) or []
+             if x <= box[0] + box[2] / 2 < x + w and y <= box[1] + box[3] / 2 < y + h and ENERGY_TEXT.match(text)]
+    return found[0] if len(found) == 1 and found[0] is not None else None
+
+
+def _overflow_drawing(screen, recognize) -> bool:
+    return screen is not None and screen.kind == "unknown" and any(
+        row[0] == OVERFLOW_TITLE for row in frame_rows(recognize) or [])
+
+
+def watch_after(rt):
+    """After the commit: fresh frames within OPEN_WAIT while the 「试炼奖励」 dialog still shows (whole or not read
+    whole yet) or the overflow dialog's title draws in; the overflow dialog recognised (overflow_dialog): that
+    Overflow; anything else, or the time out: None (the frames after the commit are then kept as before)."""
+    start = time.monotonic()
+    while not rt.stopped:
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return None
+        if rt._frame_still_valid(frame):
+            found = overflow_dialog(screen, recognize)
+            if found is not None:
+                return found
+            if time.monotonic() - start >= OPEN_WAIT or not (
+                    trial_dialog(screen, recognize) is not None or trial_partial(screen, recognize)
+                    or _overflow_drawing(screen, recognize)):
+                return None
+        if not rt.pause(.3):
+            return None
+    return None
+
+
+def leave_overflow(rt, record, energy, found):
+    """The overflow dialog after the commit (nothing injected): one tap on its 取消 (pages.tap_on_layer: the dialog
+    recognised on both tap frames, the point from each, overflow_guard on each; never 确认, never its ✕); then the
+    「试炼奖励」 dialog again (its 取消 by tap_cancel) or the 祝福闪光幻境 page; anything else stops there with its
+    frame (FrameMismatch). On the page the energy must read ``energy`` (or one more: a refill) on two frames before
+    the record is taken back (else Stop, the record kept); then the back arrows to the HUD. ``(capacity, energy read)``
+    when the HUD is reached, None when the run stopped or the way back did not reach it."""
+    from android import touch_point
+
+    def locate(screen, recognize):
+        shown = overflow_dialog(screen, recognize)
+        return None if shown is None else touch_point(shown.cancel)
+    if not pages.tap_on_layer(rt, "「祝福闪光数量溢出」弹窗（取消）", lambda s, r: locate(s, r) is not None,
+                              touch_point(found.cancel), guard=overflow_guard, locate=locate) or rt.stopped:
+        return None
+    shown = wait(rt, "点了溢出框的「取消」", lambda s, f, r: trial_dialog(s, r) is not None or _bless_page(s, r),
+                 lambda s, f, r: overflow_dialog(s, r) is not None or _overflow_drawing(s, r) or trial_partial(s, r)
+                 or (pages.is_exactly(s, BLESS) and not _layer(r)))
+    if shown is None or rt.stopped:
+        return None
+    if trial_dialog(shown[0], shown[2]) is not None and (not tap_cancel(rt) or rt.stopped):
+        return None
+    read = settled(rt, "祝福闪光幻境上的活跃能量",
+                   lambda s, f, r: page_energy(r) if _bless_page(s, r) else None)
+    if read is None or rt.stopped:
+        return None
+    after = read[0]
+    if not energy[0] <= after[0] <= energy[0] + 1:
+        raise Stop(f"「祝福闪光数量溢出」框取消之后，活跃能量从 {energy[0]} 变成了 {after[0]}，没法确认没有注入；"
+                   f"今天的注入记录留着，停在祝福闪光幻境上，请在游戏里看一下", [read[1]])
+    record.clear(SPEND_KEY)
+    if not back_home(rt) or rt.stopped:
+        return None
+    return found.capacity, after
+
+
 def back_home(rt) -> bool:
     """The back arrows of 祝福闪光幻境, 幻境挑战 and 奇想日历 to the HUD (pages.to_hud, one attempt per arrow, the page
     left before the next; any other page stops)."""
@@ -832,8 +1002,22 @@ def spend(rt, told, trial, frame) -> bool:
         if not provably_unsent(before, after_count):
             end_run(rt)
         return False
-    try:  # whatever happens after the send (a stop screen in the captures, a failing report), the run ends here
+    home = False  # the overflow left by reviewed targets and the HUD reached: the run goes on
+    try:  # whatever else happens after the send (a stop screen in the captures, a failing report), the run ends here
         if rt.stopped:
+            return False
+        found = watch_after(rt)
+        if rt.stopped:
+            return False
+        if found is not None:
+            left = leave_overflow(rt, record, trial.energy, found)
+            if left is None or rt.stopped:
+                return False
+            (full, cap), (now_energy, now_cap) = left
+            home = True
+            rt.log(f"{NAME}：祝福闪光已满（{full}/{cap}），游戏没有注入（活跃能量仍是 {now_energy}/{now_cap}）。"
+                   f"已在「祝福闪光数量溢出」框点了「取消」（没有去消耗），撤回了今天的注入记录，回到了大世界。"
+                   f"要注入，请先在游戏里用掉一些祝福闪光。本项未完成。")
             return False
         saved = keep_after(rt)
         if rt.stopped:
@@ -843,7 +1027,8 @@ def spend(rt, told, trial, frame) -> bool:
                f"（游戏停在没见过的画面上）。请在游戏里看一下。本项未完成。")
         return False
     finally:
-        end_run(rt)
+        if not home:
+            end_run(rt)
 
 
 def provably_unsent(before, after) -> bool:
