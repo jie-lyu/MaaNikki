@@ -3609,6 +3609,27 @@ class TreeNoticeTests(unittest.TestCase):
                 self.assertEqual(self.verdict("unknown", reason, (*LABEL_ROW, TREE_TOAST)).kind, move.NOTICE)
                 self.assertEqual(self.verdict("unknown", reason, LABEL_ROW).kind, "other")
 
+    def test_pickup_notices_over_a_faded_hud_are_a_pickup_wait(self):
+        # risk 507: route 3, 12-10 05:34 and 05:38, the HUD half transparent for a moment under 2-3 pickup rows
+        rows = (("星光微尘×1", [66, 508, 100, 22]), ("星光微尘 ×1", [66, 543, 100, 22]), ("星光微尘×1", [66, 577, 100, 26]))
+        for reason in move.NOTICE_SCREENS:
+            with self.subTest(reason=reason):
+                verdict = self.verdict("unknown", reason, (*LABEL_ROW, *rows))
+                self.assertEqual((verdict.kind, verdict.reason), (move.TRANSITION, move.PICKUP_TEXT))
+        reason = move.NOTICE_SCREENS[1]
+        for extra in ((),  # no pickup row
+                      (("星光微尘×1", [66, 450, 100, 22]),),  # a fourth row
+                      (("点击继续", [560, 650, 120, 24]),),  # an action word
+                      (("你好呀，旅行者", [500, 300, 200, 24]),)):  # other text beyond the HUD
+            with self.subTest(extra=extra):
+                shown = (*LABEL_ROW, *extra) if not extra else (*LABEL_ROW, *rows, *extra)
+                self.assertEqual(self.verdict("unknown", reason, shown).kind, "other")
+        self.assertEqual(self.verdict("unknown", reason, (*LABEL_ROW, rows[0], ("点击领取×1", [66, 543, 100, 22]))).kind,
+                         "other")  # an action word in a pickup row's shape
+        self.assertEqual(self.verdict("unknown", reason, rows).kind, "other")  # the label row not read: no HUD seen
+        self.assertEqual(self.verdict("unknown", "画面上有弹窗，但认不出是哪一个（没有确认过它的关闭按钮）",
+                                      (*LABEL_ROW, *rows)).kind, "other")  # a popup: never waited on
+
     def test_the_reasons_are_read_screens_own(self):
         from android import actions
         source = Path(actions.__file__).read_text(encoding="utf-8")

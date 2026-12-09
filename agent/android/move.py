@@ -2951,6 +2951,17 @@ def shadow_of(verdict) -> dict:
             "text_class": verdict.text is not None}  # the old rule would have captured again (12-06 19:4x)
 
 
+def dimmed_pickup(rows) -> bool:
+    """Whether a frame read_screen finds no open world on (NOTICE_SCREENS: the duck dimmed, or nothing recognised)
+    shows the HUD faded under pickup notices (risk 507; route 3, 12-10 05:34 and 05:38: the HUD half transparent for a
+    moment with two or three pickup rows): 1 to PICKUP_MAX pickup notice rows, the HUD's label row read in place (at
+    least PASS_LABELS labels: the HUD is there), nothing else beyond the HUD, no prompt column, no misread HUD block
+    and no action word anywhere. Such a frame is a transition with PICKUP_TEXT (waited through up to PICKUP_WAIT_S)."""
+    return 1 <= len(rows.pickups) <= PICKUP_MAX and len(rows.read_labels) >= PASS_LABELS and not rows.outside \
+        and not rows.column and not rows.misread \
+        and not any(word in text for text, _box in rows.raw for word in ACTION_WORDS)
+
+
 def tree_notice(raw) -> bool:
     """Whether OCR rows ``raw`` ((text, [x, y, w, h])) show the 星忆晶树's toast (NOTICE): one row that is exactly
     TOP_NOTICE_TEXT in the top-notification place (top_notice)."""
@@ -2972,6 +2983,9 @@ def classify(screen, recognize, frame=None) -> Verdict:
         seen = recognize(SCREEN_TEXT)
         if seen is not None and tree_notice(read_rows(seen).raw):
             verdict = Verdict(NOTICE, NOTICE_REASON)
+            return replace(verdict, shadow=shadow_of(verdict))
+        if seen is not None and dimmed_pickup(read_rows(seen)):
+            verdict = Verdict(TRANSITION, PICKUP_TEXT)
             return replace(verdict, shadow=shadow_of(verdict))
     if screen.kind != "hud":
         what = pages.SCREEN_KINDS.get(screen.kind, "认不出的画面")
