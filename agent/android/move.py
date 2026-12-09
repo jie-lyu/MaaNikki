@@ -225,6 +225,14 @@ FLOAT_SIDE_U = 3.0  # sideways from the flight line (the clean flights: at most 
 FLOAT_TURN_MAX_DEG = 60.0
 FLOAT_LEAD_FRACTION = 0.8
 ALIGN_U = 0.6
+# A float segment a little longer than the model's longest float (orchestrator 2026-12-10, decision 3; 12-10 05:43 on
+# route 3: 13.72 u from where the character stood against float_distance(FLOAT_MAX_HOLD_S) = 13.60): the walker steps
+# along the float line first, as lead 50 did by hand, with the alignment step's duration (ALIGN_U, ~0.62 u by the model)
+# and the take-off point's rule (each step's predicted end inside its arrival radius), when the segment is at most
+# FLOAT_ADVANCE_MAX_U over and at most FLOAT_ADVANCE_STEPS such steps per float point; otherwise the float refuses with
+# its numbers as before (Walker._float).
+FLOAT_ADVANCE_MAX_U = 1.0
+FLOAT_ADVANCE_STEPS = 2
 ALIGN_STEP_S = (0.4, 0.5)
 FLOAT_LAND_STOP = (f"漂浮跳之后 {FLOAT_LAND_WAIT_S:.1f} 秒没有认出落地（跳跃键没有回来，或大世界的界面没有完整露出），"
                    "已停止所有输入")
@@ -337,6 +345,14 @@ class WalkResult:
     position: tuple[float, float] | None = None
     steps: list = field(default_factory=list)  # every attempted step's record ("confirmed": the gesture completed)
     saved: object = None  # what Io.save returned for the frame kept with a failure
+    # The resume rule (orchestrator 2026-12-10, decision 2; android.route_resume): the class of a stop the task may
+    # resume after (TRANSIENT_STOPS key; "" for every other stop: final), the goal index walked to when it stopped, the
+    # float goals a float gesture went out for, and after a landing that was not recognised the flight's numbers
+    # {"index", "takeoff", "bearing", "predicted"} (the resume needs a fix on the far side within the landing band).
+    transient: str = ""
+    goal: int | None = None
+    floated: tuple = ()
+    flight: dict | None = None
 
     @property
     def ok(self) -> bool:
@@ -568,6 +584,7 @@ class Walker:
         self.allow_float = allow_float  # a float point gets one float step (see FLOAT_U_PER_S); else it is refused
         self._floated = set()  # the goals a float gesture went out for: never a second one
         self._camera = {}  # float goal -> [(px, yaw before), ...] of the camera drags sent for it (CAMERA_ATTEMPTS)
+        self._advances = {}  # float goal -> steps along its line taken for a segment over the model (FLOAT_ADVANCE_STEPS)
         self.leash = leash  # (x, y, radius): every fix must stay inside, the dev walk's safety fence
         self.steps: list[dict] = []
         self.position = None
@@ -589,6 +606,8 @@ class Walker:
         self._fixed = (None, None)  # (frame, fix) of the last minimap reading: a step's yaw must be that frame's own
         self._unstuck = {}  # goal index -> unstuck jump steps sent towards it (UNSTUCK_JUMPS)
         self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
+        self._goal = None  # the goal index walked to (WalkResult.goal)
+        self._flight = None  # the float in the air: WalkResult.flight when its landing is not recognised
 
     # -- entry --
 
@@ -596,6 +615,9 @@ class Walker:
         """Walk through ``goals`` from the position near ``hint`` within ``timeout`` seconds. ``start_radius`` (a
         route's): the first trusted fix must lie this close to the first goal, else nothing is sent."""
         goals = [goal if isinstance(goal, Goal) else Goal(*goal) for goal in goals]
+        rt = getattr(self.io, "rt", None)
+        if rt is not None:
+            rt.android_walk_map = self.map_id  # the map the sticky name-only rule counts on (bar_glyph)
         try:
             if not goals:
                 raise Halt(WalkResult("refused", "没有要去的位置，不开始移动。"))
@@ -604,8 +626,14 @@ class Walker:
             result = halt.result
         finally:
             self._flush()
+            if rt is not None:
+                from android import name_only_note
+                name_only_note.write(rt)  # the restart note, when the run established name-only on clean frames
+                rt.android_walk_map = None
         result.position = result.position or self.position
         result.steps = list(self.steps)
+        result.goal = self._goal
+        result.floated = tuple(sorted(self._floated))
         return result
 
     def _walk(self, goals, hint, timeout, start_radius):
@@ -639,6 +667,7 @@ class Walker:
         while True:
             self._check_stop()
             goal = goals[index]
+            self._goal = index
             here = (fix.x, fix.y)
             last = index == len(goals) - 1
             precise = last or bool(goal.action)
@@ -687,7 +716,7 @@ class Walker:
             heading_misses = 0
             aim = None  # before a float: (kind, bearing, seconds) of the normal step it needs first (_float_aim)
             if floating:
-                aim = self._float_aim(goals[index - 1], goal, here)
+                aim = self._float_aim(goals[index - 1], goal, here, index)
             if floating and aim is None:
                 turned = self._camera_align(index, goal, obs, fix, heading)
                 if turned is not None:  # a camera drag went out (or its decision aged out): decided again after it
@@ -886,7 +915,10 @@ class Walker:
         if not sent:
             raise Halt(WalkResult("stopped", STOPPED))
         self._check_stop()
+        self._flight = {"index": index, "takeoff": [round(here[0], 2), round(here[1], 2)], "bearing": round(world, 1),
+                        "predicted": round(predicted, 2)}
         obs, fix = self._track(self._look(landing=True), here, hold, world, predicted)
+        self._flight = None
         along, side = flight_offsets(here, world, (fix.x, fix.y))
         moved = _distance(here, (fix.x, fix.y))
         record.update(moved=round(moved, 2), along=round(along, 2), side=round(side, 2), after=fix.log())
@@ -977,7 +1009,7 @@ class Walker:
         last = self._last_step
         return None if last is None or last[2] is None else round(turn_angle(last[2], world), 1)
 
-    def _float_aim(self, takeoff, goal, here):
+    def _float_aim(self, takeoff, goal, here, index=None):
         """None when the float towards ``goal`` may be decided from ``here`` (the settled fix); otherwise the normal
         step to take first, ``(kind, bearing, seconds)`` (logged). "align": towards the float's bearing, when the
         gesture before was no step within FLOAT_TURN_MAX_DEG of it that went FLOAT_LEAD_FRACTION of its expected
@@ -985,7 +1017,10 @@ class Walker:
         ``takeoff``, the point before the float point. "takeoff": back into that radius, while ``here`` lies outside it
         (never a float from there) or the alignment step would leave it; the step aims at a point on the float line
         half an alignment step behind the take-off point (at most half its radius), so that the alignment step from
-        there ends inside the radius (aiming at the point itself, a character standing past it would go to and fro)."""
+        there ends inside the radius (aiming at the point itself, a character standing past it would go to and fro).
+        "advance": along the float line, an alignment step's length, when the float from ``here`` would be at most
+        FLOAT_ADVANCE_MAX_U longer than the longest float and the step ends inside the take-off radius (at most
+        FLOAT_ADVANCE_STEPS for float point ``index``)."""
         centre = (takeoff.x, takeoff.y)
         seconds = align_seconds()
         reach = expected_distance(seconds)
@@ -998,10 +1033,17 @@ class Walker:
                          " a step back into it first")
             return back
         world = bearing(goal.x - here[0], goal.y - here[1])
+        end = (here[0] + reach * math.sin(math.radians(world)), here[1] - reach * math.cos(math.radians(world)))
+        over = _distance(here, (goal.x, goal.y)) - float_distance(FLOAT_MAX_HOLD_S)
+        if 0 < over <= FLOAT_ADVANCE_MAX_U and self._advances.get(index, 0) < FLOAT_ADVANCE_STEPS \
+                and _distance(end, centre) <= takeoff.radius:
+            self._advances[index] = self._advances.get(index, 0) + 1
+            self._detail(f"float: the segment is {over:.2f} u over the longest float: a step along its line first "
+                         f"({self._advances[index]} of {FLOAT_ADVANCE_STEPS})")
+            return "advance", world, seconds
         why = self._float_lead(here, world)
         if why is None:
             return None
-        end = (here[0] + reach * math.sin(math.radians(world)), here[1] - reach * math.cos(math.radians(world)))
         if _distance(end, centre) > takeoff.radius:
             self._detail(f"float: {why}; an alignment step would leave the take-off radius: a step back first")
             return back
@@ -1067,7 +1109,7 @@ class Walker:
         stale += 1
         self._detail(f"decision {age:.2f} s after its capture: captured again ({stale})")
         if stale >= STALE_DECISIONS:
-            self._fail("screen", "连续几次判断用的时间太长，截图已经不能代表当前画面，已停止", obs)
+            self._fail("screen", "连续几次判断用的时间太长，截图已经不能代表当前画面，已停止", obs, transient="stale")
         return stale
 
     # -- looking --
@@ -1121,7 +1163,8 @@ class Walker:
                     notice_since = obs.at
                     self.io.log(f"开始时有{NOTICE_REASON}，最多等 {NOTICE_WAIT_S:.0f} 秒再走。")
                 elif self.clock() - notice_since >= NOTICE_WAIT_S:
-                    self._fail("refused", NOTICE_STOP.replace("已停止所有输入", "没有开始移动"), obs)
+                    self._fail("refused", NOTICE_STOP.replace("已停止所有输入", "没有开始移动"), obs,
+                               transient="tree_notice")
                 since = self.clock()
                 self._pause(POLL_S, obs)
                 continue
@@ -1191,7 +1234,8 @@ class Walker:
         while True:
             self._check_stop()
             if landed_by is not None and self.clock() >= landed_by:
-                self._fail("screen", stop, None, details={"landing": True})  # no frame of its own to keep
+                self._fail("screen", stop, None, details={"landing": True},  # no frame of its own to keep
+                           transient="landing")
             obs = self.io.observe()
             if obs is None:
                 raise Halt(WalkResult("stopped", STOPPED))
@@ -1208,7 +1252,8 @@ class Walker:
                 if reason in TEXT_CLASS_LATER and retries < TEXT_RECAPTURES:  # text class: never decided on
                     retries += self._text_recapture(obs, reason, TEXT_CLASS_LATER.index(reason), read)
                     continue
-                self._fail("screen", reason, obs, details={**read, "recaptured": retries})
+                self._fail("screen", reason, obs, details={**read, "recaptured": retries},
+                           transient="text" if reason in TEXT_CLASS_LATER else "")
             # After a re-capture every frame goes by its own verdict below (Codex p7-float-u3-r1 finding 2); the
             # step's fix must still be trustworthy (self._after_misread).
             if self._bar_distance is not None and obs.kind in MOVE_KINDS and obs.quest_distance is None:
@@ -1224,7 +1269,8 @@ class Walker:
                 self._last_distance = obs.quest_distance
             if obs.kind in MOVE_KINDS:
                 if landed_by is not None and obs.at >= landed_by:  # captured past the landing wait: never decided on
-                    self._fail("screen", stop, obs, details={"landing": True, "late": round(obs.at - landed_by, 3)})
+                    self._fail("screen", stop, obs, details={"landing": True, "late": round(obs.at - landed_by, 3)},
+                               transient="landing")
                 if transition_since is not None:
                     self._detail("the HUD is exposed again: moving on")
                 self._after_misread = retries > 0 or distance_missed
@@ -1238,7 +1284,7 @@ class Walker:
                     notice_since = obs.at
                     self._detail(f"{NOTICE_REASON}: waiting up to {NOTICE_WAIT_S:.0f} s, nothing decided")
                 elif self.clock() - notice_since >= NOTICE_WAIT_S:
-                    self._fail("screen", NOTICE_STOP, obs)
+                    self._fail("screen", NOTICE_STOP, obs, transient="tree_notice")
             elif obs.kind == TRANSITION:
                 # each run bounded by its own wait (a pickup notice's PICKUP_WAIT_S from its first frame, anything
                 # else's from its run's first frame), the whole row by both together (risk 507)
@@ -1252,12 +1298,14 @@ class Walker:
                     self._detail(f"transition ({obs.reason}): waiting up to "
                                  f"{PICKUP_WAIT_S if pickup else wait:.0f} s, nothing decided")
                 now = self.clock()
+                waited = "landing" if landing else "hud_wait"
                 if pickup and now - pickup_since >= PICKUP_WAIT_S:
-                    self._fail("screen", PICKUP_STOP, obs, details={"reason": obs.reason})
+                    self._fail("screen", PICKUP_STOP, obs, details={"reason": obs.reason}, transient="pickup")
                 elif not pickup and now - other_since >= wait:
-                    self._fail("screen", stop, obs, details={"reason": obs.reason})
+                    self._fail("screen", stop, obs, details={"reason": obs.reason}, transient=waited)
                 elif now - transition_since >= wait + (PICKUP_WAIT_S if pickup_since is not None else 0):
-                    self._fail("screen", PICKUP_STOP if pickup else stop, obs, details={"reason": obs.reason})
+                    self._fail("screen", PICKUP_STOP if pickup else stop, obs, details={"reason": obs.reason},
+                               transient="pickup" if pickup else waited)
             else:
                 self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs,
                            details={"recaptured": retries} if retries else None)
@@ -1460,11 +1508,29 @@ class Walker:
     def _detail(self, text):
         self.io.log(text, detail=True)
 
-    def _fail(self, outcome, message, obs, details=None):
+    def _fail(self, outcome, message, obs, details=None, transient=""):
+        """Stop the walk with ``message``, the frame saved. ``transient``: the TRANSIENT_STOPS class of a stop the
+        task may resume after (a wait that ran out; android.route_resume), "" for a final one."""
+        if transient and transient not in TRANSIENT_STOPS:
+            raise ValueError(transient)
+        flight = self._flight if transient == "landing" else None
         saved = self.io.save(f"android_move_{outcome}", message, obs.frame if obs is not None else None,
-                             {"position": self.position, "steps": len(self.steps), **(details or {})})
+                             {"position": self.position, "steps": len(self.steps), **(details or {}),
+                              **({"transient": transient} if transient else {})})
         raise Halt(WalkResult(outcome, f"{message}，画面已保存。" if saved else f"{message}。",
-                              saved=saved))
+                              saved=saved, transient=transient, flight=flight))
+
+
+# The stops of a wait that ran out, which the task may resume after (orchestrator 2026-12-10, decision 2;
+# android.route_resume): the class and how it is reported to the user. Every other stop is final.
+TRANSIENT_STOPS = {
+    "pickup": "拾取提示一直没有消失",
+    "tree_notice": "星忆晶树的通知一直没有过去",
+    "landing": "漂浮之后没有及时认出落地",
+    "hud_wait": "大世界的界面一段时间没有完整露出",
+    "text": "任务栏连续几张图没有读对",
+    "stale": "连续几次判断用时太长",
+}
 
 
 # ---- what may move: the screen classes ----
@@ -2506,11 +2572,11 @@ DISTANCE_AREA = (-16, 1, 76, 27)  # x0, y0 from the name box's left and bottom; 
 # 0.08 until 12-06 19:5x; then 0.14 (orchestrator, risk 410): by the 星忆晶树 on the round platform the empty row
 # read 0.092 and 0.0995 (the platform's floor stripes; tonight's other empty backgrounds 0-0.0773), while drawn
 # distances read 0.148-0.236 and the drawn-but-unread one 0.22. A busier ground may still refuse (the safe side).
-# 0.17 on 12-10 05:3x, for that night only (orchestrator, option A; risk 508): on 主岛's round square (route 3, points
-# 17-19) the square's kerb under the tracker reads 0.150 and 0.156 with no OCR row in the area; the "no OCR row"
-# condition stays. To be replaced by the sticky name-only rule (established on clean evidence, then kept within a run
-# and for a restart within 15 minutes), which brings the threshold for fresh evidence back to 0.14.
-DISTANCE_EDGE_MAX = 0.17
+# 0.17 on 12-10 05:3x for that night only (orchestrator, option A; risk 508): on 主岛's round square (route 3, points
+# 17-19) the square's kerb under the tracker reads 0.150 and 0.156 with no OCR row in the area. Back to 0.14 with the
+# sticky rule (orchestrator 12-10, decision 1; bar_glyph, STICKY_EDGE_MAX): fresh evidence needs 0.14, a run that has
+# established name-only on clean evidence keeps it up to 0.20.
+DISTANCE_EDGE_MAX = 0.14
 
 
 def distance_area(name_box):
@@ -2749,6 +2815,8 @@ def later_frame_rule(obs, reader, shape, last_distance=None, *, distance_recaptu
         return "ok", ""
     if not reader.present(obs.frame):
         return "stop", "小地图上的位置标记不见了（可能有东西挡住了大世界），已停止所有输入"
+    if shape is not None and shape.name_only and (getattr(obs, "glyph", None) or {}).get("sticky_distance"):
+        return "stop", STICKY_DISTANCE  # a distance row read once name-only was established: no re-capture (bar_glyph)
     if shape is not None and not tracker_kept(obs, shape):
         return "stop", TRACKER_CHANGED
     if shape is not None and shape.name_only and obs.kind in MOVE_KINDS and not obs.name_only:
@@ -3140,7 +3208,9 @@ class BarGlyph:
     median: object  # HxWx3 uint8
     mask: object  # HxW bool
     last: tuple  # the last name row's box relative to origin (x, y, w, h): where its distance row is (distance_area)
-    source: str = "run"  # "run": this run's exact reads; "record": the account's stored glyph (android.far_bar)
+    # "run": this run's exact reads; "record": the account's stored glyph (android.far_bar); "note": the restart note
+    # (android.name_only_note)
+    source: str = "run"
 
 
 def name_rows(obs):
@@ -3228,27 +3298,68 @@ def glyph_match(frame, ref):
     return contrast >= GLYPH_CONTRAST, value, dx, dy, contrast
 
 
-def bar_glyph(rt, obs):
-    """``obs`` with its quest bar's name read by pixels once the run has a glyph reference (rt.android_bar_glyph),
-    on an open-world frame (a move kind or a transition). Its name pixels matching (glyph_match: the score at most GLYPH_MAX,
-    standing GLYPH_CONTRAST above their ring):
-    the tracker's name rows are the reference's (Observation.regions), a counted tracker row away from the matched
-    name stays as read (the bar changed), the distance row stays OCR's (TRACKER_DISTANCE, quest_distance), and the
-    name-only evidence is taken at the matched place (no distance row read, no OCR row at any score in the distance
-    row's area outside the name's window, its edge fraction at most DISTANCE_EDGE_MAX). Not matching: the name is
-    GLYPH_MISMATCH (later_frame_rule's TRACKER_CHANGED; first_frame_rule refuses). ``Observation.glyph`` keeps the
-    score, the offset and what OCR read (diagnostics only). Unchanged without a reference or a usable frame."""
-    ref = getattr(rt, "android_bar_glyph", None) if rt is not None else None
-    if ref is None or obs.kind not in (*MOVE_KINDS, TRANSITION) or not _usable(obs.frame):
-        return obs
+# The sticky name-only rule (orchestrator 2026-12-10, decision 1; replaces lead 50's one-night 0.17 of risk 508). Fresh
+# evidence of a name-only bar keeps DISTANCE_EDGE_MAX (0.14). Within one run, once name-only has been established on
+# this map on clean evidence (STICKY_CLEAN_FRAMES frames whose name pixels matched the run's glyph reference with no
+# OCR row at the distance place and the edge ratio at most DISTANCE_EDGE_MAX), a later frame of the same run, the same
+# map (rt.android_walk_map, set by Walker.walk) and the same reference counts as name-only with the edge ratio up to
+# STICKY_EDGE_MAX, everything else unchanged: the glyph must match, no OCR row in the distance area, no distance row read,
+# no further tracker row, no overlay glyph over the tracker. A distance row read on such a run stops at once
+# (STICKY_DISTANCE, not a text-class reason); a glyph mismatch (TRACKER_CHANGED), a ratio above STICKY_EDGE_MAX or a
+# broken bar structure (NAME_ONLY_LOST) stop as before. A restart within NOTE_VALID_S on the same map starts on the
+# account's note (android.name_only_note, settle_start) when START_EXACT of the start frames match its glyph by this
+# same rule. The state (rt.android_name_only_sticky): {"map", "ref" (the BarGlyph object), "clean" (count), "source"
+# ("clean" or "note")}.
+STICKY_EDGE_MAX = 0.20
+STICKY_CLEAN_FRAMES = 3
+STICKY_DISTANCE = "只显示名字的任务栏下面读到了距离（追踪的任务可能就在这张地图上），已停止所有输入"
+
+
+def _sticky(rt, ref):
+    """The run's sticky state when it belongs to the walk's map and to ``ref`` (the run's current reference)."""
+    state = getattr(rt, "android_name_only_sticky", None)
+    walk_map = getattr(rt, "android_walk_map", None)
+    if not isinstance(state, dict) or walk_map is None or state.get("map") != walk_map or state.get("ref") is not ref:
+        return None
+    return state
+
+
+def sticky_established(rt, ref) -> bool:
+    """Name-only established for this run, map and reference: STICKY_CLEAN_FRAMES clean frames, or the restart note."""
+    state = _sticky(rt, ref)
+    return state is not None and (state["clean"] >= STICKY_CLEAN_FRAMES or state["source"] == "note")
+
+
+def established_on_clean(rt, ref) -> bool:
+    """Established on this run's own clean frames (what the restart note may record; a note never re-notes itself)."""
+    state = _sticky(rt, ref)
+    return state is not None and state["clean"] >= STICKY_CLEAN_FRAMES
+
+
+def note_clean(rt, ref) -> None:
+    """One clean name-only frame on the walk's map against ``ref``: counted (a new map or reference starts again)."""
+    walk_map = getattr(rt, "android_walk_map", None)
+    if walk_map is None:
+        return
+    state = _sticky(rt, ref)
+    if state is None:
+        state = {"map": walk_map, "ref": ref, "clean": 0, "source": "clean"}
+        rt.android_name_only_sticky = state
+    state["clean"] += 1
+
+
+def bar_evidence(obs, ref):
+    """``(matched, info, extra, clean, edges, distances)`` of ``obs`` against ``ref`` (bar_glyph's reading): the glyph
+    match and its numbers, the counted tracker rows away from the matched name, whether the bar's structure is that of a
+    name-only bar at the matched place apart from the edge ratio (no distance row read, no further row, no OCR row at any
+    score in the distance row's area outside the name's window, no overlay glyph over the tracker), and the ratio."""
     matched, value, dx, dy, contrast = glyph_match(obs.frame, ref)
     read = [entry for entry in obs.regions if entry != TRACKER_DISTANCE]
     distances = len(obs.regions) - len(read)
     info = {"score": round(value, 1), "dx": dx, "dy": dy, "read": read, "source": ref.source,
             "contrast": None if contrast is None else round(contrast, 1)}
     if not matched:
-        return replace(obs, regions=(GLYPH_MISMATCH,) + (TRACKER_DISTANCE,) * distances, name_only=False,
-                       glyph=info)
+        return False, info, [], False, None, distances
     h, w = ref.mask.shape
     x0, y0 = ref.origin[0] + dx, ref.origin[1] + dy
     name_window = (x0, y0, x0 + w, y0 + h)
@@ -3256,15 +3367,68 @@ def bar_glyph(rt, obs):
     area = distance_area((x0 + ref.last[0], y0 + ref.last[1], ref.last[2], ref.last[3]))
     tracker = dict(HUD_REGIONS)["tracker"]
     edges = edge_fraction(obs.frame, area)
-    name_only = distances == 0 and not extra \
+    clean = distances == 0 and not extra \
         and not any(_overlaps(box, area) and not _inside(box, name_window) for _text, box in obs.raw) \
-        and not any(_glyph(text) for text, box in obs.raw if _overlaps(box, tracker)) \
-        and edges is not None and edges <= DISTANCE_EDGE_MAX
+        and not any(_glyph(text) for text, box in obs.raw if _overlaps(box, tracker))
+    info["edges"] = None if edges is None else round(edges, 3)
+    return True, info, extra, clean, edges, distances
+
+
+def sticky_frame(obs, ref) -> bool:
+    """``obs`` would count as name-only against ``ref`` under the sticky rule (the restart note's start test)."""
+    if obs.kind not in MOVE_KINDS or not _usable(obs.frame):
+        return False
+    matched, _info, _extra, clean, edges, _distances = bar_evidence(obs, ref)
+    return matched and clean and edges is not None and edges <= STICKY_EDGE_MAX
+
+
+def bar_glyph(rt, obs):
+    """``obs`` with its quest bar's name read by pixels once the run has a glyph reference (rt.android_bar_glyph),
+    on an open-world frame (a move kind or a transition). Its name pixels matching (glyph_match: the score at most GLYPH_MAX,
+    standing GLYPH_CONTRAST above their ring):
+    the tracker's name rows are the reference's (Observation.regions), a counted tracker row away from the matched
+    name stays as read (the bar changed), the distance row stays OCR's (TRACKER_DISTANCE, quest_distance), and the
+    name-only evidence is taken at the matched place (bar_evidence; its edge fraction at most DISTANCE_EDGE_MAX, or
+    STICKY_EDGE_MAX once the run established name-only: sticky_established; a clean frame counted: note_clean). Not
+    matching: the name is GLYPH_MISMATCH (later_frame_rule's TRACKER_CHANGED; first_frame_rule refuses).
+    ``Observation.glyph`` keeps the score, the offset, the edge ratio, "sticky" when only the sticky band passed it,
+    "sticky_distance" when a distance row was read on a run with name-only established (later_frame_rule: STICKY_DISTANCE),
+    and what OCR read (diagnostics only). Unchanged without a reference or a usable frame."""
+    ref = getattr(rt, "android_bar_glyph", None) if rt is not None else None
+    if ref is None or obs.kind not in (*MOVE_KINDS, TRANSITION) or not _usable(obs.frame):
+        return obs
+    matched, info, extra, clean, edges, distances = bar_evidence(obs, ref)
+    if not matched:
+        return replace(obs, regions=(GLYPH_MISMATCH,) + (TRACKER_DISTANCE,) * distances, name_only=False,
+                       glyph=info)
+    name_only = clean and edges is not None and edges <= DISTANCE_EDGE_MAX
+    if name_only and obs.kind in MOVE_KINDS:
+        note_clean(rt, ref)
+    elif clean and edges is not None and edges <= STICKY_EDGE_MAX and sticky_established(rt, ref):
+        name_only = True
+        info["sticky"] = True
+    if distances and sticky_established(rt, ref):
+        info["sticky_distance"] = True
     # a far bar (its distance row read) shows its name joined, as read_rows gives a recognised bar (quest_bar); a
     # name-only bar its rows (a wrapped one joined only under the same-run linkage: first_frame_rule, Shape.lines)
     names = (ref.name,) if distances else tuple(ref.lines)
     return replace(obs, regions=names + tuple(extra) + (TRACKER_DISTANCE,) * distances,
                    name_only=name_only, glyph=info)
+
+
+def restart_note(rt, burst):
+    """The account's restart note (android.name_only_note: a run ended within NOTE_VALID_S on the walk's map with
+    name-only established on clean evidence) when at least START_EXACT of the start ``burst``'s frames match its glyph
+    by the sticky rule (sticky_frame); the run's sticky state then starts established from the note. None otherwise."""
+    from android import name_only_note
+    walk_map = getattr(rt, "android_walk_map", None) if rt is not None else None
+    note = name_only_note.read(rt, walk_map)
+    if note is None or sum(1 for obs, _judged in burst if sticky_frame(obs, note)) < START_EXACT:
+        return None
+    rt.android_name_only_sticky = {"map": walk_map, "ref": note, "clean": 0, "source": "note"}
+    rt.log(f"开始时按 {name_only_note.NOTE_VALID_S // 60} 分钟内上一次运行留下的记录核对了任务栏的名字字形，"
+           "沿用「只显示名字」的确认。")
+    return note
 
 
 def expected_name(linked=None, recorded=None):
@@ -3294,6 +3458,8 @@ def settle_start(rt, burst, rule, expected=None):
     ref = glyph_reference(frames, name) if len(frames) >= START_EXACT else None
     if ref is not None:
         far_bar.note_glyph(rt, ref)
+    elif (note := restart_note(rt, burst)) is not None:
+        ref = note
     else:
         stored = far_bar.stored_glyph(rt)
         if stored is not None and sum(1 for obs, _r in burst if glyph_match(obs.frame, stored)[0]) >= START_EXACT:

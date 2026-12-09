@@ -11,7 +11,9 @@ must pass android.move.float_plan (every float point fits the model from the poi
 sent; jumps (single hops) and floats are allowed, as the full route would ask. A stop of the walk (a prompt, a
 dialogue, a structure, an implausible landing) is the walker's own and leaves the character where it stopped.
 After the walk, unless it was stopped by the user, CAPTURES frames are saved (UID-masked) AFTER_GAP_S apart, and the
-result says where the walk ended.
+result says where the walk ended. Since lead 54 (orchestrator 2026-12-10, decision 2) the walk resumes by itself after
+transient stops, at most android.route_resume.RESUMES_MAX times, exactly as the product's walk does; each resume is
+logged and reported.
 """
 from __future__ import annotations
 
@@ -75,8 +77,8 @@ def run(rt, value) -> bool:
         rt.log(f"结晶路线分段走（开发用）：{error}，没有执行。")
         return False
     say(rt, f"结晶路线分段走（开发用）：{number} 号路线第 {first_index}–{last} 个点，走完只截图；不按铃、不开地图、不传送。")
+    from android import route_resume
     from android.minimap import MinimapReader
-    from android.move import Walker
     from android.walk_probe import DiagnosticIo
     folder = android_output_dir("android_route", datetime.now().strftime("%Y%m%d-%H%M%S"))
     io = DiagnosticIo(rt, folder)
@@ -84,18 +86,22 @@ def run(rt, value) -> bool:
     start_radius = route.start_radius if first_index == 0 else MID_START_RADIUS
     io.record("start", {"route": route.id, "first": first_index, "last": last, "points": len(goals),
                         "start_radius": start_radius, "timeout": route.timeout}, None)
-    walker = Walker(io, MinimapReader(route.map_id), allow_jump=True, allow_float=True, map_id=route.map_id)
-    result = walker.walk(goals, (first.x, first.y), route.timeout, start_radius=start_radius)
+    walked = route_resume.walk(io, MinimapReader(route.map_id), goals, (first.x, first.y), route.timeout,
+                               start_radius=start_radius, map_id=route.map_id, numbered_from=first_index)
+    result = walked.result
     io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
-                         "attempted": result.attempted, "confirmed": result.confirmed}, None)
+                         "attempted": result.attempted, "confirmed": result.confirmed, "resumes": walked.resumes,
+                         "refusal": walked.refusal, "transient": result.transient}, None)
     if stopping(rt):
         return False
     captured = capture_after(rt, io)
     if stopping(rt):
         return False
     where = "" if result.position is None else f"，最后位置 ({result.position[0]:.1f}, {result.position[1]:.1f})"
-    announce(rt, f"{number} 号路线第 {first_index}–{last} 个点：{result.message}（发出 {result.attempted} 步，完成 "
-                 f"{result.confirmed} 步{where}；之后截图 {captured} 张）")
+    resumed = route_resume.report(walked)
+    refusal = f"（没有再接着走：{walked.refusal}）" if walked.refusal else ""
+    announce(rt, f"{number} 号路线第 {first_index}–{last} 个点：{result.message}{refusal}（最后一段发出 {result.attempted} 步，完成 "
+                 f"{result.confirmed} 步{where}；之后截图 {captured} 张）{resumed}")
     return bool(result.ok)
 
 

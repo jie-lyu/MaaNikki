@@ -1,0 +1,210 @@
+"""The bounded resume after transient walker stops (orchestrator 2026-12-10, decision 2): android.route_resume with
+scripted walk results, fake frames and fixes (no recognizer), and the walker's transient classes."""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from android import move, route_resume  # noqa: E402
+from android.move import Goal, WalkResult  # noqa: E402
+
+ROUTE = [Goal(0, 0), Goal(0, -3), Goal(0, -6), Goal(0, -9), Goal(0, -22, jump=True, jump_mode="float"),
+         Goal(0, -25), Goal(0, -28)]
+
+
+class Io:
+    def __init__(self, kinds=None):
+        self.kinds = list(kinds or [])
+        self.logs, self.pauses, self.stop = [], 0, False
+
+    def stopped(self):
+        return self.stop
+
+    def observe(self):
+        kind = self.kinds.pop(0) if self.kinds else "hud"
+        return move.Observation(object(), kind, 0.0, "原因" if kind != "hud" else "")
+
+    def pause(self, seconds):
+        self.pauses += 1
+        clock.t += seconds
+        return True
+
+    def log(self, text, detail=False):
+        self.logs.append(text)
+
+
+class Clock:
+    t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+clock = Clock()
+
+
+class Reader:
+    def __init__(self, fixes):
+        self.fixes = list(fixes)
+
+    def present(self, frame):
+        return True
+
+    def fix(self, frame, hint, radius):
+        x, y, *rest = self.fixes.pop(0)
+        return SimpleNamespace(x=x, y=y, reliable=rest[0] if rest else True, ridge=None)
+
+
+class Walkers:
+    """Walker stand-ins returning scripted results; every call recorded as (first goal, count, hint, start radius)."""
+
+    def __init__(self, results):
+        self.results, self.calls = list(results), []
+
+    def __call__(self):
+        return self
+
+    def walk(self, goals, hint, timeout, *, start_radius=None):
+        self.calls.append(((goals[0].x, goals[0].y, goals[0].jump), len(goals), tuple(hint), start_radius))
+        return self.results.pop(0)
+
+
+def stop(transient="pickup", goal=2, position=(0.2, -4.0), floated=(), flight=None, outcome="screen"):
+    return WalkResult(outcome, "停", position=position, transient=transient, goal=goal, floated=floated, flight=flight)
+
+
+ARRIVED = WalkResult("arrived", "到", position=(0, -28))
+
+
+def run(results, fixes, kinds=None, **options):
+    walkers = Walkers(results)
+    io = Io(kinds)
+    clock.t = 0.0
+    walked = route_resume.walk(io, Reader(fixes), ROUTE, (0, 0), 900, start_radius=3.0, map_id="starsea",
+                               clock=clock, walker_factory=walkers, **options)
+    return walked, walkers, io
+
+
+class ResumeTests(unittest.TestCase):
+    def test_a_transient_stop_resumes_from_the_nearest_point_ahead(self):
+        walked, walkers, io = run([stop(goal=2, position=(0.2, -4.0)), ARRIVED], [(0.3, -4.1)])
+        self.assertTrue(walked.ok)
+        self.assertEqual(len(walked.resumes), 1)
+        self.assertEqual(walked.resumes[0]["point"], 2)
+        first, count, hint, radius = walkers.calls[1]
+        self.assertEqual((first, count, hint), ((0, -6, False), 5, (0.3, -4.1)))
+        self.assertAlmostEqual(radius, (0.3 ** 2 + 1.9 ** 2) ** 0.5 + route_resume.RESUME_START_SLACK_U, places=3)
+        self.assertIn("接着走", route_resume.report(walked))
+
+    def test_final_stops_are_never_resumed(self):
+        for result in (stop(transient=""), stop(outcome="stopped", transient=""), stop(outcome="blocked", transient="")):
+            walked, walkers, _io = run([result], [])
+            with self.subTest(outcome=result.outcome):
+                self.assertEqual((len(walkers.calls), walked.resumes), (1, []))
+
+    def test_at_most_five_resumes(self):
+        results = [stop(goal=2, position=(0, -4))] + [stop(goal=0, position=(0, -4))] * 6
+        walked, walkers, _io = run(results, [(0, -4)] * 6)
+        self.assertEqual(len(walked.resumes), 5)
+        self.assertEqual(len(walkers.calls), 6)
+        self.assertIn(str(route_resume.RESUMES_MAX), walked.refusal)
+        self.assertFalse(walked.ok)
+
+    def test_waits_up_to_10_s_for_a_clean_hud_and_never_through_another_screen(self):
+        waits = int(10.0 / route_resume.POLL_S)
+        walked, walkers, io = run([stop(), ARRIVED], [(0.2, -4.0)], kinds=[move.TRANSITION] * (waits - 2))
+        self.assertTrue(walked.ok)
+        walked, walkers, io = run([stop(), ARRIVED], [(0.2, -4.0)], kinds=[move.TRANSITION] * (waits + 2))
+        self.assertEqual((len(walkers.calls), walked.ok), (1, False))
+        self.assertIn("秒内没有等到", walked.refusal)
+        walked, walkers, _io = run([stop(), ARRIVED], [(0.2, -4.0)], kinds=[move.TRANSITION, "other"])
+        self.assertEqual(len(walkers.calls), 1)
+        self.assertIn("不是大世界", walked.refusal)
+
+    def test_the_fix_must_be_confident_and_where_the_walk_stopped(self):
+        walked, walkers, _io = run([stop(), ARRIVED], [(0.2, -4.0, False)])
+        self.assertEqual(len(walkers.calls), 1)
+        walked, walkers, _io = run([stop(position=(0.2, -4.0)), ARRIVED], [(0.2, -4.0 - move.REFIX_SHIFT_U - 0.2)])
+        self.assertEqual(len(walkers.calls), 1)
+        self.assertIn("位置变了", walked.refusal)
+
+    def test_more_than_3_units_off_the_route_stops(self):
+        walked, walkers, _io = run([stop(position=(3.4, -4.0)), ARRIVED], [(3.4, -4.0)])
+        self.assertEqual(len(walkers.calls), 1)
+        self.assertIn("离路线超过", walked.refusal)
+        walked, walkers, _io = run([stop(position=(2.9, -4.0)), ARRIVED], [(2.9, -4.0)])
+        self.assertEqual(len(walkers.calls), 2)
+
+    def test_never_backwards_past_the_goal_it_was_heading_for(self):
+        # the character back by point 1 while the walk was heading for point 4: nothing behind point 4 is chosen
+        walked, walkers, _io = run([stop(goal=4, position=(0, -3)), ARRIVED], [(0, -3)])
+        self.assertEqual(len(walkers.calls), 1)
+
+    def test_an_unflown_float_is_taken_from_its_take_off_point_only(self):
+        walked, walkers, _io = run([stop(goal=4, position=(0.5, -9.5)), ARRIVED], [(0.5, -9.5)])
+        self.assertEqual(walkers.calls[1][0], (0, -9, False))  # from the take-off point, the float point after it
+        walked, walkers, _io = run([stop(goal=4, position=(0.5, -13.0)), ARRIVED], [(0.5, -13.0)])
+        self.assertEqual(len(walkers.calls), 1)  # by the float's line but not at its take-off point
+        self.assertIn("起跳点", walked.refusal)
+
+    def test_an_unrecognised_landing_needs_the_far_side_within_the_band(self):
+        flight = {"index": 4, "takeoff": [0, -9], "bearing": 0.0, "predicted": 13.0}
+        landed = stop(transient="landing", goal=4, position=(0, -9), floated=(4,), flight=flight)
+        walked, walkers, _io = run([landed, ARRIVED], [(0.4, -21.5)])
+        self.assertEqual(walkers.calls[1][0], (0, -22, False))  # the float point walked to as a plain point
+        self.assertEqual(walked.resumes[0]["class"], "landing")
+        for fix in ((0, -10), (0, -9 - 13 - 3.0), (3.2, -22)):  # short, too far, sideways
+            walked, walkers, _io = run([landed, ARRIVED], [fix])
+            with self.subTest(fix=fix):
+                self.assertEqual(len(walkers.calls), 1)
+                self.assertIn("落地", walked.refusal)
+
+    def test_a_flown_float_is_never_flown_again_after_a_later_stop(self):
+        later = stop(goal=4, position=(0.3, -21.0), floated=(4,))
+        walked, walkers, _io = run([later, ARRIVED], [(0.3, -21.0)])
+        self.assertEqual(walkers.calls[1][0], (0, -22, False))
+
+    def test_offsets_add_up_over_two_resumes(self):
+        first = stop(goal=2, position=(0, -4.5))
+        second = stop(goal=2, position=(0, -21.5), floated=(2,))  # relative to the second walk (points 2..6)
+        walked, walkers, _io = run([first, second, ARRIVED], [(0, -4.5), (0, -21.5)])
+        self.assertEqual([entry["point"] for entry in walked.resumes], [2, 4])
+        self.assertEqual(walkers.calls[2][0], (0, -22, False))  # point 4 flown in the second walk: plain
+
+    def test_a_user_stop_during_the_wait_ends_without_a_resume(self):
+        walkers = Walkers([stop(), ARRIVED])
+        io = Io([move.TRANSITION] * 3)
+        io.pause = lambda seconds: setattr(io, "stop", True) or True
+        walked = route_resume.walk(io, Reader([]), ROUTE, (0, 0), 900, clock=clock, walker_factory=walkers)
+        self.assertEqual((len(walkers.calls), walked.resumes), (1, []))
+
+
+class WalkerClassTests(unittest.TestCase):
+    """The walker marks only waits that ran out as transient (the real Walker on test_android_move's fakes)."""
+
+    def test_transient_classes_are_named_and_unknown_ones_refused(self):
+        self.assertEqual(set(move.TRANSIENT_STOPS), {"pickup", "tree_notice", "landing", "hud_wait", "text", "stale"})
+        from test_android_move import World, walker
+        walk, _io = walker(World((0, 0), yaw=0.0))
+        with self.assertRaises(ValueError):
+            walk._fail("screen", "x", None, transient="dialogue")
+
+    def test_a_hud_wait_that_ran_out_is_transient_and_another_screen_is_not(self):
+        from test_android_move import World, walker
+        hidden = (move.TRANSITION, move.HUD_HIDDEN)
+        walk, _io = walker(World((0, 0), yaw=0.0), kinds=["hud"] * 4 + [hidden] * 30)
+        result = walk.walk([Goal(0, -30)], (0, 0), 120)
+        self.assertEqual((result.outcome, result.transient, result.goal), ("screen", "hud_wait", 0))
+        walk, _io = walker(World((0, 0), yaw=0.0), kinds=["hud"] * 4 + [("other", "对话")])
+        result = walk.walk([Goal(0, -30)], (0, 0), 120)
+        self.assertEqual((result.outcome, result.transient), ("screen", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2768,6 +2768,29 @@ class FloatNoTurnTests(unittest.TestCase):
                 self.assertAlmostEqual(records[1]["turn"], angle, places=1)  # against the step before
                 self.assertEqual(records[-1]["turn"], 0.0 if len(aims) > 2 else round(angle, 1))
 
+    def test_a_segment_a_little_over_the_longest_float_steps_along_its_line_first(self):
+        # orchestrator 12-10, decision 3 (route 3, 05:43: 13.72 u from where the character stood against 13.60, the
+        # route's own segment fitting): steps along the float line inside the take-off radius, at most
+        # FLOAT_ADVANCE_STEPS, only up to FLOAT_ADVANCE_MAX_U over
+        far = move.float_distance(move.FLOAT_MAX_HOLD_S)
+        self.assertEqual((move.FLOAT_ADVANCE_MAX_U, move.FLOAT_ADVANCE_STEPS), (1.0, 2))
+
+        def route(behind, radius=1.5):  # the character ``behind`` u short of the take-off point; the segment fits
+            return [Goal(0, -behind, radius), Goal(0, -(behind + far - 0.05), 1.25, jump=True, jump_mode="float")]
+        for behind, aims in ((0.35, ["advance", "float"]), (0.95, ["advance", "advance", "float"])):
+            with self.subTest(behind=behind):
+                result, io, records = self.walk(route(behind))
+                self.assertTrue(result.ok, result.message)
+                self.assertEqual(self.aims(records), aims)
+        # 2.15 u over inside a wide take-off radius: one alignment step (0.62 u), still 1.53 over: refused, no float
+        result, io, records = self.walk(route(2.2, radius=2.5))
+        self.assertEqual((result.outcome, io.floats, self.aims(records)), ("refused", [], ["align"]), result.message)
+        # the step's predicted end outside the take-off radius: no advance
+        walk, _io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        takeoff, point = Goal(0, -0.1, 0.4), Goal(0, -(0.1 + far + 0.0), 1.25, jump=True, jump_mode="float")
+        self.assertNotEqual((walk._float_aim(takeoff, point, (0, 0), 1) or ("",))[0], "advance")
+        self.assertEqual(walk._float_aim(replace(takeoff, radius=1.5), point, (0, 0), 1)[0], "advance")
+
     def test_a_step_short_of_80_percent_aligns_first(self):
         float_point = Goal(0, -12, 1.25, jump=True, jump_mode="float")
         for gain, aims in ((0.81, ["", "float"]), (0.79, ["", "align", "float"])):

@@ -1,0 +1,169 @@
+"""A crystal route walked with the bounded resume (orchestrator 2026-12-10, decision 2).
+
+The walker (android.move.Walker) stops on anything it is not sure of. A stop of a *transient* class (WalkResult.transient,
+move.TRANSIENT_STOPS: a wait that ran out: pickup notices, the 星忆晶树 notice, a landing not recognised within its wait,
+the HUD not exposed within its wait, a text-class re-capture exhausted, a decision expired three times) may be resumed
+by the task itself, at most RESUMES_MAX times per run:
+
+1. wait up to RESUME_HUD_WAIT_S for a clean open-world frame (move.classify: a move kind; a transition, the tree notice
+   or a blank capture waited through; anything else, a dialogue, a scene, a stop screen or an unknown screen: final);
+2. a confident minimap fix on it (reliable, no ridge reading) hinted with where the walk stopped, and no farther than
+   RESUME_SHIFT_U from it (no input went out since the stop); after a landing that was not recognised, instead on the
+   far side of the flight within the walker's landing band (along within the model's tolerance, sideways at most
+   move.FLOAT_SIDE_U);
+3. the nearest point ahead (resume_point): the end point of the nearest route segment among the next RESUME_LOOKAHEAD
+   from the goal the walk was heading for, the character within RESUME_RADIUS_U of that segment. A float point not yet
+   flown is reached from its take-off point (the point before it, which the character must stand within
+   RESUME_RADIUS_U of); a float point already flown is walked to as a plain point (never a second float);
+4. a new walk from there (the same walker rules, its own first look and first trusted fix, the start radius from the
+   resume fix to that point plus RESUME_START_SLACK_U), within the route's remaining time.
+
+Every resume is logged with its reason and returned for the report to the user. Every other stop is final (a dialogue,
+scene or unknown screen that persists, a stop screen, the account or focus changing, the game's process changing, a far
+bar under 200 m, the position plausibility failing, three steps without movement, a refusal). A user stop ends at once.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+import math
+import time
+
+RESUMES_MAX = 5
+RESUME_HUD_WAIT_S = 10.0
+RESUME_RADIUS_U = 3.0  # as walk=N:K-M (crystal_walk.MID_START_RADIUS)
+RESUME_LOOKAHEAD = 3
+RESUME_START_SLACK_U = 1.0
+POLL_S = 0.4
+
+
+@dataclass
+class RouteWalk:
+    result: object  # the last walk's move.WalkResult
+    resumes: list = field(default_factory=list)  # {"reason", "class", "message", "at", "point"}
+    refusal: str = ""  # why the last transient stop was not resumed ("" when none)
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.result.ok)
+
+
+def _segment_distance(p, a, b) -> float:
+    ax, ay, bx, by = a[0], a[1], b[0], b[1]
+    dx, dy = bx - ax, by - ay
+    length = dx * dx + dy * dy
+    t = 0.0 if length == 0 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / length))
+    return math.dist(p, (ax + t * dx, ay + t * dy))
+
+
+def resume_point(goals, here, heading_for, floated):
+    """``(index, goals_from_there)`` of the nearest point ahead for a character at ``here`` whose walk was heading for
+    goal ``heading_for`` (``floated``: the float goals already flown, absolute indices); or ``(None, why)``."""
+    best = None
+    last = min(len(goals) - 1, heading_for + RESUME_LOOKAHEAD)
+    for index in range(max(heading_for, 0), last + 1):
+        start = (goals[index - 1].x, goals[index - 1].y) if index > 0 else (goals[index].x, goals[index].y)
+        distance = _segment_distance(here, start, (goals[index].x, goals[index].y))
+        if best is None or distance < best[1]:
+            best = (index, distance)
+    if best is None or best[1] > RESUME_RADIUS_U:
+        return None, f"离路线超过 {RESUME_RADIUS_U:.0f} 单位"
+    index = best[0]
+    goal = goals[index]
+    if goal.jump and goal.jump_mode == "float" and index not in floated:
+        takeoff = goals[index - 1] if index > 0 else None
+        if takeoff is None or takeoff.jump or math.dist(here, (takeoff.x, takeoff.y)) > RESUME_RADIUS_U:
+            return None, f"下一个点是漂浮点，人不在起跳点 {RESUME_RADIUS_U:.0f} 单位以内"
+        return index - 1, list(goals[index - 1:])
+    if goal.jump:  # a float already flown (walked to as a plain point), or a single hop's point (its hop is not redone)
+        return index, [replace(goal, jump=False, jump_mode="")] + list(goals[index + 1:])
+    return index, list(goals[index:])
+
+
+def in_landing_band(flight, here) -> bool:
+    """``here`` on the far side of ``flight`` (WalkResult.flight) within the walker's landing band."""
+    from android import move
+    predicted = float(flight["predicted"])
+    along, side = move.flight_offsets(tuple(flight["takeoff"]), float(flight["bearing"]), here)
+    tolerance = max(move.FLOAT_ALONG_MIN_U, move.FLOAT_ALONG_FRACTION * predicted)
+    return predicted - tolerance <= along <= predicted + tolerance and side <= move.FLOAT_SIDE_U
+
+
+def clean_fix(io, reader, hint, *, clock=time.monotonic):
+    """``(fix, None)``: a confident fix on the first clean open-world frame within RESUME_HUD_WAIT_S (hinted with
+    ``hint``); ``(None, why)`` otherwise (``why`` "" when a stop was requested)."""
+    from android import move
+    since = clock()
+    while True:
+        if io.stopped():
+            return None, ""
+        obs = io.observe()
+        if obs is None:
+            return None, ""
+        obs = move.joystick_wait(obs)
+        if obs.kind in move.MOVE_KINDS:
+            if not reader.present(obs.frame):
+                return None, "小地图没有认出来"
+            fix = reader.fix(obs.frame, hint, move.FIRST_FIX_RADIUS)
+            if getattr(fix, "ridge", None) is not None or not fix.reliable:
+                return None, "小地图上的位置认不可靠"
+            return fix, None
+        if obs.kind not in ("blank", move.TRANSITION, move.NOTICE):
+            return None, f"画面不是大世界（{obs.reason or '认不出的画面'}）"
+        if clock() - since >= RESUME_HUD_WAIT_S:
+            return None, f"{RESUME_HUD_WAIT_S:.0f} 秒内没有等到干净的大世界画面"
+        if not io.pause(POLL_S):
+            return None, ""
+
+
+def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, allow_float=True,
+         clock=time.monotonic, walker_factory=None, log=None, numbered_from=0) -> RouteWalk:
+    """Walk ``goals`` from ``hint`` within ``timeout`` seconds, resuming after transient stops (the module's
+    docstring). ``numbered_from``: the route's number of ``goals[0]`` (a cut route), for the logs and the report. The walkers are ``move.Walker(io, reader, allow_jump=True,
+    allow_float=allow_float, map_id=map_id)`` unless ``walker_factory`` builds them."""
+    from android import move
+    log = log or (lambda text: io.log(text))
+    deadline = clock() + timeout
+    make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
+                                                  map_id=map_id))
+    offset, floated, resumes = 0, set(), []
+    result = make().walk(goals, hint, timeout, start_radius=start_radius)
+    while True:
+        floated |= {offset + index for index in result.floated}
+        if result.ok or not result.transient or result.outcome == "stopped" or io.stopped():
+            return RouteWalk(result, resumes)
+        reason = move.TRANSIENT_STOPS.get(result.transient, result.transient)
+        heading_for = offset + (result.goal or 0)
+        if len(resumes) >= RESUMES_MAX:
+            return RouteWalk(result, resumes, f"已经接着走了 {RESUMES_MAX} 次（每次运行最多 {RESUMES_MAX} 次）")
+        last = result.position or hint
+        fix, why = clean_fix(io, reader, last, clock=clock)
+        if fix is None:
+            return RouteWalk(result, resumes, why)
+        here = (fix.x, fix.y)
+        if result.transient == "landing" and result.flight is not None:
+            if not in_landing_band(result.flight, here):
+                return RouteWalk(result, resumes, "漂浮之后没有认出落地，位置不在落地范围内")
+            heading_for = offset + int(result.flight["index"])
+            floated.add(heading_for)
+        elif math.dist(here, last) > move.REFIX_SHIFT_U:
+            return RouteWalk(result, resumes, f"停下以后位置变了 {math.dist(here, last):.1f} 单位")
+        index, rest = resume_point(goals, here, heading_for, floated)
+        if index is None:
+            return RouteWalk(result, resumes, rest)
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return RouteWalk(result, resumes, "路线的时间用完了")
+        resumes.append({"class": result.transient, "reason": reason, "message": result.message,
+                        "position": [round(here[0], 2), round(here[1], 2)], "point": numbered_from + index})
+        log(f"第 {len(resumes)} 次接着走（{reason}）：从第 {numbered_from + index} 个点继续。")
+        offset = index
+        radius = math.dist(here, (rest[0].x, rest[0].y)) + RESUME_START_SLACK_U
+        result = make().walk(rest, here, remaining, start_radius=radius)  # flown floats are plain points in ``rest``
+
+
+def report(route_walk) -> str:
+    """The resumes for the user (Chinese), "" when none."""
+    if not route_walk.resumes:
+        return ""
+    reasons = "；".join(f"{entry['reason']}（第 {entry['point']} 个点）" for entry in route_walk.resumes)
+    return f"途中自动接着走了 {len(route_walk.resumes)} 次：{reasons}。"
