@@ -1846,12 +1846,13 @@ def fragments_clear(fragments, controls) -> bool:
 # The green item button's two charge pips just above it (game 3.0, on every saved frame since 12-07), inside the jump
 # key's clearance: OCR read them once as a text group, [946, 610, 977, 626], on the step with route 2's single jump at
 # point 3 (12-10 00:24:57; the same frame read again offline shows nothing there, and three other passes there went
-# through), and the walk stopped. A frame whose only text near the controls of a jumping step lies wholly in ITEM_PIPS
-# is a recognised wait: nothing is decided or sent on it and the walker captures again, PIP_RECAPTURES times at most
-# in a row; then it stops as before (PIP_STOP).
-ITEM_PIPS = (940, 604, 984, 632)  # x0, y0, x1, y1
+# through), and the walk stopped; at 01:34:57 the button's own sparkle icon, [949, 630, 988, 651], on a purple patch
+# behind it (route 2, the step before the single jump at point 48). A frame whose only text near the controls of a
+# jumping step lies wholly in ITEM_PIPS (the button with its pips) is a recognised wait: nothing is decided or sent on
+# it and the walker captures again, PIP_RECAPTURES times at most in a row; then it stops as before (PIP_STOP).
+ITEM_PIPS = (940, 604, 1000, 692)  # x0, y0, x1, y1
 PIP_RECAPTURES = 3
-PIP_STOP = "移动要用的跳跃键旁边一直读到文字（道具按钮上方的两个小点，连续几张图都读成了文字），已停止所有输入"
+PIP_STOP = "移动要用的跳跃键旁边一直读到文字（道具按钮和它上方的两个小点，连续几张图都读成了文字），已停止所有输入"
 
 
 def pips_only(obs) -> bool:
