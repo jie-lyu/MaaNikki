@@ -405,6 +405,11 @@ class QuietPageTests(unittest.TestCase):
         self.assertEqual(game.grid_swipes, 0)
         self.assertIn("每月五抽兑换：这一页没有看到「启示水晶」，没有兑换。", rt.logs)
         self.assertTrue(any("「共鸣水晶」本月还能兑换 5 个" in line for line in rt.logs), rt.logs)
+        # The screen read is kept as a local record of where the list stood.
+        unseen = [c for c in rt.diagnostic.call_args_list if c.args[0] == exchange.UNSEEN_STAGE]
+        self.assertEqual(len(unseen), 1)
+        self.assertIn("启示水晶", unseen[0].args[1])
+        self.assertIsNotNone(unseen[0].kwargs["image"])
 
     def test_a_list_left_scrolled_is_returned_to_its_top_by_its_own_button_first(self):
         # Risk 396 (04:22): the list kept the position an earlier fling left it in, and the first screen read had

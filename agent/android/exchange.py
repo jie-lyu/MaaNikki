@@ -577,7 +577,7 @@ def scan(rt, spend, told=None):
             if done is not None:
                 continue
         if all(name in cards for name in ITEMS) or swipes >= MAX_GRID_SWIPES or unchanged >= 2:
-            cards["_spend"] = spend
+            cards["_spend"], cards["_frame"] = spend, frame
             return cards
         swiped = grid_swipe(rt, frame, recognize, swipes + 1)
         if swiped is None:
@@ -952,7 +952,15 @@ def leave(rt) -> bool:
     return frame is not None
 
 
+UNSEEN_STAGE = "android_exchange_unseen"
+
+
 def report(rt, cards) -> None:
+    """The crystals as read; a crystal not seen keeps the screen read last as a local failure record (UIDs masked, as
+    every diagnostic image) so that where the list stood can be checked (risks 393, 396)."""
+    unseen = [name for name in ITEMS if cards.get(name) is None]
+    if unseen and cards.get("_frame") is not None:
+        rt.diagnostic(UNSEEN_STAGE, f"这一页没有看到「{'」「'.join(unseen)}」", image=cards["_frame"])
     for name in ITEMS:
         card = cards.get(name)
         if card is None:
