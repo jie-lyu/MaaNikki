@@ -2456,6 +2456,47 @@ class FloatStepTests(unittest.TestCase):
         self.assertIn("没有认出落地", result.message)
         self.assertEqual(len(io.floats), 1)
 
+    def test_unrecognised_frames_while_gliding_are_in_the_air(self):
+        # 12-10 06:55:07 (route 3, the float from point 21 to 22): gliding, neither the duck nor a back arrow matched;
+        # the walk stopped on that first frame as an unknown screen
+        from android import actions, pages
+        self.assertEqual(move.AIRBORNE_UNRECOGNISED, f"{pages.SCREEN_KINDS['unknown']}（{actions.UNRECOGNISED}）")
+        gliding = ("other", move.AIRBORNE_UNRECOGNISED)
+        for frames, ok in ((4, True), (40, False)):
+            walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+            io.FLOAT_AIR_S = 0.0
+            sent = io.float_step
+
+            def then_gliding(*args, io=io, sent=sent, frames=frames, **kwargs):
+                done = sent(*args, **kwargs)
+                io.kinds = [gliding] * frames
+                return done
+            io.float_step = then_gliding
+            with self.subTest(frames=frames):
+                result = walk.walk(self.ROUTE, (0, 0), 60)
+                self.assertEqual(result.ok, ok, result.message)
+                self.assertEqual((len(io.floats), len(io.steps)), (1, 1))  # nothing sent on the gliding frames
+                if not ok:  # past the landing's deadline: the landing class (resumed only within its band)
+                    self.assertIn("没有认出落地", result.message)
+                    self.assertEqual(result.transient, "landing")
+        # outside a landing, and any other unrecognised reason in one, still stops on its first frame
+        for kinds, before_float in (([gliding], True), ([("other", "认不出的画面（大世界的鸭子图标被压暗了，前面可能有认不出的弹窗）")],
+                                                        False)):
+            walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+            io.FLOAT_AIR_S = 0.0
+            name = "step" if before_float else "float_step"  # after the alignment step / after the float
+            sent = getattr(io, name)
+
+            def then_other(*args, io=io, sent=sent, kinds=kinds, **kwargs):
+                done = sent(*args, **kwargs)
+                io.kinds = list(kinds)
+                return done
+            setattr(io, name, then_other)
+            with self.subTest(kinds=kinds):
+                result = walk.walk(self.ROUTE, (0, 0), 60)
+                self.assertEqual((result.outcome, result.transient), ("screen", ""), result.message)
+                self.assertIn("认不出的画面", result.message)
+
     def test_a_short_landing_stops_as_blocked_and_a_long_or_sideways_one_as_lost(self):
         for gain, side, outcome, words in ((0.42, 0.0, "blocked", "只飞了"), (1.4, 0.0, "lost", "远得多"),
                                            (1.0, 3.5, "lost", "偏离")):

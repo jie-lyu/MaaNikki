@@ -1268,6 +1268,8 @@ class Walker:
                 self._detail("landed under pickup notices: waiting for them, nothing decided")
             if landing and obs.kind in MOVE_KINDS and "jump" in walk_hud.missing(obs.frame):
                 obs = replace(obs, kind=TRANSITION, reason=f"{HUD_HIDDEN}（jump）")  # still in the air
+            elif landing and obs.kind == "other" and obs.reason == AIRBORNE_UNRECOGNISED:
+                obs = replace(obs, kind=TRANSITION, reason=AIRBORNE_UNRECOGNISED)  # still in the air (gliding)
             shape = Shape(self._regions, self._blocks, self._name_only, self._bar_distance, self._lines) \
                 if self._regions is not None else None
             verdict, reason = later_frame_rule(obs, self.reader, shape, self._last_distance, distance_recapture=True)
@@ -3049,6 +3051,12 @@ NOTICE_REASON = "星忆晶树的通知（暂无可凝结的星光结晶）"
 NOTICE_STOP = f"星忆晶树的通知 {NOTICE_WAIT_S:.0f} 秒还没有过去，已停止所有输入"
 HUD_WAIT_S = 5.0  # a transition is waited through this long (from its first frame in a row), then the walk stops
 HUD_HIDDEN = "大世界的界面没有完整露出"
+# A float's frame in the air that neither the duck nor a back arrow was recognised on (device 12-10 06:55:07, route 3
+# the float from point 21 to 22: gliding, the jump key showing the umbrella and a descend key below it, the duck not
+# matched): within the landing's deadline it is a frame in the air like one without the jump key (nothing sent on it,
+# the landing still the first frame a step could be decided on with the jump key back, by FLOAT_LAND_WAIT_S from the
+# lift); outside a landing, and any other unrecognised reason, it stops as before.
+AIRBORNE_UNRECOGNISED = "认不出的画面（认不出当前画面（既不是大世界也不是带返回箭头的页面））"
 # The full-frame pass is seen working on the frame itself when it reads at least this many of the label row's labels
 # in place (Rows.read_labels): nothing read near a contact means something only from a pass that reads. The old rule
 # needed MIN_LABELS (7 of 9); one is enough evidence that the pass ran on this image.
