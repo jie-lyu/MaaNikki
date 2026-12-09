@@ -1038,7 +1038,7 @@ class AimTests(unittest.TestCase):
                 rt, _seen, tap = self.run_tap([[50, 90], [50, 90]])
                 calls = iter(words)
 
-                def near(recognize, box):
+                def near(recognize, box, allowed=None):  # allowed: pages._forbidden_near's own allowance (unused)
                     return next(calls) if box == [50, 90, 1, 1] else None
                 with patch.object(pages, "_forbidden_near", near), self.assertRaises(pages.GuardRefusal):
                     tap()
