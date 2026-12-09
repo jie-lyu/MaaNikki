@@ -177,7 +177,9 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(scan["custom_action_param"], {"kind": "android_crystal_route", "scan": mode})
         walk = runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": " 2:12 "})[0][runner.CRYSTAL_ROUTE]
         self.assertEqual(walk["custom_action_param"], {"kind": "android_crystal_route", "walk": "2:12"})
-        for bad in ("2", "2:x", "2:12:1", "", "123:1"):
+        walk = runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": "2:13-21"})[0][runner.CRYSTAL_ROUTE]  # lead 46
+        self.assertEqual(walk["custom_action_param"], {"kind": "android_crystal_route", "walk": "2:13-21"})
+        for bad in ("2", "2:x", "2:12:1", "", "123:1", "2:-3", "2:1-2-3"):
             with self.subTest(walk=bad), self.assertRaises(runner.RunnerError):
                 runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": bad})
         with self.assertRaises(runner.RunnerError):

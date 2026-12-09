@@ -186,14 +186,14 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     lead 42)). The agent checks the ranges again."""
     if entry == CRYSTAL_ROUTE:
         if set(chosen) - {"look", "tree", "scan", "walk"} or len(chosen) > 1 \
-                or ("walk" in chosen and not re.fullmatch(r"\s*\d{1,2}\s*:\s*\d{1,3}\s*", chosen["walk"])) \
+                or ("walk" in chosen and not re.fullmatch(r"\s*\d{1,2}\s*:\s*(?:\d{1,3}\s*-\s*)?\d{1,3}\s*", chosen["walk"])) \
                 or ("look" in chosen and not chosen["look"].strip()) \
                 or ("tree" in chosen and chosen["tree"].strip() not in ("look", "collect", "walk")) \
                 or ("scan" in chosen and chosen["scan"].strip() not in ("card", "bell", "choose")):
             raise RunnerError(f"{entry} 只有一个选项：look=星海传送点名（只传送、截图，不走路线），"
                               "或 tree=look|collect|walk（星忆晶树：只看详情、整个收集，或开发验证：不论读数都走路线和按铃），"
                               "或 scan=card|bell|choose（结晶标记测量：只读地图卡片，或多按一次铃后打开地图只截图，或整个选路、不走路线），"
-                              "或 walk=路线号:最后一个点（开发验证：只走这条路线的第 0 到这个点，走完只截图）")
+                              "或 walk=路线号:最后一个点 或 路线号:第一个点-最后一个点（开发验证：只走这条路线的这几个点，走完只截图）")
         param = {"kind": "android_crystal_route"}
         for name in ("look", "tree", "scan", "walk"):
             if name in chosen:
