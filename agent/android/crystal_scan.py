@@ -44,6 +44,13 @@ choice, no route walked. As (a), the card read first: 星之魄 3/3 ends here ("
   and a route within crystal_markers.SELECT_MAX ("selected"); fewer but at least two and a route ("partial",
   upstream's fallback); none while every route point was seen ("nothing"); else another bell toward a view not yet
   served, or "incomplete".
+scan=choose since walking lead 50 (SCAN_ZOOMED; the orchestrator 12-10 03:1x): after the card (and the day's first press,
+at the hub, a teleport there first when the character is elsewhere: the not-rung card asks for 流转之枢), Scan.zoomed: a
+teleport to crystal_markers.SCAN_POINT, the map set to the lowest level there, ONE further press at that point, the map
+read for the whole window at that level (crystal_markers.classify band=False: every route lies inside the view, so a
+star by the edge without the ring is a marker), a drag only toward route points the view does not show while markers
+are missing; the card read again and the outcome reported. The views-and-drags scan above is the SCAN_ZOOMED False path.
+
 scan=zoom (walking lead 50; the orchestrator 12-10 02:20): the zoom levels measured, no bell. As (a) up to the map
 (account, the map's first frame the 星海 card); the opening zoom bar logged; ZOOM_FRAMES frames kept at each level:
 the level it opened on, the maximum (Teleport.zoom, "+" only), then after each of ZOOM_OUT_TAPS taps on "−"
@@ -93,10 +100,9 @@ CINEMATIC_WAIT_S = 90.0
 # three a day are prudence, not the game's limit; one per view and EXTRA_PER_RUN a run are unchanged)
 DEV_EXTRA_PER_DAY = 6
 CINEMATIC_HUD_FRAMES = 2  # frames in a row read as the open world before the wait ends
-# scan=choose reads the markers at the map's lowest zoom level (walking lead 50, the orchestrator 12-10 02:20): the level
-# set once before the first bell (the map keeps its zoom between openings, device 12-10 02:46), each bell's map opening
-# on the hub's view (the dragged view is not kept: 03:02), then one drag toward crystal_markers.SCAN_CENTRE (a single
-# view showing at least 80 % of every route's points). A further bell only when no frame of the dragged view counted.
+# scan=choose reads the markers at the map's lowest zoom level standing on crystal_markers.SCAN_POINT (walking lead 50;
+# the orchestrator 12-10 03:1x): the map reopens centred on the character and keeps only its zoom (device 12-10 02:46,
+# 03:02), so the character is put where the one view shows the routes and no drag is needed (Scan.zoomed).
 SCAN_ZOOMED = True
 
 
@@ -524,16 +530,29 @@ class Scan:
             cr.same_day(day, [self.run.map.card_frame])
             if self.run.record.attempt(day) is not None:
                 raise Stop(cr.MANUAL, [self.run.map.card_frame])
-        if SCAN_ZOOMED and not self.scan_level():  # kept between openings: set before any bell
-            return False
         if self.run.map.leave() is None:
             return False
         hub = cr.checkpoint(cr.HUB)
-        found = self.run.map.clean_hud("看是否在无界枢纽", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX), contact="bell")
-        if found is None:
-            return False
-        if not self.run.at_point(found[0], hub):  # no teleport in the scan (Codex l36-r1 finding 3)
-            raise Stop("小地图上的位置不在无界枢纽附近，这次选路不传送、不按铃", [found[0].frame])
+        if SCAN_ZOOMED and not first:
+            pass  # the zoomed scan teleports to its own point (Scan.zoomed); no hub needed
+        else:
+            found = self.run.map.clean_hud("看是否在无界枢纽", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX),
+                                           contact="bell")
+            if found is None:
+                return False
+            if not self.run.at_point(found[0], hub):
+                if not SCAN_ZOOMED:  # no teleport in the old scan (Codex l36-r1 finding 3)
+                    raise Stop("小地图上的位置不在无界枢纽附近，这次选路不传送、不按铃", [found[0].frame])
+                # the zoomed scan teleports anyway: the day's first press goes at the hub (the not-rung card's own
+                # words: 「快前往流转之枢吧」; upstream rings there), so the hub first
+                if self.run.map.transport(hub) is None:
+                    return False
+                found = self.run.map.clean_hud("看是否在无界枢纽", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX),
+                                               contact="bell")
+                if found is None:
+                    return False
+                if not self.run.at_point(found[0], hub):
+                    raise Stop("传送之后小地图上的位置不在无界枢纽附近，没有按铃", [found[0].frame])
         self.choice = choice = cm.Choice(routes, remaining=None if first else SOUL_TOTAL - have)
         self.star, self.ring_tpl = cm.templates()
         self.watch()
@@ -571,6 +590,8 @@ class Scan:
                 return False
             if not self.run.at_point(found[0], hub):
                 raise Stop("小地图上的位置不在无界枢纽附近，这次选路不传送、不按铃", [found[0].frame])
+        if SCAN_ZOOMED:
+            return self.zoomed(choice, day, refusals)
         extras, view = 0, None  # view: the one the next bell's drags go toward (the first bell's: from its first frame)
         while True:
             say(self.rt, "结晶选路：在无界枢纽多按一次铃（结晶任务的附加按铃，记在这个账号今天的记录里）。")
@@ -579,8 +600,7 @@ class Scan:
             extras += 1
             self.lift = self.run.bell_lift
             self.note("bell_lift", extras=extras)
-            if not self.starsea_map(STARSEA_MAP) or not (self.scan_level(self.entry) if SCAN_ZOOMED
-                                                         else self.run.map.zoom()):
+            if not self.starsea_map(STARSEA_MAP) or not self.run.map.zoom():
                 return False
             view = self.window(choice, view)  # a view counts as served once a drag toward it went out (window)
             if self.rt.stopped:
@@ -610,18 +630,74 @@ class Scan:
                       next_view=nxt, served=sorted(choice.served), shown=sorted(choice.shown))
             if kind in (cm.SELECTED, cm.ALREADY, cm.NOTHING) or choice.complete():
                 break  # all markers known: another bell cannot change the choice
-            if SCAN_ZOOMED:  # one view: another bell only when no frame of it counted (one bell per view)
-                if self.scan_served or extras >= cr.EXTRA_PER_RUN \
-                        or self.run.record.extras(day) >= self.run.extra_per_day:
-                    break
-                if self.run.map.leave() is None:
-                    return False
-                continue
             view = nxt
             if nxt is None or extras >= cr.EXTRA_PER_RUN or self.run.record.extras(day) >= self.run.extra_per_day:
                 break
             if self.run.map.leave() is None:
                 return False
+        self.report_choice(kind, chosen, candidates, refusals)
+        if self.run.map.leave() is None:
+            return False
+        self.note("left")
+        return kind in (cm.SELECTED, cm.PARTIAL, cm.ALREADY) and not stopping(self.rt)
+
+    def zoomed(self, choice, day, refusals) -> bool:
+        """The zoomed scan (SCAN_ZOOMED), from the open world at the hub after the card (and the day's first press):
+        a teleport to crystal_markers.SCAN_POINT (Teleport.transport, the map flow's rules); the map opened there and
+        set to the scan level (scan_level; the teleport leaves it at the maximum), left; at that point by the minimap
+        (else Stop, nothing pressed) ONE further press (Run.ring(extra=True): the bell rule's record and limits, the
+        bell's template where it belongs, the walker's frame rules); right after its lift the map (its first frame at
+        the scan level, else the level set) and window's frames until VISIBLE_S, a drag only as the fallback for route
+        points that view does not show while markers are missing; the card read again, the outcome reported, the map
+        left (the character stays at SCAN_POINT; the task teleports to the chosen route's start from there)."""
+        from android import crystal_markers as cm
+        from android.teleport import STARSEA_MAP, Stop, say, stopping
+        from android.move import BELL_RADIUS_PX
+        cr = self.cr
+        point = cr.checkpoint(cm.SCAN_POINT)
+        choice.band = False
+        say(self.rt, f"结晶选路：传送到「{cm.SCAN_POINT}」，地图缩到最小，在那里多按一次铃后读标记（不拖动地图）。")
+        if self.run.map.transport(point) is None:
+            return False
+        if not self.starsea_map(STARSEA_MAP) or not self.scan_level(self.entry):
+            return False
+        if self.run.map.leave() is None:
+            return False
+        found = self.run.map.clean_hud(f"看是否在{cm.SCAN_POINT}", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX),
+                                       contact="bell")
+        if found is None:
+            return False
+        if not self.run.at_point(found[0], point):
+            raise Stop(f"小地图上的位置不在{cm.SCAN_POINT}附近，没有按铃", [found[0].frame])
+        say(self.rt, f"结晶选路：在{cm.SCAN_POINT}多按一次铃（结晶任务的附加按铃，记在这个账号今天的记录里）。")
+        if not self.run.ring(point, day, extra=True):
+            return False
+        self.lift = self.run.bell_lift
+        self.note("bell_lift", extras=1, at=cm.SCAN_POINT)
+        if not self.starsea_map(STARSEA_MAP) or not self.scan_level(self.entry):
+            return False
+        self.window(choice, None)
+        if self.rt.stopped:
+            return False
+        card = self.run.map.card(unknown_ok=True)
+        if card is None:
+            return False
+        have = souls(card)
+        self.note("card_after", card=card.kind, counters=[list(c) for c in card.counters])
+        if card.kind == "unknown":
+            cr.same_day(day, [self.run.map.card_frame])
+        elif have is None:
+            raise Stop("按铃之后地图卡片仍然没有读成「已召唤摇铃」", [self.run.map.card_frame])
+        elif self.run.map.card_day != day:
+            raise Stop("选路的途中过了每日 4 点重置，停下", [self.run.map.card_frame])
+        else:
+            choice.remaining = SOUL_TOTAL - have
+        if len(choice.locations) > choice.remaining:
+            raise Stop(f"地图上认出的结晶标记（{len(choice.locations)} 个）比卡片上还没收集的（{choice.remaining} 个）多",
+                       [self.run.map.card_frame])
+        kind, chosen, candidates = choice.outcome()
+        self.note("bell_result", outcome=kind, known=[[round(v, 1) for v in p] for p in choice.locations],
+                  served=self.scan_served)
         self.report_choice(kind, chosen, candidates, refusals)
         if self.run.map.leave() is None:
             return False
@@ -648,7 +724,7 @@ class Scan:
             """``look`` counted when captured before the deadline: its hits classified, its markers merged."""
             if ended > deadline:
                 return None
-            hits = cm.classify(look.frame, self.star, self.ring_tpl)
+            hits = cm.classify(look.frame, self.star, self.ring_tpl, band=choice.band)
             try:
                 record = choice.add(pose, hits)
             except ValueError as error:
@@ -657,8 +733,7 @@ class Scan:
                 sx, sy = pose.to_screen(*centre)
                 if abs(sx - 640) <= 120 and abs(sy - 360) <= 80:
                     choice.shown.add(index)
-            sx, sy = pose.to_screen(*cm.SCAN_CENTRE)
-            if SCAN_ZOOMED and abs(sx - 640) <= 2 * cm.SCAN_CENTRE_PX and abs(sy - 360) <= 2 * cm.SCAN_CENTRE_PX:
+            if SCAN_ZOOMED:
                 self.scan_served = True
             kept.append((label, look.frame))
             self.note(CHOICE_LINE, label=label, captured=round(look.at - self.lift, 3), ended=round(ended - self.lift, 3),
@@ -686,9 +761,10 @@ class Scan:
                 choice.edges_at_open = list(choice.edges)
             if choice.complete():
                 break
-            if SCAN_ZOOMED:
-                if self.scan_served or drags >= 1:
-                    break
+            if SCAN_ZOOMED:  # the fallback only: one drag toward the route points this view does not show
+                target = choice.unseen_centre()
+                if drags >= 1 or target is None:
+                    continue
             else:
                 if view is None:
                     view = cm.steer(pose, choice.edges, choice.served | choice.shown)
@@ -701,7 +777,7 @@ class Scan:
                 self.note("no_time", left=round(deadline - time.monotonic(), 3), capture=round(cost, 3))
                 break
             plan = cm.plan_drag(tp.world.residual(look.frame, pose), pose,
-                                cm.SCAN_CENTRE if SCAN_ZOOMED else cm.VIEWS[view], hits)
+                                target if SCAN_ZOOMED else cm.VIEWS[view], hits)
             if plan is None:
                 self.note("no_drag", view=view)
                 break
@@ -714,7 +790,8 @@ class Scan:
                 if here is None:
                     return None
                 at = time.monotonic()
-                found = count(seen, at, here, "drag_frame") or cm.classify(seen.frame, self.star, self.ring_tpl)
+                found = count(seen, at, here, "drag_frame") or cm.classify(seen.frame, self.star, self.ring_tpl,
+                                                                           band=choice.band)
                 residual = tp.world.residual(seen.frame, here)
                 for point in (begin, end):
                     if not cm.blank(residual, point) or any(math.dist(point, hit.centre) < cm.DRAG_CLEAR for hit in found):

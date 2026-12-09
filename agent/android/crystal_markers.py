@@ -54,14 +54,21 @@ FIXED_ZONES = (
 # The map's zoom levels on 星海 (walking lead 50, scan=zoom on the device 12-10 02:46; scales fitted offline on its
 # frames with the masked match): the zoom bar's orange segment ends at x 320 (the maximum, 0.466 world px per screen px,
 # MAX_ZOOM_SCALE), 235 (0.676) and 148 (1.056); the map keeps its zoom between openings. The scan reads markers at the
-# lowest level. It opens on the hub's view (the western edge holds it at (875.8, 1018.0)) and does not keep a dragged
-# view between openings (03:02); one view centred on SCAN_CENTRE shows at least 80 % of every route's points inside the
-# readable area (seen_at: route 1 80 %, 4 85 %, 2 92 %, the rest 100 %; lead 50's offline count): one drag of ~500 px.
+# lowest level. The map opens centred on the character (at the hub the western edge holds it at (875.8, 1018.0)) and
+# does not keep a dragged view between openings (03:02), so the scan stands where one view shows the routes:
+# SCAN_POINT. Centred there, the whole frame spans about x 760-2110, y 615-1375, every route's extent (x 804-1676,
+# y 697-1271) included, so no marker lies off the screen and the edge band is not used (classify band=False, ZOOMED_BOX):
+# the share of each route's points inside ZOOMED_BOX and outside the fixed controls (lead 50's offline count) is 100 %
+# for routes 1, 2, 3, 5, 6, 7, 8 and 67 % for route 4 (its northern end lies under y 100). The other 星海 teleport points
+# show less (无界枢纽: routes 1 and 6 0 %; 繁星之滨: routes 1 and 2 0 %; 晶簇之谷: route 1 0 %; 海滩: routes 2, 4, 8 0 %).
 SCAN_ZOOM_RIGHT = 148
 SCAN_SCALE = 1.056
 ZOOM_RIGHT_TOLERANCE = 8  # px: the levels' right ends lie 85+ px apart
 SCAN_OUT_TAPS = 2  # "−" taps from the maximum to SCAN_ZOOM_RIGHT
-SCAN_CENTRE = (1400.0, 940.0)  # the scan's view: the centre whose frame sees the most of the least-seen route
+SCAN_POINT = "星梦群屿·主岛"  # the teleport point the zoomed scan rings at (the orchestrator 12-10 03:1x)
+# Where a star hit counts at the scan level: STAR_ROI less half the star template (40 px at STAR_SCALE) on each side.
+ZOOMED_BOX = (40, 100, 1240, 680)
+SCAN_CENTRE = (1400.0, 940.0)  # scan=view's dragged view (dev only): the centre whose frame sees the most of every route
 SCAN_CENTRE_PX = 60  # the view counts as prepared when SCAN_CENTRE lies this close to the screen centre on each axis
 # The upstream route views (CRYSTAL_VIEWS, map coordinates): together they show every route's markers.
 VIEWS = ((1164.5, 767.0), (1530.0, 1080.0), (839.5, 1000.0))
@@ -199,8 +206,10 @@ def fixed(point) -> bool:
     return any(_in(point, zone) for zone in FIXED_ZONES)
 
 
-def classify(frame, star: Template, ring: Template, *, threshold=STAR_MIN):
-    """Every star hit of ``frame`` as a Hit (see Hit.kind)."""
+def classify(frame, star: Template, ring: Template, *, threshold=STAR_MIN, band=True):
+    """Every star hit of ``frame`` as a Hit (see Hit.kind). ``band`` False (the zoomed scan, whose view holds every
+    route: no marker off the screen): a hit in the border band is an edge indicator by the ring as before, else a
+    marker (not "uncertain")."""
     hits = []
     for box, score in star_hits(frame, star, threshold=threshold):
         point = centre(box)
@@ -210,7 +219,8 @@ def classify(frame, star: Template, ring: Template, *, threshold=STAR_MIN):
             hits.append(Hit(box, score, None, "marker"))
         else:
             value = ring_score(frame, box, ring)
-            hits.append(Hit(box, score, value, "edge" if value is not None and value >= RING_MIN else "uncertain"))
+            ringed = value is not None and value >= RING_MIN
+            hits.append(Hit(box, score, value, "edge" if ringed else "uncertain" if band else "marker"))
     return hits
 
 
@@ -244,10 +254,11 @@ def seen_box(pose):
             pose.x + (x1 - 640) * pose.scale, pose.y + (y1 - 360) * pose.scale)
 
 
-def seen_at(pose, point) -> bool:
-    """``point`` (map) lies where a frame at ``pose`` shows the map: inside the border band, outside fixed controls."""
+def seen_at(pose, point, band=True) -> bool:
+    """``point`` (map) lies where a frame at ``pose`` shows the map: inside the border band (``band`` False: inside
+    ZOOMED_BOX), outside fixed controls."""
     sx, sy = pose.to_screen(*point)
-    return _in((sx, sy), SEEN_BOX) and not fixed((sx, sy))
+    return _in((sx, sy), SEEN_BOX if band else ZOOMED_BOX) and not fixed((sx, sy))
 
 
 # ---- routes ----
@@ -410,6 +421,7 @@ class Choice:
     edges: list = field(default_factory=list)  # the edge indicators of the last counted frame
     frames: int = 0
     max_markers: int = 0
+    band: bool = True  # False: the zoomed scan (classify's and seen_at's band)
 
     def add(self, pose, hits) -> dict:
         """One counted frame (captured while markers were visible, at a located pose): its markers merged, the route
@@ -424,7 +436,7 @@ class Choice:
         for number, route in self.routes:
             seen = self.seen.setdefault(number, set())
             for index, point in enumerate(route.points):
-                if index not in seen and seen_at(pose, (point.x, point.y)):
+                if index not in seen and seen_at(pose, (point.x, point.y), self.band):
                     seen.add(index)
         limit = MAX_MARKERS if self.remaining is None else self.remaining
         if len(self.locations) > limit:
@@ -432,6 +444,14 @@ class Choice:
         return {"pose": pose.log(), "hits": [hit.log() for hit in hits],
                 "locations": [[round(v, 1) for v in p] for p in locations], "new": new,
                 "known": [[round(v, 1) for v in p] for p in self.locations]}
+
+    def unseen_centre(self):
+        """The mean map position of the route points no counted frame showed, None when every point was seen."""
+        left = [(point.x, point.y) for number, route in self.routes for index, point in enumerate(route.points)
+                if index not in self.seen.get(number, ())]
+        if not left:
+            return None
+        return sum(x for x, _y in left) / len(left), sum(y for _x, y in left) / len(left)
 
     def covered(self) -> bool:
         """Every point of every route seen on a counted frame."""
