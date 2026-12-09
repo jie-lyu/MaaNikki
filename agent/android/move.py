@@ -1642,7 +1642,8 @@ WORLD_LABELS_MAX = 3
 # fades by itself; walking pauses while it shows (classify calls such a frame "narration": no gesture goes out with
 # text near the joystick), never taps it, and goes on when it is gone; with anything else beyond the HUD but one
 # ambient remark or one world label, the frame stops.
-PICKUP_ZONE = (20, 380, 380, 600)  # x0, y0, x1, y1: the notice row inside entirely
+# 12-10 05:25 (route 3): three stacked rows at y 508, 543 and 577, the third's bottom at 603 (risk 507)
+PICKUP_ZONE = (20, 380, 380, 610)  # x0, y0, x1, y1: the notice row inside entirely
 PICKUP_FORM = re.compile(r"[\u4e00-\u9fff·]{2,10}[×xX]\d{1,3}")
 PICKUP_MAX = 3
 

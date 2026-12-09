@@ -4541,6 +4541,9 @@ class PromptColumnTests(unittest.TestCase):
         self.assertTrue(move.pickup_only(obs))
         self.assertEqual((move.joystick_wait(obs).kind, move.joystick_wait(obs).reason),
                          (move.TRANSITION, move.PICKUP_TEXT))
+        three = (((66, 543, 166, 566), "星光结晶×1"), ((66, 577, 166, 603), "星光结晶×1"), ((68, 508, 166, 530), "星光结晶×1"))
+        self.assertTrue(move.pickup_only(replace(obs, fragments=three)))  # 12-10 05:25, the third row's bottom at 603
+        self.assertFalse(move.pickup_only(replace(obs, fragments=(((66, 612, 166, 637), "星光结晶×1"),))))
         for fragments in ((((66, 509, 165, 528), "星光结晶"),),  # no count
                           (((300, 409, 400, 428), "星光结晶×1"),),  # out of its zone
                           ()):
