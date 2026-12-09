@@ -356,9 +356,17 @@ class Observation:
             self.captured = self.at
 
 
+# The route's final step taken and the fix after it not trusted (a ridge reading, a low score, a jump), with no input
+# since: the walk ends there, no further step (the orchestrator 12-10 08:4x; 12-10 08:23 the ridge reading after route
+# 2's last step lay 4.28 u past point 49 while the frame captured again put the character 0.79 u from it, inside its
+# radius, refused only as 3.70 u from the misread). Not a stop: the crystals task reads the card, which decides.
+END_UNCONFIRMED = "end_unconfirmed"
+END_UNCONFIRMED_TEXT = "走完最后一步后小地图定位不可信，终点位置未确认"
+
+
 @dataclass
 class WalkResult:
-    outcome: str  # arrived, stopped, refused, blocked, timeout, lost, screen, leash
+    outcome: str  # arrived, end_unconfirmed, stopped, refused, blocked, timeout, lost, screen, leash
     message: str  # for the user (Chinese, no OCR text)
     position: tuple[float, float] | None = None
     steps: list = field(default_factory=list)  # every attempted step's record ("confirmed": the gesture completed)
@@ -608,6 +616,7 @@ class Walker:
         self.position = None
         self.deadline = None
         self._lift_at = None  # the clock when the last gesture returned (its lift confirmed)
+        self._end_step = False  # the last input was the route's final step (END_UNCONFIRMED)
         self._last_step = None  # (origin fix, seconds, bearing, reach or None) of the last step (reach: a float's)
         self._pending = []  # (kind, record, frame) to write once no decision is waiting for its gesture
         self._anchor = None  # the first fix after the last input: no-input rechecks stay within REFIX_SHIFT_U of it
@@ -842,6 +851,7 @@ class Walker:
             stale = 0
             self._lift_at = self.clock()
             self._anchor, self._gestured = None, True
+            self._end_step = index == len(goals) - 1 and expected_distance(seconds) >= remaining - goal.radius
             record["confirmed"] = bool(sent)
             self.steps.append(record)
             self._pending.append(("step", record, obs.frame))
@@ -930,6 +940,7 @@ class Walker:
         except GestureMistimed as error:  # every contact lifted early, confirmed: the character may be in the air
             self._floated.add(index)
             self._lift_at = self.clock()
+            self._end_step = False
             self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
             self._anchor, self._gestured = None, True
             record.update(confirmed=True, mistimed=str(error))
@@ -939,6 +950,7 @@ class Walker:
             self._fail("stopped", "漂浮跳有一次按键没按准时间（已提前抬起所有触点，设备确认），已停止", obs)
         self._floated.add(index)
         self._lift_at = self.clock()
+        self._end_step = False
         self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
         self._anchor, self._gestured = None, True
         record["confirmed"] = bool(sent)
@@ -1044,6 +1056,7 @@ class Walker:
             return self._refix(self._look(), fix)
         sent.append((px, heading))
         self._lift_at = self.clock()
+        self._end_step = False
         self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
         self._anchor, self._gestured = None, True
         record["confirmed"] = bool(done)
@@ -1464,6 +1477,7 @@ class Walker:
         if self._good(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
         if after_misread:  # the recapture after a misread must pass fully: no second chance for its fix either
+            self._end_unconfirmed(obs, fix)
             self._fail("lost", "重新截的图上小地图定位不可信，已停止", obs, details={"fix": fix.log()})
         self._detail(f"bad fix {fix.log()} near {predicted}; one wider retry")
         if self._lift_at is not None:
@@ -1473,6 +1487,7 @@ class Walker:
         fix = self._fix_on(obs, anchor or origin, WIDE_SEARCH, (predicted, gate))
         if self._good(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
+        self._end_unconfirmed(obs, fix)
         self._fail("lost", "小地图定位不可信（匹配分数太低或位置跳变），已停止", obs,
                    details={"origin": list(origin), "anchor": list(anchor) if anchor else None,
                             "fix": fix.log() if fix else None})
@@ -1545,6 +1560,7 @@ class Walker:
             except DecisionExpired:
                 return (*self._refix(self._look(), fix), False)
             self._lift_at = self.clock()
+            self._end_step = False
             self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
             self._anchor, self._gestured = None, True
             self._pending.append(("bell", {"fix": fix.log(), "confirmed": bool(sent)}, obs.frame))
@@ -1573,6 +1589,19 @@ class Walker:
 
     def _detail(self, text):
         self.io.log(text, detail=True)
+
+    def _end_unconfirmed(self, obs, fix):
+        """An untrusted fix with no input since the route's final step (the step to the last point whose plan reached
+        it): not a stop of the task but the end point not confirmed (the orchestrator 12-10 08:4x). The walk ends with
+        END_UNCONFIRMED and no further step; the task reads the card, which decides. Anywhere else: nothing here."""
+        if not self._end_step:
+            return
+        saved = self.io.save(f"android_move_{END_UNCONFIRMED}", END_UNCONFIRMED_TEXT,
+                             obs.frame if obs is not None else None,
+                             {"position": self.position, "steps": len(self.steps),
+                              "fix": fix.log() if fix is not None else None})
+        raise Halt(WalkResult(END_UNCONFIRMED, f"{END_UNCONFIRMED_TEXT}，画面已保存。" if saved
+                              else f"{END_UNCONFIRMED_TEXT}。", position=self.position, saved=saved))
 
     def _fail(self, outcome, message, obs, details=None, transient=""):
         """Stop the walk with ``message``, the frame saved. ``transient``: the TRANSIENT_STOPS class of a stop the

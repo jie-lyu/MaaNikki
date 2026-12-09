@@ -45,7 +45,7 @@ from pathlib import Path
 import time
 
 from android import actions, pages
-from android.move import BELL_RADIUS_PX
+from android.move import BELL_RADIUS_PX, END_UNCONFIRMED
 from android.teleport import HUD_BELL, STARSEA, STARSEA_MAP, Stop, Teleport, announce, guard, say, stopping
 
 ENTRY = "MaaNikki_AndroidCrystalRoute"
@@ -81,7 +81,7 @@ BELL_POINT = (616, 612)  # the bell button's centre on every saved HUD frame (te
 BELL_S = 4.0
 AT_POINT_U = 15.0  # the first minimap fix after a teleport lies this close to the point (the walker's own trust aside)
 AFTER_BELL_WAIT = 15.0
-WALK_READ = ("arrived", "blocked", "timeout", "lost")  # outcomes after which the map may still be opened to read
+WALK_READ = ("arrived", END_UNCONFIRMED, "blocked", "timeout", "lost")  # outcomes after which the map may still be opened to read
 RECORD_NAME = "bell_attempts.json"  # per game account: account.record_path
 LEGACY_RECORD_FILE = ("config", "android", "bell_attempts.json")  # before the per-account split: never read
 RECORD_STATES = frozenset({"pressing", "pressed", "interrupted"})
@@ -474,9 +474,16 @@ class Run:
         self.report(before, after, after_card)
         if after_card is None:
             return False
+        # the route's end not confirmed (move.END_UNCONFIRMED, the orchestrator 12-10 08:4x): the card decides, no
+        # re-walk; 星之魄 3/3 is a success with the note, anything less is reported as it is
+        unconfirmed = walked.result.outcome == END_UNCONFIRMED
+        complete = unconfirmed and souls_of(after_card) == 3
+        if unconfirmed:
+            announce(self.rt, "终点位置未确认：" + ("卡片上星之魄 3/3，算作完成。" if complete
+                                               else "按上面卡片的数量报告，没有重走。"))
         if self.back_to_hub(hub) is None or stopping(self.rt):
             return False
-        return walked.ok and before is not None and after is not None
+        return (walked.ok or complete) and before is not None and after is not None
 
     def choose(self, scan, dev_route):
         """The route number to walk, crystal_markers.ALREADY when the card read 星之魄 3/3, or None when the run
@@ -579,10 +586,17 @@ class Run:
                     else f"星光结晶：路线前 {before}/30，路线后 {after}/30（读数变少，收集情况不确定）。")
         else:
             line = "没有读到路线前后的星光结晶数量，收集情况没有看到。"
-        souls = dict(card.counters).get(3) if card is not None and card.kind == "rung" else None
+        souls = souls_of(card)
         if souls is not None:
             line += f"星之魄 {souls}/3。"
         announce(self.rt, line)
+
+
+def souls_of(card):
+    """星之魄's n of n/3 on a rung card, None otherwise."""
+    if card is None or card.kind != "rung":
+        return None
+    return dict(card.counters).get(3)
 
 
 def crystal_count(card):

@@ -468,7 +468,9 @@ class WalkTests(unittest.TestCase):
         world = World((0, 0), yaw=0.0, gain=3.0)  # overshoots wildly
         walk, io = walker(world, leash=(0, 0, 8))
         result = walk.walk([Goal(0, -7)], (0, 0), 60)
-        self.assertIn(result.outcome, ("leash", "lost"))
+        # the overshoot is implausible for the step, so untrusted: after the route's final step that ends the walk as
+        # the end not confirmed (move.END_UNCONFIRMED); no further step either way
+        self.assertIn(result.outcome, ("leash", "lost", move.END_UNCONFIRMED))
         self.assertEqual(len(io.steps), 1)
 
 
@@ -721,6 +723,32 @@ class StopTests(unittest.TestCase):
         self.assertEqual(result.outcome, "lost")
         self.assertEqual(len(io.steps), 1)
         self.assertEqual(io.saved[0][2].number, 3)
+
+    def test_an_untrusted_fix_after_the_final_step_ends_the_walk_unconfirmed(self):
+        # the orchestrator 12-10 08:4x: after the step to the last point whose plan reached it, an untrusted fix is
+        # the end point not confirmed, no further step (12-10 08:23, route 2's point 49)
+        world = World((0, 0), yaw=0.0)
+        weak = Fix(0, 0, 0.3, 0.0, 1.0, False)
+        reader = FakeReader(world, bad={2: weak, 3: weak})
+        walk, io = walker(world, reader=reader)
+        result = walk.walk([Goal(0, -5)], (0, 0), 60)
+        self.assertEqual(result.outcome, move.END_UNCONFIRMED)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.transient, "")  # nothing to resume
+        self.assertEqual(len(io.steps), 1)
+        self.assertEqual((io.saved[0][0], io.saved[0][2].number), (f"android_move_{move.END_UNCONFIRMED}", 3))
+        self.assertIn("终点位置未确认", result.message)
+
+    def test_an_untrusted_fix_anywhere_before_the_final_step_stays_lost(self):
+        weak = Fix(0, 0, 0.3, 0.0, 1.0, False)
+        for goals in ([Goal(0, -5), Goal(0, -10)],  # the step's point is not the last
+                      [Goal(0, -12)]):  # the step to the last point whose plan does not reach it (6.2 of 12 u)
+            with self.subTest(goals=goals):
+                world = World((0, 0), yaw=0.0)
+                walk, io = walker(world, reader=FakeReader(world, bad={2: weak, 3: weak}))
+                result = walk.walk(goals, (0, 0), 60)
+                self.assertEqual(result.outcome, "lost")
+                self.assertEqual(len(io.steps), 1)
 
     def test_an_unreadable_camera_yaw_twice_stops(self):
         world = World((0, 0))

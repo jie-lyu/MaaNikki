@@ -2347,6 +2347,23 @@ class RouteTests(unittest.TestCase):
         self.assertEqual((route.id, hint), ("xinghai_crystal_2", (HUB["x"], HUB["y"])))
         self.assertEqual(calls[:at], ["open", "card", "leave", "transport 无界枢纽"])
 
+    def test_an_unconfirmed_end_is_decided_by_the_card(self):
+        # the orchestrator 12-10 08:4x: the walk's end not confirmed is no stop; the card read after it decides
+        from android import move
+        result, rt, calls, rings = route_run([RUNG4, SOULS3], options={"route": "3"}, outcome=move.END_UNCONFIRMED)
+        self.assertTrue(result, rt.logs)
+        self.assertIn("终点位置未确认：卡片上星之魄 3/3，算作完成。", rt.logs)
+        self.assertEqual(calls[-1], "transport 无界枢纽")
+        self.assertEqual(len(rt.walks), 1)
+        result, rt, calls, rings = route_run([RUNG4, RUNG9], options={"route": "3"}, outcome=move.END_UNCONFIRMED)
+        self.assertFalse(result)
+        self.assertIn("终点位置未确认：按上面卡片的数量报告，没有重走。", rt.logs)
+        self.assertIn("星光结晶：路线前 4/30，路线后 9/30（本趟 +5）。星之魄 1/3。", rt.logs)
+        self.assertEqual((len(rt.walks), calls[-1]), (1, "transport 无界枢纽"))
+        result, rt, calls, rings = route_run([RUNG4, SOULS3], options={"route": "3"}, outcome="lost")
+        self.assertFalse(result)  # any other stop stays what it is, whatever the card says
+        self.assertFalse(any("终点位置未确认" in line for line in rt.logs))
+
     def test_at_point_needs_a_trusted_fix_without_a_ridge_reading_near_the_point(self):
         rt = SimpleNamespace(stopped=False, logs=[], log=lambda text, detail=False: None)
         cases = ((True, dict(reliable=True, ridge=None, x=HUB["x"] + 10, y=HUB["y"] - 10), True),
