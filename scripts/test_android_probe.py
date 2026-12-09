@@ -1924,7 +1924,7 @@ class GuardedTapTests(unittest.TestCase):
         import numpy as np
         m = probe._android()
         rail = [8, 386, 100, 26]
-        quiet, crystal = [150, 110, 120, 28], [420, 200, 90, 26]
+        quiet = [150, 110, 120, 28]
 
         def frame(box, label, *, selected=True, extra=(), title="商城"):
             image = np.full((720, 1280, 3), 20, np.uint8)
@@ -1934,16 +1934,12 @@ class GuardedTapTests(unittest.TestCase):
                              rows={m.shop.RESONANCE_TAB: [("共鸣商店", rail)]}, image=image)
         for name, label, box, kwargs, outcome in (
                 ("tab clear", "静谧水滴兑换", quiet, {"extra": [("澎湃浪花兑换", [150, 200, 120, 28])]}, "tap"),
-                ("card clear", "启示水晶", crystal, {"extra": [("本月限购5/5", [400, 150, 130, 22])]}, "tap"),
                 ("tab with the surge tab touching", "静谧水滴兑换", quiet,
                  {"extra": [("澎湃浪花兑换", [150, 145, 120, 28])]}, "SURGE"),
-                ("card with a surge price by it", "启示水晶", crystal, {"extra": [("澎湃浪花", [515, 200, 60, 24])]},
-                 "SURGE"),
                 ("tab not selected", "静谧水滴兑换", quiet, {"selected": False}, "selected tab"),
-                ("card on a prefixed page", "启示水晶", crystal, {"title": "商城活动"}, "not the page with that title"),
+                ("tab on a prefixed page", "静谧水滴兑换", quiet, {"title": "商城活动"}, "not the page with that title"),
                 ("tab out of place", "静谧水滴兑换", [600, 110, 120, 28], {}, "where the page shows it"),
-                ("card in the rail", "启示水晶", [8, 480, 90, 26], {}, "where the page shows it"),
-                ("card with a dialog open", "启示水晶", crystal, {"extra": [("确认", [700, 520, 80, 30])]},
+                ("tab with a dialog open", "静谧水滴兑换", quiet, {"extra": [("确认", [700, 520, 80, 30])]},
                  "a dialog's button")):
             with self.subTest(case=name):
                 self.out = self.root / f"exchange-{name}"
@@ -1959,6 +1955,9 @@ class GuardedTapTests(unittest.TestCase):
                     self.assert_refused(status, "decide")
                     self.assertIn(outcome, self.record["outcome"])
         self.assertNotIn("澎湃浪花兑换", probe.SURVEY_LABELS)
+        for card in ("启示水晶", "共鸣水晶"):
+            with self.assertRaises(probe.ProbeError):
+                probe.PageTap("商城", False, card)
 
     def test_crown_labels_lead_to_the_awards_list_reading_only(self):
         # lead 43: the 巅峰赛 survey. 奇迹之冠 on the menu (saved menu frames: [461,349,85,22]); the crown pages were never

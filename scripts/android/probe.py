@@ -1295,11 +1295,10 @@ SURVEY_LABELS = {
     # The monthly exchange's way in (page track lead 52; shop.RESONANCE_TAB): the left column's 「共鸣商店」 under the
     # orchestrator's narrow exception to the 共鸣 danger word (pages.resonance_shop_row; resonance_check below).
     "共鸣商店": ("商城",),
-    # The 共鸣商店 page's survey (lead 52; upstream MaaNikki_Shop_QuietTab and the crystal cards): the 静谧水滴兑换 tab
-    # and the 启示水晶 card (opens its 商品详情, left by layertap --detail-close), only with 共鸣商店 selected
-    # (exchange_check); 澎湃浪花兑换 (another currency) is never a label, and a row holding 澎湃 near either refuses.
+    # The 共鸣商店 page's survey (lead 52; upstream MaaNikki_Shop_QuietTab): the 静谧水滴兑换 tab, only with 共鸣商店
+    # selected (exchange_check); 澎湃浪花兑换 (another currency) is never a label, and a row holding 澎湃 near it refuses.
+    # No card is a probe label: a card is opened only by the task, on 静谧水滴兑换 positively selected (exchange.py).
     "静谧水滴兑换": ("商城",),
-    "启示水晶": ("商城",),
     # The realm survey (page track, lead 18; no task code taps these yet): the way to a 祝福闪光幻境 level's quick
     # challenge dialog, never past it. Each is checked by realm_check as well.
     "幻境挑战": ("奇想日历",),  # the calendar's realm card (upstream ui.realm: RealmPageReady from the calendar)
@@ -1380,7 +1379,7 @@ RESONANCE_LABEL = "共鸣商店"
 # (shop.tab_state), the label's box where upstream reads it (EXCHANGE_PLACES, with slack), no reward layer, no dialog
 # button on the frame, and as the guard no row holding 澎湃 (the other currency's tab or price) within
 # EXCHANGE_SURGE_CLEAR px of the label's box (the shared forbidden words: the usual margin).
-EXCHANGE_LABELS = {"静谧水滴兑换": [125, 75, 175, 225], "启示水晶": [270, 80, 985, 590]}
+EXCHANGE_LABELS = {"静谧水滴兑换": [125, 75, 175, 225]}
 EXCHANGE_SURGE = re.compile("澎湃")
 EXCHANGE_SURGE_CLEAR = 12
 REALM_DANGER = re.compile("挑战|确认|确定|注入|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
