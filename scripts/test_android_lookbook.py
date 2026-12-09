@@ -236,6 +236,7 @@ class Binding:
 
 
 BEFORE = lookbook.View(52, 116, lookbook.UNLIKED)
+F0, F1 = page_frame(), page_frame("liked")  # made-up frames (no photo)
 AFTER = lookbook.View(52, 117, lookbook.LIKED)
 
 
@@ -286,7 +287,7 @@ class LikeTests(unittest.TestCase):
             return outcome
         return tap_on_page
 
-    def like(self, rt, *, tap=None, views=((BEFORE, "f0"), (AFTER, "f1")), binding=None, screen=PAGE):
+    def like(self, rt, *, tap=None, views=((BEFORE, F0), (AFTER, F1)), binding=None, screen=PAGE):
         views = list(views)
 
         def settled(_rt, _what, _read):
@@ -334,7 +335,7 @@ class LikeTests(unittest.TestCase):
 
     def test_an_already_liked_first_card_is_reported_and_never_tapped(self):
         rt = self.rt()
-        self.assertTrue(self.like(rt, views=[(lookbook.View(52, 117, lookbook.LIKED), "f0")]))
+        self.assertTrue(self.like(rt, views=[(lookbook.View(52, 117, lookbook.LIKED), F0)]))
         self.assertEqual(self.taps, [])
         self.assertIsNone(self.record())
         self.assertTrue(any("已经点过赞" in text and "没有换别的卡" in text for text in rt.logs), rt.logs)
@@ -355,10 +356,10 @@ class LikeTests(unittest.TestCase):
                 rt.diagnostic = Mock(side_effect=lambda *a, **k: order.append("saved"))
                 self.ended.side_effect = lambda _rt: order.append("ended")
                 with self.assertRaises(lookbook.Stop) as caught:
-                    self.like(rt, views=[(BEFORE, "f0"), (after, "f1")])
+                    self.like(rt, views=[(BEFORE, F0), (after, F1)])
                 self.assertIn(words, str(caught.exception))
                 self.assertEqual(order, ["saved", "ended"])
-                self.assertEqual(rt.diagnostic.call_args.kwargs["image"], "f1")
+                self.assertIs(rt.diagnostic.call_args.kwargs["image"], F1)
                 self.assertEqual(len(self.taps), 1)  # no second tap, ever
                 self.assertEqual(set(self.record()), {lookbook.KEY})
                 self.to_hud.assert_called_once_with(rt, single=True)  # 星绘图册's own back arrow
@@ -366,7 +367,7 @@ class LikeTests(unittest.TestCase):
     def test_after_the_tap_an_unsettled_or_other_screen_stops_without_the_way_back(self):
         rt = self.rt()
         with self.assertRaises(lookbook.Stop):
-            self.like(rt, views=[(BEFORE, "f0"), lookbook.Stop("点赞之后的星绘图册一直读不稳", ["fz"])],
+            self.like(rt, views=[(BEFORE, F0), lookbook.Stop("点赞之后的星绘图册一直读不稳", ["fz"])],
                       screen=Screen("unknown", {}))
         self.to_hud.assert_not_called()  # not on 星绘图册: nothing tapped
         self.ended.assert_called_once_with(rt)
@@ -374,8 +375,41 @@ class LikeTests(unittest.TestCase):
         self.setUp()
         rt = self.rt()
         with self.assertRaises(RuntimeError):
-            self.like(rt, views=[(BEFORE, "f0"), RuntimeError("lost")])
+            self.like(rt, views=[(BEFORE, F0), RuntimeError("lost")])
         self.ended.assert_called_once_with(rt)
+
+    def test_the_tapped_card_is_kept_and_the_same_card_shown_grey_is_never_tapped(self):
+        self.assertTrue(self.like(self.rt()))
+        kept = json.loads(lookbook.card_path(self.root, Binding()).read_text("utf-8"))["hash"]
+        self.assertEqual(kept, lookbook.card_hash(F0))
+        self.record_file.unlink()  # a new game day
+        rt = self.rt()
+        with self.assertRaises(lookbook.Stop) as caught:
+            self.like(rt)  # the same picture, grey again
+        self.assertIn("上次点过赞的那张", str(caught.exception))
+        self.assertIs(caught.exception.frames[0], F0)
+        self.assertEqual(len(self.taps), 1)
+        self.assertIsNone(self.record())  # nothing written either
+        other = F0.copy()
+        other[175:245, 200:330] = (30, 30, 30)  # another picture
+        self.assertFalse(lookbook.same_card(kept, lookbook.card_hash(other)))
+        self.assertTrue(self.like(self.rt(), views=[(BEFORE, other), (AFTER, F1)]))
+        self.assertEqual(len(self.taps), 2)
+
+    def test_the_same_card_lifted_a_few_px_is_still_the_same(self):
+        photo = background("noisy").astype(np.uint8)
+        lifted = np.roll(photo, -4, axis=0)  # the selection frame lifts the card (12-10: the count row 12 px)
+        a, b = lookbook.card_hash(photo), lookbook.card_hash(lifted)
+        self.assertNotEqual(a, b)
+        self.assertTrue(lookbook.same_card(a, b))
+        self.assertFalse(lookbook.same_card(a, lookbook.card_hash(np.roll(photo, 60, axis=1))))
+
+    def test_an_unreadable_card_file_does_not_block_the_like(self):
+        path = lookbook.card_path(self.root, Binding())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("not json", encoding="utf-8")
+        self.assertTrue(self.like(self.rt()))
+        self.assertEqual(len(self.taps), 1)
 
     def test_a_like_recorded_today_is_not_given_again(self):
         self.set_record(datetime.now(timezone.utc).isoformat(timespec="seconds"))

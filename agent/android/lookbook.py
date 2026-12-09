@@ -248,6 +248,13 @@ RECORD_NAME = "like_record.json"
 KEY = "like"
 RECORD_BROKEN = ("星绘图册点赞的安卓记录（数据目录里的 config/android/accounts/<账号>/like_record.json）读不出或写不进，"
                  "没有点赞")
+# The tapped card, kept locally (the account's folder, CARD_NAME; never in fixtures, commits or reports): an 8x8
+# average hash of the first card's picture (CARD_AREA, inside the card below its count row). Whether a liked card shows
+# its red thumb again after the page is reopened has never been seen (risk 704); if the next run's first card is the
+# card tapped last time (CARD_SAME bits or fewer differ) but shows grey, nothing is tapped and the run stops.
+CARD_AREA = (200, 175, 260, 140)
+CARD_NAME = "like_card.json"
+CARD_SAME = 6
 # Development only: a device run of the task step on a game day whose like the probe gave already (the
 # orchestrator 12-10). Set to that game day (YYYY-MM-DD) it lets one run past today's record, once: the run's mark
 # carries "dev" and a later run that day is refused again. Never set by the client or the package.
@@ -390,6 +397,45 @@ def today_done(record, rt) -> tuple[bool, bool]:
     return False, False
 
 
+def card_hash(frame) -> str:
+    """The 8x8 average hash of CARD_AREA as 16 hex digits."""
+    import cv2
+    x, y, w, h = CARD_AREA
+    small = cv2.resize(cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY), (8, 8),
+                       interpolation=cv2.INTER_AREA).astype(np.float32)
+    bits = (small > small.mean()).ravel()
+    return f"{int(''.join('1' if bit else '0' for bit in bits), 2):016x}"
+
+
+def same_card(a: str, b: str) -> bool:
+    return bin(int(a, 16) ^ int(b, 16)).count("1") <= CARD_SAME
+
+
+def card_path(root, binding):
+    from android.account import record_path
+    return record_path(root, binding.key, CARD_NAME)
+
+
+def last_card(root, binding) -> str | None:
+    """The hash of the card tapped last time, or None (none kept, or unreadable: the guard is best effort; the
+    once-per-game-day record is what bounds the like)."""
+    import json
+    try:
+        value = json.loads(card_path(root, binding).read_text(encoding="utf-8")).get("hash")
+        int(value, 16)
+        return value
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def keep_card(root, binding, frame) -> None:
+    from file_io import write_json
+    try:
+        write_json(card_path(root, binding), {"hash": card_hash(frame), "at": claim_records.now_text()})
+    except (OSError, ValueError):
+        pass  # best effort (see last_card)
+
+
 # ---- the step ----
 
 def open_lookbook(rt):
@@ -434,14 +480,19 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
     settled = settled_view(rt, "星绘图册第一张卡（投票次数、点赞数、拇指）", page_view)
     if settled is None or rt.stopped:
         return None
-    before, _frame = settled
+    before, before_frame = settled
     if before.thumb == LIKED:
         rt.log("星绘图册点赞：「星绘图册」第一屏第一张卡已经点过赞，没有点（再点会取消），也没有换别的卡。")
         return bool(pages.to_hud(rt, single=True)) or None
+    last = last_card(root, binding)
+    if last is not None and same_card(last, card_hash(before_frame)):
+        raise Stop("第一屏第一张卡看起来就是上次点过赞的那张，却显示没点过的灰色拇指，没有点（可能会取消点赞），"
+                   "请告诉开发者", [before_frame])
     if not binding.valid(rt):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有点赞")
     start = sent_inputs()
     (record.mark_dev if dev else lambda: record.mark(KEY))()  # RecordError: no tap
+    keep_card(root, binding, before_frame)
     sent = False
     try:
         if not pages.tap_on_page(rt, TITLE, LIKE, accept=like_accept(before), retry=False, exact=True, delay=1.0):
