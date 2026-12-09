@@ -105,7 +105,9 @@ TITLE_PLACE, NAME_PLACE, LIMIT_PLACE = (581, 96, 111, 33), (516, 156, 126, 33), 
 PRICE_PLACE, BADGE_PLACE = (329, 446, 109, 31), (246, 423, 59, 41)
 TOTAL_LABEL_PLACE, CONFIRM_PLACE = (742, 506, 80, 30), (789, 546, 72, 40)
 PLACE_SLACK = 14
-TOTAL_LINE_DY, TOTAL_RIGHT = 10, 1040
+# The total's digits on 「合计」's line (tops within TOTAL_LINE_DY), right of it: their box may start up to TOTAL_OVERLAP
+# px inside 「合计」's (count 5, 04:10:32: 「合计」 [734,504,88,33], 「500200」 [820,506,96,28]), their centre right of it.
+TOTAL_LINE_DY, TOTAL_RIGHT, TOTAL_OVERLAP = 10, 1040, 12
 DETAIL_BADGE = re.compile(r"^-?(\d{1,2})%$")
 # Anywhere in the panel (raw candidates included): what says the price is not 静谧水滴 or the item is not this one.
 DETAIL_DANGER = re.compile("[¥￥]|充值|购买|开通|钻石|星石|澎湃|浪花")
@@ -634,7 +636,7 @@ def detail_text(screen, recognize, card):
         return None
     lx, ly, lw, lh = label[1]
     digits = [(text, box) for text, box in rows if re.fullmatch(r"\d{1,7}", text) and abs(box[1] - ly) <= TOTAL_LINE_DY
-              and box[0] >= lx + lw and box[0] + box[2] <= TOTAL_RIGHT]
+              and box[0] >= lx + lw - TOTAL_OVERLAP and box[0] + box[2] / 2 > lx + lw and box[0] + box[2] <= TOTAL_RIGHT]
     if len(digits) != 1:
         return None
     total = read_total(digits[0][0], off)

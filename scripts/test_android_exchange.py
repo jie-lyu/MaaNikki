@@ -92,6 +92,9 @@ class ResonanceGame(weekly.Game):
 
     def detail_rows(self):
         rows = [(text.format(total=f"{100 * self.count}{40 * self.count}"), list(box)) for text, box in DETAIL_ROWS]
+        if self.count == 5:  # as the device read them at count 5 (04:10:32): the digits' box starts inside 「合计」's
+            moved = {"合计": [734, 504, 88, 33], "500200": [820, 506, 96, 28]}
+            rows = [(text, moved.get(text, box)) for text, box in rows] + [("5", [438, 521, 15, 22])]
         return self.detail(rows) if self.detail else rows
 
     def detail_frame(self):
