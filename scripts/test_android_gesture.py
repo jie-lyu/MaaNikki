@@ -1652,6 +1652,79 @@ class ReassertTests(GestureTestCase):
         self.assertTrue(self.state.halted)  # an ordinary late move's outcome, unchanged
 
 
+    def test_a_reassertion_returning_late_is_judged_as_a_move(self):
+        # device 12-10 07:34 (risk 516): a re-assertion posted in its window whose call returned 31 ms late halted a
+        # walk step; it is judged by a move's limit, logged and counted, and nothing overlaps or reorders
+        first_pair = g.RAMP_MOVES + 1  # call index of the first re-assertion move
+        rt = self.runtime()
+        before = len(g.LATE_REASSERTS)
+        self.controller.block = {first_pair: .05}
+        with android_run():
+            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, 1.3, not_after=LATER))
+        self.assertEqual(self.outcomes(), [("Gesture", "sending"), ("Gesture", "confirmed")])
+        self.assertFalse(self.state.halted)
+        late = g.LATE_REASSERTS[before:]
+        self.assertEqual(len(late), 1)
+        self.assertEqual((late[0]["step"], late[0]["late_reassert"]), (first_pair, True))
+        self.assertGreaterEqual(late[0]["call"], .05 - 1e-9)
+        self.assertGreater(late[0]["returned"] - late[0]["due"], g.REASSERT_LATE_S)
+        self.assertIn(late[0], g.LAST_TIMINGS)
+        calls = [(t, kind, args) for t, kind, args, _m, _l in self.controller.calls]
+        self.assertEqual([t for t, _k, _a in calls], sorted(t for t, _k, _a in calls))  # in order, one at a time
+        self.assertEqual(calls[-1][1], "up")
+        planned = g.joystick(270, 1, 1.3).steps
+        self.assertEqual(calls[-2][2][:2], [s for s in planned if s.kind == "move"][-1].point)  # ends where it held
+        # its partner, whose window passed while the late call was in flight, was skipped before dispatch
+        skipped = [t for t in g.LAST_TIMINGS if t.get("skipped")]
+        self.assertEqual([t["step"] for t in skipped], [first_pair + 1])
+
+    def test_a_reassertion_dispatched_late_is_still_skipped(self):
+        first_pair = g.RAMP_MOVES + 1
+        rt = self.runtime()
+        before = len(g.LATE_REASSERTS)
+        self.controller.block = {first_pair - 1: g.REASSERT_PAIR_S + g.REASSERT_LATE_S + .2}  # the ramp's last move
+        with android_run():
+            self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, 1.3, not_after=LATER))
+        self.assertEqual(g.LATE_REASSERTS[before:], [])
+        self.assertEqual([t["step"] for t in g.LAST_TIMINGS if t.get("skipped")][:2], [first_pair, first_pair + 1])
+
+    def test_a_reassertion_past_a_moves_limit_or_a_late_lift_still_halts(self):
+        first_pair = g.RAMP_MOVES + 1
+        for name, block in (("re-assertion past a move's limit", {first_pair: g.OVERRUN_S + .05}),
+                            ("late lift after a late re-assertion", "lift")):
+            with self.subTest(name=name):
+                self.setUp()
+                rt = self.runtime()
+                if block == "lift":  # the same late re-assertion, then the lift's call returning past its limit
+                    self.controller.block = {first_pair: .05}
+                    with android_run():
+                        g.joystick_step(rt, self.frame, 270, 1, 1.3, not_after=LATER)
+                    up = len(self.controller.calls) - 1
+                    self.setUp()
+                    rt = self.runtime()
+                    block = {first_pair: .05, up: g.OVERRUN_S + .05}
+                self.controller.block = dict(block)
+                with android_run(), self.assertRaises(device.InputUnconfirmed):
+                    g.joystick_step(rt, self.frame, 270, 1, 1.3, not_after=LATER)
+                self.assertTrue(self.state.halted)
+                self.assertEqual(self.outcomes()[-1], ("Gesture", OVERRAN))
+
+    def test_an_ordinary_moves_limits_are_unchanged(self):
+        for block, ok in ((.05, True), (g.OVERRUN_S + .05, False)):  # a ramp move's call returning late
+            with self.subTest(block=block):
+                self.setUp()
+                rt = self.runtime()
+                before = len(g.LATE_REASSERTS)
+                self.controller.block = {2: block}
+                with android_run():
+                    if ok:
+                        self.assertTrue(g.joystick_step(rt, self.frame, 270, 1, 1.3, not_after=LATER))
+                    else:
+                        with self.assertRaises(device.InputUnconfirmed):
+                            g.joystick_step(rt, self.frame, 270, 1, 1.3, not_after=LATER)
+                self.assertEqual(self.state.halted, not ok)
+                self.assertEqual(g.LATE_REASSERTS[before:], [])  # never counted as a re-assertion
+
 class DispatchTests(unittest.TestCase):
     def test_dispatch_still_takes_only_taps_and_swipes(self):
         self.assertEqual(set(android.DISPATCHABLE_ACTIONS), {"Click", "Swipe"})

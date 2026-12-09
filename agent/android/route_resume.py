@@ -41,6 +41,7 @@ class RouteWalk:
     result: object  # the last walk's move.WalkResult
     resumes: list = field(default_factory=list)  # {"reason", "class", "message", "at", "point"}
     refusal: str = ""  # why the last transient stop was not resumed ("" when none)
+    late_reasserts: list = field(default_factory=list)  # gesture.LATE_REASSERTS entries of this route's walks
 
     @property
     def ok(self) -> bool:
@@ -120,9 +121,13 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
     """Walk ``goals`` from ``hint`` within ``timeout`` seconds, resuming after transient stops (the module's
     docstring). ``numbered_from``: the route's number of ``goals[0]`` (a cut route), for the logs and the report. The walkers are ``move.Walker(io, reader, allow_jump=True,
     allow_float=allow_float, map_id=map_id)`` unless ``walker_factory`` builds them."""
-    from android import move
+    from android import gesture, move
     log = log or (lambda text: io.log(text))
     deadline = clock() + timeout
+    seen = len(gesture.LATE_REASSERTS)
+
+    def done(result, resumes, refusal=""):
+        return RouteWalk(result, resumes, refusal, [dict(entry) for entry in gesture.LATE_REASSERTS[seen:]])
     make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
                                                   map_id=map_id))
     offset, floated, resumes = 0, set(), []
@@ -130,29 +135,29 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
     while True:
         floated |= {offset + index for index in result.floated}
         if result.ok or not result.transient or result.outcome == "stopped" or io.stopped():
-            return RouteWalk(result, resumes)
+            return done(result, resumes)
         reason = move.TRANSIENT_STOPS.get(result.transient, result.transient)
         heading_for = offset + (result.goal or 0)
         if len(resumes) >= RESUMES_MAX:
-            return RouteWalk(result, resumes, f"已经接着走了 {RESUMES_MAX} 次（每次运行最多 {RESUMES_MAX} 次）")
+            return done(result, resumes, f"已经接着走了 {RESUMES_MAX} 次（每次运行最多 {RESUMES_MAX} 次）")
         last = result.position or hint
         fix, why = clean_fix(io, reader, last, clock=clock)
         if fix is None:
-            return RouteWalk(result, resumes, why)
+            return done(result, resumes, why)
         here = (fix.x, fix.y)
         if result.transient == "landing" and result.flight is not None:
             if not in_landing_band(result.flight, here):
-                return RouteWalk(result, resumes, "漂浮之后没有认出落地，位置不在落地范围内")
+                return done(result, resumes, "漂浮之后没有认出落地，位置不在落地范围内")
             heading_for = offset + int(result.flight["index"])
             floated.add(heading_for)
         elif math.dist(here, last) > move.REFIX_SHIFT_U:
-            return RouteWalk(result, resumes, f"停下以后位置变了 {math.dist(here, last):.1f} 单位")
+            return done(result, resumes, f"停下以后位置变了 {math.dist(here, last):.1f} 单位")
         index, rest = resume_point(goals, here, heading_for, floated)
         if index is None:
-            return RouteWalk(result, resumes, rest)
+            return done(result, resumes, rest)
         remaining = deadline - clock()
         if remaining <= 0:
-            return RouteWalk(result, resumes, "路线的时间用完了")
+            return done(result, resumes, "路线的时间用完了")
         resumes.append({"class": result.transient, "reason": reason, "message": result.message,
                         "position": [round(here[0], 2), round(here[1], 2)], "point": numbered_from + index})
         log(f"第 {len(resumes)} 次接着走（{reason}）：从第 {numbered_from + index} 个点继续。")

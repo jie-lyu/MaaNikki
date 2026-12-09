@@ -91,7 +91,8 @@ def run(rt, value) -> bool:
     result = walked.result
     io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
                          "attempted": result.attempted, "confirmed": result.confirmed, "resumes": walked.resumes,
-                         "refusal": walked.refusal, "transient": result.transient}, None)
+                         "refusal": walked.refusal, "transient": result.transient,
+                         "late_reasserts": walked.late_reasserts}, None)
     if stopping(rt):
         return False
     captured = capture_after(rt, io)

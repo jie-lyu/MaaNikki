@@ -185,6 +185,22 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual((len(walkers.calls), walked.resumes), (1, []))
 
 
+    def test_the_late_reassertions_of_the_routes_walks_are_its_summary(self):
+        # risk 516: every re-assertion whose call returned past its window, in this route's walks only
+        from android import gesture
+        gesture.LATE_REASSERTS.append({"step": 9, "earlier": True})  # before this route: not its own
+
+        class Late(Walkers):
+            def walk(self, goals, hint, timeout, *, start_radius=None):
+                gesture.LATE_REASSERTS.append({"step": len(self.calls) + 9, "late_reassert": True})
+                return super().walk(goals, hint, timeout, start_radius=start_radius)
+        walkers = Late([stop(goal=2, position=(0.2, -4.0)), ARRIVED])
+        clock.t = 0.0
+        walked = route_resume.walk(Io(None), Reader([(0.3, -4.1)]), ROUTE, (0, 0), 900, start_radius=3.0,
+                                   map_id="starsea", clock=clock, walker_factory=walkers)
+        self.assertTrue(walked.ok)
+        self.assertEqual([entry["step"] for entry in walked.late_reasserts], [9, 10])
+
 class WalkerClassTests(unittest.TestCase):
     """The walker marks only waits that ran out as transient (the real Walker on test_android_move's fakes)."""
 

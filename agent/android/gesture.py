@@ -148,6 +148,7 @@ PRESS_TOLERANCE_S = 0.03
 # The last perform()'s steps as the host saw them, seconds after its start: due, the post's return and the job seen
 # done (a diagnostic for the float measurements, plan doc «走路线：第二十四任» item 6; read by the dev walk probe only).
 LAST_TIMINGS: list = []
+LATE_REASSERTS: list = []  # every re-assertion whose call returned past REASSERT_LATE_S in this process (risk 516)
 
 
 @dataclass(frozen=True)
@@ -483,6 +484,7 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
             submit_by = min(submit_by, due + PRESS_TOLERANCE_S)
             complete_by = min(complete_by, due + PRESS_TOLERANCE_S)
         optional = getattr(step, "optional", False)
+        returned_by = submit_by  # the post's return: by the step's own limit (a re-assertion's: a move's, below)
         if optional:  # a re-assertion move: skipped rather than late; done well inside its clearance
             if skip_partner:
                 skip_partner = False
@@ -508,6 +510,7 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
             return MISTIMED if timed else _overran(index, step, "submit", start)
         if index == 0 and not_after is not None and time.monotonic() > not_after:
             return EXPIRED  # the deciding frame aged out before anything was posted
+        called = time.monotonic()
         if step.kind == "down":
             held[step.contact] = None  # before the call: a down that raised may still have reached the device
             job = controller.post_touch_down(*step.point, step.contact, 1)
@@ -520,8 +523,18 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
         LAST_TIMINGS.append(timing)
         if not lifting:
             pending.append((job, ordinary_complete_by))
-        if time.monotonic() > submit_by:  # the post itself returned late: not known to be on the controller in time
+        if time.monotonic() > returned_by:  # the post itself returned late: not known to be on the controller in time
             return MISTIMED if timed else _overran(index, step, "post", start)
+        if optional and time.monotonic() > submit_by:
+            # A re-assertion posted inside its window whose call returned after it (device 12-10 07:34: 0.1914 s for a
+            # move due at 0.160, the controller taking 13-16 ms a call): judged as the move it is, by the ordinary
+            # limit above (risk 516); logged and counted (LATE_REASSERTS). It repeats the held position, so it cannot
+            # change the direction, only delay what follows, and what follows keeps its own limits.
+            late = {"step": index, "kind": "move", "contact": step.contact, "due": round(step.at, 4),
+                    "returned": round(time.monotonic() - start, 4), "call": round(time.monotonic() - called, 4),
+                    "late_reassert": True}
+            LAST_TIMINGS.append(late)
+            LATE_REASSERTS.append(late)
         stopped = _await(job, complete_by, abort)
         if stopped:
             return _mistimed(stopped) if timed else _overran(index, step, "complete", start, stopped)
