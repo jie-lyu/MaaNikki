@@ -2,8 +2,8 @@
   "MaaNikki_Android_LookbookLike": {
     "recognition": "TemplateMatch",
     "template": "android/lookbook_like.png",
-    "roi": [446, 117, 68, 66],
-    "threshold": 0.9,
+    "roi": [457, 128, 44, 42],
+    "threshold": 0.6,
     "green_mask": true,
     "action": "DoNothing"
   }

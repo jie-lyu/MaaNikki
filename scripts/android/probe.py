@@ -1612,17 +1612,18 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     return None, None
 
 
-# The 星绘图册 page as it opened on 12-10 06:41 (one frame): 首页推荐 (left column) and 绘色橱窗 (top) selected, gold
+# The 星绘图册 page as it opened on 12-10 06:41 and 07:09: 首页推荐 (left column) and 绘色橱窗 (top) selected, gold
 # shares 0.48 and 0.83 of LIKE_TABS' boxes, the other four tabs 0.00; 「剩余投票次数：52」 top right; the first card's
-# like count 「141」 ~[431,146,28,13] left of its thumb ~[471,141,20,20] (lookbook_like.png: the thumb's own pixels,
-# the rest green; 1.0 there, 0.67-0.85 on the five other cards' thumbs, which lie outside the node's roi).
+# like count left of its thumb. The node only places the thumb (lookbook_like.png, threshold 0.6 in a roi of the first
+# card's slot: 1.0 and 0.83 on the two frames); whether it is a thumb not liked yet is lookbook.thumb_unliked's (the
+# translucent glyph's shape and veil, independent of the photo under it), the node's box within LIKE_AGREE of its box.
 LOOKBOOK_LIKE = "MaaNikki_Android_LookbookLike"
 LIKE_TITLE = "星绘图册"
 LIKE_TABS = {"首页推荐": (8, 100, 120, 105), "绘色橱窗": (180, 72, 225, 42)}
 LIKE_OTHER_TABS = {"好友分享": (8, 215, 120, 85), "个人收藏": (8, 325, 120, 85), "我的作品": (8, 435, 120, 85),
                    "流光相簿": (410, 72, 225, 42)}
 LIKE_SELECTED, LIKE_OFF = .3, .05
-LIKE_PLACE = [456, 125, 50, 50]  # the thumb's whole match box must lie inside
+LIKE_AGREE = 3  # px the node's box and lookbook.thumb_unliked's may differ
 LIKE_COUNT_PLACE = [405, 128, 90, 42]  # the card's count row must lie inside (read [425,139,60,24]: into the thumb)
 LIKE_VOTES = re.compile(r"^剩余投票次数[:：]?(\d{1,4})$")
 
@@ -1636,7 +1637,8 @@ def like_gold(image, box) -> float:
 
 def like_check(screen, image, recognize, target) -> tuple[str | None, str | None]:
     """The like thumb's rule on one frame: the page titled exactly 星绘图册 with 首页推荐 and 绘色橱窗 selected (and no
-    other tab), the thumb inside LIKE_PLACE, 「剩余投票次数：N」 read once with N >= 1, one count row left of the thumb,
+    other tab), the first card's thumb not liked yet (lookbook.thumb_unliked) where the node found it, 「剩余投票次数：N」
+    read once with N >= 1, one count row left of the thumb,
     no reward layer and no dialog button anywhere."""
     m = _android()
     if not m.pages.is_exactly(screen, LIKE_TITLE):
@@ -1644,8 +1646,12 @@ def like_check(screen, image, recognize, target) -> tuple[str | None, str | None
     if image is None or any(like_gold(image, box) < LIKE_SELECTED for box in LIKE_TABS.values()) \
             or any(like_gold(image, box) > LIKE_OFF for box in LIKE_OTHER_TABS.values()):
         return "首页推荐 and 绘色橱窗 are not the selected tabs (or the frame is missing)", None
-    if target is None or not _inside(list(target), LIKE_PLACE):
-        return "the thumb is not the first card's", None
+    from android import lookbook
+    thumb, why = lookbook.thumb_unliked(image)
+    if thumb is None:
+        return f"the first card's thumb is not a thumb not liked yet: {why}", None
+    if target is None or any(abs(a - b) > LIKE_AGREE for a, b in zip(list(target)[:2], thumb[:2])):
+        return "the thumb found is not the first card's", None
     if m.dig.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
     rows = frame_rows(recognize)
@@ -1653,14 +1659,19 @@ def like_check(screen, image, recognize, target) -> tuple[str | None, str | None
         return "the whole-frame text check could not run or read nothing", None
     if any(DIALOG_BUTTON.match(text) for text, _box in rows):
         return "a dialog's button is read on the frame (a dialog is open)", None
-    votes = [LIKE_VOTES.match(text) for text, _box in rows]
-    votes = [int(v.group(1)) for v in votes if v]
+    votes, counts = like_numbers(rows)
     if len(votes) != 1 or votes[0] < 1:
         return "the votes left are not read once as at least 1", None
-    counts = [text for text, box in rows if re.fullmatch(r"\d{1,6}", text) and _inside(list(box), LIKE_COUNT_PLACE)]
     if len(counts) != 1:
         return "the first card's like count is not read once beside the thumb", None
     return None, None
+
+
+def like_numbers(rows) -> tuple[list[int], list[int]]:
+    """``(votes, counts)`` read on a frame's rows: every 「剩余投票次数：N」 and every number in LIKE_COUNT_PLACE."""
+    votes = [LIKE_VOTES.match(text) for text, _box in rows]
+    counts = [int(text) for text, box in rows if re.fullmatch(r"\d{1,6}", text) and _inside(list(box), LIKE_COUNT_PLACE)]
+    return [int(v.group(1)) for v in votes if v], counts
 
 
 def resonance_check(screen, target) -> tuple[str | None, str | None]:
@@ -2811,6 +2822,9 @@ class PageTap:
                                            label=self.label)
         if refusal:
             return {**result, "refused": f"on the {stage} frame: {refusal}"}
+        if self.node == LOOKBOOK_LIKE:  # the numbers the like is judged by afterwards (no names, no card content)
+            votes, counts = like_numbers(frame_rows(recognize) or [])
+            result = {**result, "like": {"votes": votes, "count": counts}}
         tap, around = self._aim(target)
         if self.label == RESONANCE_LABEL:
             guard = m.pages._forbidden_near(recognize, around, lambda text, box: m.pages.resonance_shop_row(
@@ -2863,7 +2877,10 @@ class PageTap:
             return {**result, "refused": f"on the confirming frame: {why}"}
         if not m.actions._near(self._aim(target)[0], decided["target"]):
             return {**result, "refused": f"the target moved more than {m.actions.CONFIRM_TOLERANCE} px between the frames"}
-        return self._checked(result, fresh, image, recognize, target, "confirming")
+        checked = self._checked(result, fresh, image, recognize, target, "confirming")
+        if "like" in checked and checked["like"] != decided.get("like"):
+            return {**checked, "refused": "the votes left or the card's count differ between the two frames"}
+        return checked
 
 
 class LayerTap:
@@ -3017,6 +3034,8 @@ def guarded_attempt(device: Device, recognizer, spec, *, out: Path, after_ms: in
             record.setdefault("patch", []).append(result["patch"])
         if "title_match" in result:
             record.setdefault("title_match", []).append(result["title_match"])
+        if "like" in result:  # the like's votes left and the first card's count on each frame (numbers only)
+            record.setdefault("like", []).append(result["like"])
         if result.get("refused"):
             detail = result.get("detail")
             raise TapRefused(result["refused"] + (f" ({detail})" if detail else ""), stage)

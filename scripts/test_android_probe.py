@@ -2055,6 +2055,53 @@ class GuardedTapTests(unittest.TestCase):
                     self.assert_refused(status, "decide", outcome)
                 self.assert_no_ocr_text("开始挑战", "晶石兑换", "巅峰赛速报")
 
+    def test_lookbook_like_only_on_the_unliked_first_thumb_with_the_numbers_alike(self):
+        # D (orchestrator 12-10): 星绘图册 as it opens (首页推荐 and 绘色橱窗 gold), the first card's thumb not liked yet
+        # (lookbook.thumb_unliked on a made-up veiled glyph), 「剩余投票次数」 >= 1 and the card's count read once each,
+        # the same on both frames
+        from test_android_lookbook import veiled
+        like = probe.LOOKBOOK_LIKE
+        thumb = [463, 134, 32, 30]
+        votes, count = ("剩余投票次数：52", [1000, 20, 200, 30]), ("131", [425, 139, 30, 20])
+
+        def image(tabs=tuple(probe.LIKE_TABS), veil=.65):
+            pixels = veiled("light", veil)
+            for name in tabs:
+                x, y, w, h = {**probe.LIKE_TABS, **probe.LIKE_OTHER_TABS}[name]
+                pixels[y:y + h, x:x + w] = (40, 180, 230)  # gold
+            return pixels
+
+        def page(blocks=(votes, count), img=None, box=thumb, title="星绘图册"):
+            return self.page(title=title, blocks=list(blocks), nodes={like: box},
+                             image=image() if img is None else img)
+        for name, frames, stage, outcome in (
+                ("clear", [page(), page()], None, (478, 148)),
+                ("not exactly 星绘图册", [page(title="星绘图册 首页推荐")] * 2, "decide", "not the page with that title"),
+                ("流光相簿 selected", [page(img=image(tabs=(*probe.LIKE_TABS, "流光相簿")))] * 2, "decide", "selected tabs"),
+                ("绘色橱窗 not selected", [page(img=image(tabs=("首页推荐",)))] * 2, "decide", "selected tabs"),
+                ("no veiled thumb", [page(img=image(veil=1.0))] * 2, "decide", "not a thumb not liked yet"),
+                ("an opaque thumb", [page(img=image(veil=.3))] * 2, "decide", "not a thumb not liked yet"),
+                ("the node elsewhere", [page(box=[467, 134, 32, 30])] * 2, "decide", "not the first card's"),
+                ("no votes left", [page(blocks=(("剩余投票次数：0", votes[1]), count))] * 2, "decide", "votes left"),
+                ("votes read twice", [page(blocks=(votes, ("剩余投票次数：52", [1000, 60, 200, 30]), count))] * 2,
+                 "decide", "votes left"),
+                ("no count", [page(blocks=(votes,))] * 2, "decide", "like count"),
+                ("two counts", [page(blocks=(votes, count, ("12", [460, 160, 20, 10])))] * 2, "decide", "like count"),
+                ("a dialog", [page(blocks=(votes, count, ("确认", [720, 400, 120, 40])))] * 2, "decide", "dialog"),
+                ("votes changed", [page(), page(blocks=(("剩余投票次数：51", votes[1]), count))], "confirm", "differ"),
+                ("count changed", [page(), page(blocks=(votes, ("132", count[1])))], "confirm", "differ"),
+                ("thumb changed", [page(), page(img=image(veil=1.0))], "confirm", "not a thumb not liked yet")):
+            with self.subTest(case=name):
+                self.out = self.root / f"like-{name}"
+                status = self.pagetap(frames, ["--node", like], title="星绘图册")
+                if isinstance(outcome, tuple):
+                    self.assertEqual(status, 0, self.stderr)
+                    self.assertEqual(self.clicks(), [("click", *outcome, 0)])
+                    self.assertEqual(self.record["like"], [{"votes": [52], "count": [131]}] * 2)
+                else:
+                    self.assert_refused(status, stage)
+                    self.assertIn(outcome, self.record["outcome"])
+
     def test_crown_list_closed_only_on_the_list(self):
         # 12-08 19:19-19:21: the 赛事嘉奖 list, a modal titled 「献予胜者的嘉奖」, closed by the x-shaped star at its corner
         import numpy as np
