@@ -503,9 +503,9 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
         # sent, would leave nothing for the device to confirm).
         stopped = _wait_until(due, submit_by, abort if index else None)
         if stopped:
-            return _mistimed(stopped) if timed else stopped
+            return _mistimed(stopped) if timed else _overran(index, step, "wait", start, stopped)
         if time.monotonic() > submit_by:  # right before the post: the stop check above may itself have been slow
-            return MISTIMED if timed else OVERRUN
+            return MISTIMED if timed else _overran(index, step, "submit", start)
         if index == 0 and not_after is not None and time.monotonic() > not_after:
             return EXPIRED  # the deciding frame aged out before anything was posted
         if step.kind == "down":
@@ -521,16 +521,27 @@ def _send_steps(controller, gesture, abort, held, pending, start, cap_end, late_
         if not lifting:
             pending.append((job, ordinary_complete_by))
         if time.monotonic() > submit_by:  # the post itself returned late: not known to be on the controller in time
-            return MISTIMED if timed else OVERRUN
+            return MISTIMED if timed else _overran(index, step, "post", start)
         stopped = _await(job, complete_by, abort)
         if stopped:
-            return _mistimed(stopped) if timed else stopped
+            return _mistimed(stopped) if timed else _overran(index, step, "complete", start, stopped)
         timing["done"] = round(time.monotonic() - start, 4)
         if lifting:
             del held[step.contact]
         else:
             pending.pop()
     return DONE
+
+
+def _overran(index, step, where, start, result=None):
+    """Diagnosis only (orchestrator 12-10 07:2x, risk 516): note in LAST_TIMINGS which step overran and where
+    ("wait": its due time passed its limit while waiting, "submit": late right before its post, "post": its post
+    returned late, "complete": not done by its limit), then hand ``result`` (OVERRUN when None) back unchanged."""
+    result = OVERRUN if result is None else result
+    if result == OVERRUN:
+        LAST_TIMINGS.append({"step": index, "kind": step.kind, "contact": step.contact, "due": round(step.at, 4),
+                             "overran": where, "at": round(time.monotonic() - start, 4)})
+    return result
 
 
 def _mistimed(result: str) -> str:

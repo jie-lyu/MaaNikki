@@ -642,6 +642,29 @@ class RuleTests(GestureTestCase):
                 self.assertEqual(self.reads, [])
                 self.assert_halted_with_marker(OVERRAN)
 
+    def test_an_overrun_records_its_diagnosis_and_nothing_else_changes(self):
+        # risk 516 (12-10: three walking steps overran 0.3-0.7 s after their send): each step's times, the step that
+        # overran and where, the load and the last screencaps' timings, in the overrun's own record only
+        rt = self.runtime()
+        self.controller.delay = {1: 1.65}
+        with android_run(), self.assertRaises(device.InputUnconfirmed):
+            rt.gesture(g.joystick(270, 1, 1.5), source_frame=self.frame, not_after=LATER)
+        self.assert_halted_with_marker(OVERRAN)
+        record = self.log()[-1]
+        diagnosis = record["diagnosis"]
+        self.assertEqual(set(diagnosis), {"timings", "overran", "load1", "captures"})
+        self.assertEqual((diagnosis["overran"]["step"], diagnosis["overran"]["kind"], diagnosis["overran"]["overran"]),
+                         (1, "move", "complete"))
+        self.assertEqual(diagnosis["timings"][0]["kind"], "down")
+        self.assertIn("posted", diagnosis["timings"][0])
+        self.assertIsInstance(diagnosis["captures"], list)
+        self.assertNotIn("diagnosis", self.log()[-2])  # the intent ("sending") has none
+        self.setUp()
+        rt = self.runtime()
+        with android_run():
+            self.assertTrue(rt.gesture(g.joystick(270, 1, .5), source_frame=self.frame, not_after=LATER))
+        self.assertNotIn("diagnosis", self.log()[-1])  # a confirmed gesture has none
+
     def test_a_lift_the_device_does_not_show_halts_and_keeps_the_marker(self):
         rt = self.runtime(readings=[TouchSnapshot("injected", 1000, None)] * 100)
         with android_run(), self.assertRaises(device.InputUnconfirmed):

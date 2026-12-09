@@ -75,6 +75,24 @@ def _android_dispatch(context, prepared):
     return context.run_action_direct(name, parameter)
 
 
+def _overrun_diagnosis(sent_at, state) -> dict:
+    """Diagnosis only (orchestrator 12-10 07:2x, risk 516; nothing reads it back): for a gesture that overran its time
+    cap, each step's due, post and done times from the gesture's start (gesture.LAST_TIMINGS, the overrunning step
+    marked "overran"), the 1-minute load, and the last screencaps' timings relative to the send."""
+    import os
+    from android import gesture
+    try:
+        load = round(os.getloadavg()[0], 2)
+    except (AttributeError, OSError):
+        load = None
+    captures = [{"requested": round(requested - sent_at, 3), "dispatched": round(dispatched - sent_at, 3),
+                 "returned": round(returned - sent_at, 3), "took": round(returned - dispatched, 3)}
+                for requested, dispatched, returned in list(getattr(state, "recent_captures", ()))]
+    return {"timings": [dict(entry) for entry in gesture.LAST_TIMINGS],
+            "overran": next((dict(entry) for entry in gesture.LAST_TIMINGS if "overran" in entry), None),
+            "load1": load, "captures": captures}
+
+
 class _ExpiredBeforeSend(Exception):
     """Internal: the deadline passed at the last sample before the Maa call (nothing was posted)."""
 
@@ -455,6 +473,8 @@ class AndroidRuntime:
                     raise InputUnconfirmed(f"安卓模拟器上的「{action}」发出后没能确认完成（{type(error).__name__}: {error}），"
                                            "可能留下按住的触点，已停止所有输入；请检查模拟器后重新启动 MaaNikki。") from error
                 if not expired:
+                    if send is not None and performed == OVERRUN:
+                        fields = {**fields, "diagnosis": _overrun_diagnosis(checked, state)}
                     state.record_touch(action, fields, outcome)
             finally:
                 if not sent:
@@ -1018,6 +1038,7 @@ class AndroidRuntime:
             if not marked:
                 count("capture.discarded")
                 continue
+            device_input().note_capture(FrameClock(requested, dispatched), wall_time.monotonic())
             self.evidence.remember_frame(image, self._focus_generation)  # only an accepted frame is evidence
             return image
         return None

@@ -117,6 +117,7 @@ class DeviceInputState:
         self.lock = threading.RLock()
         self.root = root
         self.halted = False
+        self.recent_captures = []  # (requested, dispatched, returned) of the last accepted screencaps (diagnosis)
         self.epoch = 0
         self.account_epoch = 0
         self.epoch_causes = {}
@@ -219,7 +220,8 @@ class DeviceInputState:
         if self.root is None:
             return False
         import datetime as _dt
-        logged = ("target", "begin", "end", "duration", "text", "gesture", "steps")  # gesture, steps: Runtime.gesture
+        logged = ("target", "begin", "end", "duration", "text", "gesture", "steps",  # gesture, steps: Runtime.gesture
+                  "diagnosis")  # an overrun's timings (Runtime._overrun_diagnosis)
         entry = {"time": _dt.datetime.now().astimezone().isoformat(timespec="milliseconds"), "pid": os.getpid(),
                  "action": action, **{key: fields[key] for key in logged if key in fields},
                  "outcome": outcome}
@@ -319,6 +321,12 @@ class DeviceInputState:
                                       self.completed_capture() if capture is None else capture,
                                       (generation, self.account_epoch), clock)
             return True
+
+    def note_capture(self, clock, returned):
+        """Diagnosis only (risk 516): keep the last CAPTURES_KEPT accepted screencaps' timings (time.monotonic)."""
+        with self.lock:
+            self.recent_captures = (self.recent_captures + [(clock.requested, clock.dispatched, returned)])[
+                -CAPTURES_KEPT:]
 
     def clock_of(self, frame):
         """The FrameClock recorded with ``frame``'s mark, or None (no mark, or a mark without a clock)."""
@@ -497,6 +505,9 @@ def android_user_stop(*, ask_tasker: bool = True) -> bool:
     off the Android backend; this package runs only on it.)"""
     from android.target import user_stop
     return user_stop(ask_tasker=ask_tasker)
+
+
+CAPTURES_KEPT = 4
 
 
 class FrameClock(NamedTuple):
