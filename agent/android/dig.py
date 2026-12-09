@@ -688,7 +688,7 @@ def open_page(rt):
     return None if found is None else (found[0], found[2])
 
 
-def read_known(rt, what, settled=None, unknown=None):
+def read_known(rt, what, settled=None, unknown=None, exact=False):
     """Fresh frames until the dig page reads its queue as something other than UNKNOWN (read_view): ``(view,
     frame)``. A frame of the page (title exactly 美鸭梨挖掘) whose queue reads UNKNOWN or does not read yet is not
     settled yet (OCR flicker beside a particle: a countdown, the counter or the caption not read): waited through
@@ -697,7 +697,8 @@ def read_known(rt, what, settled=None, unknown=None):
     UNKNOWN read that contradicts it (contradiction) decides at once, as before, and any other frame that contradicts
     it stops (veto); without it two counters on a frame stop (counter_conflict). A frame on which nothing is
     recognised is forgiven briefly (wait_until); a reward layer, a harvest choice or any other screen stops. None when
-    the run stopped."""
+    the run stopped. ``exact`` (after 再次挖掘): both contradiction checks with contradiction's ``exact`` (busy slots
+    other than a running ``settled``'s contradict it too: plan risk 382, Codex p8-spend-r4, 2)."""
     deadline = time.monotonic() + OPEN_WAIT
     last = [unknown]
 
@@ -706,7 +707,7 @@ def read_known(rt, what, settled=None, unknown=None):
             return None
         view = read_view(screen, frame, recognize)
         if view is not None and (view.kind != UNKNOWN or (
-                settled is not None and contradiction(settled, frame, recognize) is not None)):
+                settled is not None and contradiction(settled, frame, recognize, exact=exact) is not None)):
             return view, frame
         if view is not None:
             last[0] = view, frame
@@ -714,7 +715,7 @@ def read_known(rt, what, settled=None, unknown=None):
     if settled is None:
         veto = lambda s, f, r: dig_page(s) and counter_conflict(r)  # noqa: E731
     else:
-        veto = lambda s, f, r: contradiction(settled, f, r, slots=dig_page(s)) is not None  # noqa: E731
+        veto = lambda s, f, r: contradiction(settled, f, r, slots=dig_page(s), exact=exact) is not None  # noqa: E731
     found = wait_until(rt, what, done, lambda s, f, r: dig_page(s), seconds=OPEN_WAIT + SETTLE_SECONDS,
                        caption=settled is None, veto=veto)
     return None if found is None else found[0]
@@ -738,7 +739,7 @@ def inspect(rt, first, slots=False):
     # nothing is recognised) is waited through only when nothing on it contradicts the first read (contradiction: a
     # counter, a countdown, a caption, harvest-like text that empty or digging would not show); an UNKNOWN read that
     # does decides as such, any other frame that does stops with that frame.
-    found = read_known(rt, "再读一次挖掘队列", settled=first[0])
+    found = read_known(rt, "再读一次挖掘队列", settled=first[0], exact=slots)
     if found is None:
         return None
     view = found[0]
@@ -1373,7 +1374,16 @@ def run(rt) -> bool:
     # Saved before anything else is sent: a queue neither empty nor digging, never seen yet, for the survey.
     saved = False if view.kind in SETTLED else save_queue(rt, view, frame)
     later = Later(rt, view, exact=harvested == "again") if view.kind in SETTLED else None
-    back = attempt(rt, lambda: to_hud(rt, "返回大世界", watch=later))
+    try:
+        back = attempt(rt, lambda: to_hud(rt, "返回大世界", watch=later))
+    except BaseException:
+        if harvested == "again":  # plan risk 381: after 再次挖掘 a way back that raised ends the whole run
+            from android import realm
+            realm.end_run(rt)
+        raise
+    if harvested == "again" and not back:  # plan risk 381 (Codex p8-spend-r4, 1): failed or stopped on the way back
+        from android import realm
+        realm.end_run(rt)
     # A stop (also one only requested so far) reports nothing: neither the outcome nor a failure.
     if back is None or stopped(rt):
         return False

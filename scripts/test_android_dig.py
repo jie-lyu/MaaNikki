@@ -1092,6 +1092,47 @@ class ChoiceTests(unittest.TestCase):
             later(frame, recognize)
         self.assertIs(later.frame, frame)
 
+    def test_risk_382_after_again_a_frame_with_other_slots_between_the_reads_is_not_waited_through(self):
+        # Codex p8-spend-r4, 2: the countdowns unread and other busy slots between the two reads of the digging queue
+        game = ChoiceGame()
+        good = game.snapshot("dig", count="(4/4)", timers=TIMERS, busy_slots=(1, 2, 4), button=None)
+        between = game.snapshot("dig", count="(4/4)", timers=(), busy_slots=(1, 2, 3), button=None)
+        game.screens = {4: [good, between]}  # after 再次挖掘 (touch 4): the first read, then the frame between
+        outcome, rt = play_fitted(game, repeat=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, INTO + ["harvest", "again"])
+        self.assertIn(dig.AGAIN_KEY, json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
+        game.end_run.assert_called()
+
+    def test_risk_381_after_again_a_way_back_that_fails_or_raises_ends_the_run(self):
+        # Codex p8-spend-r4, 1: the queue read digging, then the way back to the HUD does not get there
+        real = dig.to_hud
+        for name, outcome_of in (("fails", lambda: False), ("stops", lambda: (_ for _ in ()).throw(dig.Stop("x", []))),
+                                 ("raises", lambda: (_ for _ in ()).throw(RuntimeError("delivery")))):
+            with self.subTest(name):
+                calls = []
+
+                def to_hud(rt, what, **kwargs):
+                    calls.append(what)
+                    return real(rt, what, **kwargs) if len(calls) == 1 else outcome_of()
+                game = ChoiceGame()
+                with patch.object(dig, "to_hud", side_effect=to_hud):
+                    if name == "raises":
+                        with self.assertRaises(RuntimeError):
+                            play_fitted(game, repeat=True)
+                    else:
+                        outcome, _rt = play_fitted(game, repeat=True)
+                        self.assertFalse(outcome)
+                self.assertEqual(game.touches, INTO + ["harvest", "again"])
+                game.end_run.assert_called_once()
+        game = ChoiceGame()  # the confirm path's failing way back does not end the run
+        calls = []
+        with patch.object(dig, "to_hud", side_effect=lambda rt, what, **kw: calls.append(what) or (
+                real(rt, what, **kw) if len(calls) == 1 else False)):
+            outcome, _rt = play_fitted(game)
+        self.assertFalse(outcome)
+        game.end_run.assert_not_called()
+
     def test_again_needs_its_choice_recognised_positively(self):
         # Codex p8-spend-r1, finding 1: each veto alone keeps 再次挖掘 from being tapped (the record taken back).
         class Odd(ChoiceGame):
