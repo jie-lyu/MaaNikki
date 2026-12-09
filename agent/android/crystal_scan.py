@@ -53,6 +53,14 @@ first frame's zoom bar logged (does the map keep its zoom between openings?) and
 (at most two "+" taps, each seen to take effect); the map left. Nothing on the map is tapped but "−", "+" and the back
 arrow. The scales are fitted offline on the kept frames.
 
+scan=view (walking lead 50): the scan's view prepared and checked, no bell. As (a) up to the map; the scan level set
+(scan_level: the maximum by Teleport.zoom, then crystal_markers.SCAN_OUT_TAPS taps on "−"; nothing when the bar already
+shows it); the frame located at crystal_markers.SCAN_SCALE; one drag (at most) bringing crystal_markers.SCAN_CENTRE to
+the screen's middle (prepare_view: the scan's drag rules, both ends on blank terrain clear of every star hit, guarded);
+the map left; opened again and its first frame located: does the map keep the dragged view between openings? Then the
+maximum again (Teleport.zoom) and the map left. Nothing on the map is tapped but "−", "+" and the back arrow; the drag
+is the only other map input.
+
 The chosen route's floats are checked as the walker would (android.move.float_plan); a refusal is reported (nothing of
 the route runs in this mode anyway). The map is left by its back arrow. Nothing on the map is tapped but "+" and the
 back arrow; the drags are the only other map input.
@@ -66,7 +74,7 @@ import time
 
 SCAN_S = 20.0
 SCAN_INTERVAL_S = 0.6
-MODES = ("card", "bell", "choose", "zoom")
+MODES = ("card", "bell", "choose", "zoom", "view")
 ZOOM_FRAMES = 3  # scan=zoom: frames kept at each zoom level (the scale fitted offline on them)
 ZOOM_OUT_TAPS = 2  # scan=zoom: "−" taps from the maximum (星海's three levels: the map survey 2026-11-26)
 DRAGS_PER_BELL = 2
@@ -348,6 +356,121 @@ class Scan:
                           "已放回最大并返回大世界。")
         return not stopping(self.rt)
 
+    # -- the scan's zoom level and view --
+
+    def scan_level(self, look=None):
+        """The map at crystal_markers.SCAN_ZOOM_RIGHT: nothing when ``look`` (or a fresh map frame) already shows it;
+        else the maximum (Teleport.zoom) and SCAN_OUT_TAPS taps on "−" (Teleport.zoom_out), the bar then read at the
+        level or Stop. False when the run stopped."""
+        from android import crystal_markers as cm
+        from android.teleport import Stop, zoom_right
+        if look is None:
+            found = self.run.map.map_frame("设置地图缩放")
+            if found is None:
+                return False
+            frame = found[2]
+        else:
+            frame = look.frame
+        right = zoom_right(frame)
+        if right is not None and abs(right - cm.SCAN_ZOOM_RIGHT) <= cm.ZOOM_RIGHT_TOLERANCE:
+            self.note("scan_level", right=right, taps=0)
+            return True
+        if not self.run.map.zoom():
+            return False
+        for _tap in range(cm.SCAN_OUT_TAPS):
+            right = self.run.map.zoom_out()
+            if right is None:
+                return False
+        if abs(right - cm.SCAN_ZOOM_RIGHT) > cm.ZOOM_RIGHT_TOLERANCE:
+            raise Stop(f"缩小地图后缩放条右端在 {right}，不是读结晶标记用的那一档（{cm.SCAN_ZOOM_RIGHT}）", [])
+        self.note("scan_level", right=right, taps=cm.SCAN_OUT_TAPS)
+        return True
+
+    def scan_pose(self, frame, what, expected=None):
+        from android import crystal_markers as cm
+        return self.run.map.located(frame, what, expected, scale=cm.SCAN_SCALE)
+
+    def prepare_view(self):
+        """On the map at the scan level: SCAN_CENTRE brought within SCAN_CENTRE_PX of the screen's middle by at most
+        one drag (crystal_markers.plan_drag on the located frame; decided and confirmed on two frames showing the
+        same view, both ends on blank terrain and clear of every star hit, guarded). Returns the pose of the frame
+        after it (the drag's prediction checked), or the first frame's when no drag was needed; None when the run
+        stopped."""
+        from android import crystal_markers as cm
+        from android import pages
+        from android.teleport import DRAG_GAIN, DRAG_HOLD_MS, DRAG_MS, MAP_TITLE, Stop, guard
+        tp = self.run.map
+        star, ring = cm.templates()
+        found = tp.map_frame("准备读结晶标记的视图")
+        if found is None:
+            return None
+        pose = self.scan_pose(found[2], "准备读结晶标记的视图")
+        sx, sy = pose.to_screen(*cm.SCAN_CENTRE)
+        self.note("view_before", pose=pose.log(), centre=[round(sx), round(sy)], file=self.keep("view-before", found[2]))
+        if abs(sx - 640) <= cm.SCAN_CENTRE_PX and abs(sy - 360) <= cm.SCAN_CENTRE_PX:
+            return pose
+        hits = cm.classify(found[2], star, ring)
+        plan = cm.plan_drag(tp.world.residual(found[2], pose), pose, cm.SCAN_CENTRE, hits)
+        if plan is None:
+            raise Stop("地图上找不到两端都是空白地形、离标记够远的拖动位置，没有拖动", [found[2]])
+        begin, end = [list(point) for point in plan]
+
+        def drag(seen, pose=pose, begin=begin, end=end):
+            if seen.state != "map" or not pages.is_exactly(seen.screen, MAP_TITLE):
+                return None
+            here = tp.view_of(seen.frame, pose)
+            if here is None:
+                return None
+            residual = tp.world.residual(seen.frame, here)
+            near = cm.classify(seen.frame, star, ring)
+            for point in (begin, end):
+                if not cm.blank(residual, point) or any(math.dist(point, hit.centre) < cm.DRAG_CLEAR for hit in near):
+                    return None
+                guard(seen.recognize, [*point, 1, 1], seen.frame)
+            return {"begin": begin, "end": end, "duration": DRAG_MS, "end_hold": DRAG_HOLD_MS}
+        if not tp.send("拖动地图准备读结晶标记", drag, action="Swipe", delay=DRAG_DELAY_S):
+            return None
+        moves = ((end[0] - begin[0]) * DRAG_GAIN, (end[1] - begin[1]) * DRAG_GAIN)
+        from dataclasses import replace
+        expected = replace(pose, x=pose.x - moves[0] * pose.scale, y=pose.y - moves[1] * pose.scale)
+        found = tp.map_frame("准备读结晶标记的视图")
+        if found is None:
+            return None
+        after = self.scan_pose(found[2], "准备读结晶标记的视图", expected)
+        sx, sy = after.to_screen(*cm.SCAN_CENTRE)
+        self.note("view_after", begin=begin, end=end, expected=expected.log(), pose=after.log(),
+                  centre=[round(sx), round(sy)], file=self.keep("view-after", found[2]))
+        return after
+
+    def view_check(self) -> bool:
+        """scan=view (see the module docstring)."""
+        from android.teleport import announce, stopping
+        self.refuse_on_map()
+        if not self.run.identify_account():
+            return False
+        if not self.starsea_map(None) or not self.scan_level():
+            return False
+        prepared = self.prepare_view()
+        if prepared is None:
+            return False
+        if self.run.map.leave() is None:
+            return False
+        self.note("left")
+        if not self.starsea_map(None):
+            return False
+        again = self.scan_pose(self.entry.frame, "再次打开地图")
+        moved = math.hypot(again.x - prepared.x, again.y - prepared.y)
+        self.note("view_reopen", pose=again.log(), prepared=prepared.log(), moved=round(moved, 1),
+                  file=self.keep("view-reopen", self.entry.frame))
+        if not self.run.map.zoom():
+            return False
+        if self.run.map.leave() is None:
+            return False
+        self.note("left")
+        announce(self.rt, f"读结晶标记的视图：准备好的视图中心 ({prepared.x:.0f}, {prepared.y:.0f})，关图再打开是 "
+                          f"({again.x:.0f}, {again.y:.0f})，相差 {moved:.0f} 地图单位；已放回最大并返回大世界。")
+        return not stopping(self.rt)
+
     # -- scan=choose: the whole route choice --
 
     def choose(self) -> bool:
@@ -601,7 +724,7 @@ def run(rt, mode) -> bool:
     from android.teleport import Stop, say
     from navigation.models import NavigationError
     if mode not in MODES:
-        rt.log("结晶标记测量：参数 scan 只能是 card、bell、choose 或 zoom，没有执行。")
+        rt.log("结晶标记测量：参数 scan 只能是 card、bell、choose、zoom 或 view，没有执行。")
         return False
     try:
         scan = Scan(rt, android_output_dir("android_scan", datetime.now().strftime("%Y%m%d-%H%M%S")))
@@ -609,6 +732,10 @@ def run(rt, mode) -> bool:
         if mode == "choose":
             say(rt, "结晶选路（开发用，不走路线）：在无界枢纽按铃后打开地图认结晶标记、选路线，报告选到的路线和距离，然后返回大世界。")
             return bool(scan.choose()) and not rt.stopped
+        if mode == "view":
+            say(rt, "读结晶标记的视图（开发用，不按铃）：打开星海地图缩到最小、往路线中间拖一次，关图再打开看视图是否保留，"
+                    "然后放回最大、返回大世界。")
+            return bool(scan.view_check()) and not rt.stopped
         if mode == "zoom":
             say(rt, "地图缩放测量（开发用，不按铃）：打开星海地图，放到最大再缩小两次，每一档截图；关图再打开看是否保留缩放，"
                     "然后放回最大、返回大世界。")

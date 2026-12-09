@@ -16,8 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from android import crystal_route, crystal_scan  # noqa: E402
-from android.teleport import Card, Stop  # noqa: E402
+import numpy as np  # noqa: E402
+
+from android import crystal_markers as cm, crystal_route, crystal_scan  # noqa: E402
+from android.teleport import Card, Pose, Stop  # noqa: E402
 
 RUNG = Card("rung", 4, ((3, 1), (30, 4), (100, 20)))
 
@@ -244,6 +246,150 @@ class ScanTests(unittest.TestCase):
         with patch.object(crystal_scan, "run", return_value=True) as scan:
             self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "scan": "card"}))
         scan.assert_called_once_with(rt, "card")
+
+
+class ViewMap(FakeMap):
+    """FakeMap with poses, a residual and the two-frame send (scan=view, prepare_view)."""
+
+    def __init__(self, log, view=(875.8, 1018.0), right=148, keeps_view=True, blank=True, hits_on_confirm=()):
+        super().__init__(log, [RUNG], True)
+        self.view, self.right, self.keeps_view, self.blank = view, right, keeps_view, blank
+        self.hits_on_confirm, self.frames_seen = list(hits_on_confirm), 0
+        self.world = SimpleNamespace(residual=lambda frame, pose: np.zeros((720, 1280), np.float32) if self.blank
+                                     else np.full((720, 1280), 255, np.float32))
+
+    def frame(self):
+        self.frames_seen += 1
+        return SimpleNamespace(right=self.right, view=self.view, index=self.frames_seen)
+
+    def map_frame(self, what):
+        self.log.append("frame")
+        return "map", None, self.frame(), None
+
+    def open_map(self, map_id=None):
+        self.log.append(("open_map", map_id))
+        if "leave" in self.log and not self.keeps_view:
+            self.view = (875.8, 1018.0)
+        return SimpleNamespace(state="map", frame=self.frame(), recognize="星海")
+
+    def zoom_out(self):
+        self.log.append("zoom_out")
+        self.right = {333: 235, 320: 235, 235: 148}.get(self.right, self.right)
+        return self.right
+
+    def zoom(self):
+        self.log.append("zoom")
+        self.right = 320
+        return True
+
+    def located(self, frame, what, expected=None, scale=None):
+        self.log.append(("located", scale if expected is None else expected.scale))
+        return Pose(frame.view[0], frame.view[1], .8, .5, scale if expected is None else expected.scale, True)
+
+    def view_of(self, frame, pose):
+        return pose if frame.view == (pose.x, pose.y) else None
+
+    def send(self, what, decide, action="Click", delay=.5):
+        first = SimpleNamespace(state="map", screen=SimpleNamespace(kind="page", title="地图"), frame=self.frame(),
+                                recognize=None)
+        fields = decide(first)
+        if fields is None:
+            raise Stop(f"要{what}时画面不是预期的样子，没有点", [first.frame])
+        second = SimpleNamespace(state="map", screen=first.screen, frame=self.frame(), recognize=None)
+        second.frame.confirming = True
+        again = decide(second)
+        if again != fields:
+            raise Stop(f"确认{what}时画面变了，没有点", [second.frame])
+        self.log.append(("swipe", tuple(fields["begin"]), tuple(fields["end"]), fields["end_hold"]))
+        s = 1.056
+        self.view = (self.view[0] - (fields["end"][0] - fields["begin"][0]) * s,
+                     self.view[1] - (fields["end"][1] - fields["begin"][1]) * s)
+        return True
+
+
+class ViewTests(unittest.TestCase):
+    def run_view(self, method="view_check", **shown):
+        log = []
+        run = FakeRun(log)
+        run.map = ViewMap(log, **shown)
+        rt = SimpleNamespace(stopped=False, pause=lambda seconds: True, log=lambda *a, **k: None)
+        folder = Path(tempfile.mkdtemp())
+        scan = crystal_scan.Scan(rt, folder, run=run)
+        guards = []
+        confirm_hits = run.map.hits_on_confirm
+
+        def classify(frame, star, ring):
+            return confirm_hits if getattr(frame, "confirming", False) else []
+        with patch("android.teleport.announce", lambda rt_, text: log.append(("announce", text))), \
+                patch("android.teleport.say", lambda rt_, text, **k: None), \
+                patch.object(crystal_scan.Scan, "keep", lambda self, name, frame: f"{name}.png"), \
+                patch("android.teleport.region_card", lambda recognize: recognize), \
+                patch("android.teleport.zoom_right", lambda frame: frame.right), \
+                patch("android.teleport.guard", lambda recognize, box, frame: guards.append(tuple(box[:2]))), \
+                patch.object(cm, "templates", lambda: (None, None)), \
+                patch.object(cm, "classify", classify):
+            try:
+                if method == "view_check":
+                    result = scan.view_check()
+                else:
+                    result = getattr(scan, method)()
+                error = None
+            except Stop as caught:
+                result, error = None, caught
+        lines = [json.loads(line) for line in (folder / "scan.jsonl").read_text(encoding="utf-8").splitlines()] \
+            if (folder / "scan.jsonl").exists() else []
+        return result, error, log, lines, guards
+
+    def test_the_level_is_set_only_when_the_bar_shows_another(self):
+        for right, taps in ((148, []), (150, []), (320, ["zoom", "zoom_out", "zoom_out"]),
+                            (235, ["zoom", "zoom_out", "zoom_out"])):
+            with self.subTest(right=right):
+                result, error, log, _lines, _guards = self.run_view("scan_level", right=right)
+                self.assertEqual((result, error), (True, None))
+                self.assertEqual([step for step in log if step in ("zoom", "zoom_out")], taps)
+
+    def test_a_level_that_is_not_the_scan_level_after_the_taps_stops(self):
+        with patch.object(ViewMap, "zoom_out", lambda self: self.log.append("zoom_out") or 235):
+            _result, error, log, _lines, _guards = self.run_view("scan_level", right=320)
+        self.assertIsInstance(error, Stop)
+        self.assertIn("不是读结晶标记用的那一档", str(error))
+
+    def test_view_check_drags_once_toward_the_routes_and_reports_the_reopened_view(self):
+        result, error, log, lines, guards = self.run_view()
+        self.assertEqual((result, error), (True, None))
+        swipes = [step for step in log if isinstance(step, tuple) and step[0] == "swipe"]
+        self.assertEqual(len(swipes), 1)
+        _, begin, end, hold = swipes[0]
+        self.assertLess(end[0] - begin[0], -250)  # the map moved east by ~345 px
+        self.assertEqual(hold, 300)
+        self.assertEqual(len(guards), 4)  # both ends on both frames
+        self.assertTrue(all(step[1] == cm.SCAN_SCALE for step in log if isinstance(step, tuple) and step[0] == "located"))
+        after = next(line for line in lines if line["kind"] == "view_after")
+        self.assertTrue(all(abs(v - c) <= cm.SCAN_CENTRE_PX for v, c in zip(after["centre"], (640, 360))))
+        reopen = next(line for line in lines if line["kind"] == "view_reopen")
+        self.assertLess(reopen["moved"], 1)
+        self.assertEqual(log[-3:-1], ["zoom", "leave"])  # back to the maximum before leaving
+        self.assertFalse([step for step in log if isinstance(step, tuple) and step[0] in ("ring", "transport")])
+        _result, _error, _log, lines, _guards = self.run_view(keeps_view=False)
+        self.assertGreater(next(line for line in lines if line["kind"] == "view_reopen")["moved"], 300)
+
+    def test_no_drag_without_blank_terrain_or_beside_a_star_hit(self):
+        _result, error, log, _lines, _guards = self.run_view(blank=False)
+        self.assertIsInstance(error, Stop)
+        self.assertFalse([step for step in log if isinstance(step, tuple) and step[0] == "swipe"])
+        result, error, log, _lines, _guards = self.run_view()
+        begin = next(step for step in log if isinstance(step, tuple) and step[0] == "swipe")[1]
+        hit = cm.Hit((begin[0] - 20, begin[1] - 20, 40, 40), .9, None, "marker")
+        _result, error, log, _lines, _guards = self.run_view(hits_on_confirm=[hit])
+        self.assertIsInstance(error, Stop)
+        self.assertIn("画面变了", str(error))
+        self.assertFalse([step for step in log if isinstance(step, tuple) and step[0] == "swipe"])
+
+    def test_a_prepared_view_needs_no_drag(self):
+        result, error, log, _lines, _guards = self.run_view("prepare_view", view=cm.SCAN_CENTRE)
+        self.assertIsNone(error)
+        self.assertEqual((result.x, result.y), cm.SCAN_CENTRE)
+        self.assertFalse([step for step in log if isinstance(step, tuple) and step[0] == "swipe"])
 
 
 if __name__ == "__main__":

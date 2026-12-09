@@ -51,6 +51,17 @@ FIXED_ZONES = (
     (0, 548, 392, 720),  # the round buttons and the zoom bar
     (1040, 618, 1250, 700),  # 标记点筛选
 )
+# The map's zoom levels on 星海 (walking lead 50, scan=zoom on the device 12-10 02:46; scales fitted offline on its
+# frames with the masked match): the zoom bar's orange segment ends at x 320 (the maximum, 0.466 world px per screen px,
+# MAX_ZOOM_SCALE), 235 (0.676) and 148 (1.056); the map keeps its zoom between openings. The scan reads markers at the
+# lowest level: there the hub's and the north-eastern views lie in one frame, and one drag of ~345 px east brings every
+# route's extent (x 804-1676, y 697-1271) nearly into the readable area (544 px high against 515).
+SCAN_ZOOM_RIGHT = 148
+SCAN_SCALE = 1.056
+ZOOM_RIGHT_TOLERANCE = 8  # px: the levels' right ends lie 85+ px apart
+SCAN_OUT_TAPS = 2  # "−" taps from the maximum to SCAN_ZOOM_RIGHT
+SCAN_CENTRE = (1240.0, 984.0)  # the middle of every route's extent: the view the scan is prepared on
+SCAN_CENTRE_PX = 60  # the view counts as prepared when SCAN_CENTRE lies this close to the screen centre on each axis
 # The upstream route views (CRYSTAL_VIEWS, map coordinates): together they show every route's markers.
 VIEWS = ((1164.5, 767.0), (1530.0, 1080.0), (839.5, 1000.0))
 ROUTE_ORDER = (3, 5, 6, 2, 4, 1, 7, 8)  # upstream CRYSTAL_ROUTE_ORDER: the fixed tie order

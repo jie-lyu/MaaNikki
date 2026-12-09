@@ -182,7 +182,7 @@ RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE)
 def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     """The pipeline override of a dev-only entry from its --option values (WALK_PROBE: map, hint=X,Y, target=X,Y,
     timeout, leash, radius, jump=single; hint and target required; CRYSTAL_ROUTE: none, look=<星海 point> for the
-    teleport-and-look, tree=look|collect|walk for the 星忆晶树 (android.crystal_tree), or scan=card|bell|choose|zoom for
+    teleport-and-look, tree=look|collect|walk for the 星忆晶树 (android.crystal_tree), or scan=card|bell|choose|zoom|view for
     the crystal-marker sessions (android.crystal_scan; choose: the whole route choice, no route walked, walking
     lead 42)). The agent checks the ranges again."""
     if entry == CRYSTAL_ROUTE:
@@ -190,10 +190,10 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
                 or ("walk" in chosen and not re.fullmatch(r"\s*\d{1,2}\s*:\s*(?:\d{1,3}\s*-\s*)?\d{1,3}\s*", chosen["walk"])) \
                 or ("look" in chosen and not chosen["look"].strip()) \
                 or ("tree" in chosen and chosen["tree"].strip() not in ("look", "collect", "walk")) \
-                or ("scan" in chosen and chosen["scan"].strip() not in ("card", "bell", "choose", "zoom")):
+                or ("scan" in chosen and chosen["scan"].strip() not in ("card", "bell", "choose", "zoom", "view")):
             raise RunnerError(f"{entry} 只有一个选项：look=星海传送点名（只传送、截图，不走路线），"
                               "或 tree=look|collect|walk（星忆晶树：只看详情、整个收集，或开发验证：不论读数都走路线和按铃），"
-                              "或 scan=card|bell|choose|zoom（结晶标记测量：只读地图卡片，或多按一次铃后打开地图只截图，或整个选路、不走路线，或不按铃只测地图缩放），"
+                              "或 scan=card|bell|choose|zoom|view（结晶标记测量：只读地图卡片，或多按一次铃后打开地图只截图，或整个选路、不走路线，或不按铃只测地图缩放或读标记的视图），"
                               "或 walk=路线号:最后一个点 或 路线号:第一个点-最后一个点（开发验证：只走这条路线的这几个点，走完只截图）")
         param = {"kind": "android_crystal_route"}
         for name in ("look", "tree", "scan", "walk"):
