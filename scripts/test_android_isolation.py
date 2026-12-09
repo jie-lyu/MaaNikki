@@ -60,6 +60,10 @@ ALLOWED_NAMES = {
     "navigation.vision": {"Locator"},
     "navigation.camera": {"camera_heading"},
     "navigation.geometry": {"segment_distance"},
+    # the Locator's own minimap sample and score surface, recomputed to measure its shape (android.minimap's ridge,
+    # risk 501, 2026-12-10)
+    "navigation.frames": {"minimap_sample"},
+    "navigation.matching": {"correlation_rates"},
     "task_control": {"task_time"},
     "runtime_threads": {"configure_worker_threads", "cap_loaded_maafw_opencv", "start_parent_exit_watchdog"},
     "game_view": {"require_game_frame", "GameFrameSizeError"},

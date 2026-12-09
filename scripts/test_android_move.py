@@ -3611,7 +3611,8 @@ class TreeNoticeTests(unittest.TestCase):
         from android import actions
         source = Path(actions.__file__).read_text(encoding="utf-8")
         for reason in move.NOTICE_SCREENS:
-            self.assertIn(f'reason="{reason}"', source)
+            self.assertTrue(f'reason="{reason}"' in source or reason == actions.UNRECOGNISED, reason)
+        self.assertIn("reason=UNRECOGNISED", source)
 
     def test_only_the_exact_toast_in_its_place(self):
         reason = move.NOTICE_SCREENS[1]

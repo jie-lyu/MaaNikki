@@ -70,7 +70,7 @@ import math
 import re
 import time
 
-from android.actions import HUD_LABEL_ROW
+from android.actions import HUD_LABEL_ROW, UNRECOGNISED
 from android.account import UID_DIGITS, UID_PREFIX, in_slot as in_uid_slot
 from android import FRAME_SIZE
 from android.gesture import (BELL_PRESS_MAX_S, DEFAULT_LAYOUT, FLOAT_AT_S, FLOAT_MAX_S, FLOAT_PRESSES, GESTURE_MAX_S,
@@ -2892,7 +2892,7 @@ TRANSITION = "transition"
 # nothing is decided or sent on it, and it is waited through up to NOTICE_WAIT_S from its first frame in a row (then
 # the walk stops, frame saved); every frame in it is still judged whole.
 NOTICE = "notice"
-NOTICE_SCREENS = ("大世界的鸭子图标被压暗了，前面可能有认不出的弹窗", "认不出当前画面（既不是大世界也不是带返回箭头的页面）")
+NOTICE_SCREENS = ("大世界的鸭子图标被压暗了，前面可能有认不出的弹窗", UNRECOGNISED)
 NOTICE_WAIT_S = 40.0
 NOTICE_REASON = "星忆晶树的通知（暂无可凝结的星光结晶）"
 NOTICE_STOP = f"星忆晶树的通知 {NOTICE_WAIT_S:.0f} 秒还没有过去，已停止所有输入"
