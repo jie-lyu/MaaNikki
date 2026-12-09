@@ -2964,7 +2964,9 @@ class NameOnlyTrackerTests(unittest.TestCase):
         edges = move.edge_fraction(floor, move.distance_area([144, 231, 108, 23]))
         self.assertTrue(0.08 < edges <= move.DISTANCE_EDGE_MAX, edges)
         self.assertTrue(tracker_verdict(floor, ("·寻找唱诗蓝龙", [144, 231, 108, 23], 0.95))[2])
-        self.assertLess(move.DISTANCE_EDGE_MAX, 0.148)  # the lowest drawn distance on the saved frames
+        # (12-10, option A for one night: 0.17, under the drawn-but-unread 0.22; the drawn and read ones from 0.148 are
+        # refused by their OCR row)
+        self.assertLess(move.DISTANCE_EDGE_MAX, 0.22)
 
     def test_an_unread_distance_is_not_an_empty_row(self):
         frame = _tracker_frame("move_tracker_distance_unread.jpg")

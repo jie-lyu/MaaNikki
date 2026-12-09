@@ -2503,7 +2503,11 @@ DISTANCE_AREA = (-16, 1, 76, 27)  # x0, y0 from the name box's left and bottom; 
 # 0.08 until 12-06 19:5x; then 0.14 (orchestrator, risk 410): by the 星忆晶树 on the round platform the empty row
 # read 0.092 and 0.0995 (the platform's floor stripes; tonight's other empty backgrounds 0-0.0773), while drawn
 # distances read 0.148-0.236 and the drawn-but-unread one 0.22. A busier ground may still refuse (the safe side).
-DISTANCE_EDGE_MAX = 0.14
+# 0.17 on 12-10 05:3x, for that night only (orchestrator, option A; risk 508): on 主岛's round square (route 3, points
+# 17-19) the square's kerb under the tracker reads 0.150 and 0.156 with no OCR row in the area; the "no OCR row"
+# condition stays. To be replaced by the sticky name-only rule (established on clean evidence, then kept within a run
+# and for a restart within 15 minutes), which brings the threshold for fresh evidence back to 0.14.
+DISTANCE_EDGE_MAX = 0.17
 
 
 def distance_area(name_box):
