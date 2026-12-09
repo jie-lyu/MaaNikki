@@ -633,6 +633,7 @@ class Walker:
         self._check_start(obs, fix, goals[0], start_radius)
         index = 0
         stalls, best, since_best, heading_misses, stale = 0, math.inf, 0, 0, 0
+        pip_waits = 0  # frames captured again in a row for the item button's pips alone (ITEM_PIPS)
         blocked = 0  # blocked steps since the last progress (a new point: best = inf) (UNSTUCK_AFTER)
         previous = None  # the fix before the last step, for passing intermediate points
         while True:
@@ -738,6 +739,16 @@ class Walker:
                 stale = self._stale(stale, age, obs)
                 obs, fix = self._refix(self._look(), fix)
                 continue
+            if jump_at is not None and pips_only(obs):  # a recognised wait: nothing sent, captured again
+                pip_waits += 1
+                if pip_waits > PIP_RECAPTURES:
+                    self._fail("screen", PIP_STOP, obs,
+                               details={"fragments": [list(extent) for extent, _text in obs.fragments]})
+                self._detail(f"the item button's pips read as text next to the jump key: captured again ({pip_waits})")
+                self._pause(POLL_S, obs)
+                obs, fix = self._refix(self._look(), fix)
+                continue
+            pip_waits = 0
             self._check_controls(obs, jump=jump_at is not None)
             if self._step_heading(obs, fix) != heading:  # the yaw sent is still this frame's own reading
                 self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
@@ -1090,7 +1101,7 @@ class Walker:
         time, refuses with nothing sent. While the run has no glyph reference of the quest bar yet, the start reads
         START_FRAMES open-world frames and settles on them (settle_start: at least START_EXACT exact reads, or the
         account's stored glyph); its last frame, judged again with the name read by pixels, is the one decided on."""
-        since, blanks, logged = self.clock(), 0, False
+        since, blanks, logged, notice_since = self.clock(), 0, False, None
         rt = getattr(self.io, "rt", None)
         burst = []
         while True:
@@ -1103,6 +1114,15 @@ class Walker:
                 blanks += 1
                 if blanks > BLANK_RETRIES:
                     self._fail("refused", "连续两次没有拿到可用的截图，没有开始移动", obs)
+                self._pause(POLL_S, obs)
+                continue
+            if obs.kind == NOTICE:  # waited through on its own bound; the start's own wait begins again after it
+                if notice_since is None:
+                    notice_since = obs.at
+                    self.io.log(f"开始时有{NOTICE_REASON}，最多等 {NOTICE_WAIT_S:.0f} 秒再走。")
+                elif self.clock() - notice_since >= NOTICE_WAIT_S:
+                    self._fail("refused", NOTICE_STOP.replace("已停止所有输入", "没有开始移动"), obs)
+                since = self.clock()
                 self._pause(POLL_S, obs)
                 continue
 
@@ -1157,7 +1177,7 @@ class Walker:
         through up to FLOAT_LAND_WAIT_S from the lift (not HUD_WAIT_S from the first of them), and a frame counts as
         landed only with the jump key's template back (walk_hud), whatever its class says."""
         from android import walk_hud
-        transition_since, blanks, retries, distance_missed = None, 0, 0, False
+        transition_since, blanks, retries, distance_missed, notice_since = None, 0, 0, False, None
         wait, stop = (FLOAT_LAND_WAIT_S, FLOAT_LAND_STOP) if landing else (HUD_WAIT_S, HUD_WAIT_STOP)
         landed_by = None
         if landing:
@@ -1212,6 +1232,12 @@ class Walker:
                 blanks += 1
                 if blanks > BLANK_RETRIES:
                     self._fail("screen", "连续两次没有拿到可用的截图，已停止所有输入", obs)
+            elif obs.kind == NOTICE:
+                if notice_since is None:
+                    notice_since = obs.at
+                    self._detail(f"{NOTICE_REASON}: waiting up to {NOTICE_WAIT_S:.0f} s, nothing decided")
+                elif self.clock() - notice_since >= NOTICE_WAIT_S:
+                    self._fail("screen", NOTICE_STOP, obs)
             elif obs.kind == TRANSITION:
                 if transition_since is None:
                     transition_since = obs.at  # from the first transition frame's capture (Codex u4-r1 finding 7)
@@ -1815,6 +1841,27 @@ def fragments_clear(fragments, controls) -> bool:
         if not all(clear_of(extent, centre, radius) for centre, radius in controls):
             return False
     return True
+
+
+# The green item button's two charge pips just above it (game 3.0, on every saved frame since 12-07), inside the jump
+# key's clearance: OCR read them once as a text group, [946, 610, 977, 626], on the step with route 2's single jump at
+# point 3 (12-10 00:24:57; the same frame read again offline shows nothing there, and three other passes there went
+# through), and the walk stopped. A frame whose only text near the controls of a jumping step lies wholly in ITEM_PIPS
+# is a recognised wait: nothing is decided or sent on it and the walker captures again, PIP_RECAPTURES times at most
+# in a row; then it stops as before (PIP_STOP).
+ITEM_PIPS = (940, 604, 984, 632)  # x0, y0, x1, y1
+PIP_RECAPTURES = 3
+PIP_STOP = "移动要用的跳跃键旁边一直读到文字（道具按钮上方的两个小点，连续几张图都读成了文字），已停止所有输入"
+
+
+def pips_only(obs) -> bool:
+    """Whether ``obs`` fails the jumping step's clearance (contacts_clear with the jump key) only for text groups lying
+    wholly in ITEM_PIPS, and passes it without them."""
+    fragments = tuple(getattr(obs, "fragments", ()) or ())
+    pips = tuple(row for row in fragments if _within(row[0], ITEM_PIPS))
+    if not pips or contacts_clear(obs, jump=True):
+        return False
+    return contacts_clear(replace(obs, fragments=tuple(row for row in fragments if row not in pips)), jump=True)
 
 
 def contacts_clear(obs, *, jump=False, bell=None, layout=DEFAULT_LAYOUT) -> bool:
@@ -2836,6 +2883,18 @@ def text_verdict(rows, frame=None) -> Verdict:
 ACTION_WORDS = ("点击", "点按", "继续", "跳过", "领取", "确认", "选择", "对话", "开始", "完成")
 ACTION_REASON = "画面上有要人点的文字（点击、继续、跳过、领取、确认一类）"
 TRANSITION = "transition"
+# A recognised wait (risk 496): the toast 「星忆晶树暂无可凝结的星光结晶……」 that the 星忆晶树 shows to a character passing
+# it, with a purple glow along the screen's edges that dims the HUD (the duck: read_screen does not see the open world).
+# Five or six walks stopped on it in three days (12-08 20:57, 12-10 00:13 and 00:29 among them). A frame read_screen
+# finds no open world on for one of NOTICE_SCREENS' reasons, or one the HUD's pixels are hidden on (a transition),
+# whose full-frame OCR shows the toast exactly in its place (tree_notice: top_notice, the 12-06 example) is a NOTICE:
+# nothing is decided or sent on it, and it is waited through up to NOTICE_WAIT_S from its first frame in a row (then
+# the walk stops, frame saved); every frame in it is still judged whole.
+NOTICE = "notice"
+NOTICE_SCREENS = ("大世界的鸭子图标被压暗了，前面可能有认不出的弹窗", "认不出当前画面（既不是大世界也不是带返回箭头的页面）")
+NOTICE_WAIT_S = 40.0
+NOTICE_REASON = "星忆晶树的通知（暂无可凝结的星光结晶）"
+NOTICE_STOP = f"星忆晶树的通知 {NOTICE_WAIT_S:.0f} 秒还没有过去，已停止所有输入"
 HUD_WAIT_S = 5.0  # a transition is waited through this long (from its first frame in a row), then the walk stops
 HUD_HIDDEN = "大世界的界面没有完整露出"
 # The full-frame pass is seen working on the frame itself when it reads at least this many of the label row's labels
@@ -2860,6 +2919,12 @@ def shadow_of(verdict) -> dict:
             "text_class": verdict.text is not None}  # the old rule would have captured again (12-06 19:4x)
 
 
+def tree_notice(raw) -> bool:
+    """Whether OCR rows ``raw`` ((text, [x, y, w, h])) show the 星忆晶树's toast (NOTICE): one row that is exactly
+    TOP_NOTICE_TEXT in the top-notification place (top_notice)."""
+    return any(top_notice(text, box) for text, box in raw)
+
+
 def classify(screen, recognize, frame=None) -> Verdict:
     """The walk's screen rule (see the note above): "hud" / "hud_prompt" (a step may be decided on it; hud_prompt:
     an interaction prompt of the seen shape, its extent in ``prompts``), "transition" (wait, nothing decided) or
@@ -2871,6 +2936,11 @@ def classify(screen, recognize, frame=None) -> Verdict:
     if screen.kind == actions.DUPLICATE_LOGIN_KIND:
         verdict = Verdict("other", screen.reason)
         return replace(verdict, shadow=shadow_of(verdict))
+    if screen.kind == "unknown" and screen.reason in NOTICE_SCREENS:
+        seen = recognize(SCREEN_TEXT)
+        if seen is not None and tree_notice(read_rows(seen).raw):
+            verdict = Verdict(NOTICE, NOTICE_REASON)
+            return replace(verdict, shadow=shadow_of(verdict))
     if screen.kind != "hud":
         what = pages.SCREEN_KINDS.get(screen.kind, "认不出的画面")
         verdict = Verdict("other", f"{what}（{screen.reason}）" if screen.reason else what)
@@ -2899,6 +2969,8 @@ def classify(screen, recognize, frame=None) -> Verdict:
     hidden = walk_hud.missing(frame) if _usable(frame) else ("frame",)
     if not hidden and not chevron_at_pivot(frame):
         hidden = ("minimap",)
+    if hidden and tree_notice(rows.raw):
+        return Verdict(NOTICE, NOTICE_REASON, **common)
     if hidden:
         return Verdict(TRANSITION, f"{HUD_HIDDEN}（{'、'.join(hidden)}）", **common)
     prompts = ()

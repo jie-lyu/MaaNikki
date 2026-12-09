@@ -3586,6 +3586,128 @@ class BeachRidgeTests(unittest.TestCase):
                 self.assertEqual(candidate, expected)
 
 
+TREE_TOAST = ("星忆晶树暂无可凝结的星光结晶.", [444, 111, 357, 30])  # 12-10 00:13:45, as read (00:29:59: no dots)
+
+
+class TreeNoticeTests(unittest.TestCase):
+    """Risk 496: the 星忆晶树's toast with its purple edge glow is a recognised wait (move.NOTICE), never a step."""
+
+    def verdict(self, screen_kind, reason, rows, frame=None):
+        from android.actions import Screen
+
+        def recognize(node, override=None):
+            assert node == move.SCREEN_TEXT
+            return Ocr([Row(*row) for row in rows])
+        return move.classify(Screen(screen_kind, {"duck": [30, 18, 54, 54]} if screen_kind == "hud" else {},
+                                    reason=reason), recognize, frame)
+
+    def test_the_toast_over_a_dimmed_or_unseen_hud_is_a_notice(self):
+        for reason in move.NOTICE_SCREENS:
+            with self.subTest(reason=reason):
+                self.assertEqual(self.verdict("unknown", reason, (*LABEL_ROW, TREE_TOAST)).kind, move.NOTICE)
+                self.assertEqual(self.verdict("unknown", reason, LABEL_ROW).kind, "other")
+
+    def test_the_reasons_are_read_screens_own(self):
+        from android import actions
+        source = Path(actions.__file__).read_text(encoding="utf-8")
+        for reason in move.NOTICE_SCREENS:
+            self.assertIn(f'reason="{reason}"', source)
+
+    def test_only_the_exact_toast_in_its_place(self):
+        reason = move.NOTICE_SCREENS[1]
+        for rows in (((TREE_TOAST[0], [444, 400, 357, 30]),),  # elsewhere
+                     (("星忆晶树暂无可凝结", [444, 111, 200, 30]),),  # a part
+                     (("星忆晶树暂无可凝结的星光结晶，点击继续", [444, 111, 420, 30]),)):  # more
+            with self.subTest(rows=rows):
+                self.assertEqual(self.verdict("unknown", reason, (*LABEL_ROW, *rows)).kind, "other")
+        self.assertEqual(self.verdict("unknown", "画面上有弹窗，但认不出是哪一个（没有确认过它的关闭按钮）",
+                                      (*LABEL_ROW, TREE_TOAST)).kind, "other")  # a popup: never waited on
+
+    def test_a_hidden_hud_with_the_toast_is_a_notice_without_it_a_transition(self):
+        frame = Frame(1, (0, 0))  # no pixels: the HUD's elements count as hidden
+        self.assertEqual(self.verdict("hud", "", (*HUD_WITHOUT_UID, TREE_TOAST), frame).kind, move.NOTICE)
+        self.assertEqual(self.verdict("hud", "", HUD_WITHOUT_UID, frame).kind, move.TRANSITION)
+
+    def test_the_toast_over_an_exposed_hud_is_no_wait(self):
+        import numpy as np
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        with patch.object(walk_hud, "missing", return_value=()), \
+                patch("android.minimap.chevron_at_pivot", return_value=True):
+            self.assertNotEqual(self.verdict("hud", "", (*HUD_WITHOUT_UID, TREE_TOAST), frame).kind, move.NOTICE)
+
+    def notice_walk(self, seconds, first=False):
+        """A walk whose frames after the first (or from the first) show the toast until ``seconds`` have passed."""
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world)
+        original = io.observe
+        start = {}
+
+        def observe():
+            n = io.observed + 1
+            if n >= (1 if first else 2):
+                start.setdefault("t", io.clock())
+                if io.clock() - start["t"] < seconds:
+                    io.kinds.insert(0, (move.NOTICE, move.NOTICE_REASON))
+            return original()
+        io.observe = observe
+        return walk.walk([Goal(0, -10)], (0, 0), 120), io
+
+    def test_a_walk_waits_through_the_toast_with_nothing_sent(self):
+        result, io = self.notice_walk(30.0)
+        self.assertTrue(result.ok, result.message)
+        notice = [n for n, kind in io.kinds_seen.items() if kind == move.NOTICE]
+        self.assertGreater(len(notice), 20)
+        self.assertFalse(any(step["frame"].number in notice for step in io.steps))
+
+    def test_a_toast_that_stays_stops_the_walk(self):
+        result, io = self.notice_walk(move.NOTICE_WAIT_S + 5)
+        self.assertEqual((result.outcome, result.message.startswith(move.NOTICE_STOP)), ("screen", True))
+
+    def test_the_start_waits_through_the_toast(self):
+        result, io = self.notice_walk(20.0, first=True)
+        self.assertTrue(result.ok, result.message)
+        result, io = self.notice_walk(move.NOTICE_WAIT_S + 5, first=True)
+        self.assertEqual((result.outcome, io.steps), ("refused", []))
+        self.assertIn("没有开始移动", result.message)
+
+
+class ItemPipsTests(unittest.TestCase):
+    """12-10 00:24:57: the item button's two pips read as text next to the jump key on a jumping step."""
+
+    PIPS = ((946, 610, 977, 626), "oo")
+
+    def jump_walk(self, fragments):
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        io.fragments = fragments
+        return walk.walk([Goal(0, -3, jump=True, jump_mode="single"), Goal(0, -6)], (0, 0), 60), io
+
+    def test_the_pips_alone_are_captured_again(self):
+        result, io = self.jump_walk(lambda n: (self.PIPS,) if n in (1, 2) else ())
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(io.steps[0]["frame"].number, 3)
+        self.assertEqual(io.steps[0]["jump_at"], move.JUMP_AT_S)
+
+    def test_pips_that_stay_stop_the_walk(self):
+        result, io = self.jump_walk(lambda n: (self.PIPS,) if n >= 1 else ())
+        self.assertEqual((result.outcome, result.message.startswith(move.PIP_STOP), io.steps), ("screen", True, []))
+        self.assertEqual(io.observed, 1 + move.PIP_RECAPTURES)
+
+    def test_other_text_by_the_jump_key_still_stops_at_once(self):
+        for fragments in ((((900, 600, 960, 625), "确认"),), (self.PIPS, ((900, 600, 960, 625), "确认")),
+                          (((930, 600, 990, 640), "oo"),)):  # beyond the pips' slot
+            with self.subTest(fragments=fragments):
+                result, io = self.jump_walk(lambda n, f=fragments: f if n >= 1 else ())
+                self.assertEqual((result.outcome, io.steps), ("screen", []))
+                self.assertFalse(result.message.startswith(move.PIP_STOP))
+                self.assertEqual(io.observed, 1)
+
+    def test_a_step_without_a_jump_ignores_the_pips(self):
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        io.fragments = lambda n: (self.PIPS,)
+        self.assertTrue(walk.walk([Goal(0, -10)], (0, 0), 60).ok)
+        self.assertEqual(io.steps[0]["frame"].number, 1)
+
+
 class SimpleFix:
     def __init__(self, x, y, reliable=True):
         self.x, self.y, self.reliable = x, y, reliable
