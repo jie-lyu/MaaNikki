@@ -59,6 +59,7 @@
 **推送**（01:0x）：`6ccb2d86` 之后的 7 个提交，快进推送（origin 在这期间没变，不用变基）。安卓 42 个测试文件全过（move 271、teleport 126），`check_seam`、`check_rust_cfg`、CPU 推理检查、`check_uid_literals`（树和 `6ccb2d86..HEAD` 的提交）都过。只改了安卓文件和这份文档，上游测试的对照不受影响。新测试不开子进程，不打印非 ASCII。
 
 **交接（12-10 01:0x，上下文到了三分之二）**：
+0. **先不要 Codex（维护者 12-10 00:55：「先不要gpt review了，没额度了」）**：在协调者说额度回来之前，任何事都不开 `codex exec`，包括共享文件、花钱的点击、隐私和测不了的保护这四种原来可以审查的情况。只靠测试、检查、变异检查和设备。
 1. **海滩定位（风险 501）**：2 号路线过不去第 39–42 点。先在 `runner-data/logs/android/android_route/20261210-0036*`、`-0038*` 的帧上离线重放小地图匹配：看分数面是不是沿海岸线一条长谷。可以试的方向：缩小搜索窗口、用预测位置约束、海滩上加别的特征。修好以前，2 号路线只能走到第 39 点。
 2. **缩小地图（b）**，按第四十四任的计划：
    - 把 `map_zoom_out.png` 放进 `resource_android/image/android/`，加节点 `MaaNikki_Android_MapZoomOut`（TemplateMatch，roi 约 [0, 635, 75, 66]，green_mask，阈值 0.9）。
