@@ -681,6 +681,27 @@ def minimap_disc():
     return tuple(touch_point(list(actions.MINIMAP))), RADIUS
 
 
+# The tracked quest's pointer on the minimap's rim (risk 502): a cyan diamond OCR reads as 「#」 (the tracker's own diamond
+# reads so too). On the device (2026-12-10 02:41, a town of another map after the maintainer's play, a quest 8068 m
+# away): 「#」 [224,63,13,13], its centre 79.4 px from the minimap tap point (minimap.RADIUS 83.25). For the minimap tap
+# alone (the target is minimap_disc()), world text reading exactly 「#」, at most RIM_POINTER_PX on each side, whose
+# centre lies within RIM_POINTER_BAND of the rim is the pointer, not a prompt.
+RIM_POINTER_TEXT = "#"
+RIM_POINTER_PX = 20
+RIM_POINTER_BAND = (-12, 6)  # px from the minimap's radius (inside, outside)
+
+
+def rim_pointer(extent, text, centre, radius) -> bool:
+    """``extent`` (x0, y0, x1, y1) reading ``text`` is the tracked quest's pointer on the minimap's rim (risk 502)."""
+    if text != RIM_POINTER_TEXT or (tuple(centre), radius) != minimap_disc():
+        return False
+    x0, y0, x1, y1 = extent
+    if x1 - x0 > RIM_POINTER_PX or y1 - y0 > RIM_POINTER_PX:
+        return False
+    offset = math.hypot((x0 + x1) / 2 - centre[0], (y0 + y1) / 2 - centre[1]) - radius
+    return RIM_POINTER_BAND[0] <= offset <= RIM_POINTER_BAND[1]
+
+
 def prompt_clear(obs, centre, radius, *, contact=None) -> bool:
     """No interaction prompt of a "hud_prompt" frame and no world text the screen rule let through (move.classify's
     Verdict.world: counted rows beyond the HUD regions, which the old rule stopped on anywhere) within
@@ -698,7 +719,8 @@ def prompt_blockers(obs, centre, radius, *, contact=None) -> list:
     from android.move import clear_of, fragments_clear, icon_reading
     world = tuple((extent, text) for extent, text in (((b[0], b[1], b[0] + b[2], b[1] + b[3]), t)
                                                       for t, b in getattr(obs, "world", ()) or ())
-                  if not icon_reading(extent, text))  # the bell's own 「Q」 (Codex p7-float-u4-r1 finding 6)
+                  if not icon_reading(extent, text)  # the bell's own 「Q」 (Codex p7-float-u4-r1 finding 6)
+                  and not rim_pointer(extent, text, centre, radius))  # the quest's pointer on the minimap's rim
     found = [(kind, tuple(extent), re.sub(r"[0-9]", "#", text)) for kind, extent, text in
              (*(("prompt", e, "") for e in obs.prompts), *(("label", e, "") for e in getattr(obs, "world_labels", ())),
               *(("world", e, t) for e, t in world)) if not clear_of(extent, centre, radius)]

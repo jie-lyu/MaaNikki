@@ -1478,6 +1478,22 @@ class TeleportFlowTests(unittest.TestCase):
         self.assertFalse(teleport.prompt_clear(obs(("好", [560, 560, 20, 20])), *bell, contact="bell"))
         self.assertFalse(teleport.prompt_clear(obs(("确定", [596, 600, 40, 24])), *bell, contact="bell"))
 
+    def test_the_quest_pointer_on_the_minimap_rim_does_not_refuse_the_minimap_tap(self):
+        # risk 502: 12-10 02:41, 「#」 [224,63,13,13] on the rim (79.4 px out, minimap.RADIUS 83.25)
+        disc = teleport.minimap_disc()
+
+        def obs(*world):
+            return move.Observation(None, "hud", 0.0, world=tuple(world))
+        self.assertTrue(teleport.prompt_clear(obs(("#", [224, 63, 13, 13])), *disc))
+        # the same reading by another control refuses, even one whose rim it would lie on
+        self.assertFalse(teleport.prompt_clear(obs(("#", [224, 63, 13, 13])), (230, 69), 30))
+        self.assertFalse(teleport.prompt_clear(obs(("#", [224, 63, 13, 13])), (159, 104), 80))
+        for text, box in (("##", [224, 63, 13, 13]), ("好", [224, 63, 13, 13]), ("#", [220, 60, 24, 13]),
+                          ("#", [215, 75, 13, 13]), ("#", [236, 52, 13, 13]), ("#", [180, 90, 13, 13])):
+            with self.subTest(text=text, box=box):  # other text, too large, inside the disc or off the rim band
+                self.assertFalse(teleport.prompt_clear(obs((text, box)), *disc))
+        self.assertFalse(teleport.prompt_clear(obs(("#", [224, 63, 13, 13]), ("确定", [230, 120, 40, 24])), *disc))
+
     def test_proposal_the_map_flow_ignores_the_bar_the_bell_does_not(self):
         # adopted 12-07: the record, the linkage, the name-only acceptance and the ledger gate joystick gestures and
         # the bell only: nothing tracked, another name than the record's, a near far bar: the tap and the teleport
