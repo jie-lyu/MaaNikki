@@ -182,7 +182,13 @@ FLOAT_MIN_HOLD_S = round(FLOAT_AT_S + FLOAT_PRESSES[FLOAT_PRESS_COUNT][-1][1] + 
 FLOAT_MODEL_HOLD_S = 3.0
 FLOAT_ANY_DIRECTION_HOLD_S = 2.0
 FLOAT_MAX_HOLD_S = round(min(FLOAT_MAX_S - HOLD_MARGIN_S, FLOAT_MODEL_HOLD_S), 3)
-FLOAT_LAND_WAIT_S = 4.5  # from the lift: the jump key's template came back at most 3.2 s after it (lead 35)
+# From the lift, a bound on doing nothing (the orchestrator 2026-12-10 00:2x): no input goes out during it, every frame
+# in it is still judged by the structural stop conditions, and it ends at the first frame with the landing recognised.
+# It exists for a float that never lands (a fall into water or off the map, a scene). The jump key's template came
+# back at most 3.2 s after the lift on flat floats (lead 35, 4.5 s until 12-10); the first real float (route 2, 11 ->
+# 12, 12-10 00:06, up onto a platform) still hung under the umbrella 3.9-4.4 s after it and was stopped at 4.5 s; the
+# routes' other floats go down from a height and hang longer. The upper end is unmeasured (risk 499).
+FLOAT_LAND_WAIT_S = 8.0
 FLOAT_ALONG_MIN_U = 2.0  # along the flight line the landing may differ from the model by max(this, the fraction x
 FLOAT_ALONG_FRACTION = 0.2  # the predicted distance): the clean flights lay within 0.7 u; the blocked one 7.9 u short
 FLOAT_SIDE_U = 3.0  # sideways from the flight line (the clean flights: at most 1.83 u, the drift included)

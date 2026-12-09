@@ -2348,6 +2348,19 @@ class FloatStepTests(unittest.TestCase):
         after = [number for number, _hint, _radius in reader.calls if number > io.floats[0]["frame"].number]
         self.assertTrue(after and after[0] not in airborne)  # the landing fix: a frame with the jump key back
 
+    def test_a_float_hanging_under_the_umbrella_is_waited_for(self):
+        # 12-10 00:06: the first real float hung 3.9-4.4 s after the lift and was stopped at the old 4.5 s; a float
+        # down from a height hangs longer (the orchestrator: 8.0 s, the upper end unmeasured, risk 499)
+        self.assertEqual(move.FLOAT_LAND_WAIT_S, 8.0)
+        for air in (4.4, 6.5):
+            walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+            io.FLOAT_AIR_S = air
+            with self.subTest(air=air):
+                result = walk.walk(self.ROUTE, (0, 0), 60)
+                self.assertTrue(result.ok, result.message)
+                self.assertEqual(len(io.floats), 1)
+                self.assertEqual(io.steps[1:], [])  # nothing but the alignment step was sent around the float
+
     def test_no_landing_within_the_wait_stops(self):
         world = World((0, 0), yaw=0.0)
         walk, io = walker(world, allow_jump=True, allow_float=True)
