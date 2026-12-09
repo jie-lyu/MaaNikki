@@ -998,7 +998,9 @@ class ChoiceGame(Game):
 
 
 def play_fitted(game, repeat=False):
-    with patch.object(dig, "CHOICE_FITTED", True), \
+    from android import realm
+    game.end_run = Mock()
+    with patch.object(dig, "CHOICE_FITTED", True), patch.object(realm, "end_run", game.end_run), \
             patch("android.options.switch_on", side_effect=lambda rt, node: repeat):
         return play(game)
 
@@ -1043,6 +1045,7 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(game.touches, INTO + ["harvest", "again"] + WAY[2:])
         self.assertEqual(dict(game.recorded)["again"], [dig.AGAIN_KEY, dig.HARVEST_KEY])  # written before the tap
         self.assertTrue(any("收获并再次挖掘了" in line and "19:10:52" in line for line in rt.logs), rt.logs)
+        game.end_run.assert_not_called()
         self.assertEqual(json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"], {})
 
     def test_an_again_that_leaves_the_queue_empty_keeps_its_record_and_fails(self):
@@ -1062,6 +1065,7 @@ class ChoiceTests(unittest.TestCase):
                 self.assertEqual(game.touches, INTO + ["harvest", "again"])  # stops on the dig page
                 self.assertIn(dig.AGAIN_KEY, json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"])
                 self.assertTrue(any("对不上" in line for line in rt.logs), rt.logs)
+                game.end_run.assert_called_once()  # Codex p8-spend-r2, 4: no later task starts from the dig page
 
     def test_again_needs_its_choice_recognised_positively(self):
         # Codex p8-spend-r1, finding 1: each veto alone keeps 再次挖掘 from being tapped (the record taken back).
@@ -1079,6 +1083,8 @@ class ChoiceTests(unittest.TestCase):
             "a close mark": {"nodes": {actions.MODAL_CLOSE: result([row("", [1000, 120, 40, 40])])}},
             "the close-mark check not run": {"nodes": {actions.MODAL_CLOSE: None}},
             "the duplicate-login check not run": {"nodes": {actions.DUPLICATE_LOGIN: None}},
+            "the duck matched (with the arrow: the same reason)": {"nodes": {actions.HUD_DUCK: result([row("", DUCK)])}},
+            "the back arrow matched": {"nodes": {actions.BACK_ARROW: result([row("", BACK)])}},
         }
         for name, kwargs in cases.items():
             with self.subTest(name):
@@ -1090,6 +1096,15 @@ class ChoiceTests(unittest.TestCase):
                 self.assertNotIn("again", game.touches)
                 pending = json.loads(pending_file(game).read_text(encoding="utf-8"))["pending"]
                 self.assertNotIn(dig.AGAIN_KEY, pending)
+
+    def test_with_again_to_follow_the_harvest_tap_frames_must_read_the_inspected_queue(self):
+        # Codex p8-spend-r2, 5: the count of total on both tap frames (the slots: tap_on_layer's verify).
+        game = ChoiceGame()
+        screen, _frame, recognize = game.snapshot("dig")
+        binding = SimpleNamespace(valid=lambda rt: True)
+        self.assertTrue(dig.harvest_ready(None, binding)(screen, recognize))
+        self.assertTrue(dig.harvest_ready(None, binding, (4, 4, (1, 2, 4)))(screen, recognize))
+        self.assertFalse(dig.harvest_ready(None, binding, (1, 4, (1,)))(screen, recognize))
 
     def test_a_later_run_clears_an_again_record_only_on_an_empty_queue(self):
         for name, state, kept in (("digging", RUNNING, True), ("empty", {}, False)):

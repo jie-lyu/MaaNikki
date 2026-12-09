@@ -384,8 +384,7 @@ def committable(screen, recognize):
     trial = trial_dialog(screen, recognize)
     if trial is None or trial.per is None or trial.energy is None:
         return None
-    close = recognize(actions.MODAL_CLOSE)
-    if close is None or (actions._hit(close) and not _at(actions._box(close), TRIAL_MODAL_CLOSE, TRIAL_MODAL_SLACK)):
+    if not close_marks_only_at(recognize, TRIAL_MODAL_CLOSE) or not regions_read(recognize, TRIAL_COMMIT):
         return None
     rows = frame_rows(recognize)
     if not rows or any(TRIAL_OFFER.search(row[0]) for row in rows):
@@ -398,6 +397,30 @@ def committable(screen, recognize):
                 x <= bx + bw / 2 < x + w and y <= by + bh / 2 < y + h for bx, by, bw, bh in row[2]):
             return None
     return trial
+
+
+def close_marks_only_at(recognize, place) -> bool:
+    """The shared ✕ template (actions.MODAL_CLOSE) ran and every box it matched (each filtered match, not only the
+    best: Codex p8-spend-r2, 1) lies within TRIAL_MODAL_SLACK of ``place``; ``place`` None: no match at all."""
+    close = recognize(actions.MODAL_CLOSE)
+    if close is None:
+        return False
+    if not actions._hit(close):
+        return True
+    boxes = [list(getattr(row, "box", None) or []) for row in pages._rows(close) if row is not None]
+    return place is not None and bool(boxes) and all(len(box) == 4 and _at(box, place, TRIAL_MODAL_SLACK)
+                                                     for box in boxes)
+
+
+def regions_read(recognize, text) -> bool:
+    """Each region frame_rows reads (ROW_RECTS) ran and read ``text`` (the button about to be tapped, which lies in
+    both): a region whose OCR came back empty cannot hide an offer word from the commit's scan (Codex p8-spend-r2,
+    2: a failed inference may return zero rows)."""
+    for rect in ROW_RECTS:
+        result = recognize(actions.EXPOSED_TEXT, {"roi": list(rect)})
+        if result is None or not any(found == text for found, _box in actions._blocks(result)):
+            return False
+    return True
 
 
 def commit_guard(screen, recognize) -> str | None:
@@ -806,17 +829,18 @@ def spend(rt, told, trial, frame) -> bool:
         if not provably_unsent(before, after_count):
             end_run(rt)
         return False
-    if rt.stopped:
+    try:  # whatever happens after the send (a stop screen in the captures, a failing report), the run ends here
+        if rt.stopped:
+            return False
+        saved = keep_after(rt)
+        if rt.stopped:
+            return False
+        rt.log(f"{NAME}：已点了一次「注入活跃能量」（{times} 次，共 {times * per} 活跃能量）。之后的画面在安卓上还没见过，这一版点完就停下，"
+               f"不再点别的，也不返回；{'之后的画面已保存' if saved else '之后的画面没能保存'}。这一轮后面的任务也不再开始"
+               f"（游戏停在没见过的画面上）。请在游戏里看一下。本项未完成。")
         return False
-    saved = keep_after(rt)
-    if rt.stopped:
+    finally:
         end_run(rt)
-        return False
-    rt.log(f"{NAME}：已点了一次「注入活跃能量」（{times} 次，共 {times * per} 活跃能量）。之后的画面在安卓上还没见过，这一版点完就停下，"
-           f"不再点别的，也不返回；{'之后的画面已保存' if saved else '之后的画面没能保存'}。这一轮后面的任务也不再开始"
-           f"（游戏停在没见过的画面上）。请在游戏里看一下。本项未完成。")
-    end_run(rt)
-    return False
 
 
 def provably_unsent(before, after) -> bool:

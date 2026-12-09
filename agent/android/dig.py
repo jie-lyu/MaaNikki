@@ -715,7 +715,7 @@ def read_known(rt, what, settled=None, unknown=None):
     return None if found is None else found[0]
 
 
-def inspect(rt, first):
+def inspect(rt, first, slots=False):
     """``(view, frame)`` deciding the outcome: a first frame that reads UNKNOWN is read again (read_known, within
     OPEN_WAIT: the last UNKNOWN decides only when the time runs out); one that reads HARVEST decides at once; an
     empty or a running one must be read the same way again on a fresh frame at least SETTLE_SECONDS later, else that
@@ -738,6 +738,8 @@ def inspect(rt, first):
         return None
     view = found[0]
     if view.kind in SETTLED and (view.kind, view.count, view.total) != (first[0].kind, first[0].count, first[0].total):
+        view = replace(view, kind=UNKNOWN)
+    elif slots and view.busy_slots != first[0].busy_slots:  # after 再次挖掘: the slots on both reads (again_tied)
         view = replace(view, kind=UNKNOWN)
     return view, found[1]
 
@@ -824,7 +826,7 @@ def clear_landed(rt, told, again=False) -> None:
 
 # ---- 一键收获 ----
 
-def harvest_ready(rt, binding):
+def harvest_ready(rt, binding, expected=None):
     """``accept(screen, recognize)`` for the harvest tap, on each tap frame: the page titled exactly 美鸭梨挖掘, no
     reward layer read, the queue reading HARVEST by its whole evidence (classify: header, n of 4, the caption once in
     its place, nothing else harvest-like, no countdown) and the account told at the start still holding."""
@@ -832,7 +834,10 @@ def harvest_ready(rt, binding):
         if not dig_page(screen) or layer_evidence(recognize) or not binding.valid(rt):
             return False
         queue = read_queue(recognize)
-        return queue is not None and classify(*queue, ())[0] == HARVEST
+        if queue is None or classify(*queue, ())[0] != HARVEST:
+            return False
+        # With 再次挖掘 to follow: the queue inspected before (count of total), not another (Codex p8-spend-r2, 5).
+        return expected is None or tuple(queue[0]) == tuple(expected[:2])
     return accept
 
 
@@ -865,7 +870,7 @@ def harvest_guard(_screen, recognize) -> str | None:
     return None
 
 
-def tap_harvest(rt, binding) -> bool:
+def tap_harvest(rt, binding, expected=None) -> bool:
     """The one 一键收获 tap: pages.tap_on_layer at HARVEST_POINT, decided and confirmed on two fresh frames that both
     pass harvest_ready, with the point verified on each (harvest_point: within actions.CONFIRM_TOLERANCE of
     HARVEST_POINT and of each other; the tap goes to the confirming frame's) and harvest_guard on each instead of the
@@ -876,8 +881,10 @@ def tap_harvest(rt, binding) -> bool:
     decided again on fresh frames within OPEN_WAIT (pages.until_settled); both tap frames still need the whole HARVEST
     evidence. A frame reading the queue empty or digging, a countdown, a layer or anything else still stops at once."""
     return pages.until_settled(rt, lambda: pages.tap_on_layer(
-        rt, "「美鸭梨挖掘」页面上可以一键收获的挖掘队列", harvest_ready(rt, binding), HARVEST_POINT, guard=harvest_guard,
-        locate=harvest_point), harvest_unsettled(rt, binding), OPEN_WAIT)
+        rt, "「美鸭梨挖掘」页面上可以一键收获的挖掘队列", harvest_ready(rt, binding, expected), HARVEST_POINT,
+        guard=harvest_guard, locate=harvest_point,
+        verify=None if expected is None else lambda frame: busy_slots(frame) == tuple(expected[2])),
+        harvest_unsettled(rt, binding), OPEN_WAIT)
 
 
 def harvest_unsettled(rt, binding):
@@ -1014,8 +1021,14 @@ def again_committable(screen, recognize) -> bool:
         return False
     if actions.duplicate_login(recognize) is not False:
         return False
-    close = recognize(actions.MODAL_CLOSE)
-    if close is None or actions._hit(close) or choice_buttons(screen, recognize) is None:
+    # read_screen gives the same reason when the duck and the back arrow both match (Codex p8-spend-r2, 2): each of
+    # its landmarks must have run and matched nothing.
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.HUD_DUCK, actions.BACK_ARROW):
+        found = recognize(node)
+        if found is None or actions._hit(found):
+            return False
+    if not realm.close_marks_only_at(recognize, None) or choice_buttons(screen, recognize) is None \
+            or not realm.regions_read(recognize, DIG_AGAIN):
         return False
     rows = realm.frame_rows(recognize)
     if not rows:
@@ -1138,7 +1151,7 @@ def tap_choice(rt, told, index) -> bool:
     return pages.until_settled(rt, tap, unsettled, OPEN_WAIT)
 
 
-def settle_dig(rt, what, *, layer_ok=False, seconds=AFTER_CHOICE_WAIT):
+def settle_dig(rt, what, *, layer_ok=False, seconds=AFTER_CHOICE_WAIT, slots=False):
     """Fresh frames until the dig page reads a queue (read_view), then that queue read again (inspect): ``(view,
     frame)``, or ``("layer", frame)`` with ``layer_ok`` when the 「恭喜获得」 layer shows first (mailbox.is_claim_layer).
     The choice (whole or not read whole yet: choice_partial), the dig page whose queue does not read yet, frames with
@@ -1160,7 +1173,7 @@ def settle_dig(rt, what, *, layer_ok=False, seconds=AFTER_CHOICE_WAIT):
             view = None if layer_evidence(recognize) or harvest_choice(recognize) \
                 else read_view(screen, frame, recognize)
             if view is not None:
-                return inspect(rt, (view, frame))
+                return inspect(rt, (view, frame), slots=slots)
             waited = choice_buttons(screen, recognize) is not None or choice_partial(screen, recognize) \
                 or pages.nothing_recognised(screen, recognize) or _unsettled_dig(screen, frame, recognize) \
                 or (not layer_ok and (mailbox.is_claim_layer(screen, recognize) or layer_evidence(recognize)))
@@ -1212,21 +1225,35 @@ def finish_harvest(rt, told, repeat):
     if AGAIN_KEY in pending.keys():
         raise Stop("之前点过一次「再次挖掘」，之后没有看到挖掘队列重新开始；为免重复，这次没有再点", [])
     pending.mark(AGAIN_KEY)  # before the tap: a record that cannot be written sends nothing
+    from android import realm
     before = sent_inputs()
     try:
         sent = tap_choice(rt, told, 1)
     except BaseException:
-        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(AGAIN_KEY))
+        after_count = sent_inputs()
+        claim_records.take_back_if_unsent(before, after_count, lambda: pending.clear(AGAIN_KEY))
+        if not realm.provably_unsent(before, after_count):  # it may have gone out: no later task starts
+            realm.end_run(rt)
         raise
     if not sent:
-        claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(AGAIN_KEY))
+        after_count = sent_inputs()
+        claim_records.take_back_if_unsent(before, after_count, lambda: pending.clear(AGAIN_KEY))
+        if not realm.provably_unsent(before, after_count):
+            realm.end_run(rt)
         return None
-    if stopped(rt):
-        return None
-    return settle_dig(rt, "点了「再次挖掘」")
+    # After the sent 再次挖掘 anything but a settled queue ends the whole run, not only this task (Codex
+    # p8-spend-r2, 4: the next task would tap the dig page's back arrow from wherever this one stopped).
+    try:
+        after = None if stopped(rt) else settle_dig(rt, "点了「再次挖掘」", slots=True)
+    except BaseException:
+        realm.end_run(rt)
+        raise
+    if after is None or after[0].kind not in SETTLED:
+        realm.end_run(rt)
+    return after
 
 
-def harvest(rt, frame, told):
+def harvest(rt, frame, told, view=None):
     """The queue read HARVEST on ``frame``: one 一键收获 tap for the account ``told`` at the start, then stop (False);
     once the choice is fitted (CHOICE_FITTED), finish_harvest after it: ``(how, (view, frame))`` with ``how``
     "confirm" or "again" and the dig page's queue read again, or False.
@@ -1253,10 +1280,16 @@ def harvest(rt, frame, told):
     except RecordError as error:
         return refuse(rt, str(error), [frame])
 
+    from android import options
+    repeat = CHOICE_FITTED and options.switch_on(rt, options.DIG_REPEAT)
+    # With 再次挖掘 to follow, the harvest tap frames must read the queue inspected (its count, total and slots), so
+    # that the repeat and its check (again_tied) are about the same queue (Codex p8-spend-r2, 5).
+    expected = (view.count, view.total, view.busy_slots) if repeat and view is not None else None
+
     def tap():
         before = sent_inputs()
         try:
-            sent = tap_harvest(rt, told)
+            sent = tap_harvest(rt, told, expected)
         except BaseException:  # a mismatch, a guard refusal, a stop, a device error: kept unless provably unsent
             claim_records.take_back_if_unsent(before, sent_inputs(), lambda: pending.clear(HARVEST_KEY))
             raise
@@ -1266,8 +1299,6 @@ def harvest(rt, frame, told):
     if not attempt(rt, tap) or stopped(rt):
         return False
     if CHOICE_FITTED:
-        from android import options
-        repeat = options.switch_on(rt, options.DIG_REPEAT)
         after = attempt(rt, lambda: finish_harvest(rt, told, repeat))
         if not after or stopped(rt):
             return False
@@ -1314,7 +1345,7 @@ def run(rt) -> bool:
     harvested = None
     if view.kind == HARVEST:
         before = view
-        result = harvest(rt, frame, told[0])
+        result = harvest(rt, frame, told[0], view)
         if not result or stopped(rt):
             return False
         harvested, (view, frame) = result
@@ -1326,9 +1357,12 @@ def run(rt) -> bool:
             # A digging queue that is not the harvested one's (Codex p8-spend-r1, finding 2): the record is kept, the
             # task stops on the dig page with the frame saved and reports what it read.
             saved = save_queue(rt, view, frame)
-            return fail(rt, f"点了「再次挖掘」之后读到正在挖的队列（{view.summary()}），和收获前的队列（{before.summary()}）"
+            from android import realm
+            failed = fail(rt, f"点了「再次挖掘」之后读到正在挖的队列（{view.summary()}），和收获前的队列（{before.summary()}）"
                             f"对不上，没法确认是这次重新开始的挖掘；「再次挖掘」的记录留着，停在挖掘页上没有再点，请在游戏里看一下；"
                             f"{'画面已保存' if saved else '画面没能保存'}")
+            realm.end_run(rt)  # the run ends on the dig page (Codex p8-spend-r2, 4), after the report
+            return failed
     # Saved before anything else is sent: a queue neither empty nor digging, never seen yet, for the survey.
     saved = False if view.kind in SETTLED else save_queue(rt, view, frame)
     later = Later(rt, view) if view.kind in SETTLED else None

@@ -838,6 +838,40 @@ class SpendTests(unittest.TestCase):
         play(game, spend=True)
         self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
 
+    def test_round_2_any_close_mark_off_its_place_or_an_empty_region_refuses_the_commit(self):
+        # Codex p8-spend-r2, 1 and 2: every ✕ match is checked; each OCR region must read the commit itself.
+        own, other = row("", list(realm.TRIAL_MODAL_CLOSE)), row("", [1100, 150, 36, 36])
+        cases = {"the dialog's ✕ and another": lambda node, roi: result([own, other]) if node == actions.MODAL_CLOSE
+                 else None,
+                 "the right region read empty": lambda node, roi: result([]) if node == actions.EXPOSED_TEXT
+                 and roi == list(realm.ROW_RECTS[1]) else None,
+                 "the top region read empty": lambda node, roi: result([]) if node == actions.EXPOSED_TEXT
+                 and roi == list(realm.ROW_RECTS[0]) else None}
+        for name, change in cases.items():
+            with self.subTest(name):
+                game = Game()
+                original = game.recognize
+
+                def recognize(where, node, override, *rest, change=change, original=original, game=game):
+                    if where == "dialog" and "max" in game.touches:
+                        changed = change(node, (override or {}).get("roi"))
+                        if changed is not None:
+                            return changed
+                    return original(where, node, override, *rest)
+                game.recognize = recognize
+                play(game, spend=True)
+                self.assertEqual(game.touches, TO_DIALOG + ["max"])
+                game.post_stop.assert_not_called()
+
+    def test_round_2_a_failure_after_the_commit_still_ends_the_run(self):
+        # Codex p8-spend-r2, 3: e.g. the 重复登录提醒 in the captures after the commit.
+        game = Game()
+        with patch.object(realm, "keep_after", side_effect=RuntimeError("a stop screen")):
+            with self.assertRaises(RuntimeError):
+                play(game, spend=True)
+        self.assertEqual(game.touches, TO_DIALOG + ["max", "commit"])
+        game.post_stop.assert_called_once_with(game.tasker)
+
     def test_the_commit_ends_the_whole_run(self):
         # Codex p8-spend-r1, finding 3: no later task of the batch starts from the unseen screen after the commit.
         game = Game()
