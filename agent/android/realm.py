@@ -235,10 +235,11 @@ def quick_cost_row(rows, target):
     return costs[0] if ok else None
 
 
-def label_guard(node):
+def label_guard(node, level=None):
     """tap_on_page's ``accept`` for a realm label ``node`` on one tap frame: no reward layer read; the frame's rows read
     and not empty (these pages always show text); no dialog button (取消, 确认, 确定 as a whole row) anywhere; the
-    label's own row exactly LABELS[node]; for 困难 and 快速挑战 the selected level's heading 「福鸣之井试炼」; for 快速挑战
+    label's own row exactly LABELS[node]; for 困难 and 快速挑战 ``level`` selected (level_on_frame; by default
+    福鸣之井试炼's heading); for 快速挑战
     困难 selected (BLESS_HARD_SELECTED); and, as the guard (GuardRefusal with the frame), no REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of the label but its own (and, for 快速挑战, its cost label in place)."""
     from android import dig
@@ -248,8 +249,8 @@ def label_guard(node):
         result = recognize(node)
         if not actions._hit(result) or dig.layer_evidence(recognize):
             return False
-        if node in (BLESS_HARD, BLESS_QUICK) and not actions._hit(recognize(BLESS_LEVEL)):
-            return False  # the selected level 福鸣之井试炼 on both tap frames (Codex p8-unit2-r1, 3)
+        if node in (BLESS_HARD, BLESS_QUICK) and not level_on_frame(frame, recognize, level or FUMING):
+            return False  # the level selected on both tap frames (Codex p8-unit2-r1, 3; the level option 12-10)
         if node == BLESS_QUICK and not _hard_selected(recognize):
             return False  # 困难 selected on both tap frames of 快速挑战 (risk 314)
         target = actions._box(result)
@@ -567,9 +568,9 @@ def max_guard(screen, recognize) -> str | None:
 
 # ---- waiting ----
 
-def _bless_page(screen, recognize) -> bool:
-    """The 祝福闪光幻境 page (title exactly so) with the selected level's heading 「福鸣之井试炼」 read."""
-    return pages.is_exactly(screen, BLESS) and actions._hit(recognize(BLESS_LEVEL))
+def _bless_page(screen, frame, recognize, level) -> bool:
+    """The 祝福闪光幻境 page (title exactly so) showing ``level`` selected (level_shown)."""
+    return level_shown(screen, frame, recognize, level)
 
 
 def _layer(recognize) -> bool:
@@ -617,15 +618,289 @@ def selected_level(screen, recognize):
     return None
 
 
+# ---- the level (the option AndroidRealmLevel) ----
+# 祝福闪光幻境's level list (lead 47's survey, 2026-12-10 00:51-00:53, game 3.0.1): the left column (x 70-500), grouped by
+# region (心愿原野, 伊赞之土, 西西亚, each under a header); every entry a dark row about 397x62 (x 100-497) whose name is read
+# at x ~115-170 and a fragment of the name's end read again at x ~260 (「炼」, 「试炼」, 「”试炼」, once 「王行宫遗迹试炼」
+# inside 「菲洛米亚女王行宫遗迹试炼」). The selected entry's row is light beige: at x 400-480 around its name BGR mean
+# 163/204/232, 10th percentile 133/178/213; unselected rows at most 63/74/90 there, the header of the selected entry's
+# group 10th percentile 100/157/197. At the list's end the last entry 「“理想之城”试炼」 reads at [170,633,148,27] (under
+# 西西亚) and the right panel's heading reads the same name at [708,139,241,37] (LEVEL_PLACE). A 600 ms swipe up by 255 px
+# from the blank strip at x 85 (BGR at most 51, std at most 3.1 around (85,455)) scrolls the list; at the end the frames
+# after it read the same list (the reverse swipe moved it about 430 px; with the list scrolled up (85,455) lay on a
+# group header: BGR mean 92/120/161, no start there).
+LEVEL_LAST, LEVEL_FUMING = "last", "fuming"
+LIST_AREA = (95, 85, 410, 600)  # an entry's rows are centred inside: the list column, x 95-505, y 85-685
+LINE_SLACK = 12  # rows centred within this many pixels of a line's first row belong to that line (a name, its fragment)
+LIST_SLACK = 6  # two reads of the list agree when their entries' names match in order, centres within this
+LEVEL_PUNCT = re.compile(r"[\s“”\"'‘’「」『』《》〈〉,，.。:：;；·・!！?？、()（）\[\]【】\-—_~～]")
+BAND_X, BAND_HALF = (400, 480), 18  # the selected look's sample: x 400-480, the entry name's centre row +-18
+SELECTED_P10 = (115, 155, 185)  # the band's BGR 10th percentile at least this: the selected look
+STRIP_X = 85
+STRIP_STARTS = (455, 430, 480, 405, 505, 380, 530)  # the swipe's candidate start rows, the first clear one taken
+STRIP_HALF, STRIP_STD, STRIP_MAX, STRIP_TEXT = 8, 8, 90, 12
+SWIPE_RISE, SWIPE_MS = 255, 600
+MAX_SWIPES = 10
+LIST_UNREAD = "祝福闪光幻境的关卡列表一直读不稳，没有选关卡，也没有点别的"
+
+
+@dataclass(frozen=True)
+class Level:
+    """The level the task works on: LEVEL_FUMING (福鸣之井试炼, told by BLESS_LEVEL) or LEVEL_LAST (the list's last
+    entry as read at the list's end: its name as read, ``key`` (level_key) and its name's box)."""
+    kind: str
+    name: str
+    key: str = ""
+    box: tuple = ()
+
+
+FUMING = Level(LEVEL_FUMING, LEVEL)
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One entry line of the level list on a frame: the widest row of the line as read, its level_key and its box."""
+    text: str
+    key: str
+    box: tuple
+
+
+def level_key(text: str) -> str:
+    """A level name compared without quotes, punctuation and whitespace (「“理想之城”试炼」 -> 「理想之城试炼」)."""
+    return LEVEL_PUNCT.sub("", text or "")
+
+
+def valid_name(key: str) -> bool:
+    """A level's name: 「…试炼」 with at least two CJK characters before 试炼."""
+    return key.endswith("试炼") and actions._cjk(key[:-2]) >= 2
+
+
+def _cy(box) -> float:
+    return box[1] + box[3] / 2
+
+
+def list_entries(recognize):
+    """The level list's entry lines on a frame, top to bottom: the rows centred in LIST_AREA grouped into lines (a row
+    centred within LINE_SLACK of a line's first row joins it), each line read as its widest row; a line whose text
+    (level_key) ends with 「炼」 is an entry (every level is 「…试炼」; a fragment alone still makes the line an entry,
+    with no valid name). None when the rows could not be read."""
+    rows = frame_rows(recognize)
+    if rows is None:
+        return None
+    x, y, w, h = LIST_AREA
+    inside = sorted(((text, box) for text, box, _every in rows
+                     if x <= box[0] + box[2] / 2 < x + w and y <= _cy(box) < y + h), key=lambda item: _cy(item[1]))
+    lines = []
+    for text, box in inside:
+        if lines and abs(_cy(box) - lines[-1][0]) <= LINE_SLACK:
+            lines[-1][1].append((text, box))
+        else:
+            lines.append((_cy(box), [(text, box)]))
+    entries = []
+    for _cy_first, members in lines:
+        text, box = max(members, key=lambda item: item[1][2])
+        if level_key(text).endswith("炼"):
+            entries.append(Entry(text, level_key(text), tuple(box)))
+    return entries
+
+
+def same_list(a, b) -> bool:
+    """Two reads of the level list agree: as many entries, the same names in order, centres within LIST_SLACK."""
+    return a is not None and b is not None and len(a) == len(b) and all(
+        x.key == y.key and abs(_cy(x.box) - _cy(y.box)) <= LIST_SLACK for x, y in zip(a, b))
+
+
+def looks_selected(frame, box) -> bool:
+    """The entry whose name is at ``box`` has the selected look on ``frame``: the BAND_X band around the name's centre
+    row has a BGR 10th percentile of at least SELECTED_P10 (light beige; unselected rows are dark brown)."""
+    import numpy as np
+    shape = getattr(frame, "shape", None)
+    cy = int(_cy(box))
+    if shape is None or len(shape) != 3 or cy - BAND_HALF < 0 or cy + BAND_HALF > shape[0] or BAND_X[1] > shape[1]:
+        return False
+    band = frame[cy - BAND_HALF:cy + BAND_HALF, BAND_X[0]:BAND_X[1]].reshape(-1, 3)
+    low = np.percentile(band, 10, axis=0)
+    return all(float(value) >= floor for value, floor in zip(low, SELECTED_P10))
+
+
+def strip_clear(frame, y) -> bool:
+    """The swipe's start (STRIP_X, ``y``) lies on the blank strip left of the entries on ``frame``: the STRIP_HALF patch
+    around it flat (every channel's std at most STRIP_STD) and dark (no channel above STRIP_MAX): no button, no header."""
+    import numpy as np
+    shape, h = getattr(frame, "shape", None), STRIP_HALF
+    if shape is None or len(shape) != 3 or y - h < 0 or y + h > shape[0] or STRIP_X - h < 0:
+        return False
+    patch = frame[y - h:y + h, STRIP_X - h:STRIP_X + h].reshape(-1, 3).astype(np.float32)
+    return patch.size > 0 and float(patch.std(0).max()) <= STRIP_STD and float(patch.max()) <= STRIP_MAX
+
+
+def strip_text_clear(recognize, y) -> bool:
+    """No row read on the frame within STRIP_TEXT of the swipe's start (STRIP_X, ``y``); a read that cannot run
+    refuses."""
+    rows = frame_rows(recognize)
+    return rows is not None and not any(
+        _distance((STRIP_X, y), box) <= STRIP_TEXT for _text, _box, every in rows for box in every)
+
+
+def heading_key(recognize):
+    """The right panel's level heading (the one row centred in LEVEL_PLACE with at least two CJK characters) as a
+    level_key, or None (no such row, or more than one)."""
+    x, y, w, h = LEVEL_PLACE
+    found = [text for text, box, _every in frame_rows(recognize) or []
+             if x <= box[0] + box[2] / 2 <= x + w and y <= _cy(box) <= y + h and actions._cjk(text) >= 2]
+    return level_key(found[0]) if len(found) == 1 else None
+
+
+def level_shown(screen, frame, recognize, level) -> bool:
+    """The 祝福闪光幻境 page (title exactly so) showing ``level`` selected. 福鸣之井: its heading read (BLESS_LEVEL). The
+    list's last entry: the heading reads its name (level_key) and the list's last entry line on this frame is that name,
+    centred within LIST_SLACK of where it was found (the list still at its end), with the selected look."""
+    return pages.is_exactly(screen, BLESS) and level_on_frame(frame, recognize, level)
+
+
+def level_on_frame(frame, recognize, level) -> bool:
+    """level_shown without the page's title (a tap frame whose title tap_on_page checks)."""
+    if level.kind == LEVEL_FUMING:
+        return actions._hit(recognize(BLESS_LEVEL))
+    if heading_key(recognize) != level.key:
+        return False
+    entries = list_entries(recognize)
+    if not entries:
+        return False
+    last = entries[-1]
+    return last.key == level.key and abs(_cy(last.box) - _cy(level.box)) <= LIST_SLACK \
+        and looks_selected(frame, last.box)
+
+
+def _no_dialog_rows(recognize) -> bool:
+    rows = frame_rows(recognize)
+    return rows is not None and not any(DIALOG_BUTTON.match(row[0]) for row in rows)
+
+
+def _list_read(screen, _frame, recognize):
+    """The level list (list_entries) on the 祝福闪光幻境 page with no reward layer and no dialog button, when it holds
+    any entry; else None."""
+    if not pages.is_exactly(screen, BLESS) or _layer(recognize) or not _no_dialog_rows(recognize):
+        return None
+    return list_entries(recognize) or None
+
+
+def swipe_list(rt, start, before) -> bool:
+    """One swipe up the level list from (STRIP_X, ``start``) by SWIPE_RISE in SWIPE_MS (pages.swipe_on_page, the exact
+    title 祝福闪光幻境): both swipe frames with no reward layer and no dialog button, the start on the blank strip
+    (strip_clear, strip_text_clear) and the list as read before (``before``, same_list). A refusing frame of the page in
+    that state otherwise (OCR flicker) is decided again within OPEN_WAIT (pages.until_settled); anything else stops."""
+    def accept(frame, recognize):
+        return not _layer(recognize) and _no_dialog_rows(recognize) and strip_clear(frame, start) \
+            and strip_text_clear(recognize, start) and same_list(list_entries(recognize), before)
+
+    def attempt():
+        return pages.swipe_on_page(rt, BLESS, (STRIP_X, start), (STRIP_X, start - SWIPE_RISE), duration=SWIPE_MS,
+                                   accept=accept, exact=True, deadline=actions.SWIPE_CONFIRM_DEADLINE_S)
+    return pages.until_settled(rt, attempt, lambda s, f, r: _list_read(s, f, r) is not None, OPEN_WAIT)
+
+
+def find_last(rt):
+    """The level list scrolled to its end: the list read on two settled frames; then swipes up from the blank strip
+    (swipe_list, the start the first of STRIP_STARTS clear on the frame read), each followed by the list read again on
+    two settled frames, until a swipe leaves the list as it was (the end), at most MAX_SWIPES. ``(Level, frame)`` of
+    the last entry, its name valid (valid_name); Stop with the frame when the list never settles, no start is clear,
+    the end is not reached or the last name is not read whole; None when the run stopped."""
+    got = settled(rt, "祝福闪光幻境的关卡列表", _list_read, same=same_list, timeout=LIST_UNREAD)
+    if got is None or rt.stopped:
+        return None
+    entries, frame = got
+    for _swipe in range(MAX_SWIPES):
+        start = next((y for y in STRIP_STARTS if strip_clear(frame, y)), None)
+        if start is None:
+            raise Stop("祝福闪光幻境的关卡列表左边找不到能下手滑动的空白处，没有滑，也没有选关卡", [frame])
+        if not swipe_list(rt, start, entries) or rt.stopped:
+            return None
+        before = entries
+        got = settled(rt, "滑动之后的关卡列表", _list_read, same=same_list, timeout=LIST_UNREAD)
+        if got is None or rt.stopped:
+            return None
+        entries, frame = got
+        if same_list(entries, before):
+            break
+    else:
+        raise Stop(f"祝福闪光幻境的关卡列表滑了 {MAX_SWIPES} 次还没到底，没有选关卡", [frame])
+    last = entries[-1]
+    if not valid_name(last.key):
+        raise Stop("祝福闪光幻境的关卡列表最后一项的名字没读全，没有选关卡", [frame])
+    return Level(LEVEL_LAST, last.text, last.key, last.box), frame
+
+
+def entry_aim(level):
+    """tap_on_page's ``aim`` for the last entry: on each tap frame the list's last entry line must be ``level``'s name
+    centred within LIST_SLACK of where it was found; the point is its name's middle."""
+    from android import touch_point
+
+    def aim(_frame, recognize, _box):
+        entries = list_entries(recognize)
+        if not entries or entries[-1].key != level.key or abs(_cy(entries[-1].box) - _cy(level.box)) > LIST_SLACK:
+            return None
+        return touch_point(list(entries[-1].box))
+    return aim
+
+
+def entry_guard(level):
+    """tap_on_page's ``accept`` for the last entry: no reward layer, no dialog button, and no REALM_DANGER row within
+    pages.FORBIDDEN_MARGIN of the entry's name but the rows of its own line (GuardRefusal with the frame)."""
+    def accept(frame, recognize):
+        if _layer(recognize):
+            return False
+        rows = frame_rows(recognize)
+        if not rows or any(DIALOG_BUTTON.match(row[0]) for row in rows):
+            return False
+        entries = list_entries(recognize)
+        if not entries or entries[-1].key != level.key:
+            return False
+        box = entries[-1].box
+        own = [row for row in rows if abs(_cy(row[1]) - _cy(box)) <= LINE_SLACK and row[1][0] < LIST_AREA[0] + LIST_AREA[2]]
+        word = danger_near(rows, list(box), own)
+        if word:
+            raise pages.GuardRefusal(pages.GUARD_TAP, frame, word)
+        return True
+    return accept
+
+
+def select_last(rt):
+    """The list's last entry selected (the option's default): find_last; when the list's last entry does not show
+    selected on two settled frames (with the heading of its name), one tap on its name (a level tap selects, it spends
+    nothing: tap_on_page on the exact page, entry_aim, entry_guard, no retry), then fresh frames until level_shown.
+    The Level, or None when the run stopped."""
+    found = find_last(rt)
+    if found is None or rt.stopped:
+        return None
+    level, _frame = found
+    shown = settled(rt, f"关卡「{level.name}」", lambda s, f, r: level_shown(s, f, r, level)
+                    if _list_read(s, f, r) is not None else None, timeout=LIST_UNREAD)
+    if shown is None or rt.stopped:
+        return None
+    if shown[0]:
+        return level
+    x, y, w, h = level.box
+    override = {"roi": [max(0, x - 6), max(0, y - 6), w + 12, h + 12]}
+    if not pages.until_settled(rt, lambda: pages.tap_on_page(
+            rt, BLESS, actions.EXPOSED_TEXT, override=override, accept=entry_guard(level), retry=False, exact=True,
+            aim=entry_aim(level)), lambda s, f, r: _list_read(s, f, r) is not None, OPEN_WAIT) or rt.stopped:
+        return None
+    if wait(rt, f"点了关卡「{level.name}」", lambda s, f, r: level_shown(s, f, r, level),
+            lambda s, f, r: pages.is_exactly(s, BLESS) and not _layer(r)) is None or rt.stopped:
+        return None
+    return level
+
+
 def wait(rt, what, done, source):
     """pages.wait_screen within OPEN_WAIT, a page fading in allowed for pages.FADE_ALLOWANCE; FrameMismatch (with its
     frame) on anything else."""
     return pages.wait_screen(rt, what, done, source, OPEN_WAIT, fade=pages.FADE_ALLOWANCE)
 
 
-def settled(rt, what, read, key=lambda value: value, timeout=None):
+def settled(rt, what, read, key=lambda value: value, timeout=None, same=None):
     """Two fresh valid frames SETTLE_GAP apart on which ``read(screen, frame, recognize)`` gives values (not None)
-    with the same ``key``: ``(value of the second, frame)``. Within OPEN_WAIT; Stop with the last frame otherwise
+    with the same ``key`` (or, given ``same(a, b)``, that agree by it): ``(value of the second, frame)``. Within OPEN_WAIT; Stop with the last frame otherwise
     (``timeout``: its text, else 「…一直读不稳」). None when the run stopped."""
     start, previous = time.monotonic(), None
     while not rt.stopped:
@@ -634,7 +909,8 @@ def settled(rt, what, read, key=lambda value: value, timeout=None):
             return None
         if rt._frame_still_valid(frame):
             value = read(screen, frame, recognize)
-            if value is not None and previous is not None and key(value) == key(previous[0]):
+            if value is not None and previous is not None and (
+                    same(value, previous[0]) if same is not None else key(value) == key(previous[0])):
                 return value, frame
             previous = (value, frame) if value is not None else None
             if time.monotonic() - start >= OPEN_WAIT:
@@ -682,9 +958,10 @@ def _locate(label):
     return locate
 
 
-def tap_cancel(rt) -> bool:
+def tap_cancel(rt, level) -> bool:
     """One tap on the dialog's 取消 (pages.tap_on_layer: the dialog identified on both tap frames, the point from each,
-    cancel_guard on each), then fresh frames until the 祝福闪光幻境 page shows again.
+    cancel_guard on each), then fresh frames until the 祝福闪光幻境 page shows again with ``level`` selected
+    (level_shown).
 
     The first look and a refusing tap frame on which the dialog is not read whole yet (trial_partial) are read again
     on fresh frames within OPEN_WAIT (pages.until_settled; both tap frames still identify the dialog); the wait after
@@ -707,7 +984,7 @@ def tap_cancel(rt) -> bool:
                                                               point, guard=cancel_guard, locate=locate),
                                lambda s, f, r: trial_partial(s, r), OPEN_WAIT) or rt.stopped:
         return False
-    return wait(rt, "点了「取消」", lambda s, f, r: _bless_page(s, r),
+    return wait(rt, "点了「取消」", lambda s, f, r: _bless_page(s, f, r, level),
                 lambda s, f, r: trial_dialog(s, r) is not None or trial_partial(s, r)
                 or (pages.is_exactly(s, BLESS) and not _layer(r))) is not None
 
@@ -793,10 +1070,17 @@ def sent_inputs():
 
 # ---- the task ----
 
-def open_dialog(rt):
-    """HUD -> 奇想日历 (energy read) -> 幻境挑战 -> 祝福闪光幻境 (福鸣之井试炼 selected) -> 困难 -> 快速挑战 -> the dialog.
-    ``(energy, cap)`` of the calendar and the dialog's frame; ``("low", (energy, cap))`` when the energy is below
-    MIN_ENERGY (nothing tapped past the calendar); None when the run stopped."""
+def level_choice(rt) -> str:
+    """The option AndroidRealmLevel: LEVEL_FUMING when its switch node is on, else LEVEL_LAST (the default)."""
+    from android import options
+    return LEVEL_FUMING if options.switch_on(rt, options.REALM_LEVEL_FUMING) else LEVEL_LAST
+
+
+def open_dialog(rt, choice=LEVEL_FUMING):
+    """HUD -> 奇想日历 (energy read) -> 幻境挑战 -> 祝福闪光幻境 -> the level (``choice``: LEVEL_FUMING, 福鸣之井试炼 already
+    selected; LEVEL_LAST, the list's last entry, selected by select_last when it is not) -> 困难 -> 快速挑战 offered ->
+    快速挑战 -> the dialog. ``((energy, cap) of the calendar, the dialog's frame, the Level)``; ``("low", (energy,
+    cap))`` when the energy is below MIN_ENERGY (nothing tapped past the calendar); None when the run stopped."""
     if not pages.tap_shortcut(rt, "calendar") or rt.stopped:
         return None
     if wait(rt, "打开奇想日历", _titled(CALENDAR), lambda s, f, r: s is not None and s.kind == "hud") is None:
@@ -820,28 +1104,47 @@ def open_dialog(rt):
             return None
     # The heading not read on a frame is not settled yet (None); another level read on two frames stops, and so does a
     # heading that never reads within OPEN_WAIT (with the same text).
-    level = settled(rt, "祝福闪光幻境上选中的关卡", lambda s, f, r: selected_level(s, r), timeout=LEVEL_STOP)
-    if level is None or rt.stopped:
-        return None
-    if level[0] != LEVEL:
-        raise Stop(LEVEL_STOP, [level[1]])
+    if choice == LEVEL_FUMING:
+        read = settled(rt, "祝福闪光幻境上选中的关卡", lambda s, f, r: selected_level(s, r), timeout=LEVEL_STOP)
+        if read is None or rt.stopped:
+            return None
+        if read[0] != LEVEL:
+            raise Stop(LEVEL_STOP, [read[1]])
+        level = FUMING
+    else:
+        level = select_last(rt)
+        if level is None or rt.stopped:
+            return None
+        # The last entry selected with its heading on two settled frames before anything else is tapped.
+        if settled(rt, f"关卡「{level.name}」", lambda s, f, r: True if level_shown(s, f, r, level) else None,
+                   timeout=f"祝福闪光幻境上没有稳定地看到关卡「{level.name}」选中，没有点") is None or rt.stopped:
+            return None
     bless = _label_unsettled(BLESS)
     for node in (BLESS_HARD, BLESS_QUICK):
         # 快速挑战 is decided again only while 困难 shows selected: a frame with 困难 not lit is no flicker (risk 314).
         unsettled = bless if node == BLESS_HARD else lambda s, f, r: bless(s, f, r) and _hard_selected(r)
         if not pages.until_settled(rt, lambda node=node: pages.tap_on_page(
-                rt, BLESS, node, accept=label_guard(node), retry=False, exact=True), unsettled, OPEN_WAIT) \
+                rt, BLESS, node, accept=label_guard(node, level), retry=False, exact=True), unsettled, OPEN_WAIT) \
                 or rt.stopped:
             return None
-        # After 困难 (its touch confirmed by the device inside tap_on_page) the page must show 「福鸣之井试炼」 with 困难
+        # After 困难 (its touch confirmed by the device inside tap_on_page) the page must show the level with 困难
         # selected (risk 314): the page (title exactly so, no reward layer) with another difficulty still lit or its
         # heading not read yet and transition frames are waited through within OPEN_WAIT, anything else stops with
         # its frame.
-        if node == BLESS_HARD and wait(rt, "点了「困难」", lambda s, f, r: _bless_page(s, r) and _hard_selected(r),
-                                       lambda s, f, r: pages.is_exactly(s, BLESS) and not _layer(r)) is None:
-            return None
+        if node == BLESS_HARD:
+            if wait(rt, "点了「困难」", lambda s, f, r: _bless_page(s, f, r, level) and _hard_selected(r),
+                    lambda s, f, r: pages.is_exactly(s, BLESS) and not _layer(r)) is None:
+                return None
+            # 快速挑战 offered for this level on 困难 (read the same on two frames): else no other level is tried.
+            offered = settled(rt, "「快速挑战」", lambda s, f, r: actions._hit(r(BLESS_QUICK))
+                              if _bless_page(s, f, r, level) and _hard_selected(r) else None)
+            if offered is None or rt.stopped:
+                return None
+            if not offered[0]:
+                raise Stop(f"关卡「{level.name}」的困难上没有「快速挑战」（也许还没手动打通过），没有挑战，也没有换别的关卡",
+                           [offered[1]])
     frame = wait_dialog(rt)
-    return None if frame is None or rt.stopped else (energy, frame)
+    return None if frame is None or rt.stopped else (energy, frame, level)
 
 
 def read_dialog(rt, what="「试炼奖励」弹窗"):
@@ -909,7 +1212,7 @@ def watch_after(rt):
     return None
 
 
-def leave_overflow(rt, record, energy, found):
+def leave_overflow(rt, record, energy, found, level):
     """The overflow dialog after the commit (nothing injected): one tap on its 取消 (pages.tap_on_layer: the dialog
     recognised on both tap frames, the point from each, overflow_guard on each; never 确认, never its ✕); then the
     「试炼奖励」 dialog again (its 取消 by tap_cancel) or the 祝福闪光幻境 page; anything else stops there with its
@@ -924,15 +1227,16 @@ def leave_overflow(rt, record, energy, found):
     if not pages.tap_on_layer(rt, "「祝福闪光数量溢出」弹窗（取消）", lambda s, r: locate(s, r) is not None,
                               touch_point(found.cancel), guard=overflow_guard, locate=locate) or rt.stopped:
         return None
-    shown = wait(rt, "点了溢出框的「取消」", lambda s, f, r: trial_dialog(s, r) is not None or _bless_page(s, r),
+    shown = wait(rt, "点了溢出框的「取消」",
+                 lambda s, f, r: trial_dialog(s, r) is not None or _bless_page(s, f, r, level),
                  lambda s, f, r: overflow_dialog(s, r) is not None or _overflow_drawing(s, r) or trial_partial(s, r)
                  or (pages.is_exactly(s, BLESS) and not _layer(r)))
     if shown is None or rt.stopped:
         return None
-    if trial_dialog(shown[0], shown[2]) is not None and (not tap_cancel(rt) or rt.stopped):
+    if trial_dialog(shown[0], shown[2]) is not None and (not tap_cancel(rt, level) or rt.stopped):
         return None
     read = settled(rt, "祝福闪光幻境上的活跃能量",
-                   lambda s, f, r: page_energy(r) if _bless_page(s, r) else None)
+                   lambda s, f, r: page_energy(r) if _bless_page(s, f, r, level) else None)
     if read is None or rt.stopped:
         return None
     after = read[0]
@@ -959,14 +1263,14 @@ def back_home(rt) -> bool:
     return False
 
 
-def spend(rt, told, trial, frame) -> bool:
+def spend(rt, told, trial, frame, level) -> bool:
     """The switch on: Max, the count read again, the record, the one commit, the frames after it; stops by design."""
     per, energy = trial.per, trial.energy[0]
     times = energy // per
     record = SpendRecord(data_root(), told)
     if record.spent_today():
         rt.log(f"{NAME}：今天已经点过一次「注入活跃能量」（之后的画面没有确认过），为免重复，这次没有再注入。")
-        return tap_cancel(rt) and back_home(rt) and False
+        return tap_cancel(rt, level) and back_home(rt) and False
     if trial.count != times and not tap_max(rt, told):
         return False
     if rt.stopped:
@@ -977,11 +1281,11 @@ def spend(rt, told, trial, frame) -> bool:
     trial, frame = after
     if trial.count != times or trial.per != per or trial.energy[0] // per != times:
         rt.diagnostic("android_realm_count", "数量和按能量算的不一样，没有注入", image=frame)
-        if tap_cancel(rt) and back_home(rt):
+        if tap_cancel(rt, level) and back_home(rt):
             rt.log(f"{NAME}：点了数量控件之后次数是 {trial.count}，不是按能量算的 {times} 次，没有注入，已取消并回到大世界。本项未完成。")
         return False
     if near_reset(now()):
-        if tap_cancel(rt) and back_home(rt):
+        if tap_cancel(rt, level) and back_home(rt):
             rt.log(f"{NAME}：离游戏每天 4 点的刷新不到 {SPEND_MARGIN.seconds // 60} 分钟，为免记录算到前一天，这次没有注入，已取消并回到大世界。本项未完成。")
         return False
     from account_state import game_day
@@ -1010,7 +1314,7 @@ def spend(rt, told, trial, frame) -> bool:
         if rt.stopped:
             return False
         if found is not None:
-            left = leave_overflow(rt, record, trial.energy, found)
+            left = leave_overflow(rt, record, trial.energy, found, level)
             if left is None or rt.stopped:
                 return False
             (full, cap), (now_energy, now_cap) = left
@@ -1079,7 +1383,7 @@ def flow(rt) -> bool:
         if SpendRecord(data_root(), told).spent_today():
             rt.log(f"{NAME}：今天已经点过一次「注入活跃能量」（之后的画面没有确认过），为免重复，这次没有再打开幻境。")
             return True
-    opened = open_dialog(rt)
+    opened = open_dialog(rt, level_choice(rt))
     if opened is None or rt.stopped:
         return False
     if opened[0] == "low":
@@ -1088,6 +1392,7 @@ def flow(rt) -> bool:
             return False
         rt.log(f"{NAME}：活跃能量 {energy[0]}/{energy[1]}，不够一次快速挑战（{MIN_ENERGY}），没有挑战。")
         return True
+    level = opened[2]
     read = read_dialog(rt)
     if read is None or rt.stopped:
         return False
@@ -1095,14 +1400,14 @@ def flow(rt) -> bool:
     if trial.energy[0] < trial.per:
         on = False  # nothing to spend: report and leave
     if not on:
-        if not tap_cancel(rt) or rt.stopped or not back_home(rt) or rt.stopped:
+        if not tap_cancel(rt, level) or rt.stopped or not back_home(rt) or rt.stopped:
             return False
-        rt.log(f"{NAME}：{plan_text(trial)}。「注入活跃能量」默认关闭，这次没有注入，已取消并回到大世界。")
+        rt.log(f"{NAME}：关卡「{level.name}」，{plan_text(trial)}。「注入活跃能量」默认关闭，这次没有注入，已取消并回到大世界。")
         return True
     if not told.valid(rt):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有注入", [frame])
-    rt.log(f"{NAME}：{plan_text(trial)}。")
-    return spend(rt, told, trial, frame)
+    rt.log(f"{NAME}：关卡「{level.name}」，{plan_text(trial)}。")
+    return spend(rt, told, trial, frame, level)
 
 
 def run(rt) -> bool:

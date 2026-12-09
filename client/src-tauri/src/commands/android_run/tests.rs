@@ -504,8 +504,8 @@ fn a_switch_of_another_shape_or_entry_is_dropped() {
 #[test]
 fn every_switch_node_is_an_inert_android_node_and_an_overlay_option() {
     // Each OPTION_NODES node: in resource_android/pipeline/android_options.json, DirectHit and DoNothing, off by
-    // default, in no node's next or on_error; each entry a public one; the overlay's option of that task sets exactly
-    // that node's `enabled`, and its default case is off.
+    // default, in no node's next or on_error; each entry a public one; an overlay option of that task sets that node's
+    // `enabled`, and that option's default case sets it off.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read = |p: &str| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap()
@@ -541,9 +541,13 @@ fn every_switch_node_is_an_inert_android_node_and_an_overlay_option() {
                     found = true;
                 }
             }
+            // The option that sets this node: its default case sets it off (another option of the task sets another).
+            let sets = option["cases"].as_array().unwrap().iter().any(|c| c["pipeline_override"].get(node).is_some());
             let default = option["default_case"].as_str().unwrap();
             let case = option["cases"].as_array().unwrap().iter().find(|c| c["name"] == default).unwrap();
-            assert_eq!(case["pipeline_override"][node]["enabled"], false, "{}", name);
+            if sets {
+                assert_eq!(case["pipeline_override"][node]["enabled"], false, "{}", name);
+            }
         }
         assert!(found, "{}", node);
     }

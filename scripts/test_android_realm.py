@@ -65,6 +65,38 @@ OVERFLOW_ROWS = [("祝福闪光幻境", [92, 27, 162, 29]), ("222/350+", [1090, 
                  ("收取奖励消耗：40", [805, 603, 195, 27]), ("挑战", [1000, 647, 70, 36]), ("快速挑战", [707, 648, 127, 34])]
 PAGE_ENERGY = ("227/350+", [1119, 27, 113, 26])
 
+# The level list's last entry (the option's default), as the device read 祝福闪光幻境 12-10 00:52 (lead 47's survey,
+# .build/l47/sv/lv-*): at the list's end (END_LIST) and scrolled up about 430 px (UP_LIST, a group header across
+# (85,455)); the heading on the right reads the selected level.
+LAST_NAME = [170, 633, 148, 27]
+LAST_HEADING = ("“理想之城”试炼", [708, 139, 241, 37])
+OLD_HEADING = ("福鸣之井试炼", [684, 139, 200, 38])
+END_LIST = [("X", [118, 100, 35, 22]), ("炼", [260, 100, 21, 26]), ("母菇梦境试炼", [161, 101, 119, 24]),
+            ("试炼", [260, 175, 40, 26]), ("伊闪闪宝库试炼", [162, 176, 136, 23]), ("X", [121, 179, 20, 17]),
+            ("炼", [260, 251, 22, 26]), ("X", [121, 254, 20, 18]), ("巨兽堡垒试炼", [164, 254, 114, 20]),
+            ("炼", [260, 327, 21, 26]), ("甜霜梦屿试炼", [161, 329, 119, 23]), ("灵魂大潮试炼", [161, 402, 119, 27]),
+            ("炼", [260, 403, 21, 26]), ("丰登庆典试炼", [116, 479, 164, 27]), ("炼", [260, 480, 21, 25]),
+            ("西西亚", [90, 543, 72, 29]), ("F", [452, 561, 14, 13]), ("产出：西西亚祝福闪光", [90, 565, 146, 25]),
+            ("”试炼", [260, 631, 60, 31]), ("“理想之城”试炼", LAST_NAME), ("X", [121, 638, 20, 18])]
+UP_LIST = [("美妆工坊试炼", [116, 141, 165, 28]), ("炼", [260, 144, 21, 25]), ("王行宫遗迹试炼", [260, 220, 132, 23]),
+           ("X", [120, 221, 34, 21]), ("菲洛米亚女王行宫遗迹试炼", [161, 221, 229, 19]), ("试炼", [260, 295, 40, 26]),
+           ("古铸剑遗址试炼", [161, 296, 137, 23]), ("X", [121, 298, 21, 18]), ("炼", [260, 371, 21, 26]),
+           ("巨蛇遗迹试炼", [162, 373, 118, 23]), ("伊赞之土", [93, 437, 87, 25]),
+           ("产出：伊赞之土祝福闪光", [93, 462, 155, 18]), ("母菇梦境试炼", [162, 528, 118, 24]),
+           ("炼", [260, 528, 21, 25]), ("X", [120, 530, 21, 19]), ("试炼", [260, 604, 40, 26]),
+           ("X", [120, 607, 21, 18]), ("伊闪闪宝库试炼", [164, 607, 133, 19])]
+LAST_PAGE = [("祝福闪光幻境", [90, 24, 164, 33]), ("223/350+", [1119, 27, 113, 26]),
+             ("今日剩余高倍次数：3/3", [884, 28, 189, 24]),
+             ("灵光的馈赠将降临世间，祝福那进入试炼幻境，拨动停滞机芯、", [620, 202, 550, 29]),
+             ("聆听自由颂歌之人。", [620, 228, 174, 28]), ("普通", [878, 345, 47, 28]), ("简单", [724, 347, 45, 26]),
+             ("困难", HARD), ("最佳时间记录：03:10.218", [780, 426, 229, 22]), ("收取奖励消耗：40", [805, 603, 196, 27]),
+             ("挑战", [997, 643, 72, 41]), ("快速挑战", QUICK)]
+SELECTED_BGR, ROW_BGR, HEADER_BGR = (181, 220, 243), (49, 57, 73), (92, 120, 161)
+
+
+def shifted(rows, dy):
+    return [(text, [box[0], box[1] + dy, box[2], box[3]]) for text, box in rows]
+
 
 def dialog_rows(count, energy):
     return [("祝福闪光幻境", [90, 24, 164, 33]), ("今日剩余高倍次数：3/3", [536, 97, 238, 24]),
@@ -109,7 +141,8 @@ class Game:
     a 困难 tap selects it, ``screens``: frames shown instead, keyed by the touch count."""
 
     def __init__(self, *, energy=192, dialog_energy=227, count=1, max_count=None, extra=None, drop=None, hits=None,
-                 level=True, hard=True, selects=True, screens=None, stop_on=None, after="after"):
+                 level=True, hard=True, selects=True, screens=None, stop_on=None, after="after", mode="fuming",
+                 scroll="end", picked=True, quick=True, strip_lit=False, endless=False, end_list=None, heading=None):
         self.where, self.energy, self.dialog_energy, self.count = "hud", energy, dialog_energy, count
         self.max_count = dialog_energy // 40 if max_count is None else max_count
         self.extra, self.drop, self.hits = dict(extra or {}), dict(drop or {}), dict(hits or {})
@@ -123,13 +156,42 @@ class Game:
         self.root = Path(self.folder.name)
         self.identify = Mock(side_effect=lambda rt: account.Binding(KEY, np.zeros((1, 1, 3), np.uint8)))
         self.tasker, self.post_stop, self.device = object(), Mock(return_value=True), Mock()
+        # The level option: "fuming" (福鸣之井试炼 already selected, BLESS_ROWS) or "last" (LAST_PAGE with the list at
+        # ``scroll`` "end" or "up", the last entry ``picked`` or not; ``heading``: the heading's row once picked).
+        self.mode, self.scroll, self.picked, self.quick, self.strip_lit = mode, scroll, picked, quick, strip_lit
+        self.endless, self.end_list, self.swipes = endless, end_list, []
+        self.heading = LAST_HEADING if heading is None else heading
 
+    def list_rows(self):
+        if self.scroll == "end":
+            return list(END_LIST if self.end_list is None else self.end_list)
+        return shifted(UP_LIST, -10 * len(self.swipes) if self.endless else 0)
+
+    def paint(self, where):
+        """The frame's pixels the level checks read (the last mode only): the blank strip dark, a group header lit
+        across it when scrolled up, the last entry's row light when picked (else dark brown)."""
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        if self.mode != "last" or where not in ("bless", "dialog", "overflow"):
+            return frame
+        if self.scroll == "end":
+            frame[535:600, 70:500] = HEADER_BGR
+            frame[617:679, 100:497] = SELECTED_BGR if self.picked else ROW_BGR
+        else:
+            top = 430 - (10 * len(self.swipes) if self.endless else 0)
+            frame[top:top + 60, 70:500] = HEADER_BGR
+        if self.strip_lit:
+            frame[300:600, 70:100] = HEADER_BGR
+        return frame
     def rows(self, where):
         base = {"calendar": CAL_ROWS + [(f"{self.energy}/350", [602, 97, 102, 25])], "hub": HUB_ROWS,
                 "bless": BLESS_ROWS, "dialog": dialog_rows(self.count, self.dialog_energy),
                 "overflow": OVERFLOW_ROWS}.get(where, [])
         if where == "bless" and not self.level:
             base = [r for r in base if r[1] != [684, 139, 200, 38]]
+        if where == "bless" and self.mode == "last":
+            base = LAST_PAGE + [self.heading if self.picked else OLD_HEADING] + self.list_rows()
+            if not self.quick:
+                base = [r for r in base if r[0] != "快速挑战"]
         rows = [r for r in base if r[0] not in self.drop.get(where, ())] + list(self.extra.get(where, ())) \
             + list(self.extra.get("all", ()))
         return rows
@@ -141,7 +203,7 @@ class Game:
             screen = Screen("page", {"back": BACK}, title=TITLES[where])
         else:
             screen = Screen("unknown", reason="画面上像是有确认框，但不是认得的退出确认框")
-        frame = np.zeros((720, 1280, 3), np.uint8)
+        frame = self.paint(where)
         return screen, frame, lambda node, override=None: self.recognize(where, node, override)
 
     def frozen(self, where, **changes):
@@ -151,9 +213,9 @@ class Game:
         for key, value in changes.items():
             setattr(self, key, value)
         rows, hard = self.rows(where), self.hard
+        screen, frame, _recognize = self.snapshot(where)
         for key, value in saved.items():
             setattr(self, key, value)
-        screen, frame, _recognize = self.snapshot(where)
         return screen, frame, lambda node, override=None: self.recognize(where, node, override, rows, hard)
 
     def recognize(self, where, node, override, fixed=None, hard=None):
@@ -216,8 +278,21 @@ class Game:
         return True
 
     def action(self, name, target=None, source_frame=None, **fields):
-        assert name == "Click" and source_frame is self.last_frame
+        assert source_frame is self.last_frame
+        if name == "Swipe":  # up the level list
+            assert self.where == "bless" and self.mode == "last", self.where
+            self.swipes.append((list(fields["begin"]), list(fields["end"]), fields["duration"]))
+            if not self.endless:
+                self.scroll = "end"
+            self.tap("swipe", "bless")
+            return True
+        assert name == "Click"
         target = list(target)
+        if self.mode == "last" and self.where == "bless" and self.scroll == "end" \
+                and target == [*touch_point(LAST_NAME), 1, 1]:
+            self.picked = True
+            self.tap("entry", "bless")
+            return True
         self.sends.append(target)
         moves = {("calendar", tuple(CARD)): ("card", "hub"), ("hub", tuple(BLESS_CARD)): ("bless", "bless"),
                  ("bless", tuple(HARD)): ("hard", "bless"), ("bless", tuple(QUICK)): ("quick", "dialog"),
@@ -238,11 +313,16 @@ class Game:
 
 
 def runtime(game, spend=False):
+    def node_data(node):
+        if node == options.REALM_SPEND:
+            return {"enabled": spend}
+        if node == options.REALM_LEVEL_FUMING:  # the level option follows the scripted game's mode
+            return {"enabled": game.mode == "fuming"}
+        return {}
     rt = SimpleNamespace(stopped=False, logs=[], _frame_still_valid=Mock(return_value=True),
                          pause=Mock(return_value=True), diagnostic=Mock(return_value={"image_status": "saved"}),
                          TOUCH_KEY_ATTEMPTS=3, action=game.action,
-                         context=SimpleNamespace(get_node_data=lambda node: {"enabled": spend}
-                                                 if node == options.REALM_SPEND else {}, tasker=game.tasker))
+                         context=SimpleNamespace(get_node_data=node_data, tasker=game.tasker))
     rt.log = lambda text, **kwargs: rt.logs.append(text)
     game.rt = rt
     return rt
@@ -375,11 +455,13 @@ class ReportTests(unittest.TestCase):
         self.assertIn("点了「困难」超时", rt.logs[-1] + "".join(stops(rt)))
 
     def test_hard_must_show_selected_on_both_tap_frames_of_the_quick_challenge(self):
-        # after 困难 (touch 4): the wait's frame, then 快速挑战's deciding frame, then its confirming frame
-        # the deciding case: lit wait, unlit decision, then lit frames (Codex p8-unit4-r1, 4: only that frame refuses)
-        for name, frames in (("deciding", lambda g: [g.frozen("bless"), g.frozen("bless", hard=False)]
+        # after 困难 (touch 4): the wait's frame, the two reads that 快速挑战 is offered, then 快速挑战's deciding
+        # frame, then its confirming frame
+        # the deciding case: lit wait and reads, unlit decision, then lit frames (Codex p8-unit4-r1, 4: only that
+        # frame refuses)
+        for name, frames in (("deciding", lambda g: [g.frozen("bless")] * 3 + [g.frozen("bless", hard=False)]
                               + [g.frozen("bless")] * 40),
-                             ("confirming", lambda g: [g.frozen("bless")] * 2 + [g.frozen("bless", hard=False)] * 40)):
+                             ("confirming", lambda g: [g.frozen("bless")] * 4 + [g.frozen("bless", hard=False)] * 40)):
             with self.subTest(name):
                 game = Game()
                 game.screens = {4: frames(game)}
@@ -1069,6 +1151,187 @@ class SpendTests(unittest.TestCase):
         self.assertIn("按能量最多能注入 0 次", rt.logs[-1])
 
 
+LAST_TO_DIALOG = ["calendar", "card", "bless", "swipe", "hard", "quick"]
+LAST = realm.Level(realm.LEVEL_LAST, "“理想之城”试炼", "理想之城试炼", tuple(LAST_NAME))
+
+
+class LevelTests(unittest.TestCase):
+    """The option AndroidRealmLevel: the list's last entry (the default) or 福鸣之井试炼."""
+
+    def test_the_default_is_the_lists_last_entry_found_at_the_end_and_used(self):
+        game = Game(mode="last")
+        outcome, rt = play(game)
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertEqual(game.touches, LAST_TO_DIALOG + ["cancel"] + HOME)
+        self.assertEqual(game.swipes, [([85, 455], [85, 200], 600)])  # one swipe: the list did not move
+        self.assertIn("关卡「“理想之城”试炼」，活跃能量 227/350", rt.logs[-1])
+        self.assertIn("默认关闭，这次没有注入", rt.logs[-1])
+
+    def test_a_list_scrolled_up_is_swiped_to_its_end_and_the_last_entry_selected_by_one_tap(self):
+        game = Game(mode="last", scroll="up", picked=False)
+        outcome, rt = play(game)
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertEqual(game.touches, ["calendar", "card", "bless", "swipe", "swipe", "entry", "hard", "quick",
+                                        "cancel"] + HOME)
+        # a group header lay across (85,455), (85,430) and (85,480): the first clear start below the list's rows
+        self.assertEqual([begin for begin, _end, _ms in game.swipes], [[85, 405], [85, 455]])
+        self.assertEqual([end for _begin, end, _ms in game.swipes], [[85, 150], [85, 200]])
+
+    def test_the_fuming_case_keeps_the_selected_fuming_level_and_never_swipes(self):
+        game = Game()
+        outcome, rt = play(game)
+        self.assertTrue(outcome, (rt.logs, stops(rt)))
+        self.assertEqual(game.touches, TO_DIALOG + ["cancel"] + HOME)
+        self.assertEqual(game.swipes, [])
+        self.assertIn("关卡「福鸣之井试炼」", rt.logs[-1])
+
+    def test_the_level_choice_is_fuming_only_when_its_node_is_exactly_on(self):
+        for data, expected in (({"enabled": True}, realm.LEVEL_FUMING), ({"enabled": False}, realm.LEVEL_LAST),
+                               ({}, realm.LEVEL_LAST), ({"enabled": "true"}, realm.LEVEL_LAST)):
+            rt = SimpleNamespace(context=SimpleNamespace(get_node_data=lambda node, data=data: data
+                                                         if node == options.REALM_LEVEL_FUMING else {}))
+            self.assertEqual(realm.level_choice(rt), expected, data)
+        broken = SimpleNamespace(context=SimpleNamespace(get_node_data=Mock(side_effect=RuntimeError("no node"))))
+        self.assertEqual(realm.level_choice(broken), realm.LEVEL_LAST)
+
+    def test_an_end_never_reached_stops_with_nothing_tapped_past_the_swipes(self):
+        game = Game(mode="last", scroll="up", endless=True)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless"] + ["swipe"] * realm.MAX_SWIPES)
+        self.assertTrue(any("还没到底" in reason for reason in stops(rt)), stops(rt))
+
+    def test_no_clear_start_on_the_blank_strip_sends_no_swipe(self):
+        game = Game(mode="last", strip_lit=True)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless"])
+        self.assertTrue(any("空白处" in reason for reason in stops(rt)), stops(rt))
+
+    def test_a_text_at_the_start_refuses_the_swipe(self):
+        game = Game(mode="last", extra={"bless": [("西西亚", [80, 440, 60, 25])]})
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless"])
+
+    def test_the_last_name_not_read_whole_stops_before_any_level_tap(self):
+        game = Game(mode="last", end_list=[r for r in END_LIST if r[1] != LAST_NAME])
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless", "swipe"])
+        self.assertTrue(any("名字没读全" in reason for reason in stops(rt)), stops(rt))
+
+    def test_a_heading_with_another_name_gets_no_hard_tap(self):
+        game = Game(mode="last", heading=("母菇梦境试炼", [708, 139, 241, 37]))
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertNotIn("hard", game.touches)
+        self.assertEqual(game.touches[:4], ["calendar", "card", "bless", "swipe"])
+
+    def test_no_quick_challenge_for_the_level_is_reported_and_no_other_level_tried(self):
+        game = Game(mode="last", quick=False)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless", "swipe", "hard"])
+        self.assertTrue(any("没有「快速挑战」" in reason and "没有换别的关卡" in reason for reason in stops(rt)),
+                        stops(rt))
+
+    def test_a_danger_row_by_the_last_entry_refuses_its_tap(self):
+        game = Game(mode="last", picked=False, extra={"bless": [("立即前往", [300, 600, 100, 24])]})
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless", "swipe"])
+        self.assertTrue(any("立即前往" in reason for reason in stops(rt)), stops(rt))
+
+    def test_a_list_that_moved_after_the_read_gets_no_swipe(self):
+        game = Game(mode="last")
+        read = game.frozen("bless")
+        moved = game.frozen("bless", end_list=shifted(END_LIST, -30))
+        game.screens = {3: [read] * 3 + [moved] * 200}  # the page's wait, the list's two reads, then the swipe frames
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless"])
+
+    def test_a_last_entry_changed_on_the_tap_frames_gets_no_tap(self):
+        game = Game(mode="last", picked=False)
+        other = game.frozen("bless", end_list=END_LIST[:-3] + [("”试炼", [260, 631, 60, 31]), ("“梦想之城”试炼", LAST_NAME)])
+        good = game.frozen("bless")
+        # touch 4 (the swipe): the list's two reads, the level's two reads, then the entry's tap frames
+        game.screens = {4: [good] * 4 + [other] * 200}
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, ["calendar", "card", "bless", "swipe"])
+
+    def test_the_page_after_cancel_without_the_level_selected_is_not_left(self):
+        game = Game(mode="last")
+        dark = game.frozen("bless")
+        frame = dark[1].copy()
+        frame[617:679, 100:497] = ROW_BGR
+        game.screens = {7: [(dark[0], frame, dark[2])] * 200}  # after 取消 (touch 7)
+        outcome, rt = play(game)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, LAST_TO_DIALOG + ["cancel"])
+
+    def test_label_guard_needs_the_level_on_each_tap_frame(self):
+        game = Game(mode="last")
+        screen, frame, recognize = game.snapshot("bless")
+        accept = realm.label_guard(realm.BLESS_HARD, LAST)
+        self.assertTrue(accept(frame, recognize))
+        self.assertTrue(realm.level_shown(screen, frame, recognize, LAST))
+        dark = frame.copy()
+        dark[617:679, 100:497] = ROW_BGR
+        self.assertFalse(accept(dark, recognize))  # the last entry not lit
+        self.assertFalse(realm.label_guard(realm.BLESS_QUICK, LAST)(dark, recognize))
+        variants = {"heading": dict(heading=("母菇梦境试炼", [708, 139, 241, 37])), "unpicked": dict(picked=False),
+                    "moved": dict(end_list=shifted(END_LIST, -8)),  # still lit
+                    "other last": dict(end_list=END_LIST[:-3] + [("”试炼", [260, 631, 60, 31]),
+                                                                 ("“梦想之城”试炼", LAST_NAME)])}
+        for name, changes in variants.items():
+            with self.subTest(name):
+                _screen, frame_, recognize_ = Game(mode="last", **changes).snapshot("bless")
+                self.assertFalse(accept(frame_, recognize_))
+        # the 快速挑战 guard too; 福鸣之井's heading alone does not show the last entry
+        self.assertTrue(realm.label_guard(realm.BLESS_QUICK, LAST)(frame, recognize))
+        _screen, frame_, recognize_ = Game().snapshot("bless")
+        self.assertFalse(accept(frame_, recognize_))
+        self.assertTrue(realm.label_guard(realm.BLESS_HARD)(frame_, recognize_))
+
+    def test_the_overflow_cancel_returns_to_the_page_with_the_last_level(self):
+        game = Game(mode="last", after="overflow", extra={"bless": [PAGE_ENERGY]}, drop={"bless": ("223/350+",)})
+        outcome, rt = play(game, spend=True)
+        self.assertFalse(outcome)
+        self.assertEqual(game.touches, LAST_TO_DIALOG + ["max", "commit", "ov-cancel", "cancel"] + HOME)
+        self.assertEqual(json.loads(record_file(game).read_text(encoding="utf-8"))["pending"], {})
+        self.assertIn("祝福闪光已满（1043/1000）", rt.logs[-1])
+
+    def test_list_entries_level_key_and_the_looks(self):
+        game = Game(mode="last")
+        _screen, frame, recognize = game.snapshot("bless")
+        entries = realm.list_entries(recognize)
+        self.assertEqual([entry.key for entry in entries], ["母菇梦境试炼", "伊闪闪宝库试炼", "巨兽堡垒试炼", "甜霜梦屿试炼",
+                                                          "灵魂大潮试炼", "丰登庆典试炼", "理想之城试炼"])
+        self.assertEqual(entries[-1].box, tuple(LAST_NAME))  # the widest row of its line, not the 「”试炼」 fragment
+        game = Game(mode="last", scroll="up")
+        _screen, _frame, recognize = game.snapshot("bless")
+        self.assertIn("菲洛米亚女王行宫遗迹试炼", [entry.key for entry in realm.list_entries(recognize)])
+        self.assertEqual(realm.level_key("“理想之城”试炼"), "理想之城试炼")
+        self.assertTrue(realm.valid_name("理想之城试炼"))
+        for key in ("试炼", "炼", "X试炼", "理想之城"):
+            self.assertFalse(realm.valid_name(key), key)
+        self.assertEqual(realm.heading_key(game.snapshot("bless")[2]), "理想之城试炼")
+        self.assertEqual(realm.heading_key(Game(mode="last", picked=False).snapshot("bless")[2]), "福鸣之井试炼")
+        lit = np.zeros((720, 1280, 3), np.uint8)
+        for bgr, expected in ((SELECTED_BGR, True), (ROW_BGR, False), ((100, 157, 197), False), ((133, 178, 213), True)):
+            lit[617:679, 100:497] = bgr
+            self.assertEqual(realm.looks_selected(lit, LAST_NAME), expected, bgr)
+        self.assertTrue(realm.strip_clear(np.zeros((720, 1280, 3), np.uint8), 455))
+        lit[300:700, 70:500] = HEADER_BGR
+        self.assertFalse(realm.strip_clear(lit, 455))
+        speck = np.zeros((720, 1280, 3), np.uint8)
+        speck[455, 85] = (200, 200, 200)
+        self.assertFalse(realm.strip_clear(speck, 455))
+
+
 class ResourceTests(unittest.TestCase):
     def test_the_realm_nodes_read_the_fitted_boxes_only(self):
         cases = {realm.CALENDAR_CARD: CARD, realm.HUB_BLESS: BLESS_CARD, realm.BLESS_HARD: HARD, realm.BLESS_QUICK: QUICK,
@@ -1094,6 +1357,9 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(data[options.REALM_SPEND], {"recognition": "DirectHit", "action": "DoNothing",
                                                      "enabled": False, "next": [], "on_error": []})
         self.assertIn(options.REALM_SPEND, options.SWITCHES)
+        self.assertEqual(data[options.REALM_LEVEL_FUMING], {"recognition": "DirectHit", "action": "DoNothing",
+                                                            "enabled": False, "next": [], "on_error": []})
+        self.assertIn(options.REALM_LEVEL_FUMING, options.SWITCHES)
 
 
 FRAMEWORK_CHECK = r"""
