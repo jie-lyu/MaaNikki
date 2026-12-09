@@ -35,8 +35,11 @@ read_detail) as upstream does it: the stepper's >| (the maximum count: upstream'
 count is not yet the card's monthly limit left, the count and the total read again, the per-account monthly record
 (ExchangeRecord) marked, one 确认; every one of these taps decided and confirmed on two frames that read the dialog
 whole with the card's name, limit, price and 静谧水滴 icon as on the card and the total equal to count x price. What
-follows the 确认 has never been seen: its frames are saved and the run stops by design (STOP_AFTER_CONFIRM), no later
-task starting. With the switch off nothing is opened.
+follows the 确认 (device 04:12:53): the 「恭喜获得」 layer, closed by one guarded tap on its blank space (after_confirm, as
+the weekly gifts close it), then the list with the card 已售罄 0/5: the record cleared, the scan goes on and the way back
+follows. Anything else after the 确认 keeps the record and stops, its frames saved, no later task starting. Upstream
+does not scroll for the crystals: a card not seen within MAX_GRID_SWIPES strokes is reported as not seen on this page
+(never as exchanged). With the switch off nothing is opened.
 """
 from __future__ import annotations
 
@@ -66,6 +69,9 @@ GRID = (300, 85, 860, 570)
 # upstream's SurgeOnlyItems (无敌碎星闪粉 is sold on both tabs: 200 静谧水滴, device 2026-12-10 03:48)
 SURGE_ONLY = re.compile("慢慢恢复花露|缓速花露|眩晕花露")
 LIMIT_TEXT = re.compile(r"^本月限购(\d+)/(\d+)$")
+# 「已售罄」 over a sold-out card (device 04:13:15: [380,191,67,26] over the name [370,242,85,25], the price
+# [374,282,88,25] greyed): its centre within LIMIT_DX of the name's, its top SOLD_DY above the name's top.
+SOLD_TEXT, SOLD_DY = "已售罄", (30, 80)
 DISCOUNT_TEXT = re.compile(r"^-(\d{1,2})%$")
 # Where a card's parts lie relative to its name's box (survey: name [370,242,85,26], limit [400,99,104,21], price
 # [376,280,86,27], badge [305,259,56,38]): the limit's centre within LIMIT_DX of the name's centre and its top
@@ -87,7 +93,9 @@ QUIET_EDGE_ROWS, QUIET_EDGE_MAX = (200, 230, 258), 158
 # x 1170-1215, y 110-590), GRID_STROKE px up over GRID_SWIPE_MS.
 GRID_SWIPE_X, GRID_SWIPE_YS, GRID_STROKE, GRID_SWIPE_MS = 1192, (560, 540, 520, 580), 230, 1000
 STRIP_HALF, STRIP_STD, STRIP_V, STRIP_TEXT_CLEAR = (12, 10), 8, 200, 12
-MAX_GRID_SWIPES = 14
+# Upstream does not scroll the list for the crystals (its LIST_ROI is the first screen): a few strokes (about two
+# screenfuls) at most; 14 strokes did not reach the list's end on 2026-12-10 03:48.
+MAX_GRID_SWIPES = 4
 MIN_PRICES = 2
 PRICE_MIN_H = 18  # a price's digits are 24-27 px tall on the survey frames; a cut 「1」 of a limit 14
 WAIT_S = 6.0
@@ -122,8 +130,6 @@ PENDING_NAME = "exchange_pending.json"
 PENDING_BROKEN = ("每月五抽兑换的安卓兑换记录（数据目录里的 config/android/accounts/<账号>/exchange_pending.json）读不出或"
                   "写不进去；为免重复兑换，没有点「确认」")
 SPEND_MARGIN_MINUTES = 10  # no 确认 within this of a game day's end (the record's month is the game day's)
-STOP_AFTER_CONFIRM = "点了一次「确认」（{name} {count} 个，共 {total} 静谧水滴）；之后的画面还没有拟合过，存下截图后照设计停下，" \
-                     "不再点别的；这一轮后面的任务也不再开始，请在游戏里看一下"
 
 
 def run(rt) -> bool:
@@ -190,13 +196,17 @@ class Card:
     limit: tuple | None  # (left, max) of 「本月限购 left/max」
     price: int | None
     quiet: bool  # the price's currency icon is 静谧水滴's
+    sold: bool = False  # 「已售罄」 read over the card
 
     @property
     def state(self) -> str:
-        if self.limit is None or self.price is None or not self.quiet or self.limit[1] != LIMIT_MAX \
-                or self.limit[0] > self.limit[1]:
+        """"sold_out": 「本月限购0/5」 with 「已售罄」 over the card (its price greyed, its icon not read as blue: device
+        04:13); "open": a limit left above 0, no 「已售罄」, the price read with 静谧水滴's icon; else "unknown"."""
+        if self.limit is None or self.limit[1] != LIMIT_MAX or self.limit[0] > self.limit[1]:
             return "unknown"
-        return "sold_out" if self.limit[0] == 0 else "open"
+        if self.limit[0] == 0 or self.sold:
+            return "sold_out" if self.limit[0] == 0 and self.sold else "unknown"
+        return "open" if self.price is not None and self.quiet else "unknown"
 
 
 def _squash(text) -> str:
@@ -260,8 +270,17 @@ def quiet_grid(frame, recognize) -> bool:
     rows = grid_rows(recognize)
     if rows is None or any(SURGE_ONLY.search(text) for text, _box in rows):
         return False
-    prices = [box for text, box in rows if re.fullmatch(r"\d{1,5}", text) and box[3] >= PRICE_MIN_H]
+    prices = [box for text, box in rows if re.fullmatch(r"\d{1,5}", text) and box[3] >= PRICE_MIN_H
+              and not under_sold(rows, box)]
     return len(prices) >= MIN_PRICES and all(icon_quiet(frame, box) for box in prices)
+
+
+def under_sold(rows, price) -> bool:
+    """``price`` belongs to a sold-out card: 「已售罄」 read above it (centre within LIMIT_DX, its top SOLD_DY plus the
+    name-to-price gap PRICE_DY above the price's top). Such a price is greyed (its icon no longer blue)."""
+    cx = price[0] + price[2] / 2
+    return any(text == SOLD_TEXT and abs(box[0] + box[2] / 2 - cx) <= LIMIT_DX
+               and SOLD_DY[0] + PRICE_DY[0] <= price[1] - box[1] <= SOLD_DY[1] + PRICE_DY[1] for text, box in rows)
 
 
 def resonance_selected(frame, recognize) -> bool:
@@ -324,12 +343,14 @@ def read_card(frame, rows, name, box) -> Card:
               and abs(other[0] + other[2] / 2 - cx) <= PRICE_DX and PRICE_DY[0] <= other[1] - box[1] <= PRICE_DY[1]]
     badges = [DISCOUNT_TEXT.match(text).group(1) for text, other in rows if DISCOUNT_TEXT.match(text)
               and BADGE_DX[0] <= other[0] - box[0] <= BADGE_DX[1] and BADGE_DY[0] <= other[1] - box[1] <= BADGE_DY[1]]
+    sold = any(text == SOLD_TEXT and abs(other[0] + other[2] / 2 - cx) <= LIMIT_DX
+               and SOLD_DY[0] <= box[1] - other[1] <= SOLD_DY[1] for text, other in rows)
     limit = (int(limits[0].group(1)), int(limits[0].group(2))) if len(limits) == 1 else None
     price, quiet = None, False
     if len(prices) == 1 and len(badges) <= 1:
         price = read_price(prices[0][0], badges[0] if badges else None)
         quiet = icon_quiet(frame, prices[0][1])
-    return Card(name, tuple(box), limit, price, quiet)
+    return Card(name, tuple(box), limit, price, quiet, sold)
 
 
 def read_cards(frame, recognize) -> dict | None:
@@ -357,7 +378,12 @@ def grid_diff(a, b) -> float:
     return float(np.abs(grid_grey(a) - grid_grey(b)).mean())
 
 
-def view(screen, frame, recognize) -> str:
+def view(screen, frame, recognize, layer_fades=False) -> str:
+    """``layer_fades``: a frame with part of the 「恭喜获得」 layer read is "pending" (the layer fading out)."""
+    if layer_fades:
+        from android import mailbox
+        if mailbox.layer_seen(recognize):
+            return "pending"
     if on_resonance(screen, frame, recognize):
         look = tab_look(frame, recognize)
         if look == "quiet":
@@ -368,7 +394,7 @@ def view(screen, frame, recognize) -> str:
     return "other"
 
 
-def wait_view(rt, what, want, source=(), seconds=WAIT_S):
+def wait_view(rt, what, want, source=(), seconds=WAIT_S, layer_fades=False):
     """Fresh frames until two in a row show ``want`` (a view or a tuple of views; the two the same) with the grid in the same place; views in ``source`` and
     "pending" ones are waited through until ``seconds`` (measured on the capture requests); anything else stops with
     its frame. ``(frame, recognize)``, or (None, None) when the run stopped."""
@@ -381,7 +407,7 @@ def wait_view(rt, what, want, source=(), seconds=WAIT_S):
         if requested - start >= seconds:
             raise shop.Stop(f"{what}之后画面没有停在预期的地方（超时）", [frame])
         if rt._frame_still_valid(frame):
-            seen = view(screen, frame, recognize)
+            seen = view(screen, frame, recognize, layer_fades)
             if seen in (want if isinstance(want, tuple) else (want,)):
                 if previous is not None and previous[1] == seen and grid_diff(previous[0], frame) < shop.UNCHANGED_DIFF:
                     return frame, recognize
@@ -474,11 +500,11 @@ def scan(rt, spend, told=None):
     """The two crystals as first read whole on settled frames of 静谧水滴兑换, by name; with ``spend``, the first card
     read open on the first screen, not recorded as sent this month, is exchanged (exchange: a stop by design after its
     确认, None). A card read but not whole on UNKNOWN_REREADS frames in a row stops; the list is swiped until both were
-    read, it stops moving twice or MAX_GRID_SWIPES were made (``cards["_bound"]`` then True)."""
+    read, it stops moving twice or MAX_GRID_SWIPES were made. ``cards["_exchanged"]``: the crystals exchanged here."""
     frame, recognize = wait_view(rt, "确认静谧水滴兑换", "quiet")
     if frame is None:
         return None
-    cards, swipes, unchanged, rereads = {}, 0, 0, 0
+    cards, swipes, unchanged, rereads, exchanged = {}, 0, 0, 0, set()
     while True:
         read = read_cards(frame, recognize)
         if read is None:
@@ -497,16 +523,23 @@ def scan(rt, spend, told=None):
         rereads = 0
         cards.update(fresh)
         if spend and swipes == 0:
+            done = None
             for name in ITEMS:
-                if name in cards and cards[name].state == "open":
+                if name in cards and cards[name].state == "open" and name not in exchanged:
+                    exchanged.add(name)
                     if ExchangeRecord(data_root(), bound_account(rt, told)).sent_this_month(name):
                         rt.log(f"{TASK}：这个月已经点过一次「{name}」的「确认」（之后的画面没有确认过），为免重复，这次没有再兑换。")
                         continue
-                    return exchange(rt, told, cards[name])
-        if len(cards) == len(ITEMS):
-            return cards
-        if swipes >= MAX_GRID_SWIPES or unchanged >= 2:
-            cards["_bound"] = unchanged < 2  # the bound, not the list's end
+                    done = exchange(rt, told, cards[name])
+                    if done is None:
+                        return None
+                    frame, recognize, cards[name] = done
+                    cards.setdefault("_exchanged", []).append(name)
+                    break
+            if done is not None:
+                continue
+        if all(name in cards for name in ITEMS) or swipes >= MAX_GRID_SWIPES or unchanged >= 2:
+            cards["_spend"] = spend
             return cards
         swiped = grid_swipe(rt, frame, recognize, swipes + 1)
         if swiped is None:
@@ -780,20 +813,85 @@ def exchange(rt, told, card):
         if before is None or after != before:
             end_run(rt)
         return None
+    landed = False
     try:
-        frames = []
-        rt.pause(AFTER_CONFIRM_S)
-        for index in range(SURVEY_FRAMES):
-            if index:
-                rt.pause(SURVEY_GAP_S)
-            shot = shop.frame_now(rt)
-            if shot is not None:
-                frames.append(shot)
-        stopped(rt, STOP_AFTER_CONFIRM.format(name=card.name, count=left, total=left * card.price), frames,
-                detail=f"{card.name}：限购 {card.limit}，价格 {card.price}，数量 {left}")
+        if rt.stopped:
+            return None
+        after = after_confirm(rt, told, card, left)
+        if after is None or rt.stopped:
+            return None
+        frame, recognize, now_card = after
+        record.clear(card.name, when=lambda: not shop.is_stopped(rt) and shop.bound(rt, told))
+        landed = True
+        rt.log(f"{TASK}：用 {left * card.price} 静谧水滴兑换了 {left} 个「{card.name}」（点了一次「确认」，关掉了「恭喜获得」，"
+               f"回到列表看到它{'已售罄' if now_card.state == 'sold_out' else f'还剩 {now_card.limit[0]} 个'}）。")
+        return frame, recognize, now_card
     finally:
-        end_run(rt)
+        if not landed:
+            end_run(rt)
+
+
+def after_confirm(rt, told, card, count):
+    """What follows the 确认 (device 2026-12-10 04:12:53): the 「恭喜获得」 layer over the shop, closed by one guarded tap
+    on its blank space as the weekly gifts close it (mailbox.is_claim_layer with nothing read around redeem.DISMISS_POINT
+    and the account still told, on both tap frames; the point plain, no input strip); then 静谧水滴兑换 settled again with
+    the card read sold out (「已售罄」, 0/5) or with fewer left than before. ``(frame, recognize, card now)``; anything
+    else stops with its frames saved (the record kept, the run ended by the caller); None when the run stopped."""
+    from android import mailbox, redeem
+    what = f"兑换「{card.name}」"
+    start = time.monotonic()
+    while not rt.stopped:  # the layer, or the list back without one
+        requested = time.monotonic()
+        screen, frame, recognize = pages.screen_now(rt)
+        if frame is None:
+            return None
+        if requested - start >= shop.AFTER_LAYER_WAIT + AFTER_CONFIRM_S:
+            keep_after(rt, what, frame)
+            return None
+        if rt._frame_still_valid(frame):
+            if mailbox.is_claim_layer(screen, recognize):
+                break
+            if view(screen, frame, recognize) == "quiet":
+                break
+        rt.pause(.3)
+    if rt.stopped:
+        return None
+    if mailbox.is_claim_layer(screen, recognize):
+        def accept(screen_, recognize_):
+            return mailbox.is_claim_layer(screen_, recognize_) and mailbox.blank_at_point(recognize_) \
+                and shop.bound(rt, told)
+
+        def dismiss():
+            return pages.tap_on_layer(rt, f"{what}后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+                                      verify=lambda frame_: not redeem.strip_open(frame_) and mailbox.point_plain(frame_))
+        try:
+            if not pages.until_settled(rt, dismiss, lambda screen_, frame_, recognize_: (
+                    shop.partial_layer(screen_, recognize_) and shop.bound(rt, told)), shop.UNREAD_WAIT):
+                return None
+        except pages.FrameMismatch as error:
+            keep_after(rt, what, error.frame, str(error))
+            return None
+    for _attempt in range(shop.UNKNOWN_REREADS + 1):
+        frame, recognize = wait_view(rt, f"{what}后关掉奖励层", "quiet", source=("pending",),
+                                     seconds=shop.AFTER_LAYER_WAIT, layer_fades=True)
+        if frame is None:
+            return None
+        read = read_cards(frame, recognize)
+        now_card = None if read is None else read.get(card.name)
+        if now_card is None or now_card.state == "unknown":
+            continue
+        if now_card.state == "sold_out" or (now_card.limit[0] < card.limit[0]):
+            return frame, recognize, now_card
+        break
+    keep_after(rt, what, frame, "回到列表后这张卡既没有已售罄、剩下的也没有变少")
     return None
+
+
+def keep_after(rt, what, frame, why="之后出现的画面没有认出来"):
+    """Stop after the 确认 went out: the frame saved first, the record kept (it only refuses), the run ended by the
+    caller."""
+    stopped(rt, f"{what}点了一次「确认」之后：{why}；兑换记录留着（这个月不会再点这一张），存下截图后停下，不再点别的；"
+                "这一轮后面的任务也不再开始，请在游戏里看一下", [frame] if frame is not None else [])
 
 
 def end_run(rt) -> None:
@@ -820,9 +918,11 @@ def report(rt, cards) -> None:
     for name in ITEMS:
         card = cards.get(name)
         if card is None:
-            where = f"列表滑了 {MAX_GRID_SWIPES} 次还没到底" if cards.get("_bound") else "列表滑到底也没有"
-            rt.log(f"{TASK}：静谧水滴兑换里没有看到「{name}」（{where}）。")
+            rt.log(f"{TASK}：这一页没有看到「{name}」，没有兑换。")
+        elif name in cards.get("_exchanged", ()):
+            continue
         else:
             left = "本月已兑换完" if card.state == "sold_out" else f"本月还能兑换 {card.limit[0]} 个"
-            rt.log(f"{TASK}：「{name}」{left}（本月限购 {card.limit[0]}/{card.limit[1]}），每个 {card.price} 静谧水滴；"
-                   "没有兑换（开关关着）。")
+            why = "开关关着" if not cards.get("_spend") else "这次没有兑换"
+            rt.log(f"{TASK}：「{name}」{left}（本月限购 {card.limit[0]}/{card.limit[1]}）" +
+                   (f"，每个 {card.price} 静谧水滴；没有兑换（{why}）。" if card.state == "open" else "。"))
