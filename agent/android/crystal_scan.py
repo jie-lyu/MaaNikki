@@ -61,6 +61,11 @@ the map left; opened again and its first frame located: does the map keep the dr
 maximum again (Teleport.zoom) and the map left. Nothing on the map is tapped but "−", "+" and the back arrow; the drag
 is the only other map input.
 
+scan=leave (walking lead 50): a scan stopped on the map page leaves it open (the next start refuses there); this closes
+it: only when a fresh frame is the map page itself (titled exactly 地图, its zoom bar, nothing over it), one tap on its
+back arrow (Teleport.leave: decided and confirmed, guarded; the open world after it checked); anything else stops
+with nothing tapped.
+
 The chosen route's floats are checked as the walker would (android.move.float_plan); a refusal is reported (nothing of
 the route runs in this mode anyway). The map is left by its back arrow. Nothing on the map is tapped but "+" and the
 back arrow; the drags are the only other map input.
@@ -74,7 +79,7 @@ import time
 
 SCAN_S = 20.0
 SCAN_INTERVAL_S = 0.6
-MODES = ("card", "bell", "choose", "zoom", "view")
+MODES = ("card", "bell", "choose", "zoom", "view", "leave")
 ZOOM_FRAMES = 3  # scan=zoom: frames kept at each zoom level (the scale fitted offline on them)
 ZOOM_OUT_TAPS = 2  # scan=zoom: "−" taps from the maximum (星海's three levels: the map survey 2026-11-26)
 DRAGS_PER_BELL = 2
@@ -471,6 +476,19 @@ class Scan:
                           f"({again.x:.0f}, {again.y:.0f})，相差 {moved:.0f} 地图单位；已放回最大并返回大世界。")
         return not stopping(self.rt)
 
+    def leave_map(self) -> bool:
+        """scan=leave (see the module docstring)."""
+        from android.teleport import Stop, stopping
+        look = self.run.map.capture()
+        if look is None:
+            return False
+        if look.state != "map":
+            raise Stop("画面不是地图页面，scan=leave 什么都没有点", [look.frame])
+        if self.run.map.leave(map_unknown_ok=True) is None:
+            return False
+        self.note("left")
+        return not stopping(self.rt)
+
     # -- scan=choose: the whole route choice --
 
     def choose(self) -> bool:
@@ -724,7 +742,7 @@ def run(rt, mode) -> bool:
     from android.teleport import Stop, say
     from navigation.models import NavigationError
     if mode not in MODES:
-        rt.log("结晶标记测量：参数 scan 只能是 card、bell、choose、zoom 或 view，没有执行。")
+        rt.log("结晶标记测量：参数 scan 只能是 card、bell、choose、zoom、view 或 leave，没有执行。")
         return False
     try:
         scan = Scan(rt, android_output_dir("android_scan", datetime.now().strftime("%Y%m%d-%H%M%S")))
@@ -732,6 +750,9 @@ def run(rt, mode) -> bool:
         if mode == "choose":
             say(rt, "结晶选路（开发用，不走路线）：在无界枢纽按铃后打开地图认结晶标记、选路线，报告选到的路线和距离，然后返回大世界。")
             return bool(scan.choose()) and not rt.stopped
+        if mode == "leave":
+            say(rt, "关闭地图（开发用）：画面是地图页面时点左上角的返回箭头回到大世界，别的画面什么都不点。")
+            return bool(scan.leave_map()) and not rt.stopped
         if mode == "view":
             say(rt, "读结晶标记的视图（开发用，不按铃）：打开星海地图缩到最小、往路线中间拖一次，关图再打开看视图是否保留，"
                     "然后放回最大、返回大世界。")

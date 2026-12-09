@@ -248,6 +248,23 @@ class ScanTests(unittest.TestCase):
         scan.assert_called_once_with(rt, "card")
 
 
+class LeaveTests(unittest.TestCase):
+    def test_leave_taps_the_back_arrow_only_on_the_map_page(self):
+        for state, taps in (("map", ["look", "leave"]), ("hud", ["look"]), ("menu", ["look"]), ("panel", ["look"]),
+                            ("other", ["look"])):
+            with self.subTest(state=state):
+                log = []
+                run = FakeRun(log, start=state)
+                rt = SimpleNamespace(stopped=False, pause=lambda seconds: True, log=lambda *a, **k: None)
+                scan = crystal_scan.Scan(rt, Path(tempfile.mkdtemp()), run=run)
+                try:
+                    result = scan.leave_map()
+                except Stop as error:
+                    result = error
+                self.assertEqual(log, taps)
+                self.assertEqual(result is True, state == "map")
+
+
 class ViewMap(FakeMap):
     """FakeMap with poses, a residual and the two-frame send (scan=view, prepare_view)."""
 

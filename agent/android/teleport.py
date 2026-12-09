@@ -282,7 +282,11 @@ class WorldMap:
                 left = top = 0
                 crop = self.image
             else:
-                pad = 340  # wider than any patch at the zooms used (LOCATE_ROI x MAX_ZOOM_SCALE: 326 x 163)
+                # wider than any patch and its search window at the zooms used: LOCATE_ROI reaches 390 px left of
+                # the screen centre, plus DRAG_TOLERANCE, at the lowest level's scale 1.056 (crystal_markers
+                # SCAN_SCALE): 454 world px (340 before: at that scale locate_near by the map's western edge scored -1,
+                # device 12-10 03:00)
+                pad = 480
                 left, top = max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad)
                 crop = self.image[top:int(ys.max()) + pad + 1, left:int(xs.max()) + pad + 1]
             world = crop.astype(np.float32)

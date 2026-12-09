@@ -45,6 +45,7 @@ import numpy as np
 PLACES = {"map_title.png": (0, 0), "map_card_xinghai.jpg": (985, 75), "map_card_region.jpg": (985, 75),
           "map_zoom_default.jpg": (20, 640), "map_zoom_max.jpg": (20, 640), "map_terrain_max.jpg": (250, 110),
           "map_terrain_max_30.jpg": (250, 110), "map_terrain_hub_30.jpg": (250, 110), "map_terrain_edge_30.jpg": (250, 110),
+          "map_terrain_min_30.jpg": (250, 110),
           "map_menu_expanded.jpg": (800, 0), "map_menu_collapsed.jpg": (800, 0), "map_panel.jpg": (100, 466),
           "hud_bell_purple.png": (576, 572), "hud_bell_waves.png": (576, 572)}
 FRAMES = {
@@ -176,6 +177,20 @@ class LookTests(unittest.TestCase):
         # a drag plan with both ends on blank terrain (the world map's no-data area is never blank)
         plan = teleport.plan_drag(WORLD.residual(frame, pose), hub)
         self.assertIsNotNone(plan)
+
+    def test_the_lowest_zoom_level_is_located_at_its_scale_and_followed_by_the_western_edge(self):
+        # walking lead 50, 12-10 02:46 (scan=zoom): the lowest level (zoom bar to x 148) at the hub; the map's western
+        # edge holds the view at (875.8, 1018.0). At 03:00 locate_near scored -1 there (its window passed the terrain
+        # box's 340 px pad) and the scan's drag was refused; the pad is 480 now.
+        from android import crystal_markers as cm
+        frame = compose(FIXTURES, ("map_terrain_min_30.jpg",))
+        pose = WORLD.locate(frame, cm.SCAN_SCALE)
+        self.assertTrue(pose.trusted, pose)
+        self.assertLess(abs(pose.x - 875.8) + abs(pose.y - 1018.0), 4)
+        self.assertGreater(pose.score, WORLD.locate(frame, teleport.MAX_ZOOM_SCALE).score)
+        near = WORLD.locate_near(frame, pose, teleport.DRAG_TOLERANCE * pose.scale)
+        self.assertGreaterEqual(near.score, pose.prior_min)
+        self.assertIsNotNone(teleport.Teleport(Mock(), WORLD).view_of(frame, pose))
 
     def test_an_edge_pose_needs_its_own_floors_and_the_place_left_out(self):
         edge = Pose(0, 0, 0.6, 0.4, edge=True)
