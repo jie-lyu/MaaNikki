@@ -408,6 +408,9 @@ class SeaWorld(FakeWorld):
 
 
 def stub_classify(screen, recognize, frame=None):
+    if screen.kind == "unknown" and screen.reason in move.NOTICE_SCREENS \
+            and str(getattr(frame, "where", "")).startswith("notice"):
+        return move.Verdict(move.NOTICE, move.NOTICE_REASON)
     if screen.reason == "prompt":
         return move.Verdict("other", "大世界以外的文字（可能是提示、横幅、任务或交互按钮）")
     if screen.reason == "misread":  # a permanent-HUD block read otherwise (one OCR flicker)
@@ -519,6 +522,17 @@ class Game:
             # (world text under the 2026-12-07 rule: stub_classify gives the HUD with it in Verdict.world)
             return Screen("hud", {"duck": [30, 18, 54, 54]}, reason="banner"), frame, \
                 lambda node, override=None: result if node == move.SCREEN_TEXT else MISS
+        if where in ("notice dim", "notice glow"):  # 3.0's 星忆晶树 toast over the arrival (12-10 03:23, 02:45)
+            dim = where == "notice dim"
+            toast = Row("星忆晶树暂无可凝结的星光结晶", [444, 111, 356, 30])
+            words = SimpleNamespace(hit=True, box=toast.box, best_result=toast, filtered_results=[toast],
+                                    all_results=[toast, Row("交互", [800, 330, 50, 25])])
+
+            def noticed(node, override=None):
+                if node == move.SCREEN_TEXT:
+                    return words
+                return hit([30, 18, 54, 54]) if dim and node == actions.HUD_DUCK else MISS
+            return Screen("unknown", reason=move.NOTICE_SCREENS[0 if dim else 1]), frame, noticed
         if where == "short":
             return Screen("hud", {"duck": [30, 18, 54, 54]}, reason="short"), frame, lambda node, override=None: MISS
         if where in ("hud", "prompt", "tracker prompt", "misread", "text", "transition"):
@@ -937,6 +951,44 @@ class ZoomOutTests(unittest.TestCase):
 
 
 class TeleportFlowTests(unittest.TestCase):
+    def test_the_arrival_waits_through_the_tree_toast_with_the_hud_dimmed(self):
+        # risk 505: 12-10 03:23 the arrival at 无界枢纽 showed the toast with the duck dimmed (state "other"), 02:45 with
+        # nothing else recognised and an NPC's 「交互」 (state "transition", its text read as a prompt): both stopped
+        for kind in ("notice dim", "notice glow"):
+            with self.subTest(kind=kind):
+                game = Game(zoom="max", view=(1394.5, 1010.4), after_teleport=("loading", kind, kind, "hud"))
+                result, _rt, error = transport(game)
+                self.assertIsNone(error)
+                self.assertEqual(result, (MAIN["x"], MAIN["y"]))
+        for kind in ("notice dim", "notice glow"):  # it never goes: the notice's own stop, not the unknown wait's
+            with self.subTest(never=kind):
+                game = Game(zoom="max", view=(1394.5, 1010.4), after_teleport=("loading", kind))
+                _result, _rt, error = transport(game)
+                self.assertIsInstance(error, Stop)
+                self.assertIn(move.NOTICE_STOP, str(error))
+        game = Game(zoom="max", view=(1394.5, 1010.4), after_teleport=("loading", "other"))  # anything else stops
+        _result, _rt, error = transport(game)
+        self.assertIsInstance(error, Stop)
+        self.assertNotIn(move.NOTICE_STOP, str(error))
+
+    def test_the_tree_toasts_wait_restarts_on_each_run_of_notice_frames(self):
+        # risk 505: a notice ended by another frame, or one before an earlier arrival, never counts toward a later one
+        game = Game(zoom="max", view=(1394.5, 1010.4))
+        rt = scripted_rt(game)
+        with patched(game), patch("android.move.NOTICE_WAIT_S", 6.0):
+            tp = teleporter(rt)
+            game.where, game.queue = "hud", ["notice dim"] * 6 + ["loading"] + ["notice dim"] * 6 + ["hud"]
+            self.assertIsNotNone(tp.await_hud("到达", 60))
+            game.queue = ["notice dim", "hud"]
+            self.assertIsNotNone(tp.await_hud("到达", 60))
+            for _ in range(80):  # 20 s pass between the two arrivals
+                time.monotonic()
+            game.queue = ["notice dim", "hud"]
+            self.assertIsNotNone(tp.await_hud("到达", 60))
+            game.queue = ["notice dim"] * 40
+            with self.assertRaises(Stop):
+                tp.await_hud("到达", 60)
+
     def test_from_the_hud_on_starsea(self):
         game = Game()
         result, rt, error = transport(game)

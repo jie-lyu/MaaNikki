@@ -1500,7 +1500,7 @@ class Teleport:
         popup, another page or panel, a HUD the walker refuses, and text that reads as a prompt (a NARRATION_DENY
         word or an overlay glyph) on a frame with nothing recognised. Returns that HUD Look; None when stopped."""
         start, unknown_since = time.monotonic(), None
-        self._transition = None
+        self._transition = self._notice = None
         while not self.rt.stopped:
             look = self.capture()
             if look is None:
@@ -1508,7 +1508,9 @@ class Teleport:
             elapsed = time.monotonic() - start
             if look.state != "hud":
                 self._transition = None  # a transition row ends on any other frame
-            if look.state == "hud":  # a place-name banner is world text (Codex p7-float-u4-r1 finding 8)
+            if look.state in ("other", "transition") and self.arrival_notice(look, what):
+                pass  # the 星忆晶树's toast over the arrival, the HUD dimmed by its glow (risk 505): waited through
+            elif look.state == "hud":  # a place-name banner is world text (Codex p7-float-u4-r1 finding 8)
                 if self.hud_verdict(look, what, bar=False) == "ok":
                     return look
             elif look.state in ("map", "panel") and destination is not None and elapsed <= MAP_LINGER:
@@ -1537,6 +1539,23 @@ class Teleport:
                 raise Stop(f"{what} {seconds} 秒内没有回到干净的大世界", [look.frame])
             self.rt.pause(STEP)
         return None
+
+    def arrival_notice(self, look, what) -> bool:
+        """``look`` (not the HUD by map_state) is the 星忆晶树's toast by the walker's own rule (move.classify: the
+        open world not seen for one of move.NOTICE_SCREENS' reasons, the toast exactly in its place): True, to be
+        waited through on the same bound as hud_verdict's (move.NOTICE_WAIT_S from its first frame in a row, then
+        Stop). On the device (2026-12-10 03:23, risk 505) the arrival at 无界枢纽 showed the toast with the HUD's duck
+        dimmed by its glow: read_screen saw no open world, so hud_verdict's wait never ran and the arrival stopped."""
+        from android.move import NOTICE, NOTICE_STOP, NOTICE_WAIT_S, classify
+        if classify(look.screen, look.recognize, look.frame).kind != NOTICE:
+            self._notice = None
+            return False
+        since = getattr(self, "_notice", None)
+        since = look.at if since is None else since
+        self._notice = since
+        if look.at - since >= NOTICE_WAIT_S:
+            raise Stop(f"{what}{NOTICE_STOP}", [look.frame])
+        return True
 
     # -- the whole teleport --
 
