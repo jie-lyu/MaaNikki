@@ -63,6 +63,14 @@
     "next": [],
     "on_error": []
   },
+  "MaaNikki_Android_Crown": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.crown",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
   "MaaNikki_Android_Check": {
     "recognition": "DirectHit",
     "action": "Custom",

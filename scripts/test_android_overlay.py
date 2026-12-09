@@ -26,7 +26,8 @@ import interface as android_interface  # noqa: E402
 ANDROID = "nikki_android"
 PUBLIC_ENTRIES = {"MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikki_Android_MonthlyPass",
                   "MaaNikki_Android_Zhaoxi", "MaaNikki_Android_Xinghai", "MaaNikki_Android_RedeemCodes",
-                  "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts", "MaaNikki_Android_Realm"}
+                  "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts", "MaaNikki_Android_Realm",
+                  "MaaNikki_Android_Crown"}
 
 
 def android_layer_present(test) -> bool:
@@ -71,7 +72,7 @@ class InterfaceTests(unittest.TestCase):
         repository = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
         self.assertEqual(result["agent"], repository["agent"])  # upstream's agent command, unchanged
         tasks = [task for task in result["task"] if task["entry"] in PUBLIC_ENTRIES]
-        self.assertEqual(len(tasks), 9)
+        self.assertEqual(len(tasks), 10)
         for task in tasks:
             with self.subTest(task=task["name"]):
                 self.assertEqual(task["controller"], [ANDROID])
@@ -119,7 +120,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertTrue(android[0]["description"].startswith("仅用于安卓模拟器（ADB）实例"))
         names = [item["name"] for item in android[0]["task"]]
         self.assertEqual(names, ["android_dig", "android_realm", "android_zhaoxi", "android_xinghai", "android_monthly_pass",
-                                 "android_mailbox", "android_redeem_codes", "android_weekly_free_gifts"])
+                                 "android_mailbox", "android_redeem_codes", "android_weekly_free_gifts", "android_crown"])
         for item in android[0]["task"]:
             self.assertEqual(tasks[item["name"]]["controller"], [ANDROID])
             self.assertNotIn("option", item)  # every switch keeps its default (off)
@@ -178,7 +179,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertGreater(sum(not task.get("controller") for task in upstream), 0)  # what the synthesis restricts
         android_tasks = [task for task in result["task"] if offered(task, ANDROID)]
         self.assertEqual({task["entry"] for task in android_tasks}, PUBLIC_ENTRIES)
-        self.assertEqual(len(android_tasks), 9)
+        self.assertEqual(len(android_tasks), 10)
         for task in result["task"]:
             with self.subTest(task=task["name"]):
                 self.assertIn("controller", task)

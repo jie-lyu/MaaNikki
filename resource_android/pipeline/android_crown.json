@@ -33,17 +33,6 @@
     "threshold": 0.9,
     "action": "DoNothing"
   },
-  "MaaNikki_Android_CrownAwardEntry": {
-    "recognition": "OCR",
-    "roi": [
-      20,
-      480,
-      220,
-      170
-    ],
-    "expected": "^赛事嘉奖$",
-    "action": "DoNothing"
-  },
   "MaaNikki_Android_CrownAwardIcon": {
     "recognition": "TemplateMatch",
     "template": "android/crown_award_icon.png",

@@ -51,7 +51,7 @@ mod framework_frames;
 
 /// The nine public Android entries (resource_android/pipeline/android_entries.json; scripts/android/runner.py
 /// PUBLIC_ENTRIES). The client accepts these and nothing else: the runner's dev-only entries never.
-pub const PUBLIC_ENTRIES: [&str; 9] = [
+pub const PUBLIC_ENTRIES: [&str; 10] = [
     "MaaNikki_Android_Check",
     "MaaNikki_Android_Mailbox",
     "MaaNikki_Android_MonthlyPass",
@@ -61,6 +61,7 @@ pub const PUBLIC_ENTRIES: [&str; 9] = [
     "MaaNikki_Android_Dig",
     "MaaNikki_Android_WeeklyFreeGifts",
     "MaaNikki_Android_Realm",
+    "MaaNikki_Android_Crown",
 ];
 
 /// The controller a run must have been submitted with (PI_CONTROLLER; build/android/interface-overlay.json).
