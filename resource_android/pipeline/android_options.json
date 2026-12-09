@@ -19,5 +19,19 @@
     "enabled": false,
     "next": [],
     "on_error": []
+  },
+  "MaaNikki_Android_ZhaoxiPhoto": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_XinghaiPhoto": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
   }
 }

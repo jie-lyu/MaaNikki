@@ -5,9 +5,9 @@ flags (client/src-tauri/src/commands/android_run.rs OPTION_NODES); the runner po
 the synthesised interface.
 
 Every switch is on only when the node's data says ``enabled`` is exactly True: a missing node, data that cannot be read
-or any other value is off. The spending switches guard a step that spends or commits something on the game account, so
-off is their safe side; REALM_LEVEL_FUMING picks the 幻境 level, and off is the maintainer's default (the list's last
-level).
+or any other value is off. The spending switches (and the photo switches, which save a photo) guard a step that
+spends or commits something on the game account, so off is their safe side; REALM_LEVEL_FUMING picks the 幻境 level,
+and off is the maintainer's default (the list's last level).
 """
 from __future__ import annotations
 
@@ -15,7 +15,11 @@ DIG_REPEAT = "MaaNikki_Android_DigRepeat"  # 美鸭梨挖掘: 再次挖掘 inste
 REALM_SPEND = "MaaNikki_Android_RealmSpend"  # 幻境: Max and 注入活跃能量 in the 试炼奖励 dialog instead of 取消
 # 幻境: the level 「福鸣之井试炼」 instead of the level list's last entry (the default, the maintainer's wish 12-10)
 REALM_LEVEL_FUMING = "MaaNikki_Android_RealmLevelFuming"
-SWITCHES = (DIG_REPEAT, REALM_SPEND, REALM_LEVEL_FUMING)
+# 朝夕心愿 / 星海拾光: today's one photo before the rewards (android.photo; a photo saved to the album, never deleted)
+ZHAOXI_PHOTO = "MaaNikki_Android_ZhaoxiPhoto"
+XINGHAI_PHOTO = "MaaNikki_Android_XinghaiPhoto"
+DAILY_PHOTO = {"zhaoxi": ZHAOXI_PHOTO, "xinghai": XINGHAI_PHOTO}
+SWITCHES = (DIG_REPEAT, REALM_SPEND, REALM_LEVEL_FUMING, ZHAOXI_PHOTO, XINGHAI_PHOTO)
 
 
 def switch_on(rt, node: str) -> bool:

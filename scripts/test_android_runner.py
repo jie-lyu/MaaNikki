@@ -114,8 +114,10 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(runner.RunnerError):
             runner.task_override(single, "E", {"Pages": "A,B"})  # one case only
         switches = {"MaaNikki_Android_Dig": ["MaaNikki_Android_DigRepeat"],
-                    "MaaNikki_Android_Realm": ["MaaNikki_Android_RealmSpend", "MaaNikki_Android_RealmLevelFuming"]}
-        for entry in runner.PUBLIC_ENTRIES:  # only the dig and the realm have options of their own, each node off by default
+                    "MaaNikki_Android_Realm": ["MaaNikki_Android_RealmSpend", "MaaNikki_Android_RealmLevelFuming"],
+                    "MaaNikki_Android_Zhaoxi": ["MaaNikki_Android_ZhaoxiPhoto"],
+                    "MaaNikki_Android_Xinghai": ["MaaNikki_Android_XinghaiPhoto"]}
+        for entry in runner.PUBLIC_ENTRIES:  # the dig, the realm and the two daily tasks have options, each off by default
             expected = [{node: {"enabled": False}} for node in switches.get(entry, [])]
             self.assertEqual(runner.task_override(self.interface, entry, {}), expected)
         self.assertEqual(runner.task_override(self.interface, "MaaNikki_Android_Dig", {"AndroidDigRepeat": "Yes"}),
@@ -126,6 +128,9 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.task_override(self.interface, "MaaNikki_Android_Realm", {"AndroidRealmLevel": "Fuming"}),
                          [{"MaaNikki_Android_RealmSpend": {"enabled": False}},
                           {"MaaNikki_Android_RealmLevelFuming": {"enabled": True}}])
+        for entry, option, node in (("MaaNikki_Android_Zhaoxi", "AndroidZhaoxiPhoto", "MaaNikki_Android_ZhaoxiPhoto"),
+                                    ("MaaNikki_Android_Xinghai", "AndroidXinghaiPhoto", "MaaNikki_Android_XinghaiPhoto")):
+            self.assertEqual(runner.task_override(self.interface, entry, {option: "Yes"}), [{node: {"enabled": True}}])
         with self.assertRaises(runner.RunnerError):  # a desktop task is limited to the desktop controllers
             runner.task_override(self.interface, "MaaNikki_MonthlyPass", {})
 

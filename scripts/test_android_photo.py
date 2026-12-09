@@ -1,0 +1,338 @@
+"""Android 拍照 for 朝夕心愿 / 星海拾光 (agent/android/photo.py): python scripts/test_android_photo.py"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # Windows CI's maa package has no bin of its own
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import numpy as np  # noqa: E402
+
+from android import actions, daily, options, pages, photo  # noqa: E402
+from android.actions import Screen  # noqa: E402
+from android.claim_records import RecordError  # noqa: E402
+
+KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
+CAMERA = Screen("page", {"back": [37, 22, 40, 40]}, title=photo.TITLE)
+HUD = Screen("hud", {"duck": [24, 12, 66, 66]})
+
+
+def frame(disk=(215, 222, 226), background=(90, 70, 60)):
+    """A 1280x720 BGR frame with the shutter's flat disk (radius 38) at its place over ``background``."""
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[:] = background
+    yy, xx = np.mgrid[0:720, 0:1280]
+    image[np.hypot(xx - photo.SHUTTER_CENTRE[0], yy - photo.SHUTTER_CENTRE[1]) <= 38] = disk
+    return image
+
+
+def result(hit, box=None, rows=()):
+    rows = [SimpleNamespace(text=text, box=list(b)) for text, b in rows]
+    return SimpleNamespace(hit=hit, box=box, best_result=rows[0] if rows else None, filtered_results=rows)
+
+
+def recognizer(*, shutter=(1167, 337, 52, 52), forbidden=False, text=(), missing=()):
+    """Node answers for a camera frame: the shutter's ColorMatch box (None: no hit), the shared FORBIDDEN read, OCR
+    blocks over the shutter; ``missing``: nodes whose recognition could not run."""
+    def recognize(node, override=None, image=None):
+        if node in missing:
+            return None
+        if node == photo.SHUTTER:
+            return result(shutter is not None, list(shutter) if shutter else None)
+        if node == pages.FORBIDDEN:
+            return result(forbidden, [600, 300, 60, 30] if forbidden else None)
+        if node == actions.EXPOSED_TEXT:
+            assert override == {"roi": list(photo.SHUTTER_CLEAR)}
+            return result(bool(text), None, text)
+        raise AssertionError(node)
+    return recognize
+
+
+class ShutterTests(unittest.TestCase):
+    def test_the_flat_disk_is_lit(self):
+        self.assertTrue(photo.shutter_lit(frame()))
+        self.assertTrue(photo.shutter_lit(frame(disk=(213, 220, 223))))  # the device's second look
+        self.assertTrue(photo.shutter_lit(frame(disk=(215, 227, 233))))  # and its first
+
+    def test_a_dimmed_covered_or_uneven_disk_is_not(self):
+        self.assertFalse(photo.shutter_lit(frame(disk=(150, 155, 158))))  # a dialog's dimming
+        crossed = frame()
+        crossed[355:371, 1150:1240] = (40, 40, 40)  # a bar across it
+        self.assertFalse(photo.shutter_lit(crossed))
+        speckled = frame()
+        speckled[340:390:6, 1170:1220:6] = (60, 60, 60)  # text-like strokes
+        self.assertFalse(photo.shutter_lit(speckled))
+        self.assertFalse(photo.shutter_lit(frame(disk=(90, 70, 60))))  # no disk
+        self.assertFalse(photo.shutter_lit(None))
+        self.assertFalse(photo.shutter_lit(np.zeros((360, 640, 3), np.uint8)))
+
+    def test_text_over_the_shutter(self):
+        self.assertIsNone(photo.text_over_shutter(recognizer()))
+        self.assertIsNone(photo.text_over_shutter(recognizer(text=[("O", (1180, 350, 20, 20))])))  # the disk's art
+        self.assertEqual(photo.text_over_shutter(recognizer(text=[("确", (1180, 350, 20, 20))])), "text")
+        self.assertEqual(photo.text_over_shutter(recognizer(text=[("OK", (1180, 350, 20, 20))])), "text")
+        self.assertEqual(photo.text_over_shutter(recognizer(missing={actions.EXPOSED_TEXT})), "check")
+
+
+class ReadyTests(unittest.TestCase):
+    def test_the_camera_page_with_the_whole_state_is_ready(self):
+        self.assertTrue(photo.ready(CAMERA, frame(), recognizer()))
+
+    def test_anything_missing_is_not_ready(self):
+        cases = {
+            "the HUD": (HUD, frame(), recognizer()),
+            "another page": (Screen("page", {}, title="大喵相机设置"), frame(), recognizer()),
+            "no screen": (None, frame(), recognizer()),
+            "the disk dimmed": (CAMERA, frame(disk=(150, 155, 158)), recognizer()),
+            "no shutter match": (CAMERA, frame(), recognizer(shutter=None)),
+            "the match elsewhere": (CAMERA, frame(), recognizer(shutter=(1120, 337, 52, 52))),
+            "the match unread": (CAMERA, frame(), recognizer(missing={photo.SHUTTER})),
+            "a forbidden word": (CAMERA, frame(), recognizer(forbidden=True)),
+            "the forbidden read failed": (CAMERA, frame(), recognizer(missing={pages.FORBIDDEN})),
+            "text over the shutter": (CAMERA, frame(), recognizer(text=[("确认", (1170, 350, 40, 20))])),
+            "the text read failed": (CAMERA, frame(), recognizer(missing={actions.EXPOSED_TEXT})),
+        }
+        for name, (screen, image, recognize) in cases.items():
+            with self.subTest(name):
+                self.assertFalse(photo.ready(screen, image, recognize))
+
+    def test_accept_reads_the_screen_again(self):
+        with patch.object(actions, "read_screen", return_value=CAMERA) as read:
+            self.assertTrue(photo.accept(frame(), recognizer()))
+        read.assert_called_once()
+        with patch.object(actions, "read_screen", return_value=HUD):
+            self.assertFalse(photo.accept(frame(), recognizer()))
+
+
+class Binding:
+    def __init__(self, valid=True):
+        self.key, self.valid_ = KEY, valid
+
+    def valid(self, _rt):
+        return self.valid_
+
+
+class TakeTests(unittest.TestCase):
+    """photo.take with the pages helpers replaced: what is opened, tapped, recorded and ended."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.sent = 0
+        self.taps = []
+        self.ended = Mock()
+        patcher = patch.object(photo, "end_run", self.ended)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @property
+    def record_file(self):
+        from android.account import record_path
+        return record_path(self.root, KEY, photo.RECORD_NAME)
+
+    def record(self):
+        return json.loads(self.record_file.read_text(encoding="utf-8"))["pending"] if self.record_file.exists() \
+            else None
+
+    def set_record(self, sent_at):
+        self.record_file.parent.mkdir(parents=True, exist_ok=True)
+        self.record_file.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account", "account": KEY,
+                                                "pending": {photo.KEY: {"sent_at": sent_at}}}), encoding="utf-8")
+
+    def rt(self):
+        rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), key=Mock(return_value=True))
+        rt.log = rt.logs.append
+        return rt
+
+    def tap(self, outcome=True, sends=True):
+        def tap_on_page(rt, title, node, **kwargs):
+            self.taps.append((title, node, kwargs))
+            if sends:
+                self.sent += 1
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+        return tap_on_page
+
+    def take(self, rt, *, tap=None, wait=(CAMERA, "f", None), binding=None):
+        after = iter([(None, f"after {i}", None) for i in range(5)])
+        with patch.object(pages, "wait_screen", return_value=wait) as waited, \
+                patch.object(pages, "tap_on_page", side_effect=tap or self.tap()), \
+                patch.object(pages, "screen_now", side_effect=lambda _rt: next(after)):
+            outcome = photo.take(rt, self.root, binding or Binding(), lambda: self.sent)
+        return outcome, waited
+
+    def test_one_shutter_then_the_designed_stop(self):
+        rt = self.rt()
+        with self.assertRaises(photo.Stop) as caught:
+            self.take(rt)
+        rt.key.assert_called_once_with("camera")
+        self.assertEqual(len(self.taps), 1)
+        title, node, kwargs = self.taps[0]
+        self.assertEqual((title, node), (photo.TITLE, photo.SHUTTER))
+        self.assertEqual((kwargs["retry"], kwargs["exact"], kwargs["accept"]), (False, True, photo.accept))
+        self.assertEqual(caught.exception.frames, ["after 0", "after 1", "after 2"])
+        self.assertIn("按了一次快门", str(caught.exception))
+        self.ended.assert_called_once_with(rt)
+        self.assertEqual(set(self.record()), {photo.KEY})  # kept: today's photo
+
+    def test_the_camera_page_wait(self):
+        rt = self.rt()
+        with self.assertRaises(photo.Stop):
+            _outcome, waited = self.take(rt)
+        with patch.object(pages, "wait_screen", return_value=None) as waited:
+            self.assertIsNone(photo.open_camera(rt))
+        args = waited.call_args.args
+        self.assertIs(args[2], photo.ready)
+        source = args[3]
+        self.assertTrue(source(HUD, None, None))
+        self.assertTrue(source(CAMERA, None, None))
+        self.assertFalse(source(Screen("page", {}, title="美鸭梨"), None, None))
+        self.assertFalse(source(Screen("unknown", reason="x"), None, None))
+        self.assertEqual(args[4], photo.OPEN_WAIT)
+
+    def test_a_photo_recorded_today_is_not_taken_again(self):
+        self.set_record(datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        rt = self.rt()
+        outcome, _waited = self.take(rt)
+        self.assertTrue(outcome)
+        rt.key.assert_not_called()
+        self.assertEqual(self.taps, [])
+        self.assertTrue(any("今天（游戏日）已经拍过" in text for text in rt.logs), rt.logs)
+
+    def test_an_earlier_days_record_is_cleared_and_todays_photo_taken(self):
+        self.set_record((datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds"))
+        rt = self.rt()
+        with self.assertRaises(photo.Stop):
+            self.take(rt)
+        self.assertEqual(len(self.taps), 1)
+        sent_at = datetime.fromisoformat(self.record()[photo.KEY]["sent_at"])
+        self.assertLess(datetime.now(timezone.utc) - sent_at, timedelta(minutes=5))
+
+    def test_an_earlier_days_record_on_a_void_binding_stops(self):
+        self.set_record((datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds"))
+        rt = self.rt()
+        with self.assertRaises(photo.Stop):
+            self.take(rt, binding=Binding(valid=False))
+        rt.key.assert_not_called()
+        self.assertEqual(self.taps, [])
+
+    def test_a_void_binding_after_opening_sends_no_shutter(self):
+        rt = self.rt()
+        with self.assertRaises(photo.Stop) as caught:
+            self.take(rt, binding=Binding(valid=False))
+        self.assertIn("没有按快门", str(caught.exception))
+        self.assertEqual(self.taps, [])
+        self.assertIsNone(self.record())
+        self.ended.assert_not_called()
+
+    def test_a_refused_shutter_takes_the_record_back(self):
+        rt = self.rt()
+        refusal = pages.FrameMismatch("x", CAMERA, "f", None)
+        with self.assertRaises(pages.FrameMismatch):
+            self.take(rt, tap=self.tap(refusal, sends=False))
+        self.assertEqual(self.record(), {})
+        self.ended.assert_not_called()
+
+    def test_a_stop_before_the_shutter_takes_the_record_back(self):
+        rt = self.rt()
+        outcome, _waited = self.take(rt, tap=self.tap(False, sends=False))
+        self.assertIsNone(outcome)
+        self.assertEqual(self.record(), {})
+        self.ended.assert_not_called()
+
+    def test_an_error_after_an_input_went_out_keeps_the_record_and_ends_the_run(self):
+        rt = self.rt()
+        with self.assertRaises(RuntimeError):
+            self.take(rt, tap=self.tap(RuntimeError("lost"), sends=True))
+        self.assertEqual(set(self.record()), {photo.KEY})
+        self.ended.assert_called_once_with(rt)
+
+    def test_an_unreadable_input_count_keeps_the_record_and_ends_the_run(self):
+        rt = self.rt()
+        with patch.object(pages, "wait_screen", return_value=(CAMERA, "f", None)), \
+                patch.object(pages, "tap_on_page", side_effect=RuntimeError("lost")):
+            with self.assertRaises(RuntimeError):
+                photo.take(rt, self.root, Binding(), lambda: None)
+        self.assertEqual(set(self.record()), {photo.KEY})
+        self.ended.assert_called_once_with(rt)
+
+    def test_a_record_that_cannot_be_written_sends_no_shutter(self):
+        rt = self.rt()
+        with patch.object(photo.PhotoRecord, "mark", side_effect=RecordError(photo.RECORD_BROKEN)):
+            with self.assertRaises(RecordError):
+                self.take(rt)
+        self.assertEqual(self.taps, [])
+        self.ended.assert_not_called()
+
+    def test_a_broken_record_opens_nothing(self):
+        self.record_file.parent.mkdir(parents=True, exist_ok=True)
+        self.record_file.write_text("{", encoding="utf-8")
+        rt = self.rt()
+        with self.assertRaises(RecordError):
+            self.take(rt)
+        rt.key.assert_not_called()
+
+    def test_a_camera_that_does_not_open_sends_nothing_more(self):
+        rt = self.rt()
+        rt.key = Mock(return_value=False)
+        outcome, _waited = self.take(rt)
+        self.assertIsNone(outcome)
+        self.assertEqual(self.taps, [])
+        self.assertIsNone(self.record())
+
+
+class SwitchTests(unittest.TestCase):
+    def test_the_daily_task_takes_the_photo_only_with_its_switch_on(self):
+        rt = SimpleNamespace(stopped=False, logs=[])
+        rt.log = rt.logs.append
+        binding = Binding()
+        for mode, node in ((daily.ZHAOXI, options.ZHAOXI_PHOTO), (daily.XINGHAI, options.XINGHAI_PHOTO)):
+            with self.subTest(mode=mode):
+                with patch.object(options, "switch_on", return_value=False) as switch, \
+                        patch.object(photo, "take") as take:
+                    self.assertTrue(daily.photo_first(rt, mode, binding))
+                switch.assert_called_once_with(rt, node)
+                take.assert_not_called()
+                with patch.object(options, "switch_on", return_value=True), \
+                        patch.object(photo, "take", return_value=True) as take:
+                    self.assertTrue(daily.photo_first(rt, mode, binding))
+                take.assert_called_once()
+                self.assertIs(take.call_args.args[2], binding)
+                with patch.object(options, "switch_on", return_value=True), \
+                        patch.object(photo, "take", return_value=None):
+                    self.assertFalse(daily.photo_first(rt, mode, binding))
+
+    def test_the_designed_stop_fails_the_task_with_its_frames(self):
+        rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
+        rt.log = rt.logs.append
+        with patch.object(daily, "collect", side_effect=photo.Stop("按了一次快门", ["a", "b"])), \
+                patch("android.device.android_user_stop", return_value=False):
+            self.assertFalse(daily.run(rt, daily.ZHAOXI))
+        self.assertEqual([c.kwargs["image"] for c in rt.diagnostic.call_args_list], ["a", "b"])
+        self.assertTrue(any("按了一次快门" in text and "本项未完成" in text for text in rt.logs), rt.logs)
+
+    def test_the_nodes(self):
+        nodes = json.loads((ROOT / "resource_android/pipeline/android_daily.json").read_text(encoding="utf-8"))
+        shutter = nodes[photo.SHUTTER]
+        self.assertEqual(shutter["recognition"], "ColorMatch")
+        x, y, w, h = shutter["roi"]
+        self.assertEqual((x + w / 2, y + h / 2), photo.SHUTTER_CENTRE)  # its box's middle is the tap point
+        self.assertLessEqual(np.hypot(w / 2, h / 2), 38)  # inside the disk on both looks
+        self.assertGreaterEqual(shutter["count"], 0.95 * w * h)
+        self.assertNotIn("next", shutter)
+
+
+if __name__ == "__main__":
+    unittest.main()

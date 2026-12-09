@@ -63,6 +63,10 @@ taps are decided again on fresh frames within their own wait (pages.until_settle
 state), and the waits read 每日灵感 not settled, or the layer with one of its texts unread (partial_layer), until their
 deadline. Another page, a popup, another tab, a mixed column or a reading other than the one decided on stop at once.
 
+With the task's photo switch on (options.DAILY_PHOTO, off by default), today's one photo is taken from the HUD
+before 奇想日历 opens (android.photo: once a game day per account, shared by both tasks; for now the run stops by design
+right after the shutter, whose next screen has not been seen).
+
 A claim sent and not yet seen to land survives a stop (PENDING_NAME per game account, claim_records): a circle found
 lit while its claim is pending is not tapped again (review p7-daily-r1, 1).
 """
@@ -76,7 +80,7 @@ import time
 import cv2
 import numpy as np
 
-from android import actions, claim_records, pages
+from android import actions, claim_records, pages, photo
 from android.claim_records import RecordError
 
 TITLE, CALENDAR = "每日灵感", "奇想日历"
@@ -96,7 +100,7 @@ DAILY_PATTERN = "前往|小铺|购买|升级"  # DAILY_WORDS' expected, for the 
 LAYER_TITLE = "MaaNikki_Android_RewardLayerTitle"  # android_monthly.json: 「恭喜获得」
 LAYER_HINT = "MaaNikki_Android_RewardLayerHint"  # 「点击空白区域继续」
 NODES = (*CARD_NODES.values(), *TAB_NODES.values(), REFRESH, SCORE, SCORE_POINTER, SCORE_POINTER_XINGHAI, CIRCLE_LIT,
-         SHOP_LABEL, DAILY_WORDS)
+         SHOP_LABEL, DAILY_WORDS, photo.SHUTTER)
 
 POINTERS = {ZHAOXI: SCORE_POINTER, XINGHAI: SCORE_POINTER_XINGHAI}
 
@@ -1072,6 +1076,8 @@ def collect(rt, mode) -> bool:
     pending = open_record(rt)
     if pending is None:
         return False
+    if not photo_first(rt, mode, pending.binding):
+        return False
     if not (open_page(rt, mode) and open_tab(rt, mode)):
         return False
     settled = settle(rt, mode)
@@ -1102,6 +1108,17 @@ def collect(rt, mode) -> bool:
     return back_home(rt, mode)
 
 
+def photo_first(rt, mode, binding) -> bool:
+    """With the task's photo switch on (options.DAILY_PHOTO, off by default): today's one photo (android.photo.take)
+    from the HUD before the page opens, so the score read afterwards shows what it did. False when the run stopped;
+    photo.Stop otherwise (after the shutter: the designed stop for now)."""
+    from android import options
+    if not options.switch_on(rt, options.DAILY_PHOTO[mode]):
+        return True
+    rt.log(f"{NAMES[mode]}：拍照开关已开启，先拍今天的一张照片（存进相册，不删除）。")
+    return bool(photo.take(rt, data_root(), binding, sent_inputs)) and not rt.stopped
+
+
 def run(rt, mode) -> bool:
     from navigation.models import NavigationError
     if mode not in MODES:
@@ -1109,7 +1126,7 @@ def run(rt, mode) -> bool:
     rt.log(f"{NAMES[mode]}（安卓）：只读取积分并领取已达成的奖励，不做心愿任务。")
     try:
         return bool(collect(rt, mode)) and not rt.stopped
-    except Stop as error:
+    except (Stop, photo.Stop) as error:
         for index, frame in enumerate(error.frames):
             rt.diagnostic(f"android_daily_stop_{index}", str(error), image=frame)
         fail(rt, mode, str(error))

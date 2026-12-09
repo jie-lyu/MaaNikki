@@ -72,5 +72,15 @@
     "roi": [0, 0, 1280, 720],
     "expected": "前往|小铺|购买|升级",
     "action": "DoNothing"
+  },
+  "MaaNikki_Android_PhotoShutter": {
+    "recognition": "ColorMatch",
+    "roi": [1167, 337, 52, 52],
+    "method": 40,
+    "lower": [0, 0, 185],
+    "upper": [180, 70, 255],
+    "count": 2600,
+    "connected": true,
+    "action": "DoNothing"
   }
 }
