@@ -43,10 +43,12 @@ TASKS = (
     ("RealmAction", task_actions.REALM_ACTION, "realm", ()),
     ("CrownAction", task_actions.CROWN_ACTION, "crown", ()),  # new on Android (unit 2): handled as the five kinds
     ("ExchangeAction", task_actions.EXCHANGE_ACTION, "exchange", ()),  # new on Android (lead 52): likewise
+    # 「星光结晶（预览）」 (page lead 57): the crystals flow without a dev option, as the runner's dev entry calls it
+    ("CrystalsAction", task_actions.CRYSTALS_ACTION, "crystal_route", ({"kind": "android_crystal_route"},)),
     ("ZhaoxiAction", task_actions.ZHAOXI_ACTION, "daily", ("zhaoxi",)),  # nikki.daily_tasks mode zhaoxi
     ("XinghaiAction", task_actions.XINGHAI_ACTION, "daily", ("xinghai",)),  # nikki.daily_tasks mode xinghai
 )
-GAMEPLAY_KINDS = ("mailbox", "monthly", "shop", "redeem", "dig", "realm", "crown", "exchange")  # the old nikki.gameplay exception handling
+GAMEPLAY_KINDS = ("mailbox", "monthly", "shop", "redeem", "dig", "realm", "crown", "exchange", "crystal_route")  # the old nikki.gameplay exception handling
 
 
 def call(cls_name, runtime):

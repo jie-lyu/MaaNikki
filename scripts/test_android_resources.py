@@ -1,7 +1,7 @@
 """What resource_android/ may make MaaFramework do (docs/android-on-upstream-design.md 2.2(d)):
 python scripts/test_android_resources.py
 
-- every node's action is DoNothing, except the eleven public entries of pipeline/android_entries.json and the runner's
+- every node's action is DoNothing, except the twelve public entries of pipeline/android_entries.json and the runner's
   two dev-only entries, each one Custom node (DirectHit) calling its own nikki.android.* action with empty next and
   on_error (a failed custom action goes to on_error; empty means the task ends there);
 - no node chains into another (next, on_error, interrupt) and no custom recognition is used: Android registers none
@@ -30,6 +30,7 @@ PUBLIC_ENTRIES = {
     "MaaNikki_Android_Realm": "nikki.android.realm",
     "MaaNikki_Android_Crown": "nikki.android.crown",
     "MaaNikki_Android_MonthlyExchange": "nikki.android.exchange",
+    "MaaNikki_Android_Crystals": "nikki.android.crystals",
     "MaaNikki_Android_Check": "nikki.android.check",
 }
 DEV_ENTRIES = {
@@ -94,10 +95,10 @@ class ResourceLayerTests(unittest.TestCase):
                 self.assertEqual((node.get("next"), node.get("on_error")), ([], []))
                 self.assertEqual(file == "android_entries.json", name in PUBLIC_ENTRIES)
 
-    def test_the_public_entries_are_exactly_the_eleven_in_their_own_file(self):
+    def test_the_public_entries_are_exactly_the_twelve_in_their_own_file(self):
         entries = json.loads((LAYER / "pipeline" / "android_entries.json").read_text(encoding="utf-8"))
         self.assertEqual(list(entries), list(PUBLIC_ENTRIES))
-        self.assertEqual(len(set(PUBLIC_ENTRIES.values()) | set(DEV_ENTRIES.values())), 13)  # one action each
+        self.assertEqual(len(set(PUBLIC_ENTRIES.values()) | set(DEV_ENTRIES.values())), 14)  # one action each
         for name, action in {**PUBLIC_ENTRIES, **DEV_ENTRIES}.items():
             self.assertTrue(action.startswith("nikki.android."), name)
 

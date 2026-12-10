@@ -322,7 +322,7 @@ class AssembleTests(unittest.TestCase):
             self.assertNotIn("import", interface)
             self.assertNotIn("telemetry", interface)
             self.assertIn("nikki_android", [item["name"] for item in interface["controller"]])
-            self.assertEqual(len([t for t in interface["task"] if t.get("controller") == ["nikki_android"]]), 11)
+            self.assertEqual(len([t for t in interface["task"] if t.get("controller") == ["nikki_android"]]), 12)
             self.assertEqual((staged / "maafw" / "MaaAgentBinary" / "maatouch" / "universal" / "maatouch")
                              .read_bytes(), b"maatouch")
             self.assertTrue((out / package_android.MARKER).is_file())
@@ -422,7 +422,7 @@ class VerifyTests(unittest.TestCase):
             out, archive, _sums = self.package(Path(folder))
             report = package_android.verify(out, manifest=fake_manifest())
             self.assertEqual(report["zip"], archive.name)
-            self.assertEqual(len(report["android_tasks"]), 11)
+            self.assertEqual(len(report["android_tasks"]), 12)
 
     def test_a_wrong_checksum_a_missing_or_changed_file_or_no_notes_fails(self):
         with tempfile.TemporaryDirectory() as folder:

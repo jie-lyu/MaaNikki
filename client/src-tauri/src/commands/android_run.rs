@@ -10,7 +10,7 @@
 //! that instance cannot reconnect, change controller or be destroyed).
 //!
 //! The preview narrows the state space by refusing instead of handling every timing: one Android instance at a time;
-//! whole batches only, of the nine public `MaaNikki_Android_*` entries, never appended to, and with no option but the
+//! whole batches only, of the twelve public `MaaNikki_Android_*` entries, never appended to, and with no option but the
 //! Android tasks' own on/off switches (android_override: every other part of an override is dropped); while busy (finishing included) no reconnect, controller change,
 //! disconnect, instance or resource destruction, resource load, screencap or direct click; after a stop the next start
 //! is refused until the agent child has exited and `owner.lock` is free.
@@ -49,9 +49,9 @@ mod framework_frames;
 // The entry list, the agent, the refusals
 // ============================================================================
 
-/// The eleven public Android entries (resource_android/pipeline/android_entries.json; scripts/android/runner.py
+/// The twelve public Android entries (resource_android/pipeline/android_entries.json; scripts/android/runner.py
 /// PUBLIC_ENTRIES). The client accepts these and nothing else: the runner's dev-only entries never.
-pub const PUBLIC_ENTRIES: [&str; 11] = [
+pub const PUBLIC_ENTRIES: [&str; 12] = [
     "MaaNikki_Android_Check",
     "MaaNikki_Android_Mailbox",
     "MaaNikki_Android_MonthlyPass",
@@ -63,6 +63,7 @@ pub const PUBLIC_ENTRIES: [&str; 11] = [
     "MaaNikki_Android_Realm",
     "MaaNikki_Android_Crown",
     "MaaNikki_Android_MonthlyExchange",
+    "MaaNikki_Android_Crystals",
 ];
 
 /// The controller a run must have been submitted with (PI_CONTROLLER; build/android/interface-overlay.json).

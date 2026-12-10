@@ -238,7 +238,8 @@ def run_shell(started, data_dir=None, mode=""):
 
 # The custom actions agent_main registers, in order (android.check_action, task_actions, dev_actions).
 REGISTERED = [["custom_action", f"nikki.android.{name}"] for name in (
-    "check", "mailbox", "monthly_pass", "weekly_free_gifts", "redeem_codes", "dig", "realm", "crown", "exchange", "zhaoxi", "xinghai", "walk_probe",
+    "check", "mailbox", "monthly_pass", "weekly_free_gifts", "redeem_codes", "dig", "realm", "crown", "exchange", "zhaoxi", "xinghai", "crystals",
+    "walk_probe",
     "crystal_route")]
 
 

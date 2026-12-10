@@ -139,7 +139,7 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(runner.RunnerError):  # a desktop task is limited to the desktop controllers
             runner.task_override(self.interface, "MaaNikki_MonthlyPass", {})
 
-    def test_tasks_lists_the_eleven_public_entries_and_no_desktop_task(self):
+    def test_tasks_lists_the_twelve_public_entries_and_no_desktop_task(self):
         import contextlib
         import io
         out = io.StringIO()
@@ -147,7 +147,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runner.main(["tasks"]), 0)
         entries = [line.split("\t")[0] for line in out.getvalue().splitlines()]
         self.assertEqual(sorted(entries), sorted(runner.PUBLIC_ENTRIES))
-        self.assertEqual(len(entries), 11)
+        self.assertEqual(len(entries), 12)
         overlay = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(task["entry"] for task in overlay["task"]), sorted(runner.PUBLIC_ENTRIES))
         nodes = json.loads((ROOT / "resource_android/pipeline/android_entries.json").read_text(encoding="utf-8"))

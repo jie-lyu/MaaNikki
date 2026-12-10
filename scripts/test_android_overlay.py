@@ -27,7 +27,8 @@ ANDROID = "nikki_android"
 PUBLIC_ENTRIES = {"MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikki_Android_MonthlyPass",
                   "MaaNikki_Android_Zhaoxi", "MaaNikki_Android_Xinghai", "MaaNikki_Android_RedeemCodes",
                   "MaaNikki_Android_Dig", "MaaNikki_Android_WeeklyFreeGifts", "MaaNikki_Android_Realm",
-                  "MaaNikki_Android_Crown", "MaaNikki_Android_MonthlyExchange"}
+                  "MaaNikki_Android_Crown", "MaaNikki_Android_MonthlyExchange",
+                  "MaaNikki_Android_Crystals"}
 
 
 def android_layer_present(test) -> bool:
@@ -72,7 +73,7 @@ class InterfaceTests(unittest.TestCase):
         repository = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
         self.assertEqual(result["agent"], repository["agent"])  # upstream's agent command, unchanged
         tasks = [task for task in result["task"] if task["entry"] in PUBLIC_ENTRIES]
-        self.assertEqual(len(tasks), 11)
+        self.assertEqual(len(tasks), 12)
         for task in tasks:
             with self.subTest(task=task["name"]):
                 self.assertEqual(task["controller"], [ANDROID])
@@ -107,6 +108,18 @@ class InterfaceTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 android_interface.apply_android_overlay(base, overlay)
+
+    def test_the_crystals_preview_is_its_own_task_with_no_option(self):
+        # 「星光结晶（预览）」 (page lead 57, the orchestrator's decision 2 of 2026-12-10): selectable alone, off by
+        # default, outside the preset (the next test pins the preset's list), no switch; its description says what the
+        # user must know before ticking it.
+        task = next(task for task in android_interface.android_interface()["task"] if task["name"] == "android_crystals")
+        self.assertEqual((task["label"], task["entry"], task["controller"], task["default_check"]),
+                         ("星光结晶（预览）", "MaaNikki_Android_Crystals", [ANDROID], False))
+        self.assertNotIn("option", task)
+        for words in ("预览", "不在「安卓全套日常」预设里", "今天已经收完", "当天第一次", "最多 3 次", "只走 2 号和 3 号路线",
+                      "不收", "角色停在无界枢纽", "还没有在设备上连着跑完过", "logs/android/on_error/", "不要用「导出日志」"):
+            self.assertIn(words, task["description"])
 
     def test_the_android_preset_lists_only_android_tasks(self):
         result = android_interface.android_interface()
@@ -179,7 +192,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertGreater(sum(not task.get("controller") for task in upstream), 0)  # what the synthesis restricts
         android_tasks = [task for task in result["task"] if offered(task, ANDROID)]
         self.assertEqual({task["entry"] for task in android_tasks}, PUBLIC_ENTRIES)
-        self.assertEqual(len(android_tasks), 11)
+        self.assertEqual(len(android_tasks), 12)
         for task in result["task"]:
             with self.subTest(task=task["name"]):
                 self.assertIn("controller", task)

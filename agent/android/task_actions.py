@@ -15,6 +15,11 @@ same exception handling as the old action around it (the realm task, new on Andr
 
 The parameter is not read (the old kinds and modes are fixed by the action's name; the entries carry none).
 
+nikki.android.crystals (「星光结晶（预览）」, page lead 57, the orchestrator's decision 2 of 2026-12-10) is the public
+entry of the walking track's crystals flow: exactly ``crystal_route.run(runtime, {"kind": crystal_route.KIND})``, the
+call the runner's dev entry MaaNikki_AndroidCrystalRoute makes without a dev option, handled as the five kinds. No dev
+option can reach it (the parameter is not read; the dev entry and its gate stay as they are, android.dev_actions).
+
 Before each flow, android.signin.take looks at one fresh frame: the game's daily sign-in screen (the first entry of a
 game day) is taken there (orchestrator 2026-12-07); any other frame sends nothing and the flow starts as before.
 """
@@ -36,6 +41,7 @@ DIG_ACTION = "nikki.android.dig"
 REALM_ACTION = "nikki.android.realm"
 CROWN_ACTION = "nikki.android.crown"
 EXCHANGE_ACTION = "nikki.android.exchange"
+CRYSTALS_ACTION = "nikki.android.crystals"
 
 
 def _runtime(context):
@@ -132,3 +138,14 @@ class ZhaoxiAction(CustomAction):
 class XinghaiAction(CustomAction):
     def run(self, context, argv):
         return _daily(context, "xinghai")
+
+
+def _crystals(runtime) -> bool:
+    from android import crystal_route
+    return crystal_route.run(runtime, {"kind": crystal_route.KIND})
+
+
+@android_action(CRYSTALS_ACTION)
+class CrystalsAction(CustomAction):
+    def run(self, context, argv):
+        return _gameplay(context, _crystals)
