@@ -235,6 +235,22 @@ FLOAT_LAND_WAIT_S = 12.0
 FLOAT_ALONG_MIN_U = 2.0  # along the flight line the landing may differ from the model by max(this, the fraction x
 FLOAT_ALONG_FRACTION = 0.2  # the predicted distance): the clean flights lay within 0.7 u; the blocked one 7.9 u short
 FLOAT_SIDE_U = 3.0  # sideways from the flight line (the clean flights: at most 1.83 u, the drift included)
+# A short landing on ground (risk 533, the orchestrator's decision of 2026-12-10 13:5x): about one long ground flight in
+# eight stops early (82-89 % of the model, walking lead 62's measurement). For a GROUND_FLOATS point only, a landing
+# short of the band (along < predicted - tolerance) is not a stop when the fix is reliable with a yaw that is not the
+# weak fallback, sideways within FLOAT_SIDE_U, at least the point's bound along the line (below; a fall into water puts
+# the character back at the take-off, along about 0 plus the reading's noise) and the landing frame is the standard HUD
+# ("hud"): it is logged as SHORT_GROUND_TEXT and the remainder to the point is walked as normal steps, the stall and
+# stuck stops as they are. Once per point: a point is floated only once (Walker._floated). Never for a float whose
+# miss is water; a landing beyond the band or off the line stays a stop.
+# The least distance is per point (the orchestrator 14:2x): the larger of SHORT_GROUND_MIN_U and the end of the last
+# stretch of the line at or below the sea (-2.2) plus SHORT_GROUND_MIN_U, so a fix inside or just behind a water band
+# (or the respawn at the take-off after a fall) stays the old stop. Hand-marked from the terrain's top layer (the
+# highest of navigation.overlay's query_layers, 0.01 u steps along the line from the take-off point): route 1's
+# 36 -> 37 is at or below -2.2 from 0.71 to 2.05 u. Every GROUND_FLOATS point needs its entry (route_goals).
+SHORT_GROUND_MIN_U = 1.0
+GROUND_SHORT_FROM_U = {"xinghai_crystal_1": {37: 2.05 + SHORT_GROUND_MIN_U}}
+SHORT_GROUND_TEXT = "落在地面上、短了"
 # A float never turns (the orchestrator's decision of 2026-12-07 18:4x, walking lead 38's device cells: a joystick
 # push swallowed by the turn-in-place the game plays when the character turns round from standstill; inside one float
 # gesture no frame can tell). The float is decided only when the gesture before it was a step (or a float) whose bearing
@@ -386,6 +402,8 @@ class Goal:
     water: bool = False
     # a float point whose miss is ground (GROUND_FLOATS): planned with a hold up to FLOAT_GROUND_HOLD_S (longest_hold)
     ground: bool = False
+    # a ground float's least distance along its line for a short landing to be walked on (GROUND_SHORT_FROM_U)
+    short_from: float = 0.0
 
 
 @dataclass
@@ -1120,6 +1138,12 @@ class Walker:
         numbers = {"predicted": round(predicted, 2), "along": round(along, 2), "side": round(side, 2),
                    "hold": hold, "fix": fix.log()}
         if along < predicted - tolerance:
+            if self._short_on_ground(index, goal, obs, fix, along, side):
+                record["short_ground"] = True
+                self._pending.append(("short_landing", {"step": record["step"], "goal": index, **numbers}, None))
+                self.io.log(f"第 {index} 个点的漂浮跳{SHORT_GROUND_TEXT}（约 {along:.1f} 单位，按模型应约 {predicted:.1f} 单位），"
+                            "按普通步接着走向这个点")
+                return obs, fix
             self._fail("blocked", f"漂浮跳只飞了约 {along:.1f} 单位，按模型应约 {predicted:.1f} 单位（可能被挡住或掉下去了），已停止",
                        obs, details=numbers)
         if along > predicted + tolerance:
@@ -1129,6 +1153,20 @@ class Walker:
             self._fail("lost", f"漂浮跳的落点偏离起跳方向约 {side:.1f} 单位（超过 {FLOAT_SIDE_U:.0f} 单位），已停止", obs,
                        details=numbers)
         return obs, fix
+
+    def _short_on_ground(self, index, goal, obs, fix, along, side):
+        """A landing short of the model's band (Walker._float) that may be walked on (SHORT_GROUND_MIN_U): a ground
+        float (never a water one), a reliable fix whose yaw is not the weak fallback, sideways within FLOAT_SIDE_U,
+        at least the point's short_from along the line, the landing frame the standard HUD."""
+        if not goal.ground or goal.water:
+            return False
+        bound = max(SHORT_GROUND_MIN_U, goal.short_from)
+        checks = {"reliable": bool(fix.reliable), "yaw": not _weak(fix), "side": side <= FLOAT_SIDE_U,
+                  "along": along >= bound, "hud": obs.kind == "hud"}
+        if not all(checks.values()):
+            self._detail(f"short landing at point {index} not walked on: "
+                         + ", ".join(name for name, ok in checks.items() if not ok) + f" (bound {bound:.2f} u)")
+        return all(checks.values())
 
     def _camera_align(self, index, goal, obs, fix, heading, takeoff=None):
         """Before the float to point ``index`` decided on ``obs`` (its own yaw ``heading``): None when the float's
@@ -4056,8 +4094,13 @@ def route_goals(route) -> list[Goal]:
     ground = GROUND_FLOATS.get(getattr(route, "id", None), ())
     if set(water) & set(ground):  # never both (a hand-marking slip): neither list may decide
         raise ValueError(f"{route.id}: a float point is listed in both WATER_FLOATS and GROUND_FLOATS")
+    short = GROUND_SHORT_FROM_U.get(getattr(route, "id", None), {})
+    if set(short) != set(ground):  # every ground float's short-landing bound marked by hand, nothing else
+        raise ValueError(f"{route.id}: GROUND_SHORT_FROM_U does not name exactly the GROUND_FLOATS points")
     return [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {}), getattr(p, "jump_mode", "") or "",
-                 index in water, index in ground) for index, p in enumerate(route.points)]
+                 index in water, index in ground,
+                 max(SHORT_GROUND_MIN_U, short[index]) if index in ground else 0.0)
+            for index, p in enumerate(route.points)]
 
 
 def walk_route(rt, route, hint, **options):

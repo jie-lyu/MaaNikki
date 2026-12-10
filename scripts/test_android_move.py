@@ -3321,7 +3321,8 @@ class GroundFloatTests(unittest.TestCase):
         with patch.dict(move.GROUND_FLOATS, {"xinghai_crystal_5": (18,)}):
             with self.assertRaises(ValueError):
                 move.route_goals(route)
-        with patch.dict(move.GROUND_FLOATS, {"xinghai_crystal_5": (19,)}):
+        with patch.dict(move.GROUND_FLOATS, {"xinghai_crystal_5": (19,)}), \
+                patch.dict(move.GROUND_SHORT_FROM_U, {"xinghai_crystal_5": {19: 1.0}}):
             self.assertEqual(len(move.route_goals(route)), len(route.points))
 
     def test_the_longest_hold_is_3_9_s_for_ground_floats_only(self):
@@ -3376,6 +3377,111 @@ class GroundFloatTests(unittest.TestCase):
         result = walk.walk([Goal(0, 0, 0.95), replace(point, ground=False)], (0, 0), 60)
         self.assertFalse(result.ok)
         self.assertEqual((io.floats, io.steps), ([], []))
+
+
+class ShortGroundLandingTests(unittest.TestCase):
+    """A ground float that lands short of the model's band (risk 533, the orchestrator 12-10 13:5x/14:2x): walked on
+    to its point by normal steps when every condition holds; every other short landing stays the old stop."""
+
+    POINT = Goal(0, -16.0, 1.25, jump=True, jump_mode="float", ground=True, short_from=3.05)
+
+    def fly(self, gain=0.6, side=0.0, point=None, landing=None, blocked_after=False):
+        world = World((0, 0), yaw=0.0)
+        world.float_gain, world.float_side = gain, side
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        if landing is not None or blocked_after:  # the first fix after the float: changed by ``landing(obs, fix)``
+            original, done = walk._track, []
+
+            def track(obs, *args, **kwargs):
+                obs, fix = original(obs, *args, **kwargs)
+                if io.floats and not done:
+                    done.append(True)
+                    if blocked_after:
+                        world.blocked = True
+                    if landing is not None:
+                        obs, fix = landing(obs, fix)
+                return obs, fix
+            walk._track = track
+        result = walk.walk([Goal(0, 0, 0.95), point or self.POINT], (0, 0), 90)
+        return result, io
+
+    def short_records(self, io):
+        return [r for kind, r in io.records if kind == "short_landing"]
+
+    def assert_old_stop(self, result, io):
+        self.assertEqual(result.outcome, "blocked", result.message)
+        self.assertIn("只飞了", result.message)
+        self.assertEqual((len(io.floats), self.short_records(io)), (1, []))
+
+    def test_a_short_landing_on_ground_is_logged_and_walked_on(self):
+        result, io = self.fly()
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.floats), 1)  # once per point: never a second float
+        (record,) = self.short_records(io)
+        self.assertLess(record["along"], record["predicted"] - max(2.0, 0.2 * record["predicted"]))
+        self.assertTrue(any(move.SHORT_GROUND_TEXT in text for detail, text in io.logs if not detail))
+        floats = [r for kind, r in io.records if kind == "step" and r.get("float")]
+        self.assertTrue(floats[0]["short_ground"])
+        self.assertGreater(len(io.steps), 0)  # the remainder as normal steps
+
+    def test_a_flight_on_the_model_is_not_a_short_landing(self):
+        result, io = self.fly(gain=1.0)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(self.short_records(io), [])
+
+    def test_a_float_that_is_not_a_ground_float_stops(self):
+        self.assert_old_stop(*self.fly(point=replace(self.POINT, y=-12.0, ground=False, short_from=0.0)))
+
+    def test_a_water_float_is_never_walked_on(self):
+        # a water float stops before its flight here (its small steps' bound): the rule itself is asked directly
+        world = World((0, -10.0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        obs = Observation(Frame(1, (0, -10.0)), "hud", 0.0)
+        fix = Fix(0, -10.0, 0.75, 0.0, 1.0, True, "luma")
+        self.assertTrue(walk._short_on_ground(37, self.POINT, obs, fix, 10.0, 0.0))
+        self.assertFalse(walk._short_on_ground(37, replace(self.POINT, water=True), obs, fix, 10.0, 0.0))
+
+    def test_below_the_point_s_bound_stops(self):
+        self.assert_old_stop(*self.fly(point=replace(self.POINT, short_from=10.0)))  # along ~9.6
+
+    def test_the_respawn_at_the_take_off_stops(self):
+        self.assert_old_stop(*self.fly(gain=0.0, point=replace(self.POINT, short_from=0.0)))  # the 1.0 u floor
+
+    def test_off_the_line_sideways_stops(self):
+        self.assert_old_stop(*self.fly(side=3.5))
+
+    def test_an_unreliable_fix_stops(self):
+        self.assert_old_stop(*self.fly(landing=lambda obs, fix: (obs, replace(fix, reliable=False))))
+
+    def test_a_weak_yaw_stops(self):
+        self.assert_old_stop(*self.fly(landing=lambda obs, fix: (obs, replace(fix, heading_strength=5.0e11))))
+
+    def test_a_landing_frame_that_is_not_the_standard_hud_stops(self):
+        self.assert_old_stop(*self.fly(landing=lambda obs, fix: (replace(obs, kind="hud_prompt"), fix)))
+
+    def test_a_flight_too_far_stays_a_stop(self):
+        result, io = self.fly(gain=1.4)
+        self.assertEqual(result.outcome, "lost", result.message)
+        self.assertEqual(self.short_records(io), [])
+
+    def test_the_stall_stop_holds_after_a_short_landing(self):
+        result, io = self.fly(blocked_after=True)
+        self.assertEqual(result.outcome, "blocked", result.message)
+        self.assertNotIn("只飞了", result.message)
+        self.assertEqual((len(io.floats), len(self.short_records(io))), (1, 1))
+
+    def test_the_bound_is_marked_per_ground_float(self):
+        from navigation.models import load_route
+        from android.paths import RESOURCE_ROOT
+        route = load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_1")
+        goals = move.route_goals(route)
+        self.assertEqual(goals[37].short_from, 3.05)
+        self.assertEqual({i for i, g in enumerate(goals) if g.short_from}, {37})
+        with patch.dict(move.GROUND_SHORT_FROM_U, {"xinghai_crystal_1": {}}):
+            with self.assertRaises(ValueError):
+                move.route_goals(route)
+        with patch.dict(move.GROUND_SHORT_FROM_U, {"xinghai_crystal_1": {37: 0.2}}):
+            self.assertEqual(move.route_goals(route)[37].short_from, 1.0)  # never under SHORT_GROUND_MIN_U
 
 
 class WaterFloatTests(unittest.TestCase):
