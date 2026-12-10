@@ -185,7 +185,10 @@ MENU_WAIT = 5
 SWITCH_WAIT = 6
 ZOOM_WAIT = 3
 PANEL_WAIT = 4
-CARD_WAIT = 4
+CARD_WAIT = 4  # for two agreeing positive readings; the unknown frames' time not counted (risk 540)
+CARD_UNKNOWN_READS = 3  # risk 540: a card frame read "unknown" is read again on a fresh capture; the third ends it
+CARD_REREAD_S = 0.8
+CARD_UNREAD = "读不出地图卡片上今天是否已经召唤摇铃（不是认得的未摇铃提示，也不是认得的已摇铃状态）"
 ARRIVE_WAIT = 60
 MAP_LINGER = 10  # the map may stay up this long after 传送 before something else must show
 CLEAN_HUD_WAIT = 15
@@ -591,6 +594,29 @@ def card_icon(text, box) -> bool:
     return len(text) == 1 and CARD_ICON_X[0] <= box[0] and box[0] + box[2] <= CARD_ICON_X[1]
 
 
+# Risk 540 (12-10 16:46:08, the 3/3 card): the 星之魄 row's box widened to [1025,127,117,38] and a stray 「10」
+# [1094,120,24,16] read above it, in the counters' column (the icon's own reading); the four other frames of the day
+# read no such row. A pure-digit row of at most CARD_STRAY_DIGITS ASCII digits, at most CARD_STRAY_PX wide and high,
+# inside CARD_COUNT_X, centred above the one 星之魄 counter row (n/3), is dropped; nothing else is.
+CARD_COUNT_X = (1060, 1170)  # 12-10: 3/3 at x 1091-1140, 30/30 1080-1152, 100/100 1067-1166
+CARD_STRAY_PX = 30
+CARD_STRAY_DIGITS = 2
+
+
+def soul_icon_digits(rows):
+    """``rows`` ((squashed text, box), icons dropped) less the stray digits above the 星之魄 counter (risk 540)."""
+    souls = [box for text, box in rows if (match := COUNTER.fullmatch(text)) and int(match.group(2)) == TOTALS[0]]
+    if not souls:
+        return rows
+    soul_centre = souls[0][1] + souls[0][3] / 2
+
+    def stray(text, box):
+        x, y, w, h = box
+        return text.isascii() and text.isdigit() and len(text) <= CARD_STRAY_DIGITS and w <= CARD_STRAY_PX \
+            and h <= CARD_STRAY_PX and CARD_COUNT_X[0] <= x and x + w <= CARD_COUNT_X[1] and y + h / 2 < soul_centre
+    return [(text, box) for text, box in rows if not stray(text, box)]
+
+
 def card_state(recognize) -> Card:
     """The card's state, positively both ways and from the card's whole message area: every row read there must
     belong to one known state. "not_rung": exactly the two rows of NOT_RUNG_MESSAGE, top to bottom, no digit or slash
@@ -608,7 +634,7 @@ def card_state(recognize) -> Card:
         return Card("not_rung")
     # rung (3.0, 12-06 18:57): the three counters, at most one tree-status row exactly CARD_TREE_ROWS', and
     # single-character readings of the counters' own icons in their column; anything else: unknown
-    rows = [(text, box) for text, box in rows if not card_icon(text, box)]
+    rows = soul_icon_digits([(text, box) for text, box in rows if not card_icon(text, box)])
     status = [text for text, _box in rows if text in CARD_TREE_ROWS]
     texts = [text for text, _box in rows if text not in CARD_TREE_ROWS]
     if len(status) > 1:
@@ -1696,9 +1722,10 @@ class Teleport:
         after the second's returned, both the same game day, else stop): never the time the reading is used at
         (route review round 3, finding 6)."""
         from account_state import game_day
-        start, last, last_before = time.monotonic(), None, None
+        start, last, last_before, unknowns, unknown_s = time.monotonic(), None, None, 0, 0.0
         self.card_day = None
         while not self.rt.stopped:
+            read_at = time.monotonic()
             before = self.now()
             found = self.map_frame("读取星海地图卡片")
             if found is None:
@@ -1709,6 +1736,15 @@ class Teleport:
             if region_card(recognize) != STARSEA:
                 raise Stop("读取地图卡片时地图不是星海", [frame])
             card = card_state(recognize)
+            if card.kind == "unknown":  # risk 540: read again on fresh captures; only CARD_UNKNOWN_READS end the read
+                unknowns += 1
+                if unknowns >= CARD_UNKNOWN_READS:
+                    if unknown_ok:
+                        return card  # the caller keeps what it read before (crystal_scan's read after a drag)
+                    raise Stop(CARD_UNREAD, [frame])
+                self.rt.pause(CARD_REREAD_S)
+                unknown_s += time.monotonic() - read_at  # its time is not counted against CARD_WAIT
+                continue
             if card.kind != "unknown" and last is not None and last.kind != "unknown" and card.kind != last.kind:
                 raise Stop("地图卡片上的摇铃状态前后读得不一样", [frame])
             if card.kind != "unknown" and card == last:
@@ -1717,10 +1753,8 @@ class Teleport:
                 self.card_day = game_day(after)
                 return card
             last, last_before = card, before
-            if time.monotonic() - start >= CARD_WAIT:
-                if unknown_ok and card.kind == "unknown":
-                    return card  # the caller keeps what it read before (crystal_scan's read after a drag)
-                raise Stop("读不出地图卡片上今天是否已经召唤摇铃（不是认得的未摇铃提示，也不是认得的已摇铃状态）", [frame])
+            if time.monotonic() - start - unknown_s >= CARD_WAIT:
+                raise Stop(CARD_UNREAD, [frame])
             self.rt.pause(STEP)
         return None
 

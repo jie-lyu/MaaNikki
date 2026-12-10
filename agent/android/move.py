@@ -3507,6 +3507,7 @@ TRANSITION = "transition"
 # whose full-frame OCR shows the toast exactly in its place (tree_notice: top_notice, the 12-06 example) is a NOTICE:
 # nothing is decided or sent on it, and it is waited through up to NOTICE_WAIT_S from its first frame in a row (then
 # the walk stops, frame saved); every frame in it is still judged whole.
+# Since risk 541 (12-10 17:01, route 2) also over the exposed HUD (classify), its own dots no continue mark there.
 NOTICE = "notice"
 NOTICE_SCREENS = ("大世界的鸭子图标被压暗了，前面可能有认不出的弹窗", UNRECOGNISED)
 NOTICE_WAIT_S = 40.0
@@ -3651,17 +3652,18 @@ def classify(screen, recognize, frame=None) -> Verdict:
     common = dict(regions=rows.regions, blocks=rows.blocks, quest_distance=rows.quest_distance,
                   shadow=shadow_of(old), world=shown_rows(beyond), tracker_rows=rows.tracker_rows, raw=rows.raw,
                   fragments=fragments)
-    if any(_glyph(text) and _region_of(box) is None for text, box in rows.outside):
+    # risk 541: the 星忆晶树's toast's own dots (「……」) are no continue mark; any other row's glyph stays final
+    if any(_glyph(text) and _region_of(box) is None for text, box in without_top_notice(rows.outside)):
         return Verdict("other", GLYPH_REASON, **common)
     tracker = dict(HUD_REGIONS)["tracker"]
     words = merge_fragments([(text, box) for text, box in rows.raw if text.strip() and not _inside(box, tracker)])
     if any(word in text for _extent, text in words for word in ACTION_WORDS):
         return Verdict("other", ACTION_REASON, **common)
+    if tree_notice(rows.raw):  # risk 541: waited through with the HUD shown too (12-10 17:01, route 2 by the tree)
+        return Verdict(NOTICE, NOTICE_REASON, **common)
     hidden = walk_hud.missing(frame) if _usable(frame) else ("frame",)
     if not hidden and not chevron_at_pivot(frame):
         hidden = ("minimap",)
-    if hidden and tree_notice(rows.raw):
-        return Verdict(NOTICE, NOTICE_REASON, **common)
     if hidden:
         return Verdict(TRANSITION, f"{HUD_HIDDEN}（{'、'.join(hidden)}）", **common)
     prompts = ()

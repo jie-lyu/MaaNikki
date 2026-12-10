@@ -4716,12 +4716,36 @@ class TreeNoticeTests(unittest.TestCase):
         self.assertEqual(self.verdict("hud", "", (*HUD_WITHOUT_UID, TREE_TOAST), frame).kind, move.NOTICE)
         self.assertEqual(self.verdict("hud", "", HUD_WITHOUT_UID, frame).kind, move.TRANSITION)
 
-    def test_the_toast_over_an_exposed_hud_is_no_wait(self):
+    def exposed(self, rows):
         import numpy as np
         frame = np.zeros((720, 1280, 3), np.uint8)
         with patch.object(walk_hud, "missing", return_value=()), \
                 patch("android.minimap.chevron_at_pivot", return_value=True):
-            self.assertNotEqual(self.verdict("hud", "", (*HUD_WITHOUT_UID, TREE_TOAST), frame).kind, move.NOTICE)
+            return self.verdict("hud", "", (*HUD_WITHOUT_UID, *rows), frame)
+
+    def test_the_toast_over_an_exposed_hud_is_a_notice_its_dots_no_continue_mark(self):
+        # risk 541: 12-10 17:01, route 2 by the tree after 3/3: the toast over the full HUD, its 「……」 read as a glyph
+        for toast in (TREE_TOAST, ("星忆晶树暂无可凝结的星光结晶……", [444, 111, 390, 30]),
+                      ("星忆晶树暂无可凝结的星光结晶.....", [444, 111, 390, 30]), ("星忆晶树暂无可凝结的星光结晶", [444, 111, 356, 30])):
+            with self.subTest(toast=toast[0]):
+                self.assertEqual((self.exposed((toast,)).kind, self.exposed((toast,)).reason), (move.NOTICE, move.NOTICE_REASON))
+        self.assertEqual(self.exposed(()).kind, "hud")
+
+    def test_any_other_glyph_or_action_word_with_the_toast_stays_final(self):
+        toast = ("星忆晶树暂无可凝结的星光结晶……", [444, 111, 390, 30])
+        for extra, reason in (((("▼", [700, 420, 24, 20]),), move.GLYPH_REASON),
+                              ((("……", [600, 400, 60, 20]),), move.GLYPH_REASON),
+                              ((("星忆晶树暂无可凝结的星光结晶……", [444, 300, 390, 30]),), move.GLYPH_REASON),  # elsewhere
+                              ((toast,), move.GLYPH_REASON),  # a second toast row: only the first is the toast
+                              ((("点击继续", [560, 650, 120, 24]),), move.ACTION_REASON)):
+            with self.subTest(extra=extra):
+                verdict = self.exposed((toast, *extra))
+                self.assertEqual((verdict.kind, verdict.reason), ("other", reason))
+        for wrong in (("星忆晶树暂无可凝结……", [444, 111, 300, 30]),  # a part of the text
+                      ("星忆晶树暂无可凝结的星光结晶……", [300, 111, 390, 30])):  # off centre
+            with self.subTest(wrong=wrong):
+                verdict = self.exposed((wrong,))
+                self.assertEqual((verdict.kind, verdict.reason), ("other", move.GLYPH_REASON))
 
     def notice_walk(self, seconds, first=False):
         """A walk whose frames after the first (or from the first) show the toast until ``seconds`` have passed."""

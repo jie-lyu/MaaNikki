@@ -282,6 +282,40 @@ class LookTests(unittest.TestCase):
         self.assertEqual(card(*message, ("繁星之滨", [1100, 250, 80, 20])).kind, "not_rung")
         self.assertEqual(card(*message, ("1/3", [1094, 185, 46, 20])).kind, "unknown")
 
+    def test_the_stray_digits_above_the_soul_counter_are_the_icon(self):
+        # risk 540: the five card frames of 12-10 as read (lead 67's re-run); 16:46:08 alone had the stray 「10」
+        def card(*rows_):
+            return teleport.card_state(lambda node, override=None: rows(*rows_) if node == teleport.CARD_TEXT else MISS)
+        full = ((3, 3), (30, 30), (100, 100))
+        stray = (("3/3", [1025, 127, 117, 38]), ("星忆晶树寻回中", [1036, 257, 148, 27]), ("100/100", [1069, 223, 97, 28]),
+                 ("30/30", [1080, 183, 72, 27]), ("10", [1094, 120, 24, 16]))
+        good = ((("米", [1030, 185, 28, 25]), ("D", [1034, 223, 21, 25]), ("星忆晶树寻回中", [1039, 258, 144, 26]),
+                 ("100/100", [1069, 224, 96, 28]), ("30/30", [1083, 183, 69, 28]), ("3/3", [1096, 131, 44, 31])),
+                (("星忆晶树寻回中", [1039, 258, 144, 26]), ("100/100", [1069, 224, 96, 27]), ("30/30", [1083, 182, 69, 27]),
+                 ("3/3", [1097, 132, 42, 28])),
+                (("5", [992, 256, 37, 28]), ("星忆晶树寻回中", [1039, 258, 144, 26]), ("100/100", [1067, 224, 99, 27]),
+                 ("30/30", [1082, 185, 69, 24]), ("3/3", [1091, 131, 49, 30])))
+        for frame in (stray, *good):
+            with self.subTest(frame=frame[-1]):
+                found = card(*frame)
+                self.assertEqual((found.kind, found.crystals, found.counters), ("rung", 30, full))
+        soul = stray[0]
+        for name, extra in {
+            "below the soul row": ("10", [1094, 150, 24, 16]),
+            "three digits": ("100", [1094, 120, 28, 16]),
+            "left of the count column": ("10", [1040, 120, 24, 16]),
+            "right of the count column": ("10", [1150, 120, 24, 16]),
+            "too high a box": ("10", [1094, 100, 24, 34]),
+            "too wide a box": ("10", [1094, 120, 40, 16]),
+            "not digits": ("1O", [1094, 120, 24, 16]),
+            "full-width digits": ("１０", [1094, 120, 24, 16]),
+            "a slash": ("1/", [1094, 120, 24, 16]),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(card(*stray[:4], extra).kind, "unknown")
+        self.assertEqual(card(*stray[1:4], ("10", [1094, 120, 24, 16])).kind, "unknown")  # no soul row: nothing dropped
+        self.assertEqual(card(soul, ("3/3", [1025, 140, 117, 38]), *stray[1:]).kind, "unknown")  # two soul rows
+
     def test_digits_and_slashes_are_never_normalised_into_the_message(self):
         # Review round 2, finding 5: a counter glued to a message row; full-width digits; other punctuation.
         for texts in (("今日尚未进行召唤摇铃１／３０", "快前往流转之枢吧"), ("今日尚未进行召唤摇铃1/30", "快前往流转之枢吧"),
@@ -1785,6 +1819,51 @@ class TeleportFlowTests(unittest.TestCase):
         with patched(game):
             self.assertEqual(teleporter(rt).card(unknown_ok=True).kind, "unknown")
         self.assertEqual(game.taps, [])
+
+    def test_an_unknown_card_frame_is_read_again_up_to_three_times(self):
+        # risk 540: 12-10 16:46, one unknown frame among good ones ended route=3; now only three unknowns end the read
+        rung, unknown = Card("rung", 30, ((3, 3), (30, 30), (100, 100))), Card("unknown")
+        for sequence, expected, reads in (([rung, unknown, rung], "rung", 3),
+                                          ([unknown, unknown, rung, rung], "rung", 4),
+                                          ([rung, unknown, unknown, rung], "rung", 4),
+                                          ([unknown, unknown, unknown, rung, rung], None, 3),
+                                          ([rung, unknown, unknown, unknown, rung], None, 4)):
+            with self.subTest(sequence=[c.kind for c in sequence]):
+                game = Game(where="map")
+                rt = scripted_rt(game)
+                with patched(game), patch.object(teleport, "card_state", side_effect=sequence) as state:
+                    if expected is None:
+                        with self.assertRaises(Stop) as caught:
+                            teleporter(rt).card()
+                        self.assertIn("读不出地图卡片", str(caught.exception))
+                    else:
+                        self.assertEqual(teleporter(rt).card().kind, expected)
+                self.assertEqual(state.call_count, reads)
+                self.assertEqual(game.taps, [])
+                unknowns = sum(card.kind == "unknown" for card in sequence[:reads])
+                rereads = [c for c in rt.pause.call_args_list if c.args and c.args[0] == teleport.CARD_REREAD_S]
+                self.assertEqual(len(rereads), min(unknowns, teleport.CARD_UNKNOWN_READS - 1))
+        game = Game(where="map")
+        rt = scripted_rt(game)
+        with patched(game), patch.object(teleport, "card_state", side_effect=[unknown] * 3) as state:
+            self.assertEqual(teleporter(rt).card(unknown_ok=True).kind, "unknown")  # crystal_scan's read after a drag
+        self.assertEqual(state.call_count, 3)
+        game = Game(where="map")
+        rt = scripted_rt(game)
+        flip = [rung, unknown, Card("not_rung")]
+        with patched(game), patch.object(teleport, "card_state", side_effect=flip), self.assertRaises(Stop) as caught:
+            teleporter(rt).card()
+        self.assertIn("前后读得不一样", str(caught.exception))  # a flip across an unknown still stops
+
+    def test_a_slow_unknown_read_does_not_use_up_the_positive_wait(self):
+        rung, unknown = Card("rung", 30, ((3, 3), (30, 30), (100, 100))), Card("unknown")
+        game = Game(where="map")
+        rt = scripted_rt(game)
+        other = Card("rung", 29, ((3, 3), (30, 29), (100, 100)))  # the counter changing between two readings
+        # on this fake clock the two unknown reads alone would carry the third reading past CARD_WAIT
+        with patched(game, step=.3), \
+                patch.object(teleport, "card_state", side_effect=[rung, unknown, unknown, other, other]):
+            self.assertEqual(teleporter(rt).card(), other)
 
     def test_the_card_day_comes_from_its_own_captures(self):
         # Route review round 3, finding 6: the day is bound to the card's captures, not to when it is used; a pair

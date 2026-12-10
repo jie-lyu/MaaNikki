@@ -117,6 +117,34 @@ class ResumeTests(unittest.TestCase):
         self.assertIn(str(route_resume.RESUMES_MAX), walked.refusal)
         self.assertFalse(walked.ok)
 
+    def test_stale_stops_have_their_own_bound_of_eight(self):
+        # risk 542: a decision expired three times sent nothing; at most 8 such resumes, not counted in the five
+        stale = stop(transient="stale", goal=0, position=(0, -4))
+        results = [stop(goal=2, position=(0, -4))] + [stale] * 8 + [stop(goal=0, position=(0, -4))] * 4 + [ARRIVED]
+        walked, walkers, _io = run(results, [(0, -4)] * 13)
+        self.assertTrue(walked.ok, walked.refusal)
+        self.assertEqual(route_resume.resume_counts(walked.resumes), (8, 5))
+        text = route_resume.report(walked)
+        self.assertIn("途中自动接着走了 13 次", text)
+        self.assertIn("其中判断用时太长的 8 次（上限 8 次），其他的 5 次（上限 5 次）。", text)
+        walked, walkers, _io = run([stale] * 10, [(0, -4)] * 10)
+        self.assertEqual((route_resume.resume_counts(walked.resumes), len(walkers.calls)), ((8, 0), 9))
+        self.assertIn("判断用时太长", walked.refusal)
+        self.assertIn(str(route_resume.STALE_RESUMES_MAX), walked.refusal)
+        self.assertFalse(walked.ok)
+        # the five others run out with stale ones left: the sixth other stop is final
+        results = [stale] * 3 + [stop(goal=0, position=(0, -4))] * 6
+        walked, walkers, _io = run(results, [(0, -4)] * 9)
+        self.assertEqual(route_resume.resume_counts(walked.resumes), (3, 5))
+        self.assertIn(str(route_resume.RESUMES_MAX), walked.refusal)
+        self.assertNotIn("判断用时太长已经", walked.refusal)
+        walked, walkers, _io = run([stop(goal=0, position=(0, -4))] * 5 + [stale, ARRIVED], [(0, -4)] * 6)
+        self.assertTrue(walked.ok, walked.refusal)  # a stale stop after the five others is still resumed
+        self.assertEqual(route_resume.resume_counts(walked.resumes), (1, 5))
+        self.assertEqual((route_resume.STALE_CLASS, route_resume.STALE_RESUMES_MAX, route_resume.RESUMES_MAX),
+                         ("stale", 8, 5))
+        self.assertIn(route_resume.STALE_CLASS, move.TRANSIENT_STOPS)
+
     def test_waits_up_to_10_s_for_a_clean_hud_and_never_through_another_screen(self):
         waits = int(10.0 / route_resume.POLL_S)
         walked, walkers, io = run([stop(), ARRIVED], [(0.2, -4.0)], kinds=[move.TRANSITION] * (waits - 2))
@@ -252,6 +280,7 @@ class FloatClassTests(unittest.TestCase):
         text = route_resume.report(walked)
         self.assertTrue(text.startswith("漂浮 2 次：正常 1、短 0、长 1。"), text)
         self.assertIn("途中自动接着走了 1 次", text)
+        self.assertIn("其中判断用时太长的 0 次（上限 8 次），其他的 1 次（上限 5 次）。", text)
         self.assertEqual(route_resume.class_summary([]), "")
 
     def test_a_walker_without_classes_and_a_final_stop(self):

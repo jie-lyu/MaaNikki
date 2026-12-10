@@ -3,7 +3,9 @@
 The walker (android.move.Walker) stops on anything it is not sure of. A stop of a *transient* class (WalkResult.transient,
 move.TRANSIENT_STOPS: a wait that ran out: pickup notices, the 星忆晶树 notice, a landing not recognised within its wait,
 the HUD not exposed within its wait, a text-class re-capture exhausted, a decision expired three times) may be resumed
-by the task itself, at most RESUMES_MAX times per run:
+by the task itself, at most RESUMES_MAX times per run; a decision expired three times ("stale": nothing was sent, the
+frames older than move.MAX_DECISION_AGE_S at the contact's last check) has its own count, at most STALE_RESUMES_MAX
+per run, not counted in RESUMES_MAX (risk 542: two whole route-3 walks of 12-10 afternoon resumed 4 times each so):
 
 1. wait up to RESUME_HUD_WAIT_S for a clean open-world frame (move.classify: a move kind; a transition, the tree notice
    or a blank capture waited through; anything else, a dialogue, a scene, a stop screen or an unknown screen: final);
@@ -29,6 +31,8 @@ import math
 import time
 
 RESUMES_MAX = 5
+STALE_CLASS = "stale"
+STALE_RESUMES_MAX = 8
 RESUME_HUD_WAIT_S = 10.0
 RESUME_RADIUS_U = 3.0  # as walk=N:K-M (crystal_walk.MID_START_RADIUS)
 RESUME_LOOKAHEAD = 3
@@ -158,8 +162,13 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
             return done(result, resumes)
         reason = move.TRANSIENT_STOPS.get(result.transient, result.transient)
         heading_for = offset + (result.goal or 0)
-        if len(resumes) >= RESUMES_MAX:
-            return done(result, resumes, f"已经接着走了 {RESUMES_MAX} 次（每次运行最多 {RESUMES_MAX} 次）")
+        stale, other = resume_counts(resumes)
+        if result.transient == STALE_CLASS and stale >= STALE_RESUMES_MAX:
+            return done(result, resumes, f"因为判断用时太长已经接着走了 {STALE_RESUMES_MAX} 次（每次运行最多 "
+                                         f"{STALE_RESUMES_MAX} 次）")
+        if result.transient != STALE_CLASS and other >= RESUMES_MAX:
+            return done(result, resumes, f"已经接着走了 {RESUMES_MAX} 次（每次运行最多 {RESUMES_MAX} 次，"
+                                         f"判断用时太长的另算）")
         last = result.position or hint
         fix, why = clean_fix(io, reader, last, clock=clock)
         if fix is None:
@@ -225,12 +234,20 @@ def record_classes(root, key, route_id, classes, *, now=None) -> int:
     return len(classes)
 
 
+def resume_counts(resumes) -> tuple:
+    """(stale resumes, every other resume) of ``resumes`` (risk 542: two separate bounds)."""
+    stale = sum(entry.get("class") == STALE_CLASS for entry in resumes)
+    return stale, len(resumes) - stale
+
+
 def report(route_walk) -> str:
     """The floats' classes, the resumes and a stuck stop's place for the user (Chinese), "" when none."""
     text = class_summary(getattr(route_walk, "float_classes", None))
     if route_walk.resumes:
         reasons = "；".join(f"{entry['reason']}（第 {entry['point']} 个点）" for entry in route_walk.resumes)
-        text += f"途中自动接着走了 {len(route_walk.resumes)} 次：{reasons}。"
+        stale, other = resume_counts(route_walk.resumes)
+        text += (f"途中自动接着走了 {len(route_walk.resumes)} 次：{reasons}。其中判断用时太长的 {stale} 次"
+                 f"（上限 {STALE_RESUMES_MAX} 次），其他的 {other} 次（上限 {RESUMES_MAX} 次）。")
     stuck = getattr(route_walk, "stuck", None)
     if stuck:
         where = stuck["position"]

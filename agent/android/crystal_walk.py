@@ -12,8 +12,8 @@ sent; jumps (single hops) and floats are allowed, as the full route would ask. A
 dialogue, a structure, an implausible landing) is the walker's own and leaves the character where it stopped.
 After the walk, unless it was stopped by the user, CAPTURES frames are saved (UID-masked) AFTER_GAP_S apart, and the
 result says where the walk ended. Since lead 54 (orchestrator 2026-12-10, decision 2) the walk resumes by itself after
-transient stops, at most android.route_resume.RESUMES_MAX times, exactly as the product's walk does; each resume is
-logged and reported.
+transient stops, at most android.route_resume.RESUMES_MAX times (stale ones STALE_RESUMES_MAX, risk 542), exactly as
+the product's walk does; each resume is logged and reported.
 """
 from __future__ import annotations
 
