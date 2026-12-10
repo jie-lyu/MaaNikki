@@ -301,6 +301,18 @@ CAMERA_STEADY_DEG = 5.0  # 12-10's walks: 23 of 24 pairs of readings with no inp
 CAMERA_STEADY_FRAMES = 6
 CAMERA_TURNING_STOP = "镜头朝向一直读不稳（镜头可能在自己转，或小地图上的视野看不清），没有转镜头也没有起跳，已停止"
 CAMERA_ALIGN_STOP = ("转了 {n} 次镜头，漂浮的方向在屏幕上仍偏离正上方 {off:.0f} 度（要在 {cone:.0f} 度以内），没有起跳，已停止")
+# The fallback reading is tied to the exact spot, not to time (risk 526; route 2's point 20 on 12-10: weak at
+# (852.73, 1038.92) and (852.88, 1038.92) at 07:05, 07:30 and 10:05, six re-captures alike each time; strong at four
+# other stands 0.3-0.9 u away). So after WEAK_NUDGE_AFTER weak frames since one gesture the walker takes a short step
+# (the alignment step's duration, ~0.62 u) along the float line, or towards the take-off point when that would leave
+# its radius, and reads again: at most WEAK_NUDGES per float point; then the re-captures run out as before (the stop).
+# The step is steered by the yaw the last gesture was decided on, never by the weak one: only when that gesture was a
+# walking step (no camera drag, no float since, nothing else sent: its own lift is the last), decided on a strong
+# reading and pushed within WEAK_PUSH_DEG of straight up on screen (a sideways push turns the camera by itself). No
+# drag and no float ever follow on that carried yaw: both still wait for two steady strong readings after the step.
+WEAK_NUDGE_AFTER = 2
+WEAK_NUDGES = 2
+WEAK_PUSH_DEG = 30.0
 
 
 class Halt(Exception):
@@ -428,6 +440,11 @@ def plausible_distance(seconds: float) -> float:
 
 def _distance(a, b) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _weak(fix) -> bool:
+    """The fix's yaw came from the cone finder's low-prominence fallback (HEADING_WEAK_STRENGTH)."""
+    return (getattr(fix, "heading_strength", None) or 0.0) > HEADING_WEAK_STRENGTH
 
 
 def turn_angle(a: float, b: float) -> float:
@@ -653,6 +670,8 @@ class Walker:
         self._flight = None  # the float in the air: WalkResult.flight when its landing is not recognised
         self._yaws = []  # (last lift, frame, yaw) of the last two minimap readings with a yaw (_camera_align)
         self._yaw_waits = {}  # (float goal, last lift) -> frames captured again for a yaw still turning
+        self._nudges = {}  # float goal -> short steps taken off a spot where the yaw reads weak (WEAK_NUDGES)
+        self._push_yaw = None  # (its lift, yaw, usable) of the last walking step: the yaw a nudge may carry
 
     # -- entry --
 
@@ -763,10 +782,13 @@ class Walker:
             if floating:
                 aim = self._float_aim(goals[index - 1], goal, here, index)
             if floating and aim is None:
-                turned = self._camera_align(index, goal, obs, fix, heading)
-                if turned is not None:  # a camera drag went out (or its decision aged out): decided again after it
+                turned = self._camera_align(index, goal, obs, fix, heading, goals[index - 1])
+                if turned is not None and isinstance(turned[0], str):  # a step off a weak-yaw spot (WEAK_NUDGES)
+                    aim = turned
+                elif turned is not None:  # a camera drag went out (or its decision aged out): decided again after it
                     obs, fix = turned
                     continue
+            if floating and aim is None:
                 landed = self._float(index, goal, obs, fix, here, remaining, heading, start_radius, goals[0])
                 if landed is PIPS_WAIT:  # as a jumping step's pips wait below: nothing sent, captured again
                     pip_waits += 1
@@ -793,6 +815,9 @@ class Walker:
                 seconds = step_seconds(remaining)
             else:
                 world, seconds = aim[1], aim[2]
+            own = heading  # this frame's own reading (_step_heading); a nudge steers by the carried yaw instead
+            if aim is not None and aim[0] == "weak":
+                heading = aim[3]
             angle = screen_angle(world, heading)
             jump_at = None
             # the unstuck jump (see BLOCKED_U_S): straight at the point, a plain step's goal only
@@ -835,7 +860,7 @@ class Walker:
                 continue
             pip_waits = 0
             self._check_controls(obs, jump=jump_at is not None)
-            if self._step_heading(obs, fix) != heading:  # the yaw sent is still this frame's own reading
+            if self._step_heading(obs, fix) != own:  # the yaw read is still this frame's own reading
                 self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
             self._check_stop()
             record = {"step": len(self.steps), "goal": index, "screen": obs.kind, "fix": fix.log(),
@@ -847,6 +872,8 @@ class Walker:
                       "old": obs.shadow}
             if aim is not None:
                 record["aim"] = aim[0]
+            if heading != own:
+                record["read"] = round(own, 1)  # the weak reading the carried yaw stood in for
             if unstuck:
                 record["unstuck"] = self._unstuck.get(index, 0) + 1
                 self._detail(f"unstuck jump {record['unstuck']} of {UNSTUCK_JUMPS} towards point {index} "
@@ -866,6 +893,8 @@ class Walker:
                 continue
             stale = 0
             self._lift_at = self.clock()
+            self._push_yaw = (self._lift_at, heading, turn_angle(angle, 270.0) <= WEAK_PUSH_DEG
+                              and (heading != own or not _weak(fix)))
             self._anchor, self._gestured = None, True
             self._end_step = index == len(goals) - 1 and expected_distance(seconds) >= remaining - goal.radius
             record["confirmed"] = bool(sent)
@@ -1007,7 +1036,7 @@ class Walker:
                        details=numbers)
         return obs, fix
 
-    def _camera_align(self, index, goal, obs, fix, heading):
+    def _camera_align(self, index, goal, obs, fix, heading, takeoff=None):
         """Before the float to point ``index`` decided on ``obs`` (its own yaw ``heading``): None when the float's
         joystick angle lies within FLOAT_CONE_DEG of straight up (the float may be decided on this frame); otherwise
         one camera drag toward it (see FLOAT_CONE_DEG), then a settled fresh frame and fix returned ``(obs, fix)``
@@ -1019,7 +1048,7 @@ class Walker:
         sent = self._camera.setdefault(index, [])
         if sent:  # the confirmation on this fresh frame, from the minimap's view cone
             self._detail(f"camera: after drag {len(sent)} the yaw reads {heading:.1f}, the float {off:.1f} deg from up")
-        weak = (getattr(fix, "heading_strength", None) or 0.0) > HEADING_WEAK_STRENGTH
+        weak = _weak(fix)
         if off <= FLOAT_CONE_DEG and not sent and not weak:
             return None
         prev = self._yaws[-2] if len(self._yaws) >= 2 and self._yaws[-1][1] is obs.frame else None
@@ -1029,6 +1058,9 @@ class Walker:
             # finder's low-prominence fallback (HEADING_WEAK_STRENGTH): no drag and no float on it
             key = (index, self._lift_at)
             waits = self._yaw_waits[key] = self._yaw_waits.get(key, 0) + 1
+            nudge = self._weak_nudge(index, takeoff, goal, fix) if weak and waits > WEAK_NUDGE_AFTER else None
+            if nudge is not None:
+                return nudge
             if waits > CAMERA_STEADY_FRAMES:
                 self._fail("refused", CAMERA_TURNING_STOP, obs,
                            details={"fix": fix.log(), "heading": round(heading, 1),
@@ -1091,6 +1123,27 @@ class Walker:
         self._check_stop()
         self._pause(CAMERA_SETTLE_S - (self.clock() - self._lift_at), obs)
         return self._refix(self._look(), fix)
+
+    def _weak_nudge(self, index, takeoff, goal, fix):
+        """The short step off a spot where the yaw reads weak before the float to point ``index`` (WEAK_NUDGES):
+        ``("weak", bearing, seconds, yaw)`` with the carried yaw it is steered by, or None (no such step: the last
+        gesture was no usable walking step, the nudges are used up, or no take-off point is known)."""
+        last = self._push_yaw
+        if takeoff is None or last is None or last[0] != self._lift_at or not last[2] \
+                or self._nudges.get(index, 0) >= WEAK_NUDGES:
+            return None
+        here, centre = (fix.x, fix.y), (takeoff.x, takeoff.y)
+        seconds = align_seconds()
+        reach = expected_distance(seconds)
+        world = bearing(goal.x - here[0], goal.y - here[1])
+        end = (here[0] + reach * math.sin(math.radians(world)), here[1] - reach * math.cos(math.radians(world)))
+        if _distance(end, centre) > takeoff.radius:  # along the line the other way: towards the take-off point
+            world = bearing(centre[0] - here[0], centre[1] - here[1])
+            seconds = step_seconds(_distance(here, centre))
+        self._nudges[index] = self._nudges.get(index, 0) + 1
+        self._detail(f"float: the yaw reads weak here ({fix.heading:.1f}): a short step at {world:.1f} first, steered "
+                     f"by the last step's yaw {last[1]:.1f} ({self._nudges[index]} of {WEAK_NUDGES})")
+        return "weak", world, seconds, last[1]
 
     def _turn(self, world):
         """The step's turn against the last gesture's bearing (walk.jsonl "turn"), None after none or a point action."""

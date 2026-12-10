@@ -2881,6 +2881,91 @@ class FloatCameraTests(unittest.TestCase):
         self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
         self.assertEqual(move.HEADING_WEAK_STRENGTH, 1e7)  # between 1e4 (3498 readings on 12-10) and 1e11 (8)
 
+    def weak_spot(self, yaw, wrong=59.0, size=0.3, goals=None, after=None):
+        """Readings weak (strength ~5e11, ``wrong`` deg off) within ``size`` u of where the first weak one was read
+        after the first step, strong elsewhere (risk 526: route 2's point 20 on 12-10 read weak at one stand only)."""
+        from dataclasses import replace as _replace
+        world = World((0, 0), yaw=yaw)
+        reader = FakeReader(world)
+        walk, io = walker(world, reader=reader, allow_jump=True, allow_float=True)
+        fix, spot = reader.fix, []
+
+        def weak_fix(frame, hint, radius):
+            reading = fix(frame, hint, radius)
+            if not io.steps or io.floats or (after is not None and not after(io)):
+                return reading
+            if not spot:
+                spot.append((reading.x, reading.y))
+            if math.hypot(reading.x - spot[0][0], reading.y - spot[0][1]) < size:
+                return _replace(reading, heading=(reading.heading - wrong) % 360, heading_strength=5.0e11)
+            return reading
+        reader.fix = weak_fix
+        result = walk.walk(goals or self.ROUTE, (0, 0), 60)
+        return result, io, [r for kind, r in io.records if kind == "step"]
+
+    def test_a_weak_spot_is_left_by_a_short_step_steered_by_the_last_yaw(self):
+        # risk 526: the weak reading belongs to the spot; one short step along the float line, steered by the yaw the
+        # screen-up step before it was decided on, then two steady strong readings, then the float
+        result, io, records = self.weak_spot(0.0)
+        self.assertTrue(result.ok, result.message)
+        nudges = [r for r in records if r.get("aim") == "weak"]
+        self.assertEqual(len(nudges), 1)
+        before = records[records.index(nudges[0]) - 1]
+        self.assertEqual(nudges[0]["heading"], before["heading"])  # the carried yaw, not the weak reading
+        self.assertAlmostEqual(nudges[0]["read"], (before["heading"] - 59.0) % 360, delta=1.0)
+        self.assertAlmostEqual(nudges[0]["seconds"], move.align_seconds())
+        self.assertLessEqual(move.turn_angle(nudges[0]["bearing"], 0.0), 5.0)  # along the float line (north)
+        self.assertEqual(len(io.floats), 1)
+        self.assertEqual(getattr(io, "cameras", []), [])
+        self.assertLessEqual(move.turn_angle(io.floats[0]["angle"], 270), move.FLOAT_CONE_DEG)
+
+    def test_no_short_step_after_a_sideways_push_or_a_weak_step(self):
+        # the step before pushed 90 deg off screen-up (the camera may have turned by itself): nothing carried
+        result, io, records = self.weak_spot(90.0, size=50.0)
+        self.assertEqual((result.outcome, result.message.startswith(move.CAMERA_TURNING_STOP)), ("refused", True))
+        self.assertEqual([r for r in records if r.get("aim") == "weak"], [])
+        self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
+
+    def test_no_short_step_after_a_camera_drag_or_a_step_decided_weak(self):
+        # a step north onto the take-off point, then a float 45 deg off: the drag goes out on strong readings and the
+        # spot reads weak after it: the yaw the step was decided on no longer stands for the camera
+        goals = [Goal(0, -3, 0.5), Goal(4, -7, 1.25, jump=True, jump_mode="float")]
+        result, io, records = self.weak_spot(0.0, goals=goals, size=50.0, after=lambda io: getattr(io, "cameras", []))
+        self.assertEqual(len(io.cameras), 1)
+        self.assertEqual((result.outcome, result.message.startswith(move.CAMERA_TURNING_STOP)), ("refused", True))
+        self.assertEqual([r for r in records if r.get("aim") == "weak"], [])
+        # the step onto the take-off point itself decided on a weak reading: nothing to carry either
+        goals = [Goal(0, -2, 0.3), Goal(0, -4, 0.5), Goal(0, -11, 1.25, jump=True, jump_mode="float")]
+        result, io, records = self.weak_spot(0.0, wrong=0.0, goals=goals, size=50.0)
+        self.assertGreaterEqual(len([r for r in records if not r.get("camera")]), 2)
+        self.assertEqual((result.outcome, result.message.startswith(move.CAMERA_TURNING_STOP)), ("refused", True))
+        self.assertEqual([r for r in records if r.get("aim") == "weak"], [])
+
+    def test_no_short_step_while_a_strong_yaw_turns(self):
+        # only the weak reading moves the walker off the spot: a strong yaw still turning waits (and stops) as before
+        result, io, records, waits = self.drifting(0.0, turning=100, step=40.0)
+        self.assertEqual((result.outcome, result.message.startswith(move.CAMERA_TURNING_STOP)), ("refused", True))
+        self.assertEqual([r for r in records if r.get("aim") == "weak"], [])
+        self.assertGreater(len(waits), move.WEAK_NUDGE_AFTER)
+
+    def test_at_most_two_short_steps_then_the_stop(self):
+        result, io, records = self.weak_spot(0.0, size=50.0)
+        self.assertEqual((result.outcome, result.message.startswith(move.CAMERA_TURNING_STOP)), ("refused", True))
+        self.assertEqual(len([r for r in records if r.get("aim") == "weak"]), move.WEAK_NUDGES)
+        self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
+        self.assertEqual((move.WEAK_NUDGE_AFTER, move.WEAK_NUDGES, move.WEAK_PUSH_DEG), (2, 2, 30.0))
+
+    def test_the_short_step_goes_back_when_forward_would_leave_the_radius(self):
+        goals = [Goal(0, -1, 0.7), Goal(0, -8, 1.25, jump=True, jump_mode="float")]
+        result, io, records = self.weak_spot(0.0, goals=goals, size=50.0)
+        nudges = [r for r in records if r.get("aim") == "weak"]
+        self.assertGreaterEqual(len(nudges), 1)
+        for nudge in nudges:  # each one predicted to end inside the take-off radius
+            x, y = nudge["fix"]["x"], nudge["fix"]["y"]
+            reach = nudge["expected"]
+            end = (x + reach * math.sin(math.radians(nudge["bearing"])), y - reach * math.cos(math.radians(nudge["bearing"])))
+            self.assertLessEqual(math.hypot(end[0], end[1] + 1), 0.7 + 0.05)
+
     def test_text_on_the_path_stops_without_the_drag(self):
         world = World((0, 0), yaw=90.0)
         walk, io = walker(world, allow_jump=True, allow_float=True)
