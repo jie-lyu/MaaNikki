@@ -805,6 +805,8 @@ class Walker:
         self._flight = None  # the float in the air: WalkResult.flight when its landing is not recognised
         self._air = None  # the landing loop's frames in the air {"frames", "last_s"} (float_class)
         self.float_classes = []  # one entry per landed float of this walker (float_class)
+        self.silent_passes = []  # risk 545: one entry per row of silent passes, {"step", "reads", "resolved"}
+        self._silent = 0  # silent passes in the current row (PASS_SILENT_READS)
         self._yaws = []  # (last lift, frame, yaw) of the last two minimap readings with a yaw (_camera_align)
         self._yaw_waits = {}  # (float goal, last lift) -> frames captured again for a yaw still turning
         self._nudges = {}  # float goal -> short steps taken off a spot where the yaw reads weak (WEAK_NUDGES)
@@ -1624,6 +1626,9 @@ class Walker:
                 self._pause(POLL_S, obs)
                 continue
 
+            if self._silent_again(obs):
+                continue
+
             def rule(seen):
                 return first_frame_rule(seen, self.reader, self.map_id, linked=linked_bar(rt, self.map_id))
             obs, unconfirmed = start_read(rt, obs)
@@ -1659,6 +1664,38 @@ class Walker:
                 self._fail("refused", NO_QUEST_TRACKED if reason == NO_QUEST_TRACKED else
                            "开始时一直没有等到干净的大世界画面（界面没有完整露出，或任务栏没有显示任务名和距离），没有开始移动", obs)
             self._pause(POLL_S, obs)
+
+    def _silent_again(self, obs) -> bool:
+        """Risk 545: whether ``obs`` is a silent pass (PASS_SILENT) to be read again on a fresh capture: saved, nothing
+        decided or sent, PASS_REREAD_S paused, "silent" in the next step's recaptures, then the caller captures again.
+        False for any other frame (a row in progress then ends resolved; a blank capture neither counts nor ends it)
+        and for the PASS_SILENT_READS-th silent pass in a row (the caller stops on it as before; recorded
+        unresolved)."""
+        if obs.kind == "blank":
+            return False  # no pass ran on it: neither counted nor ending a row (the blank retries bound it)
+        if obs.kind != "other" or obs.reason != PASS_SILENT:
+            if self._silent:
+                self.silent_passes.append({"step": len(self.steps), "reads": self._silent, "resolved": True})
+                self._detail(f"silent passes ended after {self._silent}: the next frame is {obs.kind} "
+                             f"({obs.reason or 'no reason'}), judged by its own verdict")
+                self._silent = 0
+            return False
+        self._silent += 1
+        if self._silent >= PASS_SILENT_READS:
+            self.silent_passes.append({"step": len(self.steps), "reads": self._silent, "resolved": False})
+            return False
+        self._recaptures.append("silent")  # in the next step's record
+        self.io.save("android_move_silent", f"{PASS_SILENT}；第 {self._silent} 次，不在这张图上做决定，重新截一张",
+                     obs.frame, {"position": self.position, "steps": len(self.steps), "silent": self._silent})
+        self._detail(f"silent pass {self._silent} of {PASS_SILENT_READS}: frame saved, nothing decided, "
+                     f"captured again in {PASS_REREAD_S} s")
+        self._pause(PASS_REREAD_S, obs)
+        return True
+
+    def _silent_details(self) -> dict:
+        """The stop's details when it ends a row of silent passes (risk 545)."""
+        last = self.silent_passes[-1] if self.silent_passes else None
+        return {"silent": last["reads"]} if last and not last["resolved"] and self._silent else {}
 
     def _moving_on(self, obs):
         if obs.kind == "hud_prompt":
@@ -1713,6 +1750,8 @@ class Walker:
                 obs = replace(obs, kind=TRANSITION, reason=f"{HUD_HIDDEN}（jump）")  # still in the air
             elif landing and obs.kind == "other" and obs.reason == AIRBORNE_UNRECOGNISED:
                 obs = replace(obs, kind=TRANSITION, reason=AIRBORNE_UNRECOGNISED)  # still in the air (gliding)
+            if self._silent_again(obs):  # risk 545: captured again, nothing decided
+                continue
             shape = Shape(self._regions, self._blocks, self._name_only, self._bar_distance, self._lines) \
                 if self._regions is not None else None
             verdict, reason = later_frame_rule(obs, self.reader, shape, self._last_distance, distance_recapture=True)
@@ -1779,7 +1818,8 @@ class Walker:
                                transient="pickup" if pickup else waited)
             else:
                 self._fail("screen", f"移动时出现了{obs.reason or '认不出的画面'}，已停止所有输入", obs,
-                           details={"recaptured": retries} if retries else None)
+                           details={"recaptured": retries, **self._silent_details()} if retries
+                           else self._silent_details() or None)
             self._check_deadline(obs)
             self._pause(POLL_S, obs)
 
@@ -3613,6 +3653,14 @@ AIRBORNE_UNRECOGNISED = "认不出的画面（认不出当前画面（既不是�
 # needed MIN_LABELS (7 of 9); one is enough evidence that the pass ran on this image.
 PASS_LABELS = 1
 PASS_SILENT = "画面（全画面文字识别没有在原位读到大世界快捷栏的任何文字，不能确认触点旁边没有文字）"
+# Risk 545: a silent pass is read again (12-10 18:25, route 3 after its last step: the pass read none of the labels on
+# the device; offline the same saved frame read 7 of 9 in place three times, the four captures 0.6-3.9 s after it 6-7
+# each, and 772 of 773 kept decision frames of ten runs that day at least 2, one 0 that the device had read). The rule
+# itself stays: nothing read near a contact means something only from a pass seen working on that very image. What
+# changes is the handling: the walker (start and every later frame) captures again, nothing sent, PASS_REREAD_S apart,
+# and only PASS_SILENT_READS silent passes in a row stop, as before (final); any other frame in between ends the row.
+PASS_SILENT_READS = 3
+PASS_REREAD_S = 0.8
 JOYSTICK_TEXT = "移动要用的摇杆旁边有文字"
 # A pickup notice by the joystick (pickup_only; risk 507): walking route 3 on 12-10 05:14 the crystal's two stacked
 # rows 「星光结晶×1」「星光微尘×1」 showed about 6 s, past HUD_WAIT_S, and the walk stopped. A row of transitions that are

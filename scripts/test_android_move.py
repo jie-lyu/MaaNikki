@@ -6094,5 +6094,61 @@ class FrameworkTests(unittest.TestCase):
         self.assertLessEqual(node["threshold"], min(move.TEXT_SCORE, move.ASCII_SCORE))  # Python applies the floors
 
 
+class SilentPassTests(unittest.TestCase):
+    """Risk 545: a pass that read none of the label row (PASS_SILENT) is read again on fresh captures, nothing sent;
+    only PASS_SILENT_READS silent passes in a row stop (12-10 18:25, route 3 after its last step)."""
+    SILENT = ("other", move.PASS_SILENT)
+
+    def run_walk(self, kinds, goals=((0, -10),)):
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, kinds=kinds)
+        result = walk.walk([Goal(*g) for g in goals], (0, 0), 120)
+        return result, io, walk
+
+    def silent_frames(self, io):
+        return [n for n, kind in io.kinds_seen.items() if kind == "other"]
+
+    def test_two_silent_passes_mid_walk_are_read_again_and_the_walk_goes_on(self):
+        result, io, walk = self.run_walk(["hud", self.SILENT, self.SILENT])
+        self.assertTrue(result.ok, result.message)
+        silent = self.silent_frames(io)
+        self.assertEqual(silent, [2, 3])
+        self.assertFalse(any(step["frame"].number in silent for step in io.steps))  # nothing decided on them
+        self.assertEqual([stage for stage, _r, _f in io.saved if stage == "android_move_silent"], ["android_move_silent"] * 2)
+        self.assertEqual([seconds for _n, seconds in io.pauses].count(move.PASS_REREAD_S), 2)
+        self.assertEqual(walk.silent_passes, [{"step": 1, "reads": 2, "resolved": True}])
+        steps = [record for kind, record in io.records if kind == "step"]
+        self.assertEqual(steps[1]["recaptures"], ["silent", "silent"])  # the step after them says so
+        self.assertEqual(steps[0]["recaptures"], [])
+
+    def test_three_silent_passes_in_a_row_stop_as_before(self):
+        result, io, walk = self.run_walk(["hud", self.SILENT, self.SILENT, self.SILENT])
+        self.assertEqual(result.outcome, "screen")
+        self.assertIn(move.PASS_SILENT, result.message)
+        self.assertEqual(len(io.steps), 1)  # only the first frame's step
+        self.assertEqual(walk.silent_passes, [{"step": 1, "reads": 3, "resolved": False}])
+        self.assertEqual(io.details[-1].get("silent"), 3)  # the stop's own save names the row
+
+    def test_another_frame_ends_the_row_a_blank_does_not(self):
+        transition = (move.TRANSITION, move.HUD_ROW_UNREAD)
+        result, io, walk = self.run_walk(["hud", self.SILENT, self.SILENT, transition, self.SILENT, self.SILENT])
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual([entry["reads"] for entry in walk.silent_passes], [2, 2])
+        result, io, walk = self.run_walk(["hud", self.SILENT, "blank", self.SILENT, self.SILENT])
+        self.assertEqual(result.outcome, "screen")
+        self.assertIn(move.PASS_SILENT, result.message)
+
+    def test_the_start_reads_a_silent_pass_again(self):
+        result, io, walk = self.run_walk([self.SILENT, self.SILENT])
+        self.assertTrue(result.ok, result.message)
+        self.assertNotIn(1, [step["frame"].number for step in io.steps])
+        self.assertNotIn(2, [step["frame"].number for step in io.steps])
+        result, io, walk = self.run_walk([self.SILENT] * 3)
+        self.assertEqual((result.outcome, io.steps), ("refused", []))
+
+    def test_the_rule_itself_is_unchanged(self):
+        self.assertEqual((move.PASS_LABELS, move.PASS_SILENT_READS, move.PASS_REREAD_S), (1, 3, 0.8))
+
+
 if __name__ == "__main__":
     unittest.main()
