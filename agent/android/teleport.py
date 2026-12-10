@@ -794,17 +794,80 @@ def prompt_clear(obs, centre, radius, *, contact=None) -> bool:
     return not prompt_blockers(obs, centre, radius, contact=contact)
 
 
+# Risk 547 (the orchestrator 12-10 20:1x, lead 70), for the minimap tap alone (the target is minimap_disc()), two rules
+# by construction rather than by the text read: 12-10 20:02:53 the day/night widget's sun read 「à」 [46,154,70,180]
+# (09:12 「O」), and the minimap's own drawing read 「中」 [152,46,178,70] (07:33, 07:34) and 「X」 [114,58,152,96]
+# (17:28, 17:31), each refusing the tap with nothing near it a player could interact with.
+# (a) daynight_glyph: one character of any script lying wholly inside move.HUD_ICONS["daynight"] is the widget's reading.
+# (b) minimap_drawing: on a frame whose minimap is recognised by its pixels (minimap.chevron_at_pivot), at most
+#     MINIMAP_DRAWING_CHARS characters lying wholly inside the minimap's circle (minimap.CENTER, minimap.RADIUS less
+#     MINIMAP_DRAWING_INSET px) are the map's drawing. No chevron: no allowance.
+MINIMAP_DRAWING_CHARS = 2
+MINIMAP_DRAWING_INSET = 4
+
+
+def _chars(text) -> str:
+    return "".join(str(text or "").split())
+
+
+def daynight_glyph(extent, text, centre, radius) -> bool:
+    """Risk 547 (a): ``extent`` (x0, y0, x1, y1) reading ``text`` is the day/night widget's own reading."""
+    from android.move import HUD_ICONS, _within
+    if (tuple(centre), radius) != minimap_disc() or len(_chars(text)) != 1:
+        return False
+    return any(_within(extent, box) for box in HUD_ICONS["daynight"])
+
+
+def minimap_drawing(extent, text, centre, radius, frame) -> bool:
+    """Risk 547 (b): ``extent`` reading ``text`` is the minimap's own drawing on ``frame``."""
+    from android import minimap
+    if (tuple(centre), radius) != minimap_disc() or not 1 <= len(_chars(text)) <= MINIMAP_DRAWING_CHARS:
+        return False
+    cx, cy = minimap.CENTER
+    x0, y0, x1, y1 = extent
+    if not all(math.hypot(x - cx, y - cy) <= minimap.RADIUS - MINIMAP_DRAWING_INSET for x in (x0, x1) for y in (y0, y1)):
+        return False
+    return minimap.chevron_at_pivot(frame)
+
+
+def world_readings(obs, centre, radius) -> tuple:
+    """``(kept, left)``: the frame's world text (Verdict.world) as ``[(extent, text)]`` that prompt_blockers judges, and
+    ``[(rule, extent, text)]`` it leaves out as the HUD's or the minimap's own readings (logged: prompt_left_out)."""
+    from android.move import icon_reading
+    kept, left = [], []
+    for text, b in getattr(obs, "world", ()) or ():
+        extent = (b[0], b[1], b[0] + b[2], b[1] + b[3])
+        if icon_reading(extent, text):  # the bell's own 「Q」 (Codex p7-float-u4-r1 finding 6)
+            rule = "icon"
+        elif rim_pointer(extent, text, centre, radius):  # the quest's pointer on the minimap's rim
+            rule = "rim_pointer"
+        elif minimap_icon(extent, text, centre, radius):  # a marker on the minimap itself
+            rule = "minimap_icon"
+        elif daynight_glyph(extent, text, centre, radius):  # risk 547 (a)
+            rule = "daynight"
+        elif minimap_drawing(extent, text, centre, radius, getattr(obs, "frame", None)):  # risk 547 (b)
+            rule = "minimap_drawing"
+        else:
+            kept.append((extent, text))
+            continue
+        left.append((rule, extent, text))
+    return kept, left
+
+
+def prompt_left_out(obs, centre, radius) -> list:
+    """The world text prompt_blockers left out, ``[(rule, extent, text)]`` (digits masked), for the detail log."""
+    import re
+    return [(rule, tuple(extent), re.sub(r"[0-9]", "#", text)) for rule, extent, text in
+            world_readings(obs, centre, radius)[1]]
+
+
 def prompt_blockers(obs, centre, radius, *, contact=None) -> list:
     """What makes prompt_clear refuse: ``[(kind, extent, text)]`` with kind "prompt", "label", "world" or "fragment"
     (text "" where the source has none; digits masked), for the refusal's detail log (walking lead 42: a refusal
     next to the minimap on 12-08 the saved frame did not reproduce offline)."""
     import re
-    from android.move import clear_of, fragments_clear, icon_reading
-    world = tuple((extent, text) for extent, text in (((b[0], b[1], b[0] + b[2], b[1] + b[3]), t)
-                                                      for t, b in getattr(obs, "world", ()) or ())
-                  if not icon_reading(extent, text)  # the bell's own 「Q」 (Codex p7-float-u4-r1 finding 6)
-                  and not rim_pointer(extent, text, centre, radius)  # the quest's pointer on the minimap's rim
-                  and not minimap_icon(extent, text, centre, radius))  # a marker on the minimap itself
+    from android.move import clear_of, fragments_clear
+    world = world_readings(obs, centre, radius)[0]
     found = [(kind, tuple(extent), re.sub(r"[0-9]", "#", text)) for kind, extent, text in
              (*(("prompt", e, "") for e in obs.prompts), *(("label", e, "") for e in getattr(obs, "world_labels", ())),
               *(("world", e, t) for e, t in world)) if not clear_of(extent, centre, radius)]
@@ -1126,6 +1189,8 @@ class Teleport:
                 obs, judged = settle_start(self.rt, burst, rule, expected)
                 burst = []
             verdict, reason, shape = judged
+            if verdict == "ok" and prompt_left_out(obs, *disc):
+                self.rt.log(f"{what}：没有算作提示的文字 {prompt_left_out(obs, *disc)}", detail=True)
             if verdict == "ok" and not prompt_clear(obs, *disc, contact=contact):
                 self.rt.log(f"{what}：旁边的提示 {prompt_blockers(obs, *disc, contact=contact)}", detail=True)
                 raise Stop(f"要{what}时要点的地方旁边有交互提示，没有点", [obs.frame])
@@ -1233,6 +1298,8 @@ class Teleport:
                 continue
             if second.kind not in MOVE_KINDS:
                 raise Stop(f"确认{what}时画面不是干净的大世界（{second.reason or '认不出的画面'}），没有点", [second.frame])
+            if prompt_left_out(second, *disc):
+                self.rt.log(f"确认{what}：没有算作提示的文字 {prompt_left_out(second, *disc)}", detail=True)
             if not prompt_clear(second, *disc, contact=contact):
                 self.rt.log(f"确认{what}：旁边的提示 {prompt_blockers(second, *disc, contact=contact)}", detail=True)
                 raise Stop(f"确认{what}时要点的地方旁边有交互提示，没有点", [second.frame])

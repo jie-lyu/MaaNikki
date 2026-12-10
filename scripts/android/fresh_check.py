@@ -149,6 +149,8 @@ def judge(recognize, image, extra_labels=()):
         "minimap_tap": teleport.prompt_clear(obs, *teleport.minimap_disc()),
         "bell_tap": teleport.prompt_clear(obs, BELL_POINT, move.BELL_RADIUS_PX, contact="bell"),
     }
+    report["minimap_tap_blockers"] = teleport.prompt_blockers(obs, *teleport.minimap_disc())  # digits masked
+    report["minimap_tap_left_out"] = teleport.prompt_left_out(obs, *teleport.minimap_disc())  # risk 547's log
     report["uid_slot"] = uid_slot(rows.raw)
     digits, reason = account.read_uid(screen, kept, image)
     report["account"] = {"identified": digits is not None, "reason": reason,

@@ -1724,6 +1724,52 @@ class TeleportFlowTests(unittest.TestCase):
         self.assertFalse(teleport.prompt_clear(obs(("T", [165, 41, 12, 7])), (171, 45), 20))  # another control
         self.assertFalse(teleport.prompt_clear(obs(("T", [165, 41, 12, 7]), ("确定", [230, 120, 40, 24])), *disc))
 
+    def test_risk_547_the_widget_s_glyph_and_the_minimap_s_drawing_do_not_refuse_the_minimap_tap(self):
+        # 12-10 20:02:53 the sun read 「à」 [46,154,24,26]; 「中」 [152,46,26,24] (07:33, 07:34) and 「X」 [114,58,38,38]
+        # (17:28, 17:31) were the minimap's own drawing: each refused the tap (the boxes from the refusals' logs)
+        import numpy as np
+        import cv2
+        from android import minimap
+        disc = teleport.minimap_disc()
+        chevron = np.zeros((720, 1280, 3), np.uint8)
+        cv2.circle(chevron, (round(minimap.CENTER[0]), round(minimap.CENTER[1])), 5, (255, 255, 0), -1)  # cyan
+        self.assertTrue(minimap.chevron_at_pivot(chevron))
+
+        def obs(*world, frame=chevron):
+            return move.Observation(frame, "hud", 0.0, world=tuple(world))
+        sun, middle, cross = ("à", [46, 154, 24, 26]), ("中", [152, 46, 26, 24]), ("X", [114, 58, 38, 38])
+        for world in (sun, middle, cross):
+            with self.subTest(world=world):
+                self.assertTrue(teleport.prompt_clear(obs(world), *disc))
+        self.assertEqual(teleport.prompt_left_out(obs(sun, middle, cross), *disc),
+                         [("daynight", (46, 154, 70, 180), "à"), ("minimap_drawing", (152, 46, 178, 70), "中"),
+                          ("minimap_drawing", (114, 58, 152, 96), "X")])
+        # (a) one character of any script wholly inside the widget's box (36,144-84,192), no chevron needed
+        self.assertTrue(teleport.prompt_clear(obs(("交", [46, 154, 24, 26]), frame=None), *disc))
+        self.assertTrue(teleport.prompt_clear(obs(("à", [36, 144, 48, 48]), frame=None), *disc))
+        for world in (("à交", [46, 154, 24, 26]), ("交互", [46, 154, 30, 26]), ("à", [46, 154, 39, 26]),
+                      ("à", [35, 154, 24, 26]), ("à", [46, 143, 24, 26]), ("à", [46, 154, 24, 39])):
+            with self.subTest(world=world):  # two characters (not ICON_LATIN), or partly outside the box
+                self.assertFalse(teleport.prompt_clear(obs(world, frame=None), *disc))
+        self.assertTrue(teleport.prompt_clear(obs(("Oo", [46, 154, 24, 26]), frame=None), *disc))  # ICON_LATIN stays
+        # (b) at most two characters wholly inside the circle less the inset, with the chevron at the pivot
+        self.assertTrue(teleport.prompt_clear(obs(("中心", [140, 90, 30, 20])), *disc))
+        for world, frame in ((middle, None), (cross, None), (("中心", [140, 90, 30, 20]), None),
+                             (("中心区", [140, 90, 40, 20]), chevron), (("中", [152, 26, 26, 24]), chevron),
+                             (("X", [80, 58, 38, 38]), chevron), (("中", [205, 130, 26, 24]), chevron)):
+            with self.subTest(world=world, chevron=frame is not None):  # no chevron, three characters, crossing the rim
+                self.assertFalse(teleport.prompt_clear(obs(world, frame=frame), *disc))
+        # the inset: a corner exactly RADIUS - INSET from the centre is inside, one pixel further is not
+        cx, cy = minimap.CENTER
+        edge = minimap.RADIUS - teleport.MINIMAP_DRAWING_INSET
+        self.assertTrue(teleport.minimap_drawing((cx, cy - edge, cx, cy - edge + 5), "中", *disc, chevron))
+        self.assertFalse(teleport.minimap_drawing((cx, cy - edge - 1, cx, cy - edge + 5), "中", *disc, chevron))
+        # both rules for the minimap tap alone; another prompt still refuses
+        for world in (sun, middle, cross):
+            with self.subTest(other_control=world):
+                self.assertFalse(teleport.prompt_clear(obs(world), (150, 120), 120))
+        self.assertFalse(teleport.prompt_clear(obs(sun, middle, ("确定", [230, 120, 40, 24])), *disc))
+
     def test_proposal_the_map_flow_ignores_the_bar_the_bell_does_not(self):
         # adopted 12-07: the record, the linkage, the name-only acceptance and the ledger gate joystick gestures and
         # the bell only: nothing tracked, another name than the record's, a near far bar: the tap and the teleport
