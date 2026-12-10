@@ -3197,7 +3197,8 @@ class StuckTests(unittest.TestCase):
         return move.turn_angle(angle, target) < 45
 
     def walk(self, moves, goals=None, start=(0, 0), arrival=None, prompts=None, state=None):
-        """``moves(k, angle, magnitude)``: whether the k-th joystick step (from 0) moves the character."""
+        """``moves(k, angle, magnitude)``: whether the k-th joystick step (from 0) moves the character (a number: it
+        moves that many times the model's distance, a slide; risk 529's probe counts as moved only above the jitter)."""
         world = World(start, yaw=0.0)
         walk, io = walker(world, allow_jump=True, allow_float=True)
         walk.arrival_from = arrival
@@ -3205,11 +3206,14 @@ class StuckTests(unittest.TestCase):
         sent = io.step
 
         def step(frame, angle, seconds, jump_at, **kwargs):
-            world.blocked = not moves(len(io.steps), angle, kwargs.get("magnitude", 1.0))
+            went = moves(len(io.steps), angle, kwargs.get("magnitude", 1.0))
+            world.blocked, gain = not went, world.gain
+            if not isinstance(went, bool):
+                world.gain = float(went)
             try:
                 return sent(frame, angle, seconds, jump_at, **kwargs)
             finally:
-                world.blocked = False
+                world.blocked, world.gain = False, gain
         io.step = step
         if prompts is not None:
             io.prompts = lambda number: prompts(io)
@@ -3248,7 +3252,7 @@ class StuckTests(unittest.TestCase):
             self.assertTrue(any(io.started[f.number] - lift >= move.SETTLE_S - 1e-9 for f in later))
 
     def test_the_first_probe_moves_and_a_wide_turn_after_it_stops(self):
-        north = lambda k, angle, magnitude: not self.near(angle, 270)
+        north = lambda k, angle, magnitude: 2.0 if self.near(angle, 180) else not self.near(angle, 270)  # a slide
         result, io, records, aims = self.walk(north, goals=[Goal(-8, 0), self.TAKEOFF, self.POINT], start=(-8, 0))
         self.assertEqual(result.outcome, "blocked", result.message)
         self.assertTrue(result.message.startswith(move.STUCK_TURN_STOP), result.message)
@@ -3261,7 +3265,7 @@ class StuckTests(unittest.TestCase):
         def moves(k, angle, magnitude):
             if self.near(angle, 180):
                 wests.append(k)
-                return len(wests) >= 3  # the probe and the jump stuck, the second probe moves
+                return 2.0 if len(wests) >= 3 else False  # the probe and the jump stuck, the second probe slides
             return not self.near(angle, 270)
         result, io, records, aims = self.walk(moves, goals=[Goal(-8, 0), self.TAKEOFF, self.POINT], start=(-8, 0))
         self.assertTrue(result.message.startswith(move.STUCK_TURN_STOP), result.message)
@@ -3269,11 +3273,39 @@ class StuckTests(unittest.TestCase):
 
     def test_a_probe_that_moves_within_60_degrees_of_the_float_floats(self):
         # a walk starting at the take-off point (a cut or resumed walk): the arrival segment from arrival_from
-        moves = lambda k, angle, magnitude: k >= 2
+        moves = lambda k, angle, magnitude: 2.0 if k >= 2 else False  # the probe slides 1.24 u
         result, io, records, aims = self.walk(moves, arrival=Goal(0.5, -6))
         self.assertTrue(result.ok, result.message)
         self.assertEqual(aims, ["align", "align", "probe", "float"])
         self.assertAlmostEqual(records[2]["bearing"], round(move.bearing(0.5, -6), 1), places=1)
+
+    def test_the_minimap_jitter_decides_moved_and_did_not_move(self):
+        self.assertEqual(move.MINIMAP_JITTER_U, 1.0)
+        self.assertEqual(move.stuck_threshold(move.align_seconds()), 1.0)  # 0.62 u: never measurable alone
+        # a probe that went the model's 0.62 u (or read one pixel in both axes) is "did not move": jump, probe, stop
+        for gain in (1.0, 1.6):  # 0.62 and 0.99 u
+            with self.subTest(gain=gain):
+                moves = lambda k, angle, magnitude: gain if self.near(angle, 180) else not self.near(angle, 270)
+                result, io, records, aims = self.walk(moves, goals=[Goal(-8, 0), self.TAKEOFF, self.POINT],
+                                                      start=(-8, 0))
+                self.assertTrue(result.message.startswith(move.STUCK_STOP), result.message)
+                self.assertEqual(aims[-3:], ["probe", "jump", "probe"])
+
+    def test_an_own_step_between_the_stall_threshold_and_the_jitter_leaves_the_count(self):
+        # align steps reading 0.0, then 0.45 (above the STALL threshold, under the jitter and under the float's lead:
+        # cannot tell), then 0.0: the way out after the third (before 12-10 14:5x the 0.45 reset the count)
+        reads = {0: 0.0, 1: 0.45 / 0.62, 2: 0.0}
+        aligns = []
+
+        def moves(k, angle, magnitude):
+            if self.near(angle, 270):
+                aligns.append(k)
+                went = reads.get(len(aligns) - 1, 0.0)
+                return went if went else False
+            return not self.near(angle, 180)
+        result, io, records, aims = self.walk(moves, goals=[Goal(-8, 0), self.TAKEOFF, self.POINT], start=(-8, 0))
+        self.assertEqual(aims.count("align"), 3, aims)
+        self.assertEqual(aims[aims.index("probe") - 1], "align")
 
     def test_no_arrival_segment_no_probe(self):
         result, io, records, aims = self.walk(lambda k, angle, magnitude: False)
@@ -3447,6 +3479,11 @@ class ShortGroundLandingTests(unittest.TestCase):
     def test_the_respawn_at_the_take_off_stops(self):
         self.assert_old_stop(*self.fly(gain=0.0, point=replace(self.POINT, short_from=0.0)))  # the 1.0 u floor
 
+    def test_a_respawn_read_off_by_the_jitter_stops(self):
+        # a fall puts the character back at the take-off point; one pixel in both axes reads ~1 u (MINIMAP_JITTER_U)
+        predicted = move.float_distance(round((16.0 - 0.37) / 4.41, 3))
+        self.assert_old_stop(*self.fly(gain=1.5 / predicted, point=replace(self.POINT, short_from=0.0)))
+
     def test_off_the_line_sideways_stops(self):
         self.assert_old_stop(*self.fly(side=3.5))
 
@@ -3475,13 +3512,13 @@ class ShortGroundLandingTests(unittest.TestCase):
         from android.paths import RESOURCE_ROOT
         route = load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_1")
         goals = move.route_goals(route)
-        self.assertEqual(goals[37].short_from, 3.05)
+        self.assertEqual(goals[37].short_from, 4.05)
         self.assertEqual({i for i, g in enumerate(goals) if g.short_from}, {37})
         with patch.dict(move.GROUND_SHORT_FROM_U, {"xinghai_crystal_1": {}}):
             with self.assertRaises(ValueError):
                 move.route_goals(route)
         with patch.dict(move.GROUND_SHORT_FROM_U, {"xinghai_crystal_1": {37: 0.2}}):
-            self.assertEqual(move.route_goals(route)[37].short_from, 1.0)  # never under SHORT_GROUND_MIN_U
+            self.assertEqual(move.route_goals(route)[37].short_from, 2.0)  # never under SHORT_GROUND_MIN_U
 
 
 class WaterFloatTests(unittest.TestCase):

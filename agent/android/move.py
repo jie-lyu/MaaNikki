@@ -244,11 +244,13 @@ FLOAT_SIDE_U = 3.0  # sideways from the flight line (the clean flights: at most 
 # stuck stops as they are. Once per point: a point is floated only once (Walker._floated). Never for a float whose
 # miss is water; a landing beyond the band or off the line stays a stop.
 # The least distance is per point (the orchestrator 14:2x): the larger of SHORT_GROUND_MIN_U and the end of the last
-# stretch of the line at or below the sea (-2.2) plus SHORT_GROUND_MIN_U, so a fix inside or just behind a water band
+# stretch of the line at or below the sea (-2.2) plus SHORT_GROUND_MIN_U (both 1.0 u then, raised for the jitter below), so a fix inside or just behind a water band
 # (or the respawn at the take-off after a fall) stays the old stop. Hand-marked from the terrain's top layer (the
 # highest of navigation.overlay's query_layers, 0.01 u steps along the line from the take-off point): route 1's
 # 36 -> 37 is at or below -2.2 from 0.71 to 2.05 u. Every GROUND_FLOATS point needs its entry (route_goals).
-SHORT_GROUND_MIN_U = 1.0
+# The least distance and the margin past the band are 1.0 u plus MINIMAP_JITTER_U (14:5x: a reading may be off by one
+# pixel in both axes, so 1.0 alone could be a respawn read one pixel off, or a fix still inside the band).
+SHORT_GROUND_MIN_U = 2.0
 GROUND_SHORT_FROM_U = {"xinghai_crystal_1": {37: 2.05 + SHORT_GROUND_MIN_U}}
 SHORT_GROUND_TEXT = "落在地面上、短了"
 # A float never turns (the orchestrator's decision of 2026-12-07 18:4x, walking lead 38's device cells: a joystick
@@ -300,6 +302,18 @@ WATER_STEP_HI_U = 1.4
 WATER_STEP_STOP = "这个漂浮落空会掉进水里：起跳前要走的小步按短步实走的上限可能走出起跳半径，没有走，已停止"
 STUCK_STALLS = 2
 STUCK_JUMP_MAGNITUDE = 0.05
+# The minimap's jitter against these decisions (the orchestrator 2026-12-10 14:5x, walking lead 64: on route 1 at
+# point 6 the same standing spot read 0.0 and then 0.16 after a step that did not move, and a hop that did not get
+# past the pier read 0.88 u at 137 deg, one pixel in x and in y, (0.61, 0.66)). One minimap pixel is 0.66-0.7 u, so a
+# reading may be off by one pixel in both axes: up to MINIMAP_JITTER_U. A step of the way out counts as "moved" only
+# above max(MINIMAP_JITTER_U, STALL_FRACTION x its expected distance) (stuck_threshold) and as "did not move" at or
+# below it. The float point's own steps (alignment, take-off, advance, weak-yaw nudge; 0.62-1.24 u by design, never
+# measurable alone) count towards STUCK_STALLS below the STALL threshold (under one pixel) as before, reset the count
+# only above stuck_threshold, and leave it as it is in between. The probe step back stays the
+# alignment step's 0.62 u: so it counts as moved only on a reading above the jitter (a slide), otherwise the way out
+# goes on to its stop. A probe long enough to be measured (2 u) leaves the take-off radius, and the step back into it
+# turns ~180 deg, which STUCK_TURN_MAX_DEG stops anyway.
+MINIMAP_JITTER_U = 1.0
 STUCK_JUMP_S = 0.6  # the walker's hop needs JUMP_AT_S + 0.2 < the hold
 STUCK_TURN_MAX_DEG = 60.0
 STUCK_STOP = "角色卡在地形里，推摇杆位置不变"
@@ -494,6 +508,11 @@ def screen_angle(world_bearing: float, camera_yaw: float) -> float:
 def step_seconds(distance: float) -> float:
     """The full-deflection duration expected to cover ``distance`` map units, clamped to the step limits."""
     return min(MAX_STEP_S, max(MIN_STEP_S, DEAD_S + max(0.0, distance) / SPEED_U_S))
+
+
+def stuck_threshold(seconds: float) -> float:
+    """At or below: a step of ``seconds`` at a take-off point did not move; above: it moved (MINIMAP_JITTER_U)."""
+    return max(MINIMAP_JITTER_U, STALL_FRACTION * expected_distance(seconds))
 
 
 def expected_distance(seconds: float) -> float:
@@ -1016,8 +1035,12 @@ class Walker:
                 stalls, previous, self._carry = 0, origin, 0.0
                 continue
             if floating and aim is not None and index not in self._stuck:
-                count = self._float_stalls[index] = self._float_stalls.get(index, 0) + 1 if moved < threshold else 0
-                if count >= STUCK_STALLS:
+                # at or below the STALL threshold (under one pixel): did not move; above the jitter: moved; between:
+                # the reading cannot tell, the count stays (MINIMAP_JITTER_U)
+                before = self._float_stalls.get(index, 0)
+                count = before + 1 if moved < threshold else 0 if moved > stuck_threshold(seconds) else before
+                self._float_stalls[index] = count
+                if count >= STUCK_STALLS and moved < threshold:
                     obs, fix, moved = self._judged(obs, fix, origin, record, moved)
                     if moved < threshold:
                         self._stuck_begin(index, goals, obs, fix)
@@ -1383,8 +1406,8 @@ class Walker:
         """The way out after one of its gestures (``moved``: judged on settled ``obs``): moved -> "freed"; a probe
         that did not move -> the jump; the jump -> the second probe; the second probe not moved -> the stop."""
         state = self._stuck[index]
-        threshold = max(STALL_MIN_U, STALL_FRACTION * expected_distance(stuck[2]))
-        went = moved >= threshold
+        threshold = stuck_threshold(stuck[2])
+        went = moved > threshold
         if stuck[0] == "jump":
             self._detail(f"stuck: the jump in place (stick {STUCK_JUMP_MAGNITUDE:g} towards {stuck[1]:.1f}) moved "
                          f"{moved:.2f} u; the probe step back once more")
