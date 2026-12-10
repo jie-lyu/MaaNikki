@@ -4407,6 +4407,79 @@ class BeachRidgeTests(unittest.TestCase):
 TREE_TOAST = ("星忆晶树暂无可凝结的星光结晶.", [444, 111, 357, 30])  # 12-10 00:13:45, as read (00:29:59: no dots)
 
 
+class HudFoldTests(unittest.TestCase):
+    """Risk 536: the game's own few-second HUD change (12-10 15:05:28-32: the top-right row folded by itself, two
+    entirely black captures) is waited through as a transition, so a walk that runs out of it stops resumable."""
+
+    def classify(self, reason, frame=None, kind="unknown"):
+        from android.actions import Screen
+        seen = []
+
+        def recognize(node, override=None):
+            seen.append(node)
+            return Ocr([Row(*row) for row in LABEL_ROW])  # the label row read: no notice, no pickup rows
+        verdict = move.classify(Screen(kind, {}, reason=reason), recognize, frame)
+        if verdict.kind == move.TRANSITION:
+            self.assertEqual(seen, [])  # decided without any recognition
+        return verdict
+
+    def test_the_lit_duck_with_its_row_unread_is_a_transition(self):
+        from android import actions
+        verdict = self.classify(actions.HUD_TEXT_UNREAD)
+        self.assertEqual((verdict.kind, verdict.reason), (move.TRANSITION, move.HUD_ROW_UNREAD))
+        self.assertNotIn(verdict.kind, move.MOVE_KINDS)
+
+    def test_read_screen_and_classify_together(self):
+        # the observe path: read_screen on a frame with the lit duck and no label row read, then classify
+        from types import SimpleNamespace
+        from android import actions
+
+        def recognize(node, override=None):
+            hit = node in (actions.HUD_DUCK, actions.HUD_DUCK_LIT)
+            return SimpleNamespace(hit=hit, box=[30, 18, 54, 54] if hit else None, best_result=None)
+        screen = actions.read_screen(recognize)
+        self.assertEqual((screen.kind, screen.reason), ("unknown", actions.HUD_TEXT_UNREAD))
+        self.assertEqual(move.classify(screen, recognize, None).kind, move.TRANSITION)
+
+    def test_an_entirely_black_frame_with_nothing_recognised_is_a_transition(self):
+        import numpy as np
+        from android import actions
+        black = np.zeros((720, 1280, 3), np.uint8)
+        verdict = self.classify(actions.UNRECOGNISED, black)
+        self.assertEqual((verdict.kind, verdict.reason), (move.TRANSITION, move.BLACK_FRAME))
+        dim = black.copy()
+        dim[700, 10] = (move.BLACK_MAX, 0, 0)
+        self.assertEqual(self.classify(actions.UNRECOGNISED, dim).kind, move.TRANSITION)
+        lit = black.copy()
+        lit[700, 10] = (move.BLACK_MAX + 1, 0, 0)  # one pixel brighter: something is shown
+        self.assertEqual(self.classify(actions.UNRECOGNISED, lit).kind, "other")
+        self.assertEqual(self.classify(actions.UNRECOGNISED, np.zeros((360, 640, 3), np.uint8)).kind, "other")
+        self.assertEqual(self.classify(actions.UNRECOGNISED, None).kind, "other")
+
+    def test_other_reasons_stay_stops_even_on_a_black_frame(self):
+        import numpy as np
+        black = np.zeros((720, 1280, 3), np.uint8)
+        for reason in ("画面上有弹窗，但认不出是哪一个（没有确认过它的关闭按钮）", "大世界的鸭子图标被压暗了，前面可能有认不出的弹窗",
+                       "左上角图标的检查没能完成", "返回箭头被压暗了，前面可能有认不出的弹窗"):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.classify(reason, black).kind, "other")
+                self.assertEqual(self.classify(reason).kind, "other")
+        from android import actions
+        verdict = move.classify(actions.Screen(actions.DUPLICATE_LOGIN_KIND, {}, reason=actions.DUPLICATE_LOGIN_STOP),
+                                lambda node, override=None: None, black)
+        self.assertEqual(verdict.kind, "other")  # the stop screen still wins
+
+    def test_a_walk_through_the_fold_goes_on_and_one_that_outlasts_it_stops_resumable(self):
+        folded, black = (move.TRANSITION, move.HUD_ROW_UNREAD), (move.TRANSITION, move.BLACK_FRAME)
+        walk, io = walker(World((0, 0), yaw=0.0), kinds=["hud"] * 4 + [folded, folded, black, black, folded])
+        result = walk.walk([move.Goal(0, -6)], (0, 0), 120)
+        self.assertTrue(result.ok, result.message)
+        walk, io = walker(World((0, 0), yaw=0.0), kinds=["hud"] * 4 + [folded, black] * 20)
+        result = walk.walk([move.Goal(0, -30)], (0, 0), 120)
+        self.assertEqual((result.outcome, result.transient), ("screen", "hud_wait"))
+        self.assertIn(result.transient, move.TRANSIENT_STOPS)
+
+
 class TreeNoticeTests(unittest.TestCase):
     """Risk 496: the 星忆晶树's toast with its purple edge glow is a recognised wait (move.NOTICE), never a step."""
 

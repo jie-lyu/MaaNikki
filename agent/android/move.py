@@ -3479,6 +3479,20 @@ PICKUP_TEXT = "移动要用的摇杆旁边有拾取提示"
 PICKUP_WAIT_S = 20.0  # 12 until 12-10 (lead 54): by a shell lamp the dust notices queued for about 15 s (05:46)
 PICKUP_STOP = f"移动要用的摇杆旁边的拾取提示 {PICKUP_WAIT_S:.0f} 秒还没有消失，已停止所有输入"
 HUD_WAIT_STOP = f"大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出（可能在空中、界面正在淡入，或有东西盖住了界面），已停止所有输入"
+# The game's own HUD changes for a few seconds (risk 536; route 1, 12-10 15:05:28-32, no input since the step before):
+# the top-right row folded by itself (not even its left 「›」 shown), so read_screen saw the lit duck but not the
+# label row (actions.HUD_TEXT_UNREAD); two captures entirely black (every pixel 0) in between; folded again; a minute
+# later the HUD standard again with the time of day changing fast. Such frames are transitions (nothing decided or
+# sent, never tapped; the row's fold arrow least of all): waited through up to HUD_WAIT_S, then the walk stops with
+# the resumable "hud_wait" class (route_resume: a clean open-world frame within RESUME_HUD_WAIT_S, counted in the five).
+HUD_ROW_UNREAD = f"{HUD_HIDDEN}（右上角那一排的文字没有读到）"
+BLACK_FRAME = f"{HUD_HIDDEN}（画面全黑）"
+BLACK_MAX = 8  # a black frame: no pixel brighter than this (the two 15:05 captures: all 0)
+
+
+def black_frame(frame) -> bool:
+    """Whether ``frame`` (a 1280x720 capture) is entirely black (BLACK_MAX)."""
+    return _usable(frame) and int(frame.max()) <= BLACK_MAX
 
 
 def _region_of(box):
@@ -3522,6 +3536,10 @@ def classify(screen, recognize, frame=None) -> Verdict:
     if screen.kind == actions.DUPLICATE_LOGIN_KIND:
         verdict = Verdict("other", screen.reason)
         return replace(verdict, shadow=shadow_of(verdict))
+    if screen.kind == "unknown" and (screen.reason == actions.HUD_TEXT_UNREAD
+                                     or (screen.reason == actions.UNRECOGNISED and black_frame(frame))):
+        verdict = Verdict(TRANSITION, HUD_ROW_UNREAD if screen.reason == actions.HUD_TEXT_UNREAD else BLACK_FRAME)
+        return replace(verdict, shadow=shadow_of(verdict))  # risk 536: the game's own HUD change, waited through
     if screen.kind == "unknown" and screen.reason in NOTICE_SCREENS:
         seen = recognize(SCREEN_TEXT)
         if seen is not None and tree_notice(read_rows(seen).raw):
