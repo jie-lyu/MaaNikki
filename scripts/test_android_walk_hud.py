@@ -145,6 +145,51 @@ class TemplateTests(unittest.TestCase):
             self.assertEqual(walk_hud.missing(hud_frame(), folder=folder), walk_hud.REQUIRED)
 
 
+class JumpDropTests(unittest.TestCase):
+    """The jump key drawn up to JUMP_DROP_PX lower passes (risk 530: the lower-right cluster 6-7 px lower after the
+    game put the character back on the shore from the water, 12-10 11:56-12:08); only downwards, only the jump key."""
+
+    @staticmethod
+    def moved(name, dx, dy, glyph=None):
+        frame = hud_frame()
+        rng = np.random.default_rng(7)
+        x0, y0, x1, y1 = walk_hud.window(name)
+        frame[y0 - 12:y1 + 12, x0 - 12:x1 + 12] = rng.integers(80, 140, (y1 - y0 + 24, x1 - x0 + 24, 3))
+        template, mask, _tint = walk_hud.load(name)
+        if glyph is not None:
+            template, mask = glyph(template), glyph(mask)
+        patch_ = frame[y0 + dy:y1 + dy, x0 + dx:x1 + dx]
+        patch_[mask] = template[mask].astype(np.uint8)
+        return frame
+
+    def test_the_constants_and_the_window_clear_of_both_uid_areas(self):
+        self.assertEqual((walk_hud.JUMP_DROP_PX, walk_hud.SEARCH_PX), (7, 2))
+        self.assertEqual(walk_hud.SEARCH, {"jump": (-2, 2, -2, 9)})
+        x0, y0, x1, y1 = walk_hud.window("jump")
+        self.assertTrue(walk_hud.outside_uid_areas((x0 - 2, y0 - 2, x1 + 2, y1 + 9)))
+
+    def test_the_jump_key_lower_by_up_to_the_drop_passes(self):
+        for dy in (0, 5, 7, 9):
+            with self.subTest(dy=dy):
+                self.assertEqual(walk_hud.missing(self.moved("jump", 0, dy)), ())
+        self.assertEqual(walk_hud.missing(self.moved("jump", 2, 7)), ())
+
+    def test_beyond_the_drop_higher_or_sideways_refuses(self):
+        for dx, dy in ((0, 11), (0, -4), (4, 0), (4, 7), (-4, 7)):
+            with self.subTest(dx=dx, dy=dy):
+                self.assertEqual(walk_hud.missing(self.moved("jump", dx, dy)), ("jump",))
+
+    def test_only_the_jump_key_has_the_drop(self):
+        self.assertEqual(walk_hud.missing(self.moved("duck", 0, 7)), ("duck",))
+        self.assertEqual(walk_hud.missing(self.moved("sc_852", 0, 7)), ("sc_852",))
+
+    def test_another_glyph_lower_still_refuses(self):
+        # the in-air icon is another figure: the key's glyph mirrored stands in for it here (the real frames: the
+        # offline pass of risk 530, none of today's in-air frames passes)
+        mirrored = lambda array: array[:, ::-1].copy()
+        self.assertEqual(walk_hud.missing(self.moved("jump", 0, 7, glyph=mirrored)), ("jump",))
+
+
 class ClassifyTests(unittest.TestCase):
     def test_the_hud_and_its_own_text_move_and_the_old_rule_agrees(self):
         verdict = judge(hud_frame(), *HUD_TEXT)

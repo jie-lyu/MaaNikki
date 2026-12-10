@@ -51,6 +51,15 @@ OPTIONAL = (BELL, "mapbtn_b")
 REQUIRED = tuple(name for name in ELEMENTS if name not in OPTIONAL)  # every deciding frame; the bell only for its press
 PAD_PX = 4
 SEARCH_PX = 2
+# The jump key also passes up to JUMP_DROP_PX lower (risk 530, walking lead 61, the orchestrator 12-10 12:1x): on
+# 12-10 after the game put the character back on the shore from the water (星海, route 5's point 17, 11:56:24) and
+# still at 12:08 (four captures 20 s apart, by then game night) the game drew the whole lower-right cluster 6-7 px
+# lower (the jump key 7, both skill keys 6-7; the top-left elements and the shortcut row in place), the key itself
+# unchanged (2.2 at +7 px, 76.9 at its place). The search stays +-SEARCH_PX sideways and upwards; the in-air icon (the
+# float glyph) matches the figure nowhere within +-20 px (61-93). Over today's 2517 saved walk frames only the six
+# frames of that state changed (missing -> present), none the other way.
+JUMP_DROP_PX = 7
+SEARCH = {"jump": (-SEARCH_PX, SEARCH_PX, -SEARCH_PX, SEARCH_PX + JUMP_DROP_PX)}  # dx0, dx1, dy0, dy1 (inclusive)
 THRESHOLD = 12.0
 TINT_THRESHOLD = 16.0
 TINT_SPREAD = 40
@@ -111,7 +120,8 @@ def load(name, folder=None):
 
 def score(frame, name, folder=None):
     """``(score, tint score or None)`` of element ``name`` on ``frame`` (1280x720 BGR): the best offset within
-    SEARCH_PX; ``(inf, None)`` when the frame or the template is unusable."""
+    SEARCH_PX (the element's SEARCH entry when it has one); ``(inf, None)`` when the frame or the template is
+    unusable."""
     import numpy as np
     loaded = load(name, folder)
     shape = getattr(frame, "shape", None)
@@ -121,8 +131,9 @@ def score(frame, name, folder=None):
     x0, y0, x1, y1 = window(name)
     h, w = mask.shape
     best, best_tint = float("inf"), None
-    for dy in range(-SEARCH_PX, SEARCH_PX + 1):
-        for dx in range(-SEARCH_PX, SEARCH_PX + 1):
+    dx0, dx1, dy0, dy1 = SEARCH.get(name, (-SEARCH_PX, SEARCH_PX, -SEARCH_PX, SEARCH_PX))
+    for dy in range(dy0, dy1 + 1):
+        for dx in range(dx0, dx1 + 1):
             top, left = y0 + dy, x0 + dx
             if top < 0 or left < 0 or top + h > 720 or left + w > 1280:
                 continue
