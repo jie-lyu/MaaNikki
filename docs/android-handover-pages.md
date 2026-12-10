@@ -1,0 +1,78 @@
+# 页面线交接（现状）
+
+[返回首页](../README.md) · [安卓计划（历史记录）](android-support-plan.md) · [走路线交接](android-handover-walking.md)
+
+**这一份只写现状，每次交接整篇重写（不超过约 150 行）。接手的页面线读这一份就够，不要读计划文档（太长）；要查某条风险的来历，去计划文档的「风险」一节或对应那一任的小节按编号找。**
+
+写于 2026-12-10 11:0x，第五十九任 → 下一任页面线。协调者 Paseo id `f67cf883-534d-4438-b5d8-724dea3b5360`（给它发消息用中文、时间读 `date`、`notifyOnFinish: false`）。走路线现在是第五十八任（`96e4ba23-1072-48aa-8106-8bc0544a5e77`），和页面线共用设备、锁和分支。
+
+## 分支
+
+- worktree `/Users/jie/.paseo/worktrees/0ew1szz5/android-pages`，分支 `p8-pages`，只推 `origin android-on-upstream`（先 fetch、rebase，只快进；走路线也在推）。
+- 里程碑（维护者 12-05）：「做到能做日常任务的程度等我来测试吧」。家园不做。
+- 没有 Codex（维护者 12-10：「先不要gpt review了，没额度了」），等协调者说恢复。设备上的测试就是反馈。
+
+## 任务和开关（设备上跑过什么）
+
+「安卓全套日常（预览）」预设 9 项，12-10 06:09–06:15 新一天整套逐个跑过 9/9（开关全关）：
+挖掘 `MaaNikki_Android_Dig`、幻境 `MaaNikki_Android_Realm`、朝夕心愿 `MaaNikki_Android_Zhaoxi`、星海拾光 `MaaNikki_Android_Xinghai`、奇迹之旅 `MaaNikki_Android_MonthlyPass`、邮箱 `MaaNikki_Android_Mailbox`、兑换码 `MaaNikki_Android_RedeemCodes`、每周免费礼包 `MaaNikki_Android_WeeklyFreeGifts`、巅峰赛 `MaaNikki_Android_Crown`。
+不在预设里：每月兑换 `MaaNikki_Android_MonthlyExchange`；星光结晶（预览）`MaaNikki_Android_Crystals`（走路线的任务，客户端只跑过 3/3 只报告的那条路）。
+
+开关（`--option 名字=值`，都默认关；维护者 12-09 批准了 A、B、C、D、E，「都可以」，但开关一直默认关）：
+- A `AndroidRealmSpend=Yes`（幻境注入活跃能量）：真注入过一次（12-10 第四十九任，能量 230→30）；之后两次都碰到「祝福闪光数量溢出」（05:00 时 1015/1000），游戏不注入，任务点「取消」退出。
+- `AndroidRealmLevel=Fuming`（选福鸣之井试炼，默认 `Last` = 列表最后一关）。
+- B `AndroidDigRepeat=Yes`（再次挖掘）：**没跑过**，要等维护者的挖掘队列挖完。
+- C `AndroidZhaoxiPhoto=Yes` / `AndroidXinghaiPhoto=Yes`（拍一张照片）：12-10 03:09 第一次真拍，05:02 由任务自己拍完、回到大世界。每个游戏日每个账号一张（记录在拍之前写），第二个开关看到今天拍过就跳过。
+- D `AndroidXinghaiLike=Yes`（星绘图册第一屏第一张卡点一个赞，不用投票次数）：12-10 07:3x 由任务点过（点赞数 +1，拇指变红，票数不变）。每个游戏日一次。
+- E `AndroidExchangeSpend=Yes`（每月兑换）：12-10 04:12 第一次真兑换；这个月共鸣水晶已兑完。
+
+## 守卫的样子（三行）
+
+每一下都在两张新截的、确认游戏在前台的图上决定和确认（同一页、同一处，`CONFIRM_TOLERANCE` 内），旁边 40 像素内没有危险词（`pages.FORBIDDEN` 加各任务自己的词，比如 `DAILY_WORDS` 的立即前往、星光小铺）。
+点之前设备上不能有按着的触点，点完必须由设备确认抬起（`dumpsys input`），触摸标记从点之前到确认抬起一直在盘上。
+认不出的画面、没见过的画面、状态对不上：照设计停下，存那张帧（遮住 UID），不重试，不猜。
+
+## 开放项（带条件）
+
+1. **B**：挖掘报「队列挖完」时，先只读再次挖掘的选择框（「挖掘产出」框里的「确认收获」「再次挖掘」），报协调者，等他的话再点。
+2. **A 注入以后关闭**那一步：等协调者说祝福闪光已经低于上限（要维护者先在游戏里用掉）再看；之前的 A 只会走溢出那条路。
+3. **「回到顶部」**（风险 701）：每月兑换列表停在下面时任务会点一下右下角的圆钮，设备上还没真点过。
+4. **一次领取多档**（风险 700、703）：06:03 见过一次点 100 分把 100、200 都领了；07:3x 星海拾光一下领了 200、300，任务却停在「没有看到它变成已领取」（703）。从 `bf2326b8` 起领取等待时每帧写一行 `claim read {...}`（数据目录 `logs/android/messages/` 的任务消息文件里，display 为空的 detail 行）。**12-11 第一次领取时读这些行**，看是积分、指针还是页签读不出。
+5. **点赞「同一张卡显示灰色」**（风险 704）：点过赞的卡重新打开页面后是不是还是红拇指没见过；任务看到本地记录里的同一张卡却是灰的就停下（记录，不再点）。
+6. **朝夕心愿 / 星海拾光没读到的心愿**（12-10 第五十九任的覆盖调查）：朝夕心愿右上角的贝壳（200 分）、星海拾光积分列旁边那张卡（200 分）的分值标签在 x 1025–1110，探针的点心愿目标只在 `WISH_FIELD`（x 280–1020，离积分数字和奖励圆圈远一点）里点，所以没点；星海拾光 100 分那张卡（标签约 [881,403,27,18]）字太小，三次在决定/确认帧上读不稳，被探针拒绝。一个打勾的瓶子标签不显示，左边缘一个只露一角的东西也没读到。探针的这个目标没提交：补丁在 `.build/l59/probe-wish-labels.patch`（pagetap `--text 100|200|300 --roi x,y,w,h`，只在每日灵感、一个页签停稳、没有奖励层、旁边没有 DAILY_WORDS）；要用先 `git apply`，用完 `git checkout scripts/android/probe.py`，要提交得先加测试。点一下只是选中心愿、下面说明栏换字，不弹任何东西。
+7. **覆盖表**已交协调者（12-10 11:0x）：只跑预设，两边心愿分都是 0（预设只领取，不完成心愿）；开关全开加星光结晶，今天朝夕心愿 200（A 能用时 400）、星海拾光 300。上游规则（`agent/android/wish_rules.py`，上游 planner 的原样拷贝）里安卓缺的：素材激化、魔物试炼、放置摆饰、留声机、动物互动、召唤流星、采集植物、合影路线、捕虫、投递信笺、泡泡、打怪、升级祝福闪光。**不据此做任何东西，等协调者**（素材激化、制衣要维护者批准）。
+
+## 工具和命令（都在 `android-pages` 里跑）
+
+- 锁：`/tmp/maanikki-heavy.lock`（原子 `mkdir`，写 `owner`，例 `lead 60 (pages) <时间> session N`；整段会话持有，结束 `rm -rf`；取不到就什么都不跑，不排队、不放后台）。识别器、重放、测试文件都是重任务，约 2 分钟一段，线程 2。
+- 第五十九任的脚本 `.build/l59/`（换人先把里面的 `lead 59` 改成自己的）：`session.sh 标签 TAG`（先查预览进程，取锁，取不到就退出；然后 `devstate` 和预检）、`take.sh`、`lock.sh take|release`、`heavy.sh 秒 标签 命令`、`preflight.sh`（只截图：画面类别、账号对拒绝名单只报第几条、pid、焦点、触摸）、`devstate.sh`（pid、焦点、触摸、exit-info 条数）、`s1.sh`/`s1back.sh`（打开、离开每日灵感）、`ocr_daily.py 帧...`（离线读每日灵感：积分、圆圈、选中的心愿、文字行，UID 区域去掉）、`dry_wish.py`。
+- 探针：`.venv/bin/python scripts/android/probe.py --screencap gzip <子命令>`；`hudtap calendar|menu|...`、`pagetap --title 页 --text 标签|--back|--node 节点`、`capture --out 目录 --count N`、`screen --frame PNG`。每次输入记在 `.build/android/input-log.jsonl`。
+- 运行器（一项任务一次）：`timeout 600 .venv/bin/python scripts/android/runner.py run <入口> --data-root /Users/jie/.paseo/worktrees/0ew1szz5/android-on-upstream/.build/android/runner-data --timeout 540 --purpose "..." [--option 名字=值]`；结果在 `.build/android/runner-runs.jsonl` 最后一行（status、agent_messages、touches），日志 `.build/android/runner-logs/`。逐个跑整套的写法见 `.build/l53/preset.sh`、`.build/l53/rr2.sh`（路径和 owner 字样要改）。
+- 调试客户端（单跑一项）：`.build/l57/client_run.sh`（用 `.build/l25/client/` 的 launch 和 api；可执行文件 `.build/cargo-target/debug/mxu`；快照 `.build/l25/snap`，换快照后用快照的 `dev_home.py` 重新生成 `.build/l25/dev-home`）。
+- 预览包：`scripts/android/package_macos_android.sh --out .build/android-package-N --build N`（重任务，先 commit）；检查：`package_android.py verify --out 目录`、拒绝名单里的 UID 在包里 0 个、SHA256、版本、`.build/l57/pv/check.sh APP headless|device`（不点）。现有 `.build/android-package-3` 到 `-6`（`0.9.44-android.6` 最新）：**永远不删、不移、不覆盖**。
+- 推送前：安卓测试（`scripts/test_android_*.py`，45 个文件，`.build/l57/suites.sh` 每个文件单独上锁）、`check_rust_cfg`、`check_seam`、`check_uid_literals.py`（树，和 `--commits A..B`）、CPU 推理检查；动了客户端时 `cargo test --lib`（重任务）。只改文档时跑 `check_uid_literals`（树和提交）。推完看 fork 的两个工作流。
+
+## 账号和设备的规矩
+
+- **维护者的真实账号**，维护者的客户端也登着同一个号：重复登录提醒、断线框、没输入时画面在变、游戏不在前台：停下，什么都不点，告诉协调者。游戏退出、重启、崩溃：停止一切，报时间。
+- 只用 ADB（`127.0.0.1:5555`，adb 外面套 `timeout`；shell 回「error: closed」= BlueStacks 的 ADB 开关关了，告诉协调者）。不启动、不退出、不改 BlueStacks、游戏、维护者的应用；预览数据目录 `~/Library/Application Support/MaaNikki-Android-Preview/` 只读；不用 `osascript`，不合成电脑输入。
+- 每次会话：先查没有维护者预览的进程（`android-package*/MaaNikki.app` 下面），要真能拦住；预检只截图；pid 和 `dumpsys activity exit-info` 前后各读一次；每一下都确认抬起；结束时角色在大世界 HUD；告诉协调者「拿到」（带预计）和「释放」（带数字）。约 10 分钟一段。
+- 永远不点：付费和钻石、抽卡、聊天和社交、设置和账号、删除、投稿/留影/分享/编辑照片、收藏（心）、剧情和 NPC 对话、立即前往、追踪、星光小铺、购买等级、晶石兑换、巅峰赛挑战、家园、安卓系统对话框。批准过的花费只有 A–E 这五个开关里任务自己点的那一下。第一次见到的画面照设计停下。
+- UID：帧和日志里有（HUD 左下角；美鸭梨菜单资料面板约 x 940–1135、y 300–325）。只在本机看遮过的裁剪；代码、测试、提交、消息里永远用 `123456789`。UID 检查要 `MAANIKKI_UID_DENYLIST=/Users/jie/.paseo/worktrees/0ew1szz5/orange-spider/.build/uid-denylist`（两个账号都在里面）。
+
+## 12-11 新一天的整套预设（05:00 以后；照这一段做）
+
+- **起飞前**：本地时间过了 05:00（游戏 04:00 换日）。锁空着，用 `mkdir` 拿到并整段持有；走路线没有运行在跑；没有维护者预览的进程。读游戏 pid（`timeout 20 adb -s 127.0.0.1:5555 shell pidof com.papegames.infinitynikki`）和 `dumpsys activity exit-info com.papegames.infinitynikki` 的条数（12-10 一直是 pid 31964、16 条）。截一张图（`.build/l59/preflight.sh`，什么都不点）：账号必须是拒绝名单里的一条（12-10 是第 2 条）；画面是大世界 HUD，或者新一天的签到页「点击领取今日奖励」（不手点，第一个任务自己处理签到）。别的画面：不跑，告诉协调者。
+- **命令**（在 `android-pages` 里，代码等于 `origin android-on-upstream`），按这个顺序一项一项跑，上一项不是 succeeded 就停下：
+  `D=/Users/jie/.paseo/worktrees/0ew1szz5/android-on-upstream/.build/android/runner-data`
+  `timeout 600 .venv/bin/python scripts/android/runner.py run <入口> --data-root $D --timeout 540 --purpose "12-11 fresh-day preset" <开关>`
+  1 `MaaNikki_Android_Dig`（不加开关：B 关）；2 `MaaNikki_Android_Realm`（不加：A 关，关卡默认）；3 `MaaNikki_Android_Zhaoxi --option AndroidZhaoxiPhoto=Yes`；4 `MaaNikki_Android_Xinghai --option AndroidXinghaiPhoto=Yes --option AndroidXinghaiLike=Yes`；5 `MaaNikki_Android_MonthlyPass`；6 `MaaNikki_Android_Mailbox`；7 `MaaNikki_Android_RedeemCodes`；8 `MaaNikki_Android_WeeklyFreeGifts`；9 `MaaNikki_Android_Crown`。每月兑换和星光结晶不跑（E 关；结晶归协调者另排）。
+- **算成功**（每项 runner 的 status 是 succeeded，输入全部确认抬起）：挖掘「没有可收获的挖掘」或点「确认收获」收下（报队列挖完就按开放项 1 告诉协调者）；幻境报关卡、能量、高倍，开关关不注入；朝夕心愿先拍照（快门→预览页→两次返回→大世界），再读积分、领亮着的档、点掉奖励层，报选中的心愿；星海拾光照片跳过（今天拍过），在星绘图册第一张卡点一个赞（拇指变红、点赞数 +1、票数不变），再领档；奇迹之旅领旅行任务奖励或报没有；邮箱领附件或报没有；兑换码报新码或没有；每周礼包领免费的或报售罄；巅峰赛领嘉奖或报领完。
+- **领取停下时**：读这次的任务消息文件（`$D/logs/android/messages/` 最新的文件）里的 `claim read` 行和 `landed_reason`，抄下数字和标签（开放项 4）；不重跑这一项，告诉协调者。
+- **要存**（只在本机）：`runner-runs.jsonl` 里这几行、`.build/android/runner-logs/` 这次的目录、`$D/logs/android/on_error/` 的图、消息文件。报告只发数字和中文消息，不发图、不写 UID。
+- **结束后**：大世界 HUD；pid、exit-info 再读一次，五分钟后再读一次；释放锁，告诉协调者每项的结果和输入次数。
+- **永远不点**：任务自己发的之外，什么都不点；不手动关任何框。出现任何对话框、重复登录、断线、游戏不在前台：停下，什么都不点，报告。
+
+## 编号
+
+页面线风险用 300–399（已用完）和 700 起；**下一个页面线风险编号：705**（走路线用 ≤299 和 400–699）。
