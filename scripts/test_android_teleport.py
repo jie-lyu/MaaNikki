@@ -2500,7 +2500,7 @@ class RouteTests(unittest.TestCase):
     def test_wrong_options_are_refused_before_anything(self):
         # (The old «off Android nothing runs» half is structural now: this package runs only in the Android agent,
         # and nikki.android.crystal_route needs the runner's switch first, EntryTests.)
-        for options in ({"route": 6}, {"route": "4"}, {"route": "x"}, {"route": ""}, {"route": "1"},
+        for options in ({"route": 6}, {"route": "4"}, {"route": "x"}, {"route": ""}, {"route": "7"},
                         {"route": "3", "scan": "card"}, {"route": "3", "walk": "3:5"}, {"x": "1"}):
             with self.subTest(options=options):
                 rt = SimpleNamespace(stopped=False, logs=[])
@@ -2517,7 +2517,7 @@ class RouteTests(unittest.TestCase):
         rt.log = lambda text, detail=False: rt.logs.append(text)
         with patch.object(crystal_route, "Run") as run:
             crystal_route.run(rt, {"kind": "android_crystal_route", "route": "x"})
-        self.assertEqual(rt.logs, ["route 只能是 2、3、5，没有执行。"])
+        self.assertEqual(rt.logs, ["route 只能是 1、2、3、5，没有执行。"])
 
     def test_the_notices_come_first_in_order(self):
         for words in ("预览", "星之魄已经 3/3", "无界枢纽", "星梦群屿·主岛", "只走 2 号和 3 号路线", "不走",

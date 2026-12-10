@@ -213,7 +213,8 @@ class MarkerTests(unittest.TestCase):
         # still have a segment over 3.0 s (or a short one outside the half push's range)
         # 12-10 (walking lead 56): a segment up to min(1.0 u, the take-off radius) over 3.0 s plans with the steps
         # along its line first (move.advance_fits): route 5 (17 -> 18, 14.20 u) and route 6 (16 -> 17, 13.71 u) too
-        self.assertEqual(sorted(number for number, why in refused.items() if not why), [2, 3, 5, 6])
+        # 12-10 13:3x (walking lead 62): route 1's ground float 36 -> 37 (15.58 u) up to 3.9 s (move.GROUND_FLOATS)
+        self.assertEqual(sorted(number for number, why in refused.items() if not why), [1, 2, 3, 5, 6])
 
 
 # ---- the flow ----
@@ -726,8 +727,11 @@ class CrystalWalkTests(unittest.TestCase):
         self.assertEqual(len(cw.goals_for(route, 3)), 4)
         with self.assertRaises(ValueError):
             cw.goals_for(route, len(route.points))
-        with self.assertRaises(NavigationError):  # route 1's point 37: a 15.58 u float, beyond the 3.0 s bound
-            cw.goals_for(load_route(RESOURCE, "xinghai_crystal_1"), 37)
+        # route 7's point 25: a 17.09 u float, beyond the 3.0 s bound (not a ground float); route 1's 37 (15.58 u) is
+        # one since 12-10 13:3x (move.GROUND_FLOATS, up to 3.9 s) and plans
+        with self.assertRaises(NavigationError):
+            cw.goals_for(load_route(RESOURCE, "xinghai_crystal_7"), 25)
+        self.assertEqual(len(cw.goals_for(load_route(RESOURCE, "xinghai_crystal_1"), 37)), 38)
         # from point K: points K..M; never from a jump or float point
         goals = cw.goals_for(route, 21, 13)
         self.assertEqual((len(goals), goals[0].x, goals[0].y), (9, 805.5, 1072.5))
@@ -791,7 +795,7 @@ class CrystalWalkTests(unittest.TestCase):
         self.assertIn("第 13–21 个点", shown[-1])
 
     def test_a_refused_cut_constructs_no_walker(self):
-        for value in ("1:40", "2:99", "2:x", "2:12-16"):
+        for value in ("7:30", "2:99", "2:x", "2:12-16"):
             with self.subTest(value=value):
                 ok, made, logs, shown = self.run_walk(value)
                 self.assertFalse(ok)

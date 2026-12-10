@@ -208,6 +208,20 @@ FLOAT_MIN_HOLD_S = round(FLOAT_AT_S + FLOAT_PRESSES[FLOAT_PRESS_COUNT][-1][1] + 
 FLOAT_MODEL_HOLD_S = 3.0
 FLOAT_ANY_DIRECTION_HOLD_S = 2.0
 FLOAT_MAX_HOLD_S = round(min(FLOAT_MAX_S - HOLD_MARGIN_S, FLOAT_MODEL_HOLD_S), 3)
+# Floats whose miss is ground (the orchestrator's decision of 2026-12-10 13:3x, walking lead 62's measurement: 25
+# screen-up flights on flat ground at the main island, holds 3.0/3.3/3.5/3.7/3.9 s, five each, table in
+# scripts/fixtures/android/float-long-holds-2026-12-10.csv): 19 of 25 landed at 94.8-101.2 % of the model, all 25
+# at 81.8-113.8 %, direction error -3.5..+0.3 deg, so the model holds up to 3.9 s. Only a float point listed in
+# GROUND_FLOATS (hand-marked by the profile rule: top layer above the sea (-2.2) under the whole line within +-10
+# deg, from the low end 81.8 % of the segment to a little beyond the high end 113.8 %) may be planned with a hold
+# up to FLOAT_GROUND_HOLD_S; the screen-up condition above FLOAT_ANY_DIRECTION_HOLD_S applies as to any float
+# (Walker._float). A float whose miss is
+# water or a gap keeps FLOAT_MAX_HOLD_S. Nothing above 3.9 s: a normal flight lands 4.25-4.79 s after its first press
+# whatever the hold, so a hold beyond about 4.0-4.1 s probably ends the float while the stick is still held
+# (inferred, unmeasured). Routes 7 (19 -> 20, 24 -> 25) and 8 (25 -> 26) pass the profile rule on paper (uphill, an
+# early touch unmeasured) but are not listed until route 1 has run.
+FLOAT_GROUND_HOLD_S = 3.9
+GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
 # From the lift, a bound on doing nothing (the orchestrator 2026-12-10 00:2x): no input goes out during it, every frame
 # in it is still judged by the structural stop conditions, and it ends at the first frame with the landing recognised.
 # It exists for a float that never lands (a fall into water or off the map, a scene). The jump key's template came
@@ -370,6 +384,8 @@ class Goal:
     jump_mode: str = ""
     # a float point whose miss is water (WATER_FLOATS): the small steps before it are bounded by WATER_STEP_HI_U
     water: bool = False
+    # a float point whose miss is ground (GROUND_FLOATS): planned with a hold up to FLOAT_GROUND_HOLD_S (longest_hold)
+    ground: bool = False
 
 
 @dataclass
@@ -495,15 +511,25 @@ def float_distance(hold: float) -> float:
     return FLOAT_U_PER_S * hold + FLOAT_OFFSET_U
 
 
-def float_hold(distance: float, radius: float):
+def longest_hold(goal) -> float:
+    """The longest hold a float to ``goal`` may be planned with: FLOAT_GROUND_HOLD_S for a ground float
+    (GROUND_FLOATS), never above the cap's margin, and never above a lowered FLOAT_MAX_HOLD_S (crystal_walk's
+    float_cap); FLOAT_MAX_HOLD_S otherwise."""
+    if getattr(goal, "ground", False) and FLOAT_MAX_HOLD_S >= FLOAT_MODEL_HOLD_S:
+        return round(min(FLOAT_MAX_S - HOLD_MARGIN_S, FLOAT_GROUND_HOLD_S), 3)
+    return FLOAT_MAX_HOLD_S
+
+
+def float_hold(distance: float, radius: float, longest: float | None = None):
     """``(hold, predicted, None)`` for a float covering ``distance`` to a point of arrival radius ``radius``: the
     model's hold, at least FLOAT_MIN_HOLD_S, and the landing distance it predicts; ``(None, predicted, reason)`` when
     the segment does not fit: longer than the longest hold flies, or so short that the shortest float lands beyond the
     point's radius (the reason in Chinese, with the numbers)."""
+    longest = FLOAT_MAX_HOLD_S if longest is None else longest  # the point's longest_hold
     needed = (distance - FLOAT_OFFSET_U) / FLOAT_U_PER_S
-    if needed > FLOAT_MAX_HOLD_S:
-        far = float_distance(FLOAT_MAX_HOLD_S)
-        return None, far, (f"这一段 {distance:.2f} 单位，漂浮跳最长按住 {FLOAT_MAX_HOLD_S} 秒（更长的漂浮还没有验证），"
+    if needed > longest:
+        far = float_distance(longest)
+        return None, far, (f"这一段 {distance:.2f} 单位，漂浮跳最长按住 {longest} 秒（更长的漂浮还没有验证），"
                            f"按模型只飞约 {far:.2f} 单位（差 {distance - far:.2f} 单位）")
     hold = max(FLOAT_MIN_HOLD_S, needed)
     predicted = float_distance(hold)
@@ -538,12 +564,12 @@ def half_push_distance(magnitude: float) -> float:
     return points[-1][1]
 
 
-def float_push(distance: float, radius: float):
+def float_push(distance: float, radius: float, longest: float | None = None):
     """``(hold, magnitude, predicted, None)`` for a float covering ``distance`` to a point of radius ``radius``: the
     full push's float_hold when it fits; a segment too short for it but inside HALF_PUSH_RANGE as a half push
     (HALF_PUSH_HOLD_S at half_push_magnitude); otherwise ``(None, 1.0, predicted, reason)`` with float_hold's reason
     (a short one outside the range says so)."""
-    hold, predicted, why = float_hold(distance, radius)
+    hold, predicted, why = float_hold(distance, radius, longest)
     if why is None:
         return hold, 1.0, predicted, None
     if predicted > distance:  # too short for the shortest full float
@@ -564,18 +590,18 @@ def float_plan(goals) -> str | None:
             return "路线的第一个点就是漂浮点（没有起跳的那一段），没有开始移动。"
         before = goals[index - 1]
         length = _distance((before.x, before.y), (goal.x, goal.y))
-        _hold, _magnitude, _predicted, why = float_push(length, goal.radius)
-        if why and not advance_fits(length, before.radius):
+        _hold, _magnitude, _predicted, why = float_push(length, goal.radius, longest_hold(goal))
+        if why and not advance_fits(length, before.radius, longest_hold(goal)):
             return f"路线上第 {index} 个点（从 0 数）是漂浮点：{why}，没有开始移动。"
     return None
 
 
-def advance_fits(length, takeoff_radius) -> bool:
+def advance_fits(length, takeoff_radius, longest: float | None = None) -> bool:
     """A float segment of ``length`` from its take-off point is longer than the longest float by no more than the
     steps along its line can make up inside the take-off radius (Walker._float_aim's "advance"): at most
     FLOAT_ADVANCE_MAX_U and at most the take-off radius over (walking lead 56, the orchestrator 12-10 09:5x opening
     route 5, whose float 17 -> 18 is 14.20 u: 0.60 u over, take-off radius 0.95)."""
-    over = length - float_distance(FLOAT_MAX_HOLD_S)
+    over = length - float_distance(FLOAT_MAX_HOLD_S if longest is None else longest)
     return 0 < over <= min(FLOAT_ADVANCE_MAX_U, takeoff_radius)
 
 
@@ -1019,7 +1045,7 @@ class Walker:
         (Walker._look with ``landing``), a fix and the displacement against the model. Returns ``(obs, fix)`` after a
         plausible landing, None when the decision aged out (nothing sent); otherwise the walk stops."""
         from android import walk_hud
-        hold, magnitude, predicted, why = float_push(remaining, goal.radius)
+        hold, magnitude, predicted, why = float_push(remaining, goal.radius, longest_hold(goal))
         if why:
             self._fail("refused", f"第 {index} 个点是漂浮点：{why}，没有起跳，已停止", obs,
                        details={"fix": fix.log(), "remaining": round(remaining, 2)})
@@ -1110,7 +1136,7 @@ class Walker:
         one camera drag toward it (see FLOAT_CONE_DEG), then a settled fresh frame and fix returned ``(obs, fix)``
         (also when the decision aged out, nothing sent). After CAMERA_ATTEMPTS drags still outside the cone: stop."""
         world = bearing(goal.x - fix.x, goal.y - fix.y)
-        if float_push(_distance((fix.x, fix.y), (goal.x, goal.y)), goal.radius)[3]:
+        if float_push(_distance((fix.x, fix.y), (goal.x, goal.y)), goal.radius, longest_hold(goal))[3]:
             return None  # the float itself would be refused (_float says why): no drag for it
         off = camera_off(world, heading)
         sent = self._camera.setdefault(index, [])
@@ -1253,7 +1279,7 @@ class Walker:
             return back
         world = bearing(goal.x - here[0], goal.y - here[1])
         end = (here[0] + reach_hi * math.sin(math.radians(world)), here[1] - reach_hi * math.cos(math.radians(world)))
-        over = _distance(here, (goal.x, goal.y)) - float_distance(FLOAT_MAX_HOLD_S)
+        over = _distance(here, (goal.x, goal.y)) - float_distance(longest_hold(goal))
         if 0 < over <= FLOAT_ADVANCE_MAX_U and self._advances.get(index, 0) < FLOAT_ADVANCE_STEPS \
                 and _distance(end, centre) <= takeoff.radius:
             self._advances[index] = self._advances.get(index, 0) + 1
@@ -4027,8 +4053,11 @@ def float_jumps(goals) -> int:
 def route_goals(route) -> list[Goal]:
     """navigation.models.Route points as goals (radius, jump, action, params and jump_mode kept)."""
     water = WATER_FLOATS.get(getattr(route, "id", None), ())
+    ground = GROUND_FLOATS.get(getattr(route, "id", None), ())
+    if set(water) & set(ground):  # never both (a hand-marking slip): neither list may decide
+        raise ValueError(f"{route.id}: a float point is listed in both WATER_FLOATS and GROUND_FLOATS")
     return [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {}), getattr(p, "jump_mode", "") or "",
-                 index in water) for index, p in enumerate(route.points)]
+                 index in water, index in ground) for index, p in enumerate(route.points)]
 
 
 def walk_route(rt, route, hint, **options):

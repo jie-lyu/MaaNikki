@@ -57,7 +57,7 @@ HUB = "无界枢纽"
 WALKED_ROUTES = (2, 3)  # decision 3: the routes walked; the others' floats exceed the walker's bound (reported only)
 # The dev option route=N: the walked routes and route 5, being opened (the orchestrator 12-10 09:5x: in stretches,
 # then whole; it joins WALKED_ROUTES once it has run whole on the device).
-DEV_ROUTES = (2, 3, 5)
+DEV_ROUTES = (1, 2, 3, 5)  # 1: the orchestrator 12-10 13:3x (its ground float 36 -> 37 up to 3.9 s), in stretches first
 # The text for the user (the orchestrator's decision 5 of 2026-12-10; Chinese, plain).
 NOTICE = (
     "星光结晶（预览）：这是预览版，在安卓模拟器上收每天星海的星光结晶。它会做这些事："

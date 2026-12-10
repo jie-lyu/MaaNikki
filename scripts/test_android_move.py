@@ -2687,7 +2687,8 @@ class HalfPushTests(unittest.TestCase):
         routes = dict(cm.load_routes(ROOT / "resource"))
         self.assertEqual(move.FLOAT_MAX_HOLD_S, 3.0)  # the orchestrator's decision 1 (12-08)
         planned = {n for n, r in routes.items() if move.float_plan(move.route_goals(r)) is None}
-        self.assertEqual(planned, {2, 3, 5, 6})  # 5 and 6 with the steps along first (advance_fits, 12-10)
+        # 5 and 6 with the steps along first (advance_fits, 12-10); 1 with its ground float 36 -> 37 (GROUND_FLOATS)
+        self.assertEqual(planned, {1, 2, 3, 5, 6})
         with patch.object(move, "FLOAT_MAX_HOLD_S", 2.0):
             # 2.0 s: only route 2, whose 11 -> 12 (9.50 u) is 0.31 u over 2.0 s's 9.19 (advance_fits)
             self.assertEqual({n for n, r in routes.items() if move.float_plan(move.route_goals(r)) is None}, {2})
@@ -3296,6 +3297,85 @@ class StuckTests(unittest.TestCase):
         self.assertEqual(result.outcome, "screen", result.message)
         self.assertEqual(aims, ["align", "align"])
         self.assertEqual(len(io.steps), 2)
+
+
+class GroundFloatTests(unittest.TestCase):
+    """A float whose miss is ground (GROUND_FLOATS, the orchestrator 12-10 13:3x after walking lead 62's 25 flights)
+    may be planned with a hold up to FLOAT_GROUND_HOLD_S; every other float keeps FLOAT_MAX_HOLD_S."""
+
+    def test_the_marks_come_from_the_hand_list(self):
+        from navigation.models import load_route
+        from android.paths import RESOURCE_ROOT
+        self.assertEqual((move.GROUND_FLOATS, move.FLOAT_GROUND_HOLD_S), ({"xinghai_crystal_1": (37,)}, 3.9))
+        for number, marked in ((1, {37}), (2, set()), (3, set()), (5, set()), (6, set()), (7, set()), (8, set())):
+            goals = move.route_goals(load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{number}"))
+            with self.subTest(route=number):
+                self.assertEqual({i for i, g in enumerate(goals) if g.ground}, marked)
+                self.assertTrue(all(goals[i].jump_mode == "float" and not goals[i].water for i in marked))
+
+    def test_a_point_in_both_lists_refuses_the_route(self):
+        from unittest.mock import patch
+        from navigation.models import load_route
+        from android.paths import RESOURCE_ROOT
+        route = load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_5")
+        with patch.dict(move.GROUND_FLOATS, {"xinghai_crystal_5": (18,)}):
+            with self.assertRaises(ValueError):
+                move.route_goals(route)
+        with patch.dict(move.GROUND_FLOATS, {"xinghai_crystal_5": (19,)}):
+            self.assertEqual(len(move.route_goals(route)), len(route.points))
+
+    def test_the_longest_hold_is_3_9_s_for_ground_floats_only(self):
+        from unittest.mock import patch
+        ground = Goal(0, -16, 1.25, jump=True, jump_mode="float", ground=True)
+        self.assertEqual(move.longest_hold(ground), 3.9)
+        self.assertEqual(move.longest_hold(replace(ground, ground=False)), 3.0)
+        with patch.object(move, "FLOAT_MAX_HOLD_S", 2.5):  # crystal_walk's float_cap lowers every float
+            self.assertEqual(move.longest_hold(ground), 2.5)
+        hold, _m, _p, why = move.float_push(15.58, 1.25, move.longest_hold(ground))  # route 1's 36 -> 37
+        self.assertIsNone(why)
+        self.assertEqual(hold, round((15.58 - 0.37) / 4.41, 3))
+        self.assertIsNotNone(move.float_push(15.58, 1.25)[3])  # the default stays 3.0 s
+        hold, _m, _p, why = move.float_push(move.float_distance(3.9) + 0.05, 1.25, 3.9)
+        self.assertIsNone(hold)
+        self.assertIn("3.9 秒", why)
+
+    def test_plans_and_steps_along_use_the_point_s_longest_hold(self):
+        far = move.float_distance(3.9)
+        goals = [Goal(0, 0, 0.95), Goal(0, -16, 1.25, jump=True, jump_mode="float", ground=True)]
+        self.assertIsNone(move.float_plan(goals))
+        self.assertIn("漂浮点", move.float_plan([goals[0], replace(goals[1], ground=False)]))
+        self.assertTrue(move.advance_fits(far + 0.6, 0.95, 3.9))
+        self.assertIsNone(move.float_plan([goals[0], replace(goals[1], y=-(far + 0.6))]))
+        self.assertIn("漂浮点", move.float_plan([goals[0], replace(goals[1], y=-(far + 1.2))]))
+
+    def test_a_ground_float_of_16_u_is_flown_screen_up_with_its_hold(self):
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        point = Goal(0, -16.0, 1.25, jump=True, jump_mode="float", ground=True)
+        result = walk.walk([Goal(0, 0, 0.95), point], (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.floats), 1)
+        self.assertGreater(io.floats[0]["seconds"], 3.0)
+        self.assertLessEqual(io.floats[0]["seconds"], 3.9)
+        # sideways: the camera is turned first (its drag is decided with the point's longest hold), then floated up
+        world = World((0, 0), yaw=90.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        result = walk.walk([Goal(0, 0, 0.95), point], (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual((len(io.cameras), len(io.floats)), (1, 1))
+        # a little over 3.9 s's distance: steps along its line first (advance), then the float
+        world = World((0, 0), yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        far = replace(point, y=-(move.float_distance(3.9) + 0.6))
+        result = walk.walk([Goal(0, 0, 1.5), far], (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(io.floats), 1)
+        self.assertIn("advance", [r.get("aim") for kind, r in io.records if kind == "step"])
+        # without the mark the same walk is refused before anything is sent
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        result = walk.walk([Goal(0, 0, 0.95), replace(point, ground=False)], (0, 0), 60)
+        self.assertFalse(result.ok)
+        self.assertEqual((io.floats, io.steps), ([], []))
 
 
 class WaterFloatTests(unittest.TestCase):
