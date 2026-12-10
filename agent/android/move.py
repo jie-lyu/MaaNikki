@@ -1159,6 +1159,7 @@ class Walker:
         age = self.clock() - obs.at
         if age > MAX_DECISION_AGE_S:
             return None
+        obs = pips_masked(obs)  # risk 543: the item key's own pips and marks, recognised by their pixels
         if pips_only(obs):  # the item button's pips alone next to the jump key: the caller's recognised wait
             return PIPS_WAIT
         self._check_controls(obs, jump=True)
@@ -2463,6 +2464,80 @@ ITEM_PIPS = (940, 604, 1000, 692)  # x0, y0, x1, y1
 PIP_RECAPTURES = 3
 PIPS_WAIT = "pips"  # Walker._float's answer for a frame failing the clearance for the pips alone (pips_only)
 PIP_STOP = "移动要用的跳跃键旁边一直读到文字（道具按钮和它上方的两个小点，连续几张图都读成了文字），已停止所有输入"
+
+
+# Risk 543 (orchestrator 12-10 17:4x): the pips are part of the item key (two small light marks above its wand icon,
+# on every saved frame since 12-08 at least, its place varying by up to ~10 px between sessions); OCR read them and the
+# wand's top marks as text before a float, until the wait ran out (PIP_STOP), at route 3's point 32 (15:53, fragments
+# [961,619,976,631] and [950,636,961,649]) and route 2's point 24 (17:26, [945,618,977,632] and [946,635,988,655]).
+# They are recognised by their pixels: the pair's template (a crop of 12-10 15:49, ITEM_PIPS_TEMPLATE), high-passed
+# (gray less its Gaussian blur, PIP_HP_SIGMA), matched (normalised correlation) within PIP_SEARCH; at least PIP_SCORE
+# is the key's own pips (fitted 12-10: 108 of 116 float decision frames of the day reach it, background windows of the
+# same frames at most 0.61). Then the fragments lying wholly inside PIP_MASK (relative to the match: the pips and the
+# wand's top marks under them) are left out of the float's text check; a fragment reaching outside it, and any text
+# when the pips are not recognised, are judged as before (the pips wait, then PIP_STOP, final).
+ITEM_PIPS_TEMPLATE = "item_pips"  # walk_hud's template folder: the frame's crop PIP_CROP
+PIP_CROP = (920, 590, 1010, 660)  # x0, y0, x1, y1 on the frame
+PIP_PAIR = (26, 28, 60, 45)  # the pair's box within the crop (x0, y0, x1, y1): on the frame (946, 618)-(980, 635)
+PIP_SEARCH = (935, 600, 995, 645)  # the window the pair is searched in (frame coordinates)
+PIP_HP_SIGMA = 4.0
+PIP_SCORE = 0.75
+PIP_MASK = (-3, -2, 44, 39)  # x0, y0, x1, y1 relative to the matched pair's top-left
+
+
+def _high_pass(gray):
+    import cv2
+    import numpy as np
+    gray = gray.astype(np.float32)
+    return gray - cv2.GaussianBlur(gray, (0, 0), PIP_HP_SIGMA)
+
+
+def _pip_template():
+    import cv2
+    from android import walk_hud
+    if "pips" not in _PIP_CACHE:
+        crop = walk_hud._read(walk_hud.template_dir() / f"{ITEM_PIPS_TEMPLATE}.png")
+        x0, y0, x1, y1 = PIP_CROP
+        if crop is None or crop.shape != (y1 - y0, x1 - x0, 3):
+            _PIP_CACHE["pips"] = None
+        else:
+            a, b, c, d = PIP_PAIR
+            _PIP_CACHE["pips"] = _high_pass(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY))[b:d, a:c]
+    return _PIP_CACHE["pips"]
+
+
+_PIP_CACHE = {}
+
+
+def item_pips(frame):
+    """The mask box (x0, y0, x1, y1) of the item key's pips and marks recognised on ``frame`` (PIP_SCORE), else None
+    (no usable frame or template, or no match)."""
+    import cv2
+    template = _pip_template()
+    if template is None or not _usable(frame):
+        return None
+    x0, y0, x1, y1 = PIP_CROP
+    gray = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    sx0, sy0, sx1, sy1 = PIP_SEARCH
+    window = _high_pass(gray)[sy0 - y0:sy1 - y0, sx0 - x0:sx1 - x0]
+    _low, best, _at, (bx, by) = cv2.minMaxLoc(cv2.matchTemplate(window, template, cv2.TM_CCOEFF_NORMED))
+    if best < PIP_SCORE:
+        return None
+    left, top = sx0 + bx, sy0 + by
+    return left + PIP_MASK[0], top + PIP_MASK[1], left + PIP_MASK[2], top + PIP_MASK[3]
+
+
+def pips_masked(obs):
+    """``obs`` without the fragments lying wholly inside the item key's recognised pips box (item_pips); ``obs``
+    itself when nothing is left out."""
+    fragments = tuple(getattr(obs, "fragments", ()) or ())
+    if not fragments:
+        return obs
+    box = item_pips(obs.frame)
+    if box is None:
+        return obs
+    kept = tuple(row for row in fragments if not _within(row[0], box))
+    return obs if len(kept) == len(fragments) else replace(obs, fragments=kept)
 
 
 def pips_only(obs) -> bool:

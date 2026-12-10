@@ -4849,11 +4849,97 @@ class ItemPipsTests(unittest.TestCase):
     def float_waits(io):
         return [text for detail, text in io.logs if detail and "before a float: captured again" in text]
 
+    def test_recognised_pips_never_hold_a_float(self):
+        # risk 543: the pips recognised by their pixels (item_pips) are left out of the float's text check
+        with patch.object(move, "item_pips", return_value=(943, 604, 990, 657)) as seen:
+            result, io, shown = self.float_walk(None)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual((len(io.floats), self.float_waits(io)), (1, []))
+        self.assertTrue(seen.called)
+
+    def test_a_fragment_reaching_outside_the_pips_box_is_judged_as_before(self):
+        with patch.object(move, "item_pips", return_value=(943, 616, 990, 657)):  # PIPS start at y 610: outside
+            result, io, shown = self.float_walk(None)
+        self.assertEqual((result.outcome, result.message.startswith(move.PIP_STOP), io.floats), ("screen", True, []))
+        with patch.object(move, "item_pips", return_value=None):  # not recognised: as before
+            result, io, shown = self.float_walk(None)
+        self.assertEqual((result.outcome, result.message.startswith(move.PIP_STOP), io.floats), ("screen", True, []))
+
+    def test_the_mask_is_the_float_s_only(self):
+        with patch.object(move, "item_pips", return_value=(943, 604, 990, 657)):
+            result, io = self.jump_walk(lambda n: (self.PIPS,) if n >= 1 else ())
+        self.assertEqual((result.outcome, result.message.startswith(move.PIP_STOP)), ("screen", True))
+
     def test_a_step_without_a_jump_ignores_the_pips(self):
         walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
         io.fragments = lambda n: (self.PIPS,)
         self.assertTrue(walk.walk([Goal(0, -10)], (0, 0), 60).ok)
         self.assertEqual(io.steps[0]["frame"].number, 1)
+
+
+class PipPixelTests(unittest.TestCase):
+    """Risk 543: the item key's pips recognised by their pixels (the template crop pasted on synthetic ground)."""
+
+    def frame(self, dy=0, pips=True, seed=1):
+        import numpy as np
+        rng = np.random.default_rng(seed)
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        frame[:] = (120, 90, 150)
+        frame[:] = np.clip(frame.astype(int) + rng.integers(-12, 13, frame.shape), 0, 255).astype(np.uint8)
+        if pips:
+            crop = walk_hud._read(walk_hud.template_dir() / f"{move.ITEM_PIPS_TEMPLATE}.png")
+            x0, y0, x1, y1 = move.PIP_CROP
+            frame[y0 + dy:y1 + dy, x0:x1] = crop
+        return frame
+
+    def obs(self, frame, *extents):
+        verdict = move.Verdict("hud", "", fragments=tuple((extent, "oo") for extent in extents))
+        return move.observation_of(frame, 0.0, verdict)
+
+    STOPS = ((945, 618, 977, 632), (946, 635, 988, 655),  # 17:26, route 2 point 24
+             (961, 619, 976, 631), (950, 636, 961, 649))  # 15:53, route 3 point 32
+
+    def test_the_pips_are_recognised_where_they_stand(self):
+        self.assertEqual(move.item_pips(self.frame()), (943, 616, 990, 657))
+        self.assertEqual(move.item_pips(self.frame(dy=-8)), (943, 608, 990, 649))  # 12-08 / 12-10 morning place
+        self.assertEqual(move.item_pips(self.frame(dy=6)), (943, 622, 990, 663))
+
+    def test_no_pips_no_box(self):
+        import cv2
+        self.assertIsNone(move.item_pips(self.frame(pips=False)))
+        erased = self.frame()
+        erased[612:640, 940:985] = cv2.GaussianBlur(erased[612:640, 940:985], (0, 0), 6)  # the pair blurred away
+        self.assertIsNone(move.item_pips(erased))
+        self.assertIsNone(move.item_pips(Frame(1, (0, 0))))  # no pixels
+        self.assertIsNone(move.item_pips(self.frame()[:, :, 0]))  # not a 1280x720 colour frame
+        moved = self.frame(dy=40)  # far below the search window
+        self.assertIsNone(move.item_pips(moved))
+
+    def test_the_stop_frames_fragments_are_left_out_and_nothing_else(self):
+        frame = self.frame()
+        masked = move.pips_masked(self.obs(frame, *self.STOPS))
+        self.assertEqual(masked.fragments, ())
+        self.assertTrue(move.contacts_clear(masked, jump=True))
+        self.assertFalse(move.contacts_clear(self.obs(frame, *self.STOPS), jump=True))
+        for reaching in ((940, 618, 977, 632), (946, 635, 995, 655), (946, 612, 977, 632), (946, 640, 977, 660)):
+            with self.subTest(reaching=reaching):
+                kept = move.pips_masked(self.obs(frame, self.STOPS[0], reaching)).fragments
+                self.assertEqual([extent for extent, _text in kept], [reaching])
+        unrecognised = self.obs(self.frame(pips=False), *self.STOPS)
+        self.assertIs(move.pips_masked(unrecognised), unrecognised)
+
+    def test_a_prompt_by_the_keys_still_stops(self):
+        frame = self.frame()
+        verdict = move.Verdict("hud_prompt", "", prompts=((900, 600, 1040, 640),),
+                               fragments=(((946, 610, 1030, 640), "拾取"),))
+        obs = move.pips_masked(move.observation_of(frame, 0.0, verdict))
+        self.assertEqual(obs.prompts, ((900, 600, 1040, 640),))
+        self.assertFalse(move.contacts_clear(obs, jump=True))
+
+    def test_a_score_under_the_bound_is_no_match(self):
+        with patch.object(move, "PIP_SCORE", 1.01):
+            self.assertIsNone(move.item_pips(self.frame()))
+        self.assertEqual(move.PIP_SCORE, 0.75)
 
 
 class SimpleFix:
