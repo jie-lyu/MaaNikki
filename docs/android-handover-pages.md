@@ -4,7 +4,7 @@
 
 **这一份只写现状，每次交接整篇重写（不超过约 150 行）。接手的页面线读这一份就够，不要读计划文档（太长）；要查某条风险的来历，去计划文档的「风险」一节或对应那一任的小节按编号找。**
 
-写于 2026-12-10 11:5x，第六十任 → 下一任页面线。协调者 Paseo id `f67cf883-534d-4438-b5d8-724dea3b5360`（给它发消息用中文、时间读 `date`、`notifyOnFinish: false`）。走路线现在是第六十一任（agent id 问协调者），和页面线共用设备、锁和分支。
+写于 2026-12-10 11:5x，第六十任 → 下一任页面线；第六十三任 13:4x 补了拍照/点赞只在心愿需要时做（风险 706）、预览包 `.7`、工具和新一天检查单。协调者 Paseo id `f67cf883-534d-4438-b5d8-724dea3b5360`（给它发消息用中文、时间读 `date`、`notifyOnFinish: false`）。走路线现在是第六十二任（agent id 问协调者），和页面线共用设备、锁和分支。
 
 ## 分支
 
@@ -48,11 +48,12 @@
 ## 工具和命令（都在 `android-pages` 里跑）
 
 - 锁：`/tmp/maanikki-heavy.lock`（原子 `mkdir`，写 `owner`，例 `lead 60 (pages) <时间> session N`；整段会话持有，结束 `rm -rf`；取不到就什么都不跑，不排队、不放后台）。识别器、重放、测试文件都是重任务，约 2 分钟一段，线程 2。
+- 第六十三任的脚本 `.build/l63/`（同 l60 的一套，`run1.sh` 改成 zsh、每项带开关：`WAIT=秒 RUN=名字 zsh .build/l63/run1.sh "入口,开关=Yes,开关=Yes" ...`，`WAIT` 是等锁的秒数；`client_wish.sh` 用 `start-cd.json`，两项开着拍照/点赞；`mutw.py` 是 wanted/matched 和 collect 决定的变异检查；`uidscan.py 拒绝名单 目录` 只报条目号和次数）。**调试客户端的数据目录（`.build/l25/client-home/Library/Application Support/MXU`）有自己的拍照/点赞当天记录**：开着开关跑客户端之前，把 runner 数据目录同一账号的 `photo_record.json`、`like_record.json` 复制过去（`cp -n`），否则会真按快门/真点赞。
 - 第六十任的脚本 `.build/l60/`（换人先把里面的 `lead 60` 改成自己的）：`run1.sh 入口...`（`RUN=名字 BACK=1 PID_EXPECT=pid` 可选：取锁、预检必须大世界和两个账号之一，不在大世界时只在 pid 不变时用守卫返回；一项一项跑 runner，不是 succeeded 或 pid 变了就停）、`client_wish.sh`（调试客户端跑 `start-wish.json` 里的两项）、`findlabels.py 帧...`（离线读标签、按钮、说明，重任务）、`mutate.py`（wish_scan 的变异检查）。第五十九任的 `.build/l59/`：`session.sh 标签 TAG`（先查预览进程，取锁，取不到就退出；然后 `devstate` 和预检）、`take.sh`、`lock.sh take|release`、`heavy.sh 秒 标签 命令`、`preflight.sh`（只截图：画面类别、账号对拒绝名单只报第几条、pid、焦点、触摸）、`devstate.sh`（pid、焦点、触摸、exit-info 条数）、`s1.sh`/`s1back.sh`（打开、离开每日灵感）、`ocr_daily.py 帧...`（离线读每日灵感：积分、圆圈、选中的心愿、文字行，UID 区域去掉）、`dry_wish.py`。
 - 探针：`.venv/bin/python scripts/android/probe.py --screencap gzip <子命令>`；`hudtap calendar|menu|...`、`pagetap --title 页 --text 标签|--back|--node 节点`、`capture --out 目录 --count N`、`screen --frame PNG`。每次输入记在 `.build/android/input-log.jsonl`。
 - 运行器（一项任务一次）：`timeout 600 .venv/bin/python scripts/android/runner.py run <入口> --data-root /Users/jie/.paseo/worktrees/0ew1szz5/android-on-upstream/.build/android/runner-data --timeout 540 --purpose "..." [--option 名字=值]`；结果在 `.build/android/runner-runs.jsonl` 最后一行（status、agent_messages、touches），日志 `.build/android/runner-logs/`。逐个跑整套的写法见 `.build/l53/preset.sh`、`.build/l53/rr2.sh`（路径和 owner 字样要改）。
 - 调试客户端：`.build/l60/client_wish.sh` 或 `.build/l57/client_run.sh`（用 `.build/l25/client/` 的 launch 和 api；可执行文件 `.build/cargo-target/debug/mxu`；快照 `.build/l25/snap` 现在在 `31deced7`（本地提交，内容等于推送的读心愿），换快照：`git -C .build/l25/snap fetch <android-pages> p8-pages && git -C .build/l25/snap checkout --detach FETCH_HEAD`，再在快照里 `python3 -I scripts/android/dev_home.py --home .build/l25/dev-home --python <android-on-upstream>/.venv`）。
-- 预览包：`scripts/android/package_macos_android.sh --out .build/android-package-N --build N`（重任务，先 commit）；检查：`package_android.py verify --out 目录`、拒绝名单里的 UID 在包里 0 个、SHA256、版本、`.build/l57/pv/check.sh APP headless|device`（不点）。现有 `.build/android-package-3` 到 `-6`（`0.9.44-android.6` 最新）：**永远不删、不移、不覆盖**。
+- 预览包：`scripts/android/package_macos_android.sh --out .build/android-package-N --build N --python /Users/jie/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none`（重任务，先 commit）；检查：`package_android.py verify --out 目录`、拒绝名单里的 UID 在包里 0 个、SHA256、版本、`.build/l57/pv/check.sh APP headless|device`（不点）。现有 `.build/android-package-3` 到 `-7`（`0.9.44-android.7` 最新，第六十三任 12-10 13:37 从 `cd91c609` 打）：**永远不删、不移、不覆盖**。
 - 推送前：安卓测试（`scripts/test_android_*.py`，45 个文件，`.build/l57/suites.sh` 每个文件单独上锁）、`check_rust_cfg`、`check_seam`、`check_uid_literals.py`（树，和 `--commits A..B`）、CPU 推理检查；动了客户端时 `cargo test --lib`（重任务）。只改文档时跑 `check_uid_literals`（树和提交）。推完看 fork 的两个工作流。
 
 ## 账号和设备的规矩
