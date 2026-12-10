@@ -374,10 +374,20 @@ class Frame(SimpleNamespace):
 
 
 class FakeWorld:
+    sea = None  # (x0, x1): views centred between them are open sea, untextured and never recognised (risk 527)
+
     def __init__(self, blank=True):
         self.blank = blank
 
+    def at_sea(self, x):
+        return self.sea is not None and self.sea[0] <= x <= self.sea[1]
+
+    def view_texture(self, pose):
+        return 0.0 if self.at_sea(pose.x) else 0.5
+
     def locate(self, frame, scale=teleport.MAX_ZOOM_SCALE, roi=None):
+        if self.at_sea(frame.view[0]):
+            return Pose(frame.view[0] + 11, frame.view[1], .457, .331, scale)
         return Pose(frame.view[0], frame.view[1], .98, .7, scale)
 
     def residual(self, frame, pose):
@@ -388,6 +398,8 @@ class FakeWorld:
         x, y = frame.view
         if math.hypot(x - near.x, y - near.y) <= radius:
             return Pose(x, y, getattr(self, "near_score", .98), -1.0, near.scale)
+        if self.at_sea(x):
+            return Pose(x, y, .3, -1.0, near.scale)
         return Pose(near.x, near.y, .05, -1.0, near.scale)
 
 
@@ -437,6 +449,7 @@ class Game:
                  after_teleport=("loading", "loading", "hud"), menu_has_chevron=True, pillar_shift=(0, 0),
                  region_text=None, back_word=False, narrow_box=None, drag_gain=teleport.DRAG_GAIN):
         self.where, self.region, self.zoom, self.view = where, region, zoom, view
+        self.views = []  # every view a drag left (risk 527)
         self.drag_gain = drag_gain
         self.collapses_needed, self.collapses = collapses_needed, 0
         self.panel_title, self.buttons, self.card, self.title = panel_title, buttons, card, title
@@ -576,6 +589,7 @@ class Game:
             self.taps.append(("swipe", tuple(begin), tuple(end)))
             s = teleport.MAX_ZOOM_SCALE * self.drag_gain  # 3.0's map slides on after the lift
             self.view = (self.view[0] - (end[0] - begin[0]) * s, self.view[1] - (end[1] - begin[1]) * s)
+            self.views.append(self.view)
             return True
         target = list(target)
         if self.where == "hud" and target == [159, 104]:
@@ -1124,6 +1138,47 @@ class TeleportFlowTests(unittest.TestCase):
             self.assertIsInstance(error, Stop)
             self.assertNotIn("teleport", game.taps)
             self.assertLessEqual(len([t for t in game.taps if isinstance(t, tuple)]), 1)  # nothing after the drag
+
+    def test_no_drag_leaves_a_view_of_open_sea(self):
+        # risk 527 (12-10 10:00 and 10:01): from 星梦群屿·主岛 a shortened first drag put the second drag's view on the
+        # open sea between the islands (x 1100-1200), not recognised; the drags now keep every view off it
+        world_ = FakeWorld()
+        world_.sea = (1060.0, 1220.0)
+        game = Game(zoom="max", view=(1353.5, 1108.4))
+        result, _rt, error = transport(game, HUB, world_=world_)
+        self.assertIsNone(error)
+        self.assertEqual(result, (HUB["x"], HUB["y"]))
+        self.assertIn("teleport", game.taps)
+        self.assertFalse(any(world_.at_sea(x) for x, _y in game.views))
+        # no length of drag keeps the view off the sea: no drag at all, the map closed
+        world_ = FakeWorld()
+        world_.sea = (700.0, 1340.0)
+        game = Game(zoom="max", view=(1353.5, 1108.4))
+        _result, _rt, error = transport(game, HUB, world_=world_)
+        self.assertIsInstance(error, Stop)
+        self.assertIn("不全是海", str(error))
+        self.assertEqual([t for t in game.taps if isinstance(t, tuple)], [])
+        self.assertNotIn("teleport", game.taps)
+
+    def test_the_view_texture_on_the_world_map(self):
+        # rendered views on the line 星梦群屿·主岛 -> 无界枢纽: the failed view of 10:01, the recognised ones of 09:26
+        scale = teleport.MAX_ZOOM_SCALE
+        texture = {x: WORLD.view_texture(Pose(x, y, 1.0, 0.0, scale))
+                   for x, y in ((1103.5, 1077.4), (1150.0, 1080.0), (1037.5, 1069.4), (1288.5, 1101.4), (859.5, 1047.4),
+                                (1541.5, 1132.4))}
+        self.assertLess(texture[1103.5], teleport.VIEW_TEXTURE_MIN)
+        self.assertLess(texture[1150.0], teleport.VIEW_TEXTURE_MIN)
+        for x in (1037.5, 1288.5, 859.5, 1541.5):
+            self.assertGreaterEqual(texture[x], teleport.VIEW_TEXTURE_MIN, x)
+        self.assertEqual((teleport.VIEW_TEXTURE_WINDOW, teleport.VIEW_TEXTURE_SPREAD, teleport.VIEW_TEXTURE_MIN),
+                         (15, 6.0, 0.03))
+        blank = np.zeros((720, 1280), np.float32)
+        full = teleport.plan_drag(blank, (-2000, 300))
+        short = teleport.plan_drag(blank, (-2000, 300), viewable=lambda move: move[0] <= 300)
+        self.assertGreater(full[1][0] - full[0][0], 300)
+        self.assertLessEqual(short[1][0] - short[0][0], 300)
+        self.assertGreaterEqual(short[1][0] - short[0][0], teleport.DRAG_MIN)
+        self.assertIsNone(teleport.plan_drag(blank, (-2000, 300), viewable=lambda move: False))
 
     def test_a_drag_moving_the_map_unlike_expected(self):
         # 12-05 23:52: 3.0's map slid on after a fast drag (1.22x); a view trusted on its own is re-planned from,

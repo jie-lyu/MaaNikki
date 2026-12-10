@@ -146,6 +146,18 @@ DRAG_GAIN = 1.0
 # pause before the frame that is located.
 DRAG_SETTLE_S = 1.0
 MAX_DRAGS = 8
+# A view of open sea is not recognised (risk 527; 12-10 10:00 and 10:01, from 星梦群屿·主岛 towards 无界枢纽: the first
+# drag shortened by the blank-end rule to 188 world px, the second left the view centred at (1103, 1077), all sea, best
+# match 0.457; at 09:26 the same start with full drags left views at x 1288, 1037 and 859, recognised at 0.90-0.98).
+# So before a drag the view it should leave is rendered from the world map and its texture measured: the share of
+# LOCATE_ROI whose local spread (VIEW_TEXTURE_WINDOW px, standard deviation) exceeds VIEW_TEXTURE_SPREAD. Rendered:
+# 0.000 for x 1100-1200 on that line, 0.041 at x 1040, 0.10 at 1280; the real frames: 0.010 for the failed view, 0.069
+# and 0.124 for the recognised ones. A drag whose view would fall under VIEW_TEXTURE_MIN is not sent; plan_drag tries
+# the shorter ones (DRAG_SHRINKS) and the planned drag is the longest whose view keeps enough texture.
+VIEW_TEXTURE_WINDOW = 15
+VIEW_TEXTURE_SPREAD = 6.0
+VIEW_TEXTURE_MIN = 0.03
+DRAG_SHRINKS = (1.0, .9, .75, .6, .5, .35)
 POSE_TOLERANCE = 8  # px between the deciding frame's and the confirming frame's located views
 # ---- the pillar ----
 PILLAR_ABOVE_U = 4.7  # world px from a checkpoint up to its icon's centre (survey: 4.6 at max zoom, 4.7 by default)
@@ -375,6 +387,10 @@ class WorldMap:
         return cv2.warpAffine(self.image.astype(np.float32), transform, (1280, 720),
                               flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR, borderValue=0)
 
+    def view_texture(self, pose: Pose) -> float:
+        """The share of LOCATE_ROI with texture on the world map rendered at ``pose`` (VIEW_TEXTURE_MIN)."""
+        return texture_share(self.rendered(pose))
+
     def residual(self, frame, pose: Pose):
         """Per pixel, how far the frame is from bare terrain: |luma - (gain x world + offset)|, the fit taken over
         FIT_ZONE (twice, the second time without the pixels the first fit missed by more than 20), blurred; 255
@@ -394,6 +410,17 @@ class WorldMap:
         residual = cv2.blur(np.abs(gray - (gain * world + offset)), (RESIDUAL_BLUR, RESIDUAL_BLUR))
         residual[cv2.erode((world > 0).astype(np.uint8), np.ones((7, 7), np.uint8)) == 0] = 255
         return residual
+
+
+def texture_share(gray) -> float:
+    """The share of LOCATE_ROI on ``gray`` (a frame or a rendered view) whose local standard deviation over
+    VIEW_TEXTURE_WINDOW px exceeds VIEW_TEXTURE_SPREAD (VIEW_TEXTURE_MIN's note)."""
+    g = (cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY) if gray.ndim == 3 else gray).astype(np.float32)
+    k = (VIEW_TEXTURE_WINDOW, VIEW_TEXTURE_WINDOW)
+    mean = cv2.blur(g, k)
+    spread = np.sqrt(np.maximum(cv2.blur(g * g, k) - mean * mean, 0.0))
+    x0, y0, w, h = LOCATE_ROI
+    return float((spread[y0:y0 + h, x0:x0 + w] > VIEW_TEXTURE_SPREAD).mean())
 
 
 def agrees(pose: Pose, expected: Pose) -> bool:
@@ -417,19 +444,22 @@ def in_zone(point, zone) -> bool:
     return zone[0] <= point[0] <= zone[2] and zone[1] <= point[1] <= zone[3]
 
 
-def plan_drag(residual, current, desired=TARGET_POINT):
+def plan_drag(residual, current, desired=TARGET_POINT, viewable=None):
     """``(begin, end)`` of a drag that moves the map point at ``current`` (screen) toward ``desired``: at most
     DRAG_MAX per axis, both ends in DRAG_ZONE and on blank terrain (blank_at), the begin nearest to the zone's middle;
-    shortened step by step when no such pair exists; None when none of at least DRAG_MIN does."""
+    shortened step by step (DRAG_SHRINKS) when no such pair exists or when ``viewable((dx, dy))`` says the view the
+    drag leaves would not be recognised (VIEW_TEXTURE_MIN); None when none of at least DRAG_MIN does."""
     dx, dy = desired[0] - current[0], desired[1] - current[1]
     factor = min(1.0, DRAG_MAX[0] / max(abs(dx), 1e-6), DRAG_MAX[1] / max(abs(dy), 1e-6))
     dx, dy = dx * factor, dy * factor
     x0, y0, x1, y1 = DRAG_ZONE
     middle = ((x0 + x1) / 2, (y0 + y1) / 2)
-    for shrink in (1.0, .75, .5, .35):
+    for shrink in DRAG_SHRINKS:
         vx, vy = round(dx * shrink), round(dy * shrink)
         if math.hypot(vx, vy) < DRAG_MIN:
             break
+        if viewable is not None and not viewable((vx, vy)):
+            continue
         best = None
         for bx in range(x0, x1 + 1, DRAG_STEP):
             for by in range(y0, y1 + 1, DRAG_STEP):
@@ -1399,9 +1429,13 @@ class Teleport:
                 return pose
             if drags == MAX_DRAGS:
                 break
-            plan = plan_drag(self.world.residual(frame, pose), here)
+            def viewable(move, pose=pose):  # the view the drag should leave keeps enough texture (VIEW_TEXTURE_MIN)
+                left = replace(pose, x=pose.x - move[0] * DRAG_GAIN * pose.scale,
+                               y=pose.y - move[1] * DRAG_GAIN * pose.scale)
+                return self.world.view_texture(left) >= VIEW_TEXTURE_MIN
+            plan = plan_drag(self.world.residual(frame, pose), here, viewable=viewable)
             if plan is None:
-                raise Stop("地图上找不到两端都是空白地形的拖动位置，没有拖动", [frame])
+                raise Stop("地图上找不到两端都是空白地形、拖完画面也认得出（不全是海）的拖动位置，没有拖动", [frame])
             begin, end = [list(point) for point in plan]
 
             def drag(look, pose=pose, begin=begin, end=end):
