@@ -12,7 +12,9 @@ per run, not counted in RESUMES_MAX (risk 542: two whole route-3 walks of 12-10 
 2. a confident minimap fix on it (reliable, no ridge reading) hinted with where the walk stopped, and no farther than
    RESUME_SHIFT_U from it (no input went out since the stop); after a landing that was not recognised, instead on the
    far side of the flight within the walker's landing band (along within the model's tolerance, sideways at most
-   move.FLOAT_SIDE_U);
+   move.FLOAT_SIDE_U). After a stale stop only (risk 546: nothing was sent since its last decision frame, so the
+   character stands where that frame's fix put it), a reading refused solely for its ridge (risk 501) is accepted as
+   its outside-cone candidate when that agrees with the stop's last decision fix (stale_ridge_fix);
 3. the nearest point ahead (resume_point): the end point of the nearest route segment among the next RESUME_LOOKAHEAD
    from the goal the walk was heading for, the character within RESUME_RADIUS_U of that segment. A float point not yet
    flown is reached from its take-off point (the point before it, which the character must stand within
@@ -37,6 +39,7 @@ RESUME_HUD_WAIT_S = 10.0
 RESUME_RADIUS_U = 3.0  # as walk=N:K-M (crystal_walk.MID_START_RADIUS)
 RESUME_LOOKAHEAD = 3
 RESUME_START_SLACK_U = 1.0
+STALE_AGREE_U = 1.0  # risk 546: a stale stop's ridge reading within this of its last decision fix
 POLL_S = 0.4
 
 
@@ -95,9 +98,33 @@ def in_landing_band(flight, here) -> bool:
     return predicted - tolerance <= along <= predicted + tolerance and side <= move.FLOAT_SIDE_U
 
 
-def clean_fix(io, reader, hint, *, clock=time.monotonic):
+def stale_ridge_fix(fix, decided):
+    """Risk 546: a ridge reading (refused by clean_fix for its ridge alone: the position was trusted before the ridge
+    check) resolved as the walker resolves one (move.Walker._on_ridge: its outside-cone candidate), when ``decided``,
+    a stale stop's last decision fix, agrees with it: the same position method, at most STALE_AGREE_U apart, both
+    reliable at minimap.SCORE_FLOOR. None otherwise."""
+    from android import minimap, move
+    candidate = getattr(fix, "ridge_candidate", None)
+    if decided is None or getattr(fix, "ridge", None) is None or candidate is None:
+        return None
+    if not fix.score >= minimap.SCORE_FLOOR:  # the reading's own match, before the ridge check
+        return None
+    resolved = replace(fix, x=float(candidate[0]), y=float(candidate[1]), score=float(candidate[2]), reliable=True,
+                       method=move.RIDGE_METHOD)
+    if getattr(decided, "method", None) != resolved.method or not getattr(decided, "reliable", False):
+        return None
+    if not (resolved.score >= minimap.SCORE_FLOOR and float(decided.score) >= minimap.SCORE_FLOOR):
+        return None
+    if math.dist((resolved.x, resolved.y), (float(decided.x), float(decided.y))) > STALE_AGREE_U:
+        return None
+    return resolved
+
+
+def clean_fix(io, reader, hint, *, clock=time.monotonic, decided=None):
     """``(fix, None)``: a confident fix on the first clean open-world frame within RESUME_HUD_WAIT_S (hinted with
-    ``hint``); ``(None, why)`` otherwise (``why`` "" when a stop was requested)."""
+    ``hint``); ``(None, why)`` otherwise (``why`` "" when a stop was requested). ``decided``: a stale stop's last
+    decision fix, with which a ridge reading may still be accepted (stale_ridge_fix; the returned fix then keeps its
+    ``ridge``)."""
     from android import move
     since = clock()
     while True:
@@ -111,6 +138,9 @@ def clean_fix(io, reader, hint, *, clock=time.monotonic):
             if not reader.present(obs.frame):
                 return None, "小地图没有认出来"
             fix = reader.fix(obs.frame, hint, move.FIRST_FIX_RADIUS)
+            agreed = stale_ridge_fix(fix, decided)
+            if agreed is not None:
+                return agreed, None
             if getattr(fix, "ridge", None) is not None or not fix.reliable:
                 return None, "小地图上的位置认不可靠"
             return fix, None
@@ -170,9 +200,11 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
             return done(result, resumes, f"已经接着走了 {RESUMES_MAX} 次（每次运行最多 {RESUMES_MAX} 次，"
                                          f"判断用时太长的另算）")
         last = result.position or hint
-        fix, why = clean_fix(io, reader, last, clock=clock)
+        decided = result.decided_fix if result.transient == STALE_CLASS else None
+        fix, why = clean_fix(io, reader, last, clock=clock, decided=decided)
         if fix is None:
             return done(result, resumes, why)
+        by_ridge = getattr(fix, "ridge", None) is not None  # only stale_ridge_fix returns one (risk 546)
         here = (fix.x, fix.y)
         if result.transient == "landing" and result.flight is not None:
             if not in_landing_band(result.flight, here):
@@ -188,11 +220,24 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         if remaining <= 0:
             return done(result, resumes, "路线的时间用完了")
         resumes.append({"class": result.transient, "reason": reason, "message": result.message,
-                        "position": [round(here[0], 2), round(here[1], 2)], "point": numbered_from + index})
+                        "position": [round(here[0], 2), round(here[1], 2)], "point": numbered_from + index,
+                        "fix": _logged(fix), **({"stale_ridge": _logged(decided)} if by_ridge else {})})
         log(f"第 {len(resumes)} 次接着走（{reason}）：从第 {numbered_from + index} 个点继续。")
+        io.log(f"resume {len(resumes)} fix {_logged(fix)}"
+               + (f" (risk 546: ridge reading agreed with the stale stop's last decision fix {_logged(decided)})"
+                  if by_ridge else ""), detail=True)
         offset = index
         radius = math.dist(here, (rest[0].x, rest[0].y)) + RESUME_START_SLACK_U
         result = walked(index, walker(index), rest, here, remaining, start_radius=radius)  # flown floats: plain in ``rest``
+
+
+def _logged(fix):
+    """A fix as its log dict (minimap.Fix.log), or its position when it has none."""
+    if fix is None:
+        return None
+    if callable(getattr(fix, "log", None)):
+        return fix.log()
+    return {"x": round(float(fix.x), 2), "y": round(float(fix.y), 2)}
 
 
 def class_summary(classes) -> str:

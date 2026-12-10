@@ -133,6 +133,7 @@ RIDGE_SLACK_U = LAG_U + MATCH_SPREAD_U
 # the last widening (risk 278). The map page's inputs, taps, use actions.CONFIRM_DEADLINE_S (android.teleport.MAP_INPUT_AGE_S).
 MAX_DECISION_AGE_S = 1.6
 STALE_DECISIONS = 3  # consecutive decisions that aged out: the walk stops
+RIDGE_METHOD = "ridge_outside_camera_cone"  # a ridge reading resolved by its outside-cone candidate (_on_ridge)
 DEADLINE_MARGIN_S = 0.5  # a step ends at least this long before the deadline (lift confirmation, the next capture)
 # A gesture must start early enough that its hold plus the same dispatch margin ends before the deadline (not_after).
 LIFT_MARGIN_S = HOLD_MARGIN_S
@@ -516,6 +517,9 @@ class WalkResult:
     goal: int | None = None
     floated: tuple = ()
     flight: dict | None = None
+    # A stale stop (risk 546): the minimap fix read on its last decision frame (None when that frame had none); the
+    # resume may accept a ridge reading that agrees with it (android.route_resume.stale_ridge_fix).
+    decided_fix: object = None
 
     @property
     def ok(self) -> bool:
@@ -1565,8 +1569,11 @@ class Walker:
     def _stale(self, stale, age, obs) -> int:
         stale += 1
         self._detail(f"decision {age:.2f} s after its capture: captured again ({stale})")
-        if stale >= STALE_DECISIONS:
-            self._fail("screen", "连续几次判断用的时间太长，截图已经不能代表当前画面，已停止", obs, transient="stale")
+        if stale >= STALE_DECISIONS:  # nothing sent since: the character stands where this frame's fix put it (546)
+            frame, fixed = self._fixed
+            decided = fixed if frame is not None and frame is obs.frame else None
+            self._fail("screen", "连续几次判断用的时间太长，截图已经不能代表当前画面，已停止", obs, transient="stale",
+                       details={"decided_fix": decided.log() if hasattr(decided, "log") else None}, decided=decided)
         return stale
 
     # -- looking --
@@ -1950,8 +1957,7 @@ class Walker:
         if off > gate:
             self._detail(f"ridge candidate {off:.2f} u from the prediction ({px:.2f}, {py:.2f}), gate {gate:.2f} u")
             return replace(fix, reliable=False)
-        return replace(fix, x=candidate[0], y=candidate[1], score=candidate[2], reliable=True,
-                       method="ridge_outside_camera_cone")
+        return replace(fix, x=candidate[0], y=candidate[1], score=candidate[2], reliable=True, method=RIDGE_METHOD)
 
     def _require_minimap(self, obs):
         if not self.reader.present(obs.frame):
@@ -2037,9 +2043,10 @@ class Walker:
         raise Halt(WalkResult(END_UNCONFIRMED, f"{END_UNCONFIRMED_TEXT}，画面已保存。" if saved
                               else f"{END_UNCONFIRMED_TEXT}。", position=self.position, saved=saved))
 
-    def _fail(self, outcome, message, obs, details=None, transient=""):
+    def _fail(self, outcome, message, obs, details=None, transient="", decided=None):
         """Stop the walk with ``message``, the frame saved. ``transient``: the TRANSIENT_STOPS class of a stop the
-        task may resume after (a wait that ran out; android.route_resume), "" for a final one."""
+        task may resume after (a wait that ran out; android.route_resume), "" for a final one. ``decided``: a stale
+        stop's last decision fix (WalkResult.decided_fix)."""
         if transient and transient not in TRANSIENT_STOPS:
             raise ValueError(transient)
         if transient and self._flight is not None:
@@ -2049,7 +2056,8 @@ class Walker:
                              {"position": self.position, "steps": len(self.steps), **(details or {}),
                               **({"transient": transient} if transient else {})})
         raise Halt(WalkResult(outcome, f"{message}，画面已保存。" if saved else f"{message}。",
-                              saved=saved, transient=transient, flight=flight))
+                              saved=saved, transient=transient, flight=flight,
+                              decided_fix=decided if transient == "stale" else None))
 
 
 # The stops of a wait that ran out, which the task may resume after (orchestrator 2026-12-10, decision 2;

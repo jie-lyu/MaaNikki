@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from android import move, route_resume  # noqa: E402
+from android.minimap import Fix  # noqa: E402
 from android.move import Goal, WalkResult  # noqa: E402
 
 ROUTE = [Goal(0, 0), Goal(0, -3), Goal(0, -6), Goal(0, -9), Goal(0, -22, jump=True, jump_mode="float"),
@@ -359,6 +361,113 @@ class StuckReportTests(unittest.TestCase):
         walkers = self.Recording([ARRIVED])
         route_resume.walk(Io(), Reader([]), ROUTE, (0, 0), 900, clock=clock, walker_factory=walkers)
         self.assertEqual(walkers.arrivals, [None])
+
+
+class FixReader:
+    """Returns the given readings (minimap.Fix or None) in order."""
+
+    def __init__(self, fixes):
+        self.fixes = list(fixes)
+
+    def present(self, frame):
+        return True
+
+    def fix(self, frame, hint, radius):
+        return self.fixes.pop(0)
+
+
+def ridge_reading(candidate=(0.2, -4.0, 0.95), score=0.9):
+    """A reading clean_fix refuses for its ridge alone (risk 501): trusted position, ridge found, not reliable."""
+    return Fix(0.0, -4.6, score, 10.0, 1.0, False, "luma", ridge=(10.0, 2.0, 0.0), ridge_candidate=candidate)
+
+
+def decided_fix(x=0.0, y=-4.0, score=0.95, method=move.RIDGE_METHOD, reliable=True):
+    return Fix(x, y, score, 10.0, 1.0, reliable, method)
+
+
+def stale_stop(decided):
+    return replace(stop(transient="stale", goal=2, position=(0.0, -4.0)), decided_fix=decided)
+
+
+class StaleRidgeTests(unittest.TestCase):
+    """Risk 546: after a stale stop, a ridge reading agreeing with the stop's last decision fix is accepted."""
+
+    def walk(self, result, reading):
+        walkers = Walkers([result, ARRIVED])
+        io = Io()
+        clock.t = 0.0
+        walked = route_resume.walk(io, FixReader([reading]), ROUTE, (0, 0), 900, start_radius=3.0, map_id="starsea",
+                                   clock=clock, walker_factory=walkers)
+        return walked, walkers, io
+
+    def assert_refused(self, result, reading):
+        walked, walkers, _io = self.walk(result, reading)
+        self.assertEqual((walked.resumes, len(walkers.calls)), ([], 1))
+        self.assertEqual(walked.refusal, "小地图上的位置认不可靠")
+
+    def test_an_agreeing_ridge_reading_resumes_a_stale_stop(self):
+        walked, walkers, io = self.walk(stale_stop(decided_fix()), ridge_reading())
+        self.assertTrue(walked.ok, walked.refusal)
+        self.assertEqual(route_resume.resume_counts(walked.resumes), (1, 0))
+        entry = walked.resumes[0]
+        self.assertEqual(entry["position"], [0.2, -4.0])  # the outside-cone candidate, as the walker resolves it
+        self.assertEqual(entry["fix"]["position_method"], move.RIDGE_METHOD)
+        self.assertEqual(entry["stale_ridge"], decided_fix().log())
+        self.assertEqual(walkers.calls[1][2], (0.2, -4.0))
+        self.assertTrue(any("risk 546" in text and "resume 1 fix" in text for text in io.logs))
+
+    def test_the_resume_fix_is_logged_on_every_resume(self):
+        walked, _walkers, io = self.walk(stop(goal=2, position=(0.2, -4.0)), Fix(0.3, -4.1, 0.9, 10.0, 1.0, True,
+                                                                                  "luma"))
+        self.assertTrue(walked.ok, walked.refusal)
+        self.assertEqual(walked.resumes[0]["fix"]["x"], 0.3)
+        self.assertNotIn("stale_ridge", walked.resumes[0])
+        self.assertTrue(any(text.startswith("resume 1 fix") and "546" not in text for text in io.logs))
+
+    def test_other_stop_classes_still_refuse_a_ridge_reading(self):
+        for transient in ("pickup", "tree_notice", "hud_wait", "text"):
+            with self.subTest(transient=transient):
+                result = replace(stop(transient=transient, goal=2, position=(0.0, -4.0)), decided_fix=decided_fix())
+                self.assert_refused(result, ridge_reading())
+
+    def test_each_condition_refuses(self):
+        cases = {
+            "no decision fix": (None, ridge_reading()),
+            "another method": (decided_fix(method="luma"), ridge_reading()),
+            "decision fix not reliable": (decided_fix(reliable=False), ridge_reading()),
+            "decision score under the floor": (decided_fix(score=0.54), ridge_reading()),
+            "candidate score under the floor": (decided_fix(), ridge_reading(candidate=(0.2, -4.0, 0.54))),
+            "reading's own score under the floor": (decided_fix(), ridge_reading(score=0.54)),
+            "farther than 1.0 u": (decided_fix(x=1.01, y=-4.0), ridge_reading(candidate=(0.0, -4.0, 0.95))),
+            "no candidate": (decided_fix(), ridge_reading(candidate=None)),
+            "no ridge": (decided_fix(), replace(ridge_reading(), ridge=None)),
+        }
+        for name, (decided, reading) in cases.items():
+            with self.subTest(name):
+                self.assert_refused(stale_stop(decided), reading)
+
+    def test_the_bounds_are_inclusive(self):
+        walked, _walkers, _io = self.walk(stale_stop(decided_fix(x=1.0, y=-4.0, score=0.55)),
+                                          ridge_reading(candidate=(0.0, -4.0, 0.55), score=0.55))
+        self.assertTrue(walked.ok, walked.refusal)
+
+    def test_every_other_refusal_stays(self):
+        unreliable = Fix(0.0, -4.0, 0.9, 10.0, 1.0, False, "luma")  # no ridge: not reliable for another reason
+        self.assert_refused(stale_stop(decided_fix()), unreliable)
+        far = decided_fix(x=0.0, y=-4.0)  # agreeing, but the stop's last position is far: the shift check refuses
+        result = replace(stale_stop(far), position=(0.0, -4.0 + move.REFIX_SHIFT_U + 0.5))
+        walked, walkers, _io = self.walk(result, ridge_reading())
+        self.assertEqual((walked.resumes, len(walkers.calls)), ([], 1))
+        self.assertIn("位置变了", walked.refusal)
+
+    def test_stale_ridge_resumes_count_toward_the_eight(self):
+        results = [replace(stale_stop(decided_fix()), goal=0)] * 9
+        walkers = Walkers(results)
+        clock.t = 0.0
+        walked = route_resume.walk(Io(), FixReader([ridge_reading() for _ in range(9)]), ROUTE, (0, 0), 900,
+                                   start_radius=3.0, clock=clock, walker_factory=walkers)
+        self.assertEqual(route_resume.resume_counts(walked.resumes), (8, 0))
+        self.assertIn(str(route_resume.STALE_RESUMES_MAX), walked.refusal)
 
 
 if __name__ == "__main__":

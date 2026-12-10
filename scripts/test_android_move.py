@@ -799,6 +799,33 @@ class ResultTests(unittest.TestCase):
         result = walk.walk([Goal(0, -6)], (0, 0), 60)
         self.assertEqual(result.outcome, "screen")
         self.assertEqual(io.steps, [])
+        # risk 546: the stop carries the fix read on its last decision frame (logged with the saved frame)
+        self.assertEqual(result.transient, "stale")
+        self.assertIsInstance(result.decided_fix, Fix)
+        self.assertEqual(result.decided_fix, walk._fixed[1])
+        self.assertIs(walk._fixed[0], io.saved[-1][2])
+        self.assertEqual(io.details[-1]["decided_fix"], result.decided_fix.log())
+
+    def test_a_stale_stop_without_its_frames_own_fix_carries_none(self):
+        # risk 546: the remembered reading belongs to another frame: no decision fix for the resume
+        world = World((0, 0))
+        walk, io = walker(world)
+        frame, fix = object(), Fix(0, 0, 0.9, 0.0, 1.0, True)
+        walk._fixed = (frame, fix)
+        obs = move.Observation(object(), "hud", 0.0, "")
+        with self.assertRaises(move.Halt) as caught:
+            walk._stale(move.STALE_DECISIONS - 1, 1.0, obs)
+        self.assertEqual(caught.exception.result.transient, "stale")
+        self.assertIsNone(caught.exception.result.decided_fix)
+        obs = move.Observation(frame, "hud", 0.0, "")
+        with self.assertRaises(move.Halt) as caught:
+            walk._stale(move.STALE_DECISIONS - 1, 1.0, obs)
+        self.assertIs(caught.exception.result.decided_fix, fix)
+        walk._flight = {"index": 1}  # a stale stop during a flight is a landing stop: no decision fix
+        with self.assertRaises(move.Halt) as caught:
+            walk._stale(move.STALE_DECISIONS - 1, 1.0, obs)
+        self.assertEqual(caught.exception.result.transient, "landing")
+        self.assertIsNone(caught.exception.result.decided_fix)
 
     def test_a_settled_fix_that_jumps_past_the_lag_is_a_bad_fix_not_arrival(self):
         world = World((0, 0), yaw=0.0)
