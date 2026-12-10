@@ -298,6 +298,15 @@ ALIGN_STEP_S = (0.4, 0.5)
 # would not is not taken and the walk stops (WATER_STEP_STOP), so the float goes only from where the character stands
 # when that already satisfies the rules.
 WATER_FLOATS = {"xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)}
+# Take-off positions overridden on the Android side (the orchestrator's decision of 2026-12-10 14:5x, walking lead 64):
+# (route, point) -> (x, y, radius) the walker stands at instead of the copied route point; the float line from it, its
+# distance and its profile are computed from the override (route_goals applies it, nothing else changes). Route 1's
+# point 6 (1587.2, 1154.8, r 1.2), before the float 6 -> 7: the character stood at its south end (1587.2, 1155.7) in
+# the shallows beside the pink pier's corner, and every alignment step east moved 0.0-0.16 u on 12-10 14:27-14:53
+# (four walks) while steps north and west moved; the pier is not in the terrain data. 1.6 u north of the point, the
+# line to point 7 is 12.67 u at 101.8 deg (hold 2.79 s) over rising sand by the terrain (-1.8 to +0.3). Looked at before
+# its first float.
+TAKEOFF_OVERRIDES = {("xinghai_crystal_1", 6): (1587.4, 1153.2, 1.0)}
 WATER_STEP_HI_U = 1.4
 WATER_STEP_STOP = "这个漂浮落空会掉进水里：起跳前要走的小步按短步实走的上限可能走出起跳半径，没有走，已停止"
 STUCK_STALLS = 2
@@ -4120,10 +4129,16 @@ def route_goals(route) -> list[Goal]:
     short = GROUND_SHORT_FROM_U.get(getattr(route, "id", None), {})
     if set(short) != set(ground):  # every ground float's short-landing bound marked by hand, nothing else
         raise ValueError(f"{route.id}: GROUND_SHORT_FROM_U does not name exactly the GROUND_FLOATS points")
-    return [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {}), getattr(p, "jump_mode", "") or "",
-                 index in water, index in ground,
-                 max(SHORT_GROUND_MIN_U, short[index]) if index in ground else 0.0)
-            for index, p in enumerate(route.points)]
+    goals = [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {}), getattr(p, "jump_mode", "") or "",
+                  index in water, index in ground,
+                  max(SHORT_GROUND_MIN_U, short[index]) if index in ground else 0.0)
+             for index, p in enumerate(route.points)]
+    for (route_id, index), (x, y, radius) in TAKEOFF_OVERRIDES.items():  # the standing position, the float line's start
+        if route_id == getattr(route, "id", None):
+            if index + 1 >= len(goals) or goals[index + 1].jump_mode != "float" or goals[index].jump:
+                raise ValueError(f"{route_id}: TAKEOFF_OVERRIDES names point {index}, not a plain float take-off point")
+            goals[index] = replace(goals[index], x=x, y=y, radius=radius)
+    return goals
 
 
 def walk_route(rt, route, hint, **options):

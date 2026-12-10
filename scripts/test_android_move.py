@@ -3411,6 +3411,39 @@ class GroundFloatTests(unittest.TestCase):
         self.assertEqual((io.floats, io.steps), ([], []))
 
 
+class TakeoffOverrideTests(unittest.TestCase):
+    """Android-side take-off positions (the orchestrator 12-10 14:5x): route 1's point 6 beside the pier's corner."""
+
+    def test_route_1_point_6_stands_north_of_the_pier_and_nothing_else_changes(self):
+        from navigation.models import load_route
+        from android.paths import RESOURCE_ROOT
+        route = load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_1")
+        goals = move.route_goals(route)
+        self.assertEqual(move.TAKEOFF_OVERRIDES, {("xinghai_crystal_1", 6): (1587.4, 1153.2, 1.0)})
+        self.assertEqual((goals[6].x, goals[6].y, goals[6].radius, goals[6].action), (1587.4, 1153.2, 1.0, "wait"))
+        for index, (goal, point) in enumerate(zip(goals, route.points)):
+            if index != 6:
+                self.assertEqual((goal.x, goal.y, goal.radius), (point.x, point.y, point.radius), index)
+        self.assertIsNone(move.float_plan(goals))
+        line = math.dist((goals[6].x, goals[6].y), (goals[7].x, goals[7].y))
+        self.assertAlmostEqual(line, 12.67, places=2)  # the float line from the override
+        self.assertEqual(move.float_push(line, goals[7].radius)[3], None)
+        for other in (2, 3, 5):
+            plain = load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{other}")
+            self.assertEqual([(g.x, g.y, g.radius) for g in move.route_goals(plain)],
+                             [(p.x, p.y, p.radius) for p in plain.points])
+
+    def test_an_override_off_a_plain_take_off_point_refuses_the_route(self):
+        from navigation.models import load_route
+        from android.paths import RESOURCE_ROOT
+        route = load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_1")
+        for index in (7, 8, 53, 4, 37):  # a float point, not before a float, the last, before a hop, a float before a float
+            with self.subTest(index=index), \
+                    patch.dict(move.TAKEOFF_OVERRIDES, {("xinghai_crystal_1", index): (0.0, 0.0, 1.0)}, clear=True):
+                with self.assertRaises(ValueError):
+                    move.route_goals(route)
+
+
 class ShortGroundLandingTests(unittest.TestCase):
     """A ground float that lands short of the model's band (risk 533, the orchestrator 12-10 13:5x/14:2x): walked on
     to its point by normal steps when every condition holds; every other short landing stays the old stop."""
