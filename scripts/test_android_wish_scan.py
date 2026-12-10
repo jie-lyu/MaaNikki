@@ -102,6 +102,48 @@ class BoxTests(unittest.TestCase):
                                                           (710, 340, 200, 130)])
         self.assertEqual(wish_scan.wide_roi((1100, 520, 40, 30), (200, 130)), (960, 430, 200, 130))  # kept in ROW
 
+    def test_the_shell_label_beside_the_score_is_read_in_its_own_box(self):
+        # Page lead 65 (offline, the 15 saved 朝夕心愿 frames of 12-10 at the score 200): read in the SHELL box above the
+        # score's digits, the right-hand shell's 「200」 reads alone at about [1040-1067, 330-332, 49-82, 19-21].
+        shell_box = wish_scan.SHELL[Z][200]
+        label = ("200", (1045, 330, 75, 21))
+        zhaoxi = [("200", (369, 455, 75, 37)), ("100", (572, 342, 76, 39)), ("200", (777, 388, 67, 34)), label]
+        found = wish_scan.find_labels(recognizer(zhaoxi), Z, 200)
+        self.assertEqual([(item.value, item.box, item.shell) for item in found],
+                         [(200, (369, 455, 75, 37), False), (100, (572, 342, 76, 39), False),
+                          (200, (777, 388, 67, 34), False), (200, (1045, 330, 75, 21), True)])
+        self.assertEqual(found[-1].roi, shell_box)  # tapped by the shell box itself, not a wide box
+        # Beside the score's row the band keeps it out of any other read.
+        self.assertFalse(wish_scan.allowed_box(label[1], 200))
+        self.assertEqual(wish_scan.labels_in(recognizer([label]), wish_scan.ROW, 200), [])
+        # Exactly one label in the box, at a label's size, short of the circle column, not the whole box.
+        for name, blocks in {"two": [("200", (980, 299, 40, 20)), label], "the whole box": [("200", shell_box)],
+                             "too wide": [("200", (1000, 310, 140, 30))], "too low": [("200", (1045, 340, 75, 8))],
+                             "into the column": [("200", (1100, 330, 51, 21))],
+                             "merged": [("20200", (1045, 330, 90, 21))], "a failed read": None}.items():
+            with self.subTest(name):
+                recognize = recognizer(fail=(actions.EXPOSED_TEXT,)) if blocks is None else recognizer(blocks)
+                found = wish_scan.find_labels(recognize, Z, 200)
+                self.assertTrue(found is None if blocks is None else not any(item.shell for item in found), found)
+        self.assertEqual(wish_scan.labels_in(recognizer([("200", (1100, 330, 51, 21))]), shell_box, 200, True), [])
+        # The shell box's read that cannot run fails the frame's reading, as any other read.
+        plain = recognizer([label])
+        self.assertIsNone(wish_scan.find_labels(
+            lambda node, override=None: None if (override or {}).get("roi") == list(shell_box) else plain(node, override),
+            Z, 200))
+        # A label clear of the band that another read already found is not found twice.
+        clear = wish_scan.find_labels(recognizer([("200", (970, 305, 40, 20))]), Z, 200)
+        self.assertEqual([(item.box, item.shell) for item in clear], [((970, 305, 40, 20), False)])
+        # Only 朝夕心愿 at the score 200: at 300 the band no longer covers the shell (the row reads it), and nothing
+        # above the wish row is read.
+        high = ("200", (1000, 299, 40, 20))
+        self.assertTrue(any(item.shell for item in wish_scan.find_labels(recognizer([high]), Z, 200)))
+        for mode, score in ((Z, 300), (Z, 100), (X, 200)):
+            with self.subTest(mode=mode, score=score):
+                self.assertEqual(wish_scan.find_labels(recognizer([high]), mode, score), [])
+        at_300 = wish_scan.find_labels(recognizer([label]), Z, 300)
+        self.assertEqual([(item.value, item.shell) for item in at_300], [(200, False)])
+
     def test_buttons_leave_out_the_description_panel(self):
         words = [("前往星海，放置0/1个心仪的摆饰。", (349, 597, 824, 28)), ("立即前往", (1076, 678, 105, 30)),
                  ("星光小铺", (37, 668, 75, 22))]
@@ -212,6 +254,16 @@ class TapTests(unittest.TestCase):
         words = [("购买", (600, 200, 60, 30))]
         self.assertFalse(self.tap(recognizer([("100", (572, 342, 76, 39))], words=words))[0])
 
+    def test_the_shell_label_is_tapped_by_its_box(self):
+        shell = wish_scan.Label(200, (1045, 330, 75, 21), wish_scan.SHELL[Z][200], True)
+        self.LABEL = shell
+        sent, calls = self.tap(recognizer([("200", (1045, 330, 75, 21))]))
+        self.assertTrue(sent)
+        self.assertEqual(calls[0][2], {"roi": [960, 299, 190, 53], "expected": "^200$"})
+        self.assertFalse(self.tap(recognizer([("200", (1045, 330, 75, 21)), ("200", (980, 299, 40, 20))]))[0])
+        self.LABEL = wish_scan.Label(200, (1045, 330, 75, 21), wish_scan.SHELL[Z][200])  # not read as the shell's
+        self.assertFalse(self.tap(recognizer([("200", (1045, 330, 75, 21))]))[0])
+
     def test_a_danger_word_beside_the_label_is_no_target(self):
         blocks = [("100", (572, 342, 76, 39))]
         with patch.object(daily, "daily_word_near", return_value="立即前往"):
@@ -270,13 +322,31 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(reading.taps, 1)
         self.assertEqual(reading.entries[0].value, 200)  # the selected wish's own label
         self.assertEqual(len(reading.unread), 2)
-        self.assertIn("连成一行", reading.unread[0])
-        self.assertIn("要点的时候没读到", reading.unread[1])
+        self.assertIn("要点的时候没读到", reading.unread[0])
+        self.assertIn("连成一行", reading.unread[1])
         self.assertEqual(reading.refused, [100])
         reading, _, _ = self.scan([[b, c], []], energy, [clothes, clothes])
         self.assertIn("说明栏没有换", reading.unread[0])
         reading, _, _ = self.scan([[b], []], energy, [None])
         self.assertIn("说明栏读不稳", reading.unread[0])
+
+    def test_the_merged_row_is_unread_only_while_the_shell_label_is_not_found(self):
+        b = wish_scan.Label(100, (572, 342, 76, 39), ())
+        shell = wish_scan.Label(200, (1045, 330, 75, 21), wish_scan.SHELL[Z][200], True)
+        energy, clothes = card(Z, ENERGY), card(Z, CLOTHES)
+        reading, _, _ = self.scan([[b], [shell]], energy, [clothes, card(Z, JIHUA)], beside=True)
+        self.assertEqual((reading.taps, reading.unread), (2, []))
+        reading, _, _ = self.scan([[b, shell], []], energy, [clothes], sent=[True, False], beside=True)
+        self.assertEqual(reading.unread, [wish_scan.REFUSED_TEXT.format(200)])  # seen, its tap refused: said once
+        reading, _, _ = self.scan([[b], []], energy, [clothes], beside=True)
+        self.assertEqual(len(reading.unread), 1)
+        self.assertIn("连成一行", reading.unread[0])
+        reading, _, _ = self.scan([[b], []], energy, [clothes], beside=False)
+        self.assertEqual(reading.unread, [])
+        # The reading ended by a changed page still says it.
+        with patch.object(wish_scan, "view_now", side_effect=[(FRAME, recognizer()), wish_scan.Changed("换了页签", FRAME)]):
+            reading, _, _ = self.scan([], energy, [], beside=True)
+        self.assertTrue(any("连成一行" in line for line in reading.unread), reading.unread)
 
     def test_after_a_selection_tap_only_a_plain_selection_goes_on(self):
         b = wish_scan.Label(100, (572, 342, 76, 39), ())

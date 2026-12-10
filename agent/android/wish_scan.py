@@ -14,7 +14,8 @@ The labels float a little (朝夕心愿's bottles swing on strings). Read over t
 星海拾光 「100」 (0 of 8 saved frames); read in a small box around its place it reads 8 of 8 (lead 60, offline on lead
 59's frames): each tab's label places seen (SLOTS) are read in their own small box, the whole row once more for a label
 elsewhere. 朝夕心愿's right-hand shell hangs its label beside the score column: with the score at 200 the two read as one
-row (「20200」) and that label stays unread (SCORE_BAND keeps any label read beside the score out).
+row (「20200」): SCORE_BAND keeps any label read beside the score out, and the shell's label is read alone in its own
+box above the score's digits (SHELL, page lead 65: 15 of 15 saved frames of 12-10 at the score 200).
 
 The tap: decided and confirmed on two fresh frames (pages.tap_on_page, exact title 每日灵感) that each show exactly the
 settled view the scan started from (tab, score, circles), the account binding valid, the same DAILY_WORDS buttons, the
@@ -70,6 +71,13 @@ PANEL = (330, 580, 950, 140)
 # A label hanging beside the score reads as one row with it (「20200」, 「2280」 on 12-10, the score 200): a block of
 # four to six digits in this box around the pointer's row is reported as a wish label not read.
 BESIDE_SCORE = (1000, -35, 180, 70)
+# 朝夕心愿's right-hand shell at the score 200 (page lead 65, offline on the 15 saved 朝夕心愿 frames of 12-10 10:55-11:22
+# with the score 200): its grey label digits lie at y 341-355, the score's white digits at y 353-367 (lead 63's
+# measure). Read in this box, which ends above the score's digits (y 299-352, x 960-1150; the label's last 3 rows cut),
+# OCR finds the label alone as 「200」 at [1040-1067, 330-332, 49-82, 19-21] on all 15 (the box of lead 63's plan,
+# (1000, 314, 140, 38), read it as the whole box on 11 of 15). A label read there is exempt from SCORE_BAND, needs
+# exactly one label in this box and is tapped by this box (its centre lies about 13 px above the score's digits).
+SHELL = {daily.ZHAOXI: {200: (960, 299, 190, 53)}}
 SELECT_WAIT = 5.0
 MAX_TAPS = 10  # per tab, both passes together
 PASSES = 2  # a second look after the taps: the first selected wish's label reads once it no longer glows
@@ -80,6 +88,7 @@ class Label:
     value: int
     box: tuple
     roi: tuple
+    shell: bool = False  # read in the SHELL box (exempt from SCORE_BAND there)
 
 
 @dataclass
@@ -116,13 +125,16 @@ def _inside(box, roi) -> bool:
         and box[1] + box[3] <= roi[1] + roi[3]
 
 
-def allowed_box(box, score) -> bool:
-    """A label's box at a label's size, inside the wish row, left of the circle column and (with a score shown)
-    outside the band beside the pointer's row."""
+def allowed_box(box, score, shell=False) -> bool:
+    """A label's box at a label's size, left of the circle column, inside the wish row and (with a score shown)
+    outside the band beside the pointer's row; ``shell``: read in the SHELL box (labels_in checks that), neither of
+    the last two."""
     x, y, w, h = box
-    if not (LABEL_W[0] <= w <= LABEL_W[1] and LABEL_H[0] <= h <= LABEL_H[1]):
+    if not (LABEL_W[0] <= w <= LABEL_W[1] and LABEL_H[0] <= h <= LABEL_H[1]) or x + w > COLUMN_LEFT:
         return False
-    if not _inside(box, ROW) or x + w > COLUMN_LEFT:
+    if shell:
+        return True
+    if not _inside(box, ROW):
         return False
     if score:
         row = daily.CIRCLE_YS[score // 100 - 1]
@@ -131,23 +143,24 @@ def allowed_box(box, score) -> bool:
     return True
 
 
-def labels_in(recognize, roi, score):
-    """The labels read in ``roi`` (OCR blocks reading exactly 100/200/300 at an allowed box), or None when the read
-    could not run."""
+def labels_in(recognize, roi, score, shell=False):
+    """The labels read in ``roi`` (OCR blocks reading exactly 100/200/300 at an allowed box; ``shell``: ``roi`` is the
+    SHELL box), or None when the read could not run."""
     result = recognize(actions.EXPOSED_TEXT, {"roi": list(roi)})
     if result is None:
         return None
     found = []
     for text, box in actions._blocks(result):
-        if LABEL_TEXT.fullmatch(text) and _inside(box, roi) and tuple(box) != tuple(roi) and allowed_box(box, score) \
+        if LABEL_TEXT.fullmatch(text) and _inside(box, roi) and tuple(box) != tuple(roi) and allowed_box(box, score, shell) \
                 and not any(_same_place(box, seen.box) for seen in found):
-            found.append(Label(int(text), tuple(box), tuple(roi)))
+            found.append(Label(int(text), tuple(box), tuple(roi), shell))
     return found
 
 
 def find_labels(recognize, mode, score):
     """Every label on this frame: each slot's box first, then the whole row (a label there not already read in a
-    slot is tapped by its own box, widened). None when a read could not run."""
+    slot is tapped by its own box, widened), then the SHELL box (exactly one label there, tapped by that box). None
+    when a read could not run."""
     found = []
     for roi in SLOTS[mode]:
         read = labels_in(recognize, roi, score)
@@ -165,6 +178,13 @@ def find_labels(recognize, mode, score):
             found.append(Label(label.value, label.box, roi))
     if mode in WIDE_TAP:
         found = [Label(label.value, label.box, wide_roi(label.box, WIDE_TAP[mode])) for label in found]
+    box = SHELL.get(mode, {}).get(score)
+    if box is not None:
+        shell = labels_in(recognize, box, score, shell=True)
+        if shell is None:
+            return None
+        if len(shell) == 1 and not any(_same_place(shell[0].box, seen.box) for seen in found):
+            found.extend(shell)
     return sorted(found, key=lambda label: (_centre(label.box)[0], label.box[1]))
 
 
@@ -282,7 +302,7 @@ def tap_label(rt, mode, label, before, base, binding) -> bool | None:
             return "view"
         if buttons(recognize) != base:
             return "buttons"
-        found = labels_in(recognize, label.roi, before.score)
+        found = labels_in(recognize, label.roi, before.score, label.shell)
         if found is None or len(found) != 1 or found[0].value != label.value:
             return f"labels {None if found is None else [(item.value, list(item.box)) for item in found]} " \
                    f"raw {raw_blocks(recognize, label.roi)}"
@@ -352,8 +372,16 @@ def _scan(rt, mode, before, binding, reading):
     if not got[1]:
         reading.unread.append("页面一直没有稳定，心愿没有读")
         return reading
-    if beside_score(recognize, before.score):
-        reading.unread.append("积分旁边一个心愿的分值标签和积分连成一行，读不出")
+    beside = beside_score(recognize, before.score)
+    shell_seen = []  # whether any pass found the shell's label (SHELL)
+    try:
+        return _passes(rt, mode, before, binding, reading, base, shell_seen)
+    finally:
+        if beside and not shell_seen:
+            reading.unread.append("积分旁边一个心愿的分值标签和积分连成一行，读不出")
+
+
+def _passes(rt, mode, before, binding, reading, base, shell_seen):
     tapped = []  # label boxes tapped
     for number in range(PASSES):
         seen = view_now(rt, mode, before)
@@ -367,6 +395,8 @@ def _scan(rt, mode, before, binding, reading):
         if labels is None:
             reading.unread.append("读不了心愿的分值标签")
             return reading
+        if any(label.shell for label in labels):
+            shell_seen.append(number)
         fresh = [label for label in labels if not any(_same_place(label.box, box) for box in tapped)]
         if not fresh:
             break
