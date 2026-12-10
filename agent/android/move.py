@@ -257,6 +257,17 @@ ALIGN_STEP_S = (0.4, 0.5)
 # task reads the card and teleports back to the hub, the report names the point and the position). Moved at either
 # point: the existing rules from the new position, but the next gesture towards the float point may not turn more than
 # STUCK_TURN_MAX_DEG from the probe's bearing (else a stop). Once per float point.
+# Floats whose miss is water (risk 531, walking lead 61, the orchestrator 12-10 12:3x, after route 5's 17 -> 18 fell
+# into the sea at 11:56): marked by hand, found by the height profile (at least half of the line's top surface at or
+# below -2.2, the sea; upstream's terrain layers): route 5's 14 -> 15 (53 %) and 17 -> 18 (81 %), route 6's 13 -> 14
+# (56 %) and 16 -> 17 (81 %); no other float of routes 1-8. Before such a float every small step (alignment, back into
+# the take-off radius, the step forward, the weak-yaw nudge) must end inside the take-off radius at WATER_STEP_HI_U, the
+# upper spread of a 0.4-0.5 s step (12-10: 0.55-1.39 u for the model's 0.62), not at the model's length; a step that
+# would not is not taken and the walk stops (WATER_STEP_STOP), so the float goes only from where the character stands
+# when that already satisfies the rules.
+WATER_FLOATS = {"xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)}
+WATER_STEP_HI_U = 1.4
+WATER_STEP_STOP = "这个漂浮落空会掉进水里：起跳前要走的小步按短步实走的上限可能走出起跳半径，没有走，已停止"
 STUCK_STALLS = 2
 STUCK_JUMP_MAGNITUDE = 0.05
 STUCK_JUMP_S = 0.6  # the walker's hop needs JUMP_AT_S + 0.2 < the hold
@@ -357,6 +368,8 @@ class Goal:
     # point is reached by one float step (Walker._float, allow_float) or, without allow_float, refused before any
     # input (see Walker._walk). "" (a goal built without a route): a single hop, as before.
     jump_mode: str = ""
+    # a float point whose miss is water (WATER_FLOATS): the small steps before it are bounded by WATER_STEP_HI_U
+    water: bool = False
 
 
 @dataclass
@@ -809,6 +822,8 @@ class Walker:
                 aim = stuck
             elif floating:
                 aim = self._float_aim(goals[index - 1], goal, here, index)
+                if aim is not None and aim[0] == "stop":  # before a float whose miss is water (WATER_FLOATS)
+                    self._fail("blocked", aim[1], obs, details={"point": index, "fix": fix.log()})
             if floating and aim is None:
                 turned = self._camera_align(index, goal, obs, fix, heading, goals[index - 1])
                 if turned is not None and isinstance(turned[0], str):  # a step off a weak-yaw spot (WEAK_NUDGES)
@@ -1193,6 +1208,11 @@ class Walker:
         if _distance(end, centre) > takeoff.radius:  # along the line the other way: towards the take-off point
             world = bearing(centre[0] - here[0], centre[1] - here[1])
             seconds = step_seconds(_distance(here, centre))
+        if goal.water:  # its end at the upper spread inside the take-off radius, else no nudge (WATER_FLOATS)
+            hi = WATER_STEP_HI_U * expected_distance(seconds) / reach
+            if _distance((here[0] + hi * math.sin(math.radians(world)), here[1] - hi * math.cos(math.radians(world))),
+                         centre) > takeoff.radius:
+                return None
         self._nudges[index] = self._nudges.get(index, 0) + 1
         self._detail(f"float: the yaw reads weak here ({fix.heading:.1f}): a short step at {world:.1f} first, steered "
                      f"by the last step's yaw {last[1]:.1f} ({self._nudges[index]} of {WEAK_NUDGES})")
@@ -1218,16 +1238,21 @@ class Walker:
         centre = (takeoff.x, takeoff.y)
         seconds = align_seconds()
         reach = expected_distance(seconds)
+        # before a float whose miss is water a step counts at its upper spread (WATER_FLOATS); a step that would leave
+        # the take-off radius there is ("stop", why) instead
+        reach_hi = WATER_STEP_HI_U if goal.water else reach
         line = math.radians(bearing(goal.x - centre[0], goal.y - centre[1]))
         behind_u = min(0.5 * reach, 0.5 * takeoff.radius)
         behind = (centre[0] - behind_u * math.sin(line), centre[1] + behind_u * math.cos(line))
         back = ("takeoff", bearing(behind[0] - here[0], behind[1] - here[1]), step_seconds(_distance(here, behind)))
         if _distance(here, centre) > takeoff.radius:
+            if goal.water:
+                return "stop", WATER_STEP_STOP
             self._detail(f"float: {_distance(here, centre):.2f} u from the take-off point (radius {takeoff.radius}):"
                          " a step back into it first")
             return back
         world = bearing(goal.x - here[0], goal.y - here[1])
-        end = (here[0] + reach * math.sin(math.radians(world)), here[1] - reach * math.cos(math.radians(world)))
+        end = (here[0] + reach_hi * math.sin(math.radians(world)), here[1] - reach_hi * math.cos(math.radians(world)))
         over = _distance(here, (goal.x, goal.y)) - float_distance(FLOAT_MAX_HOLD_S)
         if 0 < over <= FLOAT_ADVANCE_MAX_U and self._advances.get(index, 0) < FLOAT_ADVANCE_STEPS \
                 and _distance(end, centre) <= takeoff.radius:
@@ -1239,6 +1264,8 @@ class Walker:
         if why is None:
             return None
         if _distance(end, centre) > takeoff.radius:
+            if goal.water:
+                return "stop", WATER_STEP_STOP
             self._detail(f"float: {why}; an alignment step would leave the take-off radius: a step back first")
             return back
         self._detail(f"float: {why}: an alignment step first")
@@ -3999,8 +4026,9 @@ def float_jumps(goals) -> int:
 
 def route_goals(route) -> list[Goal]:
     """navigation.models.Route points as goals (radius, jump, action, params and jump_mode kept)."""
-    return [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {}), getattr(p, "jump_mode", "") or "")
-            for p in route.points]
+    water = WATER_FLOATS.get(getattr(route, "id", None), ())
+    return [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {}), getattr(p, "jump_mode", "") or "",
+                 index in water) for index, p in enumerate(route.points)]
 
 
 def walk_route(rt, route, hint, **options):

@@ -3298,6 +3298,63 @@ class StuckTests(unittest.TestCase):
         self.assertEqual(len(io.steps), 2)
 
 
+class WaterFloatTests(unittest.TestCase):
+    """Before a float whose miss is water (risk 531): every small step counts at WATER_STEP_HI_U, the upper spread of
+    a short step; one that would leave the take-off radius is not taken and the walk stops."""
+
+    def walk(self, takeoff, point, start=(0, 0)):
+        world = World(start, yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        result = walk.walk([takeoff, point], start, 60)
+        aims = [("float" if r.get("float") else r.get("aim", "")) for kind, r in io.records if kind == "step"]
+        return result, io, aims
+
+    def test_the_marks_come_from_the_hand_list(self):
+        from navigation.models import load_route
+        from android.paths import RESOURCE_ROOT
+        self.assertEqual((move.WATER_FLOATS, move.WATER_STEP_HI_U),
+                         ({"xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)}, 1.4))
+        for number, marked in ((5, {15, 18}), (6, {14, 17}), (3, set()), (2, set())):
+            goals = move.route_goals(load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{number}"))
+            with self.subTest(route=number):
+                self.assertEqual({i for i, g in enumerate(goals) if g.water}, marked)
+                self.assertTrue(all(goals[i].jump_mode == "float" for i in marked))
+
+    def test_an_alignment_that_could_leave_a_small_radius_is_not_taken(self):
+        point = Goal(0, -10, 1.25, jump=True, jump_mode="float", water=True)
+        result, io, aims = self.walk(Goal(0, 0, 0.95), point)
+        self.assertEqual((result.outcome, aims, io.steps, io.floats), ("blocked", [], [], []), result.message)
+        self.assertTrue(result.message.startswith(move.WATER_STEP_STOP), result.message)
+        # the same float over ground: the model's 0.62 u fits, aligned and flown
+        result, io, aims = self.walk(Goal(0, 0, 0.95), replace(point, water=False))
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(aims, ["align", "float"])
+
+    def test_a_radius_that_holds_the_upper_spread_aligns_and_floats(self):
+        point = Goal(0, -10, 1.25, jump=True, jump_mode="float", water=True)
+        result, io, aims = self.walk(Goal(0, 0, 1.5), point)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(aims, ["align", "float"])
+
+    def test_outside_the_take_off_radius_no_step_back(self):
+        point = Goal(0, -10, 1.25, jump=True, jump_mode="float", water=True)
+        walk, _io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        self.assertEqual(walk._float_aim(Goal(0, 0, 0.95), point, (0, 1.2), 1), ("stop", move.WATER_STEP_STOP))
+        self.assertEqual(walk._float_aim(Goal(0, 0, 0.95), replace(point, water=False), (0, 1.2), 1)[0], "takeoff")
+
+    def test_a_weak_yaw_nudge_that_could_leave_the_radius_is_not_taken(self):
+        from types import SimpleNamespace
+        point = Goal(0, -10, 1.25, jump=True, jump_mode="float", water=True)
+        fix = SimpleNamespace(x=0.0, y=0.0, heading=10.0)
+        for water, expected in ((True, None), (False, "weak")):
+            walk, _io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+            walk._lift_at = 5.0
+            walk._push_yaw = (5.0, 10.0, True)
+            nudge = walk._weak_nudge(1, Goal(0, 0, 0.95), replace(point, water=water), fix)
+            with self.subTest(water=water):
+                self.assertEqual(nudge if nudge is None else nudge[0], expected)
+
+
 class ReachTests(unittest.TestCase):
     """Over-travel (the orchestrator's decision of 12-07 21:1x): the joystick's end at JOYSTICK_REACH x the ring, cut
     back per direction to stay on the screen and clear of the other controls, never under the ring; the clearance rule
