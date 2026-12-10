@@ -272,6 +272,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(len(reading.unread), 2)
         self.assertIn("连成一行", reading.unread[0])
         self.assertIn("要点的时候没读到", reading.unread[1])
+        self.assertEqual(reading.refused, [100])
         reading, _, _ = self.scan([[b, c], []], energy, [clothes, clothes])
         self.assertIn("说明栏没有换", reading.unread[0])
         reading, _, _ = self.scan([[b], []], energy, [None])
@@ -369,6 +370,20 @@ class ReportTests(unittest.TestCase):
         self.assertIn("积分现在 500；这次开着的开关能做到 500", text)
         reading.score = None
         self.assertIn("没有算能到多少分", wish_scan.report(reading, lambda node: True)[-1])
+
+    def test_a_refused_label_of_the_glowing_selected_wish_is_named(self):
+        unread = ["200 分的标签（要点的时候没读到）"]
+        reading = wish_scan.Reading(X, 300, [wish_scan.Entry(None, card(X, "前往星海，放置0/1个心仪的摆饰"),
+                                                             selected_first=True)], list(unread), 2, [200])
+        text = "\n".join(wish_scan.report(reading, lambda node: False))
+        self.assertIn("约 200 分（标签没读到，按上游的规则）「放置摆饰」", text)
+        self.assertIn("200 分的标签（要点的时候没读到；多半就是一开始选中、标签发光的那个「放置摆饰」）", text)
+        self.assertEqual(reading.unread, unread)  # the reading itself is not changed
+        for other in (wish_scan.Reading(X, 300, [wish_scan.Entry(None, card(X, "前往星海，放置0/1个心仪的摆饰"),
+                                                                 selected_first=True)], list(unread), 2, [300]),
+                      wish_scan.Reading(X, 300, [wish_scan.Entry(200, card(X, "前往星海，放置0/1个心仪的摆饰"),
+                                                                 selected_first=True)], list(unread), 2, [200])):
+            self.assertNotIn("多半", "\n".join(wish_scan.report(other, lambda node: False)))
 
 
 class CollectTests(unittest.TestCase):

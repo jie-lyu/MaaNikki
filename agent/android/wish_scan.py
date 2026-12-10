@@ -31,7 +31,7 @@ the page's own guarded back arrows (rule 2).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
 import time
 
@@ -99,6 +99,7 @@ class Reading:
     entries: list = field(default_factory=list)
     unread: list = field(default_factory=list)  # reasons for labels seen and not read
     taps: int = 0
+    refused: list = field(default_factory=list)  # values of labels seen whose tap frames did not read them
 
 
 def _centre(box):
@@ -379,6 +380,7 @@ def _scan(rt, mode, before, binding, reading):
                 return None
             if not sent:
                 reading.unread.append(f"{label.value} 分的标签（要点的时候没读到）")
+                reading.refused.append(label.value)
                 continue
             reading.taps += 1
             try:
@@ -503,6 +505,14 @@ def report(reading, switch_on) -> list[str]:
             state = "这次关着" if switch is not None else "这个任务看不到它开没开；这次的结果看那一项的报告"
             lines.append(f"{head}：{text}，{state}")
     lines.append("· 打勾的心愿已完成，不显示分值标签，没有点。")
+    first = next((entry for entry in reading.entries if entry.selected_first), None)
+    rule = getattr(getattr(first, "card", None), "rule", None)
+    if first is not None and first.value is None and rule is not None and rule.score in reading.refused:
+        # The first selected wish's label glows and reads badly: a refused label of its value is most likely its own
+        # (device 12-10 11:46, both tabs), already reported above from the panel.
+        own = f"{rule.score} 分的标签（要点的时候没读到）"
+        reading = replace(reading, unread=[f"{rule.score} 分的标签（要点的时候没读到；多半就是一开始选中、标签发光的那个"
+                                           f"「{rule.label}」）" if text == own else text for text in reading.unread])
     if reading.unread:
         lines.append(f"· 没读到：{'；'.join(reading.unread)}。")
     if reading.score is None:
