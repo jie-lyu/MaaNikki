@@ -2445,7 +2445,7 @@ class RouteTests(unittest.TestCase):
     def test_wrong_options_are_refused_before_anything(self):
         # (The old «off Android nothing runs» half is structural now: this package runs only in the Android agent,
         # and nikki.android.crystal_route needs the runner's switch first, EntryTests.)
-        for options in ({"route": 5}, {"route": "4"}, {"route": "x"}, {"route": ""}, {"route": "1"},
+        for options in ({"route": 6}, {"route": "4"}, {"route": "x"}, {"route": ""}, {"route": "1"},
                         {"route": "3", "scan": "card"}, {"route": "3", "walk": "3:5"}, {"x": "1"}):
             with self.subTest(options=options):
                 rt = SimpleNamespace(stopped=False, logs=[])

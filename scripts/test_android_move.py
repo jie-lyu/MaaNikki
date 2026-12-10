@@ -2687,9 +2687,10 @@ class HalfPushTests(unittest.TestCase):
         routes = dict(cm.load_routes(ROOT / "resource"))
         self.assertEqual(move.FLOAT_MAX_HOLD_S, 3.0)  # the orchestrator's decision 1 (12-08)
         planned = {n for n, r in routes.items() if move.float_plan(move.route_goals(r)) is None}
-        self.assertEqual(planned, {2, 3})
+        self.assertEqual(planned, {2, 3, 5, 6})  # 5 and 6 with the steps along first (advance_fits, 12-10)
         with patch.object(move, "FLOAT_MAX_HOLD_S", 2.0):
-            self.assertTrue(all(move.float_plan(move.route_goals(r)) for r in routes.values()))  # 2.0 s: none
+            # 2.0 s: only route 2, whose 11 -> 12 (9.50 u) is 0.31 u over 2.0 s's 9.19 (advance_fits)
+            self.assertEqual({n for n, r in routes.items() if move.float_plan(move.route_goals(r)) is None}, {2})
 
     def test_a_short_float_is_flown_as_a_half_push_and_landed(self):
         world = World((0, 0), yaw=0.0)
