@@ -735,7 +735,7 @@ class CrystalWalkTests(unittest.TestCase):
             with self.subTest(first=first), self.assertRaises(ValueError):
                 cw.goals_for(route, 21, first)
 
-    def run_walk(self, value, outcome="arrived"):
+    def run_walk(self, value, outcome="arrived", float_cap=None):
         from android import crystal_walk as cw
         from android.move import WalkResult
         made = []
@@ -745,7 +745,9 @@ class CrystalWalkTests(unittest.TestCase):
                 made.append(options)
 
             def walk(self, goals, hint, timeout, start_radius=None):
-                made[-1].update(goals=goals, hint=hint, timeout=timeout, start_radius=start_radius)
+                from android import move as _move
+                made[-1].update(goals=goals, hint=hint, timeout=timeout, start_radius=start_radius,
+                                cap=_move.FLOAT_MAX_HOLD_S)
                 return WalkResult(outcome, "已到达" if outcome == "arrived" else "停下", (804.8, 1071.4))
 
         logs, shown = [], []
@@ -757,7 +759,7 @@ class CrystalWalkTests(unittest.TestCase):
                 patch.object(cw, "capture_after", lambda rt, io: 4), \
                 patch.object(cw, "announce", lambda rt, text: shown.append(text)), \
                 patch("android.device.android_user_stop", lambda: False):
-            ok = cw.run(rt, value)
+            ok = cw.run(rt, value) if float_cap is None else cw.run(rt, value, float_cap=float_cap)
         return ok, made, logs, shown
 
     def test_the_walk_goes_with_jumps_and_floats_from_point_0_and_reports(self):
@@ -793,9 +795,52 @@ class CrystalWalkTests(unittest.TestCase):
 
     def test_the_route_entry_dispatches_walk_alone(self):
         rt = SimpleNamespace(stopped=False, log=lambda *a, **k: None)
-        with patch("android.crystal_walk.run", lambda rt, value: value == "2:12") as _run:
+        with patch("android.crystal_walk.run", lambda rt, value, float_cap=None: value == "2:12") as _run:
             self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "2:12"}))
             self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "2:12", "scan": "card"}))
+
+    def test_float_cap_only_lowers_the_bound_for_one_dev_walk(self):
+        # the orchestrator 12-10 10:5x (walking lead 58): the step-forward rule first flown where a miss lands on
+        # ground, route 3's 32 -> 33 (13.30 u) under a lower bound
+        from android import crystal_walk as cw, move
+        product = move.FLOAT_MAX_HOLD_S
+        for outcome in ("arrived", "stopped"):
+            ok, made, logs, shown = self.run_walk("3:31-33", outcome=outcome, float_cap="2.85")
+            self.assertEqual(ok, outcome == "arrived")
+            self.assertEqual(made[0]["cap"], 2.85)  # the route check and the walker both under it
+            self.assertEqual(move.FLOAT_MAX_HOLD_S, product)  # restored after the walk
+            self.assertIn("漂浮上限 2.85 秒", shown[-1])
+        self.assertEqual(len(made[0]["goals"]), 3)
+        self.assertEqual(self.run_walk("3:31-33")[1][0]["cap"], product)  # no option: the product bound
+        for value in ("3.0", "3.5", "1.9", "x", ""):
+            with self.subTest(value=value):
+                ok, made, logs, shown = self.run_walk("3:31-33", float_cap=value)
+                self.assertFalse(ok)
+                self.assertEqual(made, [])
+                self.assertTrue(any("没有执行" in text for text in logs))
+                self.assertEqual(move.FLOAT_MAX_HOLD_S, product)
+        # so low that 32 -> 33 is more than the step-forward can make up: the route check refuses, no walker
+        ok, made, logs, shown = self.run_walk("3:31-33", float_cap="2.0")
+        self.assertEqual((ok, made), (False, []))
+        self.assertEqual(move.FLOAT_MAX_HOLD_S, product)
+        self.assertEqual(cw.FLOAT_CAP_MIN_S, 2.0)
+
+    def test_float_cap_is_refused_outside_a_dev_walk(self):
+        rt = SimpleNamespace(stopped=False, log=lambda *a, **k: None)
+        seen = []
+        with patch("android.crystal_walk.run", lambda rt, value, float_cap=None: seen.append(float_cap) or True), \
+                patch.object(crystal_route, "Run", side_effect=AssertionError("the route ran")):
+            self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "3:31-33",
+                                                   "float_cap": "2.85"}))
+            for options in ({"float_cap": "2.85"}, {"route": "3", "float_cap": "2.85"},
+                            {"look": "无界枢纽", "float_cap": "2.85"}):
+                self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", **options}))
+        self.assertEqual(seen, ["2.85"])
+        for path in ("build/android/interface-overlay.json", "resource_android/pipeline/android_entries.json",
+                     "agent/android/task_actions.py", "client/src-tauri/src/commands/android_run.rs"):
+            full = Path(__file__).resolve().parents[1] / path
+            if full.exists():
+                self.assertNotIn("float_cap", full.read_text(encoding="utf-8"), path)
 
 
 if __name__ == "__main__":

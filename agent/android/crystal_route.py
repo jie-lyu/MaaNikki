@@ -666,8 +666,11 @@ def run(rt, options: dict) -> bool:
     """The route; True when the walk arrived at the route's end, both counts were read and the final HUD confirmed.
     Android only (refused before anything else)."""
     dev = {"look", "tree", "scan", "walk", "route"}
-    if set(options) - {"kind"} - dev or len(dev & set(options)) > 1:
+    if set(options) - {"kind", "float_cap"} - dev or len(dev & set(options)) > 1:
         rt.log("星海结晶路线的参数不对，没有执行。")
+        return False
+    if "float_cap" in options and "walk" not in options:  # dev only, with a partial walk only (crystal_walk.FLOAT_CAP)
+        rt.log("float_cap 只能和 walk 一起用（开发用），没有执行。")
         return False
     dev_route = None
     if "route" in options:  # dev: the bell and the markers skipped, route N walked (2 or 3)
@@ -683,7 +686,7 @@ def run(rt, options: dict) -> bool:
         return crystal_scan.run(rt, options["scan"]) and not rt.stopped
     if "walk" in options:  # the dev-only partial walk of one route (android.crystal_walk): walk=N:M
         from android import crystal_walk
-        return crystal_walk.run(rt, options["walk"]) and not rt.stopped
+        return crystal_walk.run(rt, options["walk"], float_cap=options.get("float_cap")) and not rt.stopped
     if "tree" in options:  # the dev-only 星忆晶树 (android.crystal_tree): look or collect
         from android import crystal_tree
         return crystal_tree.run(rt, options["tree"]) and not rt.stopped

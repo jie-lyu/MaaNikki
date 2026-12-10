@@ -187,6 +187,10 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     the crystal-marker sessions (android.crystal_scan; choose: the whole route choice, no route walked, walking
     lead 42)). The agent checks the ranges again."""
     if entry == CRYSTAL_ROUTE:
+        cap = chosen.get("float_cap")  # dev only, with walk= only, a lower float bound (android.crystal_walk.parse_cap)
+        if cap is not None and ("walk" not in chosen or not re.fullmatch(r"\s*\d(?:\.\d{1,3})?\s*", cap)):
+            raise RunnerError(f"{entry} 的 float_cap=秒 只能和 walk= 一起用（开发用，只能比产品的漂浮上限短）")
+        chosen = {name: value for name, value in chosen.items() if name != "float_cap"}
         if set(chosen) - {"look", "tree", "scan", "walk", "route"} or len(chosen) > 1 \
                 or ("route" in chosen and chosen["route"].strip() not in ("2", "3")) \
                 or ("walk" in chosen and not re.fullmatch(r"\s*\d{1,2}\s*:\s*(?:\d{1,3}\s*-\s*)?\d{1,3}\s*", chosen["walk"])) \
@@ -202,6 +206,8 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
         for name in ("look", "tree", "scan", "walk", "route"):
             if name in chosen:
                 param[name] = chosen[name].strip()
+        if cap is not None:
+            param["float_cap"] = cap.strip()
         return [{entry: {"custom_action_param": param}}]
     if entry != WALK_PROBE:
         raise RunnerError(f"{entry} 不是开发用的入口")

@@ -194,6 +194,13 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(walk["custom_action_param"], {"kind": "android_crystal_route", "walk": "2:12"})
         walk = runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": "2:13-21"})[0][runner.CRYSTAL_ROUTE]  # lead 46
         self.assertEqual(walk["custom_action_param"], {"kind": "android_crystal_route", "walk": "2:13-21"})
+        walk = runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": "3:31-33", "float_cap": " 2.85"})[0][runner.CRYSTAL_ROUTE]
+        self.assertEqual(walk["custom_action_param"],  # lead 58: dev only, with walk only
+                         {"kind": "android_crystal_route", "walk": "3:31-33", "float_cap": "2.85"})
+        for bad in ({"float_cap": "2.85"}, {"route": "3", "float_cap": "2.85"}, {"walk": "3:33", "float_cap": "x"},
+                    {"walk": "3:33", "float_cap": "-1"}):
+            with self.assertRaises(runner.RunnerError):
+                runner.dev_override(runner.CRYSTAL_ROUTE, bad)
         for bad in ("2", "2:x", "2:12:1", "", "123:1", "2:-3", "2:1-2-3"):
             with self.subTest(walk=bad), self.assertRaises(runner.RunnerError):
                 runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": bad})

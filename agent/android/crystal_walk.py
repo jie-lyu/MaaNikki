@@ -63,8 +63,47 @@ def goals_for(route, last, first=0):
     return goals
 
 
-def run(rt, value) -> bool:
-    """The partial walk; True when the walker arrived at point M (the captures after it are evidence only)."""
+# float_cap=S (dev only, with walk= only; the orchestrator 12-10 10:5x, walking lead 58): the longest float hold for this
+# partial walk, strictly below move.FLOAT_MAX_HOLD_S and at least FLOAT_CAP_MIN_S, so that the step-forward rule (risk
+# 511, Walker._float_aim's "advance") can be flown on a float whose miss lands on ground (route 3's 32 -> 33 at 2.85 s)
+# before route 5's 17 -> 18 needs it. It only ever lowers the bound; the route check and the walker both use it for
+# this walk and the product bound is restored after it.
+FLOAT_CAP_MIN_S = 2.0
+
+
+def parse_cap(value):
+    """The float_cap value in seconds, or ValueError (in Chinese) unless FLOAT_CAP_MIN_S <= S < move.FLOAT_MAX_HOLD_S."""
+    from android import move
+    try:
+        cap = round(float(str(value).strip()), 3)
+    except ValueError:
+        raise ValueError(f"float_cap 要写秒数（{FLOAT_CAP_MIN_S}–{move.FLOAT_MAX_HOLD_S} 秒以下）") from None
+    if not FLOAT_CAP_MIN_S <= cap < move.FLOAT_MAX_HOLD_S:
+        raise ValueError(f"float_cap 只能比产品的 {move.FLOAT_MAX_HOLD_S} 秒短、不短于 {FLOAT_CAP_MIN_S} 秒（写的是 {value}）")
+    return cap
+
+
+def run(rt, value, float_cap=None) -> bool:
+    """The partial walk; True when the walker arrived at point M (the captures after it are evidence only).
+    ``float_cap``: the dev option's value (parse_cap), the longest float hold for this walk only."""
+    from android import move
+    if float_cap is None:
+        return _run(rt, value)
+    try:
+        cap = parse_cap(float_cap)
+    except ValueError as error:
+        rt.log(f"结晶路线分段走（开发用）：{error}，没有执行。")
+        return False
+    product = move.FLOAT_MAX_HOLD_S
+    say(rt, f"结晶路线分段走（开发用）：这一次漂浮最长按住 {cap} 秒（开发用的上限，比产品的 {product} 秒短）。")
+    move.FLOAT_MAX_HOLD_S = cap
+    try:
+        return _run(rt, value, cap)
+    finally:
+        move.FLOAT_MAX_HOLD_S = product
+
+
+def _run(rt, value, cap=None) -> bool:
     from navigation.models import NavigationError, load_route
     from android.paths import RESOURCE_ROOT, android_output_dir
     try:
@@ -102,7 +141,8 @@ def run(rt, value) -> bool:
     resumed = route_resume.report(walked)
     refusal = f"（没有再接着走：{walked.refusal}）" if walked.refusal else ""
     announce(rt, f"{number} 号路线第 {first_index}–{last} 个点：{result.message}{refusal}（最后一段发出 {result.attempted} 步，完成 "
-                 f"{result.confirmed} 步{where}；之后截图 {captured} 张）{resumed}")
+                 f"{result.confirmed} 步{where}；之后截图 {captured} 张）{resumed}"
+                 + (f"（漂浮上限 {cap} 秒，开发用）" if cap is not None else ""))
     return bool(result.ok)
 
 
