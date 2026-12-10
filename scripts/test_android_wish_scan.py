@@ -53,7 +53,8 @@ def recognizer(blocks=(), wish=None, words=(), fail=()):
 class BoxTests(unittest.TestCase):
     def test_a_label_box_is_label_sized_in_the_row_and_clear_of_the_score_and_circles(self):
         self.assertTrue(wish_scan.allowed_box((600, 350, 40, 24), 200))
-        self.assertFalse(wish_scan.allowed_box((848, 383, 92, 55), 300))  # the whole small box: no label read
+        self.assertFalse(wish_scan.allowed_box((700, 383, 120, 50), 300))
+        self.assertFalse(wish_scan.allowed_box((700, 383, 60, 70), 300))
         self.assertFalse(wish_scan.allowed_box((600, 350, 10, 24), 200))
         self.assertFalse(wish_scan.allowed_box((600, 350, 40, 8), 200))
         self.assertFalse(wish_scan.allowed_box((600, 545, 40, 24), 200))  # into the panel
@@ -72,6 +73,9 @@ class BoxTests(unittest.TestCase):
         found = wish_scan.labels_in(recognizer(blocks), roi, 200)
         self.assertEqual([(label.value, label.box, label.roi) for label in found], [(100, (570, 342, 71, 38), roi)])
         self.assertIsNone(wish_scan.labels_in(recognizer(fail=(actions.EXPOSED_TEXT,)), roi, 200))
+        # A block the size of the box read in is the OCR's reading of the whole box, no label.
+        small = (848, 383, 92, 55)
+        self.assertEqual(wish_scan.labels_in(recognizer([("100", small)]), small, 300), [])
 
     def test_find_labels_reads_each_slot_then_the_row(self):
         xinghai = [("300", (616, 401, 42, 26)), ("100", (873, 400, 39, 24)), ("200", (1027, 386, 41, 29))]
@@ -148,14 +152,14 @@ class SelectionTests(unittest.TestCase):
         card, steady, _ = self.read([look(wish=CLOTHES, words=[("购买", (600, 300, 60, 30))])] * 6)
         self.assertEqual((card, steady), (None, False))
 
-    def test_any_change_of_the_page_stops(self):
+    def test_any_change_of_the_page_is_told(self):
         cases = {"other": look("other"), "layer": look("layer"), "calendar": look("calendar"),
                  "mixed": look("mixed"), "score": look(view=daily.View(Z, 300, (C, C, C, N, N))),
                  "tab": look(view=daily.View(X, 200, (C, C, N, N, N)))}
         for name, answer in cases.items():
-            with self.subTest(name), self.assertRaises(daily.Stop) as caught:
+            with self.subTest(name), self.assertRaises(wish_scan.Changed) as caught:
                 self.read([look(wish=CLOTHES), answer])
-            self.assertEqual(caught.exception.frames, [FRAME])
+            self.assertIs(caught.exception.frame, FRAME)
 
 
 class Binding:
@@ -208,20 +212,20 @@ class TapTests(unittest.TestCase):
         words = [("购买", (600, 200, 60, 30))]
         self.assertFalse(self.tap(recognizer([("100", (572, 342, 76, 39))], words=words))[0])
 
-    def test_a_danger_word_beside_the_label_refuses(self):
+    def test_a_danger_word_beside_the_label_is_no_target(self):
         blocks = [("100", (572, 342, 76, 39))]
-        with patch.object(daily, "daily_word_near", return_value="立即前往"), self.assertRaises(pages.GuardRefusal):
-            self.tap(recognizer(blocks))
+        with patch.object(daily, "daily_word_near", return_value="立即前往"):
+            self.assertFalse(self.tap(recognizer(blocks))[0])
 
-    def test_a_changed_page_stops(self):
+    def test_a_changed_page_is_told_nothing_sent(self):
         blocks = [("100", (572, 342, 76, 39))]
         other = daily.View(Z, 300, (C, C, C, N, N))
-        with self.assertRaises(daily.Stop):
+        with self.assertRaises(wish_scan.Changed):
             self.tap(recognizer(blocks), view=other, after=[look("other"), look()])
         self.assertEqual(self.looks.call_count, 1)  # at once, no waiting on another screen
         # Unsettled and voided frames are waited through to the unchanged view: unread, nothing sent.
         self.assertFalse(self.tap(recognizer(blocks), view=other, after=[look("unsettled"), look("invalid"), look()])[0])
-        with self.assertRaises(daily.Stop):
+        with self.assertRaises(wish_scan.Changed):
             self.tap(recognizer(blocks), view=other, after=look(view=other))
         with self.assertRaises(pages.FrameMismatch):  # an input went out meanwhile: not "unread"
             self.tap(recognizer(blocks), view=other, inputs=(0, 1))
@@ -235,7 +239,7 @@ class ScanTests(unittest.TestCase):
     def scan(self, passes, selected, taps, sent=None, steady=None, beside=False):
         """wish_scan.scan with ``passes`` (find_labels answers), ``selected`` (the first description), ``taps`` (the
         description read after each tap)."""
-        rt = SimpleNamespace(stopped=False, diagnostic=Mock())
+        rt = SimpleNamespace(stopped=False, diagnostic=Mock(), log=Mock(), pause=Mock(return_value=True))
         sent = list(sent) if sent is not None else [True] * len(taps)
         steady = list(steady) if steady is not None else [True] * len(taps)
         reads = [(selected, True, FRAME)] + [(text, ok, FRAME) for text, ok in zip(taps, steady)]
@@ -273,10 +277,33 @@ class ScanTests(unittest.TestCase):
         reading, _, _ = self.scan([[b], []], energy, [None])
         self.assertIn("说明栏读不稳", reading.unread[0])
 
-    def test_a_tap_whose_page_did_not_settle_stops(self):
+    def test_after_a_selection_tap_only_a_plain_selection_goes_on(self):
         b = wish_scan.Label(100, (572, 342, 76, 39), ())
-        with self.assertRaises(daily.Stop):
+        with self.assertRaises(wish_scan.WishStop):
             self.scan([[b]], card(Z, ENERGY), [None], steady=[False])
+        rt = SimpleNamespace(stopped=False, diagnostic=Mock(), log=Mock(), pause=Mock(return_value=True))
+        reads = [(card(Z, ENERGY), True, FRAME), wish_scan.Changed("出现了奖励层", FRAME)]
+        with patch.object(daily, "look", return_value=look()), patch.object(wish_scan, "buttons", return_value=()), \
+                patch.object(wish_scan, "beside_score", return_value=False), \
+                patch.object(wish_scan, "find_labels", return_value=[b]), \
+                patch.object(wish_scan, "read_selected", side_effect=reads), \
+                patch.object(wish_scan, "tap_label", return_value=True), self.assertRaises(wish_scan.WishStop) as caught:
+            wish_scan.scan(rt, Z, VIEW, Binding())
+        self.assertIn("出现了奖励层", str(caught.exception))
+        self.assertEqual(caught.exception.frames, [FRAME])
+
+    def test_a_page_changed_with_no_tap_waiting_ends_the_reading(self):
+        b, c = wish_scan.Label(100, (572, 342, 76, 39), ()), wish_scan.Label(200, (777, 388, 67, 34), ())
+        rt = SimpleNamespace(stopped=False, diagnostic=Mock(), log=Mock(), pause=Mock(return_value=True))
+        with patch.object(daily, "look", return_value=look()), patch.object(wish_scan, "buttons", return_value=()), \
+                patch.object(wish_scan, "beside_score", return_value=False), \
+                patch.object(wish_scan, "find_labels", return_value=[b, c]), \
+                patch.object(wish_scan, "read_selected", return_value=(card(Z, ENERGY), True, FRAME)), \
+                patch.object(wish_scan, "tap_label", side_effect=wish_scan.Changed("换了页签", FRAME)) as tap:
+            reading = wish_scan.scan(rt, Z, VIEW, Binding())
+        tap.assert_called_once()
+        self.assertEqual(reading.unread, ["读的时候页面换了页签，其余的心愿没有读"])
+        self.assertEqual(reading.entries[0].card.rule.key, "energy")
 
     def test_taps_are_capped(self):
         labels = [wish_scan.Label(100, (300 + 60 * i, 342, 40, 24), ()) for i in range(wish_scan.MAX_TAPS + 2)]
@@ -291,20 +318,21 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(rt.diagnostic.call_args.args[0], daily.WISH_UNKNOWN_STAGE)
         self.assertNotIn("一段新的描述", rt.diagnostic.call_args.args[1])
 
-    def test_a_page_changed_before_the_reading_stops(self):
+    def test_a_page_changed_before_the_reading_is_no_stop(self):
         rt = SimpleNamespace(stopped=False, diagnostic=Mock())
-        rt.pause = Mock(return_value=True)
+        rt.pause, rt.log = Mock(return_value=True), Mock()
         with patch.object(daily, "look", return_value=look("other")), \
-                patch.object(wish_scan, "read_selected") as read, self.assertRaises(daily.Stop) as caught:
-            wish_scan.scan(rt, Z, VIEW, Binding())
-        self.assertIn("读心愿前页面已经变了", str(caught.exception))
+                patch.object(wish_scan, "read_selected") as read:
+            reading = wish_scan.scan(rt, Z, VIEW, Binding())
+        self.assertEqual(reading.unread, ["读的时候页面不再是每日灵感，其余的心愿没有读"])
         read.assert_not_called()
         # The first description's frames never settled: stop before any tap.
         with patch.object(daily, "look", return_value=look()), patch.object(wish_scan, "buttons", return_value=()), \
                 patch.object(wish_scan, "read_selected", return_value=(None, False, FRAME)), \
-                patch.object(wish_scan, "tap_label") as tap, self.assertRaises(daily.Stop):
-            wish_scan.scan(rt, Z, VIEW, Binding())
+                patch.object(wish_scan, "tap_label") as tap:
+            reading = wish_scan.scan(rt, Z, VIEW, Binding())
         tap.assert_not_called()
+        self.assertEqual(reading.unread, ["页面一直没有稳定，心愿没有读"])
 
 
 class ReportTests(unittest.TestCase):
@@ -377,6 +405,35 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(steps[:9], ["open", "settle", "scan", "PLAN", "back", "photo", "like", "open", "settle"])
         steps = self.run_collect(Z, {"MaaNikki_Android_XinghaiLike"})  # 星海拾光's switch: nothing on 朝夕心愿
         self.assertEqual(steps.count("open"), 1)
+
+
+
+class RunTests(unittest.TestCase):
+    """daily.run after a WishStop: the page's own guarded way back (back_home), then the failure (rule 2)."""
+
+    def run_task(self, back):
+        rt = SimpleNamespace(stopped=False, log=Mock(), diagnostic=Mock())
+        stop = wish_scan.WishStop("点了以后出现了奖励层", [FRAME])
+        with patch.object(daily, "collect", side_effect=stop), patch.object(daily, "back_home", back), \
+                patch("android.device.android_user_stop", return_value=False):
+            self.assertFalse(daily.run(rt, Z))
+        return rt
+
+    def test_a_wish_stop_goes_back_by_the_page_back_arrows(self):
+        back = Mock(return_value=True)
+        rt = self.run_task(back)
+        back.assert_called_once()
+        self.assertIn("点了以后出现了奖励层，本项未完成", rt.log.call_args_list[-1].args[0])
+        back = Mock(side_effect=daily.Stop("回去的时候画面不对", [FRAME]))
+        rt = self.run_task(back)
+        self.assertIn("没能安全地回到大世界", rt.log.call_args_list[-1].args[0])
+
+    def test_other_stops_do_not_go_back(self):
+        rt = SimpleNamespace(stopped=False, log=Mock(), diagnostic=Mock())
+        with patch.object(daily, "collect", side_effect=daily.Stop("领取停下", [FRAME])), \
+                patch.object(daily, "back_home") as back, patch("android.device.android_user_stop", return_value=False):
+            self.assertFalse(daily.run(rt, Z))
+        back.assert_not_called()
 
 
 if __name__ == "__main__":

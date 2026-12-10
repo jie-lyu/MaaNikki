@@ -17,13 +17,17 @@ elsewhere. 朝夕心愿's right-hand shell hangs its label beside the score colu
 row (「20200」) and that label stays unread (SCORE_BAND keeps any label read beside the score out).
 
 The tap: decided and confirmed on two fresh frames (pages.tap_on_page, exact title 每日灵感) that each show exactly the
-settled view the scan started from (tab, score, circles), the account binding valid, the label read exactly once in its
-box at a label's size, outside the score band and the circle column, no DAILY_WORDS word (立即前往, 星光小铺, ...) near
-it. A label not read on the tap frames (a float, OCR) while the page stays the view is reported unread, nothing sent.
-After the tap, the selection is accepted only on two frames SETTLE_SECONDS apart that show the same view and the same
-DAILY_WORDS buttons outside the panel's own 立即前往 place, with the same description read on both; anything else
-within SELECT_WAIT (another screen, a layer, another tab, the score or a circle changed) stops by design with that
-frame, nothing further sent. Never a circle, never a button, never a finished wish.
+settled view the scan started from (tab, score, circles), the account binding valid, the same DAILY_WORDS buttons, the
+label read exactly once in its box at a label's size, outside the score band and the circle column, no DAILY_WORDS
+word (立即前往, 星光小铺, ...) near it. Never a circle, never a button, never a finished wish.
+
+What cannot be read is never a stop (orchestrator 12-10, rule 1): a label not read on its tap frames gets no tap and
+is reported 「没读到」; the page found changed while no selection tap waits to be judged (before the reading, between
+taps, on a refused tap's frames) ends the reading with what was read, and the task goes on as before this unit (the
+switches, then the claims, which check their own frames). Only after a sent tap must the page stay a plain selection:
+two frames SETTLE_SECONDS apart showing the same view and buttons within SELECT_WAIT; another screen, a layer, another
+tab, a changed score or circle, or no two such frames is the designed stop (WishStop), after which daily.run leaves by
+the page's own guarded back arrows (rule 2).
 """
 from __future__ import annotations
 
@@ -36,7 +40,9 @@ from android import actions, daily, pages
 LABEL = daily.WISH_LABEL  # android_daily.json: OCR, ^[123]00$ (the roi is always overridden)
 VALUES = (100, 200, 300)
 LABEL_TEXT = re.compile(r"[123]00")
-LABEL_W, LABEL_H = (18, 80), (12, 42)  # a label's OCR box (lead 59's frames: 27-77 x 17-41); larger is the box itself
+# A label's OCR box: lead 59's frames 27-80 x 16-42 (朝夕心愿's at the top of that); the device run of 12-10 11:23 refused
+# 朝夕心愿 labels on their tap frames (the bounds were 80 x 42 then). A box the size of the box read in is no label.
+LABEL_W, LABEL_H = (18, 110), (12, 60)
 # Each tab's label places seen on 2026-12-10 (lead 59's frames), each read in its own box (x, y, w, h):
 # 朝夕心愿: the left shell's 「200」 [370-383, 457, 62-70, 32], the bottle's 「100」 [569-578, 340-345, 63-77, 33-41], the
 # frame's 「200」 [768-779, 384-387, 65-77, 35-41], the right shell's 「200」 at about [1040-1090, 330-360] (beside the
@@ -132,7 +138,7 @@ def labels_in(recognize, roi, score):
         return None
     found = []
     for text, box in actions._blocks(result):
-        if LABEL_TEXT.fullmatch(text) and _inside(box, roi) and allowed_box(box, score) \
+        if LABEL_TEXT.fullmatch(text) and _inside(box, roi) and tuple(box) != tuple(roi) and allowed_box(box, score) \
                 and not any(_same_place(box, seen.box) for seen in found):
             found.append(Label(int(text), tuple(box), tuple(roi)))
     return found
@@ -203,11 +209,28 @@ def signature(mode, text):
     return card, (card.rule.key if card.rule else re.sub(r"\s+", "", text), card.remaining)
 
 
+class WishStop(daily.Stop):
+    """After a selection tap, the page did not stay a plain selection (a layer, a new button, the page changed): the
+    designed stop; daily.run leaves by the page's own guarded back arrows (orchestrator 12-10, rule 2)."""
+
+
+class Changed(Exception):
+    """The page is not (or no longer) the view the reading started from, while no selection tap is waiting to be
+    judged: the reading ends there (orchestrator 12-10, rule 1: a wish not read is never a task stop)."""
+
+    def __init__(self, what, frame):
+        super().__init__(what)
+        self.frame = frame
+
+
+KIND_WORDS = {"layer": "出现了奖励层", "calendar": "回到了奇想日历", "mixed": "换了页签", "view": "积分、圆圈或页签变了"}
+
+
 def read_selected(rt, mode, before, base):
     """The description the panel shows: the same signature on two frames SETTLE_SECONDS apart, each showing exactly
     ``before`` with the buttons ``base``; within SELECT_WAIT. ``(card, steady, frame)``: card None when no two reads
     agreed; steady False when fewer than two such frames came (the page did not stay the view); frame the last one
-    looked at. None when the run stopped. A frame of another screen, tab, score or circles raises daily.Stop (only
+    looked at. None when the run stopped. A frame of another screen, tab, score or circles raises Changed (only
     "unsettled" 每日灵感 frames, OCR flicker of the score or a tab, and frames voided by a focus change are waited
     through)."""
     deadline = time.monotonic() + SELECT_WAIT
@@ -219,10 +242,7 @@ def read_selected(rt, mode, before, base):
             return None
         if kind not in ("invalid", "unsettled"):
             if kind != "view" or view != before:
-                what = {"layer": "出现了奖励层", "calendar": "回到了奇想日历", "mixed": "换了页签",
-                        "view": "积分、圆圈或页签变了"}.get(kind, "不再是每日灵感")
-                raise daily.Stop(f"{daily.NAMES[mode]}：读心愿时{what}（读心愿只选中心愿，不该有任何变化），照设计停下，没有再点",
-                                 [frame])
+                raise Changed(KIND_WORDS.get(kind, "不再是每日灵感"), frame)
             if buttons(recognize) == base:
                 steady += 1
                 text = daily.read_wish(recognize)
@@ -237,10 +257,17 @@ def read_selected(rt, mode, before, base):
     return None if rt.stopped else (None, steady >= 2, frame)
 
 
+def raw_blocks(recognize, roi):
+    """Every text block read in ``roi`` (text, box), for the detail lines only (the wish row: no UID there)."""
+    result = recognize(actions.EXPOSED_TEXT, {"roi": list(roi)})
+    return None if result is None else actions._blocks(result)
+
+
 def tap_label(rt, mode, label, before, base, binding) -> bool | None:
-    """One tap on ``label``: True once sent, False when its tap frames did not read it (nothing sent, the page
-    still the view), None when the run stopped. daily.Stop when the page is no longer the view; GuardRefusal when a
-    danger word lies near it."""
+    """One tap on ``label``: True once sent; False when its tap frames did not show it as a target (the page not
+    exactly the view, other buttons, the label not read exactly once in its box, a danger word near it, the binding
+    void: nothing sent) and a fresh frame then shows the view; None when the run stopped. Changed when, nothing sent,
+    the page then is no longer the view."""
     def accept(frame, recognize):
         failed = refusal(frame, recognize)
         if failed:
@@ -256,10 +283,11 @@ def tap_label(rt, mode, label, before, base, binding) -> bool | None:
             return "buttons"
         found = labels_in(recognize, label.roi, before.score)
         if found is None or len(found) != 1 or found[0].value != label.value:
-            return f"labels {None if found is None else [(item.value, list(item.box)) for item in found]}"
+            return f"labels {None if found is None else [(item.value, list(item.box)) for item in found]} " \
+                   f"raw {raw_blocks(recognize, label.roi)}"
         word = daily.daily_word_near(recognize, found[0].box)
         if word:
-            raise pages.GuardRefusal(f"要点的心愿分值标签旁边有「{word}」，没有点，任务停止", frame)
+            return f"danger word near the label: {word}"
         return None
     sent_before = daily.sent_inputs()
     try:
@@ -268,25 +296,14 @@ def tap_label(rt, mode, label, before, base, binding) -> bool | None:
     except pages.FrameMismatch as error:  # raised only before the send
         if daily.sent_inputs() != sent_before:
             raise
-        deadline, frame = time.monotonic() + RECHECK, None
-        while True:
-            kind, view, frame, _screen, _recognize = daily.look(rt)
-            if kind is None:
-                return None
-            if kind == "view" and view == before:
-                return False
-            if kind not in ("invalid", "unsettled") or time.monotonic() >= deadline or not rt.pause(.35):
-                break
-        if rt.stopped:
-            return None
-        raise daily.Stop(f"{daily.NAMES[mode]}：读心愿时画面不再是原来的每日灵感（{error}），照设计停下，没有再点",
-                         [error.frame, frame]) from None
+        seen = view_now(rt, mode, before)
+        return None if seen is None else False
     return True if sent else None
 
 
-def view_now(rt, mode, before, what):
+def view_now(rt, mode, before):
     """``(frame, recognize)`` of the first fresh frame showing exactly ``before``, waiting through unsettled and voided
-    frames up to RECHECK; None when the run stopped; daily.Stop on any other frame."""
+    frames up to RECHECK; None when the run stopped; Changed on any other frame."""
     deadline = time.monotonic() + RECHECK
     while True:
         kind, view, frame, _screen, recognize = daily.look(rt)
@@ -297,40 +314,58 @@ def view_now(rt, mode, before, what):
         if kind not in ("invalid", "unsettled") or time.monotonic() >= deadline or not rt.pause(.35):
             if rt.stopped:
                 return None
-            raise daily.Stop(f"{daily.NAMES[mode]}：{what}页面已经变了，照设计停下，没有再点", [frame])
+            raise Changed(KIND_WORDS.get(kind, "不再是每日灵感") if kind not in ("invalid", "unsettled")
+                          else "一直没有稳定", frame)
 
 
 def scan(rt, mode, before, binding) -> Reading | None:
     """Read every wish of ``mode``'s tab from the settled view ``before`` (module docstring). None when the run
-    stopped; daily.Stop / GuardRefusal / FrameMismatch on what the docstring calls a stop."""
+    stopped. Whatever cannot be read ends as 「没读到」 in the reading (the page changed with no selection waiting to
+    be judged: the reading ends, the task goes on; its claims check their own frames). WishStop only after a
+    selection tap whose page did not stay a plain selection."""
     reading = Reading(mode, before.score)
-    seen = view_now(rt, mode, before, "读心愿前")
+    try:
+        return _scan(rt, mode, before, binding, reading)
+    except Changed as error:
+        reading.unread.append(f"读的时候页面{error}，其余的心愿没有读")
+        rt.log(f"wish reading ended {daily.NAMES[mode]}: {error}", detail=True)
+        return reading
+
+
+def _scan(rt, mode, before, binding, reading):
+    seen = view_now(rt, mode, before)
     if seen is None:
         return None
     frame, recognize = seen
     base = buttons(recognize)
     if base is None:
-        raise daily.Stop(f"{daily.NAMES[mode]}：检查不了页面上的按钮，没有读心愿", [frame])
+        reading.unread.append("检查不了页面上的按钮，心愿没有读")
+        return reading
     got = read_selected(rt, mode, before, base)
     if got is None:
         return None
-    if not got[1]:
-        raise daily.Stop(f"{daily.NAMES[mode]}：读心愿前页面没有在两张稳定的画面上保持原样，照设计停下，没有点", [got[2]])
     first = Entry(None, got[0], "" if got[0] else "说明栏读不稳", selected_first=True)
     if got[0] is not None and got[0].rule is None:
         unknown(rt, mode, got[2])
     reading.entries.append(first)
+    if not got[1]:
+        reading.unread.append("页面一直没有稳定，心愿没有读")
+        return reading
     if beside_score(recognize, before.score):
         reading.unread.append("积分旁边一个心愿的分值标签和积分连成一行，读不出")
     tapped = []  # label boxes tapped
-    for _pass in range(PASSES):
-        seen = view_now(rt, mode, before, "读心愿时")
+    for number in range(PASSES):
+        seen = view_now(rt, mode, before)
         if seen is None:
             return None
         frame, recognize = seen
         labels = find_labels(recognize, mode, before.score)
+        rt.log(f"wish labels {daily.NAMES[mode]} pass {number + 1}: "
+               f"{None if labels is None else [(item.value, list(item.box), list(item.roi)) for item in labels]} "
+               f"slots {[raw_blocks(recognize, roi) for roi in SLOTS[mode]]}", detail=True)
         if labels is None:
-            raise daily.Stop(f"{daily.NAMES[mode]}：读不了心愿的分值标签，没有再点", [frame])
+            reading.unread.append("读不了心愿的分值标签")
+            return reading
         fresh = [label for label in labels if not any(_same_place(label.box, box) for box in tapped)]
         if not fresh:
             break
@@ -346,13 +381,17 @@ def scan(rt, mode, before, binding) -> Reading | None:
                 reading.unread.append(f"{label.value} 分的标签（要点的时候没读到）")
                 continue
             reading.taps += 1
-            got = read_selected(rt, mode, before, base)
+            try:
+                got = read_selected(rt, mode, before, base)
+            except Changed as error:
+                raise WishStop(f"{daily.NAMES[mode]}：点了 {label.value} 分心愿的分值标签之后{error}（读心愿只选中心愿，"
+                               "不该有任何变化），照设计停下，没有再点", [error.frame]) from None
             if got is None:
                 return None
             card, steady, after = got
             if not steady:
-                raise daily.Stop(f"{daily.NAMES[mode]}：点了 {label.value} 分心愿的分值标签之后，页面没有在两张稳定的画面上"
-                                 "保持原样，照设计停下，没有再点", [after])
+                raise WishStop(f"{daily.NAMES[mode]}：点了 {label.value} 分心愿的分值标签之后，页面没有在两张稳定的画面上"
+                               "保持原样（可能多了按钮），照设计停下，没有再点", [after])
             attach(reading, label.value, card)
             if card is not None and card.rule is None:
                 unknown(rt, mode, after)

@@ -1190,8 +1190,13 @@ def run(rt, mode) -> bool:
     if mode not in MODES:
         return False
     rt.log(f"{NAMES[mode]}（安卓）：读今天的心愿、领取已达成的奖励；心愿只读不做（拍照、点赞只在开关打开时做）。")
+    from android import wish_scan
     try:
         return bool(collect(rt, mode)) and not rt.stopped
+    except wish_scan.WishStop as error:  # after a selection tap: the designed stop, then the page's own way back
+        for index, frame in enumerate(error.frames):
+            rt.diagnostic(f"android_daily_stop_{index}", str(error), image=frame)
+        fail(rt, mode, str(error) + ("" if leave_after_stop(rt, mode) else "；没能安全地回到大世界，画面留在原处"))
     except (Stop, photo.Stop, lookbook.Stop) as error:
         for index, frame in enumerate(error.frames):
             rt.diagnostic(f"android_daily_stop_{index}", str(error), image=frame)
@@ -1207,6 +1212,24 @@ def run(rt, mode) -> bool:
     except RecordError as error:  # the tap it guards was not sent
         fail(rt, mode, str(error))
     return False
+
+
+def leave_after_stop(rt, mode) -> bool:
+    """After the wish reading's designed stop (android.wish_scan.WishStop): back to the HUD by back_home only (the
+    back arrows of 每日灵感 on this tab's own column and of 奇想日历, each on its guarded two frames). True once the HUD
+    shows; False when the run stopped or back_home refused or stopped (nothing else is tapped)."""
+    from navigation.models import NavigationError
+    if rt.stopped:
+        return False
+    try:
+        return bool(back_home(rt, mode)) and not rt.stopped
+    except (Stop, pages.PageMismatch, actions.ScreenUnrecognised, NavigationError) as error:
+        frame = getattr(error, "frame", None)
+        if frame is None and getattr(error, "frames", None):
+            frame = error.frames[0]
+        if frame is not None:
+            rt.diagnostic("android_daily_stop_back", str(error), image=frame)
+        return False
 
 
 def fail(rt, mode, reason) -> bool:
