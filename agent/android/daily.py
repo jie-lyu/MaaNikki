@@ -65,10 +65,12 @@ state), and the waits read 每日灵感 not settled, or the layer with one of it
 deadline. Another page, a popup, another tab, a mixed column or a reading other than the one decided on stop at once.
 
 With the task's photo switch on (options.DAILY_PHOTO, off by default), today's one photo is taken from the HUD
-before 奇想日历 opens (android.photo: once a game day per account, shared by both tasks; for now the run stops by design
-right after the shutter, whose next screen has not been seen). With 星海拾光's like switch on (options.XINGHAI_LIKE,
-off by default), today's one like on 星绘图册's first card is given from the HUD after that (android.lookbook: once a
-game day per account; it costs no vote).
+after the wishes are read, then 奇想日历 opens again (android.photo: once a game day per account, shared by both tasks).
+With 星海拾光's like switch on (options.XINGHAI_LIKE, off by default), today's one like on 星绘图册's first card is
+given from the HUD after that (android.lookbook: once a game day per account; it costs no vote). Since 12-10 a switch
+that is on acts only when an unfinished wish it fulfils was read on this page, or some wish could not be read (the
+switch is the user's consent); a finished one read, or every wish read and none asking, skips it
+(android.wish_scan.wanted, one report line either way).
 
 A claim sent and not yet seen to land survives a stop (PENDING_NAME per game account, claim_records): a circle found
 lit while its claim is pending is not tapped again (review p7-daily-r1, 1).
@@ -1113,25 +1115,33 @@ def collect(rt, mode) -> bool:
     if pending is None:
         return False
     from android import options, wish_scan
-    acting = options.switch_on(rt, options.DAILY_PHOTO[mode]) or \
-        (mode == XINGHAI and options.switch_on(rt, options.XINGHAI_LIKE))
+    photo_on = options.switch_on(rt, options.DAILY_PHOTO[mode])
+    like_on = mode == XINGHAI and options.switch_on(rt, options.XINGHAI_LIKE)
     if not (open_page(rt, mode) and open_tab(rt, mode)):
         return False
     settled = settle(rt, mode)
     if settled is None:
         return False
-    # The wishes are read before anything is done for one (android.wish_scan); the switches then act as before.
+    # The wishes are read before anything is done for one (android.wish_scan); a switch that is on then acts only
+    # when the wishes ask for it or one was not read (wish_scan.wanted, orchestrator 12-10).
     reading = wish_scan.scan(rt, mode, settled[0], pending.binding)
     if reading is None or rt.stopped:
         return False
     for line in wish_scan.report(reading, lambda node: options.switch_on(rt, node)):
         rt.log(line)
-    if acting:
+    photo_go = like_go = False
+    if photo_on:
+        photo_go, line = wish_scan.wanted(reading, "C")
+        rt.log(line)
+    if like_on:
+        like_go, line = wish_scan.wanted(reading, "D")
+        rt.log(line)
+    if photo_go or like_go:
         if not back_home(rt, mode):
             return False
-        if not photo_first(rt, mode, pending.binding):
+        if photo_go and not photo_first(rt, mode, pending.binding):
             return False
-        if not like_first(rt, mode, pending.binding):
+        if like_go and not like_first(rt, mode, pending.binding):
             return False
         if not (open_page(rt, mode) and open_tab(rt, mode)):
             return False
@@ -1189,7 +1199,7 @@ def run(rt, mode) -> bool:
     from navigation.models import NavigationError
     if mode not in MODES:
         return False
-    rt.log(f"{NAMES[mode]}（安卓）：读今天的心愿、领取已达成的奖励；心愿只读不做（拍照、点赞只在开关打开时做）。")
+    rt.log(f"{NAMES[mode]}（安卓）：读今天的心愿、领取已达成的奖励；心愿只读不做（拍照、点赞只在开关打开、心愿需要时做）。")
     from android import wish_scan
     try:
         return bool(collect(rt, mode)) and not rt.stopped

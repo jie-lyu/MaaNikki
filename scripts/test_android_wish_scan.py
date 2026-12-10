@@ -386,8 +386,68 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("多半", "\n".join(wish_scan.report(other, lambda node: False)))
 
 
+PHOTO_Z = "拍下0/1张照片"
+PHOTO_X = "用相机拍下0/1张你的存在"
+LIKE = "在星绘图册中为喜欢的作品点赞0/1次"
+PLACE = "前往星海，放置0/1个心仪的摆饰"
+FRAGMENT_PHOTO = "和星愿碎片拍0/1张照片"
+
+
+def entries(mode, *texts):
+    return [wish_scan.Entry(200, card(mode, text)) for text in texts]
+
+
+class WantedTests(unittest.TestCase):
+    """wish_scan.wanted: whether the photo (C) / like (D) switch, when on, acts (orchestrator 12-10)."""
+
+    def test_an_unfinished_wish_it_fulfils_acts(self):
+        for mode, code, text, label in ((Z, "C", PHOTO_Z, "拍照"), (X, "C", PHOTO_X, "拍照"), (X, "D", LIKE, "星绘图册点赞")):
+            with self.subTest(code=code, mode=mode):
+                reading = wish_scan.Reading(mode, 100, entries(mode, ENERGY if mode == Z else PLACE, text))
+                act, line = wish_scan.wanted(reading, code)
+                self.assertTrue(act)
+                self.assertIn(f"今天有需要{wish_scan.ACTS[code][0]}的心愿（「{label}」），开关开着", line)
+                reading.unread.append("100 分的标签（要点的时候没读到）")  # a wish read asking for it wins
+                self.assertTrue(wish_scan.wanted(reading, code)[0])
+        # Progress not read is no finished wish.
+        reading = wish_scan.Reading(X, 100, entries(X, "在星绘图册中为喜欢的作品点赞"))
+        self.assertTrue(wish_scan.wanted(reading, "D")[0])
+
+    def test_every_wish_read_and_none_asking_skips(self):
+        reading = wish_scan.Reading(X, 100, entries(X, PLACE, LIKE, FRAGMENT_PHOTO, "在聚会频道里聊天0/1次"))
+        self.assertEqual(wish_scan.wanted(reading, "C"), (False, "星海拾光：今天没有需要拍照的心愿，没有拍。"))
+        reading = wish_scan.Reading(X, 100, entries(X, PLACE, FRAGMENT_PHOTO))
+        self.assertEqual(wish_scan.wanted(reading, "D"), (False, "星海拾光：今天没有需要点赞的心愿，没有点赞。"))
+        # Group photos at a place (a route upstream) are not the plain photo either.
+        reading = wish_scan.Reading(X, 100, entries(X, "在星愿瓶旁合影0/1次", "和星芒之翼合影0/1次"))
+        self.assertFalse(wish_scan.wanted(reading, "C")[0])
+        # A wish read and not classified, finished, asks for nothing; nothing read at all (every wish ticked) neither.
+        reading = wish_scan.Reading(Z, 500, [wish_scan.Entry(None, card(Z, "完全不认识的心愿1/1"), selected_first=True)])
+        self.assertFalse(wish_scan.wanted(reading, "C")[0])
+        self.assertFalse(wish_scan.wanted(wish_scan.Reading(Z, 500), "C")[0])
+
+    def test_a_finished_wish_it_fulfils_skips(self):
+        reading = wish_scan.Reading(Z, 300, entries(Z, ENERGY, "拍下1/1张照片"), ["积分旁边一个心愿的分值标签和积分连成一行，读不出"])
+        self.assertEqual(wish_scan.wanted(reading, "C"), (False, "朝夕心愿：今天需要拍照的心愿已经完成，没有拍。"))
+
+    def test_a_wish_not_read_acts_as_before_and_says_why(self):
+        shell = "积分旁边一个心愿的分值标签和积分连成一行，读不出"
+        cases = (
+            (wish_scan.Reading(Z, 200, entries(Z, ENERGY, JIHUA), [shell]), shell),
+            (wish_scan.Reading(X, 100, [wish_scan.Entry(None, None, "说明栏读不稳", True)] + entries(X, PLACE)),
+             "一开始选中的心愿说明栏没读到"),
+            (wish_scan.Reading(X, 100, entries(X, PLACE, "完全不认识的心愿0/1")), "一个心愿认不出是哪一种"),
+        )
+        for reading, why in cases:
+            for code in ("C", "D"):
+                with self.subTest(why=why, code=code):
+                    act, line = wish_scan.wanted(reading, code)
+                    self.assertTrue(act)
+                    self.assertIn(f"有心愿没读到（{why}），不知道它要不要{wish_scan.ACTS[code][0]}；开关开着，照常", line)
+
+
 class CollectTests(unittest.TestCase):
-    def run_collect(self, mode, switches):
+    def run_collect(self, mode, switches, reading=None):
         records = Mock(keys=Mock(return_value=set()), load=Mock(return_value={"pending": {}}), binding=Binding())
         order = []
         rt = SimpleNamespace(stopped=False, log=Mock(side_effect=lambda text: order.append(("log", text))))
@@ -395,7 +455,7 @@ class CollectTests(unittest.TestCase):
 
         def mark(name, value=True):
             return Mock(side_effect=lambda *a, **k: order.append((name,)) or value)
-        reading = wish_scan.Reading(mode, 0)
+        reading = reading or wish_scan.Reading(mode, 0)
         with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "reconcile"), \
                 patch.object(daily, "open_record", return_value=records), \
                 patch.object(daily, "open_page", mark("open")), patch.object(daily, "open_tab", return_value=True), \
@@ -415,11 +475,38 @@ class CollectTests(unittest.TestCase):
         self.assertNotIn("photo", steps)
         self.assertEqual(steps[-1], "back")
 
-    def test_a_switch_on_reads_first_then_acts_as_before(self):
-        steps = self.run_collect(X, {"MaaNikki_Android_XinghaiLike"})
-        self.assertEqual(steps[:9], ["open", "settle", "scan", "PLAN", "back", "photo", "like", "open", "settle"])
-        steps = self.run_collect(Z, {"MaaNikki_Android_XinghaiLike"})  # 星海拾光's switch: nothing on 朝夕心愿
+    def test_a_switch_on_reads_first_then_acts_when_a_wish_asks(self):
+        like = "MaaNikki_Android_XinghaiLike"
+        photo = "MaaNikki_Android_XinghaiPhoto"
+        asks = wish_scan.Reading(X, 0, entries(X, LIKE))
+        steps = self.run_collect(X, {like}, asks)
+        self.assertEqual(steps[:6], ["open", "settle", "scan", "PLAN", wish_scan.wanted(asks, "D")[1], "back"])
+        self.assertEqual(steps[6:9], ["like", "open", "settle"])
+        steps = self.run_collect(Z, {like}, wish_scan.Reading(Z, 0, entries(Z, PHOTO_Z)))  # 星海拾光's switch
         self.assertEqual(steps.count("open"), 1)
+        self.assertFalse([step for step in steps if "需要" in step or "没读到" in step])  # no decision line either
+        # Both switches on, only the like asked for: the photo is skipped, both say why.
+        steps = self.run_collect(X, {like, photo}, asks)
+        self.assertEqual(steps[4:8], ["星海拾光：今天没有需要拍照的心愿，没有拍。", wish_scan.wanted(asks, "D")[1],
+                                      "back", "like"])
+        self.assertNotIn("photo", steps)
+        steps = self.run_collect(X, {like, photo}, wish_scan.Reading(X, 0, entries(X, PHOTO_X)))
+        self.assertIn("photo", steps)
+        self.assertNotIn("like", steps)
+
+    def test_no_wish_asking_one_visit_and_the_reason(self):
+        steps = self.run_collect(X, {"MaaNikki_Android_XinghaiLike", "MaaNikki_Android_XinghaiPhoto"},
+                                 wish_scan.Reading(X, 0, entries(X, PLACE)))
+        self.assertEqual(steps.count("open"), 1)
+        self.assertEqual(steps[4:6], ["星海拾光：今天没有需要拍照的心愿，没有拍。", "星海拾光：今天没有需要点赞的心愿，没有点赞。"])
+        for step in ("back", "photo", "like"):
+            self.assertEqual(steps.count(step), 1 if step == "back" else 0, steps)
+
+    def test_a_wish_not_read_acts_as_before(self):
+        steps = self.run_collect(Z, {"MaaNikki_Android_ZhaoxiPhoto"},
+                                 wish_scan.Reading(Z, 0, entries(Z, ENERGY), ["积分旁边一个心愿的分值标签和积分连成一行，读不出"]))
+        self.assertEqual(steps[5:9], ["back", "photo", "open", "settle"])
+        self.assertIn("有心愿没读到", steps[4])
 
 
 

@@ -2,9 +2,9 @@
 
 Before anything is done for a wish, every wish bottle (朝夕心愿) or card (星海拾光) whose value label can be read is
 selected by one tap on that label and its description read in the panel below (daily.WISH_DETAIL); each is classified
-with upstream's rules (wish_rules) and matched to what Android can do for it. The plan decides no input: it is the
-task's report only (what the wishes are, what this run's switches do, which switch would add what, what Android cannot
-do yet).
+with upstream's rules (wish_rules) and matched to what Android can do for it. The plan is the task's report (what the
+wishes are, what this run's switches do, which switch would add what, what Android cannot do yet); the one decision
+it feeds is whether this task's photo (C) and like (D) switches, when on, act on this run (wanted).
 
 Device survey (lead 59, 2026-12-10 10:55-10:58, both tabs): a tap on an unfinished wish's value label (a star, then
 「100」/「200」/「300」) only selects it (it glows, a small arrow above) and the panel shows its description; nothing
@@ -474,6 +474,36 @@ def capability(mode, card):
     upstream = f"上游能做（{rule.label}）" if rule.executor else "上游也不做"
     extra = f"；{APPROVAL_KEYS[rule.key]}" if rule.key in APPROVAL_KEYS else ""
     return None, None, f"安卓还不能做（{upstream}{extra}）"
+
+
+# This task's acting switches (CAPABILITIES' codes) and their words: (noun, done today, skipped, acting).
+ACTS = {"C": ("拍照", "拍过", "没有拍", "拍一张"), "D": ("点赞", "点过赞", "没有点赞", "点一个赞")}
+
+
+def wanted(reading, code) -> tuple[bool, str]:
+    """``(act, line)``: whether this task's switch ``code`` (C the photo, D the like; the caller has it on) acts on
+    this run, by the wishes read on its page (orchestrator 12-10), and the report line saying why. An unfinished wish it
+    fulfils read (by CAPABILITIES, upstream's rule keys): act. Else a finished one read (ticked, 0 left): skip. Else
+    any wish not read, or read and not classified: act as before (the switch is the user's consent), the line names
+    what was not read. Else skip: no wish needs it. Acting still skips on today's record (android.photo, lookbook)."""
+    name = daily.NAMES[reading.mode]
+    noun, done, skipped, acting = ACTS[code]
+    fulfils = [entry for entry in reading.entries if entry.card is not None and
+               capability(reading.mode, entry.card)[0] == code]
+    open_ = [entry for entry in fulfils if entry.card.remaining != 0]
+    if open_:
+        labels = "、".join(f"「{entry.card.rule.label}」" for entry in open_)
+        return True, f"{name}：今天有需要{noun}的心愿（{labels}），开关开着，{acting}（今天{done}就跳过）。"
+    if fulfils:
+        return False, f"{name}：今天需要{noun}的心愿已经完成，{skipped}。"
+    unsure = list(reading.unread)
+    unsure += ["一开始选中的心愿说明栏没读到" for entry in reading.entries if entry.card is None]
+    unsure += ["一个心愿认不出是哪一种" for entry in reading.entries
+               if entry.card is not None and entry.card.rule is None and entry.card.remaining != 0]
+    if unsure:
+        return True, (f"{name}：有心愿没读到（{'；'.join(unsure)}），不知道它要不要{noun}；开关开着，照常{acting}"
+                      f"（今天{done}就跳过）。")
+    return False, f"{name}：今天没有需要{noun}的心愿，{skipped}。"
 
 
 def report(reading, switch_on) -> list[str]:
