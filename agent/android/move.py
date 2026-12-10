@@ -305,8 +305,17 @@ WATER_FLOATS = {"xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)}
 # the shallows beside the pink pier's corner, and every alignment step east moved 0.0-0.16 u on 12-10 14:27-14:53
 # (four walks) while steps north and west moved; the pier is not in the terrain data. 1.6 u north of the point, the
 # line to point 7 is 12.67 u at 101.8 deg (hold 2.79 s) over rising sand by the terrain (-1.8 to +0.3). Looked at before
-# its first float.
-TAKEOFF_OVERRIDES = {("xinghai_crystal_1", 6): (1587.4, 1153.2, 1.0)}
+# its first float. Removed again 12-10 15:4x (risk 537): the step to it moved 0.05 u (15:23), the raised star-shaped
+# platform's edge blocks north as well; the route means the hop at point 5 to mount the platform (HOP_LEADS).
+TAKEOFF_OVERRIDES: dict = {}
+# Single hops pressed later in the push on the Android side (the orchestrator 12-10 15:3x, risk 537): (route, point) ->
+# the model's distance before the point at which the hop is pressed (Goal.hop_lead; hop_at), instead of JUMP_AT_S
+# after the ramp. Route 1's point 5 (1586.5, 1155.3) is the hop onto the raised star-shaped platform (not in the
+# terrain data) that point 6 stands on; four walks on 12-10 (14:26, 14:50, 15:05, 15:23) pressed the hop 0.35 s into
+# a 0.95-1.08 s push, about 0.3 u after the start and 4 u before the point, and the push ended at the platform's edge
+# (y 1155.7-1156.5) in the wet sand. 1.6 u: about 1 u before the edge, the push going on past it.
+HOP_LEADS = {("xinghai_crystal_1", 5): 1.6}
+HOP_TAIL_S = 0.2  # the push goes on at least this long after the hop is pressed (the gesture needs JUMP_TAP_S)
 WATER_STEP_HI_U = 1.4
 WATER_STEP_STOP = "这个漂浮落空会掉进水里：起跳前要走的小步按短步实走的上限可能走出起跳半径，没有走，已停止"
 STUCK_STALLS = 2
@@ -427,6 +436,8 @@ class Goal:
     ground: bool = False
     # a ground float's least distance along its line for a short landing to be walked on (GROUND_SHORT_FROM_U)
     short_from: float = 0.0
+    # a single hop pressed this far (model units) before the point instead of JUMP_AT_S after the ramp (HOP_LEADS)
+    hop_lead: float = 0.0
 
 
 @dataclass
@@ -947,7 +958,7 @@ class Walker:
             if goal.jump and goal.jump_mode != "float" and self.allow_jump \
                     and expected_distance(seconds) >= remaining - goal.radius \
                     and seconds > JUMP_AT_S + 0.2:
-                jump_at = JUMP_AT_S
+                jump_at = hop_at(seconds, remaining, goal.hop_lead)
             if unstuck:
                 jump_at = JUMP_AT_S
             if stuck is not None and stuck[0] == "jump":  # the jump in place (STUCK_JUMP_MAGNITUDE)
@@ -964,6 +975,8 @@ class Walker:
                                             and seconds > JUMP_AT_S + 0.2):
                 jump_at = None  # the shortened step no longer reaches the jump point (or fits the hop)
                 unstuck = False
+            if jump_at is not None and jump_at > JUMP_AT_S:  # a hop lead's time, within a step shortened since
+                jump_at = round(max(JUMP_AT_S, min(jump_at, seconds - HOP_TAIL_S)), 3)
             age = self.clock() - obs.at
             if age > MAX_DECISION_AGE_S:
                 stale = self._stale(stale, age, obs)
@@ -4156,7 +4169,22 @@ def route_goals(route) -> list[Goal]:
             if index + 1 >= len(goals) or goals[index + 1].jump_mode != "float" or goals[index].jump:
                 raise ValueError(f"{route_id}: TAKEOFF_OVERRIDES names point {index}, not a plain float take-off point")
             goals[index] = replace(goals[index], x=x, y=y, radius=radius)
+    for (route_id, index), lead in HOP_LEADS.items():  # the hop later in the push
+        if route_id == getattr(route, "id", None):
+            if index >= len(goals) or not goals[index].jump or goals[index].jump_mode != "single" or lead <= 0:
+                raise ValueError(f"{route_id}: HOP_LEADS names point {index}, not a single-hop point")
+            goals[index] = replace(goals[index], hop_lead=float(lead))
     return goals
+
+
+def hop_at(seconds, remaining, lead) -> float:
+    """When a step of ``seconds`` towards a single-hop point ``remaining`` away presses the hop: JUMP_AT_S, or with a
+    hop lead (HOP_LEADS) when the model (expected_distance) puts the character ``lead`` before the point, never
+    before JUMP_AT_S nor later than HOP_TAIL_S before the push ends."""
+    if not lead:
+        return JUMP_AT_S
+    at = DEAD_S + max(0.0, remaining - lead) / SPEED_U_S
+    return round(max(JUMP_AT_S, min(at, seconds - HOP_TAIL_S)), 3)
 
 
 def walk_route(rt, route, hint, **options):

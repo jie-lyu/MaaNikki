@@ -3415,23 +3415,27 @@ class TakeoffOverrideTests(unittest.TestCase):
     """Android-side take-off positions (the orchestrator 12-10 14:5x): route 1's point 6 beside the pier's corner."""
 
     def test_route_1_point_6_stands_north_of_the_pier_and_nothing_else_changes(self):
+        # the table is empty since risk 537 (point 6 back at its recorded place); the mechanism as 535 left it
         from navigation.models import load_route
         from android.paths import RESOURCE_ROOT
         route = load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_1")
-        goals = move.route_goals(route)
-        self.assertEqual(move.TAKEOFF_OVERRIDES, {("xinghai_crystal_1", 6): (1587.4, 1153.2, 1.0)})
-        self.assertEqual((goals[6].x, goals[6].y, goals[6].radius, goals[6].action), (1587.4, 1153.2, 1.0, "wait"))
-        for index, (goal, point) in enumerate(zip(goals, route.points)):
-            if index != 6:
-                self.assertEqual((goal.x, goal.y, goal.radius), (point.x, point.y, point.radius), index)
-        self.assertIsNone(move.float_plan(goals))
-        line = math.dist((goals[6].x, goals[6].y), (goals[7].x, goals[7].y))
-        self.assertAlmostEqual(line, 12.67, places=2)  # the float line from the override
-        self.assertEqual(move.float_push(line, goals[7].radius)[3], None)
-        for other in (2, 3, 5):
-            plain = load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{other}")
-            self.assertEqual([(g.x, g.y, g.radius) for g in move.route_goals(plain)],
-                             [(p.x, p.y, p.radius) for p in plain.points])
+        self.assertEqual(move.TAKEOFF_OVERRIDES, {})
+        recorded = move.route_goals(route)[6]
+        self.assertEqual((recorded.x, recorded.y, recorded.radius), (1587.2, 1154.8, 1.2))
+        with patch.dict(move.TAKEOFF_OVERRIDES, {("xinghai_crystal_1", 6): (1587.4, 1153.2, 1.0)}):
+            goals = move.route_goals(route)
+            self.assertEqual((goals[6].x, goals[6].y, goals[6].radius, goals[6].action), (1587.4, 1153.2, 1.0, "wait"))
+            for index, (goal, point) in enumerate(zip(goals, route.points)):
+                if index != 6:
+                    self.assertEqual((goal.x, goal.y, goal.radius), (point.x, point.y, point.radius), index)
+            self.assertIsNone(move.float_plan(goals))
+            line = math.dist((goals[6].x, goals[6].y), (goals[7].x, goals[7].y))
+            self.assertAlmostEqual(line, 12.67, places=2)  # the float line from the override
+            self.assertEqual(move.float_push(line, goals[7].radius)[3], None)
+            for other in (2, 3, 5):
+                plain = load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{other}")
+                self.assertEqual([(g.x, g.y, g.radius) for g in move.route_goals(plain)],
+                                 [(p.x, p.y, p.radius) for p in plain.points])
 
     def test_an_override_off_a_plain_take_off_point_refuses_the_route(self):
         from navigation.models import load_route
@@ -3442,6 +3446,48 @@ class TakeoffOverrideTests(unittest.TestCase):
                     patch.dict(move.TAKEOFF_OVERRIDES, {("xinghai_crystal_1", index): (0.0, 0.0, 1.0)}, clear=True):
                 with self.assertRaises(ValueError):
                     move.route_goals(route)
+
+
+class HopLeadTests(unittest.TestCase):
+    """Risk 537: route 1's hop at point 5 onto the raised platform pressed later in the push (HOP_LEADS)."""
+
+    def test_route_1_point_5_hops_later_and_nothing_else_changes(self):
+        from navigation.models import load_route
+        self.assertEqual(move.HOP_LEADS, {("xinghai_crystal_1", 5): 1.6})
+        route = load_route(ROOT / "resource", "xinghai_crystal_1")
+        goals = move.route_goals(route)
+        self.assertEqual((goals[5].jump, goals[5].jump_mode, goals[5].hop_lead), (True, "single", 1.6))
+        self.assertEqual([i for i, g in enumerate(goals) if g.hop_lead], [5])
+        self.assertEqual([(g.x, g.y, g.radius) for g in goals], [(p.x, p.y, p.radius) for p in route.points])
+        for other in (2, 3, 5):
+            plain = move.route_goals(load_route(ROOT / "resource", f"xinghai_crystal_{other}"))
+            self.assertFalse(any(g.hop_lead for g in plain), other)
+
+    def test_a_lead_off_a_single_hop_point_refuses_the_route(self):
+        from navigation.models import load_route
+        route = load_route(ROOT / "resource", "xinghai_crystal_1")
+        for index, lead in ((4, 1.6), (7, 1.6), (6, 1.6), (54, 1.6), (5, 0.0)):  # plain, float, plain, past the end, none
+            with self.subTest(index=index, lead=lead), \
+                    patch.dict(move.HOP_LEADS, {("xinghai_crystal_1", index): lead}, clear=True):
+                with self.assertRaises(ValueError):
+                    move.route_goals(route)
+
+    def test_hop_at(self):
+        self.assertEqual(move.hop_at(0.95, 4.03, 0.0), move.JUMP_AT_S)
+        self.assertAlmostEqual(move.hop_at(0.95, 4.03, 1.6), move.DEAD_S + (4.03 - 1.6) / move.SPEED_U_S, places=3)
+        self.assertEqual(move.hop_at(0.95, 1.0, 1.6), move.JUMP_AT_S)  # already within the lead: as early as allowed
+        self.assertEqual(move.hop_at(0.7, 4.03, 1.6), round(0.7 - move.HOP_TAIL_S, 3))  # the push goes on after it
+
+    def test_the_walker_sends_the_later_hop(self):
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        self.assertTrue(walk.walk([Goal(0, -4.03, jump=True, jump_mode="single", hop_lead=1.6)], (0, 0), 60).ok)
+        step = io.steps[0]
+        self.assertGreater(step["jump_at"], move.JUMP_AT_S + 0.2)
+        self.assertEqual(step["jump_at"], move.hop_at(step["seconds"], 4.03, 1.6))
+        self.assertLessEqual(step["jump_at"] + move.HOP_TAIL_S, step["seconds"] + 1e-9)
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        self.assertTrue(walk.walk([Goal(0, -4.03, jump=True, jump_mode="single")], (0, 0), 60).ok)
+        self.assertEqual(io.steps[0]["jump_at"], move.JUMP_AT_S)  # without a lead: as before
 
 
 class ShortGroundLandingTests(unittest.TestCase):
