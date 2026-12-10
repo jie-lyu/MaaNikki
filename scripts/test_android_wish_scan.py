@@ -372,7 +372,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("没有算能到多少分", wish_scan.report(reading, lambda node: True)[-1])
 
     def test_a_refused_label_of_the_glowing_selected_wish_is_named(self):
-        unread = ["200 分的标签（要点的时候没读到）"]
+        unread = ["200 分的标签（要点的时候没读到）", "积分旁边一个心愿的分值标签和积分连成一行，读不出"]  # no strict match
         reading = wish_scan.Reading(X, 300, [wish_scan.Entry(None, card(X, "前往星海，放置0/1个心仪的摆饰"),
                                                              selected_first=True)], list(unread), 2, [200])
         text = "\n".join(wish_scan.report(reading, lambda node: False))
@@ -444,6 +444,53 @@ class WantedTests(unittest.TestCase):
                     act, line = wish_scan.wanted(reading, code)
                     self.assertTrue(act)
                     self.assertIn(f"有心愿没读到（{why}），不知道它要不要{wish_scan.ACTS[code][0]}；开关开着，照常", line)
+
+
+class MatchTests(unittest.TestCase):
+    """wish_scan.matched: the first selected wish owns the one refused label only under the strict match."""
+
+    def reading(self, first=None, others=None, unread=None, refused=(200,)):
+        first = wish_scan.Entry(None, card(X, PLACE), selected_first=True) if first is None else first
+        others = [wish_scan.Entry(300, card(X, "把星愿碎片投递0/1次")), wish_scan.Entry(100, card(X, "在聚会频道里聊天0/1次"))] \
+            if others is None else others
+        unread = [wish_scan.REFUSED_TEXT.format(value) for value in refused] if unread is None else unread
+        return wish_scan.Reading(X, 300, [first] + others, unread, 4, list(refused))
+
+    def test_the_strict_match_reads_the_page_whole(self):
+        reading = self.reading()
+        self.assertIs(wish_scan.matched(reading), reading.entries[0])
+        self.assertEqual(wish_scan.wanted(reading, "C"), (False, "星海拾光：今天没有需要拍照的心愿，没有拍。"))
+        self.assertFalse(wish_scan.wanted(reading, "D")[0])
+        text = "\n".join(wish_scan.report(reading, lambda node: True))
+        self.assertIn("· 200 分（分值按位置和上游规则对上）「放置摆饰」，还差 1", text)
+        self.assertNotIn("没读到", text)
+        self.assertEqual(reading.unread, [wish_scan.REFUSED_TEXT.format(200)])  # the reading itself is not changed
+
+    def test_any_other_count_or_value_stays_unread(self):
+        shell = "积分旁边一个心愿的分值标签和积分连成一行，读不出"
+        cases = {
+            "two refused labels": self.reading(refused=(200, 200)),
+            "two refused labels, one said": self.reading(unread=[wish_scan.REFUSED_TEXT.format(200)], refused=(200, 300)),
+            "another unread item": self.reading(unread=[wish_scan.REFUSED_TEXT.format(200), shell]),
+            "the value differs": self.reading(refused=(300,)),
+            "a second wish without its label": self.reading(others=[
+                wish_scan.Entry(None, card(X, "把星愿碎片投递0/1次")), wish_scan.Entry(100, card(X, "在聊天"))]),
+            "the unlabelled wish is not the selected one": self.reading(
+                first=wish_scan.Entry(200, card(X, PLACE), selected_first=True),
+                others=[wish_scan.Entry(None, card(X, FRAGMENT_PHOTO))]),  # upstream's 200 too
+            "the selected wish's text not read": self.reading(
+                first=wish_scan.Entry(None, None, "说明栏读不稳", True)),
+            "the selected wish not classified": self.reading(
+                first=wish_scan.Entry(None, card(X, "完全不认识的心愿0/1"), selected_first=True)),
+            "the selected wish finished": self.reading(
+                first=wish_scan.Entry(None, card(X, "前往星海，放置1/1个心仪的摆饰"), selected_first=True)),
+        }
+        for name, reading in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(wish_scan.matched(reading))
+                if name != "the selected wish finished":  # a finished, read page needs nothing either way
+                    self.assertTrue(wish_scan.wanted(reading, "C")[0])
+                self.assertNotIn("分值按位置", "\n".join(wish_scan.report(reading, lambda node: True)))
 
 
 class CollectTests(unittest.TestCase):

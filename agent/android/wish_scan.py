@@ -379,7 +379,7 @@ def _scan(rt, mode, before, binding, reading):
             if sent is None:
                 return None
             if not sent:
-                reading.unread.append(f"{label.value} 分的标签（要点的时候没读到）")
+                reading.unread.append(REFUSED_TEXT.format(label.value))
                 reading.refused.append(label.value)
                 continue
             reading.taps += 1
@@ -448,6 +448,28 @@ APPROVAL_KEYS = {"jihua": "要花材料，没有维护者批准", "clothes": "�
 ENERGY_STATED = re.compile(r"\d+\s*[/／]\s*\d+")
 
 
+REFUSED_TEXT = "{} 分的标签（要点的时候没读到）"
+
+
+def matched(reading):
+    """The first selected wish taken as the owner of the one refused label (its label glows and reads badly; device
+    12-10, three times), under a strict match only (orchestrator 12-10): the reading's only unread item is exactly one
+    refused label; every read wish but that first selected one has its label; that one's description was read, is
+    classified, unfinished, and upstream's value for it equals the refused label's value as read on the scan frame.
+    The entry, else None (then the label stays 「没读到」)."""
+    if len(reading.refused) != 1 or reading.unread != [REFUSED_TEXT.format(reading.refused[0])]:
+        return None
+    if any(entry.card is None for entry in reading.entries):
+        return None
+    unlabelled = [entry for entry in reading.entries if entry.value is None]
+    if len(unlabelled) != 1 or not unlabelled[0].selected_first:
+        return None
+    rule, card = unlabelled[0].card.rule, unlabelled[0].card
+    if rule is None or card.remaining == 0 or rule.score != reading.refused[0]:
+        return None
+    return unlabelled[0]
+
+
 def worth(entry):
     """``(points, read)``: the label's value, else the rule's (upstream's) score, else 0."""
     if entry.value is not None:
@@ -496,7 +518,7 @@ def wanted(reading, code) -> tuple[bool, str]:
         return True, f"{name}：今天有需要{noun}的心愿（{labels}），开关开着，{acting}（今天{done}就跳过）。"
     if fulfils:
         return False, f"{name}：今天需要{noun}的心愿已经完成，{skipped}。"
-    unsure = list(reading.unread)
+    unsure = [] if matched(reading) is not None else list(reading.unread)
     unsure += ["一开始选中的心愿说明栏没读到" for entry in reading.entries if entry.card is None]
     unsure += ["一个心愿认不出是哪一种" for entry in reading.entries
                if entry.card is not None and entry.card.rule is None and entry.card.remaining != 0]
@@ -512,12 +534,14 @@ def report(reading, switch_on) -> list[str]:
     lines = [f"{name}今天的心愿（读到 {sum(e.card is not None for e in reading.entries)} 个，读的时候点了 {reading.taps} 次"
              "分值标签，只是选中，不做心愿）："]
     on, off, none = [], {}, []
+    owner = matched(reading)
     for entry in reading.entries:
         if entry.card is None:
             lines.append(f"· 一开始选中的心愿：说明栏{entry.unread or '没读到'}")
             continue
         points, read = worth(entry)
-        value = f"{points} 分" if read else (f"约 {points} 分（标签没读到，按上游的规则）" if points else "分值没读到")
+        value = f"{points} 分" if read else f"{points} 分（分值按位置和上游规则对上）" if entry is owner else \
+            (f"约 {points} 分（标签没读到，按上游的规则）" if points else "分值没读到")
         label = entry.card.rule.label if entry.card.rule else "认不出"
         head = f"· {value}「{label}」{progress(entry.card)}"
         if entry.card.remaining == 0:
@@ -537,7 +561,9 @@ def report(reading, switch_on) -> list[str]:
     lines.append("· 打勾的心愿已完成，不显示分值标签，没有点。")
     first = next((entry for entry in reading.entries if entry.selected_first), None)
     rule = getattr(getattr(first, "card", None), "rule", None)
-    if first is not None and first.value is None and rule is not None and rule.score in reading.refused:
+    if owner is not None:  # its refused label is matched to it: not 「没读到」
+        reading = replace(reading, unread=[])
+    elif first is not None and first.value is None and rule is not None and rule.score in reading.refused:
         # The first selected wish's label glows and reads badly: a refused label of its value is most likely its own
         # (device 12-10 11:46, both tabs), already reported above from the panel.
         own = f"{rule.score} 分的标签（要点的时候没读到）"
