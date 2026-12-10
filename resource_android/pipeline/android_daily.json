@@ -51,6 +51,12 @@
     "expected": "^[0-9]{0,3}[1-5]00$",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_DailyWishLabel": {
+    "recognition": "OCR",
+    "roi": [280, 300, 880, 260],
+    "expected": "^[123]00$",
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_DailyCircleLit": {
     "recognition": "ColorMatch",
     "roi": [1172, 403, 52, 52],

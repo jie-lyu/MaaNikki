@@ -319,6 +319,12 @@ class Game:
         raise AssertionError(f"unexpected tap {target}")
 
 
+def empty_scan(rt, mode, view, binding):
+    """android.wish_scan.scan reading nothing (scripts/test_android_wish_scan.py tests the reading itself)."""
+    from android import wish_scan
+    return wish_scan.Reading(mode, view.score)
+
+
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 CURRENT = []  # the Game being played: its input count is what daily.sent_inputs reads
 
@@ -334,7 +340,8 @@ def play(game, mode=None, fresh=True):
     rt.log = logger(rt)
     with patch.object(pages, "screen_now", side_effect=game.screen_now), \
             patch.object(pages, "tap_shortcut", side_effect=game.shortcut), \
-            patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            patch("time.monotonic", side_effect=itertools.count(0, .5).__next__), \
+            patch("android.wish_scan.scan", side_effect=empty_scan):
         result = daily.run(rt, mode or game.tab)
     return result, rt
 
@@ -740,7 +747,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
                 patch.object(daily, "open_tab", return_value=True), \
                 patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
-                patch.object(daily, "open_record", return_value=records), patch.object(daily, "scan_wish", return_value=""), \
+                patch.object(daily, "open_record", return_value=records), patch("android.wish_scan.scan", side_effect=empty_scan), \
                 patch.object(daily, "claim", return_value=(after, frame)) as claim, \
                 patch.object(daily, "back_home") as back, self.assertRaises(daily.Stop) as caught:
             daily.collect(rt, daily.ZHAOXI)
@@ -754,7 +761,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
                 patch.object(daily, "open_tab", return_value=True), \
                 patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
-                patch.object(daily, "open_record", return_value=records), patch.object(daily, "scan_wish", return_value=""), \
+                patch.object(daily, "open_record", return_value=records), patch("android.wish_scan.scan", side_effect=empty_scan), \
                 patch.object(daily, "claim", side_effect=[(plain, frame), (done, frame)]) as claim, \
                 patch.object(daily, "back_home", return_value=True):
             self.assertTrue(daily.collect(rt, daily.ZHAOXI))
@@ -763,7 +770,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
                 patch.object(daily, "open_tab", return_value=True), \
                 patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
-                patch.object(daily, "open_record", return_value=records), patch.object(daily, "scan_wish", return_value=""), \
+                patch.object(daily, "open_record", return_value=records), patch("android.wish_scan.scan", side_effect=empty_scan), \
                 patch.object(daily, "claim", return_value=(daily.View(daily.ZHAOXI, 200, (C, C, N, N, N), 0), frame)) \
                 as claim, patch.object(daily, "back_home", return_value=True):
             self.assertTrue(daily.collect(rt, daily.ZHAOXI))
@@ -774,7 +781,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
                 patch.object(daily, "open_tab", return_value=True), \
                 patch.object(daily, "settle", return_value=(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N)), frame)), \
-                patch.object(daily, "open_record", return_value=records), patch.object(daily, "scan_wish", return_value=""), \
+                patch.object(daily, "open_record", return_value=records), patch("android.wish_scan.scan", side_effect=empty_scan), \
                 patch.object(daily, "claim", side_effect=[(still, frame)] * 3) as claim, \
                 patch.object(daily, "back_home") as back, self.assertRaises(daily.Stop) as caught:
             daily.collect(rt, daily.ZHAOXI)
@@ -1948,99 +1955,6 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(nodes[daily.DAILY_WORDS]["expected"], daily.DAILY_PATTERN)  # the shortcut's words
         for text in ("朝夕心愿", "星海拾光", "每日灵感", "每日4点刷新", "100", "奇想日历"):
             self.assertFalse(re.search(nodes[daily.DAILY_WORDS]["expected"], text), text)
-
-
-class WishScanTests(unittest.TestCase):
-    """The 朝夕心愿 card scan (daily.scan_wish): the selected wish's description, read only."""
-    DONE = ("“今天的网兜里装了好多虫子啦，等明天再捕捉吧！", "“暖暖，你说我们什么时候能集齐所有品种的昆虫？它们真的很可爱！")
-
-    def frames(self, *texts, kind="view", tab=daily.ZHAOXI):
-        """look() answers: one per text (a tuple of rows, None: nothing read)."""
-        answers = []
-        for rows in texts:
-            def recognize(node, override=None, rows=rows):
-                if node == actions.EXPOSED_TEXT and override == {"roi": daily.WISH_DETAIL} and rows:
-                    boxes = [SimpleNamespace(text=text, box=[365, 599 + 28 * i, 400, 24]) for i, text in enumerate(rows)]
-                    return SimpleNamespace(hit=True, box=boxes[0].box, best_result=boxes[0], filtered_results=boxes)
-                return SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[])
-            view = daily.View(tab, 100, (daily.CLAIMED,) + (daily.LOCKED,) * 4)
-            answers.append((kind, view, np.zeros((1, 1, 3), np.uint8), None, recognize))
-        return answers
-
-    def scan(self, answers, score=100, saved=None):
-        """The report; ``saved`` (a list) receives the rt.diagnostic calls (stage, reason, image). Every answer must be
-        used up (WISH_READS frames, or fewer when a pair classifies)."""
-        diagnostic = Mock(return_value=None)
-        rt = SimpleNamespace(stopped=False, pause=Mock(return_value=True), diagnostic=diagnostic)
-        view = daily.View(daily.ZHAOXI, score, (daily.CLAIMED,) + (daily.LOCKED,) * 4)
-        answers = list(answers)
-        with patch.object(daily, "look", side_effect=answers) as look:
-            report = daily.scan_wish(rt, daily.ZHAOXI, view)
-        if saved is not None:
-            saved.extend((c.args[0], c.args[1], c.kwargs.get("image")) for c in diagnostic.call_args_list)
-        else:
-            diagnostic.assert_not_called()
-        self.assertLessEqual(look.call_count, daily.WISH_READS)
-        return report
-
-    def test_the_selected_wish_is_classified_with_upstreams_rules(self):
-        report = self.scan(self.frames(self.DONE, self.DONE))
-        self.assertIn("当前选中的心愿「捕虫」（200 分），没有读到进度数字；离 500 分还差 400 分", report)
-        self.assertIn("要逐个点开心愿瓶才看得到", report)
-        report = self.scan(self.frames(("用美鸭梨挖掘0/1次材料试试吧",), ("用美鸭梨挖掘0/1次材料试试吧",)), score=500)
-        self.assertIn("「美鸭梨挖掘」（100 分），还差 1；已满 500 分", report)
-        report = self.scan(self.frames(("拍下1/1张照片",), ("拍下1/1张照片",)))
-        self.assertIn("「拍照」（100 分），已完成", report)
-        report = self.scan(self.frames(("今天消耗150活跃能量吧",), ("今天消耗150活跃能量吧",)))
-        self.assertIn("「消耗活跃能量」（200 分），要求消耗 150 活跃能量（这是心愿写的要求，已经用掉多少没读到）", report)
-        report = self.scan(self.frames(("消耗活跃能量（40/150）",), ("消耗活跃能量（40/150）",)))
-        self.assertIn("「消耗活跃能量」（200 分），还差 110", report)
-        saved = []
-        answers = self.frames(*[("一段新的描述",)] * daily.WISH_READS)
-        report = self.scan(answers, saved=saved)
-        self.assertIn("认不出是哪一种心愿", report)
-        # Read on to the last frame (risk 320); one frame of the last agreeing pair is kept as a local record.
-        self.assertEqual([(stage, image is answers[-1][2]) for stage, _reason, image in saved],
-                         [(daily.WISH_UNKNOWN_STAGE, True)])
-
-    def test_an_unrecognised_pair_does_not_end_the_scan(self):
-        # Risk 320: the same wish read "unknown" twice, then classified on later frames (the panel was changing).
-        new = ("一段新的描述",)
-        report = self.scan(self.frames(new, new, None, None, self.DONE, self.DONE))
-        self.assertIn("当前选中的心愿「捕虫」（200 分）", report)
-        saved = []
-        answers = self.frames(new, new, None, ("x",), new, None)
-        report = self.scan(answers, saved=saved)
-        self.assertIn("当前选中的心愿认不出是哪一种心愿，没有读到进度数字", report)
-        self.assertEqual([(stage, image is answers[1][2]) for stage, _reason, image in saved],
-                         [(daily.WISH_UNKNOWN_STAGE, True)])
-        self.assertNotIn("一段新的描述", saved[0][1])  # the panel's text is never written down
-
-    def test_two_reads_must_agree_on_a_view_of_the_tab(self):
-        cases = {"different": self.frames(self.DONE, ("用美鸭梨挖掘0/1次材料试试吧",), self.DONE[:1], ("x",), self.DONE,
-                                          ("y",)),
-                 "nothing read": self.frames(*[None] * daily.WISH_READS),
-                 "a bell notice": self.frames(("星之铃似乎在闪烁",),) * daily.WISH_READS,
-                 "another screen": self.frames(self.DONE, kind="other") + self.frames(self.DONE, kind="other")
-                 + self.frames(self.DONE) + self.frames(self.DONE, tab=daily.XINGHAI)
-                 + self.frames(self.DONE, kind="other") + self.frames(self.DONE)}
-        for name, answers in cases.items():
-            with self.subTest(name):
-                self.assertIn("当前选中的心愿读不稳", self.scan(answers))
-
-    def test_only_the_zhaoxi_task_scans(self):
-        frame = np.zeros((720, 1280, 3), np.uint8)
-        records = Mock(keys=Mock(return_value=set()), load=Mock(return_value={"pending": {}}))
-        for mode, calls in ((daily.ZHAOXI, 1), (daily.XINGHAI, 0)):
-            rt = SimpleNamespace(stopped=False, log=Mock())
-            with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
-                    patch.object(daily, "open_tab", return_value=True), patch.object(daily, "reconcile"), \
-                    patch.object(daily, "settle", return_value=(daily.View(mode, 0, (daily.LOCKED,) * 5), frame)), \
-                    patch.object(daily, "open_record", return_value=records), \
-                    patch.object(daily, "scan_wish", return_value="scan") as scan, \
-                    patch.object(daily, "back_home", return_value=True):
-                self.assertTrue(daily.collect(rt, mode))
-            self.assertEqual(scan.call_count, calls)
 
 
 if __name__ == "__main__":

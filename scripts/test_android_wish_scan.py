@@ -1,0 +1,368 @@
+"""android.wish_scan: the 每日灵感 wishes read by their value labels and the plan reported (page track lead 60)."""
+from __future__ import annotations
+
+import itertools
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import numpy as np  # noqa: E402
+
+from android import actions, daily, pages, wish_rules, wish_scan  # noqa: E402
+
+Z, X = daily.ZHAOXI, daily.XINGHAI
+C, N = daily.CLAIMED, daily.LOCKED
+VIEW = daily.View(Z, 200, (C, C, N, N, N))
+FRAME = np.zeros((720, 1280, 3), np.uint8)
+
+
+def result(blocks):
+    rows = [SimpleNamespace(text=text, box=list(box)) for text, box in blocks]
+    return SimpleNamespace(hit=bool(rows), box=rows[0].box if rows else None, best_result=rows[0] if rows else None,
+                           filtered_results=rows)
+
+
+def inside(box, roi):
+    return box[0] >= roi[0] and box[1] >= roi[1] and box[0] + box[2] <= roi[0] + roi[2] \
+        and box[1] + box[3] <= roi[1] + roi[3]
+
+
+def recognizer(blocks=(), wish=None, words=(), fail=()):
+    """A fake recognize: EXPOSED_TEXT answers the ``blocks`` inside the asked roi (the panel's ``wish`` rows in
+    WISH_DETAIL); DAILY_WORDS answers ``words``; a node in ``fail`` answers None (the check could not run)."""
+    def recognize(node, override=None):
+        if node in fail:
+            return None
+        if node == daily.DAILY_WORDS:
+            return result(words)
+        if node == actions.EXPOSED_TEXT:
+            roi = (override or {}).get("roi")
+            if roi == list(daily.WISH_DETAIL):
+                return result([(wish, (365, 599, 400, 24))] if wish else [])
+            return result([(text, box) for text, box in blocks if inside(box, roi)])
+        return result([])
+    return recognize
+
+
+class BoxTests(unittest.TestCase):
+    def test_a_label_box_is_label_sized_in_the_row_and_clear_of_the_score_and_circles(self):
+        self.assertTrue(wish_scan.allowed_box((600, 350, 40, 24), 200))
+        self.assertFalse(wish_scan.allowed_box((848, 383, 92, 55), 300))  # the whole small box: no label read
+        self.assertFalse(wish_scan.allowed_box((600, 350, 10, 24), 200))
+        self.assertFalse(wish_scan.allowed_box((600, 350, 40, 8), 200))
+        self.assertFalse(wish_scan.allowed_box((600, 545, 40, 24), 200))  # into the panel
+        self.assertFalse(wish_scan.allowed_box((250, 350, 40, 24), 200))  # the tabs' side
+        self.assertFalse(wish_scan.allowed_box((1115, 420, 40, 24), 0))  # into the circle column
+        # Beside the pointer's row (score 200: the 200 circle, y 359), not with the score elsewhere.
+        self.assertFalse(wish_scan.allowed_box((1040, 340, 40, 24), 200))
+        self.assertTrue(wish_scan.allowed_box((1040, 340, 40, 24), 300))
+        self.assertTrue(wish_scan.allowed_box((1040, 340, 40, 24), 0))
+        self.assertTrue(wish_scan.allowed_box((900, 340, 40, 24), 200))
+
+    def test_labels_read_exactly_a_tier_value_once_per_place(self):
+        roi = (540, 320, 140, 80)
+        blocks = [("100", (570, 342, 71, 38)), ("100", (575, 345, 66, 34)), ("2200", (620, 365, 50, 24)),
+                  ("20", (600, 360, 30, 30)), ("400", (620, 330, 40, 24))]
+        found = wish_scan.labels_in(recognizer(blocks), roi, 200)
+        self.assertEqual([(label.value, label.box, label.roi) for label in found], [(100, (570, 342, 71, 38), roi)])
+        self.assertIsNone(wish_scan.labels_in(recognizer(fail=(actions.EXPOSED_TEXT,)), roi, 200))
+
+    def test_find_labels_reads_each_slot_then_the_row(self):
+        zhaoxi = [("200", (369, 455, 75, 37)), ("100", (572, 342, 76, 39)), ("200", (777, 388, 67, 34))]
+        found = wish_scan.find_labels(recognizer(zhaoxi), Z, 200)
+        self.assertEqual([(label.value, label.box) for label in found], [(200, (369, 455, 75, 37)),
+                                                                         (100, (572, 342, 76, 39)),
+                                                                         (200, (777, 388, 67, 34))])
+        self.assertEqual(found[1].roi, wish_scan.SLOTS[Z][1])
+        # A label only the row read finds is tapped by its own box, widened.
+        far = wish_scan.find_labels(recognizer([("300", (900, 470, 40, 24))]), Z, 200)
+        self.assertEqual([(label.value, label.roi) for label in far], [(300, (870, 452, 100, 60))])
+        # Two labels in one slot's box: neither counts as that slot's (the row read still sees them apart).
+        twins = [("100", (546, 326, 40, 24)), ("200", (630, 370, 40, 24))]
+        found = wish_scan.find_labels(recognizer(twins), Z, 200)
+        self.assertTrue(all(label.roi != wish_scan.SLOTS[Z][1] for label in found))
+        self.assertIsNone(wish_scan.find_labels(recognizer(fail=(actions.EXPOSED_TEXT,)), Z, 200))
+
+    def test_buttons_leave_out_the_description_panel(self):
+        words = [("前往星海，放置0/1个心仪的摆饰。", (349, 597, 824, 28)), ("立即前往", (1076, 678, 105, 30)),
+                 ("星光小铺", (37, 668, 75, 22))]
+        self.assertEqual(wish_scan.buttons(recognizer(words=words)), ("星光小铺",))
+        self.assertEqual(wish_scan.buttons(recognizer()), ())
+        self.assertIsNone(wish_scan.buttons(recognizer(fail=(daily.DAILY_WORDS,))))
+
+    def test_a_label_merged_with_the_score_is_noticed(self):
+        self.assertTrue(wish_scan.beside_score(recognizer([("20200", (1037, 324, 139, 57))]), 200))
+        self.assertFalse(wish_scan.beside_score(recognizer([("200", (1098, 345, 34, 24))]), 200))
+        self.assertFalse(wish_scan.beside_score(recognizer([("20200", (1037, 324, 139, 57))]), 0))
+
+
+def look(kind="view", view=VIEW, wish=None, words=(), blocks=()):
+    return kind, view, FRAME, None, recognizer(blocks, wish, words)
+
+
+CLOTHES = "如果有搭配师愿意亲手制作0/1件服装作为展示的话"
+ENERGY = "流转之柱中开放了不少幻境，消耗0/150点活跃能量"
+JIHUA = "可以试试去素材激化幻境里兑换0/1次"
+
+
+class SelectionTests(unittest.TestCase):
+    def read(self, answers):
+        rt = SimpleNamespace(stopped=False, pause=Mock(return_value=True))
+        with patch.object(daily, "look", side_effect=answers), \
+                patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
+            return wish_scan.read_selected(rt, Z, VIEW, ())
+
+    def test_the_same_description_on_two_frames_a_second_apart(self):
+        card, steady, _frame = self.read([look(wish=CLOTHES), look(wish=CLOTHES)])
+        self.assertEqual((card.rule.key, card.remaining, steady), ("clothes", 1, True))
+        card, steady, _ = self.read([look(wish=CLOTHES), look(wish=JIHUA), look(wish=JIHUA)])
+        self.assertEqual(card.rule.key, "jihua")
+        # Unsettled and voided frames are waited through.
+        card, _, _ = self.read([look("unsettled"), look("invalid"), look(wish=ENERGY), look(wish=ENERGY)])
+        self.assertEqual(card.rule.key, "energy")
+
+    def test_two_reads_too_close_or_never_agreeing_read_nothing(self):
+        with patch.object(daily, "SETTLE_SECONDS", 1.5):
+            card, steady, _ = self.read([look(wish=CLOTHES), look(wish=CLOTHES)] + [look(wish=None)] * 4)
+        self.assertIsNone(card)
+        self.assertTrue(steady)
+        card, steady, _ = self.read([look(wish=w) for w in (CLOTHES, JIHUA, CLOTHES, JIHUA, CLOTHES, JIHUA)])
+        self.assertIsNone(card)
+
+    def test_frames_with_other_buttons_do_not_count(self):
+        card, steady, _ = self.read([look(wish=CLOTHES, words=[("购买", (600, 300, 60, 30))])] * 6)
+        self.assertEqual((card, steady), (None, False))
+
+    def test_any_change_of_the_page_stops(self):
+        cases = {"other": look("other"), "layer": look("layer"), "calendar": look("calendar"),
+                 "mixed": look("mixed"), "score": look(view=daily.View(Z, 300, (C, C, C, N, N))),
+                 "tab": look(view=daily.View(X, 200, (C, C, N, N, N)))}
+        for name, answer in cases.items():
+            with self.subTest(name), self.assertRaises(daily.Stop) as caught:
+                self.read([look(wish=CLOTHES), answer])
+            self.assertEqual(caught.exception.frames, [FRAME])
+
+
+class Binding:
+    def __init__(self, valid=True):
+        self.ok = valid
+
+    def valid(self, rt):
+        return self.ok
+
+
+def fake_tap(frames):
+    """pages.tap_on_page over two fixed (frame, recognize) pairs: accept on both, FrameMismatch when it refuses."""
+    calls = []
+
+    def tap(rt, title, node, *, override=None, retry=True, exact=False, accept=None, **_):
+        calls.append((title, node, override, retry, exact))
+        for frame, recognize in frames:
+            if not accept(frame, recognize):
+                raise pages.FrameMismatch("state", None, frame, recognize)
+        return True
+    return tap, calls
+
+
+class TapTests(unittest.TestCase):
+    LABEL = wish_scan.Label(100, (572, 342, 76, 39), (545, 325, 135, 75))
+
+    def tap(self, recognize, view=VIEW, binding=True, after=None, inputs=(0, 0)):
+        tap, calls = fake_tap([(FRAME, recognize)] * 2)
+        rt = SimpleNamespace(stopped=False)
+        with patch.object(pages, "tap_on_page", side_effect=tap), \
+                patch.object(daily, "read_view", return_value=view), \
+                patch.object(daily, "sent_inputs", side_effect=list(inputs)), \
+                patch.object(daily, "look", return_value=after or look()):
+            return wish_scan.tap_label(rt, Z, self.LABEL, VIEW, (), Binding(binding)), calls
+
+    def test_a_label_read_on_both_frames_of_the_unchanged_view_is_tapped(self):
+        sent, calls = self.tap(recognizer([("100", (572, 342, 76, 39))]))
+        self.assertTrue(sent)
+        self.assertEqual(calls, [(daily.TITLE, wish_scan.LABEL, {"roi": [545, 325, 135, 75], "expected": "^100$"},
+                                  True, True)])
+
+    def test_a_label_not_read_on_the_unchanged_view_is_not_tapped(self):
+        for name, blocks in {"missing": [], "other value": [("200", (572, 342, 76, 39))],
+                             "two": [("100", (548, 330, 40, 24)), ("100", (630, 365, 40, 24))]}.items():
+            with self.subTest(name):
+                self.assertFalse(self.tap(recognizer(blocks))[0])
+        self.assertFalse(self.tap(recognizer([("100", (572, 342, 76, 39))]), binding=False)[0])
+        words = [("购买", (600, 200, 60, 30))]
+        self.assertFalse(self.tap(recognizer([("100", (572, 342, 76, 39))], words=words))[0])
+
+    def test_a_danger_word_beside_the_label_refuses(self):
+        blocks = [("100", (572, 342, 76, 39))]
+        with patch.object(daily, "daily_word_near", return_value="立即前往"), self.assertRaises(pages.GuardRefusal):
+            self.tap(recognizer(blocks))
+
+    def test_a_changed_page_stops(self):
+        blocks = [("100", (572, 342, 76, 39))]
+        other = daily.View(Z, 300, (C, C, C, N, N))
+        with self.assertRaises(daily.Stop):
+            self.tap(recognizer(blocks), view=other, after=look("other"))
+        with self.assertRaises(daily.Stop):
+            self.tap(recognizer(blocks), view=other, after=look(view=other))
+        with self.assertRaises(pages.FrameMismatch):  # an input went out meanwhile: not "unread"
+            self.tap(recognizer(blocks), view=other, inputs=(0, 1))
+
+
+def card(mode, text):
+    return wish_rules.classify(mode, text, 0)
+
+
+class ScanTests(unittest.TestCase):
+    def scan(self, passes, selected, taps, sent=None, steady=None, beside=False):
+        """wish_scan.scan with ``passes`` (find_labels answers), ``selected`` (the first description), ``taps`` (the
+        description read after each tap)."""
+        rt = SimpleNamespace(stopped=False, diagnostic=Mock())
+        sent = list(sent) if sent is not None else [True] * len(taps)
+        steady = list(steady) if steady is not None else [True] * len(taps)
+        reads = [(selected, True, FRAME)] + [(text, ok, FRAME) for text, ok in zip(taps, steady)]
+        with patch.object(daily, "look", return_value=look()), \
+                patch.object(wish_scan, "buttons", return_value=()), \
+                patch.object(wish_scan, "beside_score", return_value=beside), \
+                patch.object(wish_scan, "find_labels", side_effect=passes), \
+                patch.object(wish_scan, "read_selected", side_effect=reads), \
+                patch.object(wish_scan, "tap_label", side_effect=sent) as tap:
+            reading = wish_scan.scan(rt, Z, VIEW, Binding())
+        return reading, tap, rt
+
+    def test_every_label_is_read_and_the_glowing_one_once_it_reads(self):
+        a, b, c = (wish_scan.Label(200, (369, 455, 75, 37), ()), wish_scan.Label(100, (572, 342, 76, 39), ()),
+                   wish_scan.Label(200, (777, 388, 67, 34), ()))
+        energy, clothes, jihua = card(Z, ENERGY), card(Z, CLOTHES), card(Z, JIHUA)
+        reading, tap, rt = self.scan([[b, c], [a, b, c]], energy, [clothes, jihua, energy])
+        self.assertEqual([(e.value, e.card.rule.key) for e in reading.entries],
+                         [(200, "energy"), (100, "clothes"), (200, "jihua")])
+        self.assertEqual((reading.taps, reading.unread), (3, []))
+        self.assertEqual([call.args[2] for call in tap.call_args_list], [b, c, a])
+        rt.diagnostic.assert_not_called()
+
+    def test_what_stays_unread_is_said(self):
+        b, c = wish_scan.Label(100, (572, 342, 76, 39), ()), wish_scan.Label(200, (777, 388, 67, 34), ())
+        energy, clothes = card(Z, ENERGY), card(Z, CLOTHES)
+        reading, _, _ = self.scan([[b, c], []], energy, [energy], sent=[False, True], beside=True)
+        self.assertEqual(reading.taps, 1)
+        self.assertEqual(reading.entries[0].value, 200)  # the selected wish's own label
+        self.assertEqual(len(reading.unread), 2)
+        self.assertIn("连成一行", reading.unread[0])
+        self.assertIn("要点的时候没读到", reading.unread[1])
+        reading, _, _ = self.scan([[b, c], []], energy, [clothes, clothes])
+        self.assertIn("说明栏没有换", reading.unread[0])
+        reading, _, _ = self.scan([[b], []], energy, [None])
+        self.assertIn("说明栏读不稳", reading.unread[0])
+
+    def test_a_tap_whose_page_did_not_settle_stops(self):
+        b = wish_scan.Label(100, (572, 342, 76, 39), ())
+        with self.assertRaises(daily.Stop):
+            self.scan([[b]], card(Z, ENERGY), [None], steady=[False])
+
+    def test_taps_are_capped(self):
+        labels = [wish_scan.Label(100, (300 + 60 * i, 342, 40, 24), ()) for i in range(wish_scan.MAX_TAPS + 2)]
+        texts = [card(Z, f"拍下{i}/{i + 1}张照片") for i in range(wish_scan.MAX_TAPS)]
+        reading, tap, _ = self.scan([labels, []], card(Z, ENERGY), texts)
+        self.assertEqual(tap.call_count, wish_scan.MAX_TAPS)
+        self.assertEqual(len(reading.unread), 2)
+
+    def test_an_unknown_description_keeps_one_frame(self):
+        b = wish_scan.Label(100, (572, 342, 76, 39), ())
+        _, _, rt = self.scan([[b], []], card(Z, ENERGY), [card(Z, "一段新的描述")])
+        self.assertEqual(rt.diagnostic.call_args.args[0], daily.WISH_UNKNOWN_STAGE)
+        self.assertNotIn("一段新的描述", rt.diagnostic.call_args.args[1])
+
+    def test_a_page_changed_before_the_reading_stops(self):
+        rt = SimpleNamespace(stopped=False, diagnostic=Mock())
+        with patch.object(daily, "look", return_value=look("other")), \
+                patch.object(wish_scan, "read_selected") as read, self.assertRaises(daily.Stop) as caught:
+            wish_scan.scan(rt, Z, VIEW, Binding())
+        self.assertIn("读心愿前页面已经变了", str(caught.exception))
+        read.assert_not_called()
+        # The first description's frames never settled: stop before any tap.
+        with patch.object(daily, "look", return_value=look()), patch.object(wish_scan, "buttons", return_value=()), \
+                patch.object(wish_scan, "read_selected", return_value=(None, False, FRAME)), \
+                patch.object(wish_scan, "tap_label") as tap, self.assertRaises(daily.Stop):
+            wish_scan.scan(rt, Z, VIEW, Binding())
+        tap.assert_not_called()
+
+
+class ReportTests(unittest.TestCase):
+    def test_the_plan_names_each_wish_and_the_switches(self):
+        reading = wish_scan.Reading(Z, 200, [
+            wish_scan.Entry(200, card(Z, ENERGY), selected_first=True), wish_scan.Entry(100, card(Z, CLOTHES)),
+            wish_scan.Entry(200, card(Z, JIHUA)), wish_scan.Entry(100, card(Z, "拍下0/1张照片"))],
+            ["100 分的标签（要点的时候没读到）"], 3)
+        on = {"MaaNikki_Android_ZhaoxiPhoto"}
+        text = "\n".join(wish_scan.report(reading, lambda node: node in on))
+        self.assertIn("读到 4 个，读的时候点了 3 次", text)
+        self.assertIn("· 200 分「消耗活跃能量」，还差 150：幻境任务的注入活跃能量开关 A", text)
+        self.assertIn("这个任务看不到它开没开", text)
+        self.assertIn("· 100 分「制作服装」，还差 1：安卓还不能做（上游也不做；要花材料，没有维护者批准）", text)
+        self.assertIn("· 200 分「素材激化」，还差 1：安卓还不能做（上游能做（素材激化）；要花材料，没有维护者批准）", text)
+        self.assertIn("· 100 分「拍照」，还差 1：本任务的拍照开关 C（AndroidZhaoxiPhoto），这次开着", text)
+        self.assertIn("没读到：100 分的标签（要点的时候没读到）", text)
+        self.assertIn("积分现在 200；这次开着的开关能做到 300；再打开 A（200 分），最多到 500", text)
+        self.assertIn("安卓还做不了：制作服装（100 分）、素材激化（200 分）", text)
+        # The photo switch off: C joins the switches that would help.
+        text = "\n".join(wish_scan.report(reading, lambda node: False))
+        self.assertIn("这次开着的开关能做到 200；再打开 A（200 分）、C（100 分），最多到 500", text)
+
+    def test_done_unread_and_forbidden_wishes(self):
+        reading = wish_scan.Reading(X, 500, [
+            wish_scan.Entry(None, card(X, "前往星海，放置1/1个心仪的摆饰"), selected_first=True),
+            wish_scan.Entry(100, card(X, "在聚会频道里聊天0/1次")), wish_scan.Entry(None, None, "说明栏读不稳"),
+            wish_scan.Entry(None, card(X, "在星绘图册中为喜欢的作品点赞0/1次"))])
+        text = "\n".join(wish_scan.report(reading, lambda node: True))
+        self.assertIn("· 约 200 分（标签没读到，按上游的规则）「放置摆饰」，已完成", text)
+        self.assertIn("「聚会聊天」，还差 1：安卓不做（聊天，我们的规则不许）", text)
+        self.assertIn("说明栏读不稳", text)
+        self.assertIn("本任务的点赞开关 D（AndroidXinghaiLike），这次开着", text)
+        self.assertIn("积分现在 500；这次开着的开关能做到 500", text)
+        reading.score = None
+        self.assertIn("没有算能到多少分", wish_scan.report(reading, lambda node: True)[-1])
+
+
+class CollectTests(unittest.TestCase):
+    def run_collect(self, mode, switches):
+        records = Mock(keys=Mock(return_value=set()), load=Mock(return_value={"pending": {}}), binding=Binding())
+        order = []
+        rt = SimpleNamespace(stopped=False, log=Mock(side_effect=lambda text: order.append(("log", text))))
+        view = daily.View(mode, 0, (N,) * 5)
+
+        def mark(name, value=True):
+            return Mock(side_effect=lambda *a, **k: order.append((name,)) or value)
+        reading = wish_scan.Reading(mode, 0)
+        with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "reconcile"), \
+                patch.object(daily, "open_record", return_value=records), \
+                patch.object(daily, "open_page", mark("open")), patch.object(daily, "open_tab", return_value=True), \
+                patch.object(daily, "settle", mark("settle", (view, FRAME))), \
+                patch.object(wish_scan, "scan", mark("scan", reading)), \
+                patch.object(wish_scan, "report", return_value=["PLAN"]), \
+                patch.object(daily, "photo_first", mark("photo")), patch.object(daily, "like_first", mark("like")), \
+                patch.object(daily, "back_home", mark("back")), \
+                patch("android.options.switch_on", side_effect=lambda rt_, node: node in switches):
+            self.assertTrue(daily.collect(rt, mode))
+        return [step[0] if step[0] != "log" else step[1] for step in order]
+
+    def test_switches_off_one_visit_reads_then_claims(self):
+        steps = self.run_collect(X, set())
+        self.assertEqual(steps[:4], ["open", "settle", "scan", "PLAN"])
+        self.assertEqual(steps.count("open"), 1)
+        self.assertNotIn("photo", steps)
+        self.assertEqual(steps[-1], "back")
+
+    def test_a_switch_on_reads_first_then_acts_as_before(self):
+        steps = self.run_collect(X, {"MaaNikki_Android_XinghaiLike"})
+        self.assertEqual(steps[:9], ["open", "settle", "scan", "PLAN", "back", "photo", "like", "open", "settle"])
+        steps = self.run_collect(Z, {"MaaNikki_Android_XinghaiLike"})  # 星海拾光's switch: nothing on 朝夕心愿
+        self.assertEqual(steps.count("open"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
