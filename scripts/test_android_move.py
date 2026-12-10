@@ -2583,7 +2583,7 @@ class FloatStepTests(unittest.TestCase):
         walk, io = walker(world, allow_jump=True, allow_float=True)
         result = walk.walk(self.ROUTE, (0, 0), 60)
         self.assertEqual(result.outcome, "blocked")
-        self.assertEqual([entry["class"] for entry in walk.float_classes], ["short"])
+        self.assertEqual([entry["class"] for entry in walk.float_classes], ["very_short"])  # 42 %: risk 544's kind
         walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
         self.assertTrue(walk.walk([Goal(0, -3), Goal(0, -6)], (0, 0), 60).ok)
         self.assertEqual(walk.float_classes, [])
@@ -2593,6 +2593,9 @@ class FloatStepTests(unittest.TestCase):
         self.assertEqual(move.float_class(2, 0.91 * 12.0, 12.0), "short")
         self.assertEqual(move.float_class(2, 0.92 * 12.0, 12.0), "normal")
         self.assertEqual(move.float_class(1, 14.0, 12.0), "normal")
+        self.assertEqual(move.float_class(4, 6.6, 13.22), "very_short")  # risk 544: 12-10 18:12, 50 %
+        self.assertEqual(move.float_class(2, 0.69 * 12.0, 12.0), "very_short")
+        self.assertEqual(move.float_class(2, 0.70 * 12.0, 12.0), "short")
         air = Frame(1, (0, 0))
         air.hidden = ("jump",)
         ground = Frame(2, (0, 0))
@@ -4856,6 +4859,9 @@ class ItemPipsTests(unittest.TestCase):
         self.assertTrue(result.ok, result.message)
         self.assertEqual((len(io.floats), self.float_waits(io)), (1, []))
         self.assertTrue(seen.called)
+        masked = [r["pips_masked"] for k, r in io.records if k == "step" and r.get("float") and "pips_masked" in r]
+        self.assertEqual(masked[0], {"box": [943, 604, 990, 657], "left_out": [[list(self.PIPS[0]), "oo"]]})
+        self.assertTrue([text for detail, text in io.logs if detail and "pips recognised" in text])
 
     def test_a_fragment_reaching_outside_the_pips_box_is_judged_as_before(self):
         with patch.object(move, "item_pips", return_value=(943, 616, 990, 657)):  # PIPS start at y 610: outside
@@ -4927,6 +4933,11 @@ class PipPixelTests(unittest.TestCase):
                 self.assertEqual([extent for extent, _text in kept], [reaching])
         unrecognised = self.obs(self.frame(pips=False), *self.STOPS)
         self.assertIs(move.pips_masked(unrecognised), unrecognised)
+        # the pips' fragments left out, other text by the jump key still stops the float
+        other = (905, 600, 935, 625)
+        kept = move.pips_masked(self.obs(frame, *self.STOPS, other))
+        self.assertEqual([extent for extent, _text in kept.fragments], [other])
+        self.assertFalse(move.contacts_clear(kept, jump=True))
 
     def test_a_prompt_by_the_keys_still_stops(self):
         frame = self.frame()

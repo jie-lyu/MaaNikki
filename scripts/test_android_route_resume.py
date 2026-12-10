@@ -282,6 +282,8 @@ class FloatClassTests(unittest.TestCase):
         self.assertIn("途中自动接着走了 1 次", text)
         self.assertIn("其中判断用时太长的 0 次（上限 8 次），其他的 1 次（上限 5 次）。", text)
         self.assertEqual(route_resume.class_summary([]), "")
+        self.assertEqual(route_resume.class_summary([self.entry(1, "normal"), self.entry(2, "very_short")]),
+                         "漂浮 2 次：正常 1、短 0、长 0、很短 1。")  # risk 544: named only when it happened
 
     def test_a_walker_without_classes_and_a_final_stop(self):
         walked, _walkers, _io = run([stop(transient="", goal=2)], [])

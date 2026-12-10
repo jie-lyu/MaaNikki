@@ -200,8 +200,9 @@ def class_summary(classes) -> str:
     from android import move
     if not classes:
         return ""
-    counts = "、".join(f"{label} {sum(1 for entry in classes if entry['class'] == kind)}"
-                      for kind, label in move.FLOAT_CLASSES.items())
+    counted = {kind: sum(1 for entry in classes if entry['class'] == kind) for kind in move.FLOAT_CLASSES}
+    counts = "、".join(f"{label} {counted[kind]}" for kind, label in move.FLOAT_CLASSES.items()
+                      if kind != "very_short" or counted[kind])  # risk 544: named only when it happened
     return f"漂浮 {len(classes)} 次：{counts}。"
 
 

@@ -1159,7 +1159,10 @@ class Walker:
         age = self.clock() - obs.at
         if age > MAX_DECISION_AGE_S:
             return None
-        obs = pips_masked(obs)  # risk 543: the item key's own pips and marks, recognised by their pixels
+        obs, pip_box, pip_out = pips_mask(obs)  # risk 543: the item key's own pips and marks, by their pixels
+        if pip_out:
+            self._detail(f"the item key's pips recognised, box {list(pip_box)}: left out "
+                         f"{[[list(extent), text] for extent, text in pip_out]}")
         if pips_only(obs):  # the item button's pips alone next to the jump key: the caller's recognised wait
             return PIPS_WAIT
         self._check_controls(obs, jump=True)
@@ -1175,6 +1178,8 @@ class Walker:
                   "reach": joystick_reach(angle) if magnitude == 1.0 else 1.0,
                   "confirmed": False,
                   "recaptures": list(self._recaptures), "old": obs.shadow}
+        if pip_out:
+            record["pips_masked"] = {"box": list(pip_box), "left_out": [[list(extent), text] for extent, text in pip_out]}
         self._recaptures = []
         try:
             sent = self.io.float_step(obs.frame, angle, hold, not_after=self._not_after(obs, hold), magnitude=magnitude)
@@ -2527,17 +2532,24 @@ def item_pips(frame):
     return left + PIP_MASK[0], top + PIP_MASK[1], left + PIP_MASK[2], top + PIP_MASK[3]
 
 
-def pips_masked(obs):
-    """``obs`` without the fragments lying wholly inside the item key's recognised pips box (item_pips); ``obs``
-    itself when nothing is left out."""
+def pips_mask(obs):
+    """``(obs, box, left out)``: ``obs`` without the fragments lying wholly inside the item key's recognised pips box
+    (item_pips), that box (None when not recognised) and the fragments left out (``obs`` itself when none)."""
     fragments = tuple(getattr(obs, "fragments", ()) or ())
     if not fragments:
-        return obs
+        return obs, None, ()
     box = item_pips(obs.frame)
     if box is None:
-        return obs
-    kept = tuple(row for row in fragments if not _within(row[0], box))
-    return obs if len(kept) == len(fragments) else replace(obs, fragments=kept)
+        return obs, None, ()
+    out = tuple(row for row in fragments if _within(row[0], box))
+    if not out:
+        return obs, box, ()
+    return replace(obs, fragments=tuple(row for row in fragments if row not in out)), box, out
+
+
+def pips_masked(obs):
+    """``obs`` less the item key's own pips and marks (pips_mask)."""
+    return pips_mask(obs)[0]
 
 
 def pips_only(obs) -> bool:
@@ -3629,8 +3641,12 @@ BLACK_MAX = 8  # a black frame: no pixel brighter than this (the two 15:05 captu
 # the model (the horizontal movement stopped early while the key still showed the air icon), else "normal". By
 # distance, not by time in the air (a flight downhill hangs longer). Counted per walk (Walker.float_classes), summed in
 # the route's report and kept per game account (route_resume.record_classes); nothing is decided on it.
-FLOAT_CLASSES = {"normal": "正常", "short": "短", "long": "长"}
+# Risk 544: "very_short" when frames in the air were seen and the flight covered under VERY_SHORT_CLASS_FRACTION of
+# the model (12-10 18:12, route 3 point 32 to 33: hold 2.914 s, 6.6 of 13.2 units, 50 %, four frames in the air to
+# 3.9 s), its own kind, outside the measured "short" ones (82-89 %); nothing more is decided on it.
+FLOAT_CLASSES = {"normal": "正常", "short": "短", "long": "长", "very_short": "很短"}
 SHORT_CLASS_FRACTION = 0.92
+VERY_SHORT_CLASS_FRACTION = 0.7
 
 
 def float_class(air_frames, along, predicted) -> str:
@@ -3638,6 +3654,8 @@ def float_class(air_frames, along, predicted) -> str:
     line and the model's distance."""
     if not air_frames:
         return "long"
+    if along < VERY_SHORT_CLASS_FRACTION * predicted:
+        return "very_short"
     return "short" if along < SHORT_CLASS_FRACTION * predicted else "normal"
 
 
