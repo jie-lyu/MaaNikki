@@ -513,10 +513,20 @@ def float_plan(goals) -> str | None:
         if index == 0:
             return "路线的第一个点就是漂浮点（没有起跳的那一段），没有开始移动。"
         before = goals[index - 1]
-        _hold, _magnitude, _predicted, why = float_push(_distance((before.x, before.y), (goal.x, goal.y)), goal.radius)
-        if why:
+        length = _distance((before.x, before.y), (goal.x, goal.y))
+        _hold, _magnitude, _predicted, why = float_push(length, goal.radius)
+        if why and not advance_fits(length, before.radius):
             return f"路线上第 {index} 个点（从 0 数）是漂浮点：{why}，没有开始移动。"
     return None
+
+
+def advance_fits(length, takeoff_radius) -> bool:
+    """A float segment of ``length`` from its take-off point is longer than the longest float by no more than the
+    steps along its line can make up inside the take-off radius (Walker._float_aim's "advance"): at most
+    FLOAT_ADVANCE_MAX_U and at most the take-off radius over (walking lead 56, the orchestrator 12-10 09:5x opening
+    route 5, whose float 17 -> 18 is 14.20 u: 0.60 u over, take-off radius 0.95)."""
+    over = length - float_distance(FLOAT_MAX_HOLD_S)
+    return 0 < over <= min(FLOAT_ADVANCE_MAX_U, takeoff_radius)
 
 
 def flight_offsets(origin, world, here) -> tuple[float, float]:

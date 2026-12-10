@@ -93,6 +93,7 @@ DRAGS_PER_BELL = 2
 CHOICE_LINE = "marker_frame"  # scan.jsonl kind of a counted map frame in scan=choose
 DRAG_DELAY_S = 0.5  # after a drag's lift before the next frame (Teleport.send's pause; the drag holds still 300 ms first)
 SOUL_TOTAL = 3  # 星之魄's n/3 on the rung card
+MARKER_RECORD = "crystal_markers.jsonl"  # per game account (android.account.record_path): one line per scan with markers
 # The day's first press plays a cinematic with the HUD hidden (device 12-08 18:25, lead 42: 0.55 s after the lift a sky
 # of flying stars, no HUD; the HUD was back within a minute): waited through without input up to this long.
 CINEMATIC_WAIT_S = 90.0
@@ -566,7 +567,8 @@ class Scan:
                     return False
                 if not self.run.at_point(found[0], hub):
                     raise Stop("传送之后小地图上的位置不在无界枢纽附近，没有按铃", [found[0].frame])
-        self.choice = choice = cm.Choice(routes, remaining=None if first else SOUL_TOTAL - have)
+        self.choice = choice = cm.Choice(routes, remaining=None if first else SOUL_TOTAL - have,
+                                         walked=tuple(cr.WALKED_ROUTES))
         self.star, self.ring_tpl = cm.templates()
         self.watch()
         if first:  # the day's first press: its cinematic hides everything (CINEMATIC_WAIT_S), so no scan after it;
@@ -845,13 +847,46 @@ class Scan:
                  cm.NOTHING: "所有路线的位置都看过了，没有认出标记", cm.INCOMPLETE: "标记没有认全，选不出路线",
                  cm.ALREADY: "星之魄已经 3/3"}
         line = f"结晶选路：{words[kind]}；还没收集的 {choice.remaining} 个，认出 {len(choice.locations)} 个：{known}。"
+        walked = tuple(choice.walked)
+        on_walked = cm.on_walked(choice.locations, choice.routes, walked) if choice.locations else 0
         if chosen is not None:
             why = refusals.get(chosen["route"])
             line += f"选中 {chosen['route']} 号路线（{top}）。"
             line += f"这条路线现在走路会拒绝：{why}" if why else "这条路线的漂浮段都在走路的范围内。"
+            if walked and chosen["route"] not in walked:
+                line += (f"认出的 {len(choice.locations)} 个标记里有 {on_walked} 个在现在会走的路线"
+                         f"（{'、'.join(map(str, walked))} 号）上。")
         elif candidates:
             line += f"最近的几条：{top}。"
         announce(self.rt, line)
+        if choice.locations:
+            self.record_markers(kind, None if chosen is None else chosen["route"], walked, on_walked)
+
+    def record_markers(self, kind, chosen, walked, on_walked):
+        """One line per scan that read markers, per game account (the orchestrator 12-10 09:5x: evidence on how the
+        day's places rotate): DATA_ROOT/config/android/accounts/<key>/crystal_markers.jsonl with the game day, the
+        markers' map positions, the chosen route and whether the task walks it. Nothing is sent; a write that fails is
+        logged and the run goes on."""
+        binding = getattr(self.run, "binding", None)
+        key = getattr(binding, "key", None)
+        if key is None:
+            return
+        from account_state import game_day
+        from android.account import record_path
+        from android.crystal_route import now_utc
+        from android.paths import DATA_ROOT
+        now = now_utc()
+        line = {"time": now.isoformat(timespec="seconds"), "day": str(game_day(now)), "outcome": kind,
+                "markers": [[round(x, 1), round(y, 1)] for x, y in self.choice.locations],
+                "remaining": self.choice.remaining, "chosen": chosen,
+                "walked": chosen is not None and chosen in walked, "on_walked": on_walked}
+        try:
+            path = record_path(DATA_ROOT, key, MARKER_RECORD)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except (OSError, ValueError) as error:
+            self.rt.log(f"结晶标记记录没有写进去：{error}", detail=True)
 
 
 def run(rt, mode) -> bool:

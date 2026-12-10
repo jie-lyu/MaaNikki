@@ -1616,6 +1616,19 @@ class PickupStackRowTests(unittest.TestCase):
         self.assertTrue(move.icon_reading((1026, 550, 1137, 653), "茶"))
         self.assertFalse(move.icon_reading((1026, 550, 1137, 653), "冲刺键"))
 
+    def test_a_float_a_little_over_the_longest_plans_when_the_steps_along_fit_the_takeoff_radius(self):
+        # route 5's 17 -> 18 is 14.20 u (0.60 over 13.60), take-off radius 0.95 (walking lead 56, 12-10)
+        longest = move.float_distance(move.FLOAT_MAX_HOLD_S)
+        self.assertTrue(move.advance_fits(longest + 0.60, 0.95))
+        self.assertTrue(move.advance_fits(longest + 1.0, 1.25))
+        self.assertFalse(move.advance_fits(longest + 1.01, 1.25))  # FLOAT_ADVANCE_MAX_U
+        self.assertFalse(move.advance_fits(longest + 0.60, 0.5))  # more than the take-off radius over
+        self.assertFalse(move.advance_fits(longest, 1.25))  # not over: float_push decides
+        goals = [Goal(0, 0, 0.95), Goal(0, -(longest + 0.60), 1.5, jump=True, jump_mode="float")]
+        self.assertIsNone(move.float_plan(goals))
+        goals[1] = Goal(0, -(longest + 1.2), 1.5, jump=True, jump_mode="float")
+        self.assertIn("漂浮点", move.float_plan(goals))
+
     def test_the_day_night_widget_s_sun_is_an_icon(self):
         # 12-10 09:12 at the hub: the sun left of the minimap read 「O」 [50,157,69,178] (walking lead 56)
         self.assertTrue(move.icon_reading((50, 157, 69, 178), "O"))

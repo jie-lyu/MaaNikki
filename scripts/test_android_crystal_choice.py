@@ -188,13 +188,32 @@ class MarkerTests(unittest.TestCase):
         self.assertIsNone(cm.plan_drag(busy, hub, cm.VIEWS[1], []))
         self.assertIsNone(cm.plan_drag(blank, hub, (hub.x + 10, hub.y), []))  # too short to be worth a drag
 
+    def test_a_walked_route_covering_every_marker_is_preferred(self):
+        # the orchestrator 12-10 09:5x: routes 5 and 6 share ~80 %; a walked route within COVER_U of every marker wins
+        near, walked, far = route((0, 0), (100, 0)), route((0, 2.5), (100, 2.5)), route((0, 3.5), (100, 3.5))
+        markers = [(20, 0), (80, 0)]
+        self.assertEqual(cm.COVER_U, 3.0)
+        self.assertEqual(cm.select_route(markers, [(6, near), (5, walked)])[0]["route"], 6)
+        self.assertEqual(cm.select_route(markers, [(6, near), (5, walked)], (2, 3, 5))[0]["route"], 5)
+        self.assertEqual(cm.select_route(markers, [(6, near), (5, far)], (5,))[0]["route"], 6)  # 3.5 u: not covered
+        self.assertEqual(cm.select_route(markers, [(3, near), (5, walked)], (3, 5))[0]["route"], 3)  # already walked
+        self.assertIsNone(cm.select_route([(50, 60)], [(6, near), (5, walked)], (5,))[0])
+        self.assertEqual(cm.on_walked(markers + [(50, 3.2)], [(6, near), (5, walked)], (5,)), 3)
+        self.assertEqual(cm.on_walked(markers + [(50, 6.0)], [(6, near), (5, walked)], (5,)), 2)
+        self.assertEqual(cm.on_walked(markers, [(6, near), (5, walked)], ()), 0)
+        choice = cm.Choice([(6, near), (5, walked)], remaining=2, walked=(5,))
+        choice.locations = list(markers)
+        self.assertEqual(choice.outcome()[:2], (cm.SELECTED, next(c for c in choice.outcome()[2] if c["route"] == 5)))
+
     def test_routes_and_float_refusal_today(self):
         routes = cm.load_routes(RESOURCE)
         self.assertEqual([number for number, _ in routes], list(cm.ROUTE_ORDER))
         refused = {number: cm.float_refusal(r) for number, r in routes}
         # 12-08 19:1x: screen-up floats up to 3.0 s, short segments by the half push: routes 2 and 3 plan, the others
         # still have a segment over 3.0 s (or a short one outside the half push's range)
-        self.assertEqual(sorted(number for number, why in refused.items() if not why), [2, 3])
+        # 12-10 (walking lead 56): a segment up to min(1.0 u, the take-off radius) over 3.0 s plans with the steps
+        # along its line first (move.advance_fits): route 5 (17 -> 18, 14.20 u) and route 6 (16 -> 17, 13.71 u) too
+        self.assertEqual(sorted(number for number, why in refused.items() if not why), [2, 3, 5, 6])
 
 
 # ---- the flow ----
@@ -612,6 +631,29 @@ class ChooseTests(unittest.TestCase):
         result, error, log, lines, tp = self.choose(cards, ["a"], {"a": hits_for([(500, 360), (700, 360)])})
         self.assertIsInstance(error, Stop)
         self.assertIn("比应有的多", str(error))
+
+    def test_a_scan_with_markers_leaves_one_record_line_per_account(self):
+        root = Path(tempfile.mkdtemp())
+        with patch("android.paths.DATA_ROOT", root), \
+                patch.object(FakeRun, "binding", SimpleNamespace(key="0123456789abcdef"), create=True):
+            self.choose([RUNG, RUNG], ["a"], {"a": hits_for([(600, 360), (680, 360)])})
+        path = root / "config" / "android" / "accounts" / "0123456789abcdef" / crystal_scan.MARKER_RECORD
+        lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0]["outcome"], lines[0]["chosen"], lines[0]["walked"]), ("selected", 2, True))
+        self.assertEqual(len(lines[0]["markers"]), 2)
+        self.assertTrue({"time", "day", "remaining", "on_walked"} <= set(lines[0]))
+        with patch("android.paths.DATA_ROOT", root):  # no account binding: nothing written
+            self.choose([RUNG, RUNG], ["a"], {"a": hits_for([(600, 360), (680, 360)])})
+        self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 1)
+
+    def test_an_unwalked_choice_says_how_many_markers_lie_on_walked_routes(self):
+        with patch.object(crystal_route, "WALKED_ROUTES", (3,)), patch("android.paths.DATA_ROOT",
+                                                                       Path(tempfile.mkdtemp())):
+            result, error, log, lines, tp = self.choose([RUNG, RUNG], ["a"], {"a": hits_for([(600, 360), (680, 360)])})
+        text = next(s for s in log if isinstance(s, tuple) and s[0] == "announce" and "结晶选路" in s[1])[1]
+        self.assertIn("选中 2 号路线", text)
+        self.assertRegex(text, r"认出的 2 个标记里有 \d 个在现在会走的路线（3 号）上")
 
     def test_chosen_route_refused_by_the_walker_is_reported(self):
         cards = [RUNG, RUNG]

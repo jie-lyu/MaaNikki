@@ -2462,7 +2462,7 @@ class RouteTests(unittest.TestCase):
         rt.log = lambda text, detail=False: rt.logs.append(text)
         with patch.object(crystal_route, "Run") as run:
             crystal_route.run(rt, {"kind": "android_crystal_route", "route": "x"})
-        self.assertEqual(rt.logs, ["route 只能是 2 或 3，没有执行。"])
+        self.assertEqual(rt.logs, ["route 只能是 2、3、5，没有执行。"])
 
     def test_the_notices_come_first_in_order(self):
         for words in ("预览", "星之魄已经 3/3", "无界枢纽", "星梦群屿·主岛", "只走 2 号和 3 号路线", "不走",
@@ -2470,7 +2470,7 @@ class RouteTests(unittest.TestCase):
             self.assertIn(words, crystal_route.NOTICE)
         self.assertNotIn("固定走 3 号路线", crystal_route.NOTICE)
         self.assertIn(str(crystal_route.EXTRA_PER_DAY), crystal_route.NOTICE)
-        for words in ("每次运行最多 5 次", "什么都不点", "UID", "遮住"):
+        for words in ("每次运行最多 5 次", "什么都不点", "UID", "遮住", "logs/android/on_error/", "不要用「导出日志」"):
             self.assertIn(words, crystal_route.STOP_NOTE)
         for words in ("阻止再按一次", "手动打开星海地图", "手动摇一次铃", "不会有任何损失"):
             self.assertIn(words, crystal_route.BELL_NOTE)

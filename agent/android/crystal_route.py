@@ -1,6 +1,5 @@
 """Android entry MaaNikki_AndroidCrystalRoute: the day's 星海 crystals on the phone client, end to end (walking lead 54,
-the orchestrator's decision 3 of 2026-12-10; still a development entry until it goes into the Android preset as
-「星光结晶（预览）」).
+the orchestrator's decision 3 of 2026-12-10; the user's entry is 「星光结晶（预览）」, see below).
 
 The run (Run.run): the game account told from the HUD (android.account.identify, nothing sent; an account that cannot be
 told stops here) -> the route choice of android.crystal_scan.Scan.choose(product=True): the 星海 card read (星之魄 3/3:
@@ -12,7 +11,7 @@ only (WALKED_ROUTES: the others have floats longer than the walker's bound; repo
 route's start (none for route 3, whose start is the scan's point where the character already stands) -> the route
 walked with its floats and the bounded resume (android.route_resume) -> the card read again and the difference
 reported -> a teleport back to 无界枢纽. Any stop during the choice closes the map when the map page is what shows
-(Run.close_map); a stop screen, another page or a user stop gets no tap. The dev option ``route=N`` (2 or 3) skips
+(Run.close_map); a stop screen, another page or a user stop gets no tap. The dev option ``route=N`` (DEV_ROUTES) skips
 the bell and the markers: the card read for the count, then the route's start, the walk, the card, the hub.
 
 Nothing on the route is a prompt to tap: the crystals and dust are collected by walking through them (as on PC,
@@ -30,10 +29,12 @@ day: the card's from its own captures' times (Teleport.card), no press within RE
 (inclusive) or once the day changed, and the press's deadline capped at the next window's start. A record dated after
 the current game day is refused, never pruned.
 
-Not yet a user task, gated like MaaNikki_AndroidWalkProbe: its pipeline node exists only in
-resource_android/pipeline/android_crystal_route.json; it is not in agent/host/android/tasks.json, interface.json or any
-overlay; the agent refuses it unless scripts/android/runner.py names it in MAANIKKI_ANDROID_DEV_ENTRIES;
-nikki.android.crystal_route runs it only when both the task entry and the parameter's kind say so. Every walk step's
+The user's task is the page track's client entry MaaNikki_Android_Crystals (「星光结晶（预览）」, selectable on its own,
+not in the preset; page lead 57, 12-10), which calls run(rt, {"kind": KIND}) without any dev option. This entry,
+MaaNikki_AndroidCrystalRoute, stays a development entry gated like MaaNikki_AndroidWalkProbe: its pipeline node exists
+only in resource_android/pipeline/android_crystal_route.json; the agent refuses it unless scripts/android/runner.py
+names it in MAANIKKI_ANDROID_DEV_ENTRIES; nikki.android.crystal_route runs it only when both the task entry and the
+parameter's kind say so. Every walk step's
 frame and numbers go to DATA_ROOT/logs/android/android_route/<time>/ (walk.jsonl).
 """
 from __future__ import annotations
@@ -54,6 +55,9 @@ ROUTE = "xinghai_crystal_{number}"
 MAP_ID = "starsea"
 HUB = "无界枢纽"
 WALKED_ROUTES = (2, 3)  # decision 3: the routes walked; the others' floats exceed the walker's bound (reported only)
+# The dev option route=N: the walked routes and route 5, being opened (the orchestrator 12-10 09:5x: in stretches,
+# then whole; it joins WALKED_ROUTES once it has run whole on the device).
+DEV_ROUTES = (2, 3, 5)
 # The text for the user (the orchestrator's decision 5 of 2026-12-10; Chinese, plain).
 NOTICE = (
     "星光结晶（预览）：这是预览版，在安卓模拟器上收每天星海的星光结晶。它会做这些事："
@@ -69,7 +73,8 @@ STOP_NOTE = (
     "中途停下时：拾取提示、晶树通知一类很快会过去的画面，任务会自己等一会儿、确认位置后从路线上最近的点接着走，"
     "每次运行最多 5 次，结束时会列出每次的原因；对话、剧情、认不出的画面、重复登录或断线的提示、账号或游戏变了、"
     "位置对不上、被挡住走不动时，任务马上停下，什么都不点，角色留在停下的地方（可能不在无界枢纽）。"
-    "停下以后请把任务日志里停下的原因那几行发给我们；数据目录 logs 里有截图，截图左下角有你的 UID，发截图前请先遮住。"
+    "停下以后请把任务日志里停下的原因那几行发给我们；截图只发数据目录 logs/android/on_error/ 里这次的截图，"
+    "不要用「导出日志」；截图左下角有你的 UID，发截图前请先遮住。"
 )
 # A run stopped after the bell press but before its result was read: what the user can do (the coordinator's note).
 BELL_NOTE = ("如果按铃之后、读到结果之前任务停了：当天的记录会阻止再按一次；可以手动打开星海地图看卡片，"
@@ -422,7 +427,7 @@ class Run:
         return self.card()
 
     def run(self, dev_route=None) -> bool:
-        """The crystals task (the module's docstring); ``dev_route`` (2 or 3): the bell and the markers skipped. True
+        """The crystals task (the module's docstring); ``dev_route`` (DEV_ROUTES): the bell and the markers skipped. True
         when the card read 星之魄 3/3 at the start ("already collected"), or when the chosen route was walked to its
         end, both counts were read and the character is back at the hub."""
         from android import crystal_markers as cm
@@ -448,8 +453,9 @@ class Run:
                                                                     else "没有摇铃，也没有走路线。"))
             return not stopping(self.rt)
         before = crystal_count(scan.last_card)
-        if number not in WALKED_ROUTES:
-            announce(self.rt, f"选到的是 {number} 号路线：这条路线有比现在能走的更长的漂浮跳，预览版只走 2 号和 3 号路线，"
+        if number not in WALKED_ROUTES if dev_route is None else number not in DEV_ROUTES:
+            walked = " 号和 ".join(map(str, WALKED_ROUTES))
+            announce(self.rt, f"选到的是 {number} 号路线：这条路线有比现在能走的更长的漂浮跳，预览版只走 {walked} 号路线，"
                               "这次没有走。")
             self.back_to_hub(hub)
             return False
@@ -669,8 +675,8 @@ def run(rt, options: dict) -> bool:
             dev_route = int(str(options["route"]).strip())
         except ValueError:
             dev_route = None
-        if dev_route not in WALKED_ROUTES:
-            rt.log(f"route 只能是 {' 或 '.join(map(str, WALKED_ROUTES))}，没有执行。")
+        if dev_route not in DEV_ROUTES:
+            rt.log(f"route 只能是 {'、'.join(map(str, DEV_ROUTES))}，没有执行。")
             return False
     if "scan" in options:  # the dev-only crystal-marker sessions (android.crystal_scan): scan=card, bell, choose or zoom
         from android import crystal_scan

@@ -75,6 +75,10 @@ VIEWS = ((1164.5, 767.0), (1530.0, 1080.0), (839.5, 1000.0))
 ROUTE_ORDER = (3, 5, 6, 2, 4, 1, 7, 8)  # upstream CRYSTAL_ROUTE_ORDER: the fixed tie order
 DUPLICATE_RADIUS = 6.0  # upstream CRYSTAL_DUPLICATE_RADIUS (map units)
 SELECT_MAX = 25.0  # upstream: the chosen route's worst marker distance must be under this
+# A walked route covers a marker within this distance of its path (the orchestrator's 3 units of 12-10 09:5x: the
+# choice has no marker-to-route covering number of its own, SELECT_MAX is the acceptance of the nearest route; 12-10's
+# three markers lay 0.07-1.37 u from route 3).
+COVER_U = 3.0
 MAX_MARKERS = 3  # 星之魄 n/3: never more markers than this (upstream raises)
 VISIBLE_S = 12.0  # after the lift: markers counted only on frames captured before (fade 12.2-12.9 s, risk 464)
 # Where a frame shows the map well enough to count as looked at: inside the border band and outside fixed controls.
@@ -284,10 +288,13 @@ def route_distance(location, points) -> float:
                 for i, end in enumerate(points)), default=math.inf)
 
 
-def select_route(locations, routes):
+def select_route(locations, routes, walked=()):
     """Upstream select_crystal_route_by_path: per route the worst and mean distance of the markers to its path; the
     route with the smallest worst distance (then mean, then the fixed order) is chosen when that is under SELECT_MAX.
-    ``routes``: [(number, route)] in ROUTE_ORDER. Returns (chosen or None, candidates)."""
+    ``routes``: [(number, route)] in ROUTE_ORDER. With ``walked`` (the route numbers the task walks): when the
+    upstream choice is not among them but a walked route has every marker within COVER_U of its path, that route is
+    chosen instead (the orchestrator 12-10 09:5x; routes 5 and 6 share ~80 % of their paths). Returns (chosen or None,
+    candidates)."""
     candidates = []
     for number, route in routes:
         distances = [route_distance(location, route.points) for location in locations]
@@ -295,7 +302,16 @@ def select_route(locations, routes):
                            "marker_distances": distances})
     candidates.sort(key=lambda item: (item["distance"], item["mean_distance"]))
     chosen = candidates[0] if candidates and candidates[0]["distance"] < SELECT_MAX else None
+    if chosen is not None and walked and chosen["route"] not in walked:
+        chosen = next((c for c in candidates if c["route"] in walked and c["distance"] <= COVER_U), chosen)
     return chosen, candidates
+
+
+def on_walked(locations, routes, walked) -> int:
+    """How many of ``locations`` lie within COVER_U of a walked route's path (data for a later decision on partial
+    collection; nothing walks them partially)."""
+    paths = [route.points for number, route in routes if number in walked]
+    return sum(1 for location in locations if any(route_distance(location, path) <= COVER_U for path in paths))
 
 
 def load_routes(resource=None):
@@ -422,6 +438,7 @@ class Choice:
     frames: int = 0
     max_markers: int = 0
     band: bool = True  # False: the zoomed scan (classify's and seen_at's band)
+    walked: tuple = ()  # the route numbers the task walks (select_route prefers one that covers every marker)
 
     def add(self, pose, hits) -> dict:
         """One counted frame (captured while markers were visible, at a located pose): its markers merged, the route
@@ -469,7 +486,7 @@ class Choice:
             return ALREADY, None, []
         if not self.locations:
             return (NOTHING if self.covered() else INCOMPLETE), None, []
-        chosen, candidates = select_route(self.locations, self.routes)
+        chosen, candidates = select_route(self.locations, self.routes, self.walked)
         if self.complete():
             return (SELECTED if chosen else INCOMPLETE), chosen, candidates
         if len(self.locations) >= 2 and chosen is not None:
