@@ -2604,7 +2604,7 @@ class RouteTests(unittest.TestCase):
             self.assertIn(words, crystal_route.NOTICE)
         self.assertNotIn("固定走 3 号路线", crystal_route.NOTICE)
         self.assertIn(str(crystal_route.EXTRA_PER_DAY), crystal_route.NOTICE)
-        for words in ("每次运行最多 5 次", "什么都不点", "UID", "遮住", "logs/android/on_error/", "不要用「导出日志」"):
+        for words in ("每次运行最多接着走 5 次", "另算，每次运行最多 8 次", "什么都不点", "UID", "遮住", "logs/android/on_error/", "不要用「导出日志」"):
             self.assertIn(words, crystal_route.STOP_NOTE)
         for words in ("阻止再按一次", "手动打开星海地图", "手动摇一次铃", "不会有任何损失"):
             self.assertIn(words, crystal_route.BELL_NOTE)
