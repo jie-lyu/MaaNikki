@@ -29,6 +29,13 @@ KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here
 RED = (105, 101, 239)  # the liked thumb's BGR (12-10 07:26)
 
 
+def logger(rt):
+    """``rt.log`` as AndroidRuntime.log takes it: the detail lines (daily.claim's claim reads, plan risk 703) kept apart
+    in ``rt.details``, the shown lines in ``rt.logs`` as before."""
+    rt.details = []
+    return lambda text, *, detail=False, ui_text=None, live=False: (rt.details if detail else rt.logs).append(text)
+
+
 def background(kind="flat"):
     """A 1280x720 BGR frame: flat, dark, light, a gradient across the slot, or a smooth noisy photo."""
     frame = np.zeros((720, 1280, 3), np.float32)
@@ -275,7 +282,7 @@ class LikeTests(unittest.TestCase):
 
     def rt(self):
         rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
-        rt.log = rt.logs.append
+        rt.log = logger(rt)
         return rt
 
     def tap(self, outcome=True, sends=True):
@@ -476,7 +483,7 @@ class LikeTests(unittest.TestCase):
 class SwitchTests(unittest.TestCase):
     def test_only_xinghai_and_only_with_its_switch_on(self):
         rt = SimpleNamespace(stopped=False, logs=[])
-        rt.log = rt.logs.append
+        rt.log = logger(rt)
         binding = Binding()
         with patch.object(options, "switch_on", return_value=True) as switch, patch.object(lookbook, "like") as like:
             self.assertTrue(daily.like_first(rt, daily.ZHAOXI, binding))
@@ -495,7 +502,7 @@ class SwitchTests(unittest.TestCase):
 
     def test_the_designed_stop_fails_the_task_with_its_frames(self):
         rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
-        rt.log = rt.logs.append
+        rt.log = logger(rt)
         with patch.object(daily, "collect", side_effect=lookbook.Stop("点了一次赞之后", ["a"])), \
                 patch("android.device.android_user_stop", return_value=False):
             self.assertFalse(daily.run(rt, daily.XINGHAI))

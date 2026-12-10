@@ -96,6 +96,13 @@ PAGES = {
 }
 
 
+def logger(rt):
+    """``rt.log`` as AndroidRuntime.log takes it: the detail lines (daily.claim's claim reads, plan risk 703) kept apart
+    in ``rt.details``, the shown lines in ``rt.logs`` as before."""
+    rt.details = []
+    return lambda text, *, detail=False, ui_text=None, live=False: (rt.details if detail else rt.logs).append(text)
+
+
 def compose(fixtures, names, background=(60, 40, 45)):
     frame = np.zeros((720, 1280, 3), np.uint8)
     frame[:] = background
@@ -324,7 +331,7 @@ def play(game, mode=None, fresh=True):
         record_path(daily.data_root(), KEY, daily.PENDING_NAME).unlink(missing_ok=True)
     rt = SimpleNamespace(stopped=False, logs=[], _frame_still_valid=Mock(return_value=True),
                          pause=Mock(return_value=True), diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.click)
-    rt.log = rt.logs.append
+    rt.log = logger(rt)
     with patch.object(pages, "screen_now", side_effect=game.screen_now), \
             patch.object(pages, "tap_shortcut", side_effect=game.shortcut), \
             patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
@@ -1341,7 +1348,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), diagnostic=Mock(),
                              TOUCH_KEY_ATTEMPTS=3, action=game.click,
                              _frame_still_valid=Mock(side_effect=lambda frame: frame is not binding_frame))
-        rt.log = rt.logs.append
+        rt.log = logger(rt)
         with patch.object(pages, "screen_now", side_effect=game.screen_now), \
                 patch.object(pages, "tap_shortcut", side_effect=game.shortcut), \
                 patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
@@ -1534,6 +1541,76 @@ def queued(game, name, frames):
     return patch.object(daily, name, wrapper)
 
 
+class ClaimReadTests(RecordsMixin, unittest.TestCase):
+    """Plan risk 703: every post-tap frame of a claim is logged as one detail line of data (claim_reads), never shown,
+    never deciding anything."""
+
+    @staticmethod
+    def reads(rt):
+        rows = [json.loads(text[len("claim read "):]) for text in rt.details if text.startswith("claim read ")]
+        assert len(rows) == len(rt.details), rt.details
+        return rows
+
+    def test_each_post_tap_frame_of_a_landed_claim_is_logged_as_data(self):
+        game = Game(after_claim=[BLANK, "layer"], claimed=CLAIMED_PAGE)
+        result, rt = play(game)
+        self.assertTrue(result, rt.logs)
+        rows = self.reads(rt)
+        self.assertGreaterEqual(len(rows), 3)  # the blank frame, the layer, the claimed frames
+        self.assertFalse(any(text.startswith("claim read") for text in rt.logs))  # data, not a shown line
+        for row in rows:
+            self.assertEqual((row["mode"], row["circle"]), (daily.ZHAOXI, 100))
+            self.assertIsInstance(row["t"], float)
+            self.assertLess(len(json.dumps(row, ensure_ascii=False)), 2000)  # numbers and labels, no pixels
+        kinds = [row["kind"] for row in rows]
+        self.assertIn("layer", kinds)
+        layer = rows[kinds.index("layer")]
+        self.assertEqual(layer["layer"]["recognised"], True)
+        self.assertIsNone(layer["failed"])  # asked of views only
+        last = rows[-1]
+        self.assertEqual((last["kind"], last["failed"], last["tab"], last["refresh"], last["pointer"]),
+                         ("view", None, daily.ZHAOXI, True, True))
+        self.assertEqual([circle[0] for circle in last["circles"]], [daily.CLAIMED] + [daily.LOCKED] * 4)
+        self.assertEqual(len(last["circles"][0]), 5)  # the look and its four colour shares
+        self.assertEqual(len(last["preview_lines"]), 5)
+        self.assertEqual((last["score"], last["digits"], last["view"]["score"]), (100, "100", 100))
+        self.assertIn("pointer_box", last)
+
+    def test_the_failed_condition_is_named_on_each_frame_of_a_claim_that_does_not_land(self):
+        game = Game(claimed=daily_page("zhaoxi lit", 100))
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertTrue(any("没有看到它变成已领取" in text for text in rt.logs), rt.logs)
+        rows = self.reads(rt)
+        self.assertGreater(len(rows), 1)
+        self.assertEqual({row["failed"] for row in rows}, {"tapped circle lit"})
+        # The unexplained score (one tap on 100 at 200: the score read 300) names the score.
+        game = Game(page=daily_page("zhaoxi lit", 100), claimed=daily_page("zhaoxi claimed", 200))
+        result, rt = play(game)
+        self.assertFalse(result)
+        failed = [row["failed"] for row in self.reads(rt) if row["kind"] == "view"]
+        self.assertTrue(failed and failed[-1].startswith("score 200 (before 100"), failed)
+
+    def test_a_read_that_raises_is_logged_and_changes_nothing(self):
+        game = Game(after_claim=[BLANK, "layer"], claimed=CLAIMED_PAGE)
+        with patch.object(daily, "claim_reads", side_effect=ValueError("x")):
+            result, rt = play(game)
+        self.assertTrue(result, rt.logs)
+        rows = self.reads(rt)
+        self.assertTrue(rows and all(row["read_error"] == "ValueError" for row in rows), rows)
+        game = Game(after_claim=[BLANK, "layer"], claimed=CLAIMED_PAGE)
+        with patch.object(daily, "claim_reads", side_effect=LookupError("x")), self.assertRaises(LookupError):
+            play(game)  # not one of the listed errors: raised, never swallowed
+
+    def test_a_covered_pointer_reads_none_and_no_digits(self):
+        frame, recognize = XINGHAI_PREVIEW_PAGE[1], XINGHAI_PREVIEW_PAGE[2]
+        reads = daily.claim_reads(daily.XINGHAI, "view", daily.read_view(frame, recognize), frame,
+                                  XINGHAI_PREVIEW_PAGE[0], recognize)
+        self.assertEqual((reads["pointer"], reads["score"], reads["preview"]), (False, 0, 0))
+        self.assertNotIn("digits", reads)
+        self.assertEqual(reads["view"]["score"], None)
+
+
 class SettleTests(RecordsMixin, unittest.TestCase):
     """A frame of the expected page with the needed text unread is not settled yet: each tap is decided again on
     fresh frames within its own wait and still goes out only on two frames that read everything; a flicker that
@@ -1685,7 +1762,7 @@ class SettleTests(RecordsMixin, unittest.TestCase):
         rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), diagnostic=Mock(),
                              TOUCH_KEY_ATTEMPTS=3, action=game.click,
                              _frame_still_valid=lambda frame: valid["binding"] or frame is not binding_frame)
-        rt.log = rt.logs.append
+        rt.log = logger(rt)
         with queued(game, "settle", [score, lit, lit]), \
                 patch.object(daily.PendingClaims, "mark", mark_then_focus_change), \
                 patch.object(pages, "screen_now", side_effect=game.screen_now), \

@@ -27,6 +27,13 @@ CAMERA = Screen("page", {"back": [37, 22, 40, 40]}, title=photo.TITLE)
 HUD = Screen("hud", {"duck": [24, 12, 66, 66]})
 
 
+def logger(rt):
+    """``rt.log`` as AndroidRuntime.log takes it: the detail lines (daily.claim's claim reads, plan risk 703) kept apart
+    in ``rt.details``, the shown lines in ``rt.logs`` as before."""
+    rt.details = []
+    return lambda text, *, detail=False, ui_text=None, live=False: (rt.details if detail else rt.logs).append(text)
+
+
 def frame(disk=(215, 222, 226), background=(90, 70, 60)):
     """A 1280x720 BGR frame with the shutter's flat disk (radius 38) at its place over ``background``."""
     image = np.zeros((720, 1280, 3), np.uint8)
@@ -152,7 +159,7 @@ class TakeTests(unittest.TestCase):
 
     def rt(self):
         rt = SimpleNamespace(stopped=False, logs=[], pause=Mock(return_value=True), key=Mock(return_value=True))
-        rt.log = rt.logs.append
+        rt.log = logger(rt)
         return rt
 
     def tap(self, outcome=True, sends=True):
@@ -469,7 +476,7 @@ class AfterShutterTests(unittest.TestCase):
 class SwitchTests(unittest.TestCase):
     def test_the_daily_task_takes_the_photo_only_with_its_switch_on(self):
         rt = SimpleNamespace(stopped=False, logs=[])
-        rt.log = rt.logs.append
+        rt.log = logger(rt)
         binding = Binding()
         for mode, node in ((daily.ZHAOXI, options.ZHAOXI_PHOTO), (daily.XINGHAI, options.XINGHAI_PHOTO)):
             with self.subTest(mode=mode):
@@ -489,7 +496,7 @@ class SwitchTests(unittest.TestCase):
 
     def test_the_designed_stop_fails_the_task_with_its_frames(self):
         rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
-        rt.log = rt.logs.append
+        rt.log = logger(rt)
         with patch.object(daily, "collect", side_effect=photo.Stop("按了一次快门", ["a", "b"])), \
                 patch("android.device.android_user_stop", return_value=False):
             self.assertFalse(daily.run(rt, daily.ZHAOXI))

@@ -76,6 +76,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import re
 import time
 
@@ -683,6 +684,68 @@ def dismiss_layer(rt, mode, expected):
         raise Stop("「恭喜获得」奖励层在点之前变了，但画面没有回到每日灵感", [mismatch.frame]) from None
 
 
+def score_reads(recognize, mode) -> dict:
+    """read_score's intermediate results on one frame (the per-frame recognizer answers repeats from its cache): the
+    own pointer (hit, box), the other tab's pointer (hit; None: the check could not run), the digits read left of the
+    own pointer (at most 12 characters) and their row's centre. Data for the claim log only (plan risk 703)."""
+    pointer, other = recognize(POINTERS[mode]), other_pointer(recognize, mode)
+    reads = {"pointer": None if pointer is None else actions._hit(pointer), "other_pointer": other}
+    if pointer is not None and actions._hit(pointer):
+        x, y, w, h = actions._box(pointer)
+        reads["pointer_box"] = [int(x), int(y), int(w), int(h)]
+        centre = y + h / 2
+        reads["pointer_centre"] = round(centre, 1)
+        result = recognize(SCORE, {"roi": [SCORE_DIGITS_LEFT, round(centre) - 16,
+                                           max(1, x + 4 - SCORE_DIGITS_LEFT), 32]})
+        reads["digits"] = None if result is None else (actions._text(result).strip()[:12]
+                                                       if actions._hit(result) else "")
+    return reads
+
+
+def claim_reads(mode, kind, view, frame, screen, recognize) -> dict:
+    """What one post-tap frame of a claim read, as data (plan risk 703: 星海拾光's 200 claim on 2026-12-10 07:3x ended
+    with 「没有看到它变成已领取」 and the saved frame could not tell why): the frame's kind, the page title, the shown
+    tab and both tab cells' gold, the refresh label, the pointers and the score digits (score_reads), the score
+    read_score makes of them, each circle's look and its four colour shares, each circle's preview-line shares and
+    which preview is open, and the reward layer's texts and whether 每日灵感 is beneath it. Numbers and short labels
+    only: no pixels, no free OCR text beyond the score digits."""
+    title = getattr(screen, "title", None) if getattr(screen, "kind", None) == "page" else None
+    reads = {"kind": kind, "title": None if title is None else str(title)[:20],
+             "screen": getattr(screen, "kind", None)}
+    if kind == "invalid" or frame is None:
+        return reads
+    reads["tab"] = shown_tab(frame, recognize)
+    reads["tab_gold"] = {tab: round(tab_gold(frame, tab), 3) for tab in MODES}
+    refresh = recognize(REFRESH)
+    reads["refresh"] = None if refresh is None else actions._hit(refresh)
+    reads.update(score_reads(recognize, mode))
+    reads["score"] = read_score(recognize, mode)
+    reads["circles"] = [[circle_look(frame, i), *(round(v, 3) for v in circle_measures(frame, i))]
+                        for i in range(len(CIRCLE_YS))]
+    reads["preview_lines"] = [[round(v, 3) for v in preview_measures(frame, i)] for i in range(len(CIRCLE_YS))]
+    reads["preview"] = next((i for i in range(len(CIRCLE_YS)) if preview_open(frame, i)), None)
+    layer_title, hint = recognize(LAYER_TITLE), recognize(LAYER_HINT)
+    reads["layer"] = {"title": None if layer_title is None else actions._hit(layer_title),
+                      "hint": None if hint is None else actions._hit(hint),
+                      "recognised": is_reward_layer(screen, recognize), "over_tab": layer_over_tab(frame, mode)}
+    if view is not None:
+        reads["view"] = {"tab": view.tab, "score": view.score, "circles": list(view.circles), "preview": view.preview}
+    return reads
+
+
+def log_claim_read(rt, mode, index, elapsed, kind, view, frame, screen, recognize, failed):
+    """One detail line (the task's message file, not shown) per post-tap frame of a claim: claim_reads plus the
+    first condition of the claimed reading that failed. A read that raises is logged as such and never changes the
+    claim's decision."""
+    try:
+        reads = claim_reads(mode, kind, view, frame, screen, recognize)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, IndexError, AttributeError, cv2.error) as error:
+        # diagnostics never decide the claim (a stop or anything else raised is not theirs to swallow)
+        reads = {"kind": kind, "read_error": type(error).__name__}
+    reads.update(mode=mode, circle=(index + 1) * 100, t=round(elapsed, 2), failed=failed)
+    rt.log("claim read " + json.dumps(reads, ensure_ascii=False, default=str), detail=True)
+
+
 def claim(rt, mode, index, before, pending):
     """Claim the lit circle ``index`` of ``before`` (the settled view): one tap, decided and confirmed on frames that
     show exactly ``before``. Returns ``(view, frame)`` once the frames show that circle claimed and every other circle
@@ -703,16 +766,28 @@ def claim(rt, mode, index, before, pending):
         return read_view(frame, recognize) == before
 
     def landed(view, look_):
-        """``view`` is ``before`` with circle ``index`` in ``look_`` and the score explained; with ``look_`` CLAIMED,
-        the other circles lit before may read claimed too (one tap claims every lit circle: device 2026-12-10 06:03,
-        朝夕心愿 at 200, the tap on the 100 circle claimed the 200 one as well)."""
-        if view is None or view.tab != mode or view.circles[index] != look_ or len(view.circles) != len(before.circles):
-            return False
+        return landed_reason(view, look_) is None
+
+    def landed_reason(view, look_):
+        """None when ``view`` is ``before`` with circle ``index`` in ``look_`` and the score explained; with ``look_``
+        CLAIMED, the other circles lit before may read claimed too (one tap claims every lit circle: device 2026-12-10
+        06:03, 朝夕心愿 at 200, the tap on the 100 circle claimed the 200 one as well). Otherwise the first condition
+        that failed (logged as data by claim_reads, plan risk 703)."""
+        if view is None:
+            return "no view"
+        if view.tab != mode:
+            return "tab"
+        if len(view.circles) != len(before.circles):
+            return "circle count"
+        if view.circles[index] != look_:
+            return f"tapped circle {view.circles[index]}"
         for position, (now, then) in enumerate(zip(view.circles, before.circles)):
             if position != index and now != then and not (look_ == CLAIMED and then == LIT and now == CLAIMED):
-                return False
-        return view.score == before.score or (view.score is None and view.preview == index
-                                              and before.score // 100 - 1 == index)
+                return f"circle {(position + 1) * 100} {then}->{now}"
+        if view.score == before.score or (view.score is None and view.preview == index
+                                          and before.score // 100 - 1 == index):
+            return None
+        return f"score {view.score} (before {before.score}, preview {view.preview})"
     roi = {"roi": circle_roi(index)}
     key = pending_key(mode, index)
     bound(rt, pending, what)
@@ -748,6 +823,8 @@ def claim(rt, mode, index, before, pending):
         kind, view, frame, screen, recognize = look(rt)
         if kind is None:
             return None
+        log_claim_read(rt, mode, index, requested - marked, kind, view, frame, screen, recognize,
+                       landed_reason(view, CLAIMED) if kind == "view" else None)
         if kind == "view" and landed(view, CLAIMED):
             if view != settled_view:  # another claimed reading (a further circle turned claimed): from this frame
                 settled_view, settled_at, settled_frames = view, None, 0
