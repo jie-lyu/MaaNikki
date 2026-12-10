@@ -1772,6 +1772,7 @@ class SettleTests(RecordsMixin, unittest.TestCase):
         rt.log = logger(rt)
         with queued(game, "settle", [score, lit, lit]), \
                 patch.object(daily.PendingClaims, "mark", mark_then_focus_change), \
+                patch("android.wish_scan.scan", side_effect=empty_scan), \
                 patch.object(pages, "screen_now", side_effect=game.screen_now), \
                 patch.object(pages, "tap_shortcut", side_effect=game.shortcut), \
                 patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):

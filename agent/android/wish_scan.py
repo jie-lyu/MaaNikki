@@ -51,7 +51,12 @@ COLUMN_LEFT = 1150  # the circles begin at x 1172: no label box reaches past thi
 SCORE_BAND = 26  # no label box within this many px (vertically) of the pointer's row, right of SCORE_BAND_LEFT
 SCORE_BAND_LEFT = 1030
 SAME_PLACE = 30  # two label boxes whose centres lie this close are the same label
-EXPAND = (30, 18)  # a label read only by the row read is tapped by its box widened by this much each side
+EXPAND = (30, 18)  # a 星海拾光 label read only by the row read is tapped by its box widened by this much each side
+# 朝夕心愿's labels (about 72 x 37) read less reliably in a tight box: the slot box missed one the row read found on the
+# first device run (lead 60, 2026-12-10 11:19, nothing sent), lead 59's probe taps used boxes of 200 x 130 there (3 of
+# 3 read on both frames). A 朝夕心愿 label is tapped by a box of this size around its centre (inside ROW).
+WIDE_TAP = {daily.ZHAOXI: (200, 130)}
+RECHECK = 3.0  # after a refused tap: how long unsettled or voided frames are waited through for the view
 # The description panel (WISH_DETAIL, the quote's author, its own 立即前往 at [1076,678,105,30]) changes with the wish:
 # its text says 「前往星海，……」 (DAILY_WORDS reads 前往 in it, lead 59's 星海拾光 frames). 星光小铺 [37,668,75,22] lies
 # left of it and is compared.
@@ -151,7 +156,17 @@ def find_labels(recognize, mode, score):
             x, y, w, h = label.box
             roi = (max(ROW[0], x - EXPAND[0]), max(ROW[1], y - EXPAND[1]), w + 2 * EXPAND[0], h + 2 * EXPAND[1])
             found.append(Label(label.value, label.box, roi))
+    if mode in WIDE_TAP:
+        found = [Label(label.value, label.box, wide_roi(label.box, WIDE_TAP[mode])) for label in found]
     return sorted(found, key=lambda label: (_centre(label.box)[0], label.box[1]))
+
+
+def wide_roi(box, size):
+    """A box of ``size`` around ``box``'s centre, moved inside ROW."""
+    (cx, cy), (w, h) = _centre(box), size
+    x = min(max(ROW[0], round(cx - w / 2)), ROW[0] + ROW[2] - w)
+    y = min(max(ROW[1], round(cy - h / 2)), ROW[1] + ROW[3] - h)
+    return x, y, w, h
 
 
 def buttons(recognize):
@@ -227,17 +242,25 @@ def tap_label(rt, mode, label, before, base, binding) -> bool | None:
     still the view), None when the run stopped. daily.Stop when the page is no longer the view; GuardRefusal when a
     danger word lies near it."""
     def accept(frame, recognize):
-        if not binding.valid(rt) or daily.read_view(frame, recognize) != before:
-            return False
+        failed = refusal(frame, recognize)
+        if failed:
+            rt.log(f"wish tap refused {daily.NAMES[mode]} {label.value} {list(label.roi)}: {failed}", detail=True)
+        return not failed
+
+    def refusal(frame, recognize):
+        if not binding.valid(rt):
+            return "binding"
+        if daily.read_view(frame, recognize) != before:
+            return "view"
         if buttons(recognize) != base:
-            return False
+            return "buttons"
         found = labels_in(recognize, label.roi, before.score)
         if found is None or len(found) != 1 or found[0].value != label.value:
-            return False
+            return f"labels {None if found is None else [(item.value, list(item.box)) for item in found]}"
         word = daily.daily_word_near(recognize, found[0].box)
         if word:
             raise pages.GuardRefusal(f"要点的心愿分值标签旁边有「{word}」，没有点，任务停止", frame)
-        return True
+        return None
     sent_before = daily.sent_inputs()
     try:
         sent = pages.tap_on_page(rt, daily.TITLE, LABEL, override={"roi": list(label.roi), "expected": f"^{label.value}$"},
@@ -245,25 +268,46 @@ def tap_label(rt, mode, label, before, base, binding) -> bool | None:
     except pages.FrameMismatch as error:  # raised only before the send
         if daily.sent_inputs() != sent_before:
             raise
-        kind, view, frame, _screen, _recognize = daily.look(rt)
-        if kind is None:
+        deadline, frame = time.monotonic() + RECHECK, None
+        while True:
+            kind, view, frame, _screen, _recognize = daily.look(rt)
+            if kind is None:
+                return None
+            if kind == "view" and view == before:
+                return False
+            if kind not in ("invalid", "unsettled") or time.monotonic() >= deadline or not rt.pause(.35):
+                break
+        if rt.stopped:
             return None
-        if kind == "view" and view == before:
-            return False
         raise daily.Stop(f"{daily.NAMES[mode]}：读心愿时画面不再是原来的每日灵感（{error}），照设计停下，没有再点",
                          [error.frame, frame]) from None
     return True if sent else None
+
+
+def view_now(rt, mode, before, what):
+    """``(frame, recognize)`` of the first fresh frame showing exactly ``before``, waiting through unsettled and voided
+    frames up to RECHECK; None when the run stopped; daily.Stop on any other frame."""
+    deadline = time.monotonic() + RECHECK
+    while True:
+        kind, view, frame, _screen, recognize = daily.look(rt)
+        if kind is None:
+            return None
+        if kind == "view" and view == before:
+            return frame, recognize
+        if kind not in ("invalid", "unsettled") or time.monotonic() >= deadline or not rt.pause(.35):
+            if rt.stopped:
+                return None
+            raise daily.Stop(f"{daily.NAMES[mode]}：{what}页面已经变了，照设计停下，没有再点", [frame])
 
 
 def scan(rt, mode, before, binding) -> Reading | None:
     """Read every wish of ``mode``'s tab from the settled view ``before`` (module docstring). None when the run
     stopped; daily.Stop / GuardRefusal / FrameMismatch on what the docstring calls a stop."""
     reading = Reading(mode, before.score)
-    kind, view, frame, _screen, recognize = daily.look(rt)
-    if kind is None:
+    seen = view_now(rt, mode, before, "读心愿前")
+    if seen is None:
         return None
-    if kind != "view" or view != before:
-        raise daily.Stop(f"{daily.NAMES[mode]}：读心愿前页面已经变了，照设计停下", [frame])
+    frame, recognize = seen
     base = buttons(recognize)
     if base is None:
         raise daily.Stop(f"{daily.NAMES[mode]}：检查不了页面上的按钮，没有读心愿", [frame])
@@ -280,11 +324,10 @@ def scan(rt, mode, before, binding) -> Reading | None:
         reading.unread.append("积分旁边一个心愿的分值标签和积分连成一行，读不出")
     tapped = []  # label boxes tapped
     for _pass in range(PASSES):
-        kind, view, frame, _screen, recognize = daily.look(rt)
-        if kind is None:
+        seen = view_now(rt, mode, before, "读心愿时")
+        if seen is None:
             return None
-        if kind != "view" or view != before:
-            raise daily.Stop(f"{daily.NAMES[mode]}：读心愿时页面变了，照设计停下", [frame])
+        frame, recognize = seen
         labels = find_labels(recognize, mode, before.score)
         if labels is None:
             raise daily.Stop(f"{daily.NAMES[mode]}：读不了心愿的分值标签，没有再点", [frame])

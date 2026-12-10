@@ -74,20 +74,29 @@ class BoxTests(unittest.TestCase):
         self.assertIsNone(wish_scan.labels_in(recognizer(fail=(actions.EXPOSED_TEXT,)), roi, 200))
 
     def test_find_labels_reads_each_slot_then_the_row(self):
+        xinghai = [("300", (616, 401, 42, 26)), ("100", (873, 400, 39, 24)), ("200", (1027, 386, 41, 29))]
+        found = wish_scan.find_labels(recognizer(xinghai), X, 300)
+        self.assertEqual([(label.value, label.box) for label in found], [(300, (616, 401, 42, 26)),
+                                                                         (100, (873, 400, 39, 24)),
+                                                                         (200, (1027, 386, 41, 29))])
+        self.assertEqual([label.roi for label in found], list(wish_scan.SLOTS[X][1:]))
+        # A label only the row read finds is tapped by its own box, widened.
+        far = wish_scan.find_labels(recognizer([("300", (700, 470, 40, 24))]), X, 300)
+        self.assertEqual([(label.value, label.roi) for label in far], [(300, (670, 452, 100, 60))])
+        # Two labels in one slot's box: neither counts as that slot's (the row read still sees them apart).
+        twins = [("100", (592, 388, 30, 20)), ("200", (650, 420, 30, 20))]
+        found = wish_scan.find_labels(recognizer(twins), X, 300)
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all(label.roi != wish_scan.SLOTS[X][1] for label in found))
+        self.assertIsNone(wish_scan.find_labels(recognizer(fail=(actions.EXPOSED_TEXT,)), X, 300))
+
+    def test_zhaoxi_labels_are_tapped_by_a_wide_box(self):
         zhaoxi = [("200", (369, 455, 75, 37)), ("100", (572, 342, 76, 39)), ("200", (777, 388, 67, 34))]
         found = wish_scan.find_labels(recognizer(zhaoxi), Z, 200)
-        self.assertEqual([(label.value, label.box) for label in found], [(200, (369, 455, 75, 37)),
-                                                                         (100, (572, 342, 76, 39)),
-                                                                         (200, (777, 388, 67, 34))])
-        self.assertEqual(found[1].roi, wish_scan.SLOTS[Z][1])
-        # A label only the row read finds is tapped by its own box, widened.
-        far = wish_scan.find_labels(recognizer([("300", (900, 470, 40, 24))]), Z, 200)
-        self.assertEqual([(label.value, label.roi) for label in far], [(300, (870, 452, 100, 60))])
-        # Two labels in one slot's box: neither counts as that slot's (the row read still sees them apart).
-        twins = [("100", (546, 326, 40, 24)), ("200", (630, 370, 40, 24))]
-        found = wish_scan.find_labels(recognizer(twins), Z, 200)
-        self.assertTrue(all(label.roi != wish_scan.SLOTS[Z][1] for label in found))
-        self.assertIsNone(wish_scan.find_labels(recognizer(fail=(actions.EXPOSED_TEXT,)), Z, 200))
+        self.assertEqual([label.value for label in found], [200, 100, 200])
+        self.assertEqual([label.roi for label in found], [(306, 408, 200, 130), (510, 300, 200, 130),
+                                                          (710, 340, 200, 130)])
+        self.assertEqual(wish_scan.wide_roi((1100, 520, 40, 30), (200, 130)), (960, 430, 200, 130))  # kept in ROW
 
     def test_buttons_leave_out_the_description_panel(self):
         words = [("前往星海，放置0/1个心仪的摆饰。", (349, 597, 824, 28)), ("立即前往", (1076, 678, 105, 30)),
@@ -175,11 +184,13 @@ class TapTests(unittest.TestCase):
 
     def tap(self, recognize, view=VIEW, binding=True, after=None, inputs=(0, 0)):
         tap, calls = fake_tap([(FRAME, recognize)] * 2)
-        rt = SimpleNamespace(stopped=False)
+        rt = SimpleNamespace(stopped=False, log=Mock(), pause=Mock(return_value=True))
+        after = after if isinstance(after, list) else [after or look()]
         with patch.object(pages, "tap_on_page", side_effect=tap), \
                 patch.object(daily, "read_view", return_value=view), \
                 patch.object(daily, "sent_inputs", side_effect=list(inputs)), \
-                patch.object(daily, "look", return_value=after or look()):
+                patch.object(daily, "look", side_effect=after) as looked:
+            self.looks = looked
             return wish_scan.tap_label(rt, Z, self.LABEL, VIEW, (), Binding(binding)), calls
 
     def test_a_label_read_on_both_frames_of_the_unchanged_view_is_tapped(self):
@@ -206,7 +217,10 @@ class TapTests(unittest.TestCase):
         blocks = [("100", (572, 342, 76, 39))]
         other = daily.View(Z, 300, (C, C, C, N, N))
         with self.assertRaises(daily.Stop):
-            self.tap(recognizer(blocks), view=other, after=look("other"))
+            self.tap(recognizer(blocks), view=other, after=[look("other"), look()])
+        self.assertEqual(self.looks.call_count, 1)  # at once, no waiting on another screen
+        # Unsettled and voided frames are waited through to the unchanged view: unread, nothing sent.
+        self.assertFalse(self.tap(recognizer(blocks), view=other, after=[look("unsettled"), look("invalid"), look()])[0])
         with self.assertRaises(daily.Stop):
             self.tap(recognizer(blocks), view=other, after=look(view=other))
         with self.assertRaises(pages.FrameMismatch):  # an input went out meanwhile: not "unread"
@@ -279,6 +293,7 @@ class ScanTests(unittest.TestCase):
 
     def test_a_page_changed_before_the_reading_stops(self):
         rt = SimpleNamespace(stopped=False, diagnostic=Mock())
+        rt.pause = Mock(return_value=True)
         with patch.object(daily, "look", return_value=look("other")), \
                 patch.object(wish_scan, "read_selected") as read, self.assertRaises(daily.Stop) as caught:
             wish_scan.scan(rt, Z, VIEW, Binding())
