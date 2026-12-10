@@ -2558,6 +2558,51 @@ class FloatStepTests(unittest.TestCase):
                 self.assertIn(words, result.message)
                 self.assert_aligned_once(io)
 
+    def test_every_landed_float_gets_its_class(self):
+        # item 3 (12-10): long = the first frame after the lift already landed; short = frames in the air and under
+        # SHORT_CLASS_FRACTION of the model; otherwise normal
+        for gain, air, kind in ((1.0, 1.5, "normal"), (0.85, 1.5, "short"), (0.93, 1.5, "normal"),
+                                (1.0, 0.0, "long"), (0.85, 0.0, "long")):
+            world = World((0, 0), yaw=0.0)
+            world.float_gain = gain
+            walk, io = walker(world, allow_jump=True, allow_float=True)
+            io.FLOAT_AIR_S = air
+            with self.subTest(gain=gain, air=air):
+                result = walk.walk(self.ROUTE, (0, 0), 60)
+                self.assertTrue(result.ok, result.message)
+                self.assertEqual([entry["class"] for entry in walk.float_classes], [kind])
+                entry = walk.float_classes[0]
+                self.assertEqual(entry["point"], 1)
+                self.assertEqual(entry["air_frames"] > 0, air > 0)
+                moved = [r for k, r in io.records if k == "moved" and r.get("landed")]
+                self.assertEqual([r["float_class"] for r in moved], [kind])
+
+    def test_a_stopped_landing_still_gets_its_class_and_a_plain_walk_none(self):
+        world = World((0, 0), yaw=0.0)
+        world.float_gain = 0.42
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        result = walk.walk(self.ROUTE, (0, 0), 60)
+        self.assertEqual(result.outcome, "blocked")
+        self.assertEqual([entry["class"] for entry in walk.float_classes], ["short"])
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        self.assertTrue(walk.walk([Goal(0, -3), Goal(0, -6)], (0, 0), 60).ok)
+        self.assertEqual(walk.float_classes, [])
+
+    def test_float_class_and_airborne(self):
+        self.assertEqual(move.float_class(0, 12.0, 12.0), "long")
+        self.assertEqual(move.float_class(2, 0.91 * 12.0, 12.0), "short")
+        self.assertEqual(move.float_class(2, 0.92 * 12.0, 12.0), "normal")
+        self.assertEqual(move.float_class(1, 14.0, 12.0), "normal")
+        air = Frame(1, (0, 0))
+        air.hidden = ("jump",)
+        ground = Frame(2, (0, 0))
+        self.assertTrue(move.airborne(Observation(air, "hud", 0.0)))
+        self.assertTrue(move.airborne(Observation(air, move.TRANSITION, 0.0, move.HUD_HIDDEN)))
+        self.assertFalse(move.airborne(Observation(ground, "hud", 0.0)))
+        self.assertFalse(move.airborne(Observation(air, "other", 0.0, "对话")))
+        self.assertFalse(move.airborne(Observation(None, "blank", 0.0)))
+        self.assertTrue(move.airborne(Observation(ground, "other", 0.0, move.AIRBORNE_UNRECOGNISED)))
+
     def test_a_landing_captured_after_the_wait_is_never_decided_on(self):
         # Codex l36-r1 finding 1: the wait is one deadline from the lift, checked before every capture, not only on
         # transitions: a clean frame after it (the first capture delayed, or after an airborne one) stops the walk
@@ -3462,6 +3507,23 @@ class HopLeadTests(unittest.TestCase):
         for other in (2, 3, 5):
             plain = move.route_goals(load_route(ROOT / "resource", f"xinghai_crystal_{other}"))
             self.assertFalse(any(g.hop_lead for g in plain), other)
+
+    def test_routes_2_and_3_hops_are_as_before(self):
+        # 537 changes the hop's time only at (route 1, point 5): every jump point of routes 2 and 3 keeps all its
+        # fields, no hop lead, and hop_at gives JUMP_AT_S for it whatever the step
+        from dataclasses import astuple
+        from navigation.models import load_route
+        for number in (2, 3):
+            route = load_route(ROOT / "resource", f"xinghai_crystal_{number}")
+            goals = move.route_goals(route)
+            with patch.dict(move.HOP_LEADS, {}, clear=True):
+                before = move.route_goals(route)
+            self.assertEqual([astuple(g) for g in goals], [astuple(g) for g in before], number)
+            for goal in goals:
+                if goal.jump:
+                    self.assertEqual(goal.hop_lead, 0.0)
+                    for seconds, remaining in ((0.6, 2.0), (0.95, 4.03), (1.2, 7.0)):
+                        self.assertEqual(move.hop_at(seconds, remaining, goal.hop_lead), move.JUMP_AT_S)
 
     def test_a_lead_off_a_single_hop_point_refuses_the_route(self):
         from navigation.models import load_route

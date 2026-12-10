@@ -43,6 +43,7 @@ class RouteWalk:
     refusal: str = ""  # why the last transient stop was not resumed ("" when none)
     late_reasserts: list = field(default_factory=list)  # gesture.LATE_REASSERTS entries of this route's walks
     stuck: dict | None = None  # {"point", "position"}: the take-off point a stuck stop came at (move.STUCK_STALLS)
+    float_classes: list = field(default_factory=list)  # every landed float's move.float_class entry, route numbering
 
     @property
     def ok(self) -> bool:
@@ -132,16 +133,25 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         stuck = None
         if str(result.message).startswith((move.STUCK_STOP, move.STUCK_TURN_STOP)) and result.goal is not None:
             stuck = {"point": numbered_from + offset + result.goal - 1, "position": result.position}
-        return RouteWalk(result, resumes, refusal, [dict(entry) for entry in gesture.LATE_REASSERTS[seen:]], stuck)
+        return RouteWalk(result, resumes, refusal, [dict(entry) for entry in gesture.LATE_REASSERTS[seen:]], stuck,
+                         classes)
 
     def walker(start_index):
         made = make()
         made.arrival_from = goals[start_index - 1] if start_index > 0 else before
         return made
+
+    def walked(start_index, made, *args, **kwargs):
+        try:
+            return made.walk(*args, **kwargs)
+        finally:  # the floats it landed, whatever ended it (route numbering)
+            entries = getattr(made, "float_classes", None)
+            classes.extend({**entry, "point": numbered_from + start_index + int(entry["point"])}
+                           for entry in (entries if isinstance(entries, list) else ()))
     make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
                                                   map_id=map_id))
-    offset, floated, resumes = 0, set(), []
-    result = walker(0).walk(goals, hint, timeout, start_radius=start_radius)
+    offset, floated, resumes, classes = 0, set(), [], []
+    result = walked(0, walker(0), goals, hint, timeout, start_radius=start_radius)
     while True:
         floated |= {offset + index for index in result.floated}
         if result.ok or not result.transient or result.outcome == "stopped" or io.stopped():
@@ -173,15 +183,54 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         log(f"第 {len(resumes)} 次接着走（{reason}）：从第 {numbered_from + index} 个点继续。")
         offset = index
         radius = math.dist(here, (rest[0].x, rest[0].y)) + RESUME_START_SLACK_U
-        result = walker(index).walk(rest, here, remaining, start_radius=radius)  # flown floats are plain points in ``rest``
+        result = walked(index, walker(index), rest, here, remaining, start_radius=radius)  # flown floats: plain in ``rest``
+
+
+def class_summary(classes) -> str:
+    """The floats' classes for the user (Chinese, move.FLOAT_CLASSES), "" without floats."""
+    from android import move
+    if not classes:
+        return ""
+    counts = "、".join(f"{label} {sum(1 for entry in classes if entry['class'] == kind)}"
+                      for kind, label in move.FLOAT_CLASSES.items())
+    return f"漂浮 {len(classes)} 次：{counts}。"
+
+
+CLASS_RECORD = "float_classes.json"  # per game account: account.record_path
+CLASS_RECORD_MAX = 500  # the newest flights kept
+
+
+def record_classes(root, key, route_id, classes, *, now=None) -> int:
+    """Append ``classes`` (one route walk's floats) to the game account ``key``'s local record in the data directory
+    ``root`` (config/android/accounts/<key>/float_classes.json; the newest CLASS_RECORD_MAX kept); how many were
+    written. Nothing is decided on it; a record that cannot be read is started again."""
+    import json
+    from datetime import datetime
+    from android.account import record_path
+    if not classes:
+        return 0
+    path = record_path(root, key, CLASS_RECORD)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        flights = list(data["flights"]) if data.get("account") == key else []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        flights = []
+    stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    flights += [{"time": stamp, "route": route_id, **entry} for entry in classes]
+    data = {"schema_version": 1, "scope": "android_game_account", "account": key, "flights": flights[-CLASS_RECORD_MAX:]}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    temporary.replace(path)
+    return len(classes)
 
 
 def report(route_walk) -> str:
-    """The resumes and a stuck stop's place for the user (Chinese), "" when neither."""
-    text = ""
+    """The floats' classes, the resumes and a stuck stop's place for the user (Chinese), "" when none."""
+    text = class_summary(getattr(route_walk, "float_classes", None))
     if route_walk.resumes:
         reasons = "；".join(f"{entry['reason']}（第 {entry['point']} 个点）" for entry in route_walk.resumes)
-        text = f"途中自动接着走了 {len(route_walk.resumes)} 次：{reasons}。"
+        text += f"途中自动接着走了 {len(route_walk.resumes)} 次：{reasons}。"
     stuck = getattr(route_walk, "stuck", None)
     if stuck:
         where = stuck["position"]

@@ -562,12 +562,26 @@ class Run:
         io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
                              "attempted": result.attempted, "confirmed": result.confirmed, "resumes": walked.resumes,
                              "refusal": walked.refusal, "transient": result.transient,
-                         "late_reasserts": walked.late_reasserts, "stuck": walked.stuck}, None)
+                         "late_reasserts": walked.late_reasserts, "stuck": walked.stuck,
+                         "float_classes": walked.float_classes}, None)
+        self._record_classes(route.id, walked.float_classes)
         refusal = f"（没有再接着走：{walked.refusal}）" if walked.refusal else ""
         # after the blocking write: a stop published meanwhile, or during the message's own write, shows nothing
         announce(self.rt, f"{number} 号路线：{result.message}{refusal}（最后一段发出 {result.attempted} 步，完成 "
                           f"{result.confirmed} 步）{route_resume.report(walked)}")
         return walked
+
+    def _record_classes(self, route_id, classes):
+        """The floats' classes into the account's local record (route_resume.record_classes); a failure is logged,
+        never a stop (nothing is decided on the record)."""
+        if not classes or self.binding is None:
+            return
+        from android import route_resume
+        from android.paths import DATA_ROOT
+        try:
+            route_resume.record_classes(DATA_ROOT, self.binding.key, route_id, classes)
+        except (OSError, ValueError) as error:
+            self.rt.log(f"float classes not recorded: {type(error).__name__}", detail=True)
 
     def read_after(self, result):
         """The card after a walk that ended on the open world (WALK_READ, or a transient stop the resume did not

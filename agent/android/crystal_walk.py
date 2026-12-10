@@ -133,7 +133,8 @@ def _run(rt, value, cap=None) -> bool:
     io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
                          "attempted": result.attempted, "confirmed": result.confirmed, "resumes": walked.resumes,
                          "refusal": walked.refusal, "transient": result.transient,
-                         "late_reasserts": walked.late_reasserts, "stuck": walked.stuck}, None)
+                         "late_reasserts": walked.late_reasserts, "stuck": walked.stuck,
+                         "float_classes": walked.float_classes}, None)
     if stopping(rt):
         return False
     captured = capture_after(rt, io)

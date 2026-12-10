@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
@@ -220,6 +221,76 @@ class WalkerClassTests(unittest.TestCase):
         walk, _io = walker(World((0, 0), yaw=0.0), kinds=["hud"] * 4 + [("other", "对话")])
         result = walk.walk([Goal(0, -30)], (0, 0), 120)
         self.assertEqual((result.outcome, result.transient), ("screen", ""))
+
+
+class FloatClassTests(unittest.TestCase):
+    """Item 3 (12-10): every landed float's class, in route numbering across resumes, in the report and in the
+    account's local record."""
+
+    class Classing(Walkers):
+        def __init__(self, results, classes):
+            super().__init__(results)
+            self.scripted = list(classes)
+
+        def walk(self, goals, hint, timeout, *, start_radius=None):
+            self.float_classes = self.scripted.pop(0)  # the walker's own (its goals' numbering)
+            return super().walk(goals, hint, timeout, start_radius=start_radius)
+
+    def entry(self, point, kind):
+        return {"point": point, "class": kind, "along_pct": 100.0, "hold": 2.5, "air_frames": 2, "last_air_s": 1.9}
+
+    def test_classes_across_resumes_in_route_numbering_and_the_report(self):
+        walkers = self.Classing([stop(goal=5, position=(0.1, -24.0), floated=(4,)), ARRIVED],
+                                [[self.entry(4, "normal")], [self.entry(0, "long")]])
+        clock.t = 0.0
+        walked = route_resume.walk(Io(), Reader([(0.1, -24.1)]), ROUTE, (0, 0), 900, start_radius=3.0,
+                                   map_id="starsea", clock=clock, walker_factory=walkers, numbered_from=10)
+        self.assertTrue(walked.ok)
+        resumed_at = walked.resumes[0]["point"] - 10
+        self.assertEqual([(e["point"], e["class"]) for e in walked.float_classes],
+                         [(14, "normal"), (10 + resumed_at, "long")])
+        text = route_resume.report(walked)
+        self.assertTrue(text.startswith("漂浮 2 次：正常 1、短 0、长 1。"), text)
+        self.assertIn("途中自动接着走了 1 次", text)
+        self.assertEqual(route_resume.class_summary([]), "")
+
+    def test_a_walker_without_classes_and_a_final_stop(self):
+        walked, _walkers, _io = run([stop(transient="", goal=2)], [])
+        self.assertEqual(walked.float_classes, [])
+        self.assertEqual(route_resume.report(walked), "")
+
+    def test_the_record_appends_per_account_and_keeps_the_newest(self):
+        import json
+        import tempfile
+        from datetime import datetime, timezone
+        from android.account import record_path
+        from android.account import KEY_HEX
+        key = "a" * KEY_HEX
+        when = datetime(2026, 12, 10, 16, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(route_resume.record_classes(root, key, "xinghai_crystal_1", [], now=when), 0)
+            path = record_path(root, key, route_resume.CLASS_RECORD)
+            self.assertFalse(path.exists())
+            route_resume.record_classes(root, key, "xinghai_crystal_1", [self.entry(7, "normal")], now=when)
+            route_resume.record_classes(root, key, "xinghai_crystal_2", [self.entry(12, "short")], now=when)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual((data["account"], data["scope"]), (key, "android_game_account"))
+            self.assertEqual([(f["route"], f["point"], f["class"]) for f in data["flights"]],
+                             [("xinghai_crystal_1", 7, "normal"), ("xinghai_crystal_2", 12, "short")])
+            with patch.object(route_resume, "CLASS_RECORD_MAX", 2):
+                route_resume.record_classes(root, key, "xinghai_crystal_3", [self.entry(1, "long")], now=when)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual([f["class"] for f in data["flights"]], ["short", "long"])
+            data["account"] = "b" * KEY_HEX  # another account's file in this place: started again, never mixed
+            path.write_text(json.dumps(data), encoding="utf-8")
+            route_resume.record_classes(root, key, "xinghai_crystal_3", [self.entry(2, "normal")], now=when)
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(([f["point"] for f in data["flights"]], data["account"]), ([2], key))
+            path.write_text("{broken", encoding="utf-8")
+            route_resume.record_classes(root, key, "xinghai_crystal_3", [self.entry(3, "normal")], now=when)
+            self.assertEqual([f["point"] for f in json.loads(path.read_text(encoding="utf-8"))["flights"]], [3])
+            with self.assertRaises(ValueError):
+                route_resume.record_classes(root, "../x", "xinghai_crystal_3", [self.entry(3, "normal")], now=when)
 
 
 class StuckReportTests(unittest.TestCase):

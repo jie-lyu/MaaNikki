@@ -784,6 +784,8 @@ class Walker:
         self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
         self._goal = None  # the goal index walked to (WalkResult.goal)
         self._flight = None  # the float in the air: WalkResult.flight when its landing is not recognised
+        self._air = None  # the landing loop's frames in the air {"frames", "last_s"} (float_class)
+        self.float_classes = []  # one entry per landed float of this walker (float_class)
         self._yaws = []  # (last lift, frame, yaw) of the last two minimap readings with a yaw (_camera_align)
         self._yaw_waits = {}  # (float goal, last lift) -> frames captured again for a yaw still turning
         self._nudges = {}  # float goal -> short steps taken off a spot where the yaw reads weak (WEAK_NUDGES)
@@ -1175,9 +1177,16 @@ class Walker:
         self._flight = None
         along, side = flight_offsets(here, world, (fix.x, fix.y))
         moved = _distance(here, (fix.x, fix.y))
-        record.update(moved=round(moved, 2), along=round(along, 2), side=round(side, 2), after=fix.log())
+        air = dict(self._air or {"frames": 0, "last_s": None})
+        kind = float_class(air["frames"], along, predicted)
+        self.float_classes.append({"point": index, "class": kind, "along_pct": round(100.0 * along / predicted, 1),
+                                   "hold": hold, "air_frames": air["frames"], "last_air_s": air["last_s"]})
+        record.update(moved=round(moved, 2), along=round(along, 2), side=round(side, 2), after=fix.log(),
+                      float_class=kind, air_frames=air["frames"], last_air_s=air["last_s"])
         self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2), "along": round(along, 2),
-                                        "side": round(side, 2), "after": fix.log(), "landed": True}, None))
+                                        "side": round(side, 2), "after": fix.log(), "landed": True,
+                                        "float_class": kind, "air_frames": air["frames"],
+                                        "last_air_s": air["last_s"]}, None))
         self._last_step = (here, hold, world, predicted)
         tolerance = max(FLOAT_ALONG_MIN_U, FLOAT_ALONG_FRACTION * predicted)
         numbers = {"predicted": round(predicted, 2), "along": round(along, 2), "side": round(side, 2),
@@ -1639,6 +1648,7 @@ class Walker:
             # capture and on the frame that would count as landed (Codex l36-r1 finding 1): a frame captured after it
             # never authorises the next step, whatever it shows.
             transition_since = other_since = self._lift_at
+            self._air = {"frames": 0, "last_s": None}
             landed_by = self._lift_at + FLOAT_LAND_WAIT_S
         while True:
             self._check_stop()
@@ -1649,6 +1659,9 @@ class Walker:
             if obs is None:
                 raise Halt(WalkResult("stopped", STOPPED))
             obs = joystick_wait(obs)
+            if landing and airborne(obs):  # counted for the flight's class (float_class), nothing decided on it
+                self._air["frames"] += 1
+                self._air["last_s"] = round(obs.at - self._lift_at, 3)
             if landing and obs.kind == TRANSITION and obs.reason == PICKUP_TEXT and obs.at < landed_by \
                     and not walk_hud.missing(obs.frame):
                 # landed under pickup notices (12-10 05:35 and 05:47, route 3: every HUD template there, the jump key's
@@ -3501,6 +3514,33 @@ HUD_WAIT_STOP = f"大世界的界面 {HUD_WAIT_S:.0f} 秒没有完整露出（�
 HUD_ROW_UNREAD = f"{HUD_HIDDEN}（右上角那一排的文字没有读到）"
 BLACK_FRAME = f"{HUD_HIDDEN}（画面全黑）"
 BLACK_MAX = 8  # a black frame: no pixel brighter than this (the two 15:05 captures: all 0)
+
+
+# A landed float's class (the orchestrator 12-10, item 3; walking lead 62's long-hold flights): "long" when the first
+# frame after the lift already shows the jump key's ground template (the float ended during the hold and the
+# character ran on), "short" when frames in the air were seen and the flight covered under SHORT_CLASS_FRACTION of
+# the model (the horizontal movement stopped early while the key still showed the air icon), else "normal". By
+# distance, not by time in the air (a flight downhill hangs longer). Counted per walk (Walker.float_classes), summed in
+# the route's report and kept per game account (route_resume.record_classes); nothing is decided on it.
+FLOAT_CLASSES = {"normal": "正常", "short": "短", "long": "长"}
+SHORT_CLASS_FRACTION = 0.92
+
+
+def float_class(air_frames, along, predicted) -> str:
+    """The class (FLOAT_CLASSES key) of a landed float: its frames in the air after the lift, the distance along its
+    line and the model's distance."""
+    if not air_frames:
+        return "long"
+    return "short" if along < SHORT_CLASS_FRACTION * predicted else "normal"
+
+
+def airborne(obs) -> bool:
+    """Whether a landing loop's frame shows the character in the air: the jump key's ground template missing on a
+    captured frame, or the gliding frame neither the duck nor a back arrow was recognised on (AIRBORNE_UNRECOGNISED)."""
+    from android import walk_hud
+    if obs.reason == AIRBORNE_UNRECOGNISED:
+        return True
+    return obs.kind in (*MOVE_KINDS, TRANSITION) and obs.frame is not None and "jump" in walk_hud.missing(obs.frame)
 
 
 def black_frame(frame) -> bool:
