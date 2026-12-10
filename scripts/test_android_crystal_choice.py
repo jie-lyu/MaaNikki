@@ -747,7 +747,7 @@ class CrystalWalkTests(unittest.TestCase):
             def walk(self, goals, hint, timeout, start_radius=None):
                 from android import move as _move
                 made[-1].update(goals=goals, hint=hint, timeout=timeout, start_radius=start_radius,
-                                cap=_move.FLOAT_MAX_HOLD_S)
+                                cap=_move.FLOAT_MAX_HOLD_S, arrival=getattr(self, "arrival_from", "unset"))
                 return WalkResult(outcome, "已到达" if outcome == "arrived" else "停下", (804.8, 1071.4))
 
         logs, shown = [], []
@@ -771,6 +771,7 @@ class CrystalWalkTests(unittest.TestCase):
         self.assertEqual(len(options["goals"]), 13)
         self.assertEqual(options["hint"], (834.33, 1019.07))
         self.assertEqual(options["start_radius"], 9)
+        self.assertIsNone(options["arrival"])  # from point 0: no point before it (move.STUCK_STALLS)
         self.assertIn("截图 4 张", shown[-1])
         self.assertFalse(self.run_walk("2:12", outcome="stopped")[0])
 
@@ -782,6 +783,11 @@ class CrystalWalkTests(unittest.TestCase):
         self.assertEqual(len(options["goals"]), 9)
         self.assertEqual(options["hint"], (805.5, 1072.5))
         self.assertEqual(options["start_radius"], cw.MID_START_RADIUS)
+        from navigation.models import load_route
+        from android.move import route_goals
+        from android.paths import RESOURCE_ROOT
+        twelve = route_goals(load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_2"))[12]
+        self.assertEqual(options["arrival"], twelve)  # the arrival segment of point 13 (move.STUCK_STALLS)
         self.assertIn("第 13–21 个点", shown[-1])
 
     def test_a_refused_cut_constructs_no_walker(self):

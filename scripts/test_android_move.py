@@ -135,7 +135,7 @@ class FakeIo:
 
     BELL_S = 4.0
 
-    def step(self, frame, angle, seconds, jump_at, *, not_after=None):
+    def step(self, frame, angle, seconds, jump_at, *, not_after=None, magnitude=1.0):
         assert frame is self.frames[-1], "a step must be decided on the frame just captured"
         assert not_after is not None and not_after <= self.started[frame.number] + move.MAX_DECISION_AGE_S + 1e-9
         self.not_afters.append(not_after)
@@ -146,11 +146,11 @@ class FakeIo:
         if isinstance(ok, BaseException):
             raise ok  # raised before contact-down: nothing sent
         self.steps.append({"frame": frame, "angle": angle, "seconds": seconds, "jump_at": jump_at,
-                           "position": self.world.position})
+                           "position": self.world.position, "magnitude": magnitude})
         self.world.before = self.world.position
         if ok and not self.world.blocked:
             heading = math.radians((self.world.yaw + angle - 270) % 360)
-            distance = move.expected_distance(seconds) * self.world.gain
+            distance = move.expected_distance(seconds) * self.world.gain * magnitude
             x, y = self.world.position
             self.world.position = (x + distance * math.sin(heading), y - distance * math.cos(heading))
         self.clock.t += seconds + self.OVERHEAD_S
@@ -3181,6 +3181,121 @@ class FloatNoTurnTests(unittest.TestCase):
         self.assertEqual([r["turn"] for r in records], [None, 90.0, 90.0])
         written = [r for kind, r in io.records if kind == "step"]
         self.assertTrue(all("turn" in r for r in written))
+
+
+class StuckTests(unittest.TestCase):
+    """Caught in the terrain at a take-off point (risk 529, the orchestrator 12-10 11:1x): after STUCK_STALLS of the
+    float point's own steps under the STALL threshold, one probe step back along the arrival segment, one jump in
+    place (the stick at STUCK_JUMP_MAGNITUDE the same way back), the probe once more, then the stop; moved at either
+    probe: the next gesture may turn at most STUCK_TURN_MAX_DEG from the probe; once per float point."""
+
+    TAKEOFF, POINT = Goal(0, 0, 1.25), Goal(0, -10, 1.25, jump=True, jump_mode="float")
+
+    @staticmethod
+    def near(angle, target):
+        return move.turn_angle(angle, target) < 45
+
+    def walk(self, moves, goals=None, start=(0, 0), arrival=None, prompts=None, state=None):
+        """``moves(k, angle, magnitude)``: whether the k-th joystick step (from 0) moves the character."""
+        world = World(start, yaw=0.0)
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        walk.arrival_from = arrival
+        walk._stuck.update(state or {})
+        sent = io.step
+
+        def step(frame, angle, seconds, jump_at, **kwargs):
+            world.blocked = not moves(len(io.steps), angle, kwargs.get("magnitude", 1.0))
+            try:
+                return sent(frame, angle, seconds, jump_at, **kwargs)
+            finally:
+                world.blocked = False
+        io.step = step
+        if prompts is not None:
+            io.prompts = lambda number: prompts(io)
+        result = walk.walk(goals or [self.TAKEOFF, self.POINT], start, 60)
+        records = [r for kind, r in io.records if kind == "step"]
+        aims = [("float" if r.get("float") else r.get("aim", "")) for r in records]
+        return result, io, records, aims
+
+    def test_constants(self):
+        self.assertEqual((move.STUCK_STALLS, move.STUCK_JUMP_MAGNITUDE, move.STUCK_TURN_MAX_DEG), (2, 0.05, 60.0))
+        self.assertGreater(move.STUCK_JUMP_S, move.JUMP_AT_S + 0.2)
+        self.assertEqual(move.STUCK_STOP, "角色卡在地形里，推摇杆位置不变")
+
+    def test_nothing_moves_probe_jump_probe_then_the_stop(self):
+        # arrived from the west (the route point before the take-off point): back = west (screen left, 180)
+        north = lambda k, angle, magnitude: not self.near(angle, 270) and not self.near(angle, 180)
+        result, io, records, aims = self.walk(north, goals=[Goal(-8, 0), self.TAKEOFF, self.POINT], start=(-8, 0))
+        self.assertEqual(result.outcome, "blocked", result.message)
+        self.assertTrue(result.message.startswith(move.STUCK_STOP), result.message)
+        self.assertEqual(aims[-5:], ["align", "align", "probe", "jump", "probe"])
+        self.assertEqual(io.floats, [])
+        probe, jump, again = io.steps[-3:]
+        for gesture in (probe, jump, again):
+            self.assertAlmostEqual(move.turn_angle(gesture["angle"], 180.0), 0.0, places=6)  # never forward/sideways
+        self.assertEqual((probe["magnitude"], probe["jump_at"], probe["seconds"]), (1.0, None, move.align_seconds()))
+        self.assertEqual((jump["magnitude"], jump["jump_at"], jump["seconds"]),
+                         (move.STUCK_JUMP_MAGNITUDE, move.JUMP_AT_S, move.STUCK_JUMP_S))
+        self.assertEqual(records[-2]["magnitude"], move.STUCK_JUMP_MAGNITUDE)
+        self.assertEqual(again["magnitude"], 1.0)
+        self.assertEqual(io.saved[-1][0], "android_move_blocked")
+        self.assertEqual(io.details[-1]["point"], 2)
+        # each step of the way out judged on a settled frame
+        for k in (-3, -2, -1):
+            lift = io.captured[io.steps[k]["frame"].number] + io.steps[k]["seconds"] + io.OVERHEAD_S
+            later = [f for f in io.frames if io.started[f.number] >= lift]
+            self.assertTrue(any(io.started[f.number] - lift >= move.SETTLE_S - 1e-9 for f in later))
+
+    def test_the_first_probe_moves_and_a_wide_turn_after_it_stops(self):
+        north = lambda k, angle, magnitude: not self.near(angle, 270)
+        result, io, records, aims = self.walk(north, goals=[Goal(-8, 0), self.TAKEOFF, self.POINT], start=(-8, 0))
+        self.assertEqual(result.outcome, "blocked", result.message)
+        self.assertTrue(result.message.startswith(move.STUCK_TURN_STOP), result.message)
+        self.assertEqual(aims[-3:], ["align", "align", "probe"])
+        self.assertEqual(io.floats, [])
+
+    def test_the_second_probe_after_the_jump_moves(self):
+        wests = []
+
+        def moves(k, angle, magnitude):
+            if self.near(angle, 180):
+                wests.append(k)
+                return len(wests) >= 3  # the probe and the jump stuck, the second probe moves
+            return not self.near(angle, 270)
+        result, io, records, aims = self.walk(moves, goals=[Goal(-8, 0), self.TAKEOFF, self.POINT], start=(-8, 0))
+        self.assertTrue(result.message.startswith(move.STUCK_TURN_STOP), result.message)
+        self.assertEqual(aims[-5:], ["align", "align", "probe", "jump", "probe"])
+
+    def test_a_probe_that_moves_within_60_degrees_of_the_float_floats(self):
+        # a walk starting at the take-off point (a cut or resumed walk): the arrival segment from arrival_from
+        moves = lambda k, angle, magnitude: k >= 2
+        result, io, records, aims = self.walk(moves, arrival=Goal(0.5, -6))
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(aims, ["align", "align", "probe", "float"])
+        self.assertAlmostEqual(records[2]["bearing"], round(move.bearing(0.5, -6), 1), places=1)
+
+    def test_no_arrival_segment_no_probe(self):
+        result, io, records, aims = self.walk(lambda k, angle, magnitude: False)
+        self.assertEqual(result.outcome, "blocked")
+        self.assertTrue(result.message.startswith(move.STUCK_STOP + "（不知道"), result.message)
+        self.assertEqual(aims, ["align", "align"])
+
+    def test_once_per_float_point(self):
+        result, io, records, aims = self.walk(lambda k, angle, magnitude: False, arrival=Goal(0.5, -6),
+                                              state={1: ["done", 0.0]})
+        self.assertEqual(aims, ["align", "align", "align"])
+        self.assertIn(f"连续 {move.STALL_STEPS} 步几乎没有移动", result.message)
+
+    def test_text_on_the_jump_key_stops_before_the_probe(self):
+        jx, jy = move.DEFAULT_LAYOUT.jump
+        extent = (jx - 10, jy - 10, jx + 10, jy + 10)
+        self.assertTrue(move.controls_clear(extent, jump=False))
+        self.assertFalse(move.controls_clear(extent, jump=True))
+        result, io, records, aims = self.walk(lambda k, angle, magnitude: False, arrival=Goal(0.5, -6),
+                                              prompts=lambda io: (extent,) if len(io.steps) >= 2 else ())
+        self.assertEqual(result.outcome, "screen", result.message)
+        self.assertEqual(aims, ["align", "align"])
+        self.assertEqual(len(io.steps), 2)
 
 
 class ReachTests(unittest.TestCase):

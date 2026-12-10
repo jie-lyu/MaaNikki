@@ -243,6 +243,26 @@ ALIGN_U = 0.6
 FLOAT_ADVANCE_MAX_U = 1.0
 FLOAT_ADVANCE_STEPS = 2
 ALIGN_STEP_S = (0.4, 0.5)
+# Caught in the terrain at a take-off point (risk 529; the orchestrator 12-10 11:1x, walking lead 61): on route 3 at
+# 11:02 (point 12, before the float 12 -> 13) and 09:33 (point 43) the character stopped moving on the sand dunes while
+# every stick gesture was device-confirmed; during the pushes the jump key showed its in-air icon (the float glyph, the
+# ability ring gone) and between them the plain HUD: the game took the input, the character stayed where it was (fell
+# back into a hollow or hung on a seam). At a float point, after STUCK_STALLS device-confirmed steps of its own
+# (alignment, take-off, advance, weak-yaw nudge) under the STALL threshold, judged on settled frames, no step of the
+# same kind goes again: the settled frame's controls are checked (_look's HUD rule, no text on the joystick or the jump
+# key), then one probe step (align_seconds) back along the segment the character arrived by (from the take-off point
+# towards the point before it: never forward, never sideways; take-off points sit at edges and water); not moved: one
+# jump in place (the joystick at STUCK_JUMP_MAGNITUDE pointing the same way back, STUCK_JUMP_S, the jump key at
+# JUMP_AT_S), then the same probe step once more; still not moved: the stop STUCK_STOP (final, outcome "blocked": the
+# task reads the card and teleports back to the hub, the report names the point and the position). Moved at either
+# point: the existing rules from the new position, but the next gesture towards the float point may not turn more than
+# STUCK_TURN_MAX_DEG from the probe's bearing (else a stop). Once per float point.
+STUCK_STALLS = 2
+STUCK_JUMP_MAGNITUDE = 0.05
+STUCK_JUMP_S = 0.6  # the walker's hop needs JUMP_AT_S + 0.2 < the hold
+STUCK_TURN_MAX_DEG = 60.0
+STUCK_STOP = "角色卡在地形里，推摇杆位置不变"
+STUCK_TURN_STOP = "往回试探时走得动（前面被挡住了），但接着要转的角度太大"
 FLOAT_LAND_STOP = (f"漂浮跳之后 {FLOAT_LAND_WAIT_S:.1f} 秒没有认出落地（跳跃键没有回来，或大世界的界面没有完整露出），"
                    "已停止所有输入")
 # A float goes screen-up (the orchestrator's decision 1 of 2026-12-07 22:4x, after walking lead 40's minimap crops:
@@ -672,6 +692,11 @@ class Walker:
         self._yaw_waits = {}  # (float goal, last lift) -> frames captured again for a yaw still turning
         self._nudges = {}  # float goal -> short steps taken off a spot where the yaw reads weak (WEAK_NUDGES)
         self._push_yaw = None  # (its lift, yaw, usable) of the last walking step: the yaw a nudge may carry
+        self._stuck = {}  # float goal -> [state, probe bearing] of the way out of the terrain (STUCK_STALLS)
+        self._float_stalls = {}  # float goal -> its own steps under the STALL threshold in a row (STUCK_STALLS)
+        # the route point before goals[0] (a cut or resumed walk): the segment the take-off point goals[0] was reached
+        # by, for the probe step back (STUCK_STALLS); set by the caller before walk()
+        self.arrival_from = None
 
     # -- entry --
 
@@ -779,7 +804,10 @@ class Walker:
                 continue
             heading_misses = 0
             aim = None  # before a float: (kind, bearing, seconds) of the normal step it needs first (_float_aim)
-            if floating:
+            stuck = self._stuck_aim(index) if floating else None  # the way out of the terrain (STUCK_STALLS)
+            if stuck is not None:
+                aim = stuck
+            elif floating:
                 aim = self._float_aim(goals[index - 1], goal, here, index)
             if floating and aim is None:
                 turned = self._camera_align(index, goal, obs, fix, heading, goals[index - 1])
@@ -788,6 +816,8 @@ class Walker:
                 elif turned is not None:  # a camera drag went out (or its decision aged out): decided again after it
                     obs, fix = turned
                     continue
+            if floating and stuck is None and self._stuck.get(index, [None])[0] == "freed":
+                self._stuck_turn(index, goal, here, aim, obs)
             if floating and aim is None:
                 landed = self._float(index, goal, obs, fix, here, remaining, heading, start_radius, goals[0])
                 if landed is PIPS_WAIT:  # as a jumping step's pips wait below: nothing sent, captured again
@@ -833,6 +863,8 @@ class Walker:
                 jump_at = JUMP_AT_S
             if unstuck:
                 jump_at = JUMP_AT_S
+            if stuck is not None and stuck[0] == "jump":  # the jump in place (STUCK_JUMP_MAGNITUDE)
+                jump_at = JUMP_AT_S
             if not self._gestured:  # the fix that authorises the first gesture, whichever frame it came from
                 self._check_start(obs, fix, goals[0], start_radius)
             # The deadline bounds the step itself: it ends DEADLINE_MARGIN_S before it, or is not made.
@@ -840,7 +872,8 @@ class Walker:
             seconds = min(seconds, self.deadline - self.clock() - DEADLINE_MARGIN_S)
             if seconds < MIN_STEP_S:
                 self._fail("timeout", "移动超时（剩下的时间不够走一步），没有到达目标位置，已停止", obs)
-            if jump_at is not None and not ((unstuck or expected_distance(seconds) >= remaining - goal.radius)
+            if jump_at is not None and not ((unstuck or stuck is not None
+                                             or expected_distance(seconds) >= remaining - goal.radius)
                                             and seconds > JUMP_AT_S + 0.2):
                 jump_at = None  # the shortened step no longer reaches the jump point (or fits the hop)
                 unstuck = False
@@ -859,7 +892,7 @@ class Walker:
                 obs, fix = self._refix(self._look(), fix)
                 continue
             pip_waits = 0
-            self._check_controls(obs, jump=jump_at is not None)
+            self._check_controls(obs, jump=jump_at is not None or stuck is not None)
             if self._step_heading(obs, fix) != own:  # the yaw read is still this frame's own reading
                 self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
             self._check_stop()
@@ -872,6 +905,8 @@ class Walker:
                       "old": obs.shadow}
             if aim is not None:
                 record["aim"] = aim[0]
+            if stuck is not None and stuck[0] == "jump":
+                record["magnitude"] = STUCK_JUMP_MAGNITUDE
             if heading != own:
                 record["read"] = round(own, 1)  # the weak reading the carried yaw stood in for
             if unstuck:
@@ -886,7 +921,9 @@ class Walker:
             if obs.prompts:
                 record["prompts"] = [list(extent) for extent in obs.prompts]
             try:  # the frame's expiry travels to the last check before contact-down (Runtime._dispatch_touch)
-                sent = self.io.step(obs.frame, angle, seconds, jump_at, not_after=self._not_after(obs, seconds))
+                extra = {"magnitude": STUCK_JUMP_MAGNITUDE} if stuck is not None and stuck[0] == "jump" else {}
+                sent = self.io.step(obs.frame, angle, seconds, jump_at, not_after=self._not_after(obs, seconds),
+                                    **extra)
             except DecisionExpired:
                 stale = self._stale(stale, self.clock() - obs.at, obs)
                 obs, fix = self._refix(self._look(), fix)
@@ -913,6 +950,22 @@ class Walker:
                                             "settled": self._settled(obs)}, None))
             record.update(moved=round(moved, 2), after=fix.log())
             left = _distance((fix.x, fix.y), (goal.x, goal.y))  # to the point after the step
+            threshold = max(STALL_MIN_U, STALL_FRACTION * expected_distance(seconds))
+            if stuck is not None:  # a step of the way out: judged on a settled frame, not counted as an approach
+                obs, fix, moved = self._judged(obs, fix, origin, record, moved)
+                self._stuck_after(index, stuck, moved, origin, obs, fix)
+                stalls, previous, self._carry = 0, origin, 0.0
+                continue
+            if floating and aim is not None and index not in self._stuck:
+                count = self._float_stalls[index] = self._float_stalls.get(index, 0) + 1 if moved < threshold else 0
+                if count >= STUCK_STALLS:
+                    obs, fix, moved = self._judged(obs, fix, origin, record, moved)
+                    if moved < threshold:
+                        self._stuck_begin(index, goals, obs, fix)
+                        stalls, previous, self._carry = 0, origin, 0.0
+                        since_best += 1
+                        continue
+                    self._float_stalls[index] = 0
             if unstuck:  # upstream: one blocked step still counted when the jump step barely moved
                 self._unstuck[index] = self._unstuck.get(index, 0) + 1
                 blocked = 1 if moved < UNSTUCK_MOVED_U else 0
@@ -1190,6 +1243,85 @@ class Walker:
             return back
         self._detail(f"float: {why}: an alignment step first")
         return "align", world, seconds
+
+    def _judged(self, obs, fix, origin, record, moved):
+        """The last step's displacement judged on a settled frame (as the STALL stop judges it)."""
+        if self._settled(obs):
+            return obs, fix, moved
+        obs, fix = self._settle(obs, fix)
+        moved = _distance(origin, (fix.x, fix.y))
+        self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2), "after": fix.log(),
+                                        "settled": True}, None))
+        record.update(moved=round(moved, 2), after=fix.log())
+        return obs, fix, moved
+
+    def _arrival_back(self, goals, index):
+        """The bearing back along the segment the take-off point goals[index - 1] was reached by (from it towards the
+        point before it: goals[index - 2], or arrival_from for a walk that starts at the take-off point), or None."""
+        if index < 1:
+            return None
+        takeoff = goals[index - 1]
+        before = goals[index - 2] if index >= 2 else self.arrival_from
+        if before is None or _distance((before.x, before.y), (takeoff.x, takeoff.y)) < 0.1:
+            return None
+        return bearing(before.x - takeoff.x, before.y - takeoff.y)
+
+    def _stuck_begin(self, index, goals, obs, fix):
+        """STUCK_STALLS steps of float point ``index``'s own stalled (settled ``obs``): the probe step back queued
+        (_stuck_aim; each step of the way out is decided on a frame _look accepted as the HUD, with the joystick and
+        the jump key clear: _check_controls); no arrival segment known: the stop."""
+        back = self._arrival_back(goals, index)
+        details = {"point": index, "fix": fix.log()}
+        if back is None:
+            self._fail("blocked", f"{STUCK_STOP}（不知道到起跳点的来路，没有往回试探），已停止", obs, details=details)
+        self._stuck[index] = ["probe1", back]
+        self._detail(f"stuck before float point {index}: {STUCK_STALLS} of its steps did not move; a probe step back "
+                     f"along the arrival segment ({back:.1f}) first")
+
+    def _stuck_aim(self, index):
+        """The next gesture of the way out for float point ``index``: ("probe", bearing, seconds), ("jump", bearing,
+        seconds) or None."""
+        state = self._stuck.get(index)
+        if state is None or state[0] not in ("probe1", "jump", "probe2"):
+            return None
+        if state[0] == "jump":
+            return "jump", state[1], STUCK_JUMP_S
+        return "probe", state[1], align_seconds()
+
+    def _stuck_after(self, index, stuck, moved, origin, obs, fix):
+        """The way out after one of its gestures (``moved``: judged on settled ``obs``): moved -> "freed"; a probe
+        that did not move -> the jump; the jump -> the second probe; the second probe not moved -> the stop."""
+        state = self._stuck[index]
+        threshold = max(STALL_MIN_U, STALL_FRACTION * expected_distance(stuck[2]))
+        went = moved >= threshold
+        if stuck[0] == "jump":
+            self._detail(f"stuck: the jump in place (stick {STUCK_JUMP_MAGNITUDE:g} towards {stuck[1]:.1f}) moved "
+                         f"{moved:.2f} u; the probe step back once more")
+            state[0] = "probe2"
+            return
+        if went:
+            self._detail(f"stuck: the probe step back moved {moved:.2f} u: something ahead; decided from here")
+            state[0] = "freed"
+            return
+        if state[0] == "probe1":
+            self._detail(f"stuck: the probe step back moved {moved:.2f} u: one jump in place")
+            state[0] = "jump"
+            return
+        state[0] = "stopped"
+        self._fail("blocked", f"{STUCK_STOP}（往回试探 2 次、原地跳 1 次都没有移动），已停止", obs,
+                   details={"point": index, "fix": fix.log(), "origin": [round(v, 2) for v in origin]})
+
+    def _stuck_turn(self, index, goal, here, aim, obs):
+        """After a probe step that moved: the next gesture towards float point ``index`` (``aim``, or the float
+        itself) may turn at most STUCK_TURN_MAX_DEG from the probe's bearing, else the stop."""
+        state = self._stuck[index]
+        world = aim[1] if aim is not None else bearing(goal.x - here[0], goal.y - here[1])
+        turn = turn_angle(state[1], world)
+        if turn > STUCK_TURN_MAX_DEG:
+            state[0] = "stopped"
+            self._fail("blocked", f"{STUCK_TURN_STOP}（{turn:.0f} 度，超过 {STUCK_TURN_MAX_DEG:.0f} 度），已停止", obs,
+                       details={"point": index, "turn": round(turn, 1), "position": [round(v, 2) for v in here]})
+        state[0] = "done"
 
     def _float_lead(self, here, world):
         """None when the last gesture leads into a float along ``world`` without a turn: a step (or a float) whose
@@ -3799,10 +3931,12 @@ class RuntimeIo:
         return at, captured, frame, self.rt._frame_still_valid(frame), \
             touch is not None and getattr(touch, "state", None) == "none"
 
-    def step(self, frame, angle, seconds, jump_at, *, not_after) -> bool:
+    def step(self, frame, angle, seconds, jump_at, *, not_after, magnitude=1.0) -> bool:
+        """One joystick step: full deflection with the direction's over-travel, or (``magnitude`` < 1: the jump in
+        place of STUCK_STALLS) that fraction of the ring without it."""
         from android import gesture
-        return bool(gesture.joystick_step(self.rt, frame, angle, 1.0, seconds, jump_at, not_after=not_after,
-                                          reach=joystick_reach(angle)))
+        return bool(gesture.joystick_step(self.rt, frame, angle, magnitude, seconds, jump_at, not_after=not_after,
+                                          reach=joystick_reach(angle) if magnitude == 1.0 else 1.0))
 
     def bell(self, frame, *, not_after) -> bool:
         from android import gesture

@@ -118,6 +118,7 @@ def _run(rt, value, cap=None) -> bool:
     say(rt, f"结晶路线分段走（开发用）：{number} 号路线第 {first_index}–{last} 个点，走完只截图；不按铃、不开地图、不传送。")
     from android import route_resume
     from android.minimap import MinimapReader
+    from android.move import route_goals
     from android.walk_probe import DiagnosticIo
     folder = android_output_dir("android_route", datetime.now().strftime("%Y%m%d-%H%M%S"))
     io = DiagnosticIo(rt, folder)
@@ -126,12 +127,13 @@ def _run(rt, value, cap=None) -> bool:
     io.record("start", {"route": route.id, "first": first_index, "last": last, "points": len(goals),
                         "start_radius": start_radius, "timeout": route.timeout}, None)
     walked = route_resume.walk(io, MinimapReader(route.map_id), goals, (first.x, first.y), route.timeout,
-                               start_radius=start_radius, map_id=route.map_id, numbered_from=first_index)
+                               start_radius=start_radius, map_id=route.map_id, numbered_from=first_index,
+                               before=route_goals(route)[first_index - 1] if first_index else None)
     result = walked.result
     io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
                          "attempted": result.attempted, "confirmed": result.confirmed, "resumes": walked.resumes,
                          "refusal": walked.refusal, "transient": result.transient,
-                         "late_reasserts": walked.late_reasserts}, None)
+                         "late_reasserts": walked.late_reasserts, "stuck": walked.stuck}, None)
     if stopping(rt):
         return False
     captured = capture_after(rt, io)

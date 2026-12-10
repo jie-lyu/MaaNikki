@@ -562,7 +562,7 @@ class Run:
         io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
                              "attempted": result.attempted, "confirmed": result.confirmed, "resumes": walked.resumes,
                              "refusal": walked.refusal, "transient": result.transient,
-                         "late_reasserts": walked.late_reasserts}, None)
+                         "late_reasserts": walked.late_reasserts, "stuck": walked.stuck}, None)
         refusal = f"（没有再接着走：{walked.refusal}）" if walked.refusal else ""
         # after the blocking write: a stop published meanwhile, or during the message's own write, shows nothing
         announce(self.rt, f"{number} 号路线：{result.message}{refusal}（最后一段发出 {result.attempted} 步，完成 "

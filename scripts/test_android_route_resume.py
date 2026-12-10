@@ -222,5 +222,42 @@ class WalkerClassTests(unittest.TestCase):
         self.assertEqual((result.outcome, result.transient), ("screen", ""))
 
 
+class StuckReportTests(unittest.TestCase):
+    """A stuck stop at a take-off point (move.STUCK_STALLS, risk 529): final, its place in the report, and the
+    arrival segment handed to every walker (the route point before its first goal)."""
+
+    class Recording(Walkers):
+        def walk(self, goals, hint, timeout, *, start_radius=None):
+            self.arrivals = getattr(self, "arrivals", []) + [getattr(self, "arrival_from", "unset")]
+            return super().walk(goals, hint, timeout, start_radius=start_radius)
+
+    def test_the_stuck_stop_is_final_and_reported_with_its_place(self):
+        stuck = WalkResult("blocked", f"{move.STUCK_STOP}（往回试探 2 次、原地跳 1 次都没有移动），已停止。",
+                           position=(0.4, -9.1), goal=4)
+        walked, walkers, io = run([stuck], [], numbered_from=10)
+        self.assertEqual((walked.resumes, len(walkers.calls)), ([], 1))
+        self.assertEqual(walked.stuck, {"point": 13, "position": (0.4, -9.1)})
+        self.assertEqual(route_resume.report(walked), "卡住的地方：第 13 个点（漂浮的起跳点）附近，坐标 (0.4, -9.1)。")
+        turned = WalkResult("blocked", f"{move.STUCK_TURN_STOP}（120 度，超过 60 度），已停止。", position=None, goal=4)
+        walked, walkers, io = run([turned], [])
+        self.assertEqual(walked.stuck, {"point": 3, "position": None})
+        self.assertEqual(route_resume.report(walked), "卡住的地方：第 3 个点（漂浮的起跳点）附近。")
+        other = WalkResult("blocked", "连续 3 步几乎没有移动（可能被挡住了），已停止。", position=(0, -9), goal=4)
+        walked, walkers, io = run([other], [])
+        self.assertIsNone(walked.stuck)
+        self.assertEqual(route_resume.report(walked), "")
+
+    def test_every_walker_gets_the_point_before_its_first_goal(self):
+        walkers = self.Recording([stop(goal=2, position=(0.2, -4.0)), ARRIVED])
+        clock.t = 0.0
+        before = Goal(0, 3)
+        route_resume.walk(Io(), Reader([(0.3, -4.1)]), ROUTE, (0, 0), 900, start_radius=3.0, map_id="starsea",
+                          clock=clock, walker_factory=walkers, before=before)
+        self.assertEqual(walkers.arrivals, [before, ROUTE[1]])  # resumed from point 2: arrived from point 1
+        walkers = self.Recording([ARRIVED])
+        route_resume.walk(Io(), Reader([]), ROUTE, (0, 0), 900, clock=clock, walker_factory=walkers)
+        self.assertEqual(walkers.arrivals, [None])
+
+
 if __name__ == "__main__":
     unittest.main()

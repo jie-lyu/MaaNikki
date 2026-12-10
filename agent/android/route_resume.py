@@ -42,6 +42,7 @@ class RouteWalk:
     resumes: list = field(default_factory=list)  # {"reason", "class", "message", "at", "point"}
     refusal: str = ""  # why the last transient stop was not resumed ("" when none)
     late_reasserts: list = field(default_factory=list)  # gesture.LATE_REASSERTS entries of this route's walks
+    stuck: dict | None = None  # {"point", "position"}: the take-off point a stuck stop came at (move.STUCK_STALLS)
 
     @property
     def ok(self) -> bool:
@@ -117,21 +118,30 @@ def clean_fix(io, reader, hint, *, clock=time.monotonic):
 
 
 def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, allow_float=True,
-         clock=time.monotonic, walker_factory=None, log=None, numbered_from=0) -> RouteWalk:
+         clock=time.monotonic, walker_factory=None, log=None, numbered_from=0, before=None) -> RouteWalk:
     """Walk ``goals`` from ``hint`` within ``timeout`` seconds, resuming after transient stops (the module's
     docstring). ``numbered_from``: the route's number of ``goals[0]`` (a cut route), for the logs and the report. The walkers are ``move.Walker(io, reader, allow_jump=True,
-    allow_float=allow_float, map_id=map_id)`` unless ``walker_factory`` builds them."""
+    allow_float=allow_float, map_id=map_id)`` unless ``walker_factory`` builds them. ``before``: the route point before
+    ``goals[0]`` (a cut route), the arrival segment of a take-off point at goals[0] (move.STUCK_STALLS)."""
     from android import gesture, move
     log = log or (lambda text: io.log(text))
     deadline = clock() + timeout
     seen = len(gesture.LATE_REASSERTS)
 
     def done(result, resumes, refusal=""):
-        return RouteWalk(result, resumes, refusal, [dict(entry) for entry in gesture.LATE_REASSERTS[seen:]])
+        stuck = None
+        if str(result.message).startswith((move.STUCK_STOP, move.STUCK_TURN_STOP)) and result.goal is not None:
+            stuck = {"point": numbered_from + offset + result.goal - 1, "position": result.position}
+        return RouteWalk(result, resumes, refusal, [dict(entry) for entry in gesture.LATE_REASSERTS[seen:]], stuck)
+
+    def walker(start_index):
+        made = make()
+        made.arrival_from = goals[start_index - 1] if start_index > 0 else before
+        return made
     make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
                                                   map_id=map_id))
     offset, floated, resumes = 0, set(), []
-    result = make().walk(goals, hint, timeout, start_radius=start_radius)
+    result = walker(0).walk(goals, hint, timeout, start_radius=start_radius)
     while True:
         floated |= {offset + index for index in result.floated}
         if result.ok or not result.transient or result.outcome == "stopped" or io.stopped():
@@ -163,12 +173,18 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         log(f"第 {len(resumes)} 次接着走（{reason}）：从第 {numbered_from + index} 个点继续。")
         offset = index
         radius = math.dist(here, (rest[0].x, rest[0].y)) + RESUME_START_SLACK_U
-        result = make().walk(rest, here, remaining, start_radius=radius)  # flown floats are plain points in ``rest``
+        result = walker(index).walk(rest, here, remaining, start_radius=radius)  # flown floats are plain points in ``rest``
 
 
 def report(route_walk) -> str:
-    """The resumes for the user (Chinese), "" when none."""
-    if not route_walk.resumes:
-        return ""
-    reasons = "；".join(f"{entry['reason']}（第 {entry['point']} 个点）" for entry in route_walk.resumes)
-    return f"途中自动接着走了 {len(route_walk.resumes)} 次：{reasons}。"
+    """The resumes and a stuck stop's place for the user (Chinese), "" when neither."""
+    text = ""
+    if route_walk.resumes:
+        reasons = "；".join(f"{entry['reason']}（第 {entry['point']} 个点）" for entry in route_walk.resumes)
+        text = f"途中自动接着走了 {len(route_walk.resumes)} 次：{reasons}。"
+    stuck = getattr(route_walk, "stuck", None)
+    if stuck:
+        where = stuck["position"]
+        place = f"，坐标 ({where[0]:.1f}, {where[1]:.1f})" if where else ""
+        text += f"卡住的地方：第 {stuck['point']} 个点（漂浮的起跳点）附近{place}。"
+    return text
