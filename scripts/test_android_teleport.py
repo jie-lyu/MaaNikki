@@ -1609,6 +1609,32 @@ class TeleportFlowTests(unittest.TestCase):
                 self.assertFalse(teleport.prompt_clear(obs((text, box)), *disc))
         self.assertFalse(teleport.prompt_clear(obs(("#", [224, 63, 13, 13]), ("确定", [230, 120, 40, 24])), *disc))
 
+    def test_the_day_night_sun_does_not_refuse_the_minimap_tap(self):
+        # 12-10 09:12 at the hub: 「O」 [50,157,19,21] on the day/night widget refused the minimap tap (walking lead 56)
+        disc = teleport.minimap_disc()
+
+        def obs(*world):
+            return move.Observation(None, "hud", 0.0, world=tuple(world))
+        self.assertTrue(teleport.prompt_clear(obs(("O", [50, 157, 19, 21])), *disc))
+        self.assertFalse(teleport.prompt_clear(obs(("交互", [50, 157, 30, 21])), *disc))
+        self.assertFalse(teleport.prompt_clear(obs(("O", [50, 157, 19, 21]), ("确定", [230, 120, 40, 24])), *disc))
+
+    def test_a_marker_on_the_minimap_does_not_refuse_the_minimap_tap(self):
+        # 12-10 09:22 at route 3's end: 「T」 [165,41,12,7] on the icon at the disc's top (walking lead 56)
+        disc = teleport.minimap_disc()
+
+        def obs(*world):
+            return move.Observation(None, "hud", 0.0, world=tuple(world))
+        self.assertTrue(teleport.prompt_clear(obs(("T", [165, 41, 12, 7])), *disc))
+        self.assertTrue(teleport.prompt_clear(obs(("A1", [150, 100, 16, 14])), *disc))
+        for text, box in (("交", [165, 41, 12, 7]), ("T!", [165, 41, 12, 7]), ("TTT", [165, 41, 12, 7]),
+                          ("T", [165, 41, 24, 7]), ("T", [165, 41, 12, 24]), ("T", [165, 20, 12, 7]),
+                          ("T", [228, 80, 12, 7]), ("#", [180, 90, 13, 13])):
+            with self.subTest(text=text, box=box):  # CJK, punctuation, too long or large, crossing the inset rim
+                self.assertFalse(teleport.prompt_clear(obs((text, box)), *disc))
+        self.assertFalse(teleport.prompt_clear(obs(("T", [165, 41, 12, 7])), (171, 45), 20))  # another control
+        self.assertFalse(teleport.prompt_clear(obs(("T", [165, 41, 12, 7]), ("确定", [230, 120, 40, 24])), *disc))
+
     def test_proposal_the_map_flow_ignores_the_bar_the_bell_does_not(self):
         # adopted 12-07: the record, the linkage, the name-only acceptance and the ledger gate joystick gestures and
         # the bell only: nothing tracked, another name than the record's, a near far bar: the tap and the teleport

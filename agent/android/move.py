@@ -162,6 +162,12 @@ UNSTUCK_JUMPS = 2
 UNSTUCK_MIN_S = 0.6
 UNSTUCK_MAX_S = 1.05
 UNSTUCK_MOVED_U = 0.8
+# A plain intermediate point (no jump, no action, not the route's last) counts as passed when a step stalled (moved
+# under the STALL threshold) within its radius + NEAR_PASS_U: inside that margin no step counts as blocked
+# (BLOCKED_MARGIN_U, upstream's), so the unstuck jump never comes and STALL_STEPS would stop the walk. Device 12-10
+# 09:33 (walking lead 56, route 3): three 0.508 s pushes against a rock ledge on the dunes, each 0.00 u, 1.287 u from
+# point 43 (radius 1.25), then the stop.
+NEAR_PASS_U = BLOCKED_MARGIN_U
 HEADING_MISSES = 2
 BLANK_RETRIES = 1  # a capture that returned no image is tried again once; every returned image is judged
 NARRATION_MAX_S = 20.0
@@ -878,6 +884,13 @@ class Walker:
                     blocked += 1
                 stalls = stalls + 1 if moved < max(STALL_MIN_U, STALL_FRACTION * expected_distance(seconds)) else 0
             since_best += 1
+            if stalls and near_pass(goal, left, last=index == len(goals) - 1):
+                # stalled just outside a plain intermediate point (NEAR_PASS_U): passed; the next point is walked to
+                self._detail(f"passed point {index}: the step stalled {left:.2f} u from it (radius {goal.radius:g})")
+                self._carry = 0.0 if self._settled(obs) else max(0.0, PLAUSIBLE_FACTOR * expected_distance(seconds)
+                                                                 - moved)
+                index, best, since_best, stalls, previous = index + 1, math.inf, 0, 0, origin
+                continue
             if stalls >= STALL_STEPS:
                 if not self._settled(obs):  # judge "blocked" on a settled frame only
                     obs, fix = self._settle(obs, fix)
@@ -1950,13 +1963,16 @@ HUD_ICONS = {"jump": ((925, 478, 1005, 597), (893, 481, 937, 525)), "bell": ((58
              # inside the joystick's over-travel clearance (walking lead 39, 149 unmasked pre-flight frames of
              # leads 31-38): the bottom-left strip with the UID row and the ping readout (read as G, Hms, the UID),
              # and the red notification badge above it (read as Q)
-             "corner": ((0, 688, 300, 720),), "badge": ((36, 615, 90, 690),)}
+             "corner": ((0, 688, 300, 720),), "badge": ((36, 615, 90, 690),),
+             # the day/night widget left of the minimap: its sun read as 「O」 [50,157,69,178] at the hub, which refused
+             # the minimap tap (12-10 09:12, walking lead 56; the disc spans about x 37-80, y 145-188)
+             "daynight": ((36, 144, 84, 192),)}
 ICON_NOISE_MAX_CJK = 1
 # The corner's and the badge's readings were only ever Latin letters and digits (G, Hms, Q, the UID row): there a
 # reading counts as the HUD's only when it is nothing else (ICON_LATIN, no CJK character, no punctuation but the UID
 # row's colon), so a dropped CJK glyph a dialogue, a prompt or a notice puts in that corner (a 「跳」, 「继续」's piece)
-# still stops (walking lead 40).
-ICON_LATIN_ONLY = ("corner", "badge")
+# still stops (walking lead 40). The day/night widget's likewise (its sun reads 「O」; walking lead 56).
+ICON_LATIN_ONLY = ("corner", "badge", "daynight")
 ICON_LATIN = re.compile(r"[0-9A-Za-z:：]+")
 
 # ---- the joystick's reach ----
@@ -2018,6 +2034,11 @@ def joystick_reach(angle_deg, layout=DEFAULT_LAYOUT) -> float:
 
 def _within(extent, area) -> bool:
     return area[0] <= extent[0] and area[1] <= extent[1] and extent[2] <= area[2] and extent[3] <= area[3]
+
+
+def near_pass(goal, left, *, last) -> bool:
+    """A stalled step ``left`` u from ``goal`` passes it (NEAR_PASS_U): a plain intermediate point only."""
+    return not last and not goal.action and not goal.jump and left <= goal.radius + NEAR_PASS_U
 
 
 def in_hearts_slot(extent) -> bool:

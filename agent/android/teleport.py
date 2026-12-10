@@ -709,6 +709,26 @@ def rim_pointer(extent, text, centre, radius) -> bool:
     return RIM_POINTER_BAND[0] <= offset <= RIM_POINTER_BAND[1]
 
 
+# A marker drawn on the minimap itself (walking lead 56): 12-10 09:22 at route 3's end the icon at the disc's top read
+# 「T」 [165,41,177,48] (67 px from the centre) and refused the card read's minimap tap. For the minimap tap alone,
+# world text of one or two Latin letters or digits, at most MINIMAP_ICON_PX on each side, lying wholly inside the disc
+# MINIMAP_ICON_INSET px within its rim is the minimap's own drawing; CJK text there (a prompt's or a dialogue's) refuses.
+MINIMAP_ICON_PX = 20
+MINIMAP_ICON_INSET = 4
+MINIMAP_ICON_TEXT = re.compile(r"[0-9A-Za-z]{1,2}")
+
+
+def minimap_icon(extent, text, centre, radius) -> bool:
+    """``extent`` (x0, y0, x1, y1) reading ``text`` is a marker drawn on the minimap (see MINIMAP_ICON_PX)."""
+    if not MINIMAP_ICON_TEXT.fullmatch(text or "") or (tuple(centre), radius) != minimap_disc():
+        return False
+    x0, y0, x1, y1 = extent
+    if x1 - x0 > MINIMAP_ICON_PX or y1 - y0 > MINIMAP_ICON_PX:
+        return False
+    return all(math.hypot(x - centre[0], y - centre[1]) <= radius - MINIMAP_ICON_INSET
+               for x in (x0, x1) for y in (y0, y1))
+
+
 def prompt_clear(obs, centre, radius, *, contact=None) -> bool:
     """No interaction prompt of a "hud_prompt" frame and no world text the screen rule let through (move.classify's
     Verdict.world: counted rows beyond the HUD regions, which the old rule stopped on anywhere) within
@@ -727,7 +747,8 @@ def prompt_blockers(obs, centre, radius, *, contact=None) -> list:
     world = tuple((extent, text) for extent, text in (((b[0], b[1], b[0] + b[2], b[1] + b[3]), t)
                                                       for t, b in getattr(obs, "world", ()) or ())
                   if not icon_reading(extent, text)  # the bell's own 「Q」 (Codex p7-float-u4-r1 finding 6)
-                  and not rim_pointer(extent, text, centre, radius))  # the quest's pointer on the minimap's rim
+                  and not rim_pointer(extent, text, centre, radius)  # the quest's pointer on the minimap's rim
+                  and not minimap_icon(extent, text, centre, radius))  # a marker on the minimap itself
     found = [(kind, tuple(extent), re.sub(r"[0-9]", "#", text)) for kind, extent, text in
              (*(("prompt", e, "") for e in obs.prompts), *(("label", e, "") for e in getattr(obs, "world_labels", ())),
               *(("world", e, t) for e, t in world)) if not clear_of(extent, centre, radius)]

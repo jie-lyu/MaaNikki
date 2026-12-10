@@ -1616,6 +1616,15 @@ class PickupStackRowTests(unittest.TestCase):
         self.assertTrue(move.icon_reading((1026, 550, 1137, 653), "茶"))
         self.assertFalse(move.icon_reading((1026, 550, 1137, 653), "冲刺键"))
 
+    def test_the_day_night_widget_s_sun_is_an_icon(self):
+        # 12-10 09:12 at the hub: the sun left of the minimap read 「O」 [50,157,69,178] (walking lead 56)
+        self.assertTrue(move.icon_reading((50, 157, 69, 178), "O"))
+        self.assertTrue(move.icon_reading((40, 150, 80, 188), "Q0"))
+        for extent, text in (((50, 157, 69, 178), "交"), ((50, 157, 69, 178), "O!"), ((50, 157, 90, 178), "O"),
+                             ((30, 157, 69, 178), "O"), ((50, 140, 69, 178), "O"), ((50, 157, 69, 196), "O")):
+            with self.subTest(extent=extent, text=text):  # a CJK glyph, punctuation, or reaching out of the box
+                self.assertFalse(move.icon_reading(extent, text))
+
 
 class PickupNoticeTests(unittest.TestCase):
     """A pickup notice pauses the walk (12-06 00:56: 「星光结晶×1」 by the joystick on the 星忆晶树 approach)."""
@@ -3570,6 +3579,40 @@ class UnstuckJumpTests(unittest.TestCase):
         world = World((0, 0), yaw=0.0, blocked=True)
         result, io, hops = self.blocked_walk(world, [Goal(0, -2.0, 1.8)], allow_jump=True)
         self.assertEqual((result.outcome, hops), ("blocked", []))
+
+    def test_a_step_stalled_just_outside_a_plain_intermediate_point_passes_it(self):
+        # 12-10 09:33, route 3: three 0.00 u pushes against a ledge 1.287 u from point 43 (radius 1.25), then the stop
+        world = World((0, 0), yaw=0.0, blocked=True)
+        walk, io = walker(world)
+        original = io.step
+
+        def step(frame, angle, seconds, jump_at, **kw):
+            ok = original(frame, angle, seconds, jump_at, **kw)
+            world.blocked = False  # only the first push meets the ledge
+            return ok
+        io.step = step
+        result = walk.walk([Goal(0, -1.5, 1.25), Goal(0, -8, 1.25)], (0, 0), 60)
+        self.assertTrue(result.ok, result.message)
+        passed = [text for detail, text in io.logs if detail and text.startswith("passed point 0")]
+        self.assertEqual(passed, ["passed point 0: the step stalled 1.50 u from it (radius 1.25)"])
+        self.assertLessEqual(math.dist(world.position, (0, -8)), 1.25)
+
+    def test_a_stall_beyond_the_margin_or_at_another_point_does_not_pass_it(self):
+        for goals in ([Goal(0, -1.7, 1.25), Goal(0, -8)],  # 0.45 u outside the radius
+                      [Goal(0, -1.5, 1.25)],  # the route's last point
+                      [Goal(0, -1.5, 1.25, action="wait", params={"seconds": 0.5}), Goal(0, -8)]):
+            with self.subTest(goals=goals):
+                world = World((0, 0), yaw=0.0, blocked=True)
+                walk, io = walker(world)
+                result = walk.walk(goals, (0, 0), 60)
+                self.assertEqual(result.outcome, "blocked")
+                self.assertFalse([text for detail, text in io.logs if text.startswith("passed point")])
+        self.assertTrue(move.near_pass(Goal(0, 0, 1.25), 1.6, last=False))
+        self.assertFalse(move.near_pass(Goal(0, 0, 1.25), 1.61, last=False))
+        self.assertFalse(move.near_pass(Goal(0, 0, 1.25), 1.3, last=True))
+        self.assertFalse(move.near_pass(Goal(0, 0, 1.25, jump=True), 1.3, last=False))
+        self.assertFalse(move.near_pass(Goal(0, 0, 1.25, jump=True, jump_mode="float"), 1.3, last=False))
+        self.assertFalse(move.near_pass(Goal(0, 0, 1.25, action="bell"), 1.3, last=False))
 
     def test_progress_resets_the_blocked_count(self):
         # blocked, moving, blocked, moving ...: never two blocked steps in a row
