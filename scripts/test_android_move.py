@@ -2603,6 +2603,24 @@ class FloatStepTests(unittest.TestCase):
                 self.assertEqual(entry["air_frames"] > 0, air > 0)
                 moved = [r for k, r in io.records if k == "moved" and r.get("landed")]
                 self.assertEqual([r["float_class"] for r in moved], [kind])
+                # a class other than normal keeps every airborne frame it captured (log only); normal and long none
+                kept = [(stage, frame) for stage, _reason, frame in io.saved if stage == "android_move_float_air"]
+                self.assertEqual(len(kept), entry["air_frames"] if kind == "short" else 0)
+                if kept:
+                    self.assertTrue(all(frame is not None for _stage, frame in kept))
+                    details = [d for d in io.details if d.get("float_class")]
+                    self.assertEqual([d["air_index"] for d in details], list(range(1, len(kept) + 1)))
+                    self.assertEqual({d["point"] for d in details}, {1})
+
+    def test_the_air_frames_held_per_flight_are_capped(self):
+        world = World((0, 0), yaw=0.0)
+        world.float_gain = 0.85
+        walk, io = walker(world, allow_jump=True, allow_float=True)
+        io.FLOAT_AIR_S = 4.0
+        with patch.object(move, "AIR_KEEP_MAX", 1):
+            self.assertTrue(walk.walk(self.ROUTE, (0, 0), 60).ok)
+        self.assertGreater(walk.float_classes[0]["air_frames"], 1)
+        self.assertEqual([s for s, _r, _f in io.saved if s == "android_move_float_air"], ["android_move_float_air"])
 
     def test_a_stopped_landing_still_gets_its_class_and_a_plain_walk_none(self):
         world = World((0, 0), yaw=0.0)
@@ -2611,6 +2629,9 @@ class FloatStepTests(unittest.TestCase):
         result = walk.walk(self.ROUTE, (0, 0), 60)
         self.assertEqual(result.outcome, "blocked")
         self.assertEqual([entry["class"] for entry in walk.float_classes], ["very_short"])  # 42 %: risk 544's kind
+        kept = [stage for stage, _reason, _frame in io.saved if stage == "android_move_float_air"]
+        self.assertEqual(len(kept), walk.float_classes[0]["air_frames"])  # kept before the stop
+        self.assertGreater(len(kept), 0)
         walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
         self.assertTrue(walk.walk([Goal(0, -3), Goal(0, -6)], (0, 0), 60).ok)
         self.assertEqual(walk.float_classes, [])
@@ -2621,6 +2642,13 @@ class FloatStepTests(unittest.TestCase):
         self.assertEqual(move.float_class(2, 0.92 * 12.0, 12.0), "normal")
         self.assertEqual(move.float_class(1, 14.0, 12.0), "normal")
         self.assertEqual(move.float_class(4, 6.6, 13.22), "very_short")  # risk 544: 12-10 18:12, 50 %
+
+    def test_air_frames_kept_are_bounded(self):
+        walk, io = walker(World((0, 0), yaw=0.0))
+        frames = [(0.1 * n, object()) for n in range(move.AIR_KEEP_MAX)]
+        walk._keep_air(3, "short", 2.0, 80.0, frames)
+        self.assertEqual([frame for _s, _r, frame in io.saved], [frame for _t, frame in frames])
+        self.assertEqual(io.details[-1]["air_frames"], move.AIR_KEEP_MAX)
         self.assertEqual(move.float_class(2, 0.69 * 12.0, 12.0), "very_short")
         self.assertEqual(move.float_class(2, 0.70 * 12.0, 12.0), "short")
         air = Frame(1, (0, 0))

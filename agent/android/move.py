@@ -233,6 +233,7 @@ GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
 # +6.7 s, 05:44:29 +6.7 s), 8 s left no margin. A landed frame whose joystick clearance fails only for pickup notices
 # counts as landed (Walker._look): the pickup wait follows.
 FLOAT_LAND_WAIT_S = 12.0
+AIR_KEEP_MAX = 12  # airborne frames held per flight for _keep_air (a class other than normal)
 FLOAT_ALONG_MIN_U = 2.0  # along the flight line the landing may differ from the model by max(this, the fraction x
 FLOAT_ALONG_FRACTION = 0.2  # the predicted distance): the clean flights lay within 0.7 u; the blocked one 7.9 u short
 FLOAT_SIDE_U = 3.0  # sideways from the flight line (the clean flights: at most 1.83 u, the drift included)
@@ -1222,6 +1223,10 @@ class Walker:
         moved = _distance(here, (fix.x, fix.y))
         air = dict(self._air or {"frames": 0, "last_s": None})
         kind = float_class(air["frames"], along, predicted)
+        if kind != "normal":
+            self._keep_air(index, kind, hold, round(100.0 * along / predicted, 1), air.get("kept") or ())
+        if self._air is not None:
+            self._air["kept"] = []
         self.float_classes.append({"point": index, "class": kind, "along_pct": round(100.0 * along / predicted, 1),
                                    "hold": hold, "air_frames": air["frames"], "last_air_s": air["last_s"]})
         record.update(moved=round(moved, 2), along=round(along, 2), side=round(side, 2), after=fix.log(),
@@ -1729,7 +1734,7 @@ class Walker:
             # capture and on the frame that would count as landed (Codex l36-r1 finding 1): a frame captured after it
             # never authorises the next step, whatever it shows.
             transition_since = other_since = self._lift_at
-            self._air = {"frames": 0, "last_s": None}
+            self._air = {"frames": 0, "last_s": None, "kept": []}
             landed_by = self._lift_at + FLOAT_LAND_WAIT_S
         while True:
             self._check_stop()
@@ -1743,6 +1748,8 @@ class Walker:
             if landing and airborne(obs):  # counted for the flight's class (float_class), nothing decided on it
                 self._air["frames"] += 1
                 self._air["last_s"] = round(obs.at - self._lift_at, 3)
+                if len(self._air["kept"]) < AIR_KEEP_MAX:  # saved when the class is not normal (_keep_air)
+                    self._air["kept"].append((self._air["last_s"], obs.frame))
             if landing and obs.kind == TRANSITION and obs.reason == PICKUP_TEXT and obs.at < landed_by \
                     and not walk_hud.missing(obs.frame):
                 # landed under pickup notices (12-10 05:35 and 05:47, route 3: every HUD template there, the jump key's
@@ -1829,6 +1836,15 @@ class Walker:
                            else self._silent_details() or None)
             self._check_deadline(obs)
             self._pause(POLL_S, obs)
+
+    def _keep_air(self, index, kind, hold, along_pct, kept):
+        """Log only (the orchestrator 12-10 20:0x): a float whose class is not normal keeps every airborne frame its
+        landing loop captured (at most AIR_KEEP_MAX), UID-masked like every saved frame, so an odd flight can be looked
+        at; nothing is decided on them."""
+        for number, (at_s, frame) in enumerate(kept, 1):
+            self.io.save("android_move_float_air", f"漂浮落地类别「{kind}」：空中第 {number} 张图（只记录）", frame,
+                         {"point": index, "float_class": kind, "hold": hold, "along_pct": along_pct,
+                          "air_index": number, "air_frames": len(kept), "after_lift_s": at_s})
 
     def _text_recapture(self, obs, reason, kind, read) -> bool:
         """A deciding frame stopped only for a text-class reason (orchestrator 12-06 19:4x): nothing is decided on it;
