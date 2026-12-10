@@ -3552,6 +3552,73 @@ class HopLeadTests(unittest.TestCase):
         self.assertEqual(io.steps[0]["jump_at"], move.JUMP_AT_S)  # without a lead: as before
 
 
+class EdgeHopTests(unittest.TestCase):
+    """Risk 539: every step towards route 3's point 12 that starts within EDGE_HOP_U of it carries the single hop at
+    JUMP_AT_S, at most EDGE_HOP_STEPS of them; nothing else of routes 2 and 3 changes."""
+
+    POINT = Goal(0, -3.0, 1.2, edge_hop_u=3.5, edge_hop_steps=3)
+
+    def test_route_3_point_12_only_and_nothing_else_changes(self):
+        from dataclasses import astuple
+        from navigation.models import load_route
+        self.assertEqual(move.EDGE_HOPS, {("xinghai_crystal_3", 12): (5.0, 3)})
+        for number in (1, 2, 3, 5):
+            route = load_route(ROOT / "resource", f"xinghai_crystal_{number}")
+            goals = move.route_goals(route)
+            with patch.dict(move.EDGE_HOPS, {}, clear=True):
+                before = move.route_goals(route)
+            marked = [i for i, g in enumerate(goals) if g.edge_hop_u or g.edge_hop_steps]
+            self.assertEqual(marked, [12] if number == 3 else [], number)
+            if number == 3:
+                self.assertEqual((goals[12].edge_hop_u, goals[12].edge_hop_steps), (5.0, 3))
+                self.assertEqual(replace(goals[12], edge_hop_u=0.0, edge_hop_steps=0), before[12])
+                goals = goals[:12] + goals[13:]
+                before = before[:12] + before[13:]
+            self.assertEqual([astuple(g) for g in goals], [astuple(g) for g in before], number)
+
+    def test_an_entry_off_a_plain_point_refuses_the_route(self):
+        from navigation.models import load_route
+        route = load_route(ROOT / "resource", "xinghai_crystal_3")
+        for index, value in ((13, (3.5, 3)), (99, (3.5, 3)), (12, (1.2, 3)), (12, (3.5, 0))):  # jump, past, radius, 0
+            with self.subTest(index=index, value=value), \
+                    patch.dict(move.EDGE_HOPS, {("xinghai_crystal_3", index): value}, clear=True):
+                with self.assertRaises(ValueError):
+                    move.route_goals(route)
+
+    def test_a_step_from_within_the_bound_hops_at_jump_at_s(self):
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        self.assertTrue(walk.walk([self.POINT], (0, 0), 60).ok)
+        self.assertEqual(io.steps[0]["jump_at"], move.JUMP_AT_S)
+        self.assertGreaterEqual(io.steps[0]["seconds"], move.UNSTUCK_MIN_S)
+        records = [record for kind, record in io.records if kind == "step"]
+        self.assertEqual(records[0].get("edge_hop"), 1)
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)  # from the edge, a short step: held for the hop
+        self.assertTrue(walk.walk([replace(self.POINT, y=-1.6)], (0, 0), 60).ok)
+        self.assertLess(move.step_seconds(1.6), move.UNSTUCK_MIN_S)
+        self.assertEqual((io.steps[0]["jump_at"], io.steps[0]["seconds"]), (move.JUMP_AT_S, move.UNSTUCK_MIN_S))
+
+    def test_no_hop_from_beyond_the_bound_nor_without_jumps_nor_without_the_entry(self):
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        self.assertTrue(walk.walk([replace(self.POINT, y=-3.6)], (0, 0), 60).ok)
+        self.assertIsNone(io.steps[0]["jump_at"])
+        walk, io = walker(World((0, 0), yaw=0.0))
+        self.assertTrue(walk.walk([self.POINT], (0, 0), 60).ok)
+        self.assertTrue(all(step["jump_at"] is None for step in io.steps))
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True)
+        self.assertTrue(walk.walk([Goal(0, -3.0, 1.2)], (0, 0), 60).ok)
+        self.assertTrue(all(step["jump_at"] is None for step in io.steps))
+
+    def test_the_step_from_the_edge_hops_too_and_at_most_three(self):
+        world = World((0, 0), yaw=0.0, blocked=True)
+        walk, io = walker(world, allow_jump=True)
+        result = walk.walk([self.POINT], (0, 0), 60)
+        self.assertEqual(result.outcome, "blocked")
+        records = [record for kind, record in io.records if kind == "step"]
+        self.assertEqual([r.get("edge_hop") for r in records if r.get("edge_hop")], [1, 2, 3])
+        self.assertEqual([step["jump_at"] for step in io.steps[:3]], [move.JUMP_AT_S] * 3)
+        self.assertTrue(all(r.get("edge_hop") is None for r in records[3:]))
+
+
 class ShortGroundLandingTests(unittest.TestCase):
     """A ground float that lands short of the model's band (risk 533, the orchestrator 12-10 13:5x/14:2x): walked on
     to its point by normal steps when every condition holds; every other short landing stays the old stop."""

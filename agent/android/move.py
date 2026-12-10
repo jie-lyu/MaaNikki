@@ -316,6 +316,20 @@ TAKEOFF_OVERRIDES: dict = {}
 # (y 1155.7-1156.5) in the wet sand. 1.6 u: about 1 u before the edge, the push going on past it.
 HOP_LEADS = {("xinghai_crystal_1", 5): 1.6}
 HOP_TAIL_S = 0.2  # the push goes on at least this long after the hop is pressed (the gesture needs JUMP_TAP_S)
+# Steps down a dune slope taken with a single hop on the Android side (risk 539; the orchestrator 12-10 16:2x, walking
+# lead 67): (route, point) -> (EDGE_HOP_U, EDGE_HOP_STEPS): every plain step towards the point that starts within
+# EDGE_HOP_U of it (and outside its radius) carries the walker's single jump (JUMP_AT_S, as the unstuck jump), at most
+# EDGE_HOP_STEPS such steps per point; then the ordinary rules. Route 3's point 12 (1378.1, 1048.8) is the float 12 -> 13's
+# take-off point at the foot of a dune slope: twice on 12-10 (11:02, 16:02) the push from the top (1380.53, 1046.33)
+# left the character at the slope's edge (1379.33, 1047.58), and the next short push from the edge put it into the
+# game's air layout for 10 s while it slid 2.5 u onto the point, caught in a seam there (every later push showed the
+# air layout again and moved nothing; the probe back and the jump in place did not free it: risk 529's stop). The
+# four walks that passed went down in one push or, at 15:50, by the unstuck jump pressed at JUMP_AT_S from the top,
+# which landed at (1378.12, 1048.12) without the long air layout.
+# 16:25-16:31 (walk=3:10-14 three times at 3.5 u): the hop from the top at 3.01 u landed at (1378.72, 1049.33) with only
+# the jump's own air frame; a push without it from (1379.92, 1045.12), 4.1 u, slid down cleanly once and once into the
+# seam (air layout 6.8 s, then (1377.53, 1049.33)): widened to 5.0 u (the orchestrator 16:4x), past point 11's 4.5 u.
+EDGE_HOPS = {("xinghai_crystal_3", 12): (5.0, 3)}
 WATER_STEP_HI_U = 1.4
 WATER_STEP_STOP = "这个漂浮落空会掉进水里：起跳前要走的小步按短步实走的上限可能走出起跳半径，没有走，已停止"
 STUCK_STALLS = 2
@@ -438,6 +452,10 @@ class Goal:
     short_from: float = 0.0
     # a single hop pressed this far (model units) before the point instead of JUMP_AT_S after the ramp (HOP_LEADS)
     hop_lead: float = 0.0
+    # steps starting within this distance (model units) of the point carry a single hop (EDGE_HOPS), at most
+    # edge_hop_steps of them
+    edge_hop_u: float = 0.0
+    edge_hop_steps: int = 0
 
 
 @dataclass
@@ -781,6 +799,7 @@ class Walker:
         self._recaptures = []  # the text-class re-captures before the next step (its record's "recaptures")
         self._fixed = (None, None)  # (frame, fix) of the last minimap reading: a step's yaw must be that frame's own
         self._unstuck = {}  # goal index -> unstuck jump steps sent towards it (UNSTUCK_JUMPS)
+        self._edge_hops = {}  # goal index -> edge hop steps sent towards it (EDGE_HOPS)
         self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
         self._goal = None  # the goal index walked to (WalkResult.goal)
         self._flight = None  # the float in the air: WalkResult.flight when its landing is not recognised
@@ -963,6 +982,12 @@ class Walker:
                 jump_at = hop_at(seconds, remaining, goal.hop_lead)
             if unstuck:
                 jump_at = JUMP_AT_S
+            # a step down the slope towards an EDGE_HOPS point: the single hop at JUMP_AT_S
+            edge = (aim is None and stuck is None and self.allow_jump and goal.edge_hop_u > 0
+                    and remaining <= goal.edge_hop_u and self._edge_hops.get(index, 0) < goal.edge_hop_steps)
+            if edge:
+                seconds = max(UNSTUCK_MIN_S, seconds)
+                jump_at = JUMP_AT_S
             if stuck is not None and stuck[0] == "jump":  # the jump in place (STUCK_JUMP_MAGNITUDE)
                 jump_at = JUMP_AT_S
             if not self._gestured:  # the fix that authorises the first gesture, whichever frame it came from
@@ -972,11 +997,11 @@ class Walker:
             seconds = min(seconds, self.deadline - self.clock() - DEADLINE_MARGIN_S)
             if seconds < MIN_STEP_S:
                 self._fail("timeout", "移动超时（剩下的时间不够走一步），没有到达目标位置，已停止", obs)
-            if jump_at is not None and not ((unstuck or stuck is not None
+            if jump_at is not None and not ((unstuck or edge or stuck is not None
                                              or expected_distance(seconds) >= remaining - goal.radius)
                                             and seconds > JUMP_AT_S + 0.2):
                 jump_at = None  # the shortened step no longer reaches the jump point (or fits the hop)
-                unstuck = False
+                unstuck = edge = False
             if jump_at is not None and jump_at > JUMP_AT_S:  # a hop lead's time, within a step shortened since
                 jump_at = round(max(JUMP_AT_S, min(jump_at, seconds - HOP_TAIL_S)), 3)
             age = self.clock() - obs.at
@@ -1015,6 +1040,10 @@ class Walker:
                 record["unstuck"] = self._unstuck.get(index, 0) + 1
                 self._detail(f"unstuck jump {record['unstuck']} of {UNSTUCK_JUMPS} towards point {index} "
                              f"after {blocked} blocked steps")
+            if edge:
+                record["edge_hop"] = self._edge_hops.get(index, 0) + 1
+                self._detail(f"edge hop {record['edge_hop']} of {goal.edge_hop_steps} towards point {index} "
+                             f"({remaining:.2f} u away)")
             if obs.world:
                 record["world"] = [list(row) for row in obs.world]  # world text, logged and ignored
             if obs.glyph:
@@ -1042,6 +1071,8 @@ class Walker:
             self._flush()
             if not sent:
                 raise Halt(WalkResult("stopped", STOPPED))
+            if edge:
+                self._edge_hops[index] = self._edge_hops.get(index, 0) + 1
             self._check_stop()
             origin = here
             carry, self._carry = self._carry, 0.0
@@ -4214,6 +4245,12 @@ def route_goals(route) -> list[Goal]:
             if index >= len(goals) or not goals[index].jump or goals[index].jump_mode != "single" or lead <= 0:
                 raise ValueError(f"{route_id}: HOP_LEADS names point {index}, not a single-hop point")
             goals[index] = replace(goals[index], hop_lead=float(lead))
+    for (route_id, index), (within, steps) in EDGE_HOPS.items():  # the steps down a slope with a hop
+        if route_id == getattr(route, "id", None):
+            if index >= len(goals) or goals[index].jump or goals[index].action or within <= goals[index].radius \
+                    or steps < 1:
+                raise ValueError(f"{route_id}: EDGE_HOPS names point {index}, not a plain point")
+            goals[index] = replace(goals[index], edge_hop_u=float(within), edge_hop_steps=int(steps))
     return goals
 
 
