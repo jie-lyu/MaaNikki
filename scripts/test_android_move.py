@@ -3802,12 +3802,36 @@ class WaterFloatTests(unittest.TestCase):
         from navigation.models import load_route
         from android.paths import RESOURCE_ROOT
         self.assertEqual((move.WATER_FLOATS, move.WATER_STEP_HI_U),
-                         ({"xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)}, 1.4))
-        for number, marked in ((5, {15, 18}), (6, {14, 17}), (3, set()), (2, set())):
+                         ({"xinghai_crystal_1": (35,), "xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)},
+                          1.4))
+        for number, marked in ((1, {35}), (5, {15, 18}), (6, {14, 17}), (3, set()), (2, set())):
             goals = move.route_goals(load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{number}"))
             with self.subTest(route=number):
                 self.assertEqual({i for i, g in enumerate(goals) if g.water}, marked)
                 self.assertTrue(all(goals[i].jump_mode == "float" for i in marked))
+
+    def test_route_1_entry_changes_nothing_else(self):
+        # risk 548 (12-10 22:0x): route 1's 35 is marked by its route key alone; every other route's goals and float
+        # plans are the same with and without it, and route 1 differs only in goal 35's water flag
+        from navigation.models import load_route
+        from android.paths import RESOURCE_ROOT
+        without = {k: v for k, v in move.WATER_FLOATS.items() if k != "xinghai_crystal_1"}
+        for number in range(1, 9):
+            route = load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{number}")
+            now = move.route_goals(route)
+            with patch.dict(move.WATER_FLOATS, without, clear=True):
+                before = move.route_goals(route)
+            plans = [[move.float_push(math.dist((a.x, a.y), (g.x, g.y)), g.radius, move.longest_hold(g))
+                      for a, g in zip(goals, goals[1:]) if g.jump and g.jump_mode == "float"] for goals in (now, before)]
+            with self.subTest(route=number):
+                self.assertEqual(plans[0], plans[1])
+                if number == 1:
+                    self.assertEqual([i for i, (a, b) in enumerate(zip(now, before)) if a != b], [35])
+                    self.assertEqual(replace(now[35], water=False), before[35])
+                    self.assertTrue(now[35].water and not now[35].ground and now[37].ground and not now[37].water)
+                    self.assertIsNone(move.float_plan(now))
+                else:
+                    self.assertEqual(now, before)
 
     def test_an_alignment_that_could_leave_a_small_radius_is_not_taken(self):
         point = Goal(0, -10, 1.25, jump=True, jump_mode="float", water=True)

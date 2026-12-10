@@ -299,7 +299,11 @@ ALIGN_STEP_S = (0.4, 0.5)
 # upper spread of a 0.4-0.5 s step (12-10: 0.55-1.39 u for the model's 0.62), not at the model's length; a step that
 # would not is not taken and the walk stops (WATER_STEP_STOP), so the float goes only from where the character stands
 # when that already satisfies the rules.
-WATER_FLOATS = {"xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)}
+# Route 1's 34 -> 35 (risk 548, the orchestrator 12-10 22:0x, walking lead 71): marked from the device, not the profile
+# (42 % of its line at or below -2.2): on 12-10 21:55 the walker's second alignment step from point 34 (the edge of
+# the pink star-shaped platform, radius 0.95) towards 195 deg took the character off the platform into the sea (the
+# screen recording shows the fall, the dark fade and the respawn on the platform); the float was never sent.
+WATER_FLOATS = {"xinghai_crystal_1": (35,), "xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)}
 # Take-off positions overridden on the Android side (the orchestrator's decision of 2026-12-10 14:5x, walking lead 64):
 # (route, point) -> (x, y, radius) the walker stands at instead of the copied route point; the float line from it, its
 # distance and its profile are computed from the override (route_goals applies it, nothing else changes). Route 1's
