@@ -963,7 +963,13 @@ class AndroidRuntime:
         inputs = self._active_inputs()
         if inputs is not None:
             inputs.check(reuse=True)
+        # The dev switch's fast frames (android.fast_frames; None when off): started or restarted here, outside the
+        # input lock; inside it only the frame request replaces the screencap, every read and check stays.
+        from android.fast_frames import source_for
+        fast = source_for(self.controller)
         while not self.stopped:
+            if fast is not None:
+                fast.prepare(log=lambda text: self.log(text, detail=True))
             self.check_focus(reuse=True)
             device_input().claim()  # capture, decision and dispatch belong to one agent process
             # The epoch is read before the focus check, so a loss seen anywhere after it discards this frame.
@@ -984,12 +990,20 @@ class AndroidRuntime:
                     # right before the screencap command is issued: every decision deadline taken from this frame
                     # (android.device.decision_deadline) counts from this sample (the orchestrator, 2026-12-08).
                     dispatched = wall_time.monotonic()
-                    with measure("capture.post"):
-                        result = self.controller.post_screencap()
-                    # Drain the one native job even on Stop/focus exceptions;
-                    # never leave a capture queued for the next task to inherit.
-                    with measure("capture.wait"):
-                        result.wait()
+                    result = None
+                    if fast is not None:
+                        with measure("capture.fast"):
+                            fast_image = fast.grab()
+                    else:
+                        fast_image = None
+                    if fast_image is None:
+                        dispatched = wall_time.monotonic()  # the screencap's own dispatch
+                        with measure("capture.post"):
+                            result = self.controller.post_screencap()
+                        # Drain the one native job even on Stop/focus exceptions;
+                        # never leave a capture queued for the next task to inherit.
+                        with measure("capture.wait"):
+                            result.wait()
                     # This screencap's number, counted as it completes (DeviceInputState.captures)
                     capture_no = device_input().completed_capture()
                     # One bounded focus read as the screencap completes, before the pixels are transferred (narrow
@@ -998,9 +1012,13 @@ class AndroidRuntime:
                     # and a later reading must not make a launcher frame current.
                     focused = self._device_focus_now()
                     image = None
-                    if focused:
+                    if focused and result is None:
+                        image = fast_image  # fetched before this focus read, like a screencap before its transfer
+                    elif focused:
                         with measure("capture.transfer"):
                             image = result.get() if result.succeeded else None
+            if fast is not None and result is not None and image is not None and image.size:
+                fast.reference(image)  # calibration, or the referee, against this controller frame
             # Only the touch reading, the screencap, that one focus read and the transfer hold the input lock (review
             # round 3 of P2): the stop check and the focus wait, which can pause for the game, come after it is
             # released, so a stop on another callback (post_stop_unless_lift_queued takes this lock) is never kept
