@@ -14,7 +14,7 @@ region. The first frame of the point's panel is kept too (panel.png, masked). No
 no tap on the arrival screen. An arrival the walker would refuse (a bar of an
 unexpected shape included) stops with its frame saved, which is what a capture-only look wants. The character is left
 at the point it arrived at, the game running. Already there (one fresh frame: the open world and a trusted minimap fix
-within crystal_route.AT_POINT_U of the point, the product's Run.already_at check): the map is not opened and nothing is
+within LOOK_THERE_U of the point, the product's Run.already_at check): the map is not opened and nothing is
 sent, since the character's own arrow covers the point's icon on the map (12-11 22:51); the frames are taken there.
 """
 from __future__ import annotations
@@ -25,12 +25,16 @@ import time
 
 LOOK_FRAMES = 3
 LOOK_INTERVAL_S = 1.0
+# Already there for the dev look: within the dev walk's mid-route start radius (crystal_walk.MID_START_RADIUS, 3 u), so
+# that a walk=N:… after the look always starts (12-11 23:25: with the product's AT_POINT_U, 15 u, the look left the
+# character 14 u from 无界枢纽 and walk=2:49 refused its 9 u start radius). Farther, the teleport as before.
+LOOK_THERE_U = 3.0
 
 
 def run(rt, name) -> bool:
     """True when the teleport arrived and the frames were saved and classified."""
     from android import actions, pages
-    from android.crystal_route import AT_POINT_U, checkpoint
+    from android.crystal_route import checkpoint
     from android.teleport import STARSEA_MAP, Stop, Teleport, say
     from navigation.models import NavigationError
     if not isinstance(name, str) or not name:
@@ -45,7 +49,7 @@ def run(rt, name) -> bool:
         if _already_there(tp, point):
             # the character's own arrow covers the point's icon on the map (crystal_route.Run.already_at): the map is
             # not opened, nothing is sent; the look's frames are taken where it stands
-            say(rt, f"只看传送：角色已经在「{name}」（小地图定位在 {AT_POINT_U:.0f} 内），没有打开地图、没有点任何东西，"
+            say(rt, f"只看传送：角色已经在「{name}」（小地图定位在 {LOOK_THERE_U:.0f} 内），没有打开地图、没有点任何东西，"
                     "已经在那里。")
         elif tp.transport(point) is None:
             return False
@@ -66,11 +70,11 @@ def run(rt, name) -> bool:
 
 
 def _already_there(tp, point) -> bool:
-    """One fresh frame (nothing sent) shows the open world and a confident minimap fix within AT_POINT_U of ``point``
-    (crystal_route.at_point, the product's Run.already_at check)."""
+    """One fresh frame (nothing sent) shows the open world and a confident minimap fix within LOOK_THERE_U of ``point``
+    (crystal_route.at_point, the product's Run.already_at check with the dev walk's bound)."""
     from android.crystal_route import at_point
     look = tp.capture()
-    return look is not None and look.state == "hud" and at_point(tp.reader, look.frame, point)
+    return look is not None and look.state == "hud" and at_point(tp.reader, look.frame, point, LOOK_THERE_U)
 
 
 def _fail(rt, reason) -> bool:

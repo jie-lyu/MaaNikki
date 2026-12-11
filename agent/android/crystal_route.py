@@ -249,14 +249,14 @@ class BellRecord:
         self._write(day, change, "extra")
 
 
-def at_point(reader, frame, record) -> bool:
+def at_point(reader, frame, record, within=AT_POINT_U) -> bool:
     """The minimap fix on ``frame`` (hinted with the point ``record``) is trusted, no ridge reading, and within
-    AT_POINT_U of it (Run.at_point; the dev look's already-there check, android.teleport_look)."""
+    ``within`` of it (AT_POINT_U: Run.at_point; the dev look's already-there check uses its own, android.teleport_look)."""
     point = (float(record["x"]), float(record["y"]))
     if not reader.present(frame):
         return False
     fix = reader.fix(frame, point, 40.0)
-    return bool(fix.reliable) and getattr(fix, "ridge", None) is None and math.dist((fix.x, fix.y), point) <= AT_POINT_U
+    return bool(fix.reliable) and getattr(fix, "ridge", None) is None and math.dist((fix.x, fix.y), point) <= within
 
 
 class Run:

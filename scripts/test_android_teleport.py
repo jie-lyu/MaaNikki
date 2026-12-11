@@ -2279,8 +2279,8 @@ class TeleportLookTests(unittest.TestCase):
 
     def test_already_there_opens_no_map_and_sends_nothing_then_looks(self):
         # 12-11 22:51: look=无界枢纽 with the character at the hub opened the map and refused the icon its own arrow
-        # covered; with a trusted fix within AT_POINT_U of the point nothing is sent and the frames are still taken
-        result, rt, moved, captured, records, images = self.run_look({"look": "星梦群屿·主岛"}, fix=(1440.0, 1000.0, True))
+        # covered; with a trusted fix within LOOK_THERE_U of the point nothing is sent and the frames are still taken
+        result, rt, moved, captured, records, images = self.run_look({"look": "星梦群屿·主岛"}, fix=(1435.5, 998.5, True))
         self.assertTrue(result, rt.logs)
         self.assertEqual(moved.call_count, 0)
         self.assertEqual(captured.call_count, teleport_look.LOOK_FRAMES + 1)
@@ -2288,8 +2288,8 @@ class TeleportLookTests(unittest.TestCase):
         self.assertTrue(any("已经在那里" in text for text in rt.logs), rt.logs)
 
     def test_not_already_there_teleports_as_before(self):
-        # one mutation per condition of the check: the fix untrusted, beyond AT_POINT_U, the frame not the HUD
-        for kwargs in ({"fix": (1433.7, 997.4, False)}, {"fix": (1433.7 + crystal_route.AT_POINT_U + 0.5, 997.4, True)},
+        # one mutation per condition of the check: the fix untrusted, beyond LOOK_THERE_U, the frame not the HUD
+        for kwargs in ({"fix": (1433.7, 997.4, False)}, {"fix": (1433.7 + teleport_look.LOOK_THERE_U + 0.3, 997.4, True)},
                        {"fix": (1433.7, 997.4, True), "state": "map"}):
             with self.subTest(**kwargs):
                 result, rt, moved, captured, records, images = self.run_look({"look": "星梦群屿·主岛"}, **kwargs)
