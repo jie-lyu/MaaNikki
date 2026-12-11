@@ -452,6 +452,13 @@ def noise(rt, reader, hint, count, write):
     return True
 
 
+def text_shape(text) -> str:
+    """A dropped group's text with nothing of the account in it (risk 550's reading was not recorded): every digit as
+    9, every ASCII letter as a, every CJK character as C, other ASCII signs as themselves, anything else as ?."""
+    return "".join("9" if "0" <= ch <= "9" else "a" if ch.isascii() and ch.isalpha() else
+                   "C" if "\u4e00" <= ch <= "\u9fff" else ch if "!" <= ch <= "~" else "?" for ch in text)
+
+
 def _look(io, reader, hint):
     """The walker's look before a push: (obs, fix, why) on a fresh controller frame."""
     from android.move import contacts_clear, controls_clear
@@ -462,8 +469,9 @@ def _look(io, reader, hint):
         return obs, None, f"screen {obs.kind}"
     if obs.prompts and not all(controls_clear(extent) for extent in obs.prompts):
         return obs, None, "prompt on a control " + json.dumps([list(extent) for extent in obs.prompts])
-    if not contacts_clear(obs):  # the extents only (never the text: it may be the account's)
-        return obs, None, "text on a control " + json.dumps([list(extent) for extent, _ in (obs.fragments or [])])
+    if not contacts_clear(obs):  # the extents and the texts' shapes only (never the text: it may be the account's)
+        return obs, None, "text on a control " + json.dumps([[*extent, text_shape(text)]
+                                                              for extent, text in (obs.fragments or [])])
     if not reader.present(obs.frame):
         return obs, None, "no minimap"
     fix = reader.fix(obs.frame, hint, 12)

@@ -316,6 +316,15 @@ MUTATIONS = {
 }
 
 
+class TextShape(unittest.TestCase):
+    def test_a_refusal_logs_shapes_never_digits(self):  # risk 550: the next occurrence shows its reading's shape
+        self.assertEqual(steer.text_shape("UID:123456789"), "aaa:999999999")
+        self.assertEqual(steer.text_shape("46ms·"), "99aa?")
+        self.assertEqual(steer.text_shape("确认"), "CC")
+        self.assertEqual(steer.text_shape(""), "")
+        self.assertFalse(any(ch.isdigit() and ch != "9" for ch in steer.text_shape("0123456789０")))
+
+
 class Mutations(unittest.TestCase):
     def test_each_kept_check_is_needed(self):
         import types
