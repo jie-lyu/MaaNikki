@@ -793,6 +793,18 @@ class CrystalWalkTests(unittest.TestCase):
     """walk=N:M (android.crystal_walk, walking lead 44, the orchestrator's decision 4 of 12-08): route N's points
     0..M with the walker's own rules, floats allowed only as the float plan admits; nothing else sent."""
 
+    def test_the_account_is_told_first_and_an_unknown_one_walks_nothing(self):
+        # risk 557: the walker's per-account 星海 reference needs the account (teleport_look.identify_account, as look=)
+        from android.teleport import Stop
+
+        def unknown(rt):
+            raise Stop("左下角没有读到 UID，不知道是哪个账号的任务栏记录，没有开始", [])
+        for identified in (unknown, False):
+            with self.subTest(identified=identified):
+                result = self.run_walk("2:12", identified=identified)
+                self.assertFalse(result[0])
+                self.assertEqual(result[1], [])  # no walker made
+
     def test_the_spec_is_a_route_and_a_last_point(self):
         from android import crystal_walk as cw
         self.assertEqual(cw.parse("2:12"), (2, 0, 12))
@@ -826,7 +838,7 @@ class CrystalWalkTests(unittest.TestCase):
             with self.subTest(first=first), self.assertRaises(ValueError):
                 cw.goals_for(route, 21, first)
 
-    def run_walk(self, value, outcome="arrived", float_cap=None):
+    def run_walk(self, value, outcome="arrived", float_cap=None, identified=True):
         from android import crystal_walk as cw
         from android.move import WalkResult
         made = []
@@ -848,6 +860,8 @@ class CrystalWalkTests(unittest.TestCase):
                 patch("android.move.Walker", FakeWalker), patch("android.minimap.MinimapReader", lambda m: m), \
                 patch("android.walk_probe.DiagnosticIo", lambda rt, f: SimpleNamespace(folder=f, record=lambda *a: None)), \
                 patch.object(cw, "capture_after", lambda rt, io: 4), \
+                patch("android.teleport_look.identify_account", side_effect=identified if callable(identified)
+                      else (lambda rt: identified)), \
                 patch.object(cw, "announce", lambda rt, text: shown.append(text)), \
                 patch("android.device.android_user_stop", lambda: False):
             ok = cw.run(rt, value) if float_cap is None else cw.run(rt, value, float_cap=float_cap)

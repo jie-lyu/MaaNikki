@@ -120,6 +120,16 @@ def _run(rt, value, cap=None, steer=None) -> bool:
         rt.log(f"结晶路线分段走（开发用）：{error}，没有执行。")
         return False
     say(rt, f"结晶路线分段走（开发用）：{number} 号路线第 {first_index}–{last} 个点，走完只截图；不按铃、不开地图、不传送。")
+    # the account told from the HUD first (nothing sent; android.teleport_look.identify_account, as look= does), so the
+    # walker's per-account records (the 星海 reference of risk 557, android.far_bar) are this account's
+    from android.teleport import Stop
+    from android.teleport_look import identify_account
+    try:
+        if not identify_account(rt):
+            return False
+    except Stop as error:
+        rt.log(f"结晶路线分段走（开发用）：{error}。")
+        return False
     from android import route_resume
     from android.minimap import MinimapReader
     from android.move import route_goals
