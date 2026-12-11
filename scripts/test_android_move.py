@@ -1666,6 +1666,90 @@ class PickupStackRowTests(unittest.TestCase):
                 self.assertFalse(move.icon_reading(extent, text))
 
 
+class RiskUidLineTests(unittest.TestCase):
+    """Risk 550 (12-11 19:12 and 19:13 at the hub, walking lead 81's steered legs): OCR dropped one group inside the
+    UID line's box, [120,697,170,717], whose text the corner's Latin-only rule refused (not recorded: the logs keep
+    extents only), and the next push was refused as text beside a key. A piece of a UID line wholly inside the box is
+    the HUD's own (the orchestrator 12-11 21:0x); a CJK character, an empty reading, anything else, or a group only
+    partly inside is judged as before."""
+
+    RECORDED = (120, 697, 170, 717)  # both occurrences, the same extent
+    PIECES = ("3456789", "D:123", "ID123456789", "UID：123456789", "UID 123", "123456789|", "UI.D123")
+    REFUSED = ("", " ", "确认", "跳", "1234跳", "D1234ms", "12|3.4", "Hms!", "１２３")
+
+    def obs(self, *fragments):
+        return move.Observation(object(), "hud", 0.0, fragments=tuple(fragments))
+
+    def test_the_recorded_group_with_a_uid_piece_is_the_huds_own(self):
+        self.assertEqual(move.UID_LINE_BOX, (0, 678, 210, 720))  # [0,678,210,42]
+        for text in self.PIECES:
+            with self.subTest(text=text):
+                self.assertTrue(move.uid_line_piece(self.RECORDED, text))
+                self.assertTrue(move.contacts_clear(self.obs((self.RECORDED, text))))
+                self.assertTrue(move.contacts_clear(self.obs((self.RECORDED, text)), jump=True))
+        self.assertTrue(move.contacts_clear(self.obs(((0, 678, 210, 720), "UID:123456789"))))  # the box's edges
+        self.assertFalse(move.icon_reading(self.RECORDED, "123456789|"))  # the corner's rule alone refused it
+
+    def test_anything_else_in_the_line_still_stops(self):
+        for text in self.REFUSED:
+            with self.subTest(text=text):
+                self.assertFalse(move.uid_line_piece(self.RECORDED, text))
+                # judged as before: only the corner's Latin-only reading (D1234ms) passes there
+                self.assertEqual(move.contacts_clear(self.obs((self.RECORDED, text))), text == "D1234ms")
+
+    def test_two_strays_stop(self):
+        self.assertTrue(move.uid_line_piece(self.RECORDED, "123|456"))
+        self.assertFalse(move.uid_line_piece(self.RECORDED, "12|3.456"))
+        self.assertFalse(move.contacts_clear(self.obs((self.RECORDED, "12|3.456"))))
+
+    def test_a_group_only_partly_in_the_line_still_stops(self):
+        for extent in ((120, 670, 170, 717),  # above the line's top
+                       (180, 697, 215, 717),  # past its right edge, still in the corner's box
+                       (150, 660, 230, 720)):  # both
+            with self.subTest(extent=extent):
+                self.assertFalse(move.uid_line_piece(extent, "123|456"))
+                self.assertFalse(move.contacts_clear(self.obs((extent, "123|456"))))
+        # the line's piece beside a foreign group by the joystick: the foreign one stops
+        self.assertFalse(move.contacts_clear(self.obs((self.RECORDED, "123456789"), ((150, 560, 180, 590), "确"))))
+
+    def test_prompts_in_the_line_still_stop(self):
+        self.assertFalse(move.contacts_clear(move.Observation(object(), "hud", 0.0, prompts=(self.RECORDED,))))
+
+    def test_mutations(self):
+        import types
+        source = (ROOT / "agent" / "android" / "move.py").read_bytes().decode("utf-8").replace("\r\n", "\n")
+        mutations = {
+            "the exemption removed": (" or uid_line_piece(extent, text):  # risk 550", ":",
+                                      "test_the_recorded_group_with_a_uid_piece_is_the_huds_own"),
+            "wholly inside -> any overlap": (
+                "    if not _within(extent, UID_LINE_BOX):\n",
+                "    if not (extent[0] < UID_LINE_BOX[2] and extent[1] < UID_LINE_BOX[3]):\n",
+                "test_a_group_only_partly_in_the_line_still_stops"),
+            "non-empty": ("    if not text:\n        return False\n", "", "test_anything_else_in_the_line_still_stops"),
+            "ASCII only": ('    if not all("!" <= ch <= "~" or ch == "：" for ch in text):', "    if False:",
+                           "test_anything_else_in_the_line_still_stops"),
+            "the stray limit": ("return strays <= UID_LINE_STRAYS", "return strays <= UID_LINE_STRAYS + 1",
+                                "test_two_strays_stop"),
+            "the line's characters": ('UID_LINE_CHARS = "UID:："', 'UID_LINE_CHARS = "UID:：ms"',
+                                      "test_anything_else_in_the_line_still_stops"),
+        }
+        global move
+        original = move
+        try:
+            for name, (old, new, method) in mutations.items():
+                self.assertEqual(source.count(old), 1, name)
+                mutant = types.ModuleType("move_mutant_550")
+                sys.modules["move_mutant_550"] = mutant  # dataclasses look their module up
+                exec(compile(source.replace(old, new), "move_mutant_550.py", "exec"), mutant.__dict__)
+                move = mutant
+                result = unittest.TestResult()
+                RiskUidLineTests(method).run(result)
+                self.assertFalse(result.wasSuccessful(), f"{name}: {method} passed without the check")
+        finally:
+            move = original
+            sys.modules.pop("move_mutant_550", None)
+
+
 class PickupNoticeTests(unittest.TestCase):
     """A pickup notice pauses the walk (12-06 00:56: 「星光结晶×1」 by the joystick on the 星忆晶树 approach)."""
     BAR = (("·寻找唱诗蓝龙", [140, 231, 112, 23]),)

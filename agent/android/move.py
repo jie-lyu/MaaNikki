@@ -2423,6 +2423,18 @@ ICON_NOISE_MAX_CJK = 1
 # still stops (walking lead 40). The day/night widget's likewise (its sun reads 「O」; walking lead 56).
 ICON_LATIN_ONLY = ("corner", "badge", "daynight")
 ICON_LATIN = re.compile(r"[0-9A-Za-z:：]+")
+# Risk 550 (the orchestrator 12-11 21:0x; walking lead 81's record, lead 82's fix): on the controller frames after two
+# steered pushes at the hub (12-11 19:12, 19:13) OCR dropped one group, [120,697,170,717], inside the UID line's known
+# box, x0, y0, x1, y1 ([0,678,210,42] as x, y, w, h), whose text the corner's Latin-only rule refused (the text is not
+# recorded: the logs keep extents only), and contacts_clear refused the next push. A dropped group lying wholly inside
+# this box whose text is a piece of a UID line is the HUD's own: non-empty, ASCII only, made of digits, the letters of
+# "UID", colons and spaces, with at most UID_LINE_STRAYS other ASCII character (the loading screen's LOADING_UID rule
+# of risk 549 is the model). A CJK character, an empty reading, anything else there, or a group reaching out of the
+# box is judged as before (the corner's Latin-only rule, then the clearance); prompts, world labels and the
+# classifier's rows there are not affected.
+UID_LINE_BOX = (0, 678, 210, 720)
+UID_LINE_CHARS = "UID:："
+UID_LINE_STRAYS = 1
 
 # ---- the joystick's reach ----
 # Over-travel (the orchestrator's decision of 2026-12-07 21:1x after walking lead 39's experiment O): the S ramp ends
@@ -2512,12 +2524,25 @@ def icon_reading(extent, text) -> bool:
     return False
 
 
+def uid_line_piece(extent, text) -> bool:
+    """Risk 550: a dropped group wholly inside UID_LINE_BOX reading a piece of the UID line (see UID_LINE_BOX)."""
+    if not _within(extent, UID_LINE_BOX):
+        return False
+    text = text.replace(" ", "")
+    if not text:
+        return False
+    if not all("!" <= ch <= "~" or ch == "：" for ch in text):  # ASCII only (and the full-width colon)
+        return False
+    strays = sum(1 for ch in text if not ("0" <= ch <= "9" or ch in UID_LINE_CHARS))
+    return strays <= UID_LINE_STRAYS
+
+
 def fragments_clear(fragments, controls) -> bool:
     """Whether no dropped text group (Observation.fragments: (extent, text)) lies within CONTROL_CLEAR_PX of a
     control in ``controls`` ((centre, radius)), except the 心誓 bar's own pieces (in_hearts_slot) and the HUD icons'
-    own readings (icon_reading)."""
+    own readings (icon_reading) and a piece of the UID line wholly inside its box (uid_line_piece, risk 550)."""
     for extent, text in fragments:
-        if in_hearts_slot(extent) or icon_reading(extent, text):
+        if in_hearts_slot(extent) or icon_reading(extent, text) or uid_line_piece(extent, text):  # risk 550
             continue
         if not all(clear_of(extent, centre, radius) for centre, radius in controls):
             return False
