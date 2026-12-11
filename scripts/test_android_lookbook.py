@@ -268,13 +268,175 @@ class SettledViewTests(unittest.TestCase):
     def test_the_stop_says_why_the_last_frame_was_refused(self):
         frame = page_frame(thumb=None)
         stop = self.settle(frame, rows())
-        self.assertRegex(str(stop), r"^第一张卡读不出（最后一帧：第一张卡的拇指既不是没点过的样子，也不是点过的样子（拇指形状 ")
+        self.assertRegex(str(stop), r"^第一张卡读不出（最后一帧：上面一行三张卡的拇指都既不是没点过的样子，也不是点过的样子（卡 1：拇指形状 ")
         self.assertNotIn("一直读不稳", str(stop))
         self.assertEqual(stop.frames, [frame])
-        self.assertEqual(str(self.settle(frame, rows(count=None))), "第一张卡读不出（最后一帧：第一张卡的点赞数没有正好读到一次）")
+        self.assertEqual(str(self.settle(page_frame(), rows(count=None))),
+                         "第一张卡读不出（最后一帧：第一张卡的点赞数没有正好读到一次）")
 
     def test_views_read_but_unlike_keep_the_old_text(self):
         self.assertEqual(str(self.settle(page_frame(), rows())), "第一张卡一直读不稳")
+
+
+def row_frame(*states, kind="light"):
+    """A 星绘图册 frame (tabs as opened) with the top row's thumbs: per card (left to right) "unliked" (the veiled
+    glyph), "liked" (the red thumb), "opaque" (a glyph too dark: darkening 0.30) or None (no glyph)."""
+    frame = veiled(kind, 1.0)
+    for card, state in enumerate(states):
+        if state == "liked":
+            frame = red_thumb(frame, place=lookbook.at_card((468, 124), card))
+        elif state in ("unliked", "opaque"):
+            x, y = lookbook.at_card(lookbook.THUMB_PLACE, card)
+            region = frame[y:y + 30, x:x + 32].astype(np.float32)
+            region[lookbook.GLYPH > 0] *= .65 if state == "unliked" else .3
+            frame[y:y + 30, x:x + 32] = np.clip(region, 0, 255).astype(np.uint8)
+    for name in lookbook.TABS:
+        x, y, w, h = lookbook.TABS[name]
+        frame[y:y + h, x:x + w] = GOLD
+    return frame
+
+
+def counts(*values, lifted=False):
+    """The top row's count rows, card by card (None: not read); for rows(..., count=None)."""
+    x, y, w, h = (430, 127, 30, 20) if lifted else COUNT[1]
+    return [(str(value), [lookbook.at_card((x, y), card)[0], y, w, h]) for card, value in enumerate(values)
+            if value is not None]
+
+
+class RowTests(unittest.TestCase):
+    """Risk 714: the top row left to right, each card by the first card's strict rule, the first card whose thumb is
+    either look decides; a first card that passes decides exactly as before."""
+
+    def row(self, frame, found=None, screen=PAGE):
+        found = rows(*counts(131, 285, 404)[1:]) if found is None else found
+        with patch("android.realm.frame_rows", return_value=found), \
+                patch("android.dig.layer_evidence", return_value=False):
+            return lookbook.row_refusal(screen, frame, None), lookbook.view_refusal(screen, frame, None)
+
+    def test_a_first_card_that_passes_or_is_red_decides_exactly_as_before(self):
+        for first in ("unliked", "liked"):
+            for rest in ((None, None), ("unliked", "unliked"), ("liked", "opaque"), (None, "liked")):
+                for found in (None, rows(*counts(None, 285, 404), count=None),
+                              rows(*counts(131, 285), ("9", [470, 150, 10, 10]), count=None)):
+                    with self.subTest(first=first, rest=rest, found=found is None):
+                        new, old = self.row(row_frame(first, *rest), found)
+                        self.assertEqual(new, old)
+                        if new[0] is not None:
+                            self.assertEqual((new[0].card, new[0].thumb, new[0].count), (0, first, 131))
+                        else:
+                            self.assertEqual(new[1], "第一张卡的点赞数没有正好读到一次")
+
+    def test_a_first_card_neither_look_hands_over_to_the_second_then_the_third(self):
+        (view, why), (_old, old_why) = self.row(row_frame(None, "unliked", "unliked"))
+        self.assertIsNone(why)
+        self.assertEqual(view, lookbook.View(52, 285, lookbook.UNLIKED, 1))
+        self.assertTrue(old_why.startswith("第一张卡的拇指既不是"))  # the first card alone: refused, as before
+        (view, why), _ = self.row(row_frame("opaque", None, "unliked"))
+        self.assertEqual(view, lookbook.View(52, 404, lookbook.UNLIKED, 2))
+        self.assertNotEqual(view, lookbook.View(52, 404, lookbook.UNLIKED, 0))  # the card is part of the view
+
+    def test_a_red_thumb_decides_and_is_never_passed_over(self):
+        for states, card in (((None, "liked", "unliked"), 1), (("opaque", None, "liked"), 2)):
+            with self.subTest(states=states):
+                (view, why), _ = self.row(row_frame(*states))
+                self.assertIsNone(why)
+                self.assertEqual((view.card, view.thumb), (card, lookbook.LIKED))
+        (view, _why), _ = self.row(row_frame("liked", "unliked", "unliked"))
+        self.assertEqual((view.card, view.thumb), (0, lookbook.LIKED))
+
+    def test_the_deciding_cards_count_must_read_once_or_the_frame_is_refused(self):
+        frame = row_frame(None, "unliked", "unliked")
+        for name, found in (("missing", rows(*counts(131, None, 404), count=None)),
+                            ("twice", rows(*counts(131, 285, 404), ("9", [812, 150, 10, 10]), count=None)),
+                            ("lifted", rows(*counts(131, 285, 404, lifted=True), count=None))):
+            with self.subTest(count=name):
+                (view, why), _ = self.row(frame, found)
+                self.assertIsNone(view)  # never the third card instead
+                self.assertRegex(why, r"^卡 1：拇指形状 -?\d\.\d\d，要 ≥ 0\.75；上面一行第二张卡的点赞数没有正好读到一次$")
+        (view, why), _ = self.row(row_frame(None, None, "unliked"), rows(*counts(131, 285), count=None))
+        self.assertRegex(why, r"^卡 1：.*；卡 2：.*；上面一行第三张卡的点赞数没有正好读到一次$")
+
+    def test_none_passing_names_each_cards_refusing_measure(self):
+        (view, why), _ = self.row(row_frame(None, "opaque", None))
+        self.assertIsNone(view)
+        self.assertRegex(why, r"^上面一行三张卡的拇指都既不是没点过的样子，也不是点过的样子（卡 1：拇指形状 -?\d\.\d\d，要 ≥ 0\.75；"
+                              r"卡 2：拇指处变暗 0\.\d\d，要在 0\.45–0\.80；卡 3：拇指形状 -?\d\.\d\d，要 ≥ 0\.75）$")
+
+    def test_the_page_refusals_come_first(self):
+        found = rows(*counts(131, 285), votes=None, count=None)
+        (view, why), (_old, old_why) = self.row(row_frame(None, "unliked"), found)
+        self.assertIsNone(view)
+        self.assertEqual(why, old_why)
+        self.assertEqual(why, "「剩余投票次数」没有正好读到一次")
+        (view, why), _ = self.row(row_frame(None, "unliked"), screen=Screen("hud", {}))
+        self.assertEqual(why, "不是「星绘图册」页面")
+
+    def test_the_after_view_reads_the_tapped_card(self):
+        frame = row_frame(None, "liked", None)
+        with patch("android.realm.frame_rows", return_value=rows(*counts(132, 286, 405, lifted=True), count=None)), \
+                patch("android.dig.layer_evidence", return_value=False):
+            self.assertEqual(lookbook.after_view(PAGE, frame, None, 1), lookbook.View(52, 286, lookbook.LIKED, 1))
+            self.assertIsNone(lookbook.after_view(PAGE, frame, None, 0))
+            self.assertIsNone(lookbook.after_view(PAGE, frame, None, 2))
+
+    def test_each_cards_places(self):
+        frame = row_frame(None, "unliked", "liked")
+        self.assertEqual(lookbook.thumb_unliked(frame, 1), ([805, 134, 32, 30], None))
+        self.assertIsNone(lookbook.thumb_unliked(frame, 0)[0])
+        self.assertEqual(lookbook.thumb_red(frame, 2), ([479 + 685, 130, 16, 20], None))
+        self.assertEqual(lookbook.thumb_red(frame, 1)[1], "no red in the second card's corner")
+        self.assertEqual(lookbook.thumb_state(frame, 2), (lookbook.LIKED, None))
+        found = rows(*counts(131, 285, 404), count=None)
+        for card, value in enumerate((131, 285, 404)):
+            self.assertEqual(lookbook._counts(found, lookbook.COUNT_PLACE, card), [value])
+        lifted = rows(*counts(132, 286, 405, lifted=True), count=None)
+        self.assertEqual([lookbook._counts(lifted, lookbook.COUNT_PLACE_AFTER, card) for card in range(3)],
+                         [[132], [286], [405]])
+        photo = background("noisy").astype(np.uint8)
+        for card in (1, 2):  # the same picture moved to the card's place hashes the same
+            moved = np.roll(photo, lookbook.CARD_SHIFT[card], axis=1)
+            self.assertEqual(lookbook.card_hash(moved, card), lookbook.card_hash(photo))
+            self.assertNotEqual(lookbook.card_hash(moved), lookbook.card_hash(photo))
+        self.assertIsNone(lookbook.like_override(0))
+        self.assertEqual(lookbook.like_override(1), {"roi": [799, 128, 44, 42]})
+        self.assertEqual(lookbook.like_override(2), {"roi": [1142, 128, 44, 42]})
+
+
+class LoadingTests(unittest.TestCase):
+    """Risk 714: pictures still loading (uniform placeholders: every thumb passes, 12-10's kept frames) decide on the
+    first card, as before; two frames settle only on the same card, so a loading frame never settles with a loaded one
+    that decides on another card."""
+
+    LOADING = row_frame("unliked", "unliked", "unliked", kind="flat")
+    LOADED = row_frame(None, "unliked", "unliked")
+
+    def settle(self, frames, pauses=8):
+        from android import realm
+        frames = list(frames)
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=lambda _frame: True)
+        left = [pauses]
+
+        def pause(_seconds):
+            left[0] -= 1
+            return left[0] > 0
+        rt.pause = pause
+        with patch.object(pages, "screen_now", side_effect=lambda _rt: (PAGE, frames.pop(0), None)), \
+                patch("android.realm.frame_rows", return_value=rows(*counts(131, 131, 404), count=None)), \
+                patch("android.dig.layer_evidence", return_value=False), patch.object(realm, "OPEN_WAIT", 60.0):
+            return lookbook.settled_view(rt, "上面一行")
+
+    def test_a_loading_frame_decides_on_the_first_card(self):
+        with patch("android.realm.frame_rows", return_value=rows(*counts(131, 285, 404)[1:])), \
+                patch("android.dig.layer_evidence", return_value=False):
+            view = lookbook.row_refusal(PAGE, self.LOADING, None)[0]
+        self.assertEqual(view, lookbook.View(52, 131, lookbook.UNLIKED))
+
+    def test_a_loading_frame_never_settles_with_a_loaded_one_on_another_card(self):
+        # the first two cards' counts alike here: only the card in the view keeps the two frames apart
+        self.assertIsNone(self.settle([self.LOADING, self.LOADED] * 4))  # alternating: never two alike
+        view, frame = self.settle([self.LOADING, self.LOADED, self.LOADED])
+        self.assertEqual(view.card, 1)
+        self.assertIs(frame, self.LOADED)
 
 
 class Binding:
@@ -340,7 +502,7 @@ class LikeTests(unittest.TestCase):
     def like(self, rt, *, tap=None, views=((BEFORE, F0), (AFTER, F1)), binding=None, screen=PAGE):
         views = list(views)
 
-        def settled(_rt, _what, *_place):
+        def settled(_rt, _what, *_place, **_card):
             value = views.pop(0)
             if isinstance(value, BaseException):
                 raise value
@@ -363,6 +525,81 @@ class LikeTests(unittest.TestCase):
         self.assertIn("「星绘图册」", line)
         self.assertIn("116 → 117", line)
         self.assertIn("没有用投票次数（剩余投票次数 52）", line)
+
+    def test_the_second_card_is_tapped_recorded_kept_and_checked_by_itself(self):
+        """Risk 714: the card that decided is the one tapped (its node moved to its slot), named in the day's record
+        and the card file (place and hash), and checked after the tap (its own count, its own thumb)."""
+        rt = self.rt()
+        before, after = lookbook.View(57, 195, lookbook.UNLIKED, 1), lookbook.View(57, 196, lookbook.LIKED, 1)
+        photo = background("noisy").astype(np.uint8)  # the cards' pictures differ
+        self.assertNotEqual(lookbook.card_hash(photo, 1), lookbook.card_hash(photo))
+        calls = []
+
+        def settled(_rt, what, *place):
+            calls.append(place)
+            return [(before, photo), (after, F1)][len(calls) - 1]
+        with patch.object(pages, "tap_on_page", side_effect=self.tap()), \
+                patch.object(lookbook, "settled_view", side_effect=settled):
+            self.assertTrue(lookbook.like(rt, self.root, Binding(), lambda: self.sent))
+        self.assertEqual(calls, [(), (lookbook.COUNT_PLACE_AFTER, 1)])
+        self.assertEqual(len(self.taps), 1)
+        _title, node, kwargs = self.taps[0]
+        self.assertEqual((node, kwargs["override"]), (lookbook.LIKE, {"roi": [799, 128, 44, 42]}))
+        entry = self.record()[lookbook.KEY]
+        self.assertEqual((entry["card"], entry["hash"]), (2, lookbook.card_hash(photo, 1)))
+        kept = json.loads(lookbook.card_path(self.root, Binding()).read_text("utf-8"))
+        self.assertEqual((kept["card"], kept["hash"]), (2, lookbook.card_hash(photo, 1)))
+        line = next(text for text in rt.logs if "点了一个赞" in text)
+        self.assertIn("第一屏上面一行第二张卡点了一个赞（点赞数 195 → 196）", line)
+
+    def test_the_first_cards_tap_is_as_before(self):
+        self.assertTrue(self.like(self.rt()))
+        _title, _node, kwargs = self.taps[0]
+        self.assertIsNone(kwargs["override"])
+        entry = self.record()[lookbook.KEY]
+        self.assertEqual((entry["card"], entry["hash"]), (1, lookbook.card_hash(F0)))
+
+    def test_a_red_second_card_that_decides_is_reported_and_never_tapped(self):
+        rt = self.rt()
+        self.assertTrue(self.like(rt, views=[(lookbook.View(57, 195, lookbook.LIKED, 1), F0)]))
+        self.assertEqual(self.taps, [])
+        self.assertIsNone(self.record())
+        self.assertTrue(any("上面一行第二张卡已经点过赞" in text and "分不清是谁点的" in text for text in rt.logs), rt.logs)
+
+    def test_the_card_liked_last_time_shown_grey_in_another_place_is_never_tapped(self):
+        """Risk 704 with risk 714: the hash compared is the deciding card's, wherever it was tapped last time."""
+        photo = background("noisy").astype(np.uint8)
+        self.assertTrue(self.like(self.rt(), views=[(BEFORE, photo), (AFTER, F1)]))  # the first card, day 1
+        self.record_file.unlink()
+        moved = np.roll(photo, lookbook.CARD_SHIFT[2], axis=1)  # day 2: the same picture as the third card
+        with self.assertRaises(claim_records.StepNotDone) as caught:
+            self.like(self.rt(), views=[(lookbook.View(52, 116, lookbook.UNLIKED, 2), moved)])
+        self.assertIn("第一屏上面一行第三张卡看起来就是上次点过赞的那张", str(caught.exception.error))
+        self.assertEqual(len(self.taps), 1)
+        # the first card of that frame is another picture: deciding there is no stop
+        self.assertTrue(self.like(self.rt(), views=[(BEFORE, moved), (AFTER, F1)]))
+        self.assertEqual(len(self.taps), 2)
+
+    def test_the_tap_on_the_second_card_checks_its_own_glyph_and_its_own_slot(self):
+        expected = lookbook.View(57, 195, lookbook.UNLIKED, 1)
+        accept = lookbook.like_accept(expected)
+        asked, judged = [], []
+
+        def recognize(*args):
+            asked.append(args)
+            return SimpleNamespace(hit=True, box=[806, 135, 32, 30])
+
+        def unliked(_frame, card=0):
+            judged.append(card)
+            return [805, 134, 32, 30], None
+        with patch.object(lookbook, "page_view", return_value=expected), \
+                patch.object(lookbook, "thumb_unliked", side_effect=unliked), \
+                patch.object(actions, "read_screen", return_value=PAGE):
+            self.assertTrue(accept(F0, recognize))
+            self.assertEqual((asked, judged), ([(lookbook.LIKE, {"roi": [799, 128, 44, 42]})], [1]))
+            with patch.object(lookbook, "page_view", return_value=lookbook.View(57, 195, lookbook.UNLIKED, 2)):
+                self.assertFalse(accept(F0, recognize))  # another card decided on this frame
+            self.assertFalse(lookbook.like_accept(lookbook.View(57, 195, lookbook.UNLIKED, 0))(F0, recognize))
 
     def test_the_tap_accepts_only_the_settled_unliked_view_with_the_node_on_the_glyph(self):
         accept = lookbook.like_accept(lookbook.View(52, 131, lookbook.UNLIKED))
@@ -577,7 +814,7 @@ class LikeTests(unittest.TestCase):
         self.ended.assert_called_once_with(rt)
 
     def test_a_record_that_cannot_be_written_sends_nothing(self):
-        with patch.object(lookbook.LikeRecord, "mark", side_effect=RecordError("x")):
+        with patch.object(lookbook.LikeRecord, "mark_card", side_effect=RecordError("x")):
             with self.assertRaises(RecordError):
                 self.like(self.rt())
         self.assertEqual(self.taps, [])
@@ -626,6 +863,7 @@ class SwitchTests(unittest.TestCase):
         nodes = json.loads((ROOT / "resource_android/pipeline/android_lookbook.json").read_text("utf-8"))
         self.assertEqual(nodes[lookbook.MENU_LOOKBOOK]["expected"], "^星绘图册$")
         like = nodes[lookbook.LIKE]
+        self.assertEqual(tuple(like["roi"]), lookbook.LIKE_ROI)
         x, y, w, h = like["roi"]
         px, py = lookbook.THUMB_PLACE
         self.assertEqual((x, y, x + w, y + h), (px - 6, py - 6, px + 32 + 6, py + 30 + 6))  # the slot exactly

@@ -1281,7 +1281,7 @@ def like_first(rt, mode, binding) -> bool:
     from android import options
     if mode != XINGHAI or not options.switch_on(rt, options.XINGHAI_LIKE):
         return True
-    rt.log(f"{NAMES[mode]}：点赞开关已开启，先在星绘图册给第一屏第一张卡点一个赞（不用投票次数）。")
+    rt.log(f"{NAMES[mode]}：点赞开关已开启，先在星绘图册第一屏上面一行从左到右给第一张拇指认得出的卡点一个赞（不用投票次数）。")
     return bool(lookbook.like(rt, data_root(), binding, sent_inputs)) and not rt.stopped
 
 

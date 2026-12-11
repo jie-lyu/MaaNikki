@@ -34,6 +34,16 @@ reported and nothing is tapped (a second tap would take the like back), no other
 same view on both tap frames). Success, on two settled frames after it: the votes the same, the count up by exactly
 1, the thumb red. Anything else is the designed stop: its frames saved, nothing tapped but the page's own back arrow
 when 星绘图册 is still recognised, and the run ends (end_run). Back on the HUD by the back arrows (pages.to_hud).
+
+The top row, cards 1 -> 2 -> 3 (risk 714, the orchestrator 2026-12-11; page track lead 74): a first card whose thumb
+is neither not-liked nor liked (12-11: a picture's edge behind the glyph, shape 0.54) no longer ends the step there.
+``row_refusal`` reads the top row left to right, each card by the same strict rule as the first (the thumb at
+THUMB_PLACE, the count in COUNT_PLACE, the red in RED_REGION and the picture in CARD_AREA, all moved right by
+CARD_SHIFT: the same grid on all 24 kept frames); the first card whose thumb is either look decides the frame, and
+only a card whose thumb is neither lets the next one be read. So a first card that passes decides exactly as before
+(its count then read once or the frame refused, as before), and a red thumb is never passed over. The view carries the
+card, so two frames settle only on the same card; the tap, its node (LIKE moved by CARD_SHIFT), the success check, the
+day's record and the card file all concern that card.
 """
 from __future__ import annotations
 
@@ -78,6 +88,18 @@ GLYPH_ROWS = (
     "................................",
 )
 THUMB_PLACE = (463, 134)  # where the glyph box lay on the first card on both frames
+# The top row's three cards (risk 714): each one's thumb, count row, red corner and picture lie this many px right of
+# the first card's (thumb boxes at x 463 / 805 / 1148, y 134 and counts at x ~425 / 768 / 1108 on all 24 kept
+# frames of 12-10 and 12-11; the gutters between the cards' pictures at x 502-520 and 844-862, the third ending at
+# ~1186, so CARD_AREA moved stays inside each picture). The lower rows are staggered, not a grid: never read.
+CARD_SHIFT = (0, 342, 685)
+CARD_WORDS = ("第一张卡", "上面一行第二张卡", "上面一行第三张卡")  # the user's words, as the stops have always named the first
+CARD_EN = ("the first card", "the second card", "the third card")
+
+
+def at_card(box, card):
+    """``box`` (x, y[, w, h]) of the first card moved to card ``card`` (0-2) of the top row."""
+    return (box[0] + CARD_SHIFT[card], *box[1:])
 THUMB_SLOT = 6  # px the glyph may lie off THUMB_PLACE either way
 SHAPE_MIN = .75
 DARK_RANGE = (.45, .80)
@@ -169,9 +191,10 @@ def thumb_refusal(look) -> str | None:
     return None
 
 
-def thumb_unliked(frame):
-    """``(box, refusal)``: the first card's thumb as not liked yet (its glyph box, refusal None), or (None, why not)."""
-    look = thumb_look(frame)
+def thumb_unliked(frame, card=0):
+    """``(box, refusal)``: card ``card``'s thumb (the first by default) as not liked yet (its glyph box, refusal
+    None), or (None, why not)."""
+    look = thumb_look(frame, at_card(THUMB_PLACE, card))
     refusal = thumb_refusal(look)
     return (look["box"], None) if refusal is None else (None, refusal)
 
@@ -194,16 +217,19 @@ def red_mask(frame, region=RED_REGION):
         np.uint8)
 
 
-def thumb_red(frame):
-    """``(box, refusal)``: the first card's thumb in the liked look (the palm's box on the frame), or (None, why not)."""
+def thumb_red(frame, card=0):
+    """``(box, refusal)``: card ``card``'s thumb (the first by default) in the liked look (the palm's box on the
+    frame), or (None, why not)."""
     import cv2
-    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[0] < 200 or frame.shape[1] < 560:
+    region = at_card(RED_REGION, card)
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[0] < 200 \
+            or frame.shape[1] < 560 + CARD_SHIFT[card]:
         return None, "the frame is missing"
-    mask = red_mask(frame)
+    mask = red_mask(frame, region)
     count, _labels, stats, _centres = cv2.connectedComponentsWithStats(mask, connectivity=8)
     parts = sorted((tuple(int(v) for v in row) for row in stats[1:]), key=lambda row: -row[4])
     if not parts:
-        return None, "no red in the first card's corner"
+        return None, f"no red in {CARD_EN[card]}'s corner"
     px, py, pw, ph, parea = parts[0]
     if not (PALM_W[0] <= pw <= PALM_W[1] and PALM_H[0] <= ph <= PALM_H[1] and PALM_AREA[0] <= parea <= PALM_AREA[1]
             and PALM_FILL[0] <= parea / (pw * ph) <= PALM_FILL[1]):
@@ -215,17 +241,17 @@ def thumb_red(frame):
         return None, "the red thumb's cuff is not found once left of its palm"
     stray = int(mask.sum()) - parea - cuffs[0][4]
     if stray > RED_STRAY_MAX:
-        return None, f"other red lies in the first card's corner ({stray} px)"
-    return [RED_REGION[0] + px, RED_REGION[1] + py, pw, ph], None
+        return None, f"other red lies in {CARD_EN[card]}'s corner ({stray} px)"
+    return [region[0] + px, region[1] + py, pw, ph], None
 
 
-def thumb_state(frame) -> tuple[str | None, str | None]:
-    """``("unliked" | "liked", None)`` or ``(None, why neither)``: never both (a red thumb is never taken as not
-    liked)."""
-    red, _why_red = thumb_red(frame)
+def thumb_state(frame, card=0) -> tuple[str | None, str | None]:
+    """``("unliked" | "liked", None)`` or ``(None, why neither)`` for card ``card`` (the first by default): never both
+    (a red thumb is never taken as not liked)."""
+    red, _why_red = thumb_red(frame, card)
     if red is not None:
         return LIKED, None
-    box, why = thumb_unliked(frame)
+    box, why = thumb_unliked(frame, card)
     return (UNLIKED, None) if box is not None else (None, why)
 
 
@@ -236,6 +262,7 @@ MENU = "美鸭梨"
 TITLE = "星绘图册"
 MENU_LOOKBOOK = "MaaNikki_Android_MenuLookbook"  # OCR 「星绘图册」 on the 美鸭梨 menu (the first row's 4th, (502,199))
 LIKE = "MaaNikki_Android_LookbookLike"  # places the thumb (template, threshold 0.6 in the first card's slot)
+LIKE_ROI = (457, 128, 44, 42)  # LIKE's own roi (android_lookbook.json): THUMB_PLACE +- THUMB_SLOT
 LIKED, UNLIKED = "liked", "unliked"
 # 首页推荐 (left column) and 绘色橱窗 (top) selected: their gold shares 0.48 and 0.81-0.84 on every 星绘图册 frame of
 # 12-10, the other four tabs 0.00.
@@ -301,63 +328,107 @@ def numbers(rows, count_place=COUNT_PLACE) -> tuple[list[int], list[int]]:
 
 
 class View:
-    """The first card as read on one frame: ``votes``, ``count``, ``thumb`` (LIKED or UNLIKED)."""
+    """A card of the top row as read on one frame: ``votes``, ``count``, ``thumb`` (LIKED or UNLIKED) and ``card``
+    (0-2, left to right; the first by default). Two views are the same only on the same card."""
 
-    def __init__(self, votes, count, thumb):
-        self.votes, self.count, self.thumb = votes, count, thumb
+    def __init__(self, votes, count, thumb, card=0):
+        self.votes, self.count, self.thumb, self.card = votes, count, thumb, card
 
     def key(self):
-        return self.votes, self.count, self.thumb
+        return self.votes, self.count, self.thumb, self.card
 
     def __eq__(self, other):
         return isinstance(other, View) and self.key() == other.key()
 
     def __repr__(self):
-        return f"View(votes={self.votes}, count={self.count}, thumb={self.thumb})"
+        return f"View(votes={self.votes}, count={self.count}, thumb={self.thumb}, card={self.card})"
 
 
-def view_refusal(screen, frame, recognize, count_place=COUNT_PLACE):
-    """``(View, None)`` for 星绘图册 as it opens, or ``(None, why not)`` (fixed reasons, no OCR text)."""
+def _page_refusal(screen, frame, recognize):
+    """``(votes, rows, None)`` for 星绘图册 as it opens (title, tabs, no layer, text read, no dialog button, the votes
+    read once), or ``(None, None, why not)``."""
     from android import dig, realm
     if not pages.is_exactly(screen, TITLE):
-        return None, "不是「星绘图册」页面"
+        return None, None, "不是「星绘图册」页面"
     if not tabs_as_opened(frame):
-        return None, "「首页推荐」和「绘色橱窗」不是选中的页签"
+        return None, None, "「首页推荐」和「绘色橱窗」不是选中的页签"
     if dig.layer_evidence(recognize):
-        return None, "画面上有奖励层（或者检查不了）"
+        return None, None, "画面上有奖励层（或者检查不了）"
     rows = realm.frame_rows(recognize)
     if not rows:
-        return None, "整个画面的文字读不出"
+        return None, None, "整个画面的文字读不出"
     if any(DIALOG_BUTTON.match(row[0]) for row in rows):
-        return None, "画面上有对话框的按钮"
-    votes, counts = numbers(rows, count_place)
+        return None, None, "画面上有对话框的按钮"
+    votes, _counts = numbers(rows)
     if len(votes) != 1:
-        return None, "「剩余投票次数」没有正好读到一次"
+        return None, None, "「剩余投票次数」没有正好读到一次"
+    return votes[0], rows, None
+
+
+def _counts(rows, count_place, card):
+    return numbers(rows, at_card(count_place, card))[1]
+
+
+def view_refusal(screen, frame, recognize, count_place=COUNT_PLACE, card=0):
+    """``(View, None)`` for 星绘图册 as it opens with card ``card`` (the first by default) read whole: its count once
+    in ``count_place`` moved to it, its thumb either look; or ``(None, why not)`` (fixed reasons, no OCR text)."""
+    votes, rows, why = _page_refusal(screen, frame, recognize)
+    if why is not None:
+        return None, why
+    counts = _counts(rows, count_place, card)
     if len(counts) != 1:
-        return None, "第一张卡的点赞数没有正好读到一次"
-    thumb, why = thumb_state(frame)
+        return None, f"{CARD_WORDS[card]}的点赞数没有正好读到一次"
+    thumb, why = thumb_state(frame, card)
     if thumb is None:
-        return None, f"第一张卡的拇指既不是没点过的样子，也不是点过的样子（{why}）"
-    return View(votes[0], counts[0], thumb), None
+        return None, f"{CARD_WORDS[card]}的拇指既不是没点过的样子，也不是点过的样子（{why}）"
+    return View(votes, counts[0], thumb, card), None
+
+
+def row_refusal(screen, frame, recognize):
+    """The top row left to right (risk 714): ``(View, None)`` of the first card whose thumb is either look (not liked
+    yet, or red), its count then read once in its COUNT_PLACE (else the frame is refused, as the first card's always
+    was); ``(None, why not)`` naming each card's refusing measure when no card's thumb is either look. A card whose
+    thumb is red decides the frame like a grey one: it is never passed over for the next card."""
+    votes, rows, why = _page_refusal(screen, frame, recognize)
+    if why is not None:
+        return None, why
+    passed = []
+    for card in range(len(CARD_SHIFT)):
+        thumb, why = thumb_state(frame, card)
+        if thumb is None:
+            passed.append(f"卡 {card + 1}：{why}")
+            continue
+        before = "".join(f"{text}；" for text in passed)
+        counts = _counts(rows, COUNT_PLACE, card)
+        if len(counts) != 1:
+            return None, f"{before}{CARD_WORDS[card]}的点赞数没有正好读到一次"
+        return View(votes, counts[0], thumb, card), None
+    return None, f"上面一行三张卡的拇指都既不是没点过的样子，也不是点过的样子（{'；'.join(passed)}）"
 
 
 def page_view(screen, frame, recognize):
-    return view_refusal(screen, frame, recognize)[0]
+    return row_refusal(screen, frame, recognize)[0]
 
 
-def after_view(screen, frame, recognize):
-    return view_refusal(screen, frame, recognize, COUNT_PLACE_AFTER)[0]
+def after_view(screen, frame, recognize, card=0):
+    return view_refusal(screen, frame, recognize, COUNT_PLACE_AFTER, card)[0]
+
+
+def like_override(card):
+    """LIKE's override for card ``card``: its roi moved there; None for the first card (the node as it stands)."""
+    return {"roi": list(at_card(LIKE_ROI, card))} if card else None
 
 
 def like_accept(expected):
-    """tap_on_page's accept for the thumb: the frame's view is ``expected`` (not liked) and the like node's box lies
-    on the judged glyph."""
+    """tap_on_page's accept for the thumb: the frame's view is ``expected`` (not liked; the top row read as by
+    row_refusal, so the same card decides) and the like node's box, in that card's slot, lies on the judged glyph."""
     def accept(frame, recognize):
         view = page_view(actions.read_screen(recognize), frame, recognize)
         if view != expected or view.thumb != UNLIKED:
             return False
-        box, _why = thumb_unliked(frame)
-        result = recognize(LIKE)
+        box, _why = thumb_unliked(frame, expected.card)
+        override = like_override(expected.card)
+        result = recognize(LIKE, override) if override else recognize(LIKE)
         if box is None or not actions._hit(result):
             return False
         node = list(actions._box(result))
@@ -371,9 +442,13 @@ class LikeRecord(claim_records.PendingRecord):
     def __init__(self, root, binding):
         super().__init__(root, binding, RECORD_NAME, {KEY}, RECORD_BROKEN)
 
-    def mark_dev(self):
-        self._change(lambda pending: pending.__setitem__(KEY, {"sent_at": claim_records.now_text(), "dev": True})
-                     or True)
+    def mark_card(self, card, picture, dev=False):
+        """Today's like, before its tap: when, the card (1-3, the top row left to right) and its picture's hash
+        (card_hash); ``dev``: the dev override's run (DEV_AGAIN_ENV)."""
+        entry = {"sent_at": claim_records.now_text(), "card": card + 1, "hash": picture}
+        if dev:
+            entry["dev"] = True
+        self._change(lambda pending: pending.__setitem__(KEY, entry) or True)
 
 
 def dev_again(entry, now=None) -> bool:
@@ -402,10 +477,10 @@ def today_done(record, rt) -> tuple[bool, bool]:
     return False, False
 
 
-def card_hash(frame) -> str:
-    """The 8x8 average hash of CARD_AREA as 16 hex digits."""
+def card_hash(frame, card=0) -> str:
+    """The 8x8 average hash of CARD_AREA (moved to card ``card``) as 16 hex digits."""
     import cv2
-    x, y, w, h = CARD_AREA
+    x, y, w, h = at_card(CARD_AREA, card)
     small = cv2.resize(cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY), (8, 8),
                        interpolation=cv2.INTER_AREA).astype(np.float32)
     bits = (small > small.mean()).ravel()
@@ -433,10 +508,11 @@ def last_card(root, binding) -> str | None:
         return None
 
 
-def keep_card(root, binding, frame) -> None:
+def keep_card(root, binding, frame, card=0) -> None:
     from file_io import write_json
     try:
-        write_json(card_path(root, binding), {"hash": card_hash(frame), "at": claim_records.now_text()})
+        write_json(card_path(root, binding), {"hash": card_hash(frame, card), "card": card + 1,
+                                              "at": claim_records.now_text()})
     except (OSError, ValueError):
         pass  # best effort (see last_card)
 
@@ -479,16 +555,17 @@ def open_lookbook(rt):
     return realm.wait(rt, "打开星绘图册", realm._titled(TITLE), realm._titled(MENU)) is not None and not rt.stopped
 
 
-def settled_view(rt, what, count_place=COUNT_PLACE):
-    """realm.settled with View.key: two fresh frames realm.SETTLE_GAP apart with the same view (view_refusal with
-    ``count_place``), within realm.OPEN_WAIT: ``(view, frame)``, None when the run stopped; Stop with the last frame
-    when none settles, saying why that frame was refused when it was (risk 710), else realm's 「…一直读不稳」 (views
-    read but not the same on two frames)."""
+def settled_view(rt, what, count_place=COUNT_PLACE, card=None):
+    """realm.settled with View.key: two fresh frames realm.SETTLE_GAP apart with the same view (the top row by
+    row_refusal; given ``card``, that card by view_refusal with ``count_place``), within realm.OPEN_WAIT:
+    ``(view, frame)``, None when the run stopped; Stop with the last frame when none settles, saying why that frame was
+    refused when it was (risk 710), else realm's 「…一直读不稳」 (views read but not the same on two frames)."""
     from android import realm
     last = {}
 
     def read(screen, frame, recognize):
-        view, last["why"] = view_refusal(screen, frame, recognize, count_place)
+        view, last["why"] = row_refusal(screen, frame, recognize) if card is None else \
+            view_refusal(screen, frame, recognize, count_place, card)
         return view
     try:
         return realm.settled(rt, what, read, key=lambda view: view.key())
@@ -512,30 +589,37 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
     try:
         if not open_lookbook(rt):
             return None
-        settled = settled_view(rt, "星绘图册第一张卡（投票次数、点赞数、拇指）")
+        settled = settled_view(rt, "星绘图册上面一行的卡（投票次数、点赞数、拇指）")
         if settled is None or rt.stopped:
             return None
         before, before_frame = settled
         if before.thumb == LIKED:
-            rt.log("星绘图册点赞：「星绘图册」第一屏第一张卡已经点过赞，没有点（再点会取消），也没有换别的卡。")
+            # A red thumb on the card that decides (on the first card exactly as before; on the second or third only
+            # when every card left of it is neither look) ends the step with nothing tapped: one like per game day,
+            # and a red thumb cannot tell whose like it is (this run's account on another client, an earlier day), so
+            # going on to the next card could give a second like today.
+            rt.log("星绘图册点赞：「星绘图册」第一屏第一张卡已经点过赞，没有点（再点会取消），也没有换别的卡。" if not before.card
+                   else f"星绘图册点赞：「星绘图册」第一屏{CARD_WORDS[before.card]}已经点过赞（左边的卡拇指认不出），没有点"
+                        "（再点会取消），也没有换别的卡（一天只点一个，红拇指分不清是谁点的）。")
             return bool(pages.to_hud(rt, single=True)) or None
+        picture = card_hash(before_frame, before.card)
         last = last_card(root, binding)
-        if last is not None and same_card(last, card_hash(before_frame)):
-            raise Stop("第一屏第一张卡看起来就是上次点过赞的那张，却显示没点过的灰色拇指，没有点（可能会取消点赞），"
-                       "请告诉开发者", [before_frame])
+        if last is not None and same_card(last, picture):
+            raise Stop(f"第一屏{CARD_WORDS[before.card]}看起来就是上次点过赞的那张，却显示没点过的灰色拇指，没有点"
+                       "（可能会取消点赞），请告诉开发者", [before_frame])
     except STEP_ERRORS as error:  # risk 709: before the like, nothing recorded: the task may walk back
         raise claim_records.StepNotDone(error) from error
     if not binding.valid(rt):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有点赞")
     start = sent_inputs()
-    (record.mark_dev if dev else lambda: record.mark(KEY))()  # RecordError: no tap
+    record.mark_card(before.card, picture, dev)  # RecordError: no tap
     backup = card_backup(root, binding)
-    keep_card(root, binding, before_frame)
+    keep_card(root, binding, before_frame, before.card)
     sent, now = False, None
     try:
         try:
-            if not pages.tap_on_page(rt, TITLE, LIKE, accept=like_accept(before), retry=False, exact=True,
-                                     delay=1.0):
+            if not pages.tap_on_page(rt, TITLE, LIKE, override=like_override(before.card), accept=like_accept(before),
+                                     retry=False, exact=True, delay=1.0):
                 return None
             sent = True
         finally:
@@ -562,7 +646,8 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
         raise
     if after is None:
         return None
-    rt.log(f"星绘图册点赞：在「星绘图册」首页推荐第一屏第一张卡点了一个赞（点赞数 {before.count} → {after.count}），"
+    rt.log(f"星绘图册点赞：在「星绘图册」首页推荐第一屏{CARD_WORDS[before.card]}点了一个赞"
+           f"（点赞数 {before.count} → {after.count}），"
            f"没有用投票次数（剩余投票次数 {after.votes}）。")
     try:
         back = pages.to_hud(rt, single=True)
@@ -573,9 +658,10 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
 
 
 def after_like(rt, before):
-    """The tap went out: two settled frames of 星绘图册 (after_view) within realm.OPEN_WAIT, judged against ``before``:
-    ``(view, frame)`` on success (the votes the same, the count up by exactly 1, the thumb red); Stop otherwise."""
-    settled = settled_view(rt, "点赞之后的星绘图册", COUNT_PLACE_AFTER)
+    """The tap went out: two settled frames of 星绘图册 (after_view: the tapped card, ``before.card``) within
+    realm.OPEN_WAIT, judged against ``before``: ``(view, frame)`` on success (the votes the same, the count up by
+    exactly 1, the thumb red); Stop otherwise."""
+    settled = settled_view(rt, "点赞之后的星绘图册", COUNT_PLACE_AFTER, before.card)
     if settled is None:
         return None, None
     after, frame = settled
