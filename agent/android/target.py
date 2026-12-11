@@ -373,8 +373,17 @@ class AndroidTarget:
         state = device_input()
         with state.lock, _SHELL_LOCK, measure("adb.shell"):  # every device read's time, in the performance log
             try:
-                job = self.controller.post_shell(command, timeout_ms).wait()
-                output = job.get() if getattr(job, "succeeded", False) else None
+                # The dev switch's shell pipe (android.shell_pipe; None when off): the same command on a long-lived
+                # adb shell, with post_shell's meaning (stdout only, a non-zero exit or no answer in time: None).
+                from android.shell_pipe import PipeUnavailable, pipe_for
+                pipe = pipe_for(self.controller)
+                try:
+                    if pipe is None:
+                        raise PipeUnavailable("off")
+                    output = pipe.run(command, timeout_ms)
+                except PipeUnavailable:
+                    job = self.controller.post_shell(command, timeout_ms).wait()
+                    output = job.get() if getattr(job, "succeeded", False) else None
             except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 output = None
             if output is not None:
