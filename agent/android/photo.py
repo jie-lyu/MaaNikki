@@ -248,15 +248,61 @@ def preview_seen(screen, _frame, recognize) -> bool:
     return preview_back(screen, recognize)[0] is not None
 
 
+def preview_pending(screen, recognize) -> bool:
+    """Risk 711: a frame after the shutter that is not the preview yet (preview_back refused) and shows nothing
+    dangerous: untitled (read_screen took it for no HUD, page, modal, quit dialog or 重复登录提醒), and no
+    duplicate-login header, no dialog part, no reward layer (dig.layer_evidence) and no forbidden word read on it,
+    each check that could not run counting as seen. Such a frame is waited through within AFTER_WAIT."""
+    from android import dig
+    if screen is None or screen.kind != "unknown" or actions.duplicate_login(recognize) is not False:
+        return False
+    for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
+        result = recognize(node)
+        if result is None or actions._hit(result):
+            return False
+    if dig.layer_evidence(recognize):
+        return False
+    forbidden = recognize(pages.FORBIDDEN)
+    return forbidden is not None and not actions._hit(forbidden)
+
+
+def log_preview(rt, start, screen, refusal, pending) -> None:
+    """One detail line (the task's message file, not shown) per frame judged while waiting for the preview (risk
+    711): its time since the shutter, its kind, preview_back's verdict (the condition that refused) and whether it is
+    waited through. Never decides anything."""
+    import json
+    import time
+    try:
+        line = {"t": round(time.monotonic() - start, 2), "screen": getattr(screen, "kind", None),
+                "verdict": refusal or "preview", "waited": pending}
+        rt.log("photo preview read " + json.dumps(line, ensure_ascii=False, default=str), detail=True)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
 def after_shutter(rt) -> bool:
-    """The shutter went out: the page after it (preview_back) within AFTER_WAIT (the camera page and frames with
-    nothing recognised are waited through), its back arrow (pages.tap_on_layer: preview_back on both tap frames, the
+    """The shutter went out: the page after it (preview_back) within AFTER_WAIT (the camera page, frames with
+    nothing recognised and, risk 711, frames not the preview yet with nothing dangerous on them, preview_pending, are
+    waited through; each frame's verdict is a detail line, log_preview), its back arrow (pages.tap_on_layer: preview_back on both tap frames, the
     tap at the arrow found on the confirming frame), the camera page again within LEAVE_WAIT, its back arrow
     (pages.tap_on_page, no retry), and the HUD (pages.left_page). False when the run stopped; Stop or a pages error
     with the frame on anything else. Upstream's PC flow does the same: it confirms the photo taken and leaves by Esc;
     no save, upload or edit step (the shutter alone takes the photo)."""
-    if pages.wait_screen(rt, "按快门之后等照片预览", preview_seen,
-                         lambda screen, _frame, _recognize: pages.is_exactly(screen, TITLES), AFTER_WAIT) is None:
+    import time
+    start = time.monotonic()
+
+    def seen(screen, _frame, recognize):
+        box, refusal = preview_back(screen, recognize)
+        if box is not None:
+            log_preview(rt, start, screen, None, False)
+        else:  # risk 711: every frame's verdict on record; the camera page or a harmless frame waited through
+            log_preview(rt, start, screen, refusal,
+                        pages.is_exactly(screen, TITLES) or preview_pending(screen, recognize))
+        return box is not None
+
+    def waiting(screen, _frame, recognize):
+        return pages.is_exactly(screen, TITLES) or preview_pending(screen, recognize)
+    if pages.wait_screen(rt, "按快门之后等照片预览", seen, waiting, AFTER_WAIT) is None:
         return False
 
     def arrow(screen, recognize):

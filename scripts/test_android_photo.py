@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import numpy as np  # noqa: E402
 
-from android import actions, claim_records, daily, options, pages, photo  # noqa: E402
+from android import actions, claim_records, daily, dig, options, pages, photo  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android.claim_records import RecordError  # noqa: E402
 
@@ -461,7 +461,7 @@ class TakeTests(unittest.TestCase):
 
 
 def preview_recognizer(*, labels=None, arrow=(37, 22, 40, 40), lit=True, missing=(), dialog=None, forbidden=False,
-                       duplicate=False):
+                       duplicate=False, layer=False):
     """Node answers for the page after the shutter (03:09 frame): the four labels in place, the arrow lit."""
     labels = dict(photo.PREVIEW_LABELS, **{"16/100": (1053, 655, 69, 20)}) if labels is None else labels
 
@@ -470,7 +470,7 @@ def preview_recognizer(*, labels=None, arrow=(37, 22, 40, 40), lit=True, missing
             return None
         if node == actions.EXPOSED_TEXT:
             assert override == {"roi": list(photo.PREVIEW_READ)}
-            return result(bool(labels), None, list(labels.items()))
+            return result(bool(labels), None, list(labels.items() if isinstance(labels, dict) else labels))
         if node == actions.BACK_ARROW:
             return result(arrow is not None, list(arrow) if arrow else None)
         if node == actions.BACK_ARROW_LIT:
@@ -479,8 +479,17 @@ def preview_recognizer(*, labels=None, arrow=(37, 22, 40, 40), lit=True, missing
             return result(forbidden, [600, 300, 60, 30] if forbidden else None)
         if node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
             return result(node == dialog, [500, 300, 40, 40] if node == dialog else None)
+        if node in (dig.LAYER_TITLE, dig.LAYER_HINT):
+            return result(layer, [560, 80, 160, 40] if layer else None)
         raise AssertionError(node)
+    recognize.duplicate = duplicate
     return recognize
+
+
+# Risk 711: the labels as the 12-11 13:25:36 stop frame (after the shutter) read offline, where preview_back passes:
+# that frame is the preview arriving late; the frame before it, the same with the labels not drawn yet.
+LATE_LABELS = [("趣拼海报", (810, 651, 86, 26)), ("编辑照片", (923, 651, 86, 26)), ("16/100", (1042, 654, 79, 21)),
+               ("投稿", (1057, 626, 48, 28)), ("20/100", (1174, 656, 67, 19)), ("留影", (1179, 628, 46, 25))]
 
 
 UNTITLED = Screen("unknown", reason="看到了返回箭头，但读不出页面标题（文字识别可能不可用）")
@@ -558,10 +567,14 @@ class AfterShutterTests(unittest.TestCase):
         outcome, waited, tapped, backed = self.run_after()
         self.assertTrue(outcome)
         first, second = waited.call_args_list
-        self.assertIs(first.args[2], photo.preview_seen)
+        with patch.object(actions, "duplicate_login", side_effect=lambda r: r.duplicate):
+            self.assertTrue(first.args[2](UNTITLED, None, preview_recognizer()))
+            self.assertFalse(first.args[2](UNTITLED, None, preview_recognizer(labels={})))
         self.assertTrue(first.args[3](CAMERA, None, None))  # the camera page still showing is waited through
+        self.assertTrue(first.args[3](MODE, None, None))
         self.assertFalse(first.args[3](HUD, None, None))
         self.assertEqual(first.args[4], photo.AFTER_WAIT)
+        self.assertEqual(first.kwargs.get("fade", 0), 0)
         self.assertTrue(second.args[2](CAMERA, None, None))
         self.assertFalse(second.args[2](HUD, None, None))
         self.assertIs(second.args[3], photo.preview_seen)
@@ -579,6 +592,52 @@ class AfterShutterTests(unittest.TestCase):
         self.assertTrue(second.args[2](MODE, None, None))  # risk 708: the mode suffix on the way back too
         self.assertFalse(second.args[2](OTHER_MODE, None, None))
         self.assertEqual((backed.call_args.kwargs["retry"], backed.call_args.kwargs["exact"]), (False, True))
+
+    def test_the_preview_arriving_late_is_waited_for(self):
+        """Risk 711: frames after the shutter that are not the preview yet and show nothing dangerous are waited
+        through (today's 13:25:36 stop frame is the preview arriving late); each frame's verdict is a detail line."""
+        rt = SimpleNamespace(stopped=False, logs=[], details=[])
+        rt.log = lambda text, detail=False: (rt.details if detail else rt.logs).append(text)
+        with patch.object(pages, "wait_screen", return_value=None) as waited:
+            self.assertFalse(photo.after_shutter(rt))
+        _rt, _what, done, waiting, seconds = waited.call_args.args
+        self.assertEqual(seconds, photo.AFTER_WAIT)
+        early = preview_recognizer(labels=[])
+        late = preview_recognizer(labels=LATE_LABELS)
+        with patch.object(actions, "duplicate_login", side_effect=lambda r: r.duplicate):
+            self.assertFalse(done(UNTITLED, None, early))
+            self.assertTrue(waiting(UNTITLED, None, early))
+            self.assertTrue(done(UNTITLED, None, late))
+            unread_arrow = preview_recognizer(labels=[], arrow=None)
+            self.assertFalse(done(UNTITLED, None, unread_arrow))
+            self.assertTrue(waiting(UNTITLED, None, unread_arrow))
+        verdicts = [json.loads(line[len("photo preview read "):]) for line in rt.details]
+        self.assertEqual([v["verdict"] for v in verdicts],
+                         ["the preview's four labels are not read in place", "preview", "the back arrow is not at its place"])
+        self.assertEqual([v["waited"] for v in verdicts], [True, False, True])
+        self.assertEqual(rt.logs, [])
+
+    def test_a_dangerous_frame_after_the_shutter_still_stops_at_once(self):
+        """Risk 711, a mutation per condition of preview_pending: another kind of screen, a duplicate login (or its
+        check failing), a dialog part (or its check failing), a reward layer (or its check failing), a forbidden word
+        (or its read failing)."""
+        hud_like = {"the HUD": HUD, "another page": Screen("page", {}, title="美鸭梨"), "no screen": None}
+        with patch.object(actions, "duplicate_login", side_effect=lambda r: r.duplicate):
+            self.assertTrue(photo.preview_pending(UNTITLED, preview_recognizer(labels=[])))
+            for name, screen in hud_like.items():
+                with self.subTest(name):
+                    self.assertFalse(photo.preview_pending(screen, preview_recognizer(labels=[])))
+            cases = {
+                "a duplicate login": {"duplicate": True}, "its check failed": {"duplicate": None},
+                "the quit dialog": {"dialog": actions.QUIT_TITLE}, "its cancel": {"dialog": actions.QUIT_CANCEL},
+                "a modal": {"dialog": actions.MODAL_CLOSE},
+                "a dialog check failed": {"missing": {actions.QUIT_CANCEL}},
+                "a reward layer": {"layer": True}, "the layer check failed": {"missing": {dig.LAYER_HINT}},
+                "a forbidden word": {"forbidden": True}, "the forbidden read failed": {"missing": {pages.FORBIDDEN}},
+            }
+            for name, kwargs in cases.items():
+                with self.subTest(name):
+                    self.assertFalse(photo.preview_pending(UNTITLED, preview_recognizer(labels=[], **kwargs)))
 
     def test_the_way_back_must_end_on_the_hud(self):
         with self.assertRaises(photo.Stop) as caught:
