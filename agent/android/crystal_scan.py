@@ -721,7 +721,12 @@ class Scan:
         point = cr.checkpoint(cm.SCAN_POINT)
         choice.band = False
         say(self.rt, f"结晶选路：传送到「{cm.SCAN_POINT}」，地图缩到最小，在那里多按一次铃后读标记（不拖动地图）。")
-        if self.run.map.transport(point) is None:
+        # already there (crystal_route.Run.already_at: a confident minimap fix within AT_POINT_U): no teleport, nothing
+        # sent; the character's own marker covers the point's pillar on the map (12-11 16:57, risk 549)
+        if self.run.already_at(point):
+            self.note("already_at", point=cm.SCAN_POINT)
+            say(self.rt, f"角色已经在{cm.SCAN_POINT}，没有传送。")
+        elif self.run.map.transport(point) is None:
             return False
         if not self.starsea_map(STARSEA_MAP) or not self.scan_level(self.entry):
             return False

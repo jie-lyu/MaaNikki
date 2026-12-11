@@ -340,6 +340,15 @@ class FakeRun:
         self.log.append("account")
         return True
 
+    already = None  # the point already_at confirms (none by default)
+
+    def already_at(self, point):
+        self.log.append(("already_at", point["name"]))
+        if point["name"] == self.already:
+            self.map.position = (point["x"], point["y"])
+            return True
+        return False
+
     def at_point(self, obs, record):
         self.log.append("at_point" if record["name"] != cm.SCAN_POINT else ("at_point", record["name"]))
         if self.at_hub == "after_teleport":  # true only where the last transport went
@@ -703,6 +712,18 @@ class ChooseTests(unittest.TestCase):
         self.assertIsInstance(error, Stop)  # a recorded first attempt: no outcome, nothing pressed
         self.assertIsNone(tp.scan.outcome)
         self.assertFalse([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
+
+    def test_zoomed_already_at_the_scan_point_skips_its_teleport_only(self):
+        # 12-11 16:57: a run continued at 星梦群屿·主岛 stopped at the point's pillar, covered by the character's marker
+        for already, transports in ((cm.SCAN_POINT, []), (None, [cm.SCAN_POINT])):
+            with self.subTest(already=already):
+                with patch.object(FakeRun, "already", already):
+                    result, error, log, lines, tp = self.zoomed_choose([RUNG] * 4, list("abcdefgh"), {},
+                                                                       at_hub="after_teleport", product=True)
+                self.assertIsNone(error)
+                self.assertEqual([s[1] for s in log if isinstance(s, tuple) and s[0] == "transport"], transports)
+                self.assertEqual(tp.run.rung_at, [cm.SCAN_POINT])
+                self.assertEqual(log.index(("already_at", cm.SCAN_POINT)) < log.index(("ring", True)), True)
 
     # -- the travel to 星海 (risk 549) --
 
