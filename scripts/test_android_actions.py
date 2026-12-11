@@ -2076,5 +2076,51 @@ class ForbiddenWordTests(unittest.TestCase):
         for text in ("解锁悠远颂歌", "购买等级", "¥6", "共鸣商店", "共鸣解锁悠远颂歌", ""):
             self.assertFalse(pages.hud_label_row(text), text)
 
+    def test_a_label_row_whose_last_label_is_cut_counts_only_in_the_band_and_in_order(self):
+        """Risk 716: the FORBIDDEN lines of the stop frame of 2026-12-11 16:53 (the 「心」 not read) and of four frames
+        that read normally (16:26, 16:32, 16:52, 17:00), as the real recognizer read them; then synthetic lines."""
+        from android import pages
+        kept = ("共鸣 奇迹之旅活动大厅奇想日历无限之", [708, 64, 324, 19])
+        self.assertTrue(pages.hud_label_row(*kept))
+        self.assertFalse(pages.hud_label_row(kept[0]))  # without its box: today's verdict
+        for box in ([708, 64, 38, 20], [709, 66, 35, 16], [709, 66, 35, 16], [708, 64, 58, 19]):
+            self.assertTrue(pages.hud_label_row("共鸣", box))
+        band = [708, 64, 324, 19]
+        for text in ("共鸣奇迹之旅活动大厅奇想日历无限之", "活动大厅奇想日历无限之心任务设计", "任务设计图换装"):
+            self.assertTrue(pages.hud_label_row(text, band), text)
+        for text, box in (
+                (kept[0], [708, 50, 324, 19]),  # reaching above the band
+                (kept[0], [590, 64, 324, 19]),  # reaching left of it
+                (kept[0], [708, 64, 600, 19]),  # reaching right of it
+                ("奇迹之旅共鸣活动大厅无限之", band),  # out of order
+                ("共鸣奇迹之旅奇想日历无限之", band),  # a label skipped
+                ("共鸣奇迹之活动大厅奇想日历", band),  # cut in the middle
+                ("共鸣奇迹之旅活动大厅奇想日历无", band),  # a cut of one character
+                ("共鸣奇迹之旅活动大厅奇想日历无限之心任务设计图换装", band),  # whole: the old rule's (True), not here
+                ("奇想日", band),  # only a cut piece
+                ("共鸣奇迹之旅活动大厅奇想日历购买", band),  # a danger word after the labels
+                ("共鸣奇迹之旅活动大厅奇想日历无限之购买", band),
+                ("共鸣奇迹之旅活动大厅奇想日历充值", band)):
+            expected = text == "共鸣奇迹之旅活动大厅奇想日历无限之心任务设计图换装"
+            self.assertEqual(pages.hud_label_row(text, box), expected, (text, box))
+        self.assertFalse(pages.cut_label_row("共鸣奇迹之旅活动大厅奇想日历无限之心任务设计图换装", band))
+        self.assertFalse(pages.hud_label_row("共鸣奇迹之旅活动大厅奇想日历限之", band))  # not a prefix of the next
+        # A cut piece holding a forbidden word refuses (no label of today's row has one in a proper prefix: a made-up
+        # row whose next label starts with 共鸣).
+        with patch.object(actions, "HUD_LABEL_ROW", (("商城", 656.5), ("共鸣之间", 727.0))):
+            self.assertFalse(pages.cut_label_row("商城共鸣之", band))
+
+    def test_the_calendar_shortcut_passes_the_kept_line_only_with_its_box_in_the_band(self):
+        from android import pages
+        line = SimpleNamespace(text="共鸣 奇迹之旅活动大厅奇想日历无限之", box=[708, 64, 324, 19])
+
+        def recognize(node, override=None):
+            assert node == pages.FORBIDDEN, node
+            return SimpleNamespace(hit=True, box=line.box, best_result=line, filtered_results=[line], all_results=[line])
+        with patch.object(pages, "locate_word", return_value=[709, 66, 35, 16]):
+            self.assertIsNone(pages.forbidden_word_near(recognize, [926, 33]))
+            line.box = [708, 50, 324, 19]  # reaching above the band: the whole line counts, as before 716
+            self.assertEqual(pages.forbidden_word_near(recognize, [926, 33]), line.text)
+
 if __name__ == "__main__":
     unittest.main()

@@ -315,7 +315,7 @@ def _within_margin(found, box) -> bool:
         and top < found[1] + found[3]
 
 
-def hud_label_row(text: str) -> bool:
+def hud_label_row(text: str, box=None) -> bool:
     """Whether an OCR line holds nothing but HUD shortcut labels (the forbidden words in it, 共鸣, among them): OCR
     merges the densely packed label row (「共鸣 奇迹之旅活动大厅…」) and pads a lone 「共鸣」 into its neighbour, so its
     box says little about where the word is. Any other line (购买等级, ¥6, a standalone 「解锁悠远颂歌」) counts whole."""
@@ -326,9 +326,38 @@ def hud_label_row(text: str) -> bool:
     rest = text
     for label in sorted(HUD_LABELS, key=len, reverse=True):
         rest = rest.replace(label, "")
-    return not re.sub(r"\s", "", rest)
+    if not re.sub(r"\s", "", rest):
+        return True
+    return box is not None and cut_label_row(text, box)
 
 
+def cut_label_row(text: str, box) -> bool:
+    """Risk 716: the label row read as one line whose last label is cut (「共鸣 奇迹之旅活动大厅奇想日历无限之」, 12-11
+    16:53, the 「心」 not read; experiment 78, .build/quality/report.txt: this row's segmentation changes on 22 % of
+    still-HUD frames). Only: ``box`` (the line's OCR box) inside the label row's band (actions.LABEL_ROW); the text,
+    spaces ignored, consecutive labels of actions.HUD_LABEL_ROW in their on-screen order followed by a proper prefix
+    of at least CUT_MIN characters of the label that comes next; and no forbidden word in that prefix. An unknown
+    piece, a label out of order, a cut anywhere but at the end or a box reaching outside the band: False (the line
+    counts whole, as before)."""
+    x, y, w, h = actions.LABEL_ROW
+    if len(box) != 4 or not (x <= box[0] and y <= box[1] and box[0] + box[2] <= x + w and box[1] + box[3] <= y + h):
+        return False
+    labels = [label for label, _x in actions.HUD_LABEL_ROW]
+    line = re.sub(r"\s", "", text)
+    for start in range(len(labels)):
+        rest, index = line, start
+        while index < len(labels) and rest.startswith(labels[index]):
+            rest, index = rest[len(labels[index]):], index + 1
+        if index == start or index == len(labels):
+            continue
+        nxt = labels[index]
+        # ``rest`` never starts with ``nxt`` (the loop took it), so a prefix of it is a proper one.
+        if len(rest) >= CUT_MIN and nxt.startswith(rest) and not re.search(FORBIDDEN_WORDS, rest):
+            return True
+    return False
+
+
+CUT_MIN = 2  # risk 716: the shortest cut label piece that may end a label row (cut_label_row)
 WORD_EDGE = 6  # a word read in a window counts only when its box stays this far inside the window (not clipped)
 
 
@@ -379,7 +408,7 @@ def forbidden_word_near(recognize, target, extra: str | None = None) -> str | No
         found, text = getattr(row, "box", None), str(getattr(row, "text", "") or "")
         if found is None or len(found) != 4 or not _within_margin([int(v) for v in found], box):
             continue
-        if not hud_label_row(text):
+        if not hud_label_row(text, [int(v) for v in found]):
             return text or "危险按钮"
         for match in re.finditer(pattern, text):
             word = locate_word(recognize, text, found, match.start(), match.group(0))
