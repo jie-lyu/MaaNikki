@@ -3054,12 +3054,20 @@ def read_rows(result) -> Rows:
 #     third box, is extra text as before. Walking lead 40 (12-07 21:52-21:55, two refused starts on line 13 by
 #     无界枢纽, standing, the hub's arches behind the bar): 「前往锈舌巷」 [136,234,98,18] and 「与阿轮商讨对策」
 #     [248,231,126,23], the comma dropped (a 14 px gap, under one character) and the first box 5 px lower: centres
-#     0.5 px apart. So centres, not tops, heights within 6 px and a gap up to one character (BAR_CHAR_PX).
+#     0.5 px apart. So centres, not tops, heights within 6 px and a gap up to one character (BAR_CHAR_PX; since risk
+#     555 one character and a punctuation mark, BAR_SPLIT_GAP_MAX).
 BAR_BULLET = "·"
 BAR_CHAR_PX = 18
 BAR_SPLIT_DY = 3
 BAR_SPLIT_DH = 6
-BAR_SPLIT_GAP = (-12, BAR_CHAR_PX)  # the second box's left minus the first box's right edge (seen -11, +4 and +14)
+# Walking risk 555 (the orchestrator 12-11 23:1x, lead 84's offline re-read of the 星海 hub frames of 12-11): the name
+# 「深入锈舌巷，与阿轮会合」 split at its comma with the comma's own cell between the pieces, 「深入锈舌巷」
+# [142,231,96,23] / [140,235,92,13] and 「与阿轮会合」 [258,232,78,19] / [257,232,79,19] / [253,234,81,18]: gaps of
+# 19-21 px, one character's cell or a little more, which the old bound (one character) refused as extra text (16:46 and
+# 19:17 at the hub; three of the nine hub frames). The bound is one character plus a full-width punctuation mark's ink
+# margins, BAR_SPLIT_GAP_MAX; everything else of (a) is unchanged.
+BAR_SPLIT_GAP_MAX = 24
+BAR_SPLIT_GAP = (-12, BAR_SPLIT_GAP_MAX)  # the second box's left minus the first box's right edge (seen -11 to +21)
 
 
 def bar_name_boxes(tracker):

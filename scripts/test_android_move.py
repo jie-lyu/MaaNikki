@@ -2212,7 +2212,8 @@ class Game30LinkTests(unittest.TestCase):
         self.assertEqual(tracker_verdict(flat, ("前往锈舌巷", [142, 231, 96, 23]), ("与阿轮商讨对策", [256, 231, 120, 23]))[2],
                          True)  # a gap of exactly one character
         cases = {
-            "the gap past one character": (("前往锈舌巷", [142, 231, 96, 23]), ("与阿轮商讨对策", [257, 231, 120, 23])),
+            "the gap past one character and a punctuation mark": (("前往锈舌巷", [142, 231, 96, 23]),
+                                                                  ("与阿轮商讨对策", [263, 231, 120, 23])),
             "overlapping by more than 12": (("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [236, 231, 136, 23])),
             "heights 7 px apart": (("前往锈舌巷", [141, 235, 97, 16]), ("与阿轮商讨对策", [238, 231, 135, 23])),
             "centres 4 px apart": (("前往锈舌巷，", [138, 231, 111, 23]), ("与阿轮商讨对策", [238, 235, 136, 23])),
@@ -2242,6 +2243,32 @@ class Game30LinkTests(unittest.TestCase):
                                    Row("1018米", [132, 255, 70, 22])]))
         self.assertEqual(rows.regions, ("前往锈舌巷", "与阿轮商讨对策", move.TRACKER_DISTANCE))
         self.assertIsNone(rows.quest_distance)
+
+    def test_a_name_split_with_its_commas_cell_between_the_pieces_is_one_name(self):
+        # risk 555 (12-11, the 星海 hub): 「深入锈舌巷，与阿轮会合」 split at the comma with gaps of 19-21 px, the boxes
+        # as recorded on the three split frames (16:46 lead 75's product run aside: 19:17 x2, 22:51 after-01)
+        flat = _tracker_frame("move_tracker_starsea.jpg")
+        joined = ("hud", ("深入锈舌巷与阿轮会合",), True)
+        for rows in ((("深入锈舌巷", [142, 231, 96, 23]), ("与阿轮会合", [258, 232, 78, 19])),
+                     (("深入锈舌巷", [142, 231, 96, 23]), ("与阿轮会合", [257, 232, 79, 19])),
+                     (("深入锈舌巷", [140, 235, 92, 13]), ("与阿轮会合", [253, 234, 81, 18]))):
+            with self.subTest(rows=rows):
+                self.assertEqual(tracker_verdict(flat, *rows), joined)
+        self.assertEqual(tracker_verdict(flat, ("深入锈舌巷", [142, 231, 96, 23]), ("与阿轮会合", [262, 232, 78, 19])),
+                         joined)  # a gap of exactly BAR_SPLIT_GAP_MAX
+        refused = {
+            "a gap one past the bound": (("深入锈舌巷", [142, 231, 96, 23]), ("与阿轮会合", [263, 232, 78, 19])),
+            "a second piece where no name continues": (("深入锈舌巷", [142, 231, 96, 23]), ("与阿轮会合", [300, 232, 78, 19])),
+            "three pieces": (("深入锈舌巷", [142, 231, 96, 23]), ("与阿轮", [257, 232, 46, 19]), ("会合", [306, 232, 30, 19])),
+            "two pieces on different lines": (("深入锈舌巷", [142, 231, 96, 23]), ("与阿轮会合", [257, 237, 79, 19])),
+            "heights 7 px apart": (("深入锈舌巷", [140, 235, 92, 12]), ("与阿轮会合", [253, 232, 81, 19])),
+        }
+        for label, rows in refused.items():
+            with self.subTest(label):
+                self.assertFalse(tracker_verdict(flat, *rows)[2])
+        # the half reads of the hub frames are not made whole: one piece is one (shorter) name, never the full one
+        self.assertNotEqual(tracker_verdict(flat, ("·深入锈舌巷", [132, 235, 100, 15]))[1], joined[1])
+        self.assertFalse(tracker_verdict(flat, ("与阿轮会合", [257, 234, 77, 18]))[2])  # not at the bar's place
 
     def test_a_split_names_raw_boxes_stay_the_huds_own(self):
         rows = move.read_rows(Ocr([Row("前往锈舌巷，", [138, 231, 111, 23]), Row("与阿轮商讨对策", [238, 231, 136, 23])]))
