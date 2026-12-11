@@ -242,6 +242,8 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
         tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, bool(fix.reliable)
         if getattr(fix, "candidate", None) is not None:
             tick["candidate"] = [round(float(v), 2) for v in fix.candidate]
+        if getattr(fix, "ridge", None) is not None:  # a ridge reading: never trusted here (the walker's _on_ridge
+            tick["ridge"] = True  # resolves it against its prediction; the steered tick has none: the push lifts)
         if not fix.reliable:
             out.reason = "lost"
             return _end(out, tick)
