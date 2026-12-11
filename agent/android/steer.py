@@ -232,8 +232,18 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
         tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, bool(fix.reliable)
         if getattr(fix, "candidate", None) is not None:
             tick["candidate"] = [round(float(v), 2) for v in fix.candidate]
-        if getattr(fix, "ridge", None) is not None:  # a ridge reading: never trusted here (the walker's _on_ridge
-            tick["ridge"] = True  # resolves it against its prediction; the steered tick has none: the push lifts)
+        if getattr(fix, "ridge", None) is not None:  # a ridge reading (risk 808): resolved as the walker resolves it
+            tick["ridge"] = True  # (move.resolve_ridge) against this push's prediction: the last trusted fix moved
+            # toward the target by the walker's step model over the time since that fix (move.expected_distance from
+            # the push's start), inside move.ridge_gate of it; a candidate outside stays untrusted and the push lifts
+            fix, why = _ridge_resolved(fix, prev, prev_t, requested, t0, target)
+            tick["ridge_ok"] = bool(fix.reliable)
+            if fix.reliable:  # the tick's own numbers become the resolved fix's (the reading's position kept)
+                tick["ridge_raw"] = tick["fix"]
+                tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
+                tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, True
+            if why is not None:
+                tick["ridge_why"] = why
         if not fix.reliable:
             out.reason = "lost"
             return _end(out, tick)
@@ -312,6 +322,17 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
         out.ticks.append(tick)
     out.reason = "ticks"
     return out
+
+
+def _ridge_resolved(fix, prev, prev_t, at, t0, target):
+    """move.resolve_ridge with the push's prediction for a frame requested at ``at``: ``prev`` (the last trusted fix,
+    taken at ``prev_t``) moved toward ``target`` by move.expected_distance's displacement between those times since
+    the push began (``t0``); the gate move.ridge_gate of that displacement."""
+    from android.move import expected_distance, resolve_ridge, ridge_gate
+    ahead = max(0.0, expected_distance(at - t0) - expected_distance(prev_t - t0))
+    world = math.radians(bearing(target[0] - prev[0], target[1] - prev[1]))
+    predicted = (prev[0] + ahead * math.sin(world), prev[1] - ahead * math.cos(world))
+    return resolve_ridge(fix, (predicted, ridge_gate(ahead)))
 
 
 def _end(out, tick):

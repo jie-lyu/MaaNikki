@@ -595,6 +595,27 @@ def plausible_distance(seconds: float) -> float:
     return PLAUSIBLE_FACTOR * expected_distance(seconds) + PLAUSIBLE_SLACK_U
 
 
+def ridge_gate(ahead: float, carry: float = 0.0) -> float:
+    """The gate around a predicted position within which a ridge reading's candidate is taken (RIDGE_GATE's note):
+    ``ahead``, the modelled displacement since the predicting fix; ``carry``, the lag carried."""
+    return RIDGE_SLACK_U + RIDGE_MODEL_FRACTION * ahead + carry
+
+
+def resolve_ridge(fix, prediction):
+    """``(fix, why)``: a ridge reading's outside-cone candidate as a trusted fix when it lies within the gate of the
+    predicted position (``prediction`` = ((x, y), gate)), ``why`` None; otherwise the reading as it came, not
+    reliable, and ``why`` the refusal (numbers only). Walker._on_ridge and the steered tick (android.steer, risk 808)."""
+    candidate = getattr(fix, "ridge_candidate", None)
+    if prediction is None or candidate is None:
+        return replace(fix, reliable=False), f"ridge reading not resolved: {fix.log()}"
+    (px, py), gate = prediction
+    off = _distance(candidate[:2], (px, py))
+    if off > gate:
+        return replace(fix, reliable=False), (f"ridge candidate {off:.2f} u from the prediction ({px:.2f}, {py:.2f}), "
+                                              f"gate {gate:.2f} u")
+    return replace(fix, x=candidate[0], y=candidate[1], score=candidate[2], reliable=True, method=RIDGE_METHOD), None
+
+
 def _distance(a, b) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
@@ -1989,7 +2010,7 @@ class Walker:
             ahead = expected_distance(seconds) if reach is None else reach  # a float: the model's landing distance
             predicted = (origin[0] + ahead * math.sin(math.radians(world)),
                          origin[1] - ahead * math.cos(math.radians(world)))
-        gate = RIDGE_SLACK_U + RIDGE_MODEL_FRACTION * ahead + carry
+        gate = ridge_gate(ahead, carry)
         if anchor is not None:
             predicted, gate = anchor, REFIX_SHIFT_U
         self._require_minimap(obs)
@@ -2026,18 +2047,11 @@ class Walker:
         return fix
 
     def _on_ridge(self, fix, prediction):
-        """A reading on a ridge (RIDGE_GATE): its outside-cone candidate as a trusted fix when it lies within the gate
-        of the predicted position; otherwise the reading as it came (not reliable)."""
-        candidate = getattr(fix, "ridge_candidate", None)
-        if prediction is None or candidate is None:
-            self._detail(f"ridge reading not resolved: {fix.log()}")
-            return replace(fix, reliable=False)
-        (px, py), gate = prediction
-        off = _distance(candidate[:2], (px, py))
-        if off > gate:
-            self._detail(f"ridge candidate {off:.2f} u from the prediction ({px:.2f}, {py:.2f}), gate {gate:.2f} u")
-            return replace(fix, reliable=False)
-        return replace(fix, x=candidate[0], y=candidate[1], score=candidate[2], reliable=True, method=RIDGE_METHOD)
+        """A reading on a ridge (RIDGE_GATE): resolve_ridge, its refusal logged."""
+        fix, why = resolve_ridge(fix, prediction)
+        if why is not None:
+            self._detail(why)
+        return fix
 
     def _require_minimap(self, obs):
         if not self.reader.present(obs.frame):

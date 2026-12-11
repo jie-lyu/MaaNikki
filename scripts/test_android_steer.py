@@ -12,6 +12,7 @@ runs at its rate. The product modules never import the module. Prints ASCII only
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass
 import math
 import os
 from pathlib import Path
@@ -29,10 +30,23 @@ from android import steer  # noqa: E402
 CENTRE, RING = (212, 572), 73
 
 
-class Fix:
-    def __init__(self, x, y, heading, reliable=True):
-        self.x, self.y, self.heading, self.reliable = x, y, heading, reliable
-        self.score, self.method = (0.75, "luma") if reliable else (0.3, "luma")  # minimap.Fix's (the tick log's)
+@dataclass
+class Fix:  # minimap.Fix's fields the loop and move.resolve_ridge read
+    x: float
+    y: float
+    heading: float | None
+    reliable: bool = True
+    score: float = 0.0
+    method: str = "luma"
+    ridge: tuple | None = None
+    ridge_candidate: tuple | None = None
+
+    def __post_init__(self):
+        if not self.score:
+            self.score = 0.75 if self.reliable else 0.3
+
+    def log(self):
+        return {"x": round(self.x, 2), "y": round(self.y, 2), "reliable": self.reliable}
 
 
 class Sim:
@@ -121,6 +135,10 @@ class Sim:
             x += 6.0
         if index in self.fail.get("heading", ()):
             heading = None
+        if index in self.fail.get("ridge", ()):  # a ridge reading (minimap.Fix.ridge): its candidate where it stands
+            off = self.extra.get("ridge_off", 0.0)  # (plus this many u east)
+            return Fix(x + 7.0, y, heading, reliable=False, score=0.95, method="outside_camera_cone",
+                       ridge=(20.0, 2.0, 90.0), ridge_candidate=(frame[2] + off, frame[3], 0.95))
         return Fix(x, y, heading, reliable=not failed)
 
     def move(self, point):
@@ -313,9 +331,41 @@ MUTATIONS = {
                       [("KeptChecks", "test_fetch")]),
     "4.0 s bound": ("if now - t0 >= p.max_s:", "if False:", [("Reaching", "test_time_bound")]),
     "stall": ("< p.stall_min_u:", "< -1.0:", [("KeptChecks", "test_blocked_by_a_wall")]),
+    "ridge resolved": ("fix, why = _ridge_resolved(fix, prev, prev_t, requested, t0, target)",
+                       "why = None", [("RidgeTicks", "test_a_ridge_reading_by_the_prediction_is_taken")]),
+    "ridge gate": ("return resolve_ridge(fix, (predicted, ridge_gate(ahead)))",
+                   "return resolve_ridge(fix, (predicted, ridge_gate(ahead) + 50.0))",
+                   [("RidgeTicks", "test_a_ridge_reading_off_the_prediction_lifts")]),
     "torn frame": ("return game_frame_or_none(self.source.grab())", "return self.source.grab()",
                    [("TornFrame", "test_the_push_never_sees_a_torn_or_wrong_sized_frame")]),
 }
+
+
+class RidgeTicks(unittest.TestCase):  # risk 808: a ridge reading resolved as the walker resolves it
+    def test_a_ridge_reading_by_the_prediction_is_taken(self):
+        sim = Sim(pos_noise=0.05)
+        sim.fail["ridge"] = set(range(3, 40))
+        out = push(sim, (0.0, -14.0))
+        self.assertEqual(out.reason, "arrived")
+        ridge = [t for t in out.ticks if t.get("ridge")]
+        self.assertGreater(len(ridge), 5)
+        self.assertTrue(all(t["ridge_ok"] and t["ok"] for t in ridge))
+        self.assertLess(math.hypot(sim.x, sim.y + 14.0), 1.0 + steer.RUNON_U + 0.6)
+
+    def test_a_ridge_reading_off_the_prediction_lifts(self):
+        sim = Sim(pos_noise=0.05)
+        sim.fail["ridge"] = {5}
+        sim.extra["ridge_off"] = 4.0
+        out = push(sim, (0.0, -14.0))
+        self.assertEqual(out.reason, "lost")
+        self.assertFalse(out.ticks[-1]["ridge_ok"])
+        self.assertIn("gate", out.ticks[-1]["ridge_why"])
+
+    def test_the_walker_and_the_tick_share_one_rule(self):
+        import inspect
+        from android import move
+        self.assertIn("resolve_ridge(fix, prediction)", inspect.getsource(move.Walker._on_ridge))
+        self.assertIn("ridge_gate(ahead, carry)", inspect.getsource(move.Walker._track))
 
 
 class TornFrame(unittest.TestCase):  # risk 809: a fast frame black from row 708 down (and its right edge) raised through the hold
