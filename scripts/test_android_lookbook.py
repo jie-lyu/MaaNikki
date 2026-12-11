@@ -106,33 +106,33 @@ class ThumbTests(unittest.TestCase):
             box, why = lookbook.thumb_unliked(veiled("gradient", place=(x + dx, y + dy)))
             self.assertIsNone(why)
             self.assertEqual(box[:2], [x + dx, y + dy])
-        self.assertRefused(veiled("gradient", place=(x + 12, y)), "the thumb's shape")
-        self.assertRefused(veiled("gradient", place=(x, y - 14)), "the thumb's shape")
+        self.assertRefused(veiled("gradient", place=(x + 12, y)), "拇指形状 ")
+        self.assertRefused(veiled("gradient", place=(x, y - 14)), "拇指形状 ")
 
     def test_no_glyph_or_a_dark_block_is_no_thumb(self):
-        self.assertRefused(veiled("flat", factor=1.0), "the thumb's shape")
+        self.assertRefused(veiled("flat", factor=1.0), "拇指形状 ")
         block = np.zeros_like(lookbook.GLYPH)
         block[2:28, 3:30] = 1
-        self.assertRefused(veiled("noisy", glyph=block), "the thumb's shape")
+        self.assertRefused(veiled("noisy", glyph=block), "拇指形状 ")
 
     def test_an_opaque_or_a_faint_or_a_light_glyph_is_not_the_veil(self):
         for factor in (.3, .88):
             with self.subTest(factor=factor):
-                self.assertRefused(veiled("light", factor), "the thumb does not darken")
-        self.assertRefused(veiled("dark", 1.4), "the thumb's shape")  # lighter than the ring: the shape inverted
+                self.assertRefused(veiled("light", factor), "拇指处变暗 ")
+        self.assertRefused(veiled("dark", 1.4), "拇指形状 ")  # lighter than the ring: the shape inverted
 
     def test_a_tinted_glyph_is_not_the_grey_veil(self):
         # a gold fill (a guess at the liked look, NEVER SEEN): blue darkened much more than red
-        self.assertRefused(veiled("light", 1.0, tint=(.35, .7, .95)), "the thumb is tinted")
+        self.assertRefused(veiled("light", 1.0, tint=(.35, .7, .95)), "拇指色差 ")
 
     def test_each_part_must_be_veiled(self):
         for name, ((r0, r1), (c0, c1), _sides) in lookbook.PARTS.items():
             with self.subTest(part=name):
-                self.assertRefused(veiled("gradient", glyph=without((r0, r1), (c0, c1))), f"the thumb's {name}")
+                self.assertRefused(veiled("gradient", glyph=without((r0, r1), (c0, c1))), f"拇指{lookbook.PART_NAMES[name]} ")
 
     def test_a_missing_frame_or_a_slot_off_the_frame_is_refused(self):
-        self.assertRefused(None, "the frame is missing")
-        self.assertRefused(np.zeros((720, 1280), np.uint8), "the frame is missing")
+        self.assertRefused(None, "没有画面")
+        self.assertRefused(np.zeros((720, 1280), np.uint8), "没有画面")
         self.assertIsNone(lookbook.thumb_look(veiled(), place=(1270, 134)))
 
     def test_the_fitted_bounds(self):
@@ -233,6 +233,49 @@ class ViewTests(unittest.TestCase):
                 self.assertTrue(why.startswith(start), why)
         self.assertEqual(self.view(found=rows(count=lifted), place=lookbook.COUNT_PLACE_AFTER)[0].count, 117)
 
+    def test_the_thumb_refusal_names_the_measure_and_its_number(self):
+        """Risk 710 (c): the thumb's line says which measure refused, its value and its bound."""
+        _view, why = self.view(frame=page_frame(thumb=None))
+        self.assertRegex(why, r"^第一张卡的拇指既不是没点过的样子，也不是点过的样子（拇指形状 -?\d\.\d\d，要 ≥ 0\.75）$")
+        look = {"box": [463, 134, 32, 30], "shape": .9, "dark": .6, "spread": .1, "parts": {"cuff": .6, "tip": .6}}
+        self.assertIsNone(lookbook.thumb_refusal(look))
+        for change, text in (({"shape": .535}, "拇指形状 0.54，要 ≥ 0.75"), ({"dark": .83}, "拇指处变暗 0.83，要在 0.45–0.80"),
+                             ({"spread": .31}, "拇指色差 0.31，要 ≤ 0.25"),
+                             ({"parts": {"cuff": .6, "tip": .9}}, "拇指指尖 0.90，要在 0.45–0.80"),
+                             ({"parts": {"cuff": .3, "tip": .6}}, "拇指袖口 0.30，要在 0.45–0.80")):
+            with self.subTest(change=change):
+                self.assertEqual(lookbook.thumb_refusal({**look, **change}), text)
+        self.assertEqual(lookbook.thumb_refusal(None), "没有画面")
+
+
+class SettledViewTests(unittest.TestCase):
+    """Risk 710 (c): a first card that never settles stops with the last frame's refusal, not 「一直读不稳」, when that
+    frame was refused; with views read but not alike on two frames the old text stays."""
+
+    def settle(self, frame, found):
+        from android import realm
+
+        def settled(_rt, what, read, key):
+            read(PAGE, frame, None)
+            raise realm.Stop(f"{what}一直读不稳", [frame])
+        with patch("android.realm.settled", side_effect=settled), \
+                patch("android.realm.frame_rows", return_value=found), \
+                patch("android.dig.layer_evidence", return_value=False):
+            with self.assertRaises(lookbook.Stop) as caught:
+                lookbook.settled_view(SimpleNamespace(), "第一张卡")
+        return caught.exception
+
+    def test_the_stop_says_why_the_last_frame_was_refused(self):
+        frame = page_frame(thumb=None)
+        stop = self.settle(frame, rows())
+        self.assertRegex(str(stop), r"^第一张卡读不出（最后一帧：第一张卡的拇指既不是没点过的样子，也不是点过的样子（拇指形状 ")
+        self.assertNotIn("一直读不稳", str(stop))
+        self.assertEqual(stop.frames, [frame])
+        self.assertEqual(str(self.settle(frame, rows(count=None))), "第一张卡读不出（最后一帧：第一张卡的点赞数没有正好读到一次）")
+
+    def test_views_read_but_unlike_keep_the_old_text(self):
+        self.assertEqual(str(self.settle(page_frame(), rows())), "第一张卡一直读不稳")
+
 
 class Binding:
     def __init__(self, valid=True):
@@ -297,7 +340,7 @@ class LikeTests(unittest.TestCase):
     def like(self, rt, *, tap=None, views=((BEFORE, F0), (AFTER, F1)), binding=None, screen=PAGE):
         views = list(views)
 
-        def settled(_rt, _what, _read):
+        def settled(_rt, _what, *_place):
             value = views.pop(0)
             if isinstance(value, BaseException):
                 raise value

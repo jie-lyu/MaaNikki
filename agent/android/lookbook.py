@@ -148,19 +148,24 @@ def _parts(crop) -> dict:
     return out
 
 
+PART_NAMES = {"cuff": "袖口", "tip": "指尖"}
+
+
 def thumb_refusal(look) -> str | None:
-    """Why ``look`` (thumb_look) is not the not-yet-liked thumb, or None when it is."""
+    """Why ``look`` (thumb_look) is not the not-yet-liked thumb, or None when it is: the measure that refused, its
+    value and its bound, in the user's words (risk 710: the stop said 「一直读不稳」 where every frame gave the same
+    refusal)."""
     if look is None:
-        return "the frame is missing"
+        return "没有画面"
     if look["shape"] < SHAPE_MIN:
-        return f"the thumb's shape is not found in the first card's place (best {look['shape']:.2f})"
+        return f"拇指形状 {look['shape']:.2f}，要 ≥ {SHAPE_MIN:.2f}"
     if not DARK_RANGE[0] <= look["dark"] <= DARK_RANGE[1]:
-        return f"the thumb does not darken the photo as a not-yet-liked thumb does ({look['dark']:.2f})"
+        return f"拇指处变暗 {look['dark']:.2f}，要在 {DARK_RANGE[0]:.2f}–{DARK_RANGE[1]:.2f}"
     if look["spread"] > SPREAD_MAX:
-        return f"the thumb is tinted, not a grey veil ({look['spread']:.2f})"
+        return f"拇指色差 {look['spread']:.2f}，要 ≤ {SPREAD_MAX:.2f}"
     for name, value in look["parts"].items():
         if not PART_RANGE[0] <= value <= PART_RANGE[1]:
-            return f"the thumb's {name} is not veiled as a not-yet-liked thumb's ({value:.2f})"
+            return f"拇指{PART_NAMES.get(name, name)} {value:.2f}，要在 {PART_RANGE[0]:.2f}–{PART_RANGE[1]:.2f}"
     return None
 
 
@@ -330,9 +335,9 @@ def view_refusal(screen, frame, recognize, count_place=COUNT_PLACE):
         return None, "「剩余投票次数」没有正好读到一次"
     if len(counts) != 1:
         return None, "第一张卡的点赞数没有正好读到一次"
-    thumb, _why = thumb_state(frame)
+    thumb, why = thumb_state(frame)
     if thumb is None:
-        return None, "第一张卡的拇指既不是没点过的样子，也不是点过的样子"
+        return None, f"第一张卡的拇指既不是没点过的样子，也不是点过的样子（{why}）"
     return View(votes[0], counts[0], thumb), None
 
 
@@ -474,14 +479,22 @@ def open_lookbook(rt):
     return realm.wait(rt, "打开星绘图册", realm._titled(TITLE), realm._titled(MENU)) is not None and not rt.stopped
 
 
-def settled_view(rt, what, read):
-    """realm.settled with View.key: two fresh frames realm.SETTLE_GAP apart with the same view (``read``), within
-    realm.OPEN_WAIT: ``(view, frame)``, None when the run stopped; Stop with the last frame when none settles."""
+def settled_view(rt, what, count_place=COUNT_PLACE):
+    """realm.settled with View.key: two fresh frames realm.SETTLE_GAP apart with the same view (view_refusal with
+    ``count_place``), within realm.OPEN_WAIT: ``(view, frame)``, None when the run stopped; Stop with the last frame
+    when none settles, saying why that frame was refused when it was (risk 710), else realm's 「…一直读不稳」 (views
+    read but not the same on two frames)."""
     from android import realm
+    last = {}
+
+    def read(screen, frame, recognize):
+        view, last["why"] = view_refusal(screen, frame, recognize, count_place)
+        return view
     try:
         return realm.settled(rt, what, read, key=lambda view: view.key())
     except realm.Stop as error:
-        raise Stop(str(error), getattr(error, "frames", ())) from None
+        why = last.get("why")
+        raise Stop(f"{what}读不出（最后一帧：{why}）" if why else str(error), getattr(error, "frames", ())) from None
 
 
 def like(rt, root, binding, sent_inputs) -> bool | None:
@@ -499,7 +512,7 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
     try:
         if not open_lookbook(rt):
             return None
-        settled = settled_view(rt, "星绘图册第一张卡（投票次数、点赞数、拇指）", page_view)
+        settled = settled_view(rt, "星绘图册第一张卡（投票次数、点赞数、拇指）")
         if settled is None or rt.stopped:
             return None
         before, before_frame = settled
@@ -562,7 +575,7 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
 def after_like(rt, before):
     """The tap went out: two settled frames of 星绘图册 (after_view) within realm.OPEN_WAIT, judged against ``before``:
     ``(view, frame)`` on success (the votes the same, the count up by exactly 1, the thumb red); Stop otherwise."""
-    settled = settled_view(rt, "点赞之后的星绘图册", after_view)
+    settled = settled_view(rt, "点赞之后的星绘图册", COUNT_PLACE_AFTER)
     if settled is None:
         return None, None
     after, frame = settled
