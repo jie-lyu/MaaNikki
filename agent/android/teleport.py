@@ -1888,6 +1888,7 @@ LOADING_TIP_ZONE = (20, 570, 660, 670)
 LOADING_PERCENT_ZONE = (1150, 600, 1275, 670)
 LOADING_PERCENT = re.compile(r"\d{1,3}\s*[%％]")
 LOADING_GLYPH_ZONE = (1150, 520, 1275, 625)
+LOADING_UID = re.compile(r"(?:UID|LID|D)[\x21-\x2f\x3a-\x7e]\d{3,9}")  # UID_PREFIX, one stray ASCII non-digit
 LOADING_GLYPH = re.compile(r"\S|[0-9A-Za-z]{2}")  # one character of any kind, or two letters or digits (12-06: 「2」, 「8」)
 
 
@@ -1925,10 +1926,13 @@ def loading_screen(rows) -> bool:
 
     def glyph(text, box):
         return bool(LOADING_GLYPH.fullmatch(text.strip())) and inside(box, LOADING_GLYPH_ZONE)
-    def uid(text, box):  # the UID label in its slot (12-07 12:32, the arrival on 无界枢纽 from 西西亚城)
+    def uid(text, box):  # the UID label in its slot (12-07 12:32, the arrival on 无界枢纽 from 西西亚城); on this
+        # screen only, one stray non-digit after the prefix too (12-11 16:42, the arrival from 纪念山地: the prefix
+        # read with a letter after it, risk 549): LOADING_UID
         from android.account import in_slot
         from android.move import UID_FORM
-        return len(box) == 4 and bool(UID_FORM.fullmatch(text.strip())) and in_slot(box)
+        text = text.strip()
+        return len(box) == 4 and bool(UID_FORM.fullmatch(text) or LOADING_UID.fullmatch(text)) and in_slot(box)
     marks = [(text, box) for text, box in rows if percent(text, box) or glyph(text, box)]
     if not marks or sum(percent(*row) for row in marks) > 1 or sum(uid(*row) for row in rows) > 1:
         return False

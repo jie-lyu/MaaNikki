@@ -796,6 +796,19 @@ class LoadingScreenTests(unittest.TestCase):
                          "prompt")  # out of its slot
         self.assertEqual(self.text(("跳过", [0, 698, 40, 19]), *city, ("0%", [1193, 627, 39, 26])), "prompt")
         self.assertEqual(self.text(uid, *city), "prompt")  # the UID alone is no loading mark
+        # 12-11 16:42, the arrival on 无界枢纽 from 纪念山地 (risk 549): the prefix read with a stray letter after it;
+        # accepted on this screen only, in its slot only, once only, and only with digits after one stray character
+        bubbles = (("进入了童话世界一样!", [36, 630, 168, 22]),
+                   ("去泡泡梦屿看看吧。只要按下按钮，就会出现五彩斑斓的泡泡，像是", [37, 611, 524, 19]))
+        stray = ("UIDT123456789", [0, 697, 89, 21])
+        marks = (("2", [1190, 549, 42, 62]), ("0%", [1193, 627, 37, 26]))
+        self.assertEqual(self.text(stray, *bubbles, *marks), "none")
+        self.assertEqual(self.text(stray, uid, *bubbles, *marks), "prompt")  # two UID rows
+        self.assertEqual(self.text(("UIDT123456789", [300, 697, 89, 21]), *bubbles, *marks), "prompt")  # out of slot
+        for text in ("UIDTT123456789", "UIDT", "UID按123", "按下123456789"):
+            with self.subTest(text=text):
+                self.assertEqual(self.text((text, [0, 697, 89, 21]), *bubbles, *marks), "prompt")
+        self.assertFalse(move.UID_FORM.fullmatch("UIDT123456789"))  # the walker's own form is unchanged
         for glyph in ("8", "B", "日", "8B"):  # the large glyph as OCR may read it
             with self.subTest(glyph=glyph):
                 self.assertEqual(self.text(*headed, (glyph, [1190, 549, 43, 62])), "none")
