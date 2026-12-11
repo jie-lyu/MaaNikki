@@ -37,10 +37,11 @@ class Fix:
 
 class Sim:
     """The character and its camera. Costs (s) are the device's measured medians (lead 77, 12-11)."""
+    WALK = 1.5
     COST = {"grab": 0.035, "fix": 0.016, "hud": 0.005, "focus": 0.009, "text": 0.2, "move": 0.003}
 
     def __init__(self, start=(0.0, 0.0), yaw=0.0, *, speed=6.2, lag=0.15, cam_rate=19.0, pos_noise=0.0,
-                 yaw_noise=0.0, seed=1, wall_x=None):
+                 yaw_noise=0.0, seed=1, wall_x=None, gait=False, fix_delay=0.0, quant=0.0):
         self.t, self.x, self.y, self.yaw = 100.0, float(start[0]), float(start[1]), float(yaw)
         self.vx = self.vy = 0.0
         self.speed, self.lag, self.cam_rate = speed, lag, cam_rate
@@ -48,6 +49,10 @@ class Sim:
         self.rng = random.Random(seed)
         self.point = CENTRE  # contact 0, down at the centre
         self.wall_x = wall_x
+        # gait: the measured speeds (lead 83, 12-11): a run at a knob radius of 0.5 ring and above (``speed``), a walk
+        # (WALK) below it; fix_delay: the fix shows where the character was this long ago (the minimap's lag)
+        self.gait, self.fix_delay, self.quant = gait, fix_delay, quant  # quant: the fix's grid (the minimap's pixels)
+        self.trail = [(self.t, self.x, self.y)]
         self.moves = []
         self.calls = {k: [] for k in self.COST}
         # failure injection: name -> set of call indices (0-based) at which the check fails
@@ -61,7 +66,9 @@ class Sim:
         for _ in range(steps):
             dx, dy = self.point[0] - CENTRE[0], self.point[1] - CENTRE[1]
             mag = min(1.0, math.hypot(dx, dy) / RING)
-            if mag > 0.2:
+            if self.gait and mag > 0.2:
+                mag = 1.0 if math.hypot(dx, dy) / RING >= 0.5 else self.WALK / self.speed
+            if mag > 0.2 or (self.gait and mag > 0):
                 angle = math.degrees(math.atan2(dy, dx))
                 world = (angle + self.yaw - 270) % 360
                 wx, wy = math.sin(math.radians(world)), -math.cos(math.radians(world))
@@ -77,6 +84,13 @@ class Sim:
             if self.wall_x is not None and nx > self.wall_x:
                 nx, self.vx = self.x, 0.0
             self.x, self.y = nx, ny
+            if self.fix_delay:
+                self.trail.append((self.t + h, self.x, self.y))
+                self.t += h
+        if self.fix_delay:
+            self.t -= dt  # (advanced in the steps above for the trail)
+            while len(self.trail) > 2 and self.trail[1][0] <= self.t + dt - self.fix_delay - 0.05:
+                self.trail.pop(0)
         self.t += dt
 
     def _call(self, name):
@@ -98,7 +112,11 @@ class Sim:
 
     def grab(self):
         failed = self._call("grab")
-        return None if failed else ("frame", self.t, self.x, self.y, self.yaw)
+        x, y = self.x, self.y
+        if self.fix_delay:
+            when = self.t - self.fix_delay
+            x, y = next(((px, py) for pt, px, py in reversed(self.trail) if pt <= when), self.trail[0][1:])
+        return None if failed else ("frame", self.t, x, y, self.yaw)
 
     def hud(self, frame):
         return not self._call("hud")
@@ -117,6 +135,8 @@ class Sim:
         x += self.rng.gauss(0, self.pos_noise)
         y += self.rng.gauss(0, self.pos_noise)
         heading = (yaw + self.rng.gauss(0, self.yaw_noise)) % 360
+        if self.quant:
+            x, y = round(x / self.quant) * self.quant, round(y / self.quant) * self.quant
         if index in self.fail.get("jump", ()):
             x += 6.0
         if index in self.fail.get("heading", ()):
@@ -314,7 +334,33 @@ MUTATIONS = {
                       [("KeptChecks", "test_fetch")]),
     "4.0 s bound": ("if now - t0 >= p.max_s:", "if False:", [("Reaching", "test_time_bound")]),
     "stall": ("< p.stall_min_u:", "< -1.0:", [("KeptChecks", "test_blocked_by_a_wall")]),
+    "torn frame": ("return game_frame_or_none(self.source.grab())", "return self.source.grab()",
+                   [("TornFrame", "test_the_push_never_sees_a_torn_or_wrong_sized_frame")]),
 }
+
+
+class TornFrame(unittest.TestCase):  # risk 809: a fast frame black from row 708 down (and its right edge) raised through the hold
+    def frames(self):
+        import numpy as np
+        good = np.full((720, 1280, 3), 90, dtype=np.uint8)
+        torn = good.copy()
+        torn[708:, :] = 0
+        torn[:, 1276:] = 0  # game_view.is_clipped_game_frame: black right and bottom edges
+        small = np.full((360, 640, 3), 90, dtype=np.uint8)
+        return good, torn, small
+
+    def test_the_push_never_sees_a_torn_or_wrong_sized_frame(self):
+        good, torn, small = self.frames()
+        io = object.__new__(steer.DeviceIo)
+        for given, expected in ((good, good), (torn, None), (small, None), (None, None)):
+            io.source = type("Source", (), {"grab": staticmethod(lambda given=given: given)})()
+            self.assertIs(io.grab(), expected)
+
+    def test_a_torn_frame_lifts_as_a_failed_fetch(self):
+        sim = Sim()
+        sim.fail["grab"] = {4}  # what grab() returns for a torn frame
+        out = push(sim, (0.0, -20.0))
+        self.assertEqual(out.reason, "fetch")
 
 
 class TextShape(unittest.TestCase):
