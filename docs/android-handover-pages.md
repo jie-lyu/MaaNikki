@@ -4,60 +4,47 @@
 
 **这一份只写现状，每次交接整篇重写（不超过约 150 行）。接手的页面线读这一份就够，不要读计划文档（太长）；要查某条风险的来历，去计划文档的「风险」一节按编号 grep。**
 
-写于 2026-12-11 15:1x，第七十三任 → 下一任页面线。
+写于 2026-12-11 15:4x，第七十四任 → 下一任页面线。
 
 ## 分支
 
-- worktree `/Users/jie/.paseo/worktrees/0ew1szz5/android-pages`，分支 `p8-pages`，只推 `origin android-on-upstream`（先 fetch，只快进）。走路线 12-11 暂停、有本地未推的提交在别的 worktree；推之前 `gh run list -R jie-lyu/MaaNikki` 看有没有在跑的（新推送会取消上一轮）。
-- 第七十三任推到 `b33aa8ca`（713、710 (c)、预览包说明），这一篇在它之后。预览包 `0.9.44-android.9` 从 `b33aa8ca` 打（见「预览包」）。
+- worktree `/Users/jie/.paseo/worktrees/0ew1szz5/android-pages`，分支 `p8-pages`，只推 `origin android-on-upstream`（先 fetch，只快进）。走路线 12-11 暂停、有本地未推的提交在别的 worktree；推之前 `gh run list -R jie-lyu/MaaNikki` 看有没有在跑的（新推送会取消上一轮；带代码的在跑就不推）。
+- 第七十四任推到 `5609b376`（714：点赞卡 1 → 2 → 3），这一篇在它之后。预览包 `0.9.44-android.9` 从 `b33aa8ca` 打，**不含 714**（见「预览包」）。
 - 里程碑（维护者 12-05）：「做到能做日常任务的程度等我来测试吧」。家园不做。
 - 没有 Codex（维护者 12-10：「先不要gpt review了，没额度了」）。自己的测试、每个守卫一个变异，然后设备。
 
 ## 下一任要做的
 
-1. **点赞：上面一行从左到右，卡 1 → 2 → 3**（协调者 12-11 14:5x 定，下一个页面单元建）。每张卡都用**完整的严格规则**（形状 ≥ 0.75、变暗、色差、袖口、指尖、不是红、旁边的点赞数正好一次、投票次数一次、两帧稳定），第一张通过的就点；一天仍然只点一个；点的那张卡的哈希记进当天的记录；成功的判断不变（点赞数 +1、拇指变红、投票次数不变）；三张都不过时，停下的话写**三张各自的拒绝**（`thumb_refusal` 已经给中文带数的话）。**旁证规则（只看旁边的点赞数、不看拇指形状）不采用**：它可能取消一个赞或按到别的控件。
-   - 格子（24 张保存帧全一样）：拇指框左上 x = **463 / 805 / 1148**、y = **134**（32×30）；点赞数在 x ≈ 425 / 768 / 1108、y 137–145，即 `COUNT_PLACE` 横移 **+0 / +342 / +685**；红色检查的 `RED_REGION`、卡片哈希的 `CARD_AREA` 也要跟着横移（没量过卡 2、3 的 `CARD_AREA`，先离线量）。下面一行是错开的，不是固定格子，不用。
-   - 离线结果（第七十三任，`.build/l73/cards.py` → `cards.txt`）：
+1. **12-12 新的一天**（下面的清单）：第一次跑 714 在设备上。
+2. **提议（不建，协调者和维护者定）**：把细的文字检查统一成一个帮手——在最多三张新帧上按写明的规则给结论（文字先归一：去掉空格、检查框以外单个散字不算），替换各处单独的「再读」规则（540、545、711、712）。动手之前先在每个页面的新帧序列上量每个检查的失败率。来由：第七十三任的实验（推理确定，每张现场帧是一次新的抽签，OCR 对极小的像素变化敏感）。
+3. 下一个预览包（`-10`）的说明里写 714，并删掉 `package_android.py` 的 `NOTES_TEXT` 里「第一张卡的图片在拇指正下方有分界线时认不出、停下」那条已知问题（714 以后它换到下一张卡）。
 
-| 帧 | 张数 | 卡 1 | 卡 2 | 卡 3 |
-|---|---|---|---|---|
-| 12-11 第一张 47 | 4 | 拒（形状 0.535–0.537） | 过：形状 0.771/0.768、变暗 0.72、色差 0.03–0.04、袖口 0.71、指尖 0.67，点赞数 195 | 过：形状 0.831/0.829、变暗 0.68、色差 0.08，点赞数 516 |
-| 12-10 06:41 | 4 | 过 | 过（0.800–0.819） | 过 |
-| 12-10 07:09 | 5 | 过 | 4 张拒（形状 0.303，图片边缘） | 过 |
-| 12-10 07:26 点之前 | 4 | 过 | 拒（0.640） | 拒（0.727） |
-| 12-10 07:26 点之后（卡 1 红） | 6 | 红，不点 | 拒 0.640 | 拒 0.727 |
-| 刚打开（「加载中」，图片没出来） | 3 | 过 0.797 | 过 0.819 | 过 0.812 |
+## 12-11 第七十四任做了什么：714 点赞看上面一行三张卡
 
-   - **注意加载帧**：图片还没出来时三处底都是均匀的占位，三张卡的严格规则都会过。今天挡住它们的是两帧稳定和旁边的点赞数；卡 2、3 也必须保持这一点（同一张卡两帧的视图相同、点赞数读到）。
-   - 卡 2/3 被图片边缘拒的比例和卡 1 差不多，所以这能救一部分日子，救不了全部。
-2. **提议（不建，协调者和维护者定）**：把细的文字检查统一成一个帮手——在最多三张新帧上按写明的规则给结论（文字先归一：去掉空格、检查框以外单个散字不算），替换各处单独的「再读」规则（540、545、711、712）。动手之前先在每个页面的新帧序列上量每个检查的失败率，让「能用」带一个数。来由见下面的实验。
+- `lookbook.row_refusal`：上面一行从左到右读卡 1、2、3，每张都用卡 1 的**完整严格规则**（形状 ≥ 0.75、变暗、色差、袖口、指尖、不是红、旁边点赞数正好一次；页面那部分——标题、页签、没有奖励层、没有对话框按钮、投票次数正好一次——整帧一次）。拇指框、点赞数、红色检查区、卡片哈希区都按 `CARD_SHIFT = (0, 342, 685)` 横移（24 张保留帧格子一样；卡片之间的缝在 x 502–520、844–862，第三张到 ~1186，所以 `CARD_AREA` 横移后仍在图片里）。
+- **谁决定**：第一张拇指是「没点过」或「红」的卡决定这一帧；只有拇指两样都不是的卡才让给下一张。所以卡 1 过或红时和以前**完全一样**（同一个视图、同样的拒绝话；卡 1 拇指过而点赞数没读到一次：整帧拒，不换卡）。决定的卡点赞数没读到一次也是整帧拒，不往右换。
+- **红拇指从来不跳过**：卡 1 红照旧报「已经点过」、不点；卡 1 认不出而卡 2（或卡 3）红，也一样不点（一天一个赞，红拇指分不清是谁点的；代码里写了理由）。决定的卡右边的红不看。
+- **视图带卡号**：两帧稳定、点击的两帧都要同一张卡。加载帧（占位图，三张都过）照旧决定卡 1；加载帧和决定别的卡的已加载帧永远不会凑成两帧稳定（测试里两张卡点赞数一样也分得开）。
+- **点和之后**：节点 `MaaNikki_Android_LookbookLike` 对卡 2/3 用 roi 横移的 override（卡 1 不变）；当天记录写 `card`（1–3）和 `hash`，卡片文件 `like_card.json` 也写 `card`；704「同一张卡又是灰的」比的是决定那张卡的哈希；成功检查读点的那张卡（`COUNT_PLACE_AFTER` 横移，点赞数 +1、拇指红、投票次数不变）。
+- **三张都不过**：停下的话「上面一行三张卡的拇指都既不是没点过的样子，也不是点过的样子（卡 1：拇指形状 0.54，要 ≥ 0.75；卡 2：…；卡 3：…）」；在点之前，按 709 退回（任务未完成，后面照做）。
+- 证明（**没有设备**，今天的赞已经用了）：离线 `.build/l74/eval714.py` → `eval714.txt`（24 张保留帧，真识别器）：卡 1 灰或红的 20 张新旧一致；12-11 那 4 张决定卡 2（点赞数 195），节点框 806,135 / 807,135 对字形 805,134，点击接受成立；3 张加载帧都是卡 1。测试 54 个（虚构帧）、变异 `.build/l74/mut714.py` 24/24 全杀、49 个安卓测试文件绿。
+- 探针 `pagetap --node MaaNikki_Android_LookbookLike` 仍只看卡 1（`view_refusal` 默认卡 1），没改。
 
-## 12-11 第七十三任做了什么
+## 12-12 新的一天要看的（709–712、714 只有测试或没走到）
 
-- **实验：现场读和离线读为什么不一样**（只报告，`.build/l73/`）：
-  - 同一张图重复识别：11 张帧 × 5 个节点（ScreenText、HudLabel、共享 OCR、`photo.preview_back`、奖励层）× 50 次，默认设备和 CPU 都只有 1 个结果；两种设备在 22 张无损帧上逐字节一样。CPU 约慢 4 倍（ScreenText 23–71 ms → 83–262 ms）。注意：MaaFramework 每个任务里有 OCR 缓存，重复测试要每次一个任务。
-  - OCR 对极小的像素变化很敏感：22 张无损帧和它们的 JPEG q85 副本，全画面文字 22/22 不同、HudLabel 18/22 不同（q95：22/14；每像素 ±1 噪声：16/10），画面类别 0/22 不同。
-  - 现场：没有输入、画面静止的大世界，相邻两张截图（0.3 秒）69–92% 像素不同；全画面文字 9/9 不同，HudLabel 和类别 9/9 相同。
-  - 结论（协调者认可）：推理是确定的；每张现场帧都是一次新的抽签；离线工具以前读的 JPEG 不是现场判断的那张。
-- **713 停下帧无损**（`58cdd178`）：`session.AndroidEvidence.save` 按 stage 名字定格式：`ROUTINE_STAGES = {android_move_shadow, android_move_float_air}` 仍存 JPEG，其余（所有停下帧，以及 `android_move_silent`、`android_move_text_recapture`、`android_wish_unknown`）存 PNG（压缩 1，约 1.1 MB 一张，JPEG 约 0.12 MB）；每周礼包的留档帧（`shop.keep_frame`）仍 JPEG。离线读 PNG 停下帧 = 现场判断的那张（两处 UID 遮成 0）。读这些文件的工具本来就认两种格式。
-- **710 (c)**（`94a3f2c7`）：`thumb_refusal` 改成中文带数和界限（「拇指形状 0.54，要 ≥ 0.75」「拇指处变暗 0.83，要在 0.45–0.80」「拇指色差 …，要 ≤ 0.25」「拇指袖口/指尖 …」）；`settled_view(rt, what, count_place)` 读不稳时，最后一帧被拒就写「…读不出（最后一帧：…）」，两帧都读到但不一样才保留「一直读不稳」。测试 + 6 个变异。
-- **预览包说明**（`b33aa8ca`）：「相比 0.9.44-android.8」一节。
-
-## 12-12 新的一天要看的（709–712 只有测试或没走到）
-
-全套预设照常跑一次（开关按协调者的话开）。看任务消息文件（数据目录 `logs/android/messages/`）和停下帧：
+全套预设照常跑一次（开关按协调者的话开）。看任务消息文件（数据目录 `logs/android/messages/`）和停下帧（PNG，就是判断的那张）：
 - **708** 相机：标题是「大喵相机」或「大喵相机·普通模式」都认；别的后缀停下是设计。
 - **709** 拍照/点赞在按下之前停下：日志「X在按下之前停下了…今天的记录没有写；已经回到大世界，接着做后面的」，最后状态 failed，最后一行「…本项未完成。」；当天记录读回来确实没有。
 - **711** 快门以后：每帧一行 `photo preview read {t, screen, verdict, waited}`；在 AFTER_WAIT 内等过去的帧不该停。
 - **712** 领取以后：`dismiss layer redecide …` 最多 2 次；点完 ≥1.5 秒又见奖励层就再点一次，最多每个亮着的圆圈一次。
-- **710** 点赞停下时的话应带「拇指形状 x.xx，要 ≥ 0.75」一类；卡 1 被拒的那张 PNG 停下帧留着，给卡 1→2→3 的单元做离线验证。
-- 停下帧现在是 PNG；离线复查直接读它（就是判断的那张）。
+- **714** 点赞（D 开着时）：报告行写点的是哪张（「第一屏第一张卡」或「第一屏上面一行第二/三张卡」）和点赞数 a → a+1；`like_record.json` 和 `like_card.json` 里 `card` 是同一个号、哈希一致；之后投票次数不变。点的是卡 2/3 时：那张卡的拇指变红、卡 1 没变。三张都不过：停下的话带三张各自的数，按 709 退回，PNG 停下帧留着做离线复查。卡 1 红（今天别人或我们点过）：只报告，什么都不点。
+- **710** 停下的话带「拇指形状 x.xx，要 ≥ 0.75」一类。
 
 ## 任务和开关
 
 「安卓全套日常（预览）」预设 9 项：挖掘 `MaaNikki_Android_Dig`、幻境 `MaaNikki_Android_Realm`、朝夕心愿 `MaaNikki_Android_Zhaoxi`、星海拾光 `MaaNikki_Android_Xinghai`、奇迹之旅 `MaaNikki_Android_MonthlyPass`、邮箱 `MaaNikki_Android_Mailbox`、兑换码 `MaaNikki_Android_RedeemCodes`、每周免费礼包 `MaaNikki_Android_WeeklyFreeGifts`、巅峰赛 `MaaNikki_Android_Crown`。12-11 13:31–13:36 七项回归全 succeeded；朝夕心愿 13:30（开关关）succeeded。不在预设里：每月兑换 `MaaNikki_Android_MonthlyExchange`、星光结晶（预览）`MaaNikki_Android_Crystals`（走路线的）。
 读心愿（`wish_scan.py`）：开页先读、报计划；开关开着时只在心愿需要（或有没读到的）时做（风险 706）；读不到的只报「没读到」，从不因此停。
-开关（`--option 名字=值`，都默认关；维护者 12-09 批准 A–E，「都可以」）：A `AndroidRealmSpend`（注入活跃能量；祝福闪光溢出时游戏不注入，任务点取消）、`AndroidRealmLevel=Fuming`、B `AndroidDigRepeat`（没跑过，等队列挖完）、C `AndroidZhaoxiPhoto`/`AndroidXinghaiPhoto`（每游戏日每账号一张，记录在按之前写）、D `AndroidXinghaiLike`（第一张卡一个赞，不用票，每游戏日一次）、E `AndroidExchangeSpend`（每月兑换；本月共鸣水晶已兑完）。
+开关（`--option 名字=值`，都默认关；维护者 12-09 批准 A–E，「都可以」）：A `AndroidRealmSpend`（注入活跃能量；祝福闪光溢出时游戏不注入，任务点取消）、`AndroidRealmLevel=Fuming`、B `AndroidDigRepeat`（没跑过，等队列挖完）、C `AndroidZhaoxiPhoto`/`AndroidXinghaiPhoto`（每游戏日每账号一张，记录在按之前写）、D `AndroidXinghaiLike`（上面一行从左到右第一张认得出的卡一个赞，不用票，每游戏日一次；714）、E `AndroidExchangeSpend`（每月兑换；本月共鸣水晶已兑完）。
 
 ## 守卫的样子（三行）
 
@@ -67,7 +54,7 @@
 
 ## 开放项
 
-1. 点赞卡 1 → 2 → 3（上面「下一任要做的」1）。
+1. **714 设备上没跑过**（12-12 清单）；卡 2/3 的点赞后的样子（选中框、红拇指位置）只按卡 1 横移推的，没见过。
 2. 细文字检查统一（上面 2，等决定）。
 3. **`logs/android/` 不在客户端的存储配额里，从来不清**（配额只管 `debug/on_error` 等）；走路的一天在那里写约 146 MB（12-10：1228 张，其中 1071 张影子帧）。上限是另一个决定，没做。
 4. **703**：领取以后的 `claim read` 行里积分都读成 0、指针读不到（12-11 13:29、13:31，圆圈都读对了）。原因没查。
@@ -81,11 +68,12 @@
 ## 工具（都在 `android-pages` 里跑）
 
 - 锁 `/tmp/maanikki-heavy.lock`（原子 `mkdir`，`owner`；结束 `rm -rf`）。识别器、重放、测试文件都是重任务，约 2 分钟一段，线程 2。**外层 `timeout` 杀掉变异脚本时它来不及还原源码：杀过以后先 `git diff`。**
-- 第七十三任 `.build/l73/`（owner 字样「lead 73」，换人先改）：`heavy.sh 秒 标签 命令`、`suites.sh 文件...`（每个测试文件单独上锁）、`rep.py`（同一张图重复识别，`--cpu`、`--perturb`）、`b.py`（无损帧 vs JPEG/噪声）、`cons.py`（相邻帧）、`eval710.py`、`cards.py`、`mut710.py`。设备会话 `.build/l73/dev/`：`take.sh`、`gate.sh`、`pf.sh`、`trip.sh`、`release.sh`（同第七十二任的，只截图）。
+- 第七十四任 `.build/l74/`（owner 字样「lead 74」，换人先改）：`heavy.sh`、`suites.sh`（同第七十三任的）、`eval714.py`（24 张保留帧，新旧规则、节点、之后的视图）、`mut714.py`、`area.py`/`area2.py`（卡片之间的缝）。
+- 第七十三任 `.build/l73/`：`heavy.sh 秒 标签 命令`、`suites.sh 文件...`（每个测试文件单独上锁）、`rep.py`（同一张图重复识别，`--cpu`、`--perturb`）、`b.py`（无损帧 vs JPEG/噪声）、`cons.py`（相邻帧）、`eval710.py`、`cards.py`、`mut710.py`。设备会话 `.build/l73/dev/`：`take.sh`、`gate.sh`、`pf.sh`、`trip.sh`、`release.sh`（同第七十二任的，只截图）。
 - 第七十二任 `.build/l72/`：`muts.py`（708/709/711/712 的变异）、`camcheck.py`/`prevcheck.py`/`layercheck.py`/`det_like.py`、`scan_lb.json`（24 张星绘图册帧）、`shape710.py`、`dev/run.sh`（一项一项跑 runner）。zsh 里 `$P` 这种变量不拆词：命令写全或用 `bash -c`。
 - 探针 `.venv/bin/python scripts/android/probe.py --screencap gzip …`：`pagetap --title 页 --back`、`layertap --photo-back`、`layertap --reward`、`capture [--count N --interval 毫秒]`、`screen --frame`。
 - 运行器：`timeout 600 .venv/bin/python scripts/android/runner.py run <入口> --data-root /Users/jie/.paseo/worktrees/0ew1szz5/android-on-upstream/.build/android/runner-data --timeout 540 --purpose "..." [--option 名字=值]`；结果在 `.build/android/runner-runs.jsonl` 最后一行；消息在数据目录 `logs/android/messages/`；停下帧在 `logs/android/on_error/`。
-- 推送前：安卓测试 49 个文件（`.build/l73/suites.sh scripts/test_android_*.py`）、`scripts/android/check_rust_cfg.py`（不带 `-I`）、`check_seam.py`、`check_cpu_inference.py`、`check_uid_literals.py`（树和 `--commits A..B`，要 `MAANIKKI_UID_DENYLIST`）；只改文档时跑 UID 检查。推完看 fork 的两个工作流。
+- 推送前：安卓测试 49 个文件（`.build/l74/suites.sh scripts/test_android_*.py`）、`scripts/android/check_rust_cfg.py`（不带 `-I`）、`check_seam.py`、`check_cpu_inference.py`、`check_uid_literals.py`（树和 `--commits A..B`，要 `MAANIKKI_UID_DENYLIST`）；只改文档时跑 UID 检查。推完看 fork 的两个工作流。
 
 ## 预览包
 
@@ -103,4 +91,4 @@
 
 ## 编号
 
-页面线风险用 300–399（已用完）和 700 起；**下一个页面线风险编号：714**（走路线用 ≤299 和 400–699）。
+页面线风险用 300–399（已用完）和 700 起；**下一个页面线风险编号：715**（走路线用 ≤299 和 400–699）。
