@@ -241,6 +241,83 @@ def stored_glyph(rt, now=None):
                     tuple(int(v) for v in last), "record")
 
 
+# Risk 557 (the orchestrator 12-11 23:2x): the account's 星海 reference, a second place where the same kind of glyph is
+# written, independent of the far-bar record (on 星海 the tracked quest shows its name only, and the record may name an
+# earlier quest): written by move.note_name_only (a start burst on 星海 that read the name whole on all of its frames,
+# name-only, the frames agreeing with the reference), stored with its name and its display text (the punctuation that
+# move.name_parts splits at); replaced only by the same procedure (a new name included); at most EXPIRY_DAYS old.
+# Used only by move.name_only_start, for that name.
+NAME_ONLY_GLYPH_NAME = "starsea_quest_bar_glyph.json"
+NAME_ONLY_GLYPH_IMAGE = "starsea_quest_bar_glyph.png"
+
+
+def note_name_only_glyph(rt, ref, now=None) -> bool:
+    """Store ``ref`` (move.BarGlyph with its display text) as the account's 星海 reference. True when written."""
+    key, path = _path(rt)
+    if ref is None or path is None or not getattr(ref, "display", "") or not ref.name:
+        return False
+    import cv2
+    import numpy as np
+    image = ref.median.copy()
+    image[~ref.mask] = (0, 255, 0)
+    clash = ref.mask & np.all(image == np.array((0, 255, 0), np.uint8), axis=2)
+    image[clash, 1] = 254
+    ok, data = cv2.imencode(".png", image)
+    if not ok:
+        return False
+    now = now or _now()
+    from file_io import write_json
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        (path.parent / NAME_ONLY_GLYPH_IMAGE).write_bytes(data.tobytes())
+        write_json(path.parent / NAME_ONLY_GLYPH_NAME, {"schema_version": GLYPH_SCHEMA, "scope": "android_game_account",
+                                                        "account": key, "name": ref.name, "display": ref.display,
+                                                        "lines": list(ref.lines),
+                                                        "origin": [int(v) for v in ref.origin],
+                                                        "last": [int(v) for v in ref.last],
+                                                        "at": now.isoformat(timespec="seconds")})
+    except OSError:
+        return False
+    return True
+
+
+def name_only_glyph(rt, now=None):
+    """The account's 星海 reference (move.BarGlyph, source "name_only", with its display text) while at most
+    EXPIRY_DAYS old and of this account; None otherwise (anything missing or unreadable)."""
+    key, path = _path(rt)
+    if path is None:
+        return None
+    try:
+        data = json.loads((path.parent / NAME_ONLY_GLYPH_NAME).read_text(encoding="utf-8-sig"))
+        at = datetime.fromisoformat(data["at"])
+        name, display, lines, origin, last = data["name"], data["display"], data["lines"], data["origin"], data["last"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    now = now or _now()
+    from android.move import GLYPH_MIN_PX, BarGlyph, tracker_name
+    if not (data.get("schema_version") == GLYPH_SCHEMA and data.get("account") == key and isinstance(name, str) and name
+            and isinstance(display, str) and tracker_name(display) == name
+            and isinstance(lines, list) and lines and "".join(map(str, lines)) == name
+            and isinstance(origin, list) and len(origin) == 2 and isinstance(last, list) and len(last) == 4
+            and at.tzinfo is not None) \
+            or at > now + timedelta(seconds=FUTURE_SLACK_S) or now - at > timedelta(days=EXPIRY_DAYS):
+        return None
+    import cv2
+    import numpy as np
+    try:
+        raw = np.fromfile(str(path.parent / NAME_ONLY_GLYPH_IMAGE), dtype=np.uint8)
+    except OSError:
+        return None
+    image = cv2.imdecode(raw, cv2.IMREAD_COLOR) if raw.size else None
+    if image is None:
+        return None
+    mask = ~np.all(image == np.array((0, 255, 0), np.uint8), axis=2)
+    if int(mask.sum()) < GLYPH_MIN_PX:
+        return None
+    return BarGlyph(name, tuple(map(str, lines)), (int(origin[0]), int(origin[1])), image, mask,
+                    tuple(int(v) for v in last), "name_only", display)
+
+
 # Game 3.0's 西西亚 map: upstream names its regions in agent/map_mask/service.py (UNSUPPORTED_REGIONS["cicia"], copied
 # here as data: the Android process imports no upstream map module) as a map whose tiles and checkpoints are not
 # bundled. On the device (2026-12-05 22:09, lead 21) the map opened from the character's place showed the card

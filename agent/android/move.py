@@ -4064,8 +4064,9 @@ class BarGlyph:
     mask: object  # HxW bool
     last: tuple  # the last name row's box relative to origin (x, y, w, h): where its distance row is (distance_area)
     # "run": this run's exact reads; "record": the account's stored glyph (android.far_bar); "note": the restart note
-    # (android.name_only_note)
+    # (android.name_only_note); "name_only": the account's 星海 reference (android.far_bar.name_only_glyph, risk 557)
     source: str = "run"
+    display: str = ""  # the name as OCR read it whole with its punctuation (risk 557's whole parts); "" when unknown
 
 
 def name_rows(obs):
@@ -4286,6 +4287,95 @@ def restart_note(rt, burst):
     return note
 
 
+# Walking risk 557 (the orchestrator 12-11 23:2x, "②"; lead 84's offline re-read of the 星海 hub frames of 12-11): at
+# 无界枢纽 OCR dropped one of the two comma-separated pieces of 「深入锈舌巷，与阿轮会合」 on four of nine frames and read
+# nothing on one, while the name stood drawn whole (glyph scores 4.2-12.0 against a reference from whole reads away
+# from the hub). Pixels alone do not tell the name (the earlier quest 「前往锈舌巷，与阿轮商讨对策」 matched that
+# reference at 17.8-23.0 on 9 of 23 frames: its middle 「锈舌巷，与阿轮」 lies at the same place), the text of a half
+# alone does not either; both together do. A start frame counts toward START_EXACT when it reads the whole name (as
+# before), or when (part_frame) the account's 星海 reference for that name (android.far_bar.name_only_glyph, written by
+# a start burst that read the whole name on all START_FRAMES frames, name-only, each frame matching the reference built
+# from the other two) matches by glyph_match and the one OCR row in the tracker's box is one whole part of the name: a run
+# of at least PART_MIN_CHARS characters between the name's start or a punctuation mark and the name's end or one
+# (PART_BREAKS; a leading 「·」 or space ignored). An empty read, a piece that is not a whole part, a part of another
+# name, a match without text, a second row in the box: as before.
+PART_MIN_CHARS = 5
+PART_BREAKS = "，,。．.、；;：:！!？?"
+
+
+def name_parts(display) -> tuple:
+    """The whole parts of a quest name's display text (tracker_name form): its runs between PART_BREAKS of at least
+    PART_MIN_CHARS characters, the whole name itself excluded; () without punctuation."""
+    text = str(display or "").lstrip("·• \t")
+    whole = tracker_name(text)
+    pieces = (tracker_name(piece) for piece in re.split(f"[{re.escape(PART_BREAKS)}]", text))
+    return tuple(piece for piece in pieces if len(piece) >= PART_MIN_CHARS and piece != whole)
+
+
+def part_frame(obs, ref) -> bool:
+    """Risk 557's second way for a start frame to count: ``ref`` (a reference with its display text) matches ``obs``'s
+    pixels (glyph_match) and the only OCR row (any score) overlapping the tracker's box is one whole part of ref's name
+    (name_parts)."""
+    if ref is None or not getattr(ref, "display", "") or obs.kind not in MOVE_KINDS or not _usable(obs.frame):
+        return False
+    tracker = dict(HUD_REGIONS)["tracker"]
+    inside = [text for text, box in getattr(obs, "raw", ()) or () if _overlaps(box, tracker)]
+    if len(inside) != 1 or tracker_name(inside[0]) not in name_parts(ref.display):
+        return False
+    return bool(glyph_match(obs.frame, ref)[0])
+
+
+def whole_display(observations, name):
+    """The display text (with punctuation) of ``name`` read whole on every one of ``observations``: each frame's one OCR
+    row in the tracker's box whose tracker_name is ``name``; the first frame's text when every frame has it, else None."""
+    tracker = dict(HUD_REGIONS)["tracker"]
+    texts = []
+    for obs in observations:
+        own = [text for text, box in getattr(obs, "raw", ()) or () if _overlaps(box, tracker) and tracker_name(text) == name]
+        if len(own) != 1:
+            return None
+        texts.append(own[0].lstrip("·• \t"))
+    return texts[0] if texts else None
+
+
+def note_name_only(rt, ref, frames, shapes) -> bool:
+    """Write the account's 星海 reference (android.far_bar.note_name_only_glyph) from a start burst whose START_FRAMES
+    frames all read ``ref.name`` whole in the name-only form on a NAME_ONLY_MAPS walk, each frame matching the reference
+    built from the others (glyph_match: no outlier frame), the display text read whole on all of them (whole_display).
+    True when written."""
+    from android import far_bar
+    if ref is None or len(frames) < START_FRAMES or getattr(rt, "android_walk_map", None) not in NAME_ONLY_MAPS \
+            or not all(shape is not None and shape.name_only and shape.name == ref.name for shape in shapes):
+        return False
+    for index, obs in enumerate(frames):  # leave one out: the reference of all of them keeps only their common pixels
+        others = glyph_reference(frames[:index] + frames[index + 1:], ref.name)
+        if others is None or not glyph_match(obs.frame, others)[0]:
+            return False
+    display = whole_display(frames, ref.name)
+    if not display:
+        return False
+    return far_bar.note_name_only_glyph(rt, replace(ref, display=display))
+
+
+def name_only_start(rt, burst):
+    """The account's 星海 reference when at least START_EXACT of the start ``burst``'s frames count for its name: an
+    "ok" verdict reading the name whole, or part_frame (a half read "ok" by itself included); never with a frame
+    reading another name ("ok", not a whole part), never off NAME_ONLY_MAPS. None otherwise."""
+    from android import far_bar
+    if getattr(rt, "android_walk_map", None) not in NAME_ONLY_MAPS:
+        return None
+    stored = far_bar.name_only_glyph(rt)
+    if stored is None:
+        return None
+    count = 0
+    for obs, (verdict, _reason, shape) in burst:
+        if (verdict == "ok" and shape is not None and shape.name == stored.name) or part_frame(obs, stored):
+            count += 1
+        elif verdict == "ok":
+            return None  # another name read whole (not a whole part of this one): never this reference
+    return stored if count >= START_EXACT else None
+
+
 def expected_name(linked=None, recorded=None):
     """The quest name settle_start's exact reads of a name-only bar must equal: the same-run linkage's
     (linked_bar), else the account's far-bar record the caller passes to first_frame_rule; None without either."""
@@ -4302,17 +4392,19 @@ def settle_start(rt, burst, rule, expected=None):
     last frame is judged again with the name read by pixels and returned: ``(obs, (verdict, reason, shape))``; no
     reference: the last frame with its own verdict when that was a stop, else START_NOT_EXACT."""
     from android import far_bar
-    exact = {}
+    exact, shapes = {}, {}
     for obs, (verdict, _reason, shape) in burst:
         # ``expected``: the name of the record or linkage the caller's rule applies to a name-only bar (expected_name):
         # a name-only read of another name is not an exact read against it, even where the rule's general branch
         # passes it (Codex p7-float-u4-r1 finding 2); a far bar read with its distance stands on the 200 m rule
         if verdict == "ok" and (expected is None or not shape.name_only or shape.name == expected):
             exact.setdefault(shape.name, []).append(obs)
+            shapes.setdefault(shape.name, []).append(shape)
     name, frames = max(exact.items(), key=lambda item: len(item[1]), default=(None, []))
     ref = glyph_reference(frames, name) if len(frames) >= START_EXACT else None
     if ref is not None:
         far_bar.note_glyph(rt, ref)
+        note_name_only(rt, ref, frames, shapes.get(name, []))  # risk 557: only on all START_FRAMES, see there
     elif (note := restart_note(rt, burst)) is not None:
         ref = note
     else:
@@ -4320,6 +4412,10 @@ def settle_start(rt, burst, rule, expected=None):
         if stored is not None and sum(1 for obs, _r in burst if glyph_match(obs.frame, stored)[0]) >= START_EXACT:
             ref = stored
             rt.log(f"开始时 {START_FRAMES} 张图里任务栏的名字读对的不到 {START_EXACT} 张，按这个账号存下的任务名字形核对后开始。")
+        elif (parts := name_only_start(rt, burst)) is not None:
+            ref = parts
+            rt.log(f"开始时 {START_FRAMES} 张图里任务栏的名字整段读对的不到 {START_EXACT} 张；按这个账号在星海存下的任务名字形，"
+                   "加上读出来的是名字里完整的一段，核对后开始。")
     last, judged = burst[-1]
     if ref is None:
         rt.log(f"start burst: exact {[len(v) for v in exact.values()]}, no glyph reference", detail=True)
