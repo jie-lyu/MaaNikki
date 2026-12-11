@@ -436,6 +436,27 @@ def keep_card(root, binding, frame) -> None:
         pass  # best effort (see last_card)
 
 
+def card_backup(root, binding) -> bytes | None:
+    """The card file as it is before keep_card (None: no file, or unreadable), for restore_card."""
+    try:
+        return card_path(root, binding).read_bytes()
+    except OSError:
+        return None
+
+
+def restore_card(root, binding, backup) -> None:
+    """A like taken back unsent (risk 709): the card file as it was before keep_card (none: removed), so that a card
+    never liked is not taken for the one liked last time. Best effort, as keep_card."""
+    try:
+        path = card_path(root, binding)
+        if backup is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(backup)
+    except OSError:
+        pass
+
+
 # ---- the step ----
 
 def open_lookbook(rt):
@@ -475,35 +496,46 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
         return True
     if dev:
         rt.log("星绘图册点赞：开发开关放行了今天的第二次（只这一次）。")
-    if not open_lookbook(rt):
-        return None
-    settled = settled_view(rt, "星绘图册第一张卡（投票次数、点赞数、拇指）", page_view)
-    if settled is None or rt.stopped:
-        return None
-    before, before_frame = settled
-    if before.thumb == LIKED:
-        rt.log("星绘图册点赞：「星绘图册」第一屏第一张卡已经点过赞，没有点（再点会取消），也没有换别的卡。")
-        return bool(pages.to_hud(rt, single=True)) or None
-    last = last_card(root, binding)
-    if last is not None and same_card(last, card_hash(before_frame)):
-        raise Stop("第一屏第一张卡看起来就是上次点过赞的那张，却显示没点过的灰色拇指，没有点（可能会取消点赞），"
-                   "请告诉开发者", [before_frame])
+    try:
+        if not open_lookbook(rt):
+            return None
+        settled = settled_view(rt, "星绘图册第一张卡（投票次数、点赞数、拇指）", page_view)
+        if settled is None or rt.stopped:
+            return None
+        before, before_frame = settled
+        if before.thumb == LIKED:
+            rt.log("星绘图册点赞：「星绘图册」第一屏第一张卡已经点过赞，没有点（再点会取消），也没有换别的卡。")
+            return bool(pages.to_hud(rt, single=True)) or None
+        last = last_card(root, binding)
+        if last is not None and same_card(last, card_hash(before_frame)):
+            raise Stop("第一屏第一张卡看起来就是上次点过赞的那张，却显示没点过的灰色拇指，没有点（可能会取消点赞），"
+                       "请告诉开发者", [before_frame])
+    except STEP_ERRORS as error:  # risk 709: before the like, nothing recorded: the task may walk back
+        raise claim_records.StepNotDone(error) from error
     if not binding.valid(rt):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有点赞")
     start = sent_inputs()
     (record.mark_dev if dev else lambda: record.mark(KEY))()  # RecordError: no tap
+    backup = card_backup(root, binding)
     keep_card(root, binding, before_frame)
-    sent = False
+    sent, now = False, None
     try:
-        if not pages.tap_on_page(rt, TITLE, LIKE, accept=like_accept(before), retry=False, exact=True, delay=1.0):
-            return None
-        sent = True
-    finally:
-        now = sent_inputs()
-        if not sent and (now is None or start is None or now != start):
-            end_run(rt)  # the tap may have gone out: no later task starts from what follows it
-        elif not sent:
-            claim_records.take_back_if_unsent(start, now, lambda: record.clear(KEY))
+        try:
+            if not pages.tap_on_page(rt, TITLE, LIKE, accept=like_accept(before), retry=False, exact=True,
+                                     delay=1.0):
+                return None
+            sent = True
+        finally:
+            now = sent_inputs()
+            if not sent and (now is None or start is None or now != start):
+                end_run(rt)  # the tap may have gone out: no later task starts from what follows it
+            elif not sent:
+                claim_records.take_back_if_unsent(
+                    start, now, lambda: (record.clear(KEY), restore_card(root, binding, backup)))
+    except STEP_ERRORS as error:  # risk 709: a refused like, proven unsent and its record taken back
+        if not sent and claim_records.not_recorded(start, now, record, KEY):
+            raise claim_records.StepNotDone(error) from error
+        raise
     try:
         after, frame = after_like(rt, before)
     except Stop as error:
@@ -557,6 +589,12 @@ def stop_after_like(rt, reason, frames) -> None:
         rt.log(f"星绘图册点赞：停下以后没能回到大世界（{type(error).__name__}），请在游戏里看一下。")
     finally:
         end_run(rt)
+
+
+# The stops of the way to the like (risk 709): this module's own and any page error (pages.PageMismatch and its kin
+# are actions.ScreenUnrecognised). Before the like they become claim_records.StepNotDone; the account check and a
+# record that cannot be written stay final.
+STEP_ERRORS = (Stop, actions.ScreenUnrecognised)
 
 
 def end_run(rt) -> None:

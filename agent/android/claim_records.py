@@ -44,6 +44,30 @@ def take_back_if_unsent(before, now, clear):
         pass
 
 
+class StepNotDone(Exception):
+    """An optional step of a wish task (C the photo, D the like) stopped before its own tap went out (risk 709): the
+    input counts prove nothing went down since just before that tap was decided, and the step's day record holds
+    nothing for it (never written, or taken back: not_recorded). ``error``: the stop itself (its message and frames).
+    The wish task may then walk back from a page it recognises and go on (daily.optional_step); every other stop of
+    the step stays final."""
+
+    def __init__(self, error):
+        super().__init__(str(error))
+        self.error = error
+
+
+def not_recorded(before, now, record, key) -> bool:
+    """After a stop around a recorded tap that was not sent: True only when the input counts ``before`` and ``now``
+    are both read and equal (nothing went down) and a fresh read of ``record`` holds no ``key`` (taken back); an
+    unreadable count or record counts as recorded (the safe side: the stop stays final)."""
+    if before is None or now is None or now != before:
+        return False
+    try:
+        return key not in record.load()["pending"]
+    except (RecordError, KeyError, TypeError):
+        return False
+
+
 class PendingRecord:
     """The keys of one game account (``binding``: android.account.Binding) whose claim was sent and not seen to
     land since: the file ``name`` in the account's record folder under the data folder ``root``, ``{"pending": {key:

@@ -18,13 +18,16 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import numpy as np  # noqa: E402
 
-from android import actions, daily, options, pages, photo  # noqa: E402
+from android import actions, claim_records, daily, options, pages, photo  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android.claim_records import RecordError  # noqa: E402
 
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 CAMERA = Screen("page", {"back": [37, 22, 40, 40]}, title=photo.TITLE)
 HUD = Screen("hud", {"duck": [24, 12, 66, 66]})
+# risk 708: the title both stops of 2026-12-11 (12:48:46, 12:53:33) read, every other condition of ready holding
+MODE = Screen("page", {"back": [37, 22, 40, 40]}, title="大喵相机·普通模式")
+OTHER_MODE = Screen("page", {"back": [37, 22, 40, 40]}, title="大喵相机·人像模式")
 
 
 def logger(rt):
@@ -113,6 +116,47 @@ class ReadyTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(photo.ready(screen, image, recognize))
 
+    def test_the_camera_titles(self):
+        """Risk 708: exactly 「大喵相机」 or 「大喵相机·普通模式」 (whitespace aside); another suffix is another mode."""
+        for title in ("大喵相机", "大喵相机·普通模式", "大喵相机 · 普通模式", "大喵相机· 普通模式", " 大喵相机·普通模式 "):
+            with self.subTest(title):
+                self.assertTrue(photo.ready(Screen("page", {"back": [37, 22, 40, 40]}, title=title), frame(),
+                                            recognizer()))
+        for title in ("大喵相机·人像模式", "大喵相机普通模式", "大喵相机・普通模式", "大喵相机·普通模式2", "大喵相机·",
+                      "大喵相机·普通", "相机·普通模式", "大喵相机·普通模式·人像"):
+            with self.subTest(title):
+                self.assertFalse(photo.ready(Screen("page", {"back": [37, 22, 40, 40]}, title=title), frame(),
+                                             recognizer()))
+        self.assertFalse(photo.ready(Screen("unknown", {}, title="大喵相机·普通模式"), frame(), recognizer()))
+
+    def test_the_mode_title_needs_the_whole_state_too(self):
+        """Risk 708: nothing else of ready loosened for the mode title."""
+        cases = {
+            "the disk dimmed": (frame(disk=(150, 155, 158)), recognizer()),
+            "no shutter match": (frame(), recognizer(shutter=None)),
+            "the match elsewhere": (frame(), recognizer(shutter=(1120, 337, 52, 52))),
+            "a forbidden word": (frame(), recognizer(forbidden=True)),
+            "the forbidden read failed": (frame(), recognizer(missing={pages.FORBIDDEN})),
+            "text over the shutter": (frame(), recognizer(text=[("确认", (1170, 350, 40, 20))])),
+        }
+        self.assertTrue(photo.ready(MODE, frame(), recognizer()))
+        for name, (image, recognize) in cases.items():
+            with self.subTest(name):
+                self.assertFalse(photo.ready(MODE, image, recognize))
+
+    def test_left_page_with_the_title_set(self):
+        """Risk 708: after the camera's back arrow, either camera title is still the camera page (waited through);
+        another page, another mode's title included, has left it."""
+        self.assertTrue(pages.title_is("大喵相机 · 普通模式", photo.TITLES))
+        self.assertFalse(pages.title_is("大喵相机·人像模式", photo.TITLES))
+        self.assertEqual(pages.title_name(photo.TITLES), "大喵相机")
+        for seen, expected in ((MODE, "timeout"), (CAMERA, "timeout"), (OTHER_MODE, "left"), (HUD, "left")):
+            with self.subTest(seen.title):
+                rt = SimpleNamespace(stopped=False, _frame_still_valid=lambda _frame: True, pause=lambda _s: None)
+                with patch.object(pages, "screen_now", return_value=(seen, "f", recognizer())):
+                    outcome, _frame, _screen = pages.left_page(rt, photo.TITLES, seconds=0)
+                self.assertEqual(outcome, expected)
+
     def test_accept_reads_the_screen_again(self):
         with patch.object(actions, "read_screen", return_value=CAMERA) as read:
             self.assertTrue(photo.accept(frame(), recognizer()))
@@ -190,7 +234,7 @@ class TakeTests(unittest.TestCase):
         rt.key.assert_called_once_with("camera")
         self.assertEqual(len(self.taps), 1)
         title, node, kwargs = self.taps[0]
-        self.assertEqual((title, node), (photo.TITLE, photo.SHUTTER))
+        self.assertEqual((title, node), (photo.TITLES, photo.SHUTTER))
         self.assertEqual((kwargs["retry"], kwargs["exact"], kwargs["accept"]), (False, True, photo.accept))
         self.after.assert_called_once_with(rt)
         self.ended.assert_not_called()
@@ -238,6 +282,8 @@ class TakeTests(unittest.TestCase):
         source = args[3]
         self.assertTrue(source(HUD, None, None))
         self.assertTrue(source(CAMERA, None, None))
+        self.assertTrue(source(MODE, None, None))
+        self.assertFalse(source(OTHER_MODE, None, None))
         self.assertFalse(source(Screen("page", {}, title="美鸭梨"), None, None))
         self.assertFalse(source(Screen("unknown", reason="x"), None, None))
         self.assertEqual(args[4], photo.OPEN_WAIT)
@@ -277,12 +323,93 @@ class TakeTests(unittest.TestCase):
         self.ended.assert_not_called()
 
     def test_a_refused_shutter_takes_the_record_back(self):
+        """Risk 709: a refused shutter, proven unsent and its record taken back, is StepNotDone with the refusal."""
         rt = self.rt()
         refusal = pages.FrameMismatch("x", CAMERA, "f", None)
-        with self.assertRaises(pages.FrameMismatch):
+        with self.assertRaises(claim_records.StepNotDone) as caught:
             self.take(rt, tap=self.tap(refusal, sends=False))
+        self.assertIs(caught.exception.error, refusal)
         self.assertEqual(self.record(), {})
         self.ended.assert_not_called()
+
+    def test_a_refusal_stays_final_unless_proven_unsent_and_unrecorded(self):
+        """Risk 709, each condition of StepNotDone after the shutter's tap call: the count moved, the count
+        unreadable, the record not taken back (its removal failed), the record unreadable, another error type."""
+        refusal = pages.FrameMismatch("x", CAMERA, "f", None)
+        with self.subTest("the count moved"):
+            self.sent = 0
+            with self.assertRaises(pages.FrameMismatch):
+                self.take(self.rt(), tap=self.tap(refusal, sends=True))
+            self.assertEqual(set(self.record()), {photo.KEY})
+            self.ended.assert_called_once()
+        self.record_file.unlink()
+        self.ended.reset_mock()
+        with self.subTest("the count unreadable"):
+            with patch.object(pages, "wait_screen", return_value=(CAMERA, "f", None)), \
+                    patch.object(pages, "tap_on_page", side_effect=refusal):
+                with self.assertRaises(pages.FrameMismatch):
+                    photo.take(self.rt(), self.root, Binding(), lambda: None)
+            self.ended.assert_called_once()
+        self.record_file.unlink()
+        self.ended.reset_mock()
+        with self.subTest("the record kept"):
+            with patch.object(photo.PhotoRecord, "clear", side_effect=RecordError("x")):
+                with self.assertRaises(pages.FrameMismatch):
+                    self.take(self.rt(), tap=self.tap(refusal, sends=False))
+            self.assertEqual(set(self.record()), {photo.KEY})
+            self.ended.assert_not_called()
+        self.record_file.unlink()
+        with self.subTest("the record unreadable"):
+            with patch.object(claim_records, "not_recorded", return_value=False) as judged:
+                with self.assertRaises(pages.FrameMismatch):
+                    self.take(self.rt(), tap=self.tap(refusal, sends=False))
+            self.assertEqual(judged.call_args.args[0], judged.call_args.args[1])  # the counts as read
+            self.assertEqual(judged.call_args.args[3], photo.KEY)
+        with self.subTest("another error"):
+            with self.assertRaises(RuntimeError):
+                self.take(self.rt(), tap=self.tap(RuntimeError("x"), sends=False))
+
+    def test_not_recorded(self):
+        """claim_records.not_recorded, a mutation per condition: both counts read and equal, the key absent on a
+        fresh read; an unreadable record counts as recorded."""
+        empty = SimpleNamespace(load=lambda: {"pending": {}})
+        held = SimpleNamespace(load=lambda: {"pending": {photo.KEY: {"sent_at": "x"}}})
+
+        def broken():
+            raise RecordError("x")
+        self.assertTrue(claim_records.not_recorded(3, 3, empty, photo.KEY))
+        self.assertFalse(claim_records.not_recorded(3, 4, empty, photo.KEY))
+        self.assertFalse(claim_records.not_recorded(None, 3, empty, photo.KEY))
+        self.assertFalse(claim_records.not_recorded(3, None, empty, photo.KEY))
+        self.assertFalse(claim_records.not_recorded(None, None, empty, photo.KEY))
+        self.assertFalse(claim_records.not_recorded(3, 3, held, photo.KEY))
+        self.assertFalse(claim_records.not_recorded(3, 3, SimpleNamespace(load=broken), photo.KEY))
+        self.assertFalse(claim_records.not_recorded(3, 3, SimpleNamespace(load=lambda: {}), photo.KEY))
+
+    def test_a_stop_on_the_way_to_the_camera_is_step_not_done(self):
+        """Risk 709: a stop while the camera opens (nothing recorded yet) is StepNotDone; the account check is not."""
+        mismatch = pages.FrameMismatch("打开相机时出现了不该出现的画面", MODE, "f", None)
+        for error in (mismatch, photo.Stop("x", ["f"]), actions.ScreenUnrecognised("x")):
+            with self.subTest(type(error).__name__):
+                with patch.object(pages, "wait_screen", side_effect=error):
+                    with self.assertRaises(claim_records.StepNotDone) as caught:
+                        photo.take(self.rt(), self.root, Binding(), lambda: self.sent)
+                self.assertIs(caught.exception.error, error)
+                self.assertIsNone(self.record())
+        with patch.object(pages, "wait_screen", side_effect=RuntimeError("x")):
+            with self.assertRaises(RuntimeError):
+                photo.take(self.rt(), self.root, Binding(), lambda: self.sent)
+        with self.assertRaises(photo.Stop) as caught:
+            self.take(self.rt(), binding=Binding(valid=False))
+        self.assertNotIsInstance(caught.exception, claim_records.StepNotDone)
+        self.ended.assert_not_called()
+
+    def test_a_stop_after_the_shutter_is_never_step_not_done(self):
+        rt = self.rt()
+        rt.diagnostic = Mock()
+        with self.assertRaises(photo.Stop):
+            self.take(rt, after=photo.Stop("x", ["f"]))
+        self.assertEqual(set(self.record()), {photo.KEY})
 
     def test_a_stop_before_the_shutter_takes_the_record_back(self):
         rt = self.rt()
@@ -423,7 +550,7 @@ class AfterShutterTests(unittest.TestCase):
         with patch.object(pages, "wait_screen", side_effect=lambda *a, **k: next(waits)) as waited, \
                 patch.object(pages, "tap_on_layer", return_value=layer) as tapped, \
                 patch.object(pages, "tap_on_page", return_value=back) as backed, \
-                patch.object(pages, "left_page", return_value=left):
+                patch.object(pages, "left_page", return_value=left) as self.left:
             outcome = photo.after_shutter(rt)
         return outcome, waited, tapped, backed
 
@@ -447,7 +574,10 @@ class AfterShutterTests(unittest.TestCase):
         with patch.object(photo, "preview_back", return_value=(None, "x")):
             self.assertFalse(accept(UNTITLED, None))
             self.assertIsNone(locate(UNTITLED, None))
-        self.assertEqual(backed.call_args.args[1:], (photo.TITLE, actions.BACK_ARROW))
+        self.assertEqual(backed.call_args.args[1:], (photo.TITLES, actions.BACK_ARROW))
+        self.assertEqual(self.left.call_args.args[1], photo.TITLES)
+        self.assertTrue(second.args[2](MODE, None, None))  # risk 708: the mode suffix on the way back too
+        self.assertFalse(second.args[2](OTHER_MODE, None, None))
         self.assertEqual((backed.call_args.kwargs["retry"], backed.call_args.kwargs["exact"]), (False, True))
 
     def test_the_way_back_must_end_on_the_hud(self):

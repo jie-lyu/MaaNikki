@@ -4,7 +4,7 @@ photo is saved to the album; it is never deleted here (upstream's ZhaoxiPhoto/Xi
 Android nothing is deleted, the album is never opened).
 
 HUD -> the camera icon right of the minimap (the named action 「拍照」, actions.camera_exposed) -> the camera page
-「大喵相机」 ready (read_screen: a page titled exactly so, with its back arrow; the shutter lit, nothing over it) -> one
+「大喵相机」 ready (read_screen: a page titled exactly so or 「大喵相机·普通模式」 (TITLES), with its back arrow; the shutter lit, nothing over it) -> one
 shutter tap, decided and confirmed on two fresh frames showing that whole state (pages.tap_on_page, no retry), never
 next to a forbidden word -> what follows.
 
@@ -33,6 +33,10 @@ import numpy as np
 from android import actions, claim_records, pages
 
 TITLE = "大喵相机"
+# The camera page's whole titles (risk 708): 「大喵相机」 (survey 2026-12-10) and 「大喵相机·普通模式」 (both stops of
+# 2026-12-11 12:48 and 12:53, the dot U+00B7 as OCR gave it; whitespace around it aside, pages.title_is). Any other
+# suffix (another mode) is not the ready camera page.
+TITLES = (TITLE, f"{TITLE}·普通模式")
 SHUTTER = "MaaNikki_Android_PhotoShutter"  # ColorMatch on the disk's inscribed square; its box is the tap target
 SHUTTER_CENTRE = (1193, 363)
 SHUTTER_INNER = 32  # radius of the disk's inside on both looks (the disk itself reaches 38-40)
@@ -100,10 +104,10 @@ def text_over_shutter(recognize):
 
 
 def ready(screen, frame, recognize) -> bool:
-    """The camera page ready for the shutter on this frame: read_screen's page titled exactly TITLE (its back arrow
+    """The camera page ready for the shutter on this frame: read_screen's page titled exactly one of TITLES (its back arrow
     lit; the 重复登录提醒, quit dialog and modal checks ran and found nothing), the shutter lit and matched in place,
     nothing text-like over it, and no forbidden word anywhere on the frame (the shared full-frame OCR)."""
-    if not pages.is_exactly(screen, TITLE) or not shutter_lit(frame):
+    if not pages.is_exactly(screen, TITLES) or not shutter_lit(frame):
         return False
     found = recognize(SHUTTER)
     if found is None or not actions._hit(found) or not actions._near(actions._box(found), [*SHUTTER_CENTRE, 1, 1]):
@@ -188,7 +192,7 @@ def open_camera(rt):
     return pages.wait_screen(
         rt, "打开相机", ready,
         lambda screen, _frame, _recognize: (screen is not None and screen.kind == "hud")
-        or pages.is_exactly(screen, TITLE),
+        or pages.is_exactly(screen, TITLES),
         OPEN_WAIT, fade=pages.FADE_ALLOWANCE)
 
 
@@ -201,23 +205,31 @@ def take(rt, root, binding, sent_inputs) -> bool | None:
     if today_done(record, rt):
         rt.log("拍照：这个游戏账号今天（游戏日）已经拍过一张照片（或者按过快门还没确认），这次不再拍。")
         return True
-    if open_camera(rt) is None or rt.stopped:
-        return None
+    try:
+        if open_camera(rt) is None or rt.stopped:
+            return None
+    except STEP_ERRORS as error:  # risk 709: before the shutter, nothing recorded: the task may walk back
+        raise claim_records.StepNotDone(error) from error
     if not binding.valid(rt):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有按快门")
     before = sent_inputs()
     record.mark(KEY)  # RecordError: no tap
-    sent = False
+    sent, now = False, None
     try:
-        if not pages.tap_on_page(rt, TITLE, SHUTTER, accept=accept, retry=False, exact=True, delay=1.0):
-            return None
-        sent = True
-    finally:
-        now = sent_inputs()
-        if not sent and (now is None or before is None or now != before):
-            end_run(rt)  # the shutter may have gone out: no later task starts from what follows it
-        elif not sent:
-            claim_records.take_back_if_unsent(before, now, lambda: record.clear(KEY))
+        try:
+            if not pages.tap_on_page(rt, TITLES, SHUTTER, accept=accept, retry=False, exact=True, delay=1.0):
+                return None
+            sent = True
+        finally:
+            now = sent_inputs()
+            if not sent and (now is None or before is None or now != before):
+                end_run(rt)  # the shutter may have gone out: no later task starts from what follows it
+            elif not sent:
+                claim_records.take_back_if_unsent(before, now, lambda: record.clear(KEY))
+    except STEP_ERRORS as error:  # risk 709: a refused shutter, proven unsent and its record taken back
+        if not sent and claim_records.not_recorded(before, now, record, KEY):
+            raise claim_records.StepNotDone(error) from error
+        raise
     try:
         back = after_shutter(rt)
     except (Stop, pages.PageMismatch) as error:
@@ -244,7 +256,7 @@ def after_shutter(rt) -> bool:
     with the frame on anything else. Upstream's PC flow does the same: it confirms the photo taken and leaves by Esc;
     no save, upload or edit step (the shutter alone takes the photo)."""
     if pages.wait_screen(rt, "按快门之后等照片预览", preview_seen,
-                         lambda screen, _frame, _recognize: pages.is_exactly(screen, TITLE), AFTER_WAIT) is None:
+                         lambda screen, _frame, _recognize: pages.is_exactly(screen, TITLES), AFTER_WAIT) is None:
         return False
 
     def arrow(screen, recognize):
@@ -253,12 +265,12 @@ def after_shutter(rt) -> bool:
     if not pages.tap_on_layer(rt, PREVIEW, lambda screen, recognize: arrow(screen, recognize) is not None,
                               touch_point(ARROW_PLACE), locate=arrow):
         return False
-    if pages.wait_screen(rt, "从照片预览回到相机", lambda screen, _frame, _recognize: pages.is_exactly(screen, TITLE),
+    if pages.wait_screen(rt, "从照片预览回到相机", lambda screen, _frame, _recognize: pages.is_exactly(screen, TITLES),
                          preview_seen, LEAVE_WAIT, fade=pages.FADE_ALLOWANCE) is None:
         return False
-    if not pages.tap_on_page(rt, TITLE, actions.BACK_ARROW, retry=False, exact=True):
+    if not pages.tap_on_page(rt, TITLES, actions.BACK_ARROW, retry=False, exact=True):
         return False
-    outcome, frame, screen = pages.left_page(rt, TITLE)
+    outcome, frame, screen = pages.left_page(rt, TITLES)
     if outcome is None:
         return False
     if outcome != "left" or screen is None or screen.kind != "hud":
@@ -275,6 +287,12 @@ def stop_after_shutter(rt, reason, frames) -> None:
         rt.log(f"拍照：按了一次快门（照片已存进相册，不会删除）之后{reason}，没有再点；这一轮后面的任务不再开始，请在游戏里看一下。")
     finally:
         end_run(rt)
+
+
+# The stops of the way to the shutter (risk 709): this module's own and any page error (pages.PageMismatch and its
+# kin are actions.ScreenUnrecognised). Before the shutter they become claim_records.StepNotDone; the account check
+# and a record that cannot be written stay final.
+STEP_ERRORS = (Stop, actions.ScreenUnrecognised)
 
 
 def touch_point(box):

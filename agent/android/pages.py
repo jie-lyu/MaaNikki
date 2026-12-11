@@ -201,9 +201,21 @@ def is_page(screen, title: str) -> bool:
     return screen is not None and screen.kind == "page" and _squash(screen.title).startswith(_squash(title))
 
 
-def is_exactly(screen, title: str) -> bool:
-    """The page titled ``title`` (whitespace aside), e.g. the one observed before its back arrow."""
-    return screen is not None and screen.kind == "page" and same_title(screen.title, title)
+def title_is(text: str, title) -> bool:
+    """``text`` (an OCR'd page title) is ``title`` whitespace aside; ``title`` a tuple: any one of its titles (a page
+    with a fixed set of whole titles, e.g. photo.TITLES: 「大喵相机」 and 「大喵相机·普通模式」)."""
+    return any(same_title(text, one) for one in ((title,) if isinstance(title, str) else title))
+
+
+def title_name(title) -> str:
+    """How messages name a page given by ``title`` (a tuple: its first title)."""
+    return title if isinstance(title, str) else title[0]
+
+
+def is_exactly(screen, title) -> bool:
+    """The page titled ``title`` (whitespace aside; a tuple: any one of its titles), e.g. the one observed before its
+    back arrow."""
+    return screen is not None and screen.kind == "page" and title_is(screen.title, title)
 
 
 def wait_screen(rt, what: str, done, source, seconds: float, step: float = .4, fade: float = 0):
@@ -283,7 +295,7 @@ def _on_screen(screen, title, exact=False, kind="page") -> bool:
 
 
 def _target(screen, recognize, title, node, override, exact=False, kind="page", place=None):
-    place = place or f"「{title}」{SCREEN_WORDS[kind]}"
+    place = place or f"「{title_name(title)}」{SCREEN_WORDS[kind]}"
     if not _on_screen(screen, title, exact, kind):
         raise PageMismatch(f"当前画面不是{place}")
     result = recognize(node, override) if override else recognize(node)
@@ -472,7 +484,7 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     (not around an aimed point); it is never given with ``aim``."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
-    place = place or f"「{title}」{SCREEN_WORDS[kind]}"
+    place = place or f"「{title_name(title)}」{SCREEN_WORDS[kind]}"
     last, expiries = None, Expiries(actions.CONFIRM_DEADLINE_S)
     for _attempt in range(rt.TOUCH_KEY_ATTEMPTS):
         screen, decided, recognize = screen_now(rt)
@@ -852,7 +864,7 @@ def left_page(rt, title: str, seconds: float | None = None, step: float = .3):
             return None, None, None
         if rt._frame_still_valid(frame):
             last = frame, screen
-            if screen.kind == "hud" or (screen.kind == "page" and not same_title(screen.title, title)):
+            if screen.kind == "hud" or (screen.kind == "page" and not title_is(screen.title, title)):
                 return "left", frame, screen
             if not (screen.kind == "page" or half_read(screen) or nothing_recognised(screen, recognize)):
                 return "other", frame, screen

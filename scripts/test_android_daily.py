@@ -1958,5 +1958,167 @@ class EntryTests(unittest.TestCase):
             self.assertFalse(re.search(nodes[daily.DAILY_WORDS]["expected"], text), text)
 
 
+class OptionalStepTests(unittest.TestCase):
+    """Risk 709: an optional step (C 拍照, D 点赞) that stops before its own tap on a page it recognises is walked
+    back from, noted and the task goes on; every other stop stays final."""
+    L, C, N = daily.LIT, daily.CLAIMED, daily.LOCKED
+
+    def collect(self, *, photo_step=True, like_step=True, back=True, mode=daily.XINGHAI):
+        from android import options, wish_scan
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        self.frame = frame
+        rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
+        rt.log = lambda text: rt.logs.append(text)
+        records = Mock(keys=Mock(return_value=set()), load=Mock(return_value={"pending": {}}), binding="b")
+        self.calls = []
+
+        def step(name, outcome):
+            def run(*_args):
+                self.calls.append(name)
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                return outcome
+            return run
+
+        def walked(rt_, rejected):
+            self.calls.append("step_back")
+            if back is True:
+                return True
+            rejected("refused frame", "画面不对")
+            return False
+        done = daily.View(mode, 200, (self.C, self.N, self.N, self.N, self.N))
+        with patch.object(daily, "to_hud", return_value=True), patch.object(daily, "open_page", return_value=True), \
+                patch.object(daily, "open_tab", return_value=True), \
+                patch.object(daily, "settle", return_value=(daily.View(mode, 200, (self.L, self.N, self.N, self.N,
+                                                                                    self.N)), frame)), \
+                patch.object(daily, "open_record", return_value=records), \
+                patch("android.wish_scan.scan", side_effect=empty_scan), \
+                patch.object(wish_scan, "wanted", return_value=(True, "要做")), \
+                patch.object(options, "switch_on", return_value=True), \
+                patch.object(daily, "photo_first", side_effect=step("photo", photo_step)), \
+                patch.object(daily, "like_first", side_effect=step("like", like_step)), \
+                patch.object(daily, "step_back", side_effect=walked), \
+                patch.object(daily, "claim", return_value=(done, frame)) as self.claim, \
+                patch.object(daily, "back_home", return_value=True) as self.home, \
+                patch("android.device.android_user_stop", return_value=False):
+            result = daily.collect(rt, mode)
+        return result, rt
+
+    def test_no_stop_is_as_before(self):
+        result, rt = self.collect()
+        self.assertTrue(result)
+        self.assertEqual(self.calls, ["photo", "like"])
+        self.claim.assert_called_once()
+        self.assertFalse(any("本项未完成" in text or "没有做完" in text for text in rt.logs), rt.logs)
+        rt.diagnostic.assert_not_called()
+
+    def test_a_photo_stop_before_its_tap_is_walked_back_and_the_task_goes_on(self):
+        from android import claim_records, photo
+        stop = pages.FrameMismatch("打开相机时出现了不该出现的画面", None, "cam", None)
+        result, rt = self.collect(photo_step=claim_records.StepNotDone(stop))
+        self.assertFalse(result)  # a due step not done: the task is not succeeded
+        self.assertEqual(self.calls, ["photo", "step_back", "like"])
+        self.claim.assert_called_once()  # the claims still made
+        self.assertEqual(self.home.call_count, 2)  # before the steps, after the claims
+        self.assertEqual(rt.diagnostic.call_args.kwargs["image"], "cam")
+        final = rt.logs[-1]
+        self.assertIn("拍照没有做完（打开相机时出现了不该出现的画面）", final)
+        self.assertIn("点赞做完了", final)
+        self.assertIn("领取照常做完", final)
+        self.assertIn("本项未完成", final)
+        self.assertTrue(any("今天的记录没有写" in text for text in rt.logs), rt.logs)
+        # the same with photo.Stop's frames
+        result, rt = self.collect(like_step=claim_records.StepNotDone(photo.Stop("x", ["a", "b"])))
+        self.assertFalse(result)
+        self.assertEqual(self.calls, ["photo", "like", "step_back"])
+        self.assertEqual([c.kwargs["image"] for c in rt.diagnostic.call_args_list], ["a", "b"])
+        self.assertIn("拍照做完了；点赞没有做完（x）", rt.logs[-1])
+
+    def test_both_steps_stopping_still_claim(self):
+        from android import claim_records, lookbook
+        result, rt = self.collect(photo_step=claim_records.StepNotDone(lookbook.Stop("p")),
+                                  like_step=claim_records.StepNotDone(lookbook.Stop("q")))
+        self.assertFalse(result)
+        self.assertEqual(self.calls, ["photo", "step_back", "like", "step_back"])
+        self.claim.assert_called_once()
+        self.assertIn("拍照没有做完（p）；点赞没有做完（q）", rt.logs[-1])
+
+    def test_a_way_back_that_does_not_arrive_is_final(self):
+        from android import claim_records, lookbook
+        with self.assertRaises(daily.Stop) as caught:
+            self.collect(photo_step=claim_records.StepNotDone(lookbook.Stop("p")), back=False)
+        self.assertEqual(caught.exception.frames, ["refused frame"])
+        self.assertEqual(self.calls, ["photo", "step_back"])
+        self.claim.assert_not_called()
+
+    def test_a_final_stop_of_a_step_ends_the_task(self):
+        from android import photo
+        for error in (photo.Stop("按了一次快门之后"), pages.FrameMismatch("x", None, "f", None), RuntimeError("x")):
+            with self.subTest(type(error).__name__):
+                with self.assertRaises(type(error)):
+                    self.collect(photo_step=error)
+                self.assertEqual(self.calls, ["photo"])
+                self.claim.assert_not_called()
+
+    def test_a_step_that_stops_the_run(self):
+        result, _rt = self.collect(photo_step=False)
+        self.assertFalse(result)
+        self.assertEqual(self.calls, ["photo"])
+        self.claim.assert_not_called()
+
+
+class StepBackTests(unittest.TestCase):
+    """Risk 709: the way back after a step's stop: only the pages the steps go through, then the HUD twice."""
+
+    def test_step_page(self):
+        from android import dig
+        for title in ("大喵相机", "大喵相机·普通模式", "大喵相机 · 普通模式", "星绘图册"):
+            with self.subTest(title):
+                self.assertTrue(daily.step_page(title, "f", None))
+        with patch.object(dig, "guarded", return_value=Mock(return_value=True)) as guarded:
+            self.assertTrue(daily.step_page("美鸭梨", "f", "r"))
+        guarded.assert_called_once_with(actions.BACK_ARROW)
+        guarded.return_value.assert_called_once_with("f", "r")
+        with patch.object(dig, "guarded", return_value=Mock(return_value=False)):
+            self.assertFalse(daily.step_page("美鸭梨", "f", "r"))
+        with patch.object(dig, "guarded", return_value=Mock(return_value=True)):
+            for title in ("大喵相机·人像模式", "美鸭梨挖掘", "星绘图册设置", "奇想日历", "每日灵感", "商城", ""):
+                with self.subTest(title):
+                    self.assertFalse(daily.step_page(title, "f", "r"))
+
+    def walk(self, *, home=True, looks=None):
+        hud = Screen("hud", {"duck": [24, 12, 66, 66]})
+        looks = list(looks if looks is not None else [(hud, "h1", None), (hud, "h2", None)])
+        rt = SimpleNamespace(stopped=False, _frame_still_valid=lambda frame: frame != "void")
+        refused = []
+        with patch.object(pages, "to_hud", return_value=home) as to_hud, \
+                patch.object(pages, "screen_now", side_effect=looks):
+            result = daily.step_back(rt, lambda frame, why: refused.append(frame))
+        return result, to_hud, refused
+
+    def test_step_back(self):
+        result, to_hud, refused = self.walk()
+        self.assertTrue(result)
+        self.assertEqual(to_hud.call_args.args[1], daily.STEP_BACK_ATTEMPTS)
+        self.assertEqual(daily.STEP_BACK_ATTEMPTS, 2)
+        self.assertIs(to_hud.call_args.kwargs["accept"], daily.step_page)
+        self.assertTrue(to_hud.call_args.kwargs["single"])
+        self.assertEqual(refused, [])
+        result, _to_hud, _refused = self.walk(home=False)
+        self.assertFalse(result)
+        hud = Screen("hud", {"duck": [24, 12, 66, 66]})
+        page = Screen("page", {}, title="大喵相机")
+        for name, looks, frame in (("a page", [(hud, "h1", None), (page, "p", None)], "p"),
+                                   ("a void frame", [(hud, "void", None)], "void"),
+                                   ("no screen", [(None, "n", None)], "n")):
+            with self.subTest(name):
+                result, _to_hud, refused = self.walk(looks=looks)
+                self.assertFalse(result)
+                self.assertEqual(refused, [frame])
+        result, _to_hud, refused = self.walk(looks=[(None, None, None)])
+        self.assertFalse(result)
+        self.assertEqual(refused, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1136,12 +1136,13 @@ def collect(rt, mode) -> bool:
     if like_on:
         like_go, line = wish_scan.wanted(reading, "D")
         rt.log(line)
+    not_done = []  # risk 709: the optional steps that stopped before their own tap and were walked back from
     if photo_go or like_go:
         if not back_home(rt, mode):
             return False
-        if photo_go and not photo_first(rt, mode, pending.binding):
+        if photo_go and not optional_step(rt, mode, "拍照", lambda: photo_first(rt, mode, pending.binding), not_done):
             return False
-        if like_go and not like_first(rt, mode, pending.binding):
+        if like_go and not optional_step(rt, mode, "点赞", lambda: like_first(rt, mode, pending.binding), not_done):
             return False
         if not (open_page(rt, mode) and open_tab(rt, mode)):
             return False
@@ -1170,7 +1171,76 @@ def collect(rt, mode) -> bool:
     claimed = sum(look_ == CLAIMED for look_ in view.circles)
     rt.log(f"{name}：领取了 {len(lit)} 个奖励（点了 {taps} 次）。" if lit else
            f"{name}：没有可领取的奖励（已领取 {claimed} 个，积分 {view.score}）。")
-    return back_home(rt, mode)
+    home = back_home(rt, mode)
+    if home and not_done and not rt.stopped:
+        steps = [*not_done]
+        if photo_go and not any(line.startswith("拍照") for line in not_done):
+            steps.insert(0, "拍照做完了")
+        if like_go and not any(line.startswith("点赞") for line in not_done):
+            steps.append("点赞做完了")
+        return fail(rt, mode, "；".join(steps) + "；领取照常做完、已回到大世界")
+    return home
+
+
+STEP_BACK_ATTEMPTS = 2  # back arrows after a step's stop: 星绘图册, then 美鸭梨 (the camera page alone needs one)
+
+
+def step_page(title, frame, recognize) -> bool:
+    """to_hud's ``accept`` after an optional step's stop (risk 709): the page left must be one the steps go through,
+    by its whole observed title: the camera (photo.TITLES), 星绘图册 or the 美鸭梨 menu, the last with dig.guarded's
+    checks on its back arrow (no reward layer, no harvest choice, no dig word near the arrow), as the probe's
+    guarded back does there. Any other page is refused (nothing sent)."""
+    from android import dig
+    if pages.title_is(title, photo.TITLES) or pages.title_is(title, lookbook.TITLE):
+        return True
+    return pages.title_is(title, lookbook.MENU) and dig.guarded(actions.BACK_ARROW)(frame, recognize)
+
+
+def step_back(rt, rejected) -> bool:
+    """After an optional step's stop before its own tap (risk 709): back to the HUD by the back arrows of the pages
+    the step goes through only (pages.to_hud single, step_page: two fresh frames per tap, the usual guards, one tap
+    per page, each lift device-confirmed, the page seen gone before the next), then the HUD on two more fresh valid
+    frames. False when the run stopped or anything else showed (``rejected(frame, reason)`` receives it)."""
+    if not pages.to_hud(rt, STEP_BACK_ATTEMPTS, rejected=rejected, single=True, accept=step_page):
+        return False
+    for _ in range(2):
+        screen, frame, _recognize = pages.screen_now(rt)
+        if frame is None:
+            return False
+        if not rt._frame_still_valid(frame) or screen is None or screen.kind != "hud":
+            rejected(frame, "回去以后再看一眼，画面不是大世界")
+            return False
+    return True
+
+
+def optional_step(rt, mode, name, step, not_done) -> bool:
+    """One optional step of the wish task (C 拍照, D 点赞; ``step()``: photo_first or like_first) from the HUD (risk
+    709). Its own result when it completes or stops the run. When it stops before its own tap
+    (claim_records.StepNotDone: nothing of that tap sent, its day record not kept): the stop's frames saved, the way
+    back (step_back) and the step noted in ``not_done`` with its reason; True to go on with the remaining steps. A
+    way back that does not arrive is a final Stop with that frame (nothing more sent)."""
+    try:
+        return step()
+    except claim_records.StepNotDone as stopped:
+        error = stopped.error
+        reason = str(error)
+        frames = list(getattr(error, "frames", None) or [])
+        if not frames and getattr(error, "frame", None) is not None:
+            frames = [error.frame]
+        for index, frame in enumerate(frames):
+            rt.diagnostic(f"android_daily_step_{index}", reason, image=frame)
+        if rt.stopped:
+            return False
+        refused = []
+        if not step_back(rt, lambda frame, why: refused.append((frame, why))):
+            if refused:
+                raise Stop(f"{name}在按下之前停下了（{reason}），之后没能安全地回到大世界：{refused[0][1]}，没有再点",
+                           [refused[0][0]]) from None
+            return False
+        not_done.append(f"{name}没有做完（{reason}）")
+        rt.log(f"{NAMES[mode]}：{name}在按下之前停下了（{reason}），什么都没有按下，今天的记录没有写；"
+               "已经回到大世界，接着做后面的。")
+        return not rt.stopped
 
 
 def photo_first(rt, mode, binding) -> bool:

@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import numpy as np  # noqa: E402
 
-from android import actions, daily, lookbook, options, pages  # noqa: E402
+from android import actions, claim_records, daily, lookbook, options, pages  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android.claim_records import RecordError  # noqa: E402
 
@@ -391,10 +391,11 @@ class LikeTests(unittest.TestCase):
         self.assertEqual(kept, lookbook.card_hash(F0))
         self.record_file.unlink()  # a new game day
         rt = self.rt()
-        with self.assertRaises(lookbook.Stop) as caught:
-            self.like(rt)  # the same picture, grey again
-        self.assertIn("上次点过赞的那张", str(caught.exception))
-        self.assertIs(caught.exception.frames[0], F0)
+        with self.assertRaises(claim_records.StepNotDone) as caught:
+            self.like(rt)  # the same picture, grey again: before the tap, the task may walk back (risk 709)
+        self.assertIsInstance(caught.exception.error, lookbook.Stop)
+        self.assertIn("上次点过赞的那张", str(caught.exception.error))
+        self.assertIs(caught.exception.error.frames[0], F0)
         self.assertEqual(len(self.taps), 1)
         self.assertIsNone(self.record())  # nothing written either
         other = F0.copy()
@@ -459,6 +460,71 @@ class LikeTests(unittest.TestCase):
         self.assertIsNone(self.like(self.rt(), tap=self.tap(False, sends=False)))
         self.assertEqual(self.record(), {})
         self.ended.assert_not_called()
+
+    def test_a_refusal_proven_unsent_and_taken_back_is_step_not_done(self):
+        """Risk 709: a refused like tap (nothing sent, its record taken back) is StepNotDone; a moved count, a kept
+        record or another error stays final."""
+        refusal = pages.FrameMismatch("x", PAGE, "f", None)
+        with self.assertRaises(claim_records.StepNotDone) as caught:
+            self.like(self.rt(), tap=self.tap(refusal, sends=False))
+        self.assertIs(caught.exception.error, refusal)
+        self.assertEqual(self.record(), {})
+        self.assertFalse(lookbook.card_path(self.root, Binding()).exists())  # the card file taken back too
+        self.ended.assert_not_called()
+        with self.subTest("the count moved"):
+            with self.assertRaises(pages.FrameMismatch):
+                self.like(self.rt(), tap=self.tap(refusal, sends=True))
+            self.assertEqual(set(self.record()), {lookbook.KEY})
+            self.ended.assert_called_once()
+        self.record_file.unlink()
+        lookbook.card_path(self.root, Binding()).unlink()
+        self.ended.reset_mock()
+        with self.subTest("the record kept"):
+            with patch.object(lookbook.LikeRecord, "clear", side_effect=RecordError("x")):
+                with self.assertRaises(pages.FrameMismatch):
+                    self.like(self.rt(), tap=self.tap(refusal, sends=False))
+            self.ended.assert_not_called()
+        self.record_file.unlink()
+        lookbook.card_path(self.root, Binding()).unlink(missing_ok=True)
+        with self.subTest("another error"):
+            with self.assertRaises(RuntimeError):
+                self.like(self.rt(), tap=self.tap(RuntimeError("x"), sends=False))
+
+    def test_a_stop_on_the_way_to_the_card_is_step_not_done(self):
+        """Risk 709: the first card never reading steadily (12-11 13:06), or the page not opening as expected, is
+        StepNotDone with nothing recorded; the account check is final."""
+        unsteady = lookbook.Stop("星绘图册第一张卡（投票次数、点赞数、拇指）一直读不稳", ["f"])
+        with self.assertRaises(claim_records.StepNotDone) as caught:
+            self.like(self.rt(), views=[unsteady])
+        self.assertIs(caught.exception.error, unsteady)
+        self.assertIsNone(self.record())
+        mismatch = pages.FrameMismatch("x", PAGE, "f", None)
+        self.opened.side_effect = mismatch
+        with self.assertRaises(claim_records.StepNotDone):
+            self.like(self.rt())
+        self.opened.side_effect = RuntimeError("x")
+        with self.assertRaises(RuntimeError):
+            self.like(self.rt())
+        self.opened.side_effect = None
+        with self.assertRaises(lookbook.Stop) as caught:
+            self.like(self.rt(), binding=Binding(valid=False))
+        self.assertNotIsInstance(caught.exception, claim_records.StepNotDone)
+        self.assertEqual(self.taps, [])
+
+    def test_a_like_taken_back_restores_the_card_kept_before(self):
+        path = lookbook.card_path(self.root, Binding())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"hash": "ab", "at": "x"}', encoding="utf-8")
+        with self.assertRaises(claim_records.StepNotDone):
+            self.like(self.rt(), tap=self.tap(pages.FrameMismatch("x", PAGE, "f", None), sends=False))
+        self.assertEqual(path.read_text(encoding="utf-8"), '{"hash": "ab", "at": "x"}')
+
+    def test_a_stop_after_the_tap_is_never_step_not_done(self):
+        rt = self.rt()
+        with self.assertRaises(lookbook.Stop) as caught:
+            self.like(rt, views=[(BEFORE, F0), lookbook.Stop("x", ["g"])])
+        self.assertIn("点了一次赞之后", str(caught.exception))
+        self.ended.assert_called()
 
     def test_an_error_after_an_input_went_out_keeps_the_record_and_ends_the_run(self):
         rt = self.rt()
