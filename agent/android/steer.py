@@ -1,0 +1,626 @@
+"""Dev-only closed-loop steering (speed track, lead 81): one joystick push held while its direction is corrected from
+fast frames (android.fast_frames), run through MaaNikki_AndroidWalkProbe with --option steer=... Off by default: the
+product walker (android.move, the crystals task) never calls this module.
+
+The rule (the orchestrator, 2026-12-11 19:00; it replaces risk 803's restriction only inside one steered push):
+
+- A push BEGINS as a walker step begins: on a controller frame (never a fast one) classified "hud" by the walker's own
+  observation (move.RuntimeIo.observe: focus mark current, nothing held, read_screen + full-frame OCR), its controls
+  clear (move.controls_clear / contacts_clear), the minimap at its pivot and a trusted fix with the frame's own yaw,
+  sent through Runtime._dispatch_touch (reservation, intent log, focus read, the frame's not_after, the device's
+  confirmation of the final lift) exactly as Runtime.gesture sends a joystick step.
+- WHILE the stick is held, only touch moves of contact 0 (never a lift and a new touch, never a second contact, a key
+  or a tap) are decided from fast frames. Kept on every tick: the fast frame fetched (none -> lift) and no older than
+  FRAME_MAX_AGE_S when its move is posted, the HUD landmark (actions.HUD_DUCK) present, the minimap fix trusted and not
+  jumping; about every FOCUS_EVERY_S the game's focus read from the device; about every TEXT_EVERY_S the walker's
+  classification (read_screen + full-frame OCR) on a fast frame must be "hud". Any of these failing, a move not
+  completed within MOVE_LIMIT_S, a stop request, or PUSH_MAX_S reached -> the finger is lifted at once; the next
+  decision is the caller's, on a controller frame.
+- A large correction (over THROUGH_CENTRE_DEG) is never an instant reversal: the knob goes back to the centre and out
+  again with the walker's slow ramp (gesture.RAMP_MOVES x RAMP_STEP_S), walking lead 38's finding.
+
+The loop (steer_push) is pure: it talks to an ``io`` object (DeviceIo on the device, the simulator in
+scripts/test_android_steer.py) and returns the reason it ended and one record per tick. Everything else here is the
+dev entry's driver (run): ``steer=noise`` (capture only: fast frames, fix and yaw on a standing character) and
+``steer=leg`` (pushes toward ``target`` and back to ``back``, ``legs`` legs, ``start_off`` degrees off at the start).
+Risks 805-806 (docs/android-support-plan.md). One JSON line per tick/push/look to DATA_ROOT/logs/android/android_steer/<time>/steer.jsonl; no frame is written.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+import json
+import math
+import time
+
+PUSH_MAX_S = 4.0  # the orchestrator's bound for one steered push (12-11)
+FOCUS_EVERY_S = 0.25
+TEXT_EVERY_S = 1.0
+FRAME_MAX_AGE_S = 0.25  # a fast frame's request to its move's post
+MOVE_LIMIT_S = 0.15  # a posted move must be reported done by then (gesture.OVERRUN_S is 0.3 for scripted steps)
+DEAD_BAND_DEG = 6.0  # corrections smaller than this are not sent (the yaw's noise must not wiggle the knob)
+MAX_TURN_DEG_S = 240.0  # the knob's angular rate limit along the rim
+THROUGH_CENTRE_DEG = 100.0  # a larger correction re-ramps through the centre (no instant reversal)
+REASSERT_BEAT_S = 0.27  # with no move for this long, the held point is said again (gesture.REASSERT_*'s 1 px pair)
+STALL_WINDOW_S = 0.5  # blocked: moved less than STALL_MIN_U over this window (after STALL_GRACE_S)
+STALL_MIN_U = 0.35
+STALL_GRACE_S = 0.6
+CONVERGE_WINDOW_S = 1.2  # not converging: the remaining distance shrank less than CONVERGE_MIN_U over this window
+CONVERGE_MIN_U = 0.3
+JUMP_SPEED_U_S = 9.0  # a fix farther from the previous one than this speed allows (plus slack) is a jump
+JUMP_SLACK_U = 1.5
+HEADING_MISSES = 3  # consecutive ticks without a yaw before the lift (the knob is kept meanwhile)
+RUNON_U = 0.6  # lift this much early: the character runs on after the lift (to be measured: steer=leg's tail)
+PASSED_U = 0.3  # within PASSED_NEAR_U of the target, remaining grew this much over its minimum: passed it
+PASSED_NEAR_U = 2.0
+TAIL_S = 1.2  # after the lift, fast frames for this long (looks only) to measure the run-on
+MAX_TICKS = 400
+MAX_PUSHES = 4  # per leg in the driver
+MAX_LEGS = 24
+NOISE_MAX = 300
+
+
+@dataclass(frozen=True)
+class Params:
+    max_s: float = PUSH_MAX_S
+    focus_every_s: float = FOCUS_EVERY_S
+    text_every_s: float = TEXT_EVERY_S
+    frame_max_age_s: float = FRAME_MAX_AGE_S
+    dead_band_deg: float = DEAD_BAND_DEG
+    max_turn_deg_s: float = MAX_TURN_DEG_S
+    through_centre_deg: float = THROUGH_CENTRE_DEG
+    reassert_beat_s: float = REASSERT_BEAT_S
+    stall_window_s: float = STALL_WINDOW_S
+    stall_min_u: float = STALL_MIN_U
+    stall_grace_s: float = STALL_GRACE_S
+    converge_window_s: float = CONVERGE_WINDOW_S
+    converge_min_u: float = CONVERGE_MIN_U
+    jump_speed_u_s: float = JUMP_SPEED_U_S
+    jump_slack_u: float = JUMP_SLACK_U
+    heading_misses: int = HEADING_MISSES
+    runon_u: float = RUNON_U
+    ramp_moves: int = 8  # gesture.RAMP_MOVES
+    ramp_step_s: float = 0.015  # gesture.RAMP_STEP_S
+
+
+# ---- pure geometry ----
+
+def bearing(dx: float, dy: float) -> float:
+    """move.bearing: 0 = map up (y decreasing), clockwise."""
+    return math.degrees(math.atan2(dx, -dy)) % 360
+
+
+def screen_angle(world_bearing: float, yaw: float) -> float:
+    """move.screen_angle: the stick's screen angle (0 right, 90 down) that walks along ``world_bearing``."""
+    return (world_bearing - yaw + 270) % 360
+
+
+def signed_diff(a: float, b: float) -> float:
+    """a - b in (-180, 180]."""
+    d = (a - b) % 360
+    return d - 360 if d > 180 else d
+
+
+def cross_track(start, target, here) -> float:
+    """Distance of ``here`` from the straight line start -> target (map units)."""
+    sx, sy = start
+    tx, ty = target
+    length = math.hypot(tx - sx, ty - sy)
+    if length < 1e-9:
+        return math.hypot(here[0] - sx, here[1] - sy)
+    return abs((tx - sx) * (sy - here[1]) - (sx - here[0]) * (ty - sy)) / length
+
+
+def stick_point(angle_deg: float, scale: float = 1.0, *, reach_of=None, centre=(212, 572), ring=73):
+    """The joystick contact's point for ``angle_deg`` at ``scale`` (0..1) of the push's full reach (move.joystick_reach
+    by default: the walker's over-travel, never below the ring)."""
+    reach = reach_of(angle_deg) if reach_of is not None else 1.0
+    radius = scale * reach * ring
+    a = math.radians(angle_deg)
+    return (round(centre[0] + radius * math.cos(a)), round(centre[1] + radius * math.sin(a)))
+
+
+# ---- the loop ----
+
+@dataclass
+class Outcome:
+    reason: str  # arrived, passed, time, blocked, not_converging, lost, jump, heading, hud, screen, focus, fetch,
+    # stale, move_failed, move_overrun, aborted, ticks
+    ticks: list = field(default_factory=list)
+    final: tuple | None = None  # the last trusted fix (x, y)
+    clean: bool = True  # False: a move failed or overran (the input is not confirmed)
+
+
+class _Knob:
+    """Where contact 0 is held: its angle and scale; moves go through ``io.move`` (False: failed, None: overran)."""
+
+    def __init__(self, io, params, reach_of):
+        self.io, self.params, self.reach_of = io, params, reach_of
+        self.angle, self.scale, self.point, self.last_move = None, 0.0, None, None
+        self.moves = 0
+
+    def _send(self, angle, scale):
+        point = stick_point(angle, scale, reach_of=self.reach_of)
+        result = self.io.move(point)
+        if result is not True:
+            return result
+        self.angle, self.scale, self.point, self.last_move = angle, scale, point, self.io.now()
+        self.moves += 1
+        return True
+
+    def ramp(self, angle, start_scale=0.0):
+        """Out from ``start_scale`` to full reach at ``angle`` in the walker's slow ramp (no instant jump)."""
+        p = self.params
+        begin = self.io.now()
+        for k in range(1, p.ramp_moves + 1):
+            self.io.wait_until(begin + k * p.ramp_step_s)
+            result = self._send(angle, start_scale + (1.0 - start_scale) * k / p.ramp_moves)
+            if result is not True:
+                return result
+        return True
+
+    def through_centre(self, angle):
+        """Back to the centre in a ramp's moves, then out at ``angle`` in another (no instant reversal)."""
+        p = self.params
+        half = p.ramp_moves
+        begin, old, scale = self.io.now(), self.angle, self.scale
+        for k in range(1, half + 1):
+            self.io.wait_until(begin + k * p.ramp_step_s)
+            result = self._send(old, scale * (1 - k / half))
+            if result is not True:
+                return result
+        return self.ramp(angle)
+
+    def reassert(self):
+        """The held point said again: 1 px off and back (gesture.with_reassert's pair)."""
+        x, y = self.point
+        for point in ((x + 1, y), (x, y)):
+            result = self.io.move(point)
+            if result is not True:
+                return result
+        self.last_move = self.io.now()
+        return True
+
+
+def steer_push(io, start, target, radius, initial_angle, params: Params = Params(), *, reach_of=None) -> Outcome:
+    """One steered push: contact 0 is already down at the joystick's centre (the caller's io.down); ramp out to
+    ``initial_angle`` and steer toward ``target`` (map units) until within ``radius`` + params.runon_u, or a check
+    fails. Never lifts: the caller lifts in ``finally`` whatever this returns or raises. ``start``: the deciding
+    controller frame's fix (x, y)."""
+    p = params
+    out = Outcome("ticks")
+    knob = _Knob(io, p, reach_of)
+    t0 = io.now()
+    moved = knob.ramp(initial_angle)
+    if moved is not True:
+        out.reason, out.clean = ("move_failed" if moved is False else "move_overrun"), False
+        return out
+    last_focus = last_text = t0  # the deciding frame's checks stand for the push's start
+    prev = (float(start[0]), float(start[1]))
+    prev_t = t0
+    history = [(t0, prev, math.hypot(target[0] - prev[0], target[1] - prev[1]))]
+    best = history[0][2]
+    misses = 0
+    out.final = prev
+    for _ in range(MAX_TICKS):
+        tick = {}
+        now = io.now()
+        tick["t"] = round(now - t0, 3)
+        if io.abort():
+            out.reason = "aborted"
+            return _end(out, tick)
+        if now - t0 >= p.max_s:
+            out.reason = "time"
+            return _end(out, tick)
+        if now - last_focus >= p.focus_every_s:
+            began = io.now()
+            focused = io.focus()
+            tick["focus_ms"] = round((io.now() - began) * 1000, 1)
+            last_focus = io.now()
+            if not focused:
+                out.reason = "focus"
+                return _end(out, tick)
+        requested = io.now()
+        frame = io.grab()
+        tick["fetch_ms"] = round((io.now() - requested) * 1000, 1)
+        if frame is None:
+            out.reason = "fetch"
+            return _end(out, tick)
+        began = io.now()
+        if not io.hud(frame):
+            out.reason = "hud"
+            return _end(out, tick)
+        tick["hud_ms"] = round((io.now() - began) * 1000, 1)
+        began = io.now()
+        fix = io.fix(frame, prev)
+        tick["fix_ms"] = round((io.now() - began) * 1000, 1)
+        tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
+        tick["yaw"] = None if fix.heading is None else round(fix.heading, 1)
+        if not fix.reliable:
+            out.reason = "lost"
+            return _end(out, tick)
+        here = (float(fix.x), float(fix.y))
+        now = io.now()
+        step = math.hypot(here[0] - prev[0], here[1] - prev[1])
+        if step > p.jump_speed_u_s * max(0.0, now - prev_t) + p.jump_slack_u:
+            out.reason = "jump"
+            tick["step_u"] = round(step, 2)
+            return _end(out, tick)
+        prev, prev_t, out.final = here, now, here
+        remaining = math.hypot(target[0] - here[0], target[1] - here[1])
+        best = min(best, remaining)
+        history.append((now, here, remaining))
+        tick["remaining"] = round(remaining, 2)
+        tick["xtrack"] = round(cross_track(start, target, here), 2)
+        if remaining <= radius + p.runon_u:
+            out.reason = "arrived"
+            return _end(out, tick)
+        if remaining < PASSED_NEAR_U + radius and remaining > best + PASSED_U:
+            out.reason = "passed"
+            return _end(out, tick)
+        if now - t0 >= p.stall_grace_s + p.stall_window_s:
+            back = _at_or_before(history, now - p.stall_window_s)
+            if back is not None and math.hypot(here[0] - back[1][0], here[1] - back[1][1]) < p.stall_min_u:
+                out.reason = "blocked"
+                return _end(out, tick)
+        if now - t0 >= p.stall_grace_s + p.converge_window_s:
+            back = _at_or_before(history, now - p.converge_window_s)
+            if back is not None and back[2] - remaining < p.converge_min_u:
+                out.reason = "not_converging"
+                return _end(out, tick)
+        if fix.heading is None:
+            misses += 1
+            tick["heading_miss"] = misses
+            if misses >= p.heading_misses:
+                out.reason = "heading"
+                return _end(out, tick)
+            result = True
+        else:
+            misses = 0
+            wanted = screen_angle(bearing(target[0] - here[0], target[1] - here[1]), fix.heading)
+            diff = signed_diff(wanted, knob.angle)
+            tick["want"] = round(wanted, 1)
+            age = io.now() - requested
+            tick["age_ms"] = round(age * 1000, 1)
+            if age > p.frame_max_age_s:
+                out.reason = "stale"
+                return _end(out, tick)
+            result = True
+            if abs(diff) >= p.through_centre_deg:
+                tick["act"] = "recentre"
+                result = knob.through_centre(wanted)
+            elif abs(diff) >= p.dead_band_deg:
+                dt = max(io.now() - (knob.last_move or t0), 0.02)
+                limit = p.max_turn_deg_s * dt
+                turn = max(-limit, min(limit, diff))
+                tick["act"] = "turn"
+                result = knob._send((knob.angle + turn) % 360, 1.0)
+            elif io.now() - knob.last_move >= p.reassert_beat_s:
+                tick["act"] = "reassert"
+                result = knob.reassert()
+        tick["stick"] = round(knob.angle, 1)
+        if result is not True:
+            out.reason, out.clean = ("move_failed" if result is False else "move_overrun"), False
+            return _end(out, tick)
+        if io.now() - last_text >= p.text_every_s:  # after the move: its cost never ages the frame a move is decided on
+            began = io.now()
+            ok, kind = io.text_ok(frame)
+            tick["text"] = kind
+            tick["text_ms"] = round((io.now() - began) * 1000, 1)
+            last_text = io.now()
+            if not ok:
+                out.reason = "screen"
+                return _end(out, tick)
+        out.ticks.append(tick)
+    out.reason = "ticks"
+    return out
+
+
+def _end(out, tick):
+    out.ticks.append(tick)
+    return out
+
+
+def _at_or_before(history, when):
+    found = None
+    for entry in history:
+        if entry[0] <= when:
+            found = entry
+        else:
+            break
+    return found
+
+
+# ---- the device ----
+
+class DeviceIo:
+    """steer_push's io on the device: called only inside Runtime._dispatch_touch's send (the input reserved, contact 0
+    down). Fast frames only through the source's grab() (HTTP, never adb); the focus read is the runtime's own."""
+
+    def __init__(self, rt, controller, source, reader, abort, held, pending, clock=time.monotonic):
+        from android.move import TRACK_SEARCH
+        self.rt, self.controller, self.source, self.reader = rt, controller, source, reader
+        self.abort_check, self.held, self.pending, self.clock = abort, held, pending, clock
+        self.radius = TRACK_SEARCH
+
+    def now(self):
+        return self.clock()
+
+    def wait_until(self, due):
+        while self.clock() < due:
+            time.sleep(min(0.002, max(0.0, due - self.clock())))
+
+    def abort(self):
+        return bool(self.abort_check())
+
+    def grab(self):
+        return self.source.grab()
+
+    def hud(self, frame):
+        from android.actions import HUD_DUCK
+        result = self.rt._recognizer_on(frame)(HUD_DUCK)
+        return bool(result is not None and getattr(result, "hit", False))
+
+    def text_ok(self, frame):
+        from android import actions
+        from android.move import classify
+        recognize = self.rt._recognizer_on(frame)
+        verdict = classify(actions.read_screen(recognize), recognize, frame)
+        return verdict.kind == "hud", verdict.kind
+
+    def focus(self):
+        return bool(self.rt._device_focus_now())
+
+    def fix(self, frame, hint):
+        return self.reader.fix(frame, hint, self.radius)
+
+    def move(self, point):
+        from android.gesture import _await
+        job = self.controller.post_touch_move(int(point[0]), int(point[1]), 0, 1)
+        stopped = _await(job, self.clock() + MOVE_LIMIT_S, self.abort_check)
+        if stopped is None:
+            return True
+        from android.gesture import ABORTED, FAILED
+        if stopped == ABORTED:
+            return True  # done or not, the loop sees abort() next and returns; the lift follows
+        return False if stopped == FAILED else None
+
+
+def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params(), record=None):
+    """One steered push decided on the controller frame ``obs_frame`` (fix ``start``), sent like Runtime.gesture
+    sends a joystick step. Returns (sent: bool, Outcome or None). Raises what Runtime._dispatch_touch raises."""
+    from android import gesture as g
+    from android.device import device_input
+    from android.fast_frames import is_fast, source_for
+    from android.move import joystick_reach
+    from android.target import UnsupportedInput
+    if obs_frame is None or is_fast(obs_frame):
+        raise UnsupportedInput("转向推动必须依据控制器截图（不是快速帧），没有发送。")
+    source = source_for(rt.controller)
+    if source is None or not source.running or source.orientation is None:
+        raise UnsupportedInput("快速截图没有在运行，转向推动没有发送。")
+    from android.fast_frames import REFEREE_SECONDS
+    if source.referee_due or source.clock() - source.last_referee >= REFEREE_SECONDS - params.max_s - 2.0:
+        source.reference(obs_frame)  # the channel's own check against the deciding controller frame, before the push
+        if source.referee_due or not source.running:
+            raise UnsupportedInput("快速截图和控制器截图核对没有通过，转向推动没有发送。")
+    if rt.stopped:
+        return False, None
+    rt.check_focus()
+    if not rt.ensure_frame():
+        return False, None
+    rt.invalidate_frame()
+    fields = {"gesture": "steer", "target": [round(target[0], 2), round(target[1], 2)], "radius": radius,
+              "angle": round(initial_angle, 1), "max_s": params.max_s}
+    rt.evidence.observe("input", action=rt.GESTURE_ACTION, fields=fields)
+    inputs = rt._active_inputs()
+    if inputs is not None:
+        inputs.check()
+    state = device_input()
+
+    def abort():
+        return state.halted or rt.navigation_halted or state.stop_requested() or state.parent_exited
+
+    outcome = [None]
+
+    def send():
+        controller = rt.controller
+        held, pending = {}, []
+        result, lifted, late, failed = g.FAILED, False, False, False
+        try:
+            if time.monotonic() > not_after:
+                return g.EXPIRED
+            cx, cy = g.DEFAULT_LAYOUT.joystick
+            held[0] = None
+            job = controller.post_touch_down(cx, cy, 0, 1)
+            stopped = g._await(job, time.monotonic() + MOVE_LIMIT_S, abort)
+            if stopped is not None:
+                result = g.ABORTED if stopped == g.ABORTED else stopped
+                return result
+            io = DeviceIo(rt, controller, source, reader, abort, held, pending)
+            out = steer_push(io, start, target, radius, initial_angle, params, reach_of=joystick_reach)
+            outcome[0] = out
+            result = g.ABORTED if out.reason == "aborted" else g.DONE if out.clean else \
+                g.FAILED if out.reason == "move_failed" else g.OVERRUN
+        finally:
+            lifted, late, failed = g.lift(controller, held, pending)
+            if outcome[0] is not None:
+                outcome[0].lifted_at = time.monotonic()
+        if late:
+            return g.OVERRUN
+        if failed or not lifted:
+            return g.FAILED
+        return result
+
+    sent = rt._dispatch_touch(rt.GESTURE_ACTION, fields, None, obs_frame, send=send, not_after=not_after)
+    return bool(sent), outcome[0]
+
+
+# ---- the dev entry ----
+
+def _writer(folder):
+    out = open(folder / "steer.jsonl", "a", encoding="utf-8")
+
+    def write(kind, **record):
+        out.write(json.dumps({"kind": kind, "wall": round(time.time(), 3), **record}, ensure_ascii=False) + "\n")
+        out.flush()
+    return out, write
+
+
+def noise(rt, reader, hint, count, write):
+    """Capture only: ``count`` fast frames back to back, each with its fix, yaw and the HUD landmark, timed."""
+    from android.actions import HUD_DUCK
+    from android.fast_frames import is_fast, source_for
+    first = rt.look_frame()  # through the runtime: starts and calibrates the channel (every read kept)
+    source = source_for(rt.controller)
+    if first is None or source is None or not is_fast(rt.look_frame()):
+        write("noise_refused", why="fast frames not running")
+        return False
+    position = hint
+    for index in range(count):
+        if rt.stopped:
+            return False
+        t = time.monotonic()
+        frame = source.grab()
+        fetched = time.monotonic()
+        if frame is None:
+            write("noise", i=index, frame=None)
+            source.reference(rt.capture())  # a referee (controller capture; no input)
+            continue
+        hud = rt._recognizer_on(frame)(HUD_DUCK)
+        hudded = time.monotonic()
+        fix = reader.fix(frame, position, 12)
+        done = time.monotonic()
+        if fix.reliable:
+            position = (fix.x, fix.y)
+        write("noise", i=index, fetch_ms=round((fetched - t) * 1000, 1), hud=bool(getattr(hud, "hit", False)),
+              hud_ms=round((hudded - fetched) * 1000, 1), fix_ms=round((done - hudded) * 1000, 1),
+              tick_ms=round((done - t) * 1000, 1), fix=fix.log())
+    return True
+
+
+def _look(io, reader, hint):
+    """The walker's look before a push: (obs, fix, why) on a fresh controller frame."""
+    from android.move import contacts_clear, controls_clear
+    obs = io.observe()
+    if obs is None or obs.frame is None:
+        return obs, None, "no frame"
+    if obs.kind != "hud":
+        return obs, None, f"screen {obs.kind}"
+    if obs.prompts and not all(controls_clear(extent) for extent in obs.prompts):
+        return obs, None, "prompt on a control " + json.dumps([list(extent) for extent in obs.prompts])
+    if not contacts_clear(obs):  # the extents only (never the text: it may be the account's)
+        return obs, None, "text on a control " + json.dumps([list(extent) for extent, _ in (obs.fragments or [])])
+    if not reader.present(obs.frame):
+        return obs, None, "no minimap"
+    fix = reader.fix(obs.frame, hint, 12)
+    if not fix.reliable or fix.heading is None:
+        return obs, fix, "fix not trusted or no yaw"
+    return obs, fix, None
+
+
+def leg(rt, reader, io, start_hint, target, radius, params, start_off, write, tail_source):
+    """Pushes toward ``target`` until arrived (at most MAX_PUSHES); each decided on a controller look. Returns
+    (arrived, last fix position or None, why)."""
+    from android.move import MAX_DECISION_AGE_S
+    from android.device import decision_deadline
+    hint = start_hint
+    began = time.monotonic()
+    for push in range(MAX_PUSHES):
+        obs, fix, why = _look(io, reader, hint)
+        if why is not None and why.startswith(("text on a control", "prompt on a control", "screen")):
+            write("look", push=push, why=why, again=True)  # one more look, nothing sent in between
+            time.sleep(0.5)
+            obs, fix, why = _look(io, reader, hint)
+        if why is not None:
+            write("look", push=push, why=why, fix=fix.log() if fix is not None else None)
+            return False, hint, why
+        here = (fix.x, fix.y)
+        remaining = math.hypot(target[0] - here[0], target[1] - here[1])
+        write("look", push=push, fix=fix.log(), remaining=round(remaining, 2))
+        if remaining <= radius:
+            write("leg_end", arrived=True, pushes=push, seconds=round(time.monotonic() - began, 2),
+                  remaining=round(remaining, 2))
+            return True, here, None
+        world = bearing(target[0] - here[0], target[1] - here[1])
+        angle = screen_angle(world + (start_off if push == 0 else 0.0), fix.heading)
+        not_after = decision_deadline(obs.frame, MAX_DECISION_AGE_S)
+        sent, out = send_push(rt, obs.frame, here, target, radius, angle, not_after, reader, params)
+        lifted = getattr(out, "lifted_at", None)
+        write("push", push=push, sent=sent, reason=out.reason if out else None,
+              final=list(out.final) if out and out.final else None, ticks=out.ticks if out else [],
+              )
+        if not sent or out is None:
+            return False, here, "push not sent or not confirmed"
+        tail = []
+        while lifted is not None and time.monotonic() - lifted < TAIL_S:
+            frame = tail_source.grab()
+            if frame is None:
+                break
+            f = reader.fix(frame, out.final or here, 12)
+            tail.append([round(time.monotonic() - lifted, 3), round(f.x, 2), round(f.y, 2), f.reliable])
+        write("tail", push=push, fixes=tail)
+        if out.reason not in ("arrived", "passed", "time"):
+            return False, out.final or here, out.reason
+        hint = out.final or here
+    return False, hint, "pushes"
+
+
+def run(rt, options: dict) -> bool:
+    """The dev entry: steer=noise (count=N) or steer=leg (target, back, legs, radius, start_off, runon)."""
+    from android.fast_frames import source_for
+    from android.minimap import MinimapReader
+    from android.move import RuntimeIo
+    from android.paths import android_output_dir
+    try:
+        mode = str(options.get("steer"))
+        hint = options.get("hint") or options.get("target")
+        hint = (float(hint[0]), float(hint[1]))
+        map_id = str(options.get("map") or "starsea")
+        count = int(options.get("count") or 100)
+        target = tuple(float(v) for v in options.get("target"))
+        back = options.get("back")
+        back = tuple(float(v) for v in back) if back else None
+        legs = int(options.get("legs") or 1)
+        radius = float(options.get("radius") or 1.0)
+        start_off = float(options.get("start_off") or 0.0)
+        params = replace(Params(), runon_u=float(options.get("runon") if options.get("runon") is not None
+                                                 else RUNON_U))
+    except (TypeError, ValueError, IndexError):
+        rt.log("steer 的参数不对，没有执行。")
+        return False
+    if mode not in ("noise", "leg") or not 1 <= count <= NOISE_MAX or not 1 <= legs <= MAX_LEGS \
+            or not 0.3 <= radius <= 3.0 or not 0 <= params.runon_u <= 3.0 or not -180 <= start_off <= 180:
+        rt.log("steer 的参数不对，没有执行。")
+        return False
+    if source_for(rt.controller) is None:
+        rt.log("steer 需要快速截图（--fast-frames），没有执行。")
+        return False
+    reader = MinimapReader(map_id)
+    folder = android_output_dir("android_steer", datetime.now().strftime("%Y%m%d-%H%M%S"))
+    folder.mkdir(parents=True, exist_ok=True)
+    out, write = _writer(folder)
+    try:
+        write("start", mode=mode, target=list(target), back=list(back) if back else None, legs=legs, radius=radius,
+              start_off=start_off, params=params.__dict__)
+        if mode == "noise":
+            return noise(rt, reader, hint, count, write)
+        first = rt.look_frame()  # starts and calibrates the fast channel (a look; every read kept)
+        source = source_for(rt.controller)
+        if first is None or source is None or not source.running:
+            write("refused", why="fast frames not running")
+            return False
+        io = RuntimeIo(rt)
+        position = hint
+        for index in range(legs):
+            goal = target if index % 2 == 0 or back is None else back
+            started = time.monotonic()
+            arrived, position, why = leg(rt, reader, io, position, goal, radius, params,
+                                         start_off, write, source)
+            write("leg", i=index, goal=list(goal), arrived=arrived, why=why,
+                  seconds=round(time.monotonic() - started, 2))
+            if not arrived:
+                return False
+        return True
+    finally:
+        out.close()

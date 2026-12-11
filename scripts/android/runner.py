@@ -168,7 +168,10 @@ WALK_PROBE = "MaaNikki_AndroidWalkProbe"
 WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float, "leash": float, "radius": float,
                 "jump": ("single",), "float": int, "float_at": float, "observe": float, "hold": float,
                 "magnitude": float, "reach": float, "via": "point", "arms": "arms", "back": "point", "legs": int, "far": "point", "pause": float,
-                "camera": float, "cancel": float, "look_bench": int, "look_pairs": int, "look_path": ("capture", "look")}
+                "camera": float, "cancel": float, "look_bench": int, "look_pairs": int, "look_path": ("capture", "look"),
+                "steer": ("noise", "leg"), "count": int, "start_off": float, "runon": float}
+# steer=noise (count=N) | steer=leg (target, back, legs, radius, start_off, runon): the speed track's steered pushes
+# (android.steer, lead 81): needs --fast-frames; noise sends no input; leg sends only the joystick (contact 0)
 # look_bench=N | look_pairs=N (look_path=capture|look): the speed track's capture-only look bench (android.look_bench,
 # lead 77): no input at all; target is required by the entry but not used
 # camera=DEG: one camera drag of DEG degrees, then frames with their minimap yaw (walking lead 41); cancel=S: with

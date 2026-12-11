@@ -375,6 +375,9 @@ def run(rt, options: dict) -> bool:
     if "look_bench" in options or "look_pairs" in options:  # the speed track's capture-only bench: no input at all
         from android import look_bench
         return look_bench.run(rt, options)
+    if "steer" in options:  # the speed track's steered pushes (android.steer, lead 81): dev only
+        from android import steer
+        return steer.run(rt, options)
     from android.paths import android_output_dir
     from android.minimap import MinimapReader
     from android.move import Goal, Walker
