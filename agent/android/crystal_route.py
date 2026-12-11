@@ -704,7 +704,8 @@ def run(rt, options: dict) -> bool:
         return crystal_scan.run(rt, options["scan"]) and not rt.stopped
     if "walk" in options:  # the dev-only partial walk of one route (android.crystal_walk): walk=N:M
         from android import crystal_walk
-        return crystal_walk.run(rt, options["walk"], float_cap=options.get("float_cap")) and not rt.stopped
+        return crystal_walk.run(rt, options["walk"], float_cap=options.get("float_cap"),
+                                steer=options.get("steer")) and not rt.stopped
     if "tree" in options:  # the dev-only 星忆晶树 (android.crystal_tree): look or collect
         from android import crystal_tree
         return crystal_tree.run(rt, options["tree"]) and not rt.stopped

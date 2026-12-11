@@ -153,6 +153,8 @@ class DiagnosticIo(RuntimeIo):
     """move.RuntimeIo whose step records (and their frames) are kept in one folder under the data root's
     logs/android/."""
 
+    steer = None  # crystal_walk's steer=chain only (chain_steer; risk 807): the walker's steered ground pushes
+
     def __init__(self, rt, folder):
         super().__init__(rt)
         self.folder, self.count = folder, 0
@@ -368,6 +370,25 @@ class CameraIo(DiagnosticIo):
             self.record("cone", {"index": index, "after_lift": round(at, 3), "file": name, **self.reading(frame)},
                         None)
             index += 1
+
+
+def chain_steer(rt, io, reader):
+    """steer=chain (android.crystal_walk, dev only; risk 807): give ``io`` (a DiagnosticIo) the walker's steered
+    ground pushes (android.steer.chain, logged to steer.jsonl in io's folder) once the fast channel runs. Returns the
+    log to close, or None (nothing set) without --fast-frames or when the channel does not start. This module is the
+    one dev door to android.steer: no product module imports it."""
+    from android import steer
+    from android.fast_frames import source_for
+    if source_for(rt.controller) is None:
+        return None
+    first = rt.look_frame()  # starts and calibrates the fast channel (a look; every read kept)
+    source = source_for(rt.controller)
+    if first is None or source is None or not source.running:
+        return None
+    out, write = steer._writer(io.folder)
+    write("chain_start", params=steer.replace(steer.Params(), runon_u=steer.CHAIN_RUNON_U).__dict__)
+    io.steer = steer.chain(rt, reader, write)
+    return out
 
 
 def run(rt, options: dict) -> bool:

@@ -83,12 +83,16 @@ def parse_cap(value):
     return cap
 
 
-def run(rt, value, float_cap=None) -> bool:
+def run(rt, value, float_cap=None, steer=None) -> bool:
     """The partial walk; True when the walker arrived at point M (the captures after it are evidence only).
-    ``float_cap``: the dev option's value (parse_cap), the longest float hold for this walk only."""
+    ``float_cap``: the dev option's value (parse_cap), the longest float hold for this walk only. ``steer``: "chain"
+    (dev only, with --fast-frames; risk 807): the walker's plain ground legs as steered pushes (move.Walker._steerable)."""
     from android import move
+    if steer is not None and steer != "chain":
+        rt.log("结晶路线分段走（开发用）：steer 只能是 chain，没有执行。")
+        return False
     if float_cap is None:
-        return _run(rt, value)
+        return _run(rt, value, steer=steer)
     try:
         cap = parse_cap(float_cap)
     except ValueError as error:
@@ -98,12 +102,12 @@ def run(rt, value, float_cap=None) -> bool:
     say(rt, f"结晶路线分段走（开发用）：这一次漂浮最长按住 {cap} 秒（开发用的上限，比产品的 {product} 秒短）。")
     move.FLOAT_MAX_HOLD_S = cap
     try:
-        return _run(rt, value, cap)
+        return _run(rt, value, cap, steer=steer)
     finally:
         move.FLOAT_MAX_HOLD_S = product
 
 
-def _run(rt, value, cap=None) -> bool:
+def _run(rt, value, cap=None, steer=None) -> bool:
     from navigation.models import NavigationError, load_route
     from android.paths import RESOURCE_ROOT, android_output_dir
     try:
@@ -126,9 +130,23 @@ def _run(rt, value, cap=None) -> bool:
     start_radius = route.start_radius if first_index == 0 else MID_START_RADIUS
     io.record("start", {"route": route.id, "first": first_index, "last": last, "points": len(goals),
                         "start_radius": start_radius, "timeout": route.timeout}, None)
-    walked = route_resume.walk(io, MinimapReader(route.map_id), goals, (first.x, first.y), route.timeout,
-                               start_radius=start_radius, map_id=route.map_id, numbered_from=first_index,
-                               before=route_goals(route)[first_index - 1] if first_index else None)
+    reader = MinimapReader(route.map_id)
+    steer_log = None
+    if steer == "chain":
+        from android.walk_probe import chain_steer
+        steer_log = chain_steer(rt, io, reader)
+        if steer_log is None:
+            rt.log("结晶路线分段走（开发用）：steer=chain 需要快速截图（--fast-frames）在运行，没有执行。")
+            return False
+        say(rt, "结晶路线分段走（开发用）：地面的普通腿用转向推动（开发用，risk 807）；跳、漂浮、等待、起飞点照旧。")
+        io.record("steer", {"mode": steer}, None)
+    try:
+        walked = route_resume.walk(io, reader, goals, (first.x, first.y), route.timeout,
+                                   start_radius=start_radius, map_id=route.map_id, numbered_from=first_index,
+                                   before=route_goals(route)[first_index - 1] if first_index else None)
+    finally:
+        if steer_log is not None:
+            steer_log.close()
     result = walked.result
     io.record("result", {"outcome": result.outcome, "message": result.message, "position": result.position,
                          "attempted": result.attempted, "confirmed": result.confirmed, "resumes": walked.resumes,
@@ -145,7 +163,8 @@ def _run(rt, value, cap=None) -> bool:
     refusal = f"（没有再接着走：{walked.refusal}）" if walked.refusal else ""
     announce(rt, f"{number} 号路线第 {first_index}–{last} 个点：{result.message}{refusal}（最后一段发出 {result.attempted} 步，完成 "
                  f"{result.confirmed} 步{where}；之后截图 {captured} 张）{resumed}"
-                 + (f"（漂浮上限 {cap} 秒，开发用）" if cap is not None else ""))
+                 + (f"（漂浮上限 {cap} 秒，开发用）" if cap is not None else "")
+                 + ("（地面腿转向推动，开发用）" if steer == "chain" else ""))
     return bool(result.ok)
 
 

@@ -93,6 +93,18 @@ MAX_STEP_S = round(GESTURE_MAX_S - HOLD_MARGIN_S, 3)  # 1.3 s
 # radius in use, 0.95 u, so a final approach can land inside); anything shorter pays the ~0.84 s fixed cost per step
 # for almost no movement.
 MIN_STEP_S = 0.4
+# ---- the steered chain (risk 807; dev only: crystal_walk's steer=chain gives the io a ``steer``, android.steer.chain) ----
+# Where the walker would send a plain ground step toward a plain waypoint (Walker._steerable: no jump or float at that
+# point, no wait or bell, no edge hop, not the walk's last point, no unstuck/edge/stuck/float-aim step, and the next
+# point is not a float, so the leg to a take-off point is always the step walker's: a float starts from the float
+# code's own approach and checks, never from a steered lift), the step is one steered push instead, begun on the same
+# controller frame after the same checks and with the same initial angle; the next controller frame after its lift is
+# judged by the rules below, its step seconds being the push's held time (the position gate is never widened), on a
+# settled frame (SETTLE_S after the lift: the character runs on 1.2-1.9 u after a steered lift and the minimap lags;
+# judged on the first frame, an intermediate point looked unreached and drew a second push in the simulator). Closer
+# than STEER_MIN_U one blind step is as good (lead 81's short legs), so the step walker keeps those.
+STEER_MIN_U = 3.0
+STEER_MAX_S = 4.0  # android.steer.PUSH_MAX_S (the orchestrator's bound for one steered push)
 REACH_U = SPEED_U_S * (MAX_STEP_S - DEAD_S)  # the farthest one step goes (6.2 u)
 # After the lift the minimap is still catching up: settled 0.6-0.9 s after it (m2-settle). A frame captured right
 # after the lift confirmation (~0.3 s) was short of the settled position by 0.95 u (median) and 2.8 u (max) over 74
@@ -1062,10 +1074,23 @@ class Walker:
             self._recaptures = []
             if obs.prompts:
                 record["prompts"] = [list(extent) for extent in obs.prompts]
+            steer = self._steerable(goals, index, remaining, aim, jump_at, unstuck, edge, stuck, floating)
             try:  # the frame's expiry travels to the last check before contact-down (Runtime._dispatch_touch)
-                extra = {"magnitude": STUCK_JUMP_MAGNITUDE} if stuck is not None and stuck[0] == "jump" else {}
-                sent = self.io.step(obs.frame, angle, seconds, jump_at, not_after=self._not_after(obs, seconds),
-                                    **extra)
+                pushed = None
+                if steer is not None:  # dev only (STEER_MIN_U): None back = nothing sent, the walker's own step
+                    hold = min(STEER_MAX_S, self.deadline - self.clock() - DEADLINE_MARGIN_S)
+                    pushed = steer(obs.frame, here, (goal.x, goal.y), goal.radius, angle, hold,
+                                   self._not_after(obs, hold)) if hold >= MIN_STEP_S else None
+                if pushed is None:
+                    extra = {"magnitude": STUCK_JUMP_MAGNITUDE} if stuck is not None and stuck[0] == "jump" else {}
+                    sent = self.io.step(obs.frame, angle, seconds, jump_at, not_after=self._not_after(obs, seconds),
+                                        **extra)
+                else:
+                    sent = pushed["sent"]
+                    seconds = pushed["held_s"] if pushed["held_s"] is not None else hold  # the push's own hold
+                    record.update(seconds=round(seconds, 3), expected=round(expected_distance(seconds), 2),
+                                  steered={key: pushed[key] for key in ("reason", "held_s", "final", "clean",
+                                                                         "ticks", "rate")})
             except DecisionExpired:
                 stale = self._stale(stale, self.clock() - obs.at, obs)
                 obs, fix = self._refix(self._look(), fix)
@@ -1089,6 +1114,8 @@ class Walker:
             carry, self._carry = self._carry, 0.0
             self._last_step = (origin, seconds, world, None, carry)
             obs, fix = self._track(self._look(), origin, seconds, world, carry=carry)
+            if pushed is not None and not self._settled(obs):  # a steered lift: judged on a settled frame (STEER_MIN_U)
+                obs, fix = self._settle(obs, fix)
             moved = _distance(origin, (fix.x, fix.y))
             self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2), "after": fix.log(),
                                             "settled": self._settled(obs)}, None))
@@ -1387,6 +1414,20 @@ class Walker:
         self._detail(f"float: the yaw reads weak here ({fix.heading:.1f}): a short step at {world:.1f} first, steered "
                      f"by the last step's yaw {last[1]:.1f} ({self._nudges[index]} of {WEAK_NUDGES})")
         return "weak", world, seconds, last[1]
+
+    def _steerable(self, goals, index, remaining, aim, jump_at, unstuck, edge, stuck, floating):
+        """The io's steered push (STEER_MIN_U) when this step may be one, else None."""
+        steer = getattr(self.io, "steer", None)
+        if steer is None or aim is not None or jump_at is not None or unstuck or edge or stuck is not None \
+                or floating:
+            return None
+        goal = goals[index]
+        if index == len(goals) - 1 or goal.jump or goal.action or goal.edge_hop_u > 0 or remaining < STEER_MIN_U:
+            return None
+        following = goals[index + 1]
+        if following.jump and following.jump_mode == "float":  # a take-off point: the step walker's approach
+            return None
+        return steer
 
     def _turn(self, world):
         """The step's turn against the last gesture's bearing (walk.jsonl "turn"), None after none or a point action."""

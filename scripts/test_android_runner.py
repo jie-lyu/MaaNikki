@@ -204,6 +204,13 @@ class RunnerTests(unittest.TestCase):
                     {"walk": "3:33", "float_cap": "-1"}):
             with self.assertRaises(runner.RunnerError):
                 runner.dev_override(runner.CRYSTAL_ROUTE, bad)
+        walk = runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": "2:49", "steer": " chain"})[0][runner.CRYSTAL_ROUTE]
+        self.assertEqual(walk["custom_action_param"],  # lead 82 (risk 807): dev only, with walk only
+                         {"kind": "android_crystal_route", "walk": "2:49", "steer": "chain"})
+        for bad in ({"steer": "chain"}, {"route": "2", "steer": "chain"}, {"walk": "2:49", "steer": "leg"},
+                    {"look": "无界枢纽", "steer": "chain"}):
+            with self.subTest(steer=bad), self.assertRaises(runner.RunnerError):
+                runner.dev_override(runner.CRYSTAL_ROUTE, bad)
         for bad in ("2", "2:x", "2:12:1", "", "123:1", "2:-3", "2:1-2-3"):
             with self.subTest(walk=bad), self.assertRaises(runner.RunnerError):
                 runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": bad})

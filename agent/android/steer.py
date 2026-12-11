@@ -191,6 +191,7 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
     out = Outcome("ticks")
     knob = _Knob(io, p, reach_of)
     t0 = io.now()
+    out.began = t0  # the held time (the walker's step seconds) runs from here to lifted_at
     moved = knob.ramp(initial_angle)
     if moved is not True:
         out.reason, out.clean = ("move_failed" if moved is False else "move_overrun"), False
@@ -381,11 +382,10 @@ class DeviceIo:
         return self._move((int(point[0]), int(point[1])))
 
 
-def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params()):
-    """One steered push decided on the controller frame ``obs_frame`` (fix ``start``), sent by
-    AndroidRuntime.steered. Returns (sent: bool, Outcome or None). Raises what the runtime raises."""
+def ready(rt, obs_frame, params=Params()):
+    """The fast channel's source when a steered push may be decided on the controller frame ``obs_frame``; else
+    UnsupportedInput (nothing sent). Refereed against ``obs_frame`` when its check would fall due within the push."""
     from android.fast_frames import REFEREE_SECONDS, is_fast, source_for
-    from android.move import joystick_reach
     from android.target import UnsupportedInput
     if obs_frame is None or is_fast(obs_frame):
         raise UnsupportedInput("转向推动必须依据控制器截图（不是快速帧），没有发送。")
@@ -396,6 +396,14 @@ def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, re
         source.reference(obs_frame)  # the channel's own check against the deciding controller frame, before the push
         if source.referee_due or not source.running:
             raise UnsupportedInput("快速截图和控制器截图核对没有通过，转向推动没有发送。")
+    return source
+
+
+def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params()):
+    """One steered push decided on the controller frame ``obs_frame`` (fix ``start``), sent by
+    AndroidRuntime.steered. Returns (sent: bool, Outcome or None). Raises what the runtime raises."""
+    from android.move import joystick_reach
+    source = ready(rt, obs_frame, params)
     fields = {"gesture": "steer", "target": [round(target[0], 2), round(target[1], 2)], "radius": radius,
               "angle": round(initial_angle, 1), "max_s": params.max_s}
 
@@ -407,6 +415,50 @@ def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, re
 
     sent, out = rt.steered(drive, source_frame=obs_frame, not_after=not_after, fields=fields)
     return bool(sent), out
+
+
+# ---- the walker's chain (risk 807) ----
+# The walker's ground legs as steered pushes (the orchestrator 12-11 21:00, lead 82; dev only): crystal_walk's
+# steer=chain (with walk= and --fast-frames) gives the walk's io a ``steer`` (android.walk_probe.chain_steer, the one
+# dev door: no product module imports this one). move.Walker calls it in place of its own joystick step where that step
+# would be a plain ground step toward a plain waypoint (Walker._steerable): every push is begun on the walker's
+# controller frame after all of its checks, and the walker judges the next controller frame after the lift by its own
+# rules (its position gate counts the push's held seconds, never a wider gate).
+CHAIN_RUNON_U = 1.2  # lead 81's measured run-on at the hub: 1.2-1.9 u after the lift (inertia + the minimap's lag)
+
+
+def chain(rt, reader, write, params=None):
+    """push(frame, start, target, radius, angle, max_s, not_after) for move.Walker: None when the fast channel is not
+    ready (ready() refused: nothing sent, the walker sends its own step); else a dict with sent, reason, held_s (the
+    contact's hold, down to the lift), final (the last trusted fast fix or None), clean, ticks, rate."""
+    from android.target import UnsupportedInput
+    base = params or replace(Params(), runon_u=CHAIN_RUNON_U)
+
+    def push(frame, start, target, radius, angle, max_s, not_after):
+        p = replace(base, max_s=max(0.0, min(base.max_s, float(max_s))))
+        try:
+            ready(rt, frame, p)
+        except UnsupportedInput as error:
+            write("chain_refused", why=str(error), target=[round(v, 2) for v in target])
+            return None
+        sent, out = send_push(rt, frame, start, target, radius, angle, not_after, reader, p)
+        info = chain_summary(sent, out)
+        write("chain_push", start=[round(v, 2) for v in start], target=[round(v, 2) for v in target], radius=radius,
+              angle=round(angle, 1), max_s=round(p.max_s, 3), **info, tick_log=out.ticks if out else [])
+        return info
+    return push
+
+
+def chain_summary(sent, out) -> dict:
+    """The walker's record of one chain push (numbers only)."""
+    if out is None:
+        return {"sent": bool(sent), "reason": None, "held_s": None, "final": None, "clean": False, "ticks": 0,
+                "rate": None}
+    began, lifted = getattr(out, "began", None), getattr(out, "lifted_at", None)
+    held = round(lifted - began, 3) if began is not None and lifted is not None else None
+    return {"sent": bool(sent), "reason": out.reason, "held_s": held,
+            "final": [round(v, 2) for v in out.final] if out.final else None, "clean": out.clean,
+            "ticks": len(out.ticks), "rate": round(len(out.ticks) / held, 1) if held else None}
 
 
 # ---- the dev entry ----

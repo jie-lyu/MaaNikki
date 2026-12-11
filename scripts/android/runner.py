@@ -195,7 +195,10 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
         cap = chosen.get("float_cap")  # dev only, with walk= only, a lower float bound (android.crystal_walk.parse_cap)
         if cap is not None and ("walk" not in chosen or not re.fullmatch(r"\s*\d(?:\.\d{1,3})?\s*", cap)):
             raise RunnerError(f"{entry} 的 float_cap=秒 只能和 walk= 一起用（开发用，只能比产品的漂浮上限短）")
-        chosen = {name: value for name, value in chosen.items() if name != "float_cap"}
+        steer = chosen.get("steer")  # dev only, with walk= and --fast-frames: the walker's steered legs (risk 807)
+        if steer is not None and ("walk" not in chosen or steer.strip() != "chain"):
+            raise RunnerError(f"{entry} 的 steer=chain 只能和 walk= 一起用（开发用，还要 --fast-frames）")
+        chosen = {name: value for name, value in chosen.items() if name not in ("float_cap", "steer")}
         if set(chosen) - {"look", "tree", "scan", "walk", "route"} or len(chosen) > 1 \
                 or ("route" in chosen and chosen["route"].strip() not in ("2", "3")) \
                 or ("walk" in chosen and not re.fullmatch(r"\s*\d{1,2}\s*:\s*(?:\d{1,3}\s*-\s*)?\d{1,3}\s*", chosen["walk"])) \
@@ -213,6 +216,8 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
                 param[name] = chosen[name].strip()
         if cap is not None:
             param["float_cap"] = cap.strip()
+        if steer is not None:
+            param["steer"] = steer.strip()
         return [{entry: {"custom_action_param": param}}]
     if entry != WALK_PROBE:
         raise RunnerError(f"{entry} 不是开发用的入口")
