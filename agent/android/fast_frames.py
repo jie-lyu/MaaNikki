@@ -1,6 +1,10 @@
 """Fast frames (speed track, lead 77): screen frames from a DroidCast_raw server on the device instead of the
 controller's screencap. A dev switch, off by default: only when this process's environment sets FAST_FRAMES_ENV (only
-scripts/android/runner.py does, for its --fast-frames runs) and the pinned APK is on disk.
+scripts/android/runner.py does, for its --fast-frames runs) and the pinned APK is on disk. Fast frames serve looks only
+(AndroidRuntime.look_frame: position, heading, the look between steps): a frame that decides or confirms a tap, a key,
+a gesture or text stays a controller capture (the orchestrator, 2026-12-11: the guards' colour thresholds, template
+bounds and OCR are fitted on RGB888; these frames are RGB565 and resampled on the device), and the input paths refuse
+a fast frame (is_fast).
 
 The server (Torther/DroidCast_raw 1.0, Apache-2.0, derived from rayworks/DroidCast) is a plain APK run with
 ``app_process`` from /data/local/tmp, never installed. Its file is neither committed nor packaged (the orchestrator,
@@ -427,6 +431,29 @@ class FastFrames:
         if self.mismatches >= 2:
             self.mismatches = 0
             self._fail("连续两次和控制器截图不一致")
+
+
+_FAST_FRAMES: dict = {}  # id(frame) -> weakref: the frames this process took from a fast source
+_FAST_LOCK = threading.Lock()
+
+
+def mark_fast(frame):
+    """Record ``frame`` as a fast frame (AndroidRuntime.look_frame's); returns it."""
+    import weakref
+    if frame is not None:
+        with _FAST_LOCK:
+            for key in [key for key, ref in _FAST_FRAMES.items() if ref() is None]:
+                del _FAST_FRAMES[key]
+            _FAST_FRAMES[id(frame)] = weakref.ref(frame)
+    return frame
+
+
+def is_fast(frame) -> bool:
+    """True for a frame taken from a fast source: it may serve looks only, never an input's decision."""
+    if frame is None:
+        return False
+    ref = _FAST_FRAMES.get(id(frame))
+    return ref is not None and ref() is frame
 
 
 _SOURCES: dict = {}

@@ -7,8 +7,10 @@ python/python.exe -B scripts/test_android_fast_frames.py.
   (geometry: same size, landmarks at the same pixels), the referee and the freeze check, a request timeout, the server
   gone (one restart, then off for the run, every step logged), a missing or wrong APK (off), close() with its
   read-back;
-- AndroidRuntime._capture with a fake source: a fast frame replaces only the screencap (focus and touch reads kept),
-  its clock is the request's dispatch, and a declined grab falls back to the controller and hands it to reference().
+- AndroidRuntime with a fake source: only look_frame() takes fast frames (capture() and frame() never do); a fast
+  frame replaces only the screencap (focus and touch reads kept), its clock is the request's dispatch, a declined grab
+  falls back to the controller and hands it to reference(); a tap, a gesture and a text input refuse a fast frame as
+  their source.
 Synthetic frames only; prints ASCII only.
 """
 from __future__ import annotations
@@ -398,7 +400,7 @@ from test_android_backend import FreshAndroidState, INFO  # noqa: E402
 class RuntimeCaptureTests(FreshAndroidState):
     """AndroidRuntime._capture with a fake source: only the screencap is replaced."""
 
-    def capture_twice(self, source):
+    def capture_twice(self, source, look=True, check=None):
         from android.device import device_input
         from android.runtime import AndroidRuntime
         from android.session import _SESSIONS, android_session
@@ -423,9 +425,11 @@ class RuntimeCaptureTests(FreshAndroidState):
                 rt = AndroidRuntime(context)
                 rt._device_target = SimpleNamespace(touch_snapshot=touch)
                 for _ in range(2):
-                    frames.append(rt.capture())
+                    frames.append(rt.look_frame() if look else rt.capture())
                     rt.invalidate_frame()
                 clocks = [device_input().clock_of(frame) for frame in frames]
+                if check is not None:
+                    check(rt, frames)
         finally:
             _SESSIONS.clear()
         return controller_frame, frames, clocks, screencaps, foreground, touch
@@ -460,6 +464,39 @@ class RuntimeCaptureTests(FreshAndroidState):
         # Every capture kept its touch reading and its focus reads.
         self.assertEqual(touch.call_count, 2)
         self.assertGreaterEqual(foreground.call_count, 4)
+
+    def test_capture_never_takes_a_fast_frame(self):
+        source = Mock()
+        controller_frame, frames, clocks, screencaps, *_ = self.capture_twice(source, look=False)
+        self.assertEqual(len(screencaps), 2)
+        source.prepare.assert_not_called()
+        source.grab.assert_not_called()
+
+    def test_inputs_refuse_a_fast_source_frame(self):
+        from android import fast_frames
+        from android.target import UnsupportedInput
+        fast_frame = np.full((H, W, 3), 7, np.uint8)
+        source = SimpleNamespace(prepare=lambda log=None: True, reference=lambda frame: None,
+                                 grab=lambda: fast_frame)
+        outcomes = {}
+
+        def check(rt, frames):
+            self.assertTrue(fast_frames.is_fast(frames[0]))
+            for name, call in (("action", lambda: rt.action("Click", target=(100, 100), _not_after=1e12,
+                                                             source_frame=frames[0])),
+                               ("gesture", lambda: rt.gesture(object(), source_frame=frames[0], not_after=1e12)),
+                               ("text", lambda: rt.input_text("abc", source_frame=frames[0], not_after=1e12))):
+                try:
+                    call()
+                    outcomes[name] = "sent"
+                except UnsupportedInput as error:
+                    outcomes[name] = str(error)
+        self.capture_twice(source, check=check)
+        self.assertEqual(set(outcomes), {"action", "gesture", "text"})
+        for name, text in outcomes.items():
+            self.assertIn("快速截图", text, name)
+        self.assertFalse(fast_frames.is_fast(np.zeros((2, 2, 3), np.uint8)))
+        self.assertFalse(fast_frames.is_fast(None))
 
     def test_off_switch_never_touches_a_source(self):
         controller_frame, frames, clocks, screencaps, *_ = self.capture_twice(None)

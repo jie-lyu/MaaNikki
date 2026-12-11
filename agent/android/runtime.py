@@ -109,6 +109,13 @@ def _require_deadline(not_after, what):
         raise UnsupportedInput(f"安卓模拟器上的{what}没有有效的截止时间，没有发送。")
 
 
+def _refuse_fast_source(source_frame, what):
+    """A fast frame (AndroidRuntime.look_frame) never decides or confirms an input (android.fast_frames)."""
+    from android.fast_frames import is_fast
+    if is_fast(source_frame):
+        raise UnsupportedInput(f"安卓模拟器上的{what}依据的是快速截图（只供观察位置用），没有发送。")
+
+
 class AndroidRuntime:
     OBSERVATION_MAX_AGE = .25
     GESTURE_ACTION = "Gesture"
@@ -279,6 +286,7 @@ class AndroidRuntime:
         check_touch_fields(action, {k: v for k, v in fields.items() if k != "window_cursor_pos"})
         if source_frame is None:
             raise UnsupportedInput("安卓模拟器上的点击必须说明它依据的是哪一张截图，这一步暂不支持。")
+        _refuse_fast_source(source_frame, "点击")
         _require_deadline(not_after, "点击")  # required (deliberate difference 6)
         fields = {**fields, **{name: touch_point(fields[name]) for name in ("target", "begin", "end")
                                if name in fields}}
@@ -538,6 +546,7 @@ class AndroidRuntime:
         deciding frame's expiry, checked right before the first contact goes down, after every other check; past it,
         android.gesture.DecisionExpired and nothing sent (the caller decides again on a new frame)."""
         from android.gesture import check_gesture, perform
+        _refuse_fast_source(source_frame, "手势")
         check_gesture(gesture)
         _require_deadline(not_after, "手势")
         if source_frame is None:
@@ -623,6 +632,7 @@ class AndroidRuntime:
         if uid_shaped(text):
             raise UnsupportedInput("要输入的文字像游戏 UID，没有输入，也没有写进输入记录。")
         _require_deadline(not_after, "文字输入")
+        _refuse_fast_source(source_frame, "文字输入")
         self.check_focus()
         state = device_input()
         if state.marks_of(source_frame) != (self._focus_generation, state.epoch):
@@ -891,6 +901,16 @@ class AndroidRuntime:
         with measure("capture.call"):  # the whole capture: focus and touch reads, screencap, transfer, checks
             return self._capture(requested)
 
+    def look_frame(self):
+        """A frame for a look only (position, heading, the look between steps; later steering): from the fast source
+        when its dev switch is on (android.fast_frames), otherwise as capture(). Every read and check of capture()
+        is kept. Such a frame never decides or confirms a tap, a key, a gesture or text (the orchestrator,
+        2026-12-11: guards are fitted on the controller's RGB888 frames): action, gesture and input_text refuse a
+        fast frame as their source, and frame() never returns one."""
+        requested = wall_time.monotonic()
+        with measure("capture.call"):
+            return self._capture(requested, look=True)
+
     def _sessionless_target(self):
         target = getattr(self, "_device_target", None)
         if target is None:
@@ -949,7 +969,7 @@ class AndroidRuntime:
             require_game_frame(image)
         self._frame_validated = True
 
-    def _capture(self, requested=None):
+    def _capture(self, requested=None, look=False):
         self.invalidate_frame()
         if requested is None:
             requested = wall_time.monotonic()
@@ -965,8 +985,8 @@ class AndroidRuntime:
             inputs.check(reuse=True)
         # The dev switch's fast frames (android.fast_frames; None when off): started or restarted here, outside the
         # input lock; inside it only the frame request replaces the screencap, every read and check stays.
-        from android.fast_frames import source_for
-        fast = source_for(self.controller)
+        from android.fast_frames import mark_fast, source_for
+        fast = source_for(self.controller) if look else None  # only look_frame() may take a fast frame
         while not self.stopped:
             if fast is not None:
                 fast.prepare(log=lambda text: self.log(text, detail=True))
@@ -1013,7 +1033,7 @@ class AndroidRuntime:
                     focused = self._device_focus_now()
                     image = None
                     if focused and result is None:
-                        image = fast_image  # fetched before this focus read, like a screencap before its transfer
+                        image = mark_fast(fast_image)  # fetched before this focus read, like a screencap's pixels
                     elif focused:
                         with measure("capture.transfer"):
                             image = result.get() if result.succeeded else None
