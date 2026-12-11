@@ -507,12 +507,16 @@ def _steer_steps(controller, drive, abort, held, pending, not_after, layout):
         return stopped, None
     pending.pop()
     seen = []  # the first failed or overrun move's result: the hold ends there
+    ring = [0.0, False]  # the farthest distance from the down point so far; whether the opening ramp reached the ring
 
     def move(point):
         if seen:  # nothing more is posted after a failed or overrun move
             return False if seen[0] == FAILED else None
         if abort():
             return True  # not posted: drive sees abort() next and returns; the lift follows
+        if not _steer_keeps_the_ring(point, ring, layout):  # risk 810: refused, never posted; the hold ends
+            seen.append(FAILED)
+            return False
         result = _steer_move(controller, point, abort, pending, start, layout)
         if result in (FAILED, OVERRUN):
             seen.append(result)
@@ -523,6 +527,28 @@ def _steer_steps(controller, drive, abort, held, pending, not_after, layout):
     if seen:
         return seen[0], value
     return (ABORTED if abort() else DONE), value
+
+
+STEER_RING_SLACK_PX = 2  # the ring's radius less this: stick_point's rounding and a re-assertion's 1 px offset
+
+
+def _steer_keeps_the_ring(point, ring, layout) -> bool:
+    """Risk 810 (12-11 22:32: a lift about 29 px from the down point, over another player's character drawn on the
+    stick, was very likely taken as a tap on that player): a steered hold's opening ramp only goes outward, and once a
+    move has reached the ring (``layout.ring`` less STEER_RING_SLACK_PX) every later move stays on it or beyond, so the
+    finger never comes back toward its down point. ``ring``: [farthest distance so far, opened], updated here."""
+    try:
+        distance = math.hypot(point[0] - layout.joystick[0], point[1] - layout.joystick[1])
+    except (TypeError, IndexError):
+        return True  # _steer_move refuses a malformed point
+    floor = layout.ring - STEER_RING_SLACK_PX
+    if ring[1] and distance < floor:
+        return False
+    if not ring[1] and distance < ring[0]:
+        return False
+    ring[0] = max(ring[0], distance)
+    ring[1] = ring[1] or distance >= floor
+    return True
 
 
 def _steer_move(controller, point, abort, pending, start, layout):

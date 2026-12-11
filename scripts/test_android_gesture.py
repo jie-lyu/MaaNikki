@@ -603,6 +603,39 @@ class SteeredHoldTests(GestureTestCase):
         self.assertEqual(answers, [False, False])
         self.assertEqual(self.kinds(), [("down", (212, 572, 0)), ("up", (0,))])
 
+    def hold(self, points):
+        rt = self.runtime()
+        answers = []
+
+        def drive(move):
+            answers.extend(move(point) for point in points)
+            return answers
+        with android_run():
+            try:
+                rt.steered(drive, source_frame=self.frame, not_after=LATER, fields={"gesture": "steer"})
+            except Exception:  # noqa: BLE001 - a refused move leaves the hold unconfirmed: the runtime raises
+                pass
+        return answers
+
+    def test_after_the_ring_no_move_comes_back_toward_the_down_point(self):  # risk 810
+        answers = self.hold([(212, 540), (212, 499), (285, 572), (240, 520), (212, 499)])
+        self.assertEqual(answers, [True, True, True, False, False])
+        self.assertEqual(self.kinds(), [("down", (212, 572, 0)), ("move", (212, 540, 0)), ("move", (212, 499, 0)),
+                                        ("move", (285, 572, 0)), ("up", (0,))])
+
+    def test_the_opening_ramp_only_goes_outward(self):  # risk 810
+        answers = self.hold([(212, 530), (212, 545)])
+        self.assertEqual(answers, [True, False])
+        self.assertEqual(self.kinds(), [("down", (212, 572, 0)), ("move", (212, 530, 0)), ("up", (0,))])
+
+    def test_the_ring_rule_is_needed(self):  # the mutation: without the rule both tests above fail
+        for name in ("test_after_the_ring_no_move_comes_back_toward_the_down_point",
+                     "test_the_opening_ramp_only_goes_outward"):
+            with patch.object(g, "_steer_keeps_the_ring", lambda point, ring, layout: True):
+                result = unittest.TestResult()
+                SteeredHoldTests(name).run(result)
+            self.assertFalse(result.wasSuccessful(), name)
+
     def test_past_the_hold_bound_a_move_overruns(self):
         rt = self.runtime()
         answers = []

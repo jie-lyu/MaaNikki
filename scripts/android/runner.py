@@ -170,8 +170,8 @@ WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float
                 "magnitude": float, "reach": float, "via": "point", "arms": "arms", "back": "point", "legs": int, "far": "point", "pause": float,
                 "camera": float, "cancel": float, "look_bench": int, "look_pairs": int, "look_path": ("capture", "look"),
                 "steer": ("noise", "leg"), "count": int, "start_off": float, "runon": float,
-                "cap": float, "tail": float, "taper": float, "walk_cap": float}
-# steer=noise (count=N) | steer=leg (target, back, legs, radius, start_off, runon, cap, tail, taper): the speed track's steered pushes
+                "tail": float}
+# steer=noise (count=N) | steer=leg (target, back, legs, radius, start_off, runon, tail): the speed track's steered pushes
 # (android.steer, lead 81): needs --fast-frames; noise sends no input; leg sends only the joystick (contact 0)
 # look_bench=N | look_pairs=N (look_path=capture|look): the speed track's capture-only look bench (android.look_bench,
 # lead 77): no input at all; target is required by the entry but not used

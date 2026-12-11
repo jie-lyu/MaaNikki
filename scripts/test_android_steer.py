@@ -37,11 +37,10 @@ class Fix:
 
 class Sim:
     """The character and its camera. Costs (s) are the device's measured medians (lead 77, 12-11)."""
-    WALK = 1.5
     COST = {"grab": 0.035, "fix": 0.016, "hud": 0.005, "focus": 0.009, "text": 0.2, "move": 0.003}
 
     def __init__(self, start=(0.0, 0.0), yaw=0.0, *, speed=6.2, lag=0.15, cam_rate=19.0, pos_noise=0.0,
-                 yaw_noise=0.0, seed=1, wall_x=None, gait=False, fix_delay=0.0, quant=0.0):
+                 yaw_noise=0.0, seed=1, wall_x=None):
         self.t, self.x, self.y, self.yaw = 100.0, float(start[0]), float(start[1]), float(yaw)
         self.vx = self.vy = 0.0
         self.speed, self.lag, self.cam_rate = speed, lag, cam_rate
@@ -49,10 +48,6 @@ class Sim:
         self.rng = random.Random(seed)
         self.point = CENTRE  # contact 0, down at the centre
         self.wall_x = wall_x
-        # gait: the measured speeds (lead 83, 12-11): a run at a knob radius of 0.5 ring and above (``speed``), a walk
-        # (WALK) below it; fix_delay: the fix shows where the character was this long ago (the minimap's lag)
-        self.gait, self.fix_delay, self.quant = gait, fix_delay, quant  # quant: the fix's grid (the minimap's pixels)
-        self.trail = [(self.t, self.x, self.y)]
         self.moves = []
         self.calls = {k: [] for k in self.COST}
         # failure injection: name -> set of call indices (0-based) at which the check fails
@@ -66,9 +61,7 @@ class Sim:
         for _ in range(steps):
             dx, dy = self.point[0] - CENTRE[0], self.point[1] - CENTRE[1]
             mag = min(1.0, math.hypot(dx, dy) / RING)
-            if self.gait and mag > 0.2:
-                mag = 1.0 if math.hypot(dx, dy) / RING >= 0.5 else self.WALK / self.speed
-            if mag > 0.2 or (self.gait and mag > 0):
+            if mag > 0.2:
                 angle = math.degrees(math.atan2(dy, dx))
                 world = (angle + self.yaw - 270) % 360
                 wx, wy = math.sin(math.radians(world)), -math.cos(math.radians(world))
@@ -84,13 +77,6 @@ class Sim:
             if self.wall_x is not None and nx > self.wall_x:
                 nx, self.vx = self.x, 0.0
             self.x, self.y = nx, ny
-            if self.fix_delay:
-                self.trail.append((self.t + h, self.x, self.y))
-                self.t += h
-        if self.fix_delay:
-            self.t -= dt  # (advanced in the steps above for the trail)
-            while len(self.trail) > 2 and self.trail[1][0] <= self.t + dt - self.fix_delay - 0.05:
-                self.trail.pop(0)
         self.t += dt
 
     def _call(self, name):
@@ -112,11 +98,7 @@ class Sim:
 
     def grab(self):
         failed = self._call("grab")
-        x, y = self.x, self.y
-        if self.fix_delay:
-            when = self.t - self.fix_delay
-            x, y = next(((px, py) for pt, px, py in reversed(self.trail) if pt <= when), self.trail[0][1:])
-        return None if failed else ("frame", self.t, x, y, self.yaw)
+        return None if failed else ("frame", self.t, self.x, self.y, self.yaw)
 
     def hud(self, frame):
         return not self._call("hud")
@@ -135,8 +117,6 @@ class Sim:
         x += self.rng.gauss(0, self.pos_noise)
         y += self.rng.gauss(0, self.pos_noise)
         heading = (yaw + self.rng.gauss(0, self.yaw_noise)) % 360
-        if self.quant:
-            x, y = round(x / self.quant) * self.quant, round(y / self.quant) * self.quant
         if index in self.fail.get("jump", ()):
             x += 6.0
         if index in self.fail.get("heading", ()):
@@ -182,7 +162,7 @@ class Reaching(unittest.TestCase):
         self.assertLess(max_xtrack(out), 0.6)
         # the same push held blind (no correction: an infinite dead band) drifts off the line
         blind = Sim(yaw=0.0, cam_rate=40.0)
-        out2 = push(blind, (9.0, 0.0), dead_band_deg=1000.0, through_centre_deg=2000.0)
+        out2 = push(blind, (9.0, 0.0), dead_band_deg=1000.0, turn_lift_deg=2000.0)
         self.assertGreater(max(max_xtrack(out2), abs(blind.y)), 1.0)
 
     def test_start_90_off_corrects_by_turning(self):
@@ -192,15 +172,14 @@ class Reaching(unittest.TestCase):
         self.assertIn("turn", [t.get("act") for t in out.ticks])
         self.assertNotIn("recentre", [t.get("act") for t in out.ticks])
 
-    def test_start_180_off_goes_through_the_centre(self):
+    def test_start_180_off_lifts_and_never_comes_back_toward_the_centre(self):  # risk 810
         sim = Sim(yaw=0.0, pos_noise=0.05, yaw_noise=1.5)
         out = push(sim, (0.0, -8.0), off=180.0)
-        self.assertEqual(out.reason, "arrived")
-        self.assertIn("recentre", [t.get("act") for t in out.ticks])
-        # never an instant reversal: consecutive knob points stay within one ramp step of each other
-        points = [CENTRE] + [p for _, p in sim.moves]
-        for a, b in zip(points, points[1:]):
-            self.assertLessEqual(math.hypot(a[0] - b[0], a[1] - b[1]), RING / 8 * 1.0 + 2.5)
+        self.assertEqual(out.reason, "reversal")
+        radii = [math.hypot(p[0] - CENTRE[0], p[1] - CENTRE[1]) for _, p in sim.moves]
+        opened = next(i for i, r in enumerate(radii) if r >= RING - 2)
+        self.assertEqual(radii[:opened + 1], sorted(radii[:opened + 1]))  # the opening ramp only goes out
+        self.assertTrue(all(r >= RING - 2 for r in radii[opened:]))  # then the ring or beyond, nothing nearer
 
     def test_rates_of_the_kept_checks(self):
         sim = Sim(yaw=0.0)
@@ -278,12 +257,12 @@ class KeptChecks(unittest.TestCase):
     def test_not_converging(self):
         # the camera spins fast: the character circles and never comes nearer
         sim = Sim(cam_rate=0.0)
-        out = push(sim, (0.0, -20.0), dead_band_deg=1000.0, through_centre_deg=2000.0, off=90.0)
+        out = push(sim, (0.0, -20.0), dead_band_deg=1000.0, turn_lift_deg=2000.0, off=90.0)
         self.assertIn(out.reason, ("not_converging",))
 
     def test_passed(self):
         sim = Sim()
-        out = push(sim, (0.0, -6.0), runon_u=0.0, radius=0.3, dead_band_deg=1000.0, through_centre_deg=2000.0,
+        out = push(sim, (0.0, -6.0), runon_u=0.0, radius=0.3, dead_band_deg=1000.0, turn_lift_deg=2000.0,
                    off=8.0)
         self.assertEqual(out.reason, "passed")
 

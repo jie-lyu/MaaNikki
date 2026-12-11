@@ -16,8 +16,9 @@ The rule (the orchestrator, 2026-12-11 19:00; it replaces risk 803's restriction
   classification (read_screen + full-frame OCR) on a fast frame must be "hud". Any of these failing, a move not
   completed within MOVE_LIMIT_S, a stop request, or PUSH_MAX_S reached -> the finger is lifted at once; the next
   decision is the caller's, on a controller frame.
-- A large correction (over THROUGH_CENTRE_DEG) is never an instant reversal: the knob goes back to the centre and out
-  again with the walker's slow ramp (gesture.RAMP_MOVES x RAMP_STEP_S), walking lead 38's finding.
+- After the opening ramp the knob stays on the full ring or beyond (direction only); a correction of TURN_LIFT_DEG or
+  more lifts ("reversal") instead of coming back toward the down point (risk 810; gesture.perform_steered refuses such
+  a move as well).
 
 The loop (steer_push) is pure: it talks to an ``io`` object (DeviceIo on the device, the simulator in
 scripts/test_android_steer.py) and returns the reason it ended and one record per tick. Everything else here is the
@@ -40,7 +41,8 @@ FRAME_MAX_AGE_S = 0.25  # a fast frame's request to its move's post
 MOVE_LIMIT_S = 0.15  # a posted move must be reported done by then (gesture.OVERRUN_S is 0.3 for scripted steps)
 DEAD_BAND_DEG = 6.0  # corrections smaller than this are not sent (the yaw's noise must not wiggle the knob)
 MAX_TURN_DEG_S = 240.0  # the knob's angular rate limit along the rim
-THROUGH_CENTRE_DEG = 100.0  # a larger correction re-ramps through the centre (no instant reversal)
+TURN_LIFT_DEG = 100.0  # a larger correction lifts (reason "reversal"): the finger never comes back toward its down
+# point after the opening ramp (risk 810, the orchestrator 12-11 22:4x; it used to re-ramp through the centre)
 REASSERT_BEAT_S = 0.27  # with no move for this long, the held point is said again (gesture.REASSERT_*'s 1 px pair)
 STALL_WINDOW_S = 0.5  # blocked: moved less than STALL_MIN_U over this window (after STALL_GRACE_S)
 STALL_MIN_U = 0.35
@@ -54,20 +56,6 @@ RUNON_U = 0.6  # lift this much early: the character runs on after the lift (to 
 PASSED_U = 0.3  # within PASSED_NEAR_U of the target, remaining grew this much over its minimum: passed it
 PASSED_NEAR_U = 2.0
 TAIL_S = 1.2  # after the lift, fast frames for this long (looks only) to measure the run-on
-# The tapered arrival (risk 809, lead 83; measured at the hub 12-11 22:17-22:24, steer=leg cap=, 2-5 pushes a value):
-# the character runs at a knob radius of 0.52 ring and above (5.3-7.2 u/s, full reach 6.6-7.2) and walks at 0.45 and
-# below (0.3 and 0.45: 1.46-1.67 u/s), nothing in between; the fix's run-on after the lift (inertia and the minimap's
-# lag) 1.25-2.55 u running (median about 1.8), 0.5-0.67 u walking. A tapered push runs until TAPER_U from the target,
-# then walks (WALK_CAP) and lifts when the remaining distance is the run-on of its current speed (runon_at).
-WALK_CAP = 0.4  # ring units: a walk, clear of the run's lowest measured radius (0.52) and of the knob's dead centre
-TAPER_U = 3.5
-RUNON_WALK_U = 0.6
-RUNON_RUN_U = 1.8
-WALK_SPEED_U_S = 1.5
-RUN_SPEED_U_S = 6.5
-SPEED_WINDOW_S = 0.4  # the speed is the fix's travel over this window (the fixes come in steps of 0.5-0.9 u)
-PASSED_WALK_U = 0.8  # "passed" while walking: one step of the fix's grid more (a slow walk's fix flickers a step)
-SLOW_MOVES = 4  # the knob's radius drops to WALK_CAP in this many moves (ramp_step_s apart), its angle kept
 MAX_TICKS = 400
 MAX_PUSHES = 4  # per leg in the driver
 MAX_LEGS = 24
@@ -82,7 +70,7 @@ class Params:
     frame_max_age_s: float = FRAME_MAX_AGE_S
     dead_band_deg: float = DEAD_BAND_DEG
     max_turn_deg_s: float = MAX_TURN_DEG_S
-    through_centre_deg: float = THROUGH_CENTRE_DEG
+    turn_lift_deg: float = TURN_LIFT_DEG
     reassert_beat_s: float = REASSERT_BEAT_S
     stall_window_s: float = STALL_WINDOW_S
     stall_min_u: float = STALL_MIN_U
@@ -95,14 +83,6 @@ class Params:
     runon_u: float = RUNON_U
     ramp_moves: int = 8  # gesture.RAMP_MOVES
     ramp_step_s: float = 0.015  # gesture.RAMP_STEP_S
-    cap: float | None = None  # the knob's largest radius in ring units (None: the direction's full reach)
-    taper_u: float | None = None  # tapered arrival (risk 809): walk from this distance, lift by runon_at; None: off
-    walk_cap: float = WALK_CAP
-    runon_walk_u: float = RUNON_WALK_U
-    runon_run_u: float = RUNON_RUN_U
-    walk_speed: float = WALK_SPEED_U_S
-    run_speed: float = RUN_SPEED_U_S
-    speed_window_s: float = SPEED_WINDOW_S
 
 
 # ---- pure geometry ----
@@ -133,34 +113,13 @@ def cross_track(start, target, here) -> float:
     return abs((tx - sx) * (sy - here[1]) - (sx - here[0]) * (ty - sy)) / length
 
 
-def stick_point(angle_deg: float, scale: float = 1.0, *, reach_of=None, centre=(212, 572), ring=73, cap=None):
+def stick_point(angle_deg: float, scale: float = 1.0, *, reach_of=None, centre=(212, 572), ring=73):
     """The joystick contact's point for ``angle_deg`` at ``scale`` (0..1) of the push's full reach (move.joystick_reach
-    by default: the walker's over-travel, never below the ring), the reach never above ``cap`` (ring units) if given."""
+    by default: the walker's over-travel, never below the ring)."""
     reach = reach_of(angle_deg) if reach_of is not None else 1.0
-    if cap is not None:
-        reach = min(reach, cap)
     radius = scale * reach * ring
     a = math.radians(angle_deg)
     return (round(centre[0] + radius * math.cos(a)), round(centre[1] + radius * math.sin(a)))
-
-
-def runon_at(speed, params) -> float:
-    """The fix's run-on after a lift at ``speed`` (u/s; None: not known yet, taken as running), linear between the
-    measured walk and run (clamped)."""
-    p = params
-    if speed is None:
-        return p.runon_run_u
-    k = (speed - p.walk_speed) / (p.run_speed - p.walk_speed)
-    return p.runon_walk_u + (p.runon_run_u - p.runon_walk_u) * max(0.0, min(1.0, k))
-
-
-def recent_speed(history, now, window):
-    """The fix's speed (u/s) over the last ``window`` seconds of ``history`` [(t, (x, y), remaining)], or None."""
-    back = _at_or_before(history, now - window)
-    if back is None or now - back[0] <= 0:
-        return None
-    here = history[-1][1]
-    return math.hypot(here[0] - back[1][0], here[1] - back[1][1]) / (now - back[0])
 
 
 # ---- the loop ----
@@ -181,10 +140,9 @@ class _Knob:
         self.io, self.params, self.reach_of = io, params, reach_of
         self.angle, self.scale, self.point, self.last_move = None, 0.0, None, None
         self.moves = 0
-        self.cap = params.cap
 
     def _send(self, angle, scale):
-        point = stick_point(angle, scale, reach_of=self.reach_of, cap=self.cap)
+        point = stick_point(angle, scale, reach_of=self.reach_of)
         result = self.io.move(point)
         if result is not True:
             return result
@@ -202,32 +160,6 @@ class _Knob:
             if result is not True:
                 return result
         return True
-
-    def through_centre(self, angle):
-        """Back to the centre in a ramp's moves, then out at ``angle`` in another (no instant reversal)."""
-        p = self.params
-        half = p.ramp_moves
-        begin, old, scale = self.io.now(), self.angle, self.scale
-        for k in range(1, half + 1):
-            self.io.wait_until(begin + k * p.ramp_step_s)
-            result = self._send(old, scale * (1 - k / half))
-            if result is not True:
-                return result
-        return self.ramp(angle)
-
-    def slow(self, cap):
-        """From a run to a walk: back to the centre in SLOW_MOVES moves at the knob's angle, then out to ``cap`` (ring
-        units) in a ramp. Lowering the radius while running did not walk (12-11 22:29-22:31: at 0.4 ring the run went
-        on, at 0.25-0.35 the character sometimes stopped dead); a walk from near rest did."""
-        p = self.params
-        begin, scale = self.io.now(), self.scale
-        for k in range(1, SLOW_MOVES + 1):
-            self.io.wait_until(begin + k * p.ramp_step_s)
-            result = self._send(self.angle, scale * (1 - k / SLOW_MOVES))
-            if result is not True:
-                return result
-        self.cap = cap if self.cap is None else min(self.cap, cap)
-        return self.ramp(self.angle)
 
     def reassert(self):
         """The held point said again: 1 px off and back (gesture.with_reassert's pair)."""
@@ -250,9 +182,6 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
     knob = _Knob(io, p, reach_of)
     t0 = io.now()
     out.began = t0  # the held time (the walker's step seconds) runs from here to lifted_at
-    tapered = p.taper_u is not None and math.hypot(target[0] - start[0], target[1] - start[1]) <= p.taper_u
-    if tapered:  # begun inside the taper: a walk from the start
-        knob.cap = p.walk_cap if knob.cap is None else min(knob.cap, p.walk_cap)
     moved = knob.ramp(initial_angle)
     if moved is not True:
         out.reason, out.clean = ("move_failed" if moved is False else "move_overrun"), False
@@ -321,23 +250,10 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
         history.append((now, here, remaining))
         tick["remaining"] = round(remaining, 2)
         tick["xtrack"] = round(cross_track(start, target, here), 2)
-        if p.taper_u is None:
-            lift_u = radius + p.runon_u
-        else:  # aimed at the target itself: the lift where the run-on ends there (walking: the walk's; before the
-            # taper: the current speed's; at the taper, a run's run-on and a walk's left: lift rather than slow down)
-            speed = recent_speed(history, now, p.speed_window_s)
-            tick["v"] = None if speed is None else round(speed, 2)
-            if tapered:
-                lift_u = p.runon_walk_u
-            elif remaining <= p.taper_u:
-                lift_u = max(runon_at(speed, p), p.runon_run_u + p.runon_walk_u)
-            else:
-                lift_u = runon_at(speed, p)
-            tick["lift_u"] = round(lift_u, 2)
-        if remaining <= lift_u:
+        if remaining <= radius + p.runon_u:
             out.reason = "arrived"
             return _end(out, tick)
-        if remaining < PASSED_NEAR_U + radius and remaining > best + (PASSED_WALK_U if tapered else PASSED_U):
+        if remaining < PASSED_NEAR_U + radius and remaining > best + PASSED_U:
             out.reason = "passed"
             return _end(out, tick)
         if now - t0 >= p.stall_grace_s + p.stall_window_s:
@@ -350,11 +266,7 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
             if back is not None and back[2] - remaining < p.converge_min_u:
                 out.reason = "not_converging"
                 return _end(out, tick)
-        if p.taper_u is not None and not tapered and remaining <= p.taper_u:
-            tapered = True  # slowing down is decided on any trusted fix (it only ever lowers the speed)
-            tick["act"] = "taper"
-            result = knob.slow(p.walk_cap)
-        elif fix.heading is None:
+        if fix.heading is None:
             misses += 1
             tick["heading_miss"] = misses
             if misses >= p.heading_misses:
@@ -372,10 +284,10 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
                 out.reason = "stale"
                 return _end(out, tick)
             result = True
-            if abs(diff) >= p.through_centre_deg:
-                tick["act"] = "recentre"
-                result = knob.through_centre(wanted)
-            elif abs(diff) >= p.dead_band_deg:
+            if abs(diff) >= p.turn_lift_deg:
+                out.reason = "reversal"
+                return _end(out, tick)
+            if abs(diff) >= p.dead_band_deg:
                 dt = max(io.now() - (knob.last_move or t0), 0.02)
                 limit = p.max_turn_deg_s * dt
                 turn = max(-limit, min(limit, diff))
@@ -444,8 +356,8 @@ class DeviceIo:
 
     def grab(self):
         """A fast frame, or None (the push lifts as a failed fetch) when there is none or it is not a whole game frame:
-        12-11 22:18 one came with black bottom and right edges (game_view.is_clipped_game_frame), and the fix's frame check raised through the hold
-        (risk 809)."""
+        12-11 22:18 one came with black bottom and right edges (game_view.is_clipped_game_frame), and the fix's frame
+        check raised through the hold (risk 809)."""
         return game_frame_or_none(self.source.grab())
 
     def hud(self, frame):
@@ -662,8 +574,7 @@ def leg(rt, reader, io, start_hint, target, radius, params, start_off, write, ta
         not_after = decision_deadline(obs.frame, MAX_DECISION_AGE_S)
         sent, out = send_push(rt, obs.frame, here, target, radius, angle, not_after, reader, params)
         lifted = getattr(out, "lifted_at", None)
-        write("push", push=push, sent=sent, reason=out.reason if out else None, cap=params.cap, taper=params.taper_u, walk_cap=params.walk_cap,
-              target=list(target),
+        write("push", push=push, sent=sent, reason=out.reason if out else None, target=list(target),
               final=list(out.final) if out and out.final else None, ticks=out.ticks if out else [],
               )
         if not sent or out is None:
@@ -700,19 +611,15 @@ def run(rt, options: dict) -> bool:
         legs = int(options.get("legs") or 1)
         radius = float(options.get("radius") or 1.0)
         start_off = float(options.get("start_off") or 0.0)
-        cap = float(options["cap"]) if options.get("cap") is not None else None
-        taper = float(options["taper"]) if options.get("taper") is not None else None
-        walk_cap = float(options.get("walk_cap") or WALK_CAP)
         tail_s = float(options.get("tail") or TAIL_S)
         params = replace(Params(), runon_u=float(options.get("runon") if options.get("runon") is not None
-                                                 else RUNON_U), cap=cap, taper_u=taper, walk_cap=walk_cap)
+                                                 else RUNON_U))
     except (TypeError, ValueError, IndexError):
         rt.log("steer 的参数不对，没有执行。")
         return False
     if mode not in ("noise", "leg") or not 1 <= count <= NOISE_MAX or not 1 <= legs <= MAX_LEGS \
             or not 0.3 <= radius <= 3.0 or not 0 <= params.runon_u <= 3.0 or not -180 <= start_off <= 180 \
-            or (cap is not None and not 0.2 <= cap <= 2.0) or not 0.3 <= tail_s <= 3.0 \
-            or (taper is not None and not 1.0 <= taper <= 6.0) or not 0.15 <= walk_cap <= 0.45:
+            or not 0.3 <= tail_s <= 3.0:
         rt.log("steer 的参数不对，没有执行。")
         return False
     if source_for(rt.controller) is None:
