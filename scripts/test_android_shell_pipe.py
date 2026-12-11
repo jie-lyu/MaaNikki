@@ -7,6 +7,10 @@ python/python.exe -B scripts/test_android_shell_pipe.py.
 - one command's output is never attributed to another: a random end marker per command, an answer out of step or
   late is a failed read and the pipe is reopened (once; then off with one logged line, post_shell again);
 - the pipe is closed on every exit path and the close is read back;
+- the narrowed focus reading (FOCUS_READING_DISPLAYS, the same switch): only the dump's scope differs; the parsers
+  read only mCurrentFocus lines, so a full dump and its grep give the same verdict (one display, two displays, no
+  line, another window); run by a POSIX sh with a stand-in dumpsys, both readings give the same status and parse, and
+  a missing line fails the read and counts toward "device unreachable" exactly as before;
 - AndroidTarget._shell: the switch off (default) never builds a pipe; on, the read goes through it; a pipe that is
   off falls back to post_shell; failed reads count toward "device unreachable" exactly as post_shell's do.
 The fake shell child prints ASCII only.
@@ -140,6 +144,107 @@ class RealShTests(unittest.TestCase):
         self.assertEqual(run("echo '# not a comment end'  # a trailing comment"), "# not a comment end\n")
         self.assertEqual(len([run(f"echo {i}") for i in range(50)]), 50)
         self.assertEqual(run("echo last"), "last\n")
+
+
+GAME_LINE = "  mCurrentFocus=Window{fe7cc5b u0 com.papegames.infinitynikki/com.epicgames.unreal.GameActivity}"
+OTHER_LINE = "  mCurrentFocus=Window{1 u0 com.bluestacks.launcher/com.android.launcher3.Launcher}"
+CASES = {"game": [GAME_LINE], "two_displays_game": [GAME_LINE, GAME_LINE], "two_displays_mixed": [GAME_LINE, OTHER_LINE],
+         "other_window": [OTHER_LINE], "no_line": [], "null_focus": ["  mCurrentFocus=null"]}
+
+
+def displays_section(lines):
+    body = []
+    for index, line in enumerate(lines or [None]):
+        body += [f"  Display: mDisplayId={index} rootTasks=1", "    mFocusedApp=ActivityRecord{2 u0 x/y t1}"]
+        if line is not None:
+            body.append(line)
+    return "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n" + "\n".join(body) + "\n"
+
+
+def full_dump(lines):
+    return ("WINDOW MANAGER POLICY STATE (dumpsys window policy)\n    mTopFullscreenOpaqueWindowState=Window{x}\n"
+            + displays_section(lines)
+            + "WINDOW MANAGER WINDOWS (dumpsys window windows)\n  Window #0 Window{fe7cc5b u0 "
+              "com.papegames.infinitynikki/com.epicgames.unreal.GameActivity}:\n    mHasSurface=true\n")
+
+
+class FocusDisplaysTests(unittest.TestCase):
+    def test_only_the_scope_differs_and_the_text_is_fixed(self):
+        from android.target import FOCUS_READING, FOCUS_READING_DISPLAYS, focus_reading
+        self.assertEqual(FOCUS_READING_DISPLAYS, FOCUS_READING.replace("dumpsys window |", "dumpsys window displays |"))
+        self.assertTrue(FOCUS_READING_DISPLAYS.startswith("dumpsys window displays | grep mCurrentFocus || exit $?; "))
+        with patch.dict(os.environ, {sp.SHELL_PIPE_ENV: "0"}):
+            self.assertIs(focus_reading(), FOCUS_READING)
+        with patch.dict(os.environ, {sp.SHELL_PIPE_ENV: "1"}):
+            self.assertIs(focus_reading(), FOCUS_READING_DISPLAYS)
+
+    def test_parser_reads_only_the_focus_lines(self):
+        from android.target import focused_package
+        for name, lines in CASES.items():
+            with self.subTest(name):
+                grep = lambda text: "".join(f"{l}\n" for l in text.splitlines() if "mCurrentFocus" in l)  # noqa: E731
+                verdicts = {focused_package(full_dump(lines)), focused_package(grep(full_dump(lines))),
+                            focused_package(displays_section(lines)), focused_package(grep(displays_section(lines)))}
+                self.assertEqual(len(verdicts), 1)
+                expected = ("com.papegames.infinitynikki" if name in ("game", "two_displays_game") else
+                            "com.bluestacks.launcher" if name == "other_window" else None)
+                self.assertEqual(verdicts.pop(), expected)
+
+
+@unittest.skipUnless(shutil.which("sh") and os.name == "posix", "needs a POSIX sh")
+class FocusDisplaysShellTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "bin").mkdir()
+
+    def stub(self, name, body):
+        path = self.tmp / "bin" / name
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+
+    def run_reading(self, command, lines):
+        (self.tmp / "full.txt").write_text(full_dump(lines), encoding="utf-8", newline="\n")
+        (self.tmp / "displays.txt").write_text(displays_section(lines), encoding="utf-8", newline="\n")
+        self.stub("dumpsys", f'if [ "$2" = displays ]; then cat "{self.tmp}/displays.txt"; '
+                             f'else cat "{self.tmp}/full.txt"; fi')
+        self.stub("pidof", "exit 1")
+        env = {"PATH": f"{self.tmp / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin", "LC_ALL": "C"}
+        done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=env, timeout=30)
+        return done.returncode, done.stdout
+
+    def test_same_status_and_parse(self):
+        from android.target import FOCUS_READING, FOCUS_READING_DISPLAYS, focused_package, game_instance
+        for name, lines in CASES.items():
+            with self.subTest(name):
+                old, new = self.run_reading(FOCUS_READING, lines), self.run_reading(FOCUS_READING_DISPLAYS, lines)
+                self.assertEqual(old, new)
+                self.assertEqual((old[0] == 0), name != "no_line")
+                self.assertEqual(focused_package(old[1]), focused_package(new[1]))
+                self.assertEqual(game_instance(old[1]), game_instance(new[1]))
+
+    def test_no_line_counts_toward_unreachable_as_before(self):
+        from android import device
+        from android.device import DeviceUnreachable
+        from android.target import AndroidTarget
+        from test_android_backend import INFO
+        test = self
+
+        class Controller:
+            info = INFO
+
+            def post_shell(self, command, timeout):
+                status, output = test.run_reading(command, [])
+                return SimpleNamespace(wait=lambda: SimpleNamespace(succeeded=status == 0, get=lambda: output))
+        for switch in ("0", "1"):
+            with self.subTest(switch=switch), patch.dict(os.environ, {sp.SHELL_PIPE_ENV: switch}), \
+                    patch.object(sp, "pipe_for", return_value=None), \
+                    patch.object(device, "_DEVICE_INPUT", device.DeviceInputState(self.tmp / f"state{switch}")), \
+                    patch("android.target.user_stop", return_value=False):
+                target = AndroidTarget(INFO, Controller())
+                self.assertFalse(target.foreground())  # the reading and its re-read: two failed calls
+                with self.assertRaises(DeviceUnreachable):
+                    target.foreground()
 
 
 class TargetShellTests(unittest.TestCase):

@@ -190,10 +190,15 @@ _PIPES: dict = {}
 _PIPES_LOCK = threading.Lock()
 
 
+def switched_on() -> bool:
+    """The dev switch (off unless SHELL_PIPE_ENV is exactly "1")."""
+    return os.environ.get(SHELL_PIPE_ENV, "").strip() == "1"
+
+
 def pipe_for(controller):
     """The process's shell pipe for ``controller``'s device, or None when the switch is off (the default) or the
     controller is not an ADB one."""
-    if os.environ.get(SHELL_PIPE_ENV, "").strip() != "1":
+    if not switched_on():
         return None
     try:
         info = controller.info

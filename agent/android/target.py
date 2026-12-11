@@ -52,6 +52,22 @@ def focused_package(output: str | None) -> str | None:
 FOCUS_READING = (f"dumpsys window | grep mCurrentFocus || exit $?; "
                  f"p=$(pidof {GAME_PACKAGE}); echo \"__pidof=$?:$p\"; "
                  f"for i in $p; do echo \"__stat=$i:$(cat /proc/$i/stat)\"; done")
+# The same reading with only the window manager's display section dumped (`dumpsys window displays`), under the shell
+# pipe's dev switch (android.shell_pipe, off by default; the orchestrator, 2026-12-11): the parsers only ever see grep's
+# mCurrentFocus lines, the full dump contains the display section, and on BlueStacks Air (Android 13, 2026-12-11) the
+# full dump's mCurrentFocus lines were exactly the display section's. Fixed text, the same `|| exit $?`: no line is a
+# failed read as before. 9.7 ms on the device instead of 12.2 (30 runs, medians).
+FOCUS_READING_DISPLAYS = (f"dumpsys window displays | grep mCurrentFocus || exit $?; "
+                          f"p=$(pidof {GAME_PACKAGE}); echo \"__pidof=$?:$p\"; "
+                          f"for i in $p; do echo \"__stat=$i:$(cat /proc/$i/stat)\"; done")
+
+
+def focus_reading() -> str:
+    """FOCUS_READING, or FOCUS_READING_DISPLAYS when the shell pipe's dev switch is on."""
+    from android.shell_pipe import switched_on
+    return FOCUS_READING_DISPLAYS if switched_on() else FOCUS_READING
+
+
 STAT_START_TIME = 20  # field 22 of /proc/<pid>/stat, counted from the field after the name's closing ")" (field 3)
 
 
@@ -422,7 +438,7 @@ class AndroidTarget:
             # Only the process that owns Android input reads focus: a reading elsewhere would advance an epoch
             # that the owner never sees. Raises UnsupportedInput when another agent owns it.
             state.claim()
-            output = self._shell(FOCUS_READING)
+            output = self._shell(focus_reading())
             # Not after the user's stop: the framework's stop fails controller reads itself (_shell), so a re-read
             # would only fail too and count as one in the performance log (the 19:04 client run's 奇迹之旅); the
             # failed reading is then a loss as before, the stricter side.
@@ -435,7 +451,7 @@ class AndroidTarget:
                 # only the account epoch is kept. Anything else is the old path: the failed reading is a loss, and
                 # the re-read is then taken as an ordinary reading.
                 count("focus.reread")
-                again = self._shell(FOCUS_READING)
+                again = self._shell(focus_reading())
                 if (again is not None and focused_package(again) == GAME_PACKAGE
                         and state.game_instance and game_instance(again) == state.game_instance):
                     count("focus.reread_confirmed")
