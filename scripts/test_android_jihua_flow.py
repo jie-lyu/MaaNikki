@@ -29,13 +29,22 @@ NPC = frame("hud", HUD_ROWS + [("对话", [850, 340, 60, 29], [])])
 
 
 class Device:
-    """Scripted frames: each screen_now takes the next (the last repeats); every push is logged with its frame."""
+    """Scripted frames: each screen_now takes the next (the last repeats); every push is logged with its frame. The
+    clock (time.monotonic while patched) is the device's own: each frame advances it by FRAME_S, so every wait in
+    the code under test is counted in frames, never in the host's real time (a Windows runner importing android.move
+    on the first prompt read used up a real 50 ms deadline before the second frame, 2026-12-11)."""
+
+    FRAME_S = .01
 
     def __init__(self, frames, after_push=None):
         self.frames, self.after_push, self.pushes, self.taps = list(frames), after_push or {}, [], []
-        self.stopped, self.TOUCH_KEY_ATTEMPTS, self.logs = False, 3, []
+        self.stopped, self.TOUCH_KEY_ATTEMPTS, self.logs, self.now = False, 3, [], 0.0
+
+    def clock(self):
+        return self.now
 
     def screen_now(self, _rt):
+        self.now += self.FRAME_S
         f = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
         return SimpleNamespace(kind=f.kind, title=f.title), f, f
 
@@ -59,7 +68,8 @@ class Device:
 
 
 def patched(device):
-    stack = [mock.patch.object(pages, "screen_now", device.screen_now),
+    stack = [mock.patch("time.monotonic", device.clock),
+             mock.patch.object(pages, "screen_now", device.screen_now),
              mock.patch.object(realm, "frame_rows", lambda r: r.rows),
              mock.patch.object(pages, "nothing_recognised", lambda s, r: False),
              mock.patch.object(pages, "fading", lambda s, r: False),
