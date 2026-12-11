@@ -1659,11 +1659,17 @@ class Teleport:
         word or an overlay glyph) on a frame with nothing recognised. Returns that HUD Look; None when stopped."""
         start, unknown_since = time.monotonic(), None
         self._transition = self._notice = None
+        # dark frames waited on only after 传送 and only until the world first shows (the first HUD frame): the map,
+        # the panel's cross-fade and the loading screen come before the fade; any other lit frame is judged as before
+        fading = destination is not None
         while not self.rt.stopped:
             look = self.capture()
             if look is None:
                 return None
             elapsed = time.monotonic() - start
+            dark = fading and look.state == "other" and dark_frame(look.frame)
+            if look.state == "hud":
+                fading = False
             if look.state != "hud":
                 self._transition = None  # a transition row ends on any other frame
             if look.state in ("other", "transition") and self.arrival_notice(look, what):
@@ -1680,6 +1686,8 @@ class Teleport:
             elif look.state == "other" and destination is not None and elapsed <= MAP_LINGER \
                     and fading_panel(look.recognize, destination):
                 pass  # 3.0's cross-fade from the map into the destination: waited through, nothing decided on it
+            elif dark:
+                pass  # 3.0's fade from the loading screen into the world (DARK_MEAN): waited, up to ``seconds``
             elif look.state == "transition":
                 kind = transition_text(look.recognize)
                 if kind == "prompt":
@@ -1911,6 +1919,24 @@ def banner_row(box) -> bool:
     return x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1 and abs(x + w / 2 - 640) <= 40
 
 
+
+
+# 3.0's fade from the loading screen into the world (12-11 16:48, the arrival on 星梦群屿·主岛 after the day's first bell,
+# risk 549): a frame almost black (gray mean 11.3, 99th percentile 16; the HUD 167) on which OCR read one stray
+# character, so map_state called it "other" and the arrival stopped on first sight. Such a frame shows nothing that
+# could be read or tapped: waited through like a loading frame, inside the arrival's own bound, nothing sent, only after
+# 传送 and only until the world first shows (the orchestrator 12-11 16:5x; Teleport.await_hud).
+DARK_MEAN = 20  # below (strictly)
+DARK_P99 = 40  # below (strictly): any bright UI (a dialog, a banner, the HUD's icons) lies above
+
+
+def dark_frame(frame) -> bool:
+    """``frame`` (BGR or gray image) is almost black: gray mean under DARK_MEAN and its 99th percentile under DARK_P99
+    (a dialog, a banner or the HUD's own bright icons over it are above). False for anything not an image."""
+    if not isinstance(frame, np.ndarray) or frame.size == 0:
+        return False
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+    return float(gray.mean()) < DARK_MEAN and float(np.percentile(gray, 99)) < DARK_P99
 
 
 def loading_screen(rows) -> bool:

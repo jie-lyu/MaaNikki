@@ -606,6 +606,10 @@ class Game:
             if "titled" in where:  # 12-10: the page title 地图 still read over the fading panel
                 return Screen("page", {"back": BACK}, title=teleport.MAP_TITLE), frame, fading
             return Screen("unknown", reason=""), frame, fading
+        if where == "dark":  # 3.0's fade into the world (12-11 16:48): almost black, one stray character read
+            return Screen("unknown", reason=""), frame, \
+                lambda node, override=None: rows(("金", [0, 0, 1280, 720])) if node == move.SCREEN_TEXT else \
+                hit([30, 18, 54, 54]) if node == actions.HUD_DUCK else MISS  # something faint recognised: "other"
         if where == "other":
             return Screen("unknown", reason="画面上有弹窗"), frame, \
                 lambda node, override=None: hit([900, 100, 40, 40]) if node == actions.MODAL_CLOSE else MISS
@@ -1421,6 +1425,54 @@ class TeleportFlowTests(unittest.TestCase):
         self.assertTrue(error.frames)
         self.assertEqual(game.taps[-1], "teleport")
         self.assertEqual(game.taps.count("teleport"), 1)
+
+    def test_the_fade_into_the_world_is_waited_on_after_teleport_only_until_the_world_shows(self):
+        # Risk 549 (12-11 16:48, the orchestrator 16:5x): an almost black frame after 传送 is a loading frame
+        def dark(frame):
+            return getattr(frame, "where", None) == "dark"
+        with patch.object(teleport, "dark_frame", side_effect=dark):
+            game = Game(after_teleport=["loading", "dark", "dark", "hud"])
+            result, _rt, error = transport(game)
+            self.assertIsNone(error)
+            self.assertEqual(result, (MAIN["x"], MAIN["y"]))
+            self.assertEqual(game.taps.count("teleport"), 1)
+            # once the world showed (a HUD the walker waits through), a dark frame is judged as before: a stop
+            game = Game(after_teleport=["loading", "transition", "dark", "hud"])
+            _result, _rt, error = transport(game)
+            self.assertIsInstance(error, Stop)
+            self.assertEqual(error.frames[0].where, "dark")
+            # a lit frame of anything else still stops on first sight
+            game = Game(after_teleport=["loading", "dark", "other", "hud"])
+            _result, _rt, error = transport(game)
+            self.assertEqual(error.frames[0].where, "other")
+            # never longer than the arrival's own bound; 传送 sent once
+            game = Game(after_teleport=["dark"] * 4000)
+            _result, _rt, error = transport(game)
+            self.assertIn(f"{teleport.ARRIVE_WAIT} 秒内没有回到干净的大世界", str(error))
+            self.assertEqual(game.taps.count("teleport"), 1)
+            # not without a 传送 (the wait after the bell: no destination)
+            game = Game()
+            game.queue = ["dark", "hud"]
+            rt = scripted_rt(game)
+            with patched(game):
+                with self.assertRaises(Stop) as stopped:
+                    teleporter(rt).await_hud("按铃之后", 30)
+            self.assertEqual(stopped.exception.frames[0].where, "dark")
+
+    def test_a_dark_frame_is_almost_black_everywhere(self):
+        fade = np.full((720, 1280, 3), 11, np.uint8)
+        fade[::7, ::5] = 16
+        self.assertTrue(teleport.dark_frame(fade))
+        self.assertTrue(teleport.dark_frame(np.full((720, 1280), 19, np.uint8)))
+        self.assertFalse(teleport.dark_frame(np.full((720, 1280), 20, np.uint8)))  # the mean bound (strict)
+        lit = np.full((720, 1280), 8, np.uint8)
+        lit[600:640, 0:360] = 40  # 1.6 % of the frame at 40: the 99th percentile reaches it
+        self.assertFalse(teleport.dark_frame(lit))  # the percentile bound (strict)
+        dialog = np.full((720, 1280, 3), 6, np.uint8)
+        dialog[300:420, 440:840] = 230  # a dialog's panel (5 % of the frame) over the dark scene
+        self.assertFalse(teleport.dark_frame(dialog))
+        self.assertFalse(teleport.dark_frame(None))
+        self.assertFalse(teleport.dark_frame(SimpleNamespace(where="dark")))
 
     def test_the_teleport_records_the_region_it_left_and_the_arrival_confirms_the_linkage(self):
         # The same-run linkage: note_teleport gets the card's region from before any switch, once 传送 went out.
