@@ -291,13 +291,26 @@ def methods_in_log(log_text: str) -> dict:
             "lines": [line[line.find("]", line.find("][", 60)) + 1:][:200] for line in lines][-8:]}
 
 
-def agent_environment(controller: dict, data_root: Path, dev_entry: str | None = None) -> dict:
-    """The agent's environment; DEV_ENTRIES_ENV names ``dev_entry`` only (an inherited value is never passed on)."""
-    env = {key: value for key, value in os.environ.items() if key.upper() not in ("PI_CONTROLLER", DEV_ENTRIES_ENV)}
+# The speed track's dev switches (lead 77; agent/android/fast_frames.py, shell_pipe.py), off unless named on the
+# command line (an inherited value is never passed on).
+FAST_FRAMES_ENV = "MAANIKKI_ANDROID_FAST_FRAMES"
+SHELL_PIPE_ENV = "MAANIKKI_ANDROID_SHELL_PIPE"
+
+
+def agent_environment(controller: dict, data_root: Path, dev_entry: str | None = None, *, fast_frames=None,
+                      shell_pipe=False) -> dict:
+    """The agent's environment; DEV_ENTRIES_ENV names ``dev_entry`` only (an inherited value is never passed on);
+    the speed switches only as given (``fast_frames``: "1" for the default APK path, or a path)."""
+    dropped = ("PI_CONTROLLER", DEV_ENTRIES_ENV, FAST_FRAMES_ENV, SHELL_PIPE_ENV)
+    env = {key: value for key, value in os.environ.items() if key.upper() not in dropped}
     env.update({"PI_CONTROLLER": json.dumps(controller, ensure_ascii=False),
                 "MAANIKKI_DATA_DIR": str(data_root), "PYTHONUTF8": "1"})
     if dev_entry is not None:
         env[DEV_ENTRIES_ENV] = dev_entry
+    if fast_frames:
+        env[FAST_FRAMES_ENV] = str(fast_frames)
+    if shell_pipe:
+        env[SHELL_PIPE_ENV] = "1"
     return env
 
 
@@ -400,7 +413,8 @@ def _run(args) -> int:
         raise RunnerError("agent 客户端无法绑定资源")
     agent_log = open(log_dir / "agent.log", "w", encoding="utf-8")
     child = subprocess.Popen([sys.executable, str(ROOT / "agent" / "main.py"), client.identifier], cwd=str(ROOT),
-                             env=agent_environment(controller_def, data_root, dev_entry), stdout=agent_log,
+                             env=agent_environment(controller_def, data_root, dev_entry, fast_frames=args.fast_frames,
+                                                 shell_pipe=args.shell_pipe), stdout=agent_log,
                              stderr=subprocess.STDOUT)
     tasker = None
     # From the first SIGINT or SIGTERM on, further ones are deferred (SignalDeferral): the stop handshake, which may wait
@@ -830,6 +844,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=600, help="seconds the task may run")
     p.add_argument("--clear-unconfirmed", metavar="FINGERPRINT", default=None,
                    help="after a person decided, clear the left-over touch marker with this fingerprint")
+    p.add_argument("--fast-frames", nargs="?", const="1", default=None, metavar="APK",
+                   help="dev: looks take DroidCast_raw frames (agent/android/fast_frames.py; the pinned APK, default "
+                        "under .build/fast-frames/)")
+    p.add_argument("--shell-pipe", action="store_true",
+                   help="dev: device reads on one long-lived adb shell (agent/android/shell_pipe.py)")
     p.set_defaults(func=run)
     sub.add_parser("tasks", help="the public entries the Android interface offers").set_defaults(func=list_tasks)
     return parser

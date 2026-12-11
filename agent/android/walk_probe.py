@@ -372,6 +372,9 @@ class CameraIo(DiagnosticIo):
 
 def run(rt, options: dict) -> bool:
     """The walk; True when the target was reached. Android only (refused before anything else elsewhere)."""
+    if "look_bench" in options or "look_pairs" in options:  # the speed track's capture-only bench: no input at all
+        from android import look_bench
+        return look_bench.run(rt, options)
     from android.paths import android_output_dir
     from android.minimap import MinimapReader
     from android.move import Goal, Walker

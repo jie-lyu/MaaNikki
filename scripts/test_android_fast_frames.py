@@ -11,6 +11,8 @@ python/python.exe -B scripts/test_android_fast_frames.py.
   frame replaces only the screencap (focus and touch reads kept), its clock is the request's dispatch, a declined grab
   falls back to the controller and hands it to reference(); a tap, a gesture and a text input refuse a fast frame as
   their source.
+- the runner's dev switches (--fast-frames, --shell-pipe) reach the agent's environment only when given, never
+  inherited; the look bench refuses bad parameters before anything.
 Synthetic frames only; prints ASCII only.
 """
 from __future__ import annotations
@@ -502,6 +504,39 @@ class RuntimeCaptureTests(FreshAndroidState):
         controller_frame, frames, clocks, screencaps, *_ = self.capture_twice(None)
         self.assertEqual(len(screencaps), 2)
         self.assertIs(frames[1], controller_frame)
+
+
+
+class SwitchTests(unittest.TestCase):
+    def test_runner_switches_only_when_given(self):
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import runner
+        controller = {"name": "nikki_android", "type": "Adb"}
+        inherited = {runner.FAST_FRAMES_ENV: "1", runner.SHELL_PIPE_ENV: "1"}
+        with patch.dict(os.environ, inherited):
+            env = runner.agent_environment(controller, Path("/tmp/d"))
+            self.assertNotIn(runner.FAST_FRAMES_ENV, env)
+            self.assertNotIn(runner.SHELL_PIPE_ENV, env)
+            env = runner.agent_environment(controller, Path("/tmp/d"), fast_frames="1", shell_pipe=True)
+        self.assertEqual((env[runner.FAST_FRAMES_ENV], env[runner.SHELL_PIPE_ENV]), ("1", "1"))
+        self.assertEqual(runner.FAST_FRAMES_ENV, ff.FAST_FRAMES_ENV)
+        from android import shell_pipe
+        self.assertEqual(runner.SHELL_PIPE_ENV, shell_pipe.SHELL_PIPE_ENV)
+        args = runner.build_parser().parse_args(["run", "X", "--purpose", "p"])
+        self.assertEqual((args.fast_frames, args.shell_pipe), (None, False))
+        args = runner.build_parser().parse_args(["run", "X", "--purpose", "p", "--fast-frames", "--shell-pipe"])
+        self.assertEqual((args.fast_frames, args.shell_pipe), ("1", True))
+
+    def test_look_bench_refuses_bad_parameters(self):
+        from android import look_bench
+        logs = []
+        rt = SimpleNamespace(log=logs.append, capture=Mock(), look_frame=Mock(), stopped=False)
+        for options in ({"look_bench": 0}, {"look_bench": 500}, {"look_bench": 5, "look_pairs": 5},
+                        {"look_bench": 5, "look_path": "tap"}, {"look_bench": "x"}):
+            self.assertFalse(look_bench.run(rt, options))
+        rt.capture.assert_not_called()
+        rt.look_frame.assert_not_called()
+        self.assertEqual(len(logs), 5)
 
 
 if __name__ == "__main__":
