@@ -237,6 +237,11 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
         tick["fix_ms"] = round((io.now() - began) * 1000, 1)
         tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
         tick["yaw"] = None if fix.heading is None else round(fix.heading, 1)
+        # the fast fix's own numbers (12-11 21:23: untrusted on fast frames by route 2's point 38 while the controller
+        # frames' fixes there were trusted; an open item): score, method, trust, the matcher's candidate when kept
+        tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, bool(fix.reliable)
+        if getattr(fix, "candidate", None) is not None:
+            tick["candidate"] = [round(float(v), 2) for v in fix.candidate]
         if not fix.reliable:
             out.reason = "lost"
             return _end(out, tick)

@@ -104,6 +104,18 @@ MIN_STEP_S = 0.4
 # judged on the first frame, an intermediate point looked unreached and drew a second push in the simulator). Closer
 # than STEER_MIN_U one blind step is as good (lead 81's short legs), so the step walker keeps those.
 STEER_MIN_U = 3.0
+# A push that ended for anything but these (the fast channel's fix untrusted, a failed fetch, no yaw, the HUD or the
+# screen gone, an old frame, a stall inside the push, ...) hands the rest of the way to that point back to the step
+# walker (Walker._unsteered): on 12-11 21:23 by route 2's point 38 the fast frames' fix was untrusted on the first tick
+# of 13 pushes in a row (the controller frames' stayed trusted), each lifted after 0.18 s, and the walker stopped as
+# blocked (lead 82).
+STEER_KEEP_REASONS = ("arrived", "passed", "time", "not_converging")
+# STEER_APPROACH (the orchestrator 12-11 21:3x): the chain stops one waypoint earlier before any jump, float or edge
+# hop approach: the leg to the waypoint before a jump or edge-hop point, and to the waypoint before a take-off point,
+# are the step walker's too. 12-11 21:14 (route 2 with the chain): the steered push to point 29 (before take-off point
+# 30, float 31) ran on to 0.5 u past it (877.38, 1010.27), the step walker then needed two steps for the 6.93 u to 30,
+# the second (0.5 s) ran on 0.8 u past 30 towards 31 and the float rules refused the 2.47 u segment; the step walker
+# alone reached 29 from short of it, 0.67 u away (876.23, 1009.77, 21:17), and 30 in one step.
 STEER_MAX_S = 4.0  # android.steer.PUSH_MAX_S (the orchestrator's bound for one steered push)
 REACH_U = SPEED_U_S * (MAX_STEP_S - DEAD_S)  # the farthest one step goes (6.2 u)
 # After the lift the minimap is still catching up: settled 0.6-0.9 s after it (m2-settle). A frame captured right
@@ -823,6 +835,7 @@ class Walker:
         self._edge_hops = {}  # goal index -> edge hop steps sent towards it (EDGE_HOPS)
         self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
         self._goal = None  # the goal index walked to (WalkResult.goal)
+        self._unsteered = set()  # goal indices whose steered push ended outside STEER_KEEP_REASONS (dev chain only)
         self._flight = None  # the float in the air: WalkResult.flight when its landing is not recognised
         self._air = None  # the landing loop's frames in the air {"frames", "last_s"} (float_class)
         self.float_classes = []  # one entry per landed float of this walker (float_class)
@@ -1091,6 +1104,8 @@ class Walker:
                     record.update(seconds=round(seconds, 3), expected=round(expected_distance(seconds), 2),
                                   steered={key: pushed[key] for key in ("reason", "held_s", "final", "clean",
                                                                          "ticks", "rate")})
+                    if pushed["reason"] not in STEER_KEEP_REASONS:  # the rest of the way: the step walker's
+                        self._unsteered.add(index)
             except DecisionExpired:
                 stale = self._stale(stale, self.clock() - obs.at, obs)
                 obs, fix = self._refix(self._look(), fix)
@@ -1422,10 +1437,14 @@ class Walker:
                 or floating:
             return None
         goal = goals[index]
-        if index == len(goals) - 1 or goal.jump or goal.action or goal.edge_hop_u > 0 or remaining < STEER_MIN_U:
+        if index == len(goals) - 1 or goal.jump or goal.action or goal.edge_hop_u > 0 or remaining < STEER_MIN_U \
+                or index in self._unsteered:
             return None
         following = goals[index + 1]
-        if following.jump and following.jump_mode == "float":  # a take-off point: the step walker's approach
+        # a take-off point (the next point is a float), and the waypoint the step walker's approach to a jump, a
+        # take-off or an edge hop starts from, are reached as the step walker reaches them (STEER_APPROACH)
+        if following.jump or following.edge_hop_u > 0 or (index + 2 < len(goals) and goals[index + 2].jump
+                                                           and goals[index + 2].jump_mode == "float"):
             return None
         return steer
 

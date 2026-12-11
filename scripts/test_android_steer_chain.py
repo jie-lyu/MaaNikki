@@ -59,7 +59,10 @@ class SteerIo(tm.FakeIo):
         distance = math.dist((x, y), target)
         travel = max(0.0, distance - radius - RUNON_U)
         held = min(max_s, move.DEAD_S + travel / move.SPEED_U_S)
-        moved = 0.0 if self.world.blocked else min(distance, move.expected_distance(held) + RUNON_U) + self.jump_u
+        result = dict(result)
+        share = result.pop("travel", 1.0)  # the share of the way a push that ended early went
+        moved = 0.0 if self.world.blocked else \
+            share * min(distance, move.expected_distance(held) + RUNON_U) + self.jump_u
         heading = math.atan2(target[0] - x, -(target[1] - y))
         self.world.position = (x + moved * math.sin(heading), y - moved * math.cos(heading))
         # the minimap's lag after a lift is a time, not a share of the push (m2-settle: 0.95 u median, 2.8 u max short
@@ -173,8 +176,23 @@ class Chain(unittest.TestCase):
         walk, io = walker(world, results=[{"reason": "blocked"}] * 10)
         result = walk.walk(corner(), (0, 0), 120)
         self.assertEqual(result.outcome, "blocked")
-        self.assertEqual(len(io.steps), 0)
-        self.assertEqual(len(io.pushes), move.STALL_STEPS)
+        self.assertEqual(len(io.pushes), 1)  # a push stalled inside: that point is the step walker's (STEER_KEEP_REASONS)
+        self.assertEqual(len(io.steps), move.STALL_STEPS - 1)
+
+    def test_a_push_ended_by_the_channel_hands_that_point_to_the_step_walker(self):
+        # 12-11 21:23, route 2's point 38: the fast fix untrusted on every push's first tick
+        walk, io = walker(tm.World((0, 0), yaw=30.0), results=[{"reason": "lost", "travel": 0.05}])
+        self.assertTrue(walk.walk(corner(), (0, 0), 120).ok)
+        records = steps_of(io)
+        self.assertEqual(records[0]["steered"]["reason"], "lost")
+        after = [r for r in records[1:] if r["goal"] == 0]
+        self.assertTrue(after and all("steered" not in r for r in after))  # the rest to point 0: blind steps
+        self.assertIn((12, -15), [push["target"] for push in io.pushes])  # the next point is steered again
+        for reason in move.STEER_KEEP_REASONS:
+            with self.subTest(reason=reason):
+                walk, io = walker(tm.World((0, 0), yaw=30.0), results=[{"reason": reason}])
+                walk.walk(corner(), (0, 0), 120)
+                self.assertNotIn(0, walk._unsteered)
 
     def test_the_push_never_outlasts_the_deadline(self):
         walk, io = walker(tm.World((0, 0), yaw=30.0))
@@ -190,7 +208,8 @@ class TakeOff(unittest.TestCase):
 
     @staticmethod
     def route():
-        return [move.Goal(0, -12, 0.95), move.Goal(0, -16, 0.95), move.Goal(0, -25, 1.25, jump=True, jump_mode="float")]
+        return [move.Goal(0, -12, 0.95), move.Goal(0, -24, 0.95), move.Goal(0, -28, 0.95),
+                move.Goal(0, -37, 1.25, jump=True, jump_mode="float")]
 
     def setUp(self):
         bound = patch.object(move, "FLOAT_MAX_HOLD_S", 3.2)
@@ -201,7 +220,7 @@ class TakeOff(unittest.TestCase):
         walk, io = walker(tm.World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
         walk.walk(self.route(), (0, 0), 120)
         targets = {push["target"] for push in io.pushes}
-        self.assertEqual(targets, {(0, -12)})
+        self.assertEqual(targets, {(0, -12)})  # neither the approach's first leg (to -24) nor the take-off leg
         self.assertEqual(len(io.floats), 1)
         self.assertGreater(io.floats[0]["frame"].number, io.pushes[-1]["frame"].number)
         # between the last push and the float: at least one controller look and the walker's own step(s) or checks
@@ -270,11 +289,27 @@ class Steerable(unittest.TestCase):
         self.assertIsNone(self.call(remaining=move.STEER_MIN_U - 0.01))
         self.assertIsNotNone(self.call(remaining=move.STEER_MIN_U))
 
+    def test_a_point_handed_back(self):
+        walk = bare_walker()
+        walk._unsteered.add(0)
+        self.assertIsNone(walk._steerable(self.GOALS, 0, 10.0, None, None, False, False, None, False))
+        self.assertIsNotNone(walk._steerable(self.GOALS, 1, 10.0, None, None, False, False, None, False))
+
+    def test_the_waypoint_an_approach_starts_from(self):
+        # STEER_APPROACH: before a single-jump point, an edge-hop point, and two before a float point
+        cases = {"single": [Goal(0, -10), Goal(0, -20, jump=True, jump_mode="single"), Goal(0, -30)],
+                 "edge hop": [Goal(0, -10), Goal(0, -20, edge_hop_u=3.0, edge_hop_steps=1), Goal(0, -30)],
+                 "float": [Goal(0, -10), Goal(0, -20), Goal(0, -30, 1.25, jump=True, jump_mode="float"), Goal(0, -40)]}
+        for name, goals in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(self.call(goals))
+        # three before a float point: steered
+        goals = [Goal(0, -10), Goal(0, -20), Goal(0, -30), Goal(0, -40, 1.25, jump=True, jump_mode="float")]
+        self.assertIsNotNone(self.call(goals))
+
     def test_a_take_off_point(self):
         goals = [Goal(0, -10), Goal(0, -20, 1.25, jump=True, jump_mode="float"), Goal(0, -30)]
         self.assertIsNone(self.call(goals))
-        goals[1] = Goal(0, -20, 1.25, jump=True, jump_mode="single")  # before a single hop: steered
-        self.assertIsNotNone(self.call(goals))
 
 
 MUTATIONS = {
@@ -291,9 +326,17 @@ MUTATIONS = {
     "jump point": ("or goal.jump or goal.action", "or goal.action", "Steerable", "test_a_jump_point"),
     "action": ("or goal.action or goal.edge_hop_u", "or goal.edge_hop_u", "Steerable", "test_a_point_with_an_action"),
     "edge hop point": ("or goal.edge_hop_u > 0 or remaining", "or remaining", "Steerable", "test_an_edge_hop_point"),
-    "near": (" or remaining < STEER_MIN_U:", ":", "Steerable", "test_close_to_the_point"),
-    "take-off": ('if following.jump and following.jump_mode == "float":', "if False:", "Steerable",
-                 "test_a_take_off_point"),
+    "near": ("goal.edge_hop_u > 0 or remaining < STEER_MIN_U \\", "goal.edge_hop_u > 0 \\", "Steerable",
+             "test_close_to_the_point"),
+    "approach jump": ("if following.jump or following.edge_hop_u > 0 or", "if following.edge_hop_u > 0 or",
+                      "Steerable", "test_a_take_off_point"),
+    "approach edge hop": ("or following.edge_hop_u > 0 or (index", "or (index", "Steerable",
+                          "test_the_waypoint_an_approach_starts_from"),
+    "approach float": ('or (index + 2 < len(goals) and goals[index + 2].jump\n', "or (False and goals[index + 2].jump\n",
+                       "Steerable", "test_the_waypoint_an_approach_starts_from"),
+    "handed back": (" \\\n                or index in self._unsteered:", ":", "Steerable", "test_a_point_handed_back"),
+    "hand back": ('if pushed["reason"] not in STEER_KEEP_REASONS:', "if False:", "Chain",
+                  "test_a_push_ended_by_the_channel_hands_that_point_to_the_step_walker"),
     "held seconds": ('seconds = pushed["held_s"] if pushed["held_s"] is not None else hold',
                      "seconds = seconds", "Chain", "test_the_gate_counts_the_hold_and_is_not_widened"),
     "settled": ("if pushed is not None and not self._settled(obs):", "if False:", "Chain",
