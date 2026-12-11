@@ -32,6 +32,7 @@ CENTRE, RING = (212, 572), 73
 class Fix:
     def __init__(self, x, y, heading, reliable=True):
         self.x, self.y, self.heading, self.reliable = x, y, heading, reliable
+        self.score, self.method = (0.75, "luma") if reliable else (0.3, "luma")  # minimap.Fix's (the tick log's)
 
 
 class Sim:
