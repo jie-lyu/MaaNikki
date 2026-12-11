@@ -188,6 +188,8 @@ AFTER_DISMISS_WAIT = 5
 # and, on the saved 每日灵感 frames of both tabs, >= 50 px below the description's last line, >= 240 px right of the
 # quote's author (whose length varies: 「——满载而归的搭配师」 ends at x ~555, too close to (600,705)) and >= 240 px
 # left of 立即前往.
+LAYER_REDECIDE = 2  # risk 712: a dismiss tap refused on a frame that is still the whole layer, decided again
+LAYER_AGAIN = 1.5  # risk 712: seconds after a dismiss tap before a reward layer seen again is the next tier's
 DISMISS_POINT = (800, 705)
 DISMISS_CLEAR = [690, 662, 220, 58]  # no text may be read here on either tap frame
 # Beneath the 「恭喜获得」 layer the page is blurred (Gaussian, sigma ~4) and dimmed: per channel ~0.33 x + 8-37 above
@@ -669,19 +671,28 @@ def dismiss_layer(rt, mode, expected):
                                   lambda screen, recognize: is_reward_layer(screen, recognize)
                                   and blank_at_dismiss(recognize), DISMISS_POINT,
                                   verify=lambda frame: layer_over_tab(frame, mode))
-    try:
-        # A layer frame over this tab with one of its two texts not read yet: read again (partial_layer).
-        return "tapped" if pages.until_settled(rt, tap, lambda s, f, r: partial_layer(s, f, r, mode),
-                                               AFTER_DISMISS_WAIT) else False
-    except pages.LayerMismatch as mismatch:
-        if rt.stopped:
-            return False
-        kind, view = classify(rt, mismatch.screen, mismatch.frame, mismatch.recognize)
-        if kind == "view" and expected(view):
-            return "gone"
-        if kind == "layer" and not layer_over_tab(mismatch.frame, mode):
-            raise Stop(f"「恭喜获得」奖励层下面认不出每日灵感的「{NAMES[mode]}」页签，没有点", [mismatch.frame]) from None
-        raise Stop("「恭喜获得」奖励层在点之前变了，但画面没有回到每日灵感", [mismatch.frame]) from None
+    for attempt in range(LAYER_REDECIDE + 1):
+        try:
+            # A layer frame over this tab with one of its two texts not read yet: read again (partial_layer).
+            return "tapped" if pages.until_settled(rt, tap, lambda s, f, r: partial_layer(s, f, r, mode),
+                                                   AFTER_DISMISS_WAIT) else False
+        except pages.LayerMismatch as mismatch:
+            if rt.stopped:
+                return False
+            kind, view = classify(rt, mismatch.screen, mismatch.frame, mismatch.recognize)
+            if kind == "view" and expected(view):
+                return "gone"
+            if kind == "layer" and not layer_over_tab(mismatch.frame, mode):
+                raise Stop(f"「恭喜获得」奖励层下面认不出每日灵感的「{NAMES[mode]}」页签，没有点", [mismatch.frame]) from None
+            if kind == "layer" and attempt < LAYER_REDECIDE \
+                    and pages._forbidden_near(mismatch.recognize, [*DISMISS_POINT, 1, 1]) is None:
+                # Risk 712: the refusing tap frame is still a whole reward layer over this tab (both texts, no
+                # dialog, no forbidden word at the point; e.g. the next tier's layer, or a reading that differed on
+                # one frame, 12-11 13:29:27): nothing was sent; decided again on two fresh frames.
+                rt.log(f"dismiss layer redecide {attempt + 1}: {mismatch}", detail=True)
+                continue
+            raise Stop("「恭喜获得」奖励层在点之前变了，但画面没有回到每日灵感", [mismatch.frame]) from None
+    return False
 
 
 def score_reads(recognize, mode) -> dict:
@@ -818,6 +829,9 @@ def claim(rt, mode, index, before, pending):
     deadline, settled_at, settled_frames, dismissed, frame, kind = marked + CLAIM_WAIT, None, 0, False, None, None
     settled_view = None  # the claimed reading the settled frames must all show
     tapped = False  # whether the one dismissal was a tap ("tapped") or the layer went before it ("gone")
+    # Risk 712: one tap may claim several tiers, each with its own reward layer, one after another: at most one
+    # dismiss tap per circle lit before the claim (the page's five at most).
+    layers, limit = 0, layer_limit(before)
     while not rt.stopped and time.monotonic() < deadline:
         requested = time.monotonic()
         kind, view, frame, screen, recognize = look(rt)
@@ -849,10 +863,10 @@ def claim(rt, mode, index, before, pending):
             if not layer_over_tab(frame, mode):  # every layer frame, before and after the one tap
                 raise Stop(f"领取{what}之后出现的「恭喜获得」奖励层下面认不出每日灵感的「{NAMES[mode]}」页签"
                            + ("" if tapped else "，没有点"), [frame])
-            if dismissed:
-                pass  # still the layer after the one tap: waited for until the deadline
+            if dismissed and not (tapped and layers < limit and time.monotonic() - marked >= LAYER_AGAIN):
+                pass  # still the layer after the tap (or after it went by itself): waited for until the deadline
             else:
-                dismissed = True
+                dismissed, layers = True, layers + 1
                 outcome = dismiss_layer(rt, mode, lambda view_: landed(view_, lit) or landed(view_, CLAIMED))
                 if not outcome:
                     return None
@@ -880,6 +894,12 @@ def claim(rt, mode, index, before, pending):
             "点了一次空白处仍然没有关闭" if tapped else "在点之前消失、又出现了，没有再点" if dismissed else "没有关闭"),
                    [frame])
     raise Stop(f"领取{what}之后没有看到它变成已领取", [frame])
+
+
+def layer_limit(before) -> int:
+    """Risk 712: the most dismiss taps one claim may send: one per circle lit before it (each claimed tier may bring
+    its own reward layer, one after another), at least one."""
+    return max(1, sum(look_ == LIT for look_ in before.circles))
 
 
 def left_page(rt, mode, title, seconds: float = pages.LEAVE_PAGE_WAIT, step: float = .3):

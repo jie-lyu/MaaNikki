@@ -981,6 +981,11 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim"])
         self.assertTrue(any("在点之前消失、又出现了" in text for text in rt.logs), rt.logs)
+        with patch.object(daily, "layer_limit", return_value=2):  # risk 712: only a tapped layer has a next one
+            game = Game(after_claim=[LAYER, PREVIEW_PAGE] + [LAYER] * 30)
+            result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim"])
 
     def test_a_layer_still_there_after_one_tap_stops(self):
         game = Game(after_claim=["layer"], dismiss_closes=False)
@@ -1096,11 +1101,88 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         text = (UNKNOWN, LAYER[1],
                 lambda node, override=None: rows(("——满载而归的搭配师", [700, 680, 200, 25]))
                 if node == actions.PAGE_TITLE else LAYER[2](node, override))
-        game = Game(after_claim=[text, text, text])
+        game = Game(after_claim=[text] * 30)
         result, rt = play(game)
         self.assertFalse(result)
         self.assertEqual(game.taps, ["calendar", f"card {daily.ZHAOXI}", "claim"])
         self.assertIs(saved(rt)[0], text[1])
+        # Risk 712: a refusing tap frame that is still the whole layer is decided again (nothing sent; at most
+        # LAYER_REDECIDE times); the page that follows the three text frames is the claim landed, no tap at the text.
+        game = Game(after_claim=[text, text, text])
+        result, rt = play(game)
+        self.assertNotIn("dismiss", game.taps)
+        self.assertTrue(result, rt.logs)
+
+    def test_a_tap_frame_that_differs_but_is_still_the_layer_is_decided_again(self):
+        """Risk 712 (12-11 13:29:27): the deciding frame the layer, the confirming frame the layer that refused (here
+        text at the point), then two clean layer frames: decided again and tapped once; the claim lands."""
+        text = (UNKNOWN, LAYER[1],
+                lambda node, override=None: rows(("——满载而归的搭配师", [700, 680, 200, 25]))
+                if node == actions.PAGE_TITLE else LAYER[2](node, override))
+        game = Game(after_claim=[LAYER, LAYER, text, "layer"])
+        result, rt = play(game)
+        self.assert_claimed(result, rt, game, ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss", "back", "back"])
+        details = [c.args[0] for c in rt.log.call_args_list if c.kwargs.get("detail")] if isinstance(rt.log, Mock) \
+            else []
+        self.assertTrue(any("dismiss layer redecide 1" in str(d) for d in details) or not isinstance(rt.log, Mock))
+        # More refusals than LAYER_REDECIDE: the stop as before, nothing tapped.
+        game = Game(after_claim=[LAYER, text, LAYER, text, LAYER, text] + ["layer"])
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertNotIn("dismiss", game.taps)
+        self.assertTrue(any("在点之前变了" in text_ for text_ in rt.logs), rt.logs)
+
+    def test_a_refusing_tap_frame_that_is_not_the_layer_stops_at_once(self):
+        game = Game(after_claim=[LAYER, LAYER, CALENDAR, "layer"])
+        result, rt = play(game)
+        self.assertFalse(result)
+        self.assertNotIn("dismiss", game.taps)
+        self.assertIs(saved(rt)[0], CALENDAR[1])
+        self.assertTrue(any("在点之前变了" in text for text in rt.logs), rt.logs)
+
+    def test_a_refusing_layer_frame_with_a_forbidden_word_at_the_point_stops(self):
+        bad = (UNKNOWN, LAYER[1],
+               lambda node, override=None: rows(("立即前往", [770, 690, 70, 25]))
+               if node in (actions.PAGE_TITLE, pages.FORBIDDEN) else LAYER[2](node, override))
+        game = Game(after_claim=[LAYER, LAYER, bad, "layer"])
+        with patch.object(daily, "daily_word_near", return_value=None):
+            result, rt = play(game)
+        self.assertFalse(result)
+        self.assertNotIn("dismiss", game.taps)
+        self.assertIs(saved(rt)[0], bad[1])
+
+    def test_the_next_tiers_layer_after_a_tap_is_dismissed_too(self):
+        """Risk 712: two tiers lit, one tap claims both, their layers one after another: one dismiss tap each (the
+        second only LAYER_AGAIN after the first), then the page; never more taps than tiers lit."""
+        class Tiers(Game):  # the next tier's layer shows once, after the first dismiss tap only
+            def click(self, name, target, source_frame, _not_after=None):
+                done = super().click(name, target, source_frame, _not_after)
+                if target == list(daily.DISMISS_POINT):
+                    self.after_dismiss = []
+                return done
+        with patch.object(daily, "layer_limit", return_value=2):
+            game = Tiers(after_claim=["layer"], after_dismiss=[LAYER] * 3)
+            result, rt = play(game)
+        self.assert_claimed(result, rt, game,
+                            ["calendar", f"card {daily.ZHAOXI}", "claim", "dismiss", "dismiss", "back", "back"])
+        with patch.object(daily, "layer_limit", return_value=2):
+            game = Game(after_claim=["layer"], dismiss_closes=False)
+            result, rt = play(game)
+        self.assertFalse(result)
+        self.assertEqual(game.taps.count("dismiss"), 2)
+        self.assertTrue(any("仍然没有关闭" in text for text in rt.logs), rt.logs)
+        # A layer seen again before LAYER_AGAIN has passed is the same layer closing: not tapped again.
+        with patch.object(daily, "layer_limit", return_value=2), patch.object(daily, "LAYER_AGAIN", 100):
+            game = Tiers(after_claim=["layer"], after_dismiss=[LAYER] * 3)
+            result, rt = play(game)
+        self.assertEqual(game.taps.count("dismiss"), 1)  # (the fixture's clock then ends the wait: not judged here)
+
+    def test_layer_limit(self):
+        L, C, N = daily.LIT, daily.CLAIMED, daily.LOCKED
+        self.assertEqual(daily.layer_limit(daily.View(daily.ZHAOXI, 100, (L, N, N, N, N))), 1)
+        self.assertEqual(daily.layer_limit(daily.View(daily.ZHAOXI, 200, (L, L, N, N, N))), 2)
+        self.assertEqual(daily.layer_limit(daily.View(daily.ZHAOXI, 500, (C, L, L, L, L))), 4)
+        self.assertEqual(daily.layer_limit(daily.View(daily.ZHAOXI, 0, (N, N, N, N, N))), 1)
 
     def test_a_view_that_never_agrees_with_its_score_is_not_acted_on(self):
         # The survey's frame: score 100 with every circle navy (mid-animation); it never settles here.
