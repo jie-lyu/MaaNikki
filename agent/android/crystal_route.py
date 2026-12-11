@@ -3,7 +3,8 @@ the orchestrator's decision 3 of 2026-12-10; the user's entry is 「星光结晶
 
 The run (Run.run): the game account told from the HUD (android.account.identify, nothing sent; an account that cannot be
 told stops here) -> the route choice of android.crystal_scan.Scan.choose(product=True): the 星海 card read (星之魄 3/3:
-"already collected", reported, nothing else done); the day's first bell press at 无界枢纽 when the card reads not rung
+"already collected", reported, nothing else done; from another region of an open-world map the map is switched to 星海
+first and, unless 3/3, the character teleported from that map straight to 无界枢纽: the travel, risk 549, Scan.starsea_map); the day's first bell press at 无界枢纽 when the card reads not rung
 (a teleport there first; the cinematic waited out; the card must then read rung); a teleport to 星梦群屿·主岛, the map
 at its smallest zoom, ONE further press there, the markers read on the map frames until they fade (no drag, except
 toward route points the view does not show), the card read again, the route chosen (crystal_markers) -> routes 2 and 3
@@ -61,7 +62,9 @@ DEV_ROUTES = (1, 2, 3, 5)  # 1: the orchestrator 12-10 13:3x (its ground float 3
 # The text for the user (the orchestrator's decision 5 of 2026-12-10; Chinese, plain).
 NOTICE = (
     "星光结晶（预览）：这是预览版，在安卓模拟器上收每天星海的星光结晶。它会做这些事："
-    "打开星海地图看卡片，星之魄已经 3/3 就说明今天已经收完，什么都不做；"
+    "打开地图看星海的卡片（角色不在星海时先把地图切换到星海，这一步不移动角色），"
+    "星之魄已经 3/3 就说明今天已经收完，什么都不做，角色留在原地；"
+    "没收完而角色不在星海时，从地图上直接传送到星海的无界枢纽（家园、室内、副本、剧情里不能传送，任务会停下请你先回到大世界）；"
     "今天还没有召唤摇铃时，先传送到无界枢纽长按铃铛约 4 秒（当天第一次摇铃），等动画结束；"
     "然后传送到星梦群屿·主岛，把地图缩到最小，再摇一次铃，读地图上出现的结晶标记，选出结晶所在的路线。"
     "现在只走 2 号和 3 号路线；选到别的路线（漂浮跳太长）时会告诉你是哪条，不走。"

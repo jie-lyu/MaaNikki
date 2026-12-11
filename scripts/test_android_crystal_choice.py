@@ -246,9 +246,17 @@ class FakeTp:
         self.log.append("clean_hud")
         return SimpleNamespace(frame="hud"), None
 
+    shown = "星海"  # the region card the map opens on (the character's region; 星海 after any teleport)
+    travelled_from = ()
+
     def open_map(self, map_id=None):
         self.log.append(("open_map", map_id))
-        return SimpleNamespace(state="map", frame=SimpleNamespace(right=self.right), recognize="星海")
+        return SimpleNamespace(state="map", frame=SimpleNamespace(right=self.right), recognize=self.shown)
+
+    def region(self, name, entry=None):
+        self.log.append(("region", name, entry.recognize))
+        self.shown = name
+        return True
 
     def zoom(self):
         self.log.append("zoom")
@@ -266,8 +274,10 @@ class FakeTp:
     position = None  # where a transport left the character (the map opens centred there)
     bands = None
 
-    def transport(self, point):
+    def transport(self, point, *, start_region=None):
         self.log.append(("transport", point["name"]))
+        self.travelled_from += (start_region,)
+        self.shown = "星海"
         self.position, self.right = (point["x"], point["y"]), 320  # the teleport zooms to the maximum
         return self.position
 
@@ -362,10 +372,11 @@ def _with_screens(screens):
 
 
 class ChooseTests(unittest.TestCase):
-    def choose(self, cards, looks, scripted, routes=None, step=0.8, zoomed=False, right=148, product=False, **run):
+    def choose(self, cards, looks, scripted, routes=None, step=0.8, zoomed=False, right=148, product=False,
+               shown="星海", **run):
         log, clock = [], [100.0]
         tp = FakeTp(log, cards, ["start", *looks], clock, step)
-        tp.right, tp.bands = right, set()
+        tp.right, tp.bands, tp.shown = right, set(), shown
         fake = FakeRun(log, tp, **run)
         folder = Path(tempfile.mkdtemp())
         rt = SimpleNamespace(stopped=False, pause=lambda s: True, log=lambda *a, **k: None)
@@ -692,6 +703,61 @@ class ChooseTests(unittest.TestCase):
         self.assertIsInstance(error, Stop)  # a recorded first attempt: no outcome, nothing pressed
         self.assertIsNone(tp.scan.outcome)
         self.assertFalse([s for s in log if isinstance(s, tuple) and s[0] == "ring"])
+
+    # -- the travel to 星海 (risk 549) --
+
+    @staticmethod
+    def steps(log):
+        return [s if isinstance(s, str) else s[:2] for s in log if s in ("card", "leave", "clean_hud", "at_point")
+                or isinstance(s, tuple) and s[0] in ("open_map", "region", "transport", "ring", "at_point")]
+
+    def test_the_product_travels_from_another_region_straight_to_the_hub_for_the_first_press(self):
+        cards = [Card("not_rung"), RUNG, RUNG, RUNG]
+        with patch.object(FakeRun, "__init__", _with_screens(["other", "hud", "hud"])):
+            result, error, log, lines, tp = self.zoomed_choose(cards, list("abcdefgh"), {}, product=True,
+                                                               at_hub="after_teleport", shown="纪念山地")
+        self.assertIsNone(error)
+        steps = self.steps(log)
+        # switched on the map it opened, the card read there, the hub's teleport from that same map (no leave
+        # before it), the arrival checked at the hub, then the flow as from the hub
+        self.assertEqual(steps[:7], [("open_map", None), ("region", "星海"), "card", ("transport", "无界枢纽"),
+                                     "clean_hud", "at_point", ("ring", False)])
+        self.assertEqual([s[1] for s in log if isinstance(s, tuple) and s[0] == "transport"],
+                         ["无界枢纽", cm.SCAN_POINT])
+        self.assertEqual(tp.travelled_from, ("纪念山地", None))  # the hub's teleport carries the region it left
+        self.assertEqual(tp.run.rung_at, ["无界枢纽", cm.SCAN_POINT])
+        self.assertEqual([line["shown"] for line in lines if line["kind"] == "travel"], ["纪念山地"])
+
+    def test_the_product_travels_to_the_hub_with_a_rung_card_and_not_at_all_on_three_souls(self):
+        result, error, log, lines, tp = self.zoomed_choose([RUNG] * 4, list("abcdefgh"), {}, product=True,
+                                                           at_hub="after_teleport", shown="纪念山地")
+        self.assertIsNone(error)
+        self.assertEqual([s[1] for s in log if isinstance(s, tuple) and s[0] == "transport"],
+                         ["无界枢纽", cm.SCAN_POINT])
+        self.assertEqual(tp.travelled_from[0], "纪念山地")
+        self.assertEqual(tp.run.rung_at, [cm.SCAN_POINT])
+        three = Card("rung", 30, ((3, 3), (30, 30), (100, 100)))
+        result, error, log, lines, tp = self.zoomed_choose([three], [], {}, product=True, shown="纪念山地")
+        self.assertEqual((result, error, tp.scan.outcome), (True, None, (cm.ALREADY, None)))
+        self.assertEqual(self.steps(log), [("open_map", None), ("region", "星海"), "card", "leave"])
+
+    def test_the_product_never_travels_from_home_or_an_unread_region_and_the_dev_choice_never_does(self):
+        for shown, product, words in (("家园", True, crystal_scan.TRAVEL_REFUSED), (None, True,
+                                      crystal_scan.TRAVEL_REFUSED), ("纪念山地", False, "不切换地区")):
+            with self.subTest(shown=shown, product=product):
+                result, error, log, lines, tp = self.zoomed_choose([Card("not_rung")], [], {}, product=product,
+                                                                   shown=shown)
+                self.assertIsInstance(error, Stop)
+                self.assertIn(words, str(error))
+                self.assertEqual(self.steps(log), [("open_map", None), "leave"])  # the map left, nothing else
+
+    def test_a_travel_whose_arrival_is_not_the_hub_stops_without_a_second_teleport_or_a_bell(self):
+        result, error, log, lines, tp = self.zoomed_choose([Card("not_rung")], [], {}, product=True, at_hub=False,
+                                                           shown="纪念山地")
+        self.assertIsInstance(error, Stop)
+        self.assertIn("传送之后", str(error))
+        self.assertEqual(self.steps(log), [("open_map", None), ("region", "星海"), "card", ("transport", "无界枢纽"),
+                                           "clean_hud", "at_point"])
 
     def test_the_entry_takes_choose(self):
         rt = SimpleNamespace(stopped=False, logs=[])

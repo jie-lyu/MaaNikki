@@ -50,6 +50,11 @@ teleport to crystal_markers.SCAN_POINT, the map set to the lowest level there, O
 read for the whole window at that level (crystal_markers.classify band=False: every route lies inside the view, so a
 star by the edge without the ring is a marker), a drag only toward route points the view does not show while markers
 are missing; the card read again and the outcome reported. The views-and-drags scan above is the SCAN_ZOOMED False path.
+The product's choice only (risk 549, the travel): a first map frame showing another region of an open-world map is
+switched to 星海 (Teleport.region) before the card is read; unless the card reads 星之魄 3/3 (the map left, nothing
+moved), the character is teleported from that map to 无界枢纽 (Teleport.transport with the region it came from: the far
+bar's linkage and the longer arrival bound), its arrival checked at the hub before the day's first press as before;
+never a second teleport there.
 
 scan=zoom (walking lead 50; the orchestrator 12-10 02:20): the zoom levels measured, no bell. As (a) up to the map
 (account, the map's first frame the 星海 card); the opening zoom bar logged; ZOOM_FRAMES frames kept at each level:
@@ -105,6 +110,21 @@ CINEMATIC_HUD_FRAMES = 2  # frames in a row read as the open world before the wa
 # the orchestrator 12-10 03:1x): the map reopens centred on the character and keeps only its zoom (device 12-10 02:46,
 # 03:02), so the character is put where the one view shows the routes and no drag is needed (Scan.zoomed).
 SCAN_ZOOMED = True
+# The product's travel to 星海 (risk 549, the maintainer 12-11 「传送得加上吧」): the map opened from another region is
+# switched to 星海 by Teleport.region (the card's title, 星海 in 地图切换, a province's collapse arrow; nothing else in
+# that list, no scrolling) only from a region card read positively as a known region of an open-world map
+# (far_bar.region_map: not 星海, not 家园); anything else stops with TRAVEL_REFUSED.
+TRAVEL_REFUSED = ("打开的地图认不出是哪个地区（或者是家园），这里可能是家园、室内、副本或剧情里，不能从这里传送到星海；"
+                  "请先回到大世界的地面上再开始")
+TRAVEL_NEVER_FROM = ("starsea", "home")  # map ids (far_bar.region_map) the travel never switches from
+
+
+def travel_region(shown) -> bool:
+    """Whether a region card read as ``shown`` (teleport.region_card: positively a known region, else None) is one the
+    product's travel switches from: a region of an open-world map other than 星海's and 家园's."""
+    from android import far_bar
+    where = far_bar.region_map(shown)
+    return where is not None and where not in TRAVEL_NEVER_FROM
 
 
 def souls(card):
@@ -123,6 +143,7 @@ class Scan:
         self.count = 0
         self.outcome = None  # (kind, chosen route number or None) once choose decided (crystal_markers' outcome)
         self.last_card = None  # the last card read with its counters (rung): the crystals count before a walk
+        self.travelled = None  # the region the product's first map showed before it was switched to 星海 (risk 549)
         folder.mkdir(parents=True, exist_ok=True)
 
     # -- records --
@@ -174,20 +195,34 @@ class Scan:
 
     # -- the card --
 
-    def starsea_map(self, map_id):
+    def starsea_map(self, map_id, travel=False):
         """The map opened by its minimap tap; its first frame must be the map page itself with the 星海 card (read
         only, nothing selected); else stop with that frame (left by the back arrow first when it is the map page).
-        False when the run stopped."""
-        from android.teleport import STARSEA, Stop, region_card
+        ``travel`` (the product's first card, risk 549): a first frame of the map page whose card reads positively
+        another region of an open-world map (travel_region) is switched to 星海 (Teleport.region, carried that
+        frame) and ``self.travelled`` keeps the region it showed; any other card stops with TRAVEL_REFUSED, the map
+        left by its back arrow. False when the run stopped."""
+        from android.teleport import STARSEA, Stop, region_card, say
         entry = self.run.map.open_map(map_id)
         if entry is None:
             return False
         self.entry = entry
         self.note("map_entry", state=entry.state, frame=self.keep("entry", entry.frame))
-        if entry.state == "map" and region_card(entry.recognize) == STARSEA:
+        shown = region_card(entry.recognize) if entry.state == "map" else None
+        if shown == STARSEA:
+            return True
+        if travel and entry.state == "map" and travel_region(shown):
+            self.note("travel", shown=shown)
+            say(self.rt, f"角色不在星海（地图上是「{shown}」）：把地图切换到星海，读完卡片后传送到无界枢纽。")
+            if not self.run.map.region(STARSEA, entry):
+                return False
+            self.travelled = shown
+            self.note("switched")
             return True
         if entry.state == "map":
             self.run.map.leave(map_unknown_ok=True)
+        if travel:
+            raise Stop(TRAVEL_REFUSED, [entry.frame])
         raise Stop("打开的地图不是显示星海卡片的地图页面，这次测量不切换地区，没有点别的", [entry.frame])
 
     def refuse_on_map(self):
@@ -198,8 +233,8 @@ class Scan:
             raise Stop("开始时画面是地图页面（可能是上一次测量中途停下留下的）：请先点地图左上角的返回箭头回到大世界，"
                        "再开始；这次什么都没有点", [look.frame])
 
-    def read_card(self, map_id=None):
-        if not self.starsea_map(map_id):
+    def read_card(self, map_id=None, travel=False):
+        if not self.starsea_map(map_id, travel):
             return None
         card = self.run.map.card()
         if card is None:
@@ -528,12 +563,12 @@ class Scan:
         refusals = {number: cm.float_refusal(route) for number, route in routes}
         self.note("routes", refused={str(n): why for n, why in refusals.items() if why},
                   flyable=[n for n, why in refusals.items() if not why])
-        card = self.read_card()
+        card = self.read_card(travel=product)
         if card is None:
             return False
         self.report_card(card)
         have = souls(card)
-        if have is not None and have >= SOUL_TOTAL:
+        if have is not None and have >= SOUL_TOTAL:  # travelled or not: nothing moves, the map left where it opened
             self.note("outcome", outcome=cm.ALREADY)
             self.outcome = (cm.ALREADY, None)
             announce(self.rt, "结晶选路：星之魄已经 3/3，今天的结晶已收集，不按铃、不选路线。")
@@ -544,10 +579,21 @@ class Scan:
             cr.same_day(day, [self.run.map.card_frame])
             if self.run.record.attempt(day) is not None:
                 raise Stop(cr.MANUAL, [self.run.map.card_frame])
-        if self.run.map.leave() is None:
-            return False
         hub = cr.checkpoint(cr.HUB)
-        if SCAN_ZOOMED and not first:
+        if self.travelled is not None:  # risk 549: from the switched map straight to the hub, its card's region kept
+            if self.run.map.transport(hub, start_region=self.travelled) is None:
+                return False
+            self.note("travel_arrived")
+            if first:  # the arrival checked as before the first press; never a second teleport
+                found = self.run.map.clean_hud("看是否在无界枢纽", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX),
+                                               contact="bell")
+                if found is None:
+                    return False
+                if not self.run.at_point(found[0], hub):
+                    raise Stop("传送之后小地图上的位置不在无界枢纽附近，没有按铃", [found[0].frame])
+        elif self.run.map.leave() is None:
+            return False
+        elif SCAN_ZOOMED and not first:
             pass  # the zoomed scan teleports to its own point (Scan.zoomed); no hub needed
         else:
             found = self.run.map.clean_hud("看是否在无界枢纽", STARSEA_MAP, (cr.BELL_POINT, BELL_RADIUS_PX),

@@ -182,7 +182,7 @@ CRYSTAL_TOTAL = 30
 # ---- waits (seconds) ----
 OPEN_WAIT = 8
 MENU_WAIT = 5
-SWITCH_WAIT = 6
+SWITCH_WAIT = 10  # 6 s on game 2.x (2026-11-26); 10 s since risk 549 (3.0 not measured; a passive wait, nothing sent)
 ZOOM_WAIT = 3
 PANEL_WAIT = 4
 CARD_WAIT = 4  # for two agreeing positive readings; the unknown frames' time not counted (risk 540)
@@ -190,6 +190,10 @@ CARD_UNKNOWN_READS = 3  # risk 540: a card frame read "unknown" is read again on
 CARD_REREAD_S = 0.8
 CARD_UNREAD = "读不出地图卡片上今天是否已经召唤摇铃（不是认得的未摇铃提示，也不是认得的已摇铃状态）"
 ARRIVE_WAIT = 60
+# A teleport from a map of another region (the crystals task's travel to 星海, risk 549): the scene is loaded anew, so
+# the loading frames may last longer than within 星海. No 3.0 measurement yet: twice ARRIVE_WAIT, the same frame rules
+# (no input while waiting; running out stops with the frame, 传送 is never sent again).
+ARRIVE_CROSS_WAIT = 120
 MAP_LINGER = 10  # the map may stay up this long after 传送 before something else must show
 CLEAN_HUD_WAIT = 15
 UNKNOWN_WAIT = 20  # a frame with nothing recognised but text (not a known loading frame) may last this long
@@ -1713,15 +1717,15 @@ class Teleport:
 
     # -- the whole teleport --
 
-    def transport(self, checkpoint, entry=None):
-        """Teleport to ``checkpoint`` (_transport). A stop (Stop) raised on a frame of the map page (the last frame
+    def transport(self, checkpoint, entry=None, *, start_region=None):
+        """Teleport to ``checkpoint`` (_transport; ``start_region``: see there). A stop (Stop) raised on a frame of the map page (the last frame
         read was the map) closes the map by its own guarded back arrow before it ends (leave, its own rules on fresh
         frames; the orchestrator 12-10 07:5x, after a stop at the hub's icon left the map open) and says so in the
         stop's message. A stop on any other frame (a prompt, a stop screen, a frame in hand that was not read here),
         a user stop or a failed close: nothing more is tapped and the stop reported stays the one that counts."""
         self.last_state = None
         try:
-            return self._transport(checkpoint, entry)
+            return self._transport(checkpoint, entry, start_region)
         except Stop as error:
             if stopping(self.rt) or self.last_state != "map":
                 raise
@@ -1734,11 +1738,14 @@ class Teleport:
                 raise
             raise Stop(f"{error}{MAP_CLOSED}", error.frames) from error
 
-    def _transport(self, checkpoint, entry=None):
+    def _transport(self, checkpoint, entry=None, start_region=None):
         """Teleport to ``checkpoint`` (a checkpoints.json record of 星海: name, x, y) from the HUD or from the map page
         of 星海; returns ``(x, y)``, the walker's position hint, once a HUD the walker would start on shows. ``entry``:
         the frame the caller already has of the map (carried, not replaced); without it the first frame captured here
-        must be the HUD or the map (anything else stops with it at once). None when the run stopped."""
+        must be the HUD or the map (anything else stops with it at once). ``start_region``: the region the map showed
+        before the caller switched it to 星海 itself (crystal_scan's travel, risk 549), standing for the card read
+        here (the far bar's linkage, note_teleport, and the arrival's bound, ARRIVE_CROSS_WAIT); None: the card the
+        first map frame here shows. None when the run stopped."""
         name, x, y = checkpoint["name"], float(checkpoint["x"]), float(checkpoint["y"])
         if entry is None:
             entry = self.capture()
@@ -1761,7 +1768,9 @@ class Teleport:
         if entry.state not in ("map", "menu"):
             raise Stop(f"要传送到「{name}」时画面不是大地图", [entry.frame])
         # the region the map showed before any switch: the run's far quest bar links to 星海 only from another map
-        start_region = region_card(entry.recognize) if entry.state == "map" else None
+        if start_region is None:
+            start_region = region_card(entry.recognize) if entry.state == "map" else None
+        cross = start_region is not None and start_region != STARSEA
         if not (self.region(STARSEA, entry) and self.zoom()):
             return None
         pose = self.center(name, x, y)
@@ -1773,7 +1782,8 @@ class Teleport:
         from android.move import note_teleport
         note_teleport(self.rt, STARSEA_MAP, (x, y), start_region, STARSEA)  # 传送 went out: the linkage, unconfirmed
         try:
-            arrived = self.await_hud(f"传送到「{name}」时", ARRIVE_WAIT, destination=name)
+            arrived = self.await_hud(f"传送到「{name}」时", ARRIVE_CROSS_WAIT if cross else ARRIVE_WAIT,
+                                     destination=name)
         finally:
             from android.move import drop_pending_link  # the linkage is confirmed only inside this arrival wait
             drop_pending_link(self.rt)

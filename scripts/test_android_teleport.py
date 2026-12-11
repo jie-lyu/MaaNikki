@@ -1376,6 +1376,39 @@ class TeleportFlowTests(unittest.TestCase):
                     self.assertIsInstance(error, Stop)
                     self.assertEqual(game.taps, [])
 
+    def test_a_teleport_from_another_region_waits_the_longer_bound_and_never_sends_teleport_twice(self):
+        # Risk 549: the arrival's bound follows the region the teleport leaves (the card read here, or the caller's
+        # start_region when it switched the map itself); the far bar's linkage gets that same region.
+        def run(game, start_region=None):
+            rt = scripted_rt(game)
+            with patched(game), patch.object(teleport.Teleport, "await_hud", autospec=True,
+                                             side_effect=teleport.Teleport.await_hud) as waited, \
+                    patch("android.move.note_teleport", wraps=move.note_teleport) as noted:
+                try:
+                    result, error = teleporter(rt).transport(MAIN, start_region=start_region), None
+                except Stop as caught:
+                    result, error = None, caught
+            return result, error, waited.call_args.args[2], noted.call_args.args[3]
+        for region, start_region, bound, left in (
+                ("星海", None, teleport.ARRIVE_WAIT, "星海"),
+                ("纪念山地", None, teleport.ARRIVE_CROSS_WAIT, "纪念山地"),
+                ("星海", "纪念山地", teleport.ARRIVE_CROSS_WAIT, "纪念山地")):
+            with self.subTest(region=region, start_region=start_region):
+                game = Game(region=region)
+                result, error, seconds, noted = run(game, start_region)
+                self.assertIsNone(error)
+                self.assertEqual((seconds, noted), (bound, left))
+                self.assertEqual(game.taps.count("teleport"), 1)
+        self.assertGreater(teleport.ARRIVE_CROSS_WAIT, teleport.ARRIVE_WAIT)
+        # a loading that never ends stops with its frame once the bound ran out: 传送 sent once, nothing after it
+        game = Game(region="纪念山地", after_teleport=["loading"] * 4000)
+        _result, error, seconds, _noted = run(game)
+        self.assertIsInstance(error, Stop)
+        self.assertIn(f"{teleport.ARRIVE_CROSS_WAIT} 秒内没有回到干净的大世界", str(error))
+        self.assertTrue(error.frames)
+        self.assertEqual(game.taps[-1], "teleport")
+        self.assertEqual(game.taps.count("teleport"), 1)
+
     def test_the_teleport_records_the_region_it_left_and_the_arrival_confirms_the_linkage(self):
         # The same-run linkage: note_teleport gets the card's region from before any switch, once 传送 went out.
         for region, start in (("纪念山地", "纪念山地"), ("星海", "星海")):
