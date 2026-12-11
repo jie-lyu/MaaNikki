@@ -466,6 +466,27 @@ def crystal_card_row(screen, text, row_box, target) -> bool:
     return actions._near(list(row_box), list(target))
 
 
+# Risk 717 (the orchestrator 12-11, 素材激化): 「前往」 is tapped in one place only, the realm page titled exactly
+# 素材激化幻境 (upstream MaaNikki_Jihua_Go), the button read alone exactly 前往 at its place under 奖励预览 (survey
+# 2026-12-11 17:34, two frames: [868,647,69,37]), within JIHUA_GO_SLACK px of JIHUA_GO_BOX and its size within
+# JIHUA_GO_SIZE_SLACK. 立即前往 and every other 前往 stay untouched (the realm danger words keep refusing them).
+JIHUA_GO_TITLE, JIHUA_GO_LABEL = "素材激化幻境", "前往"
+JIHUA_GO_BOX = (868, 647, 69, 37)
+JIHUA_GO_SLACK, JIHUA_GO_SIZE_SLACK = 16, 12
+
+
+def jihua_go_row(screen, text, row_box) -> bool:
+    """Whether ``text`` at ``row_box`` is the 素材激化幻境 page's 「前往」 (risk 717, see above) on this frame."""
+    if not is_exactly(screen, JIHUA_GO_TITLE) or _squash(text or "") != JIHUA_GO_LABEL:
+        return False
+    if row_box is None or len(row_box) != 4:
+        return False
+    x, y, w, h = row_box
+    bx, by, bw, bh = JIHUA_GO_BOX
+    return (abs(x - bx) <= JIHUA_GO_SLACK and abs(y - by) <= JIHUA_GO_SLACK
+            and abs(w - bw) <= JIHUA_GO_SIZE_SLACK and abs(h - bh) <= JIHUA_GO_SIZE_SLACK)
+
+
 def resonance_shop_row(screen, text, row_box, target) -> bool:
     """Whether the forbidden row ``text`` at ``row_box`` is the 共鸣商店 exception on this frame (see above)."""
     if not is_exactly(screen, RESONANCE_SHOP_TITLE) or _squash(text) != RESONANCE_SHOP_LABEL:

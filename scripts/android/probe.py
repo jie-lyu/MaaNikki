@@ -1316,6 +1316,12 @@ SURVEY_LABELS = {
     # The 魔物试炼 step (page track lead 76, 2026-12-11; the orchestrator 16:4x): upstream's default level row (MonsterTarget
     # Climb, MaaNikki_Monster_Level 「攀越」; selecting only) and the page's 快速挑战 (opens the quantity box, never its 确认).
     "挑战幻象贪婪囚鸟·攀越": ("魔物试炼幻境",),
+    # The 素材激化 survey (page track lead 79, 2026-12-11; upstream MaaNikki_Jihua_Entrance): the realm page's list entry,
+    # only on 幻境挑战; the page it opens is read and left by its back arrow.
+    "素材激化幻境": ("幻境挑战",),
+    # Its 「前往」 (risk 717): only on the page titled exactly 素材激化幻境, only the button at its place
+    # (pages.jihua_go_row), then realm_check (no other danger row near it).
+    "前往": ("素材激化幻境",),
     # The 乐园构想 survey (page track, lead 20; no task code taps it yet): the entry at the 奇迹之旅 page's bottom left,
     # inside the corner pagetap --text otherwise never reads (paradise_label).
     "乐园构想": ("奇迹之旅",),  # upstream MaaNikki_Monthly_ToParadise
@@ -1362,7 +1368,7 @@ PARADISE_ICON, PARADISE_ICON_CHARS = [0, 636, 86, 54], 2
 # 「(活跃)?能量(不足|不够)|体力(不足|不够)」; a restore with an item or a currency: 补充, 恢复, 钻石, 水晶, 花露, 使用, 获取, 开通).
 # The same list guards --realm-cancel's 取消.
 REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "普通", "快速挑战", "魔物试炼幻境",
-                          "挑战幻象贪婪囚鸟·攀越"})
+                          "挑战幻象贪婪囚鸟·攀越", "素材激化幻境", "前往"})
 PARADISE_TAB = "乐园纪事"
 # The 巅峰赛 survey's labels (SURVEY_LABELS above): the menu entry on the page titled exactly 美鸭梨, the rest on a
 # page whose title starts with 奇迹之冠 (CROWN_PREFIXED), each checked by crown_check on both frames.
@@ -1589,6 +1595,8 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
     redeem, dig = m.redeem, m.dig
     if back:
         return back_check(screen, image, recognize, target)
+    if label == m.pages.JIHUA_GO_LABEL and not m.pages.jihua_go_row(screen, label, target):
+        return "前往 is not the 素材激化幻境 page's button at its place (risk 717)", None
     if label in CROWN_LABELS:
         return crown_check(recognize, label, target)
     if label in DANGER_CHECKED:
@@ -2159,6 +2167,135 @@ def realm_overflow(screen, recognize) -> tuple[list[int] | None, str | None, str
     if found is None:
         return None, "the blessing-overflow dialog is not recognised whole (or a check could not run)", None
     return found.cancel, None, REALM_GUARD if m.realm.overflow_guard(screen, recognize) else None
+
+
+JIHUA_PROMPT = "打开素材激化台"  # the phone's prompt (survey 17:38; PC upstream reads 素材激化台)
+
+
+def jihua_prompt(screen, recognize):
+    """``(target, refusal, guard)``: the 素材激化 realm's interaction prompt (survey, lead 79): every text row whose
+    centre lies in move.PROMPT_COLUMN; exactly one, reading exactly JIHUA_PROMPT; no dialog button on the frame; the
+    shared forbidden words around its box."""
+    m = _android()
+    from android import move
+    if screen.kind in ("page", "modal"):
+        return None, f"the screen is a {screen.kind}", None
+    rows = frame_rows(recognize)
+    if rows is None:
+        return None, "the whole-frame text check could not run", None
+    if any(DIALOG_BUTTON.match(text) for text, _box in rows):
+        return None, "a dialog's button is read on the frame", None
+    x0, y0, x1, y1 = move.PROMPT_COLUMN
+    column = [(text, box) for text, box in rows
+              if x0 <= box[0] + box[2] / 2 <= x1 and y0 <= box[1] + box[3] / 2 <= y1]
+    if len(column) != 1:
+        return None, f"{len(column)} rows in the prompt column (one wanted)", None
+    text, box = column[0]
+    if text != JIHUA_PROMPT:
+        return None, "the prompt is not exactly 打开素材激化台", None
+    return list(box), None, guard_label(m.pages.forbidden_word_near(recognize, list(box)))
+
+
+# The 素材激化 station (survey, lead 79, 17:39): untitled for read_screen (unknown), its own title 「素材激化」 at
+# [76,17,92,29]; 选择产物 lists 噗灵, 丝线 and 闪亮泡泡 (upstream's default product). Selecting is no spend.
+JIHUA_STATION_TITLE, JIHUA_STATION_TITLE_BOX = "素材激化", (76, 17, 92, 29)
+JIHUA_STATION_LABELS = ("闪亮泡泡",)
+
+
+JIHUA_MATERIALS = {"星荧草": "T_Icon_item_INS0038", "纽扣松果": "T_Icon_item_INS0028", "小绵菊": "T_Icon_item_INS0029"}
+JIHUA_GRID = (51, 75, 628, 529)  # upstream AreaJihuaCostSelect's roi
+JIHUA_ICON_SCALES, JIHUA_ICON_MIN = (0.39, 0.40, 0.41, 0.42), 0.9
+
+
+def jihua_icon(image, name):
+    """``(score, box)`` of upstream's icon of ``name`` in the grid (masked TM_CCOEFF_NORMED over JIHUA_ICON_SCALES)."""
+    import cv2
+    import numpy as np
+    x, y, w, h = JIHUA_GRID
+    roi = image[y:y + h, x:x + w]
+    icon = cv2.imread(str(ROOT / "resource" / "image" / "game" / "ui" / (JIHUA_MATERIALS[name] + ".png")),
+                      cv2.IMREAD_UNCHANGED)
+    best = (-1.0, None)
+    for scale in JIHUA_ICON_SCALES:
+        small = cv2.resize(icon, None, fx=scale, fy=scale)
+        mask = (small[:, :, 3] > 128).astype(np.uint8) * 255
+        result = cv2.matchTemplate(roi, small[:, :, :3], cv2.TM_CCOEFF_NORMED, mask=mask)
+        result[~np.isfinite(result)] = -1
+        _, top, _, at = cv2.minMaxLoc(result)
+        if top > best[0]:
+            best = (float(top), [at[0] + x, at[1] + y, small.shape[1], small.shape[0]])
+    return best
+
+
+JIHUA_BOX = {"选择材料": (582, 173), "清空": (461, 504), "确认": (740, 505)}
+JIHUA_BOX_CLOSE = [948, 173, 24, 24]  # the star-shaped close mark right of the title bar (survey 17:45)
+
+
+JIHUA_STATION_BACK = [32, 20, 28, 26]  # the arrow left of the title (survey 17:39)
+
+
+def jihua_station_back(recognize):
+    _box, refusal, _guard = jihua_station_label(recognize, None)
+    if refusal:
+        return None, refusal, None
+    rows = frame_rows(recognize)
+    if any(t in ("选择材料", "清空", "确认", "最终确认") for t, _b in rows or []):
+        return None, "a box is open over the station", None
+    return list(JIHUA_STATION_BACK), None, guard_label(_android().pages.forbidden_word_near(recognize,
+                                                                                            JIHUA_STATION_BACK))
+
+
+def jihua_box_close(recognize):
+    rows = frame_rows(recognize)
+    if not rows:
+        return None, "the whole-frame text check could not run", None
+    for text, place in JIHUA_BOX.items():
+        own = [box for t, box in rows if t == text]
+        if len(own) != 1 or abs(own[0][0] - place[0]) > 16 or abs(own[0][1] - place[1]) > 16:
+            return None, f"{text} not read once at its place", None
+    confirm = [box for t, box in rows if t == "确认"][0]
+    if abs(confirm[0] - JIHUA_BOX_CLOSE[0]) < 150 and abs(confirm[1] - JIHUA_BOX_CLOSE[1]) < 150:
+        return None, "确认 too close", None
+    return list(JIHUA_BOX_CLOSE), None, guard_label(_android().pages.forbidden_word_near(recognize, JIHUA_BOX_CLOSE))
+
+
+def jihua_material(image, recognize, name):
+    """``(target, refusal, guard)``: the grid cell holding ``name``'s icon (score >= JIHUA_ICON_MIN, wholly inside the
+    grid), on the station (its title in place, no dialog button)."""
+    if image is None:
+        return None, "no frame", None
+    box, refusal, _guard = jihua_station_label(recognize, None)
+    if refusal:
+        return None, refusal, None
+    score, icon = jihua_icon(image, name)
+    if score < JIHUA_ICON_MIN or icon is None:
+        return None, f"{name}'s icon not found (best {score:.3f})", None
+    gx, gy, gw, gh = JIHUA_GRID
+    if icon[1] < gy + 10 or icon[1] + icon[3] > gy + gh - 10:
+        return None, "the icon is cut by the grid's edge", None
+    return icon, None, guard_label(_android().pages.forbidden_word_near(recognize, icon))
+
+
+def jihua_station_label(recognize, label):
+    """``(target, refusal, guard)`` for a station label (see JIHUA_STATION_LABELS)."""
+    m = _android()
+    rows = frame_rows(recognize, boxes=True)
+    if not rows:
+        return None, "the whole-frame text check could not run or read nothing", None
+    titles = [row for row in rows if row[0] == JIHUA_STATION_TITLE]
+    if len(titles) != 1 or any(abs(a - b) > 16 for a, b in zip(titles[0][1][:2], JIHUA_STATION_TITLE_BOX[:2])):
+        return None, "the station's title 素材激化 is not read once at its place", None
+    if any(DIALOG_BUTTON.match(row[0]) for row in rows):
+        return None, "a dialog's button is read on the frame", None
+    if label is None:
+        return None, None, None
+    own = [row for row in rows if row[0] == label]
+    if len(own) != 1:
+        return None, f"{label} read {len(own)} times (once wanted)", None
+    box = list(own[0][1])
+    if danger_near(rows, box, box, label):
+        return None, "a danger word is read near the label", None
+    return box, None, guard_label(m.pages.forbidden_word_near(recognize, box))
 
 
 def signin_row(screen, recognize):
@@ -2872,9 +3009,13 @@ class LayerTap:
 
     command = "layertap"
     MODES = ("dig-confirm", "reward", "realm-cancel", "realm-overflow", "signin", "detail-close", "crown-x",
-             "photo-back")
+             "photo-back", "jihua-prompt", "jihua-text", "jihua-material", "jihua-close", "jihua-back")
 
-    def __init__(self, mode: str, point=None):
+    def __init__(self, mode: str, point=None, text: str | None = None):
+        allowed = JIHUA_MATERIALS if mode == "jihua-material" else JIHUA_STATION_LABELS
+        if (mode in ("jihua-text", "jihua-material")) != (text is not None) or (text is not None and text not in allowed):
+            raise ProbeError(f"--{mode} takes only {', '.join(allowed)}")
+        self.text = text
         if mode not in self.MODES:
             raise ProbeError(f"layertap takes only {' or '.join('--' + m for m in self.MODES)}")
         if point is not None and mode != "reward":
@@ -2887,7 +3028,8 @@ class LayerTap:
         self.mode, self.point = mode, point
 
     def args(self) -> dict:
-        return {"mode": self.mode, **({"point": self.point} if self.point is not None else {})}
+        return {"mode": self.mode, **({"point": self.point} if self.point is not None else {}),
+                **({"text": self.text} if self.text is not None else {})}
 
     def _judge(self, recognize, image, stage: str) -> dict:
         screen = _android().actions.read_screen(recognize)
@@ -2909,6 +3051,16 @@ class LayerTap:
             target, refusal, guard = crown_x(screen, image, recognize)
         elif self.mode == "photo-back":
             target, refusal, guard = photo_back(screen, recognize)
+        elif self.mode == "jihua-prompt":
+            target, refusal, guard = jihua_prompt(screen, recognize)
+        elif self.mode == "jihua-text":
+            target, refusal, guard = jihua_station_label(recognize, self.text)
+        elif self.mode == "jihua-back":
+            target, refusal, guard = jihua_station_back(recognize)
+        elif self.mode == "jihua-close":
+            target, refusal, guard = jihua_box_close(recognize)
+        elif self.mode == "jihua-material":
+            target, refusal, guard = jihua_material(image, recognize, self.text)
         else:
             target, refusal, guard = dig_choice(screen, recognize)
         if refusal:
@@ -3171,8 +3323,11 @@ def cmd_pagetap(args) -> int:
 def cmd_layertap(args) -> int:
     mode = ("dig-confirm" if args.dig_confirm else "realm-cancel" if args.realm_cancel
             else "realm-overflow" if args.realm_overflow else "signin" if args.signin else "detail-close" if args.detail_close
-            else "crown-x" if args.crown_x else "photo-back" if args.photo_back else "reward")
-    return _guarded_command(args, LayerTap(mode, args.point))
+            else "crown-x" if args.crown_x else "photo-back" if args.photo_back
+            else "jihua-prompt" if args.jihua_prompt else "jihua-text" if args.jihua_text
+            else "jihua-material" if args.jihua_material else "jihua-close" if args.jihua_close
+            else "jihua-back" if args.jihua_back else "reward")
+    return _guarded_command(args, LayerTap(mode, args.point, args.jihua_text or args.jihua_material))
 
 
 def parse_point(text: str) -> list[int]:
@@ -3462,6 +3617,18 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--photo-back", action="store_true",
                        help="the back arrow of the camera's page after the shutter (untitled; the arrow in place and "
                             "lit, 趣拼海报/编辑照片/投稿/留影 each read once in place, no dialog, no forbidden word)")
+    group.add_argument("--jihua-prompt", action="store_true",
+                       help="the 素材激化 realm's interaction prompt: exactly one text row in the prompt column "
+                            "(move.PROMPT_COLUMN) reading exactly 打开素材激化台, no other row there, no forbidden word near")
+    group.add_argument("--jihua-text", help="a label on the 素材激化 station (its title 素材激化 read at its place, the "
+                                             "label read exactly once, no dialog button, no danger word near): "
+                                             "survey labels only")
+    group.add_argument("--jihua-material", help="a material cell on the 素材激化 station's grid, found by upstream's "
+                                                 "icon (catalog game_img) at score >= 0.9, the station title in place")
+    group.add_argument("--jihua-back", action="store_true",
+                       help="the 素材激化 station's back arrow left of its title (no 选择材料 box open)")
+    group.add_argument("--jihua-close", action="store_true",
+                       help="the 选择材料 box's close mark at its top right (title, 清空 and 确认 read once at their places)")
     group.add_argument("--detail-close", action="store_true",
                        help="the weekly gift's 商品详情 popup's close mark (its title read once inside the popup's "
                             "panel, the close mark at its place, no stop screen, quit dialog, layer or 确认 tapped), "
