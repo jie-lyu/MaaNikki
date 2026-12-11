@@ -3310,6 +3310,21 @@ print(json.dumps(results, ensure_ascii=False))
 
 
 @unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")
+class CardDropdownTemplateTests(unittest.TestCase):
+    def test_the_card_s_chevron_is_matched_on_its_own_pixels(self):
+        # Risk 549 (12-11 16:38): the region card is translucent; on 纪念山地 a map icon behind the chevron dropped the
+        # whole-template score to 0.797 (星海's cards 0.965-0.998). Matched on the chevron's own pixels (the rest
+        # green, green_mask): 0.937 there, 0.981-0.984 on 星海's cards, at most 0.66 beside it and 0.72 on HUD frames.
+        node = json.loads((ROOT / "resource_android" / "pipeline" / "android_teleport.json").read_text(
+            encoding="utf-8"))[teleport.CARD_DROPDOWN]
+        self.assertIs(node.get("green_mask"), True)
+        self.assertEqual(node["threshold"], 0.85)
+        template = cv2.imread(str(ROOT / "resource_android" / "image" / node["template"]))
+        green = np.all(template == (0, 255, 0), axis=2)
+        self.assertEqual(int((~green).sum()), 78)  # the chevron itself (gray >= 140 of the original crop)
+        self.assertTrue(green[:5].all() and green[-4:].all())  # the card's own background left out
+
+
 class FrameworkTests(unittest.TestCase):
     """The real nodes and OCR, both layers loaded, on frames composed from UID-free crops of the survey frames (in a
     fresh interpreter, as in test_android_daily.py)."""
