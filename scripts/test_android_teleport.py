@@ -2238,7 +2238,7 @@ class TeleportLookTests(unittest.TestCase):
     """The dev-only teleport-and-look (crystal-route entry with look=<point>): one teleport, frames saved and judged,
     nothing else (no bell, no walk, no second teleport, no tap after the arrival)."""
 
-    def run_look(self, options, *, transport=None, frames=3, identified=None):
+    def run_look(self, options, *, transport=None, frames=3, identified=None, fix=(1300.0, 997.4, True), state="hud"):
         from android.minimap import Fix
         if identified is None:
             identified = SimpleNamespace(key=account.account_key("123456789"))
@@ -2246,9 +2246,9 @@ class TeleportLookTests(unittest.TestCase):
         rt.log = lambda text, detail=False: rt.logs.append(text)
         bar = ("前往银岸沙滩了解大喵的神秘计划",)
         look = teleport.Look(0.0, Screen("hud", {"duck": [30, 18, 54, 54]}), np.zeros((720, 1280, 3), np.uint8),
-                             lambda *a: None, "hud")
+                             lambda *a: None, state)
         reader = SimpleNamespace(map_id="starsea", present=lambda f: True,
-                                 fix=lambda *a: Fix(1433.7, 997.4, 0.8, 0.0, 1.0, True))
+                                 fix=lambda *a: Fix(fix[0], fix[1], 0.8, 0.0, 1.0, fix[2]))
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"MAANIKKI_DATA_DIR": folder}), \
                 patch.object(teleport.Teleport, "transport", side_effect=transport or (lambda self, cp: (1, 2)),
                              autospec=True) as moved, \
@@ -2272,10 +2272,29 @@ class TeleportLookTests(unittest.TestCase):
         self.assertTrue(result, rt.logs)
         self.assertEqual(moved.call_count, 1)
         self.assertEqual(moved.call_args.args[1]["name"], "星梦群屿·主岛")
-        self.assertEqual(captured.call_count, teleport_look.LOOK_FRAMES)
+        self.assertEqual(captured.call_count, teleport_look.LOOK_FRAMES + 1)  # the already-there check's frame first
         self.assertEqual(images, ["00-look.png", "01-look.png", "02-look.png"])
         self.assertEqual([r["tracker"] for r in records], [["前往银岸沙滩了解大喵的神秘计划"]] * 3)
         self.assertTrue(all("first_frame_rule" in r and "fix" in r for r in records))
+
+    def test_already_there_opens_no_map_and_sends_nothing_then_looks(self):
+        # 12-11 22:51: look=无界枢纽 with the character at the hub opened the map and refused the icon its own arrow
+        # covered; with a trusted fix within AT_POINT_U of the point nothing is sent and the frames are still taken
+        result, rt, moved, captured, records, images = self.run_look({"look": "星梦群屿·主岛"}, fix=(1440.0, 1000.0, True))
+        self.assertTrue(result, rt.logs)
+        self.assertEqual(moved.call_count, 0)
+        self.assertEqual(captured.call_count, teleport_look.LOOK_FRAMES + 1)
+        self.assertEqual(len(records), teleport_look.LOOK_FRAMES)
+        self.assertTrue(any("已经在那里" in text for text in rt.logs), rt.logs)
+
+    def test_not_already_there_teleports_as_before(self):
+        # one mutation per condition of the check: the fix untrusted, beyond AT_POINT_U, the frame not the HUD
+        for kwargs in ({"fix": (1433.7, 997.4, False)}, {"fix": (1433.7 + crystal_route.AT_POINT_U + 0.5, 997.4, True)},
+                       {"fix": (1433.7, 997.4, True), "state": "map"}):
+            with self.subTest(**kwargs):
+                result, rt, moved, captured, records, images = self.run_look({"look": "星梦群屿·主岛"}, **kwargs)
+                self.assertEqual(moved.call_count, 1)
+                self.assertFalse(any("已经在那里" in text for text in rt.logs), rt.logs)
 
     def test_the_account_is_told_before_the_teleport_and_an_unknown_one_stops_before_any_tap(self):
         # the far-bar record is per account (android.far_bar): the look run identifies first, nothing sent
@@ -2316,7 +2335,7 @@ class TeleportLookTests(unittest.TestCase):
         result, rt, moved, captured, records, images = self.run_look({"look": "星梦群屿·主岛"}, transport=refused)
         self.assertFalse(result)
         rt.diagnostic.assert_called_once()
-        self.assertEqual((captured.call_count, records, images), (0, [], []))
+        self.assertEqual((captured.call_count, records, images), (1, [], []))  # only the already-there check's frame
         result, rt, moved, captured, records, images = self.run_look({"look": "不存在的点"})
         self.assertFalse(result)
         self.assertEqual((moved.call_count, captured.call_count), (0, 0))

@@ -13,7 +13,9 @@ on its starting map is written to that account's record (android.far_bar) once t
 region. The first frame of the point's panel is kept too (panel.png, masked). No bell, no walking, no second teleport,
 no tap on the arrival screen. An arrival the walker would refuse (a bar of an
 unexpected shape included) stops with its frame saved, which is what a capture-only look wants. The character is left
-at the point it arrived at, the game running.
+at the point it arrived at, the game running. Already there (one fresh frame: the open world and a trusted minimap fix
+within crystal_route.AT_POINT_U of the point, the product's Run.already_at check): the map is not opened and nothing is
+sent, since the character's own arrow covers the point's icon on the map (12-11 22:51); the frames are taken there.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ LOOK_INTERVAL_S = 1.0
 def run(rt, name) -> bool:
     """True when the teleport arrived and the frames were saved and classified."""
     from android import actions, pages
-    from android.crystal_route import checkpoint
+    from android.crystal_route import AT_POINT_U, checkpoint
     from android.teleport import STARSEA_MAP, Stop, Teleport, say
     from navigation.models import NavigationError
     if not isinstance(name, str) or not name:
@@ -40,7 +42,12 @@ def run(rt, name) -> bool:
         if not identify_account(rt):
             return False
         tp = LookTeleport(rt)
-        if tp.transport(point) is None:
+        if _already_there(tp, point):
+            # the character's own arrow covers the point's icon on the map (crystal_route.Run.already_at): the map is
+            # not opened, nothing is sent; the look's frames are taken where it stands
+            say(rt, f"只看传送：角色已经在「{name}」（小地图定位在 {AT_POINT_U:.0f} 内），没有打开地图、没有点任何东西，"
+                    "已经在那里。")
+        elif tp.transport(point) is None:
             return False
         return _look(rt, tp, name, (float(point["x"]), float(point["y"])), STARSEA_MAP)
     except Stop as error:
@@ -56,6 +63,14 @@ def run(rt, name) -> bool:
             rt.diagnostic("android_look_stop_0", pages.diagnostic_reason(error), image=frame)
         _fail(rt, str(error))
     return False
+
+
+def _already_there(tp, point) -> bool:
+    """One fresh frame (nothing sent) shows the open world and a confident minimap fix within AT_POINT_U of ``point``
+    (crystal_route.at_point, the product's Run.already_at check)."""
+    from android.crystal_route import at_point
+    look = tp.capture()
+    return look is not None and look.state == "hud" and at_point(tp.reader, look.frame, point)
 
 
 def _fail(rt, reason) -> bool:

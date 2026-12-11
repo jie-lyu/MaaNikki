@@ -249,6 +249,16 @@ class BellRecord:
         self._write(day, change, "extra")
 
 
+def at_point(reader, frame, record) -> bool:
+    """The minimap fix on ``frame`` (hinted with the point ``record``) is trusted, no ridge reading, and within
+    AT_POINT_U of it (Run.at_point; the dev look's already-there check, android.teleport_look)."""
+    point = (float(record["x"]), float(record["y"]))
+    if not reader.present(frame):
+        return False
+    fix = reader.fix(frame, point, 40.0)
+    return bool(fix.reliable) and getattr(fix, "ridge", None) is None and math.dist((fix.x, fix.y), point) <= AT_POINT_U
+
+
 class Run:
     def __init__(self, rt, *, reader=None, world=None, io=None, record=None, accounts=None):
         self.rt = rt
@@ -317,12 +327,7 @@ class Run:
     def at_point(self, obs, record) -> bool:
         """The minimap fix on ``obs`` (hinted with the point) is trusted, no ridge reading, and within AT_POINT_U of
         it."""
-        point = (float(record["x"]), float(record["y"]))
-        if not self.reader.present(obs.frame):
-            return False
-        fix = self.reader.fix(obs.frame, point, 40.0)
-        return bool(fix.reliable) and getattr(fix, "ridge", None) is None \
-            and math.dist((fix.x, fix.y), point) <= AT_POINT_U
+        return at_point(self.reader, obs.frame, record)
 
     def bell_target(self, hub):
         """locate for hud_pair: at the hub (minimap fix), the bell button recognised where it belongs, guarded."""
