@@ -418,14 +418,14 @@ class ReportTests(unittest.TestCase):
         self.assertIn("· 200 分「消耗活跃能量」，还差 150：幻境任务的注入活跃能量开关 A", text)
         self.assertIn("这个任务看不到它开没开", text)
         self.assertIn("· 100 分「制作服装」，还差 1：安卓还不能做（上游也不做；要花材料，没有维护者批准）", text)
-        self.assertIn("· 200 分「素材激化」，还差 1：安卓还不能做（上游能做（素材激化）；要花材料，没有维护者批准）", text)
+        self.assertIn("· 200 分「素材激化」，还差 1：本任务的素材激化开关（AndroidZhaoxiJihua；激化一份「闪亮泡泡」，10 活跃能量 + 一个纽扣松果或小绵菊），这次关着", text)
         self.assertIn("· 100 分「拍照」，还差 1：本任务的拍照开关 C（AndroidZhaoxiPhoto），这次开着", text)
         self.assertIn("没读到：100 分的标签（要点的时候没读到）", text)
-        self.assertIn("积分现在 200；这次开着的开关能做到 300；再打开 A（200 分），最多到 500", text)
-        self.assertIn("安卓还做不了：制作服装（100 分）、素材激化（200 分）", text)
+        self.assertIn("积分现在 200；这次开着的开关能做到 300；再打开 A（200 分）、J（200 分），最多到 500", text)
+        self.assertIn("安卓还做不了：制作服装（100 分）。", text)
         # The photo switch off: C joins the switches that would help.
         text = "\n".join(wish_scan.report(reading, lambda node: False))
-        self.assertIn("这次开着的开关能做到 200；再打开 A（200 分）、C（100 分），最多到 500", text)
+        self.assertIn("这次开着的开关能做到 200；再打开 A（200 分）、J（200 分）、C（100 分），最多到 500", text)
 
     def test_done_unread_and_forbidden_wishes(self):
         reading = wish_scan.Reading(X, 500, [

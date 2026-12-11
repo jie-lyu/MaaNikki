@@ -2077,7 +2077,7 @@ class OptionalStepTests(unittest.TestCase):
                 patch.object(daily, "open_record", return_value=records), \
                 patch("android.wish_scan.scan", side_effect=empty_scan), \
                 patch.object(wish_scan, "wanted", return_value=(True, "要做")), \
-                patch.object(options, "switch_on", return_value=True), \
+                patch.object(options, "switch_on", side_effect=lambda rt, node: node != options.ZHAOXI_JIHUA), \
                 patch.object(daily, "photo_first", side_effect=step("photo", photo_step)), \
                 patch.object(daily, "like_first", side_effect=step("like", like_step)), \
                 patch.object(daily, "monster_first", side_effect=step("monster", monster_step)), \

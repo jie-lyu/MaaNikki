@@ -1559,8 +1559,9 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from android import actions, daily, dig, monthly, pages, photo, realm, redeem, shop, signin, target, touch_point
-    return SimpleNamespace(actions=actions, daily=daily, dig=dig, monthly=monthly, pages=pages, photo=photo,
+    from android import (actions, daily, dig, jihua, monthly, pages, photo, realm, redeem, shop, signin, target,
+                         touch_point)
+    return SimpleNamespace(actions=actions, daily=daily, dig=dig, jihua=jihua, monthly=monthly, pages=pages, photo=photo,
                            realm=realm, redeem=redeem, shop=shop, signin=signin, target=target,
                            touch_point=touch_point)
 
@@ -2274,6 +2275,25 @@ def jihua_material(image, recognize, name):
     if icon[1] < gy + 10 or icon[1] + icon[3] > gy + gh - 10:
         return None, "the icon is cut by the grid's edge", None
     return icon, None, guard_label(_android().pages.forbidden_word_near(recognize, icon))
+
+
+def jihua_final(image, recognize, spec):
+    """``(target, refusal, guard)``: the station's 「激化材料」 (the final confirmation) only where the agent's
+    jihua.final_ready holds on this frame for the material's cell (its icon) and the owned count read before."""
+    jihua = _android().jihua
+    name, _sep, count = spec.partition(":")
+    if image is None:
+        return None, "no frame", None
+    rows = frame_rows(recognize, boxes=True)
+    if not rows:
+        return None, "the whole-frame text check could not run", None
+    _score, cell = jihua.icon_cell(image, name)
+    if cell is None:
+        return None, f"{name}'s icon not found on the grid", None
+    if not jihua.final_ready(rows, cell, int(count)):
+        return None, "the filled slot is not as read before (jihua.final_ready)", None
+    box = list(jihua.FINAL_BOX)
+    return box, None, guard_label(_android().pages.forbidden_word_near(recognize, box))
 
 
 def jihua_station_label(recognize, label):
@@ -3009,11 +3029,18 @@ class LayerTap:
 
     command = "layertap"
     MODES = ("dig-confirm", "reward", "realm-cancel", "realm-overflow", "signin", "detail-close", "crown-x",
-             "photo-back", "jihua-prompt", "jihua-text", "jihua-material", "jihua-close", "jihua-back")
+             "photo-back", "jihua-prompt", "jihua-text", "jihua-material", "jihua-close", "jihua-back",
+             "jihua-final")
 
     def __init__(self, mode: str, point=None, text: str | None = None):
-        allowed = JIHUA_MATERIALS if mode == "jihua-material" else JIHUA_STATION_LABELS
-        if (mode in ("jihua-text", "jihua-material")) != (text is not None) or (text is not None and text not in allowed):
+        # 星荧草 never (the orchestrator 12-11 17:50): only the agent's jihua.MATERIALS are tapped.
+        allowed = (tuple(n for n in JIHUA_MATERIALS if n in _android().jihua.MATERIALS) if mode == "jihua-material"
+                   else JIHUA_STATION_LABELS)
+        if mode == "jihua-final":  # text: "<material>:<owned before>" (the agent's jihua.MATERIALS only)
+            name, _sep, count = (text or "").partition(":")
+            if name not in _android().jihua.MATERIALS or not count.isdigit():
+                raise ProbeError("--jihua-final takes <纽扣松果|小绵菊>:<owned count read before>")
+        elif (mode in ("jihua-text", "jihua-material")) != (text is not None) or (text is not None and text not in allowed):
             raise ProbeError(f"--{mode} takes only {', '.join(allowed)}")
         self.text = text
         if mode not in self.MODES:
@@ -3061,6 +3088,8 @@ class LayerTap:
             target, refusal, guard = jihua_box_close(recognize)
         elif self.mode == "jihua-material":
             target, refusal, guard = jihua_material(image, recognize, self.text)
+        elif self.mode == "jihua-final":
+            target, refusal, guard = jihua_final(image, recognize, self.text)
         else:
             target, refusal, guard = dig_choice(screen, recognize)
         if refusal:
@@ -3326,8 +3355,9 @@ def cmd_layertap(args) -> int:
             else "crown-x" if args.crown_x else "photo-back" if args.photo_back
             else "jihua-prompt" if args.jihua_prompt else "jihua-text" if args.jihua_text
             else "jihua-material" if args.jihua_material else "jihua-close" if args.jihua_close
-            else "jihua-back" if args.jihua_back else "reward")
-    return _guarded_command(args, LayerTap(mode, args.point, args.jihua_text or args.jihua_material))
+            else "jihua-back" if args.jihua_back else "jihua-final" if args.jihua_final else "reward")
+    return _guarded_command(args, LayerTap(mode, args.point, args.jihua_text or args.jihua_material
+                                           or args.jihua_final))
 
 
 def parse_point(text: str) -> list[int]:
@@ -3625,6 +3655,9 @@ def build_parser() -> argparse.ArgumentParser:
                                              "survey labels only")
     group.add_argument("--jihua-material", help="a material cell on the 素材激化 station's grid, found by upstream's "
                                                  "icon (catalog game_img) at score >= 0.9, the station title in place")
+    group.add_argument("--jihua-final", help="NAME:OWNED: the 素材激化 station's 「激化材料」 (the final confirmation), only "
+                                              "where jihua.final_ready holds for NAME's cell and the owned count "
+                                              "read before (the filled slot of 2026-12-11)")
     group.add_argument("--jihua-back", action="store_true",
                        help="the 素材激化 station's back arrow left of its title (no 选择材料 box open)")
     group.add_argument("--jihua-close", action="store_true",

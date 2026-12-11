@@ -69,6 +69,18 @@
     "expected": "^魔物试炼幻境$",
     "action": "DoNothing"
   },
+  "MaaNikki_Android_RealmJihuaCard": {
+    "recognition": "OCR",
+    "roi": [820, 465, 280, 150],
+    "expected": "^素材激化幻境$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_JihuaGo": {
+    "recognition": "OCR",
+    "roi": [820, 615, 170, 100],
+    "expected": "^前往$",
+    "action": "DoNothing"
+  },
   "MaaNikki_Android_MonsterLevel": {
     "recognition": "OCR",
     "roi": [660, 125, 420, 65],

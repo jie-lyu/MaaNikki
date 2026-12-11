@@ -466,6 +466,7 @@ CAPABILITIES = {
         "bless": ("A", None, "幻境任务的注入活跃能量开关 A（AndroidRealmSpend；祝福闪光满了的时候游戏不注入）"),
         "dig": ("B", None, "挖掘任务的再次挖掘开关 B（AndroidDigRepeat；它算不算一次挖掘还没在设备上验证过）"),
         "monster": ("M", "MaaNikki_Android_ZhaoxiMonster", "本任务的魔物试炼开关（AndroidZhaoxiMonster；快速挑战「攀越」一次，40 活跃能量）"),
+        "jihua": ("J", "MaaNikki_Android_ZhaoxiJihua", "本任务的素材激化开关（AndroidZhaoxiJihua；激化一份「闪亮泡泡」，10 活跃能量 + 一个纽扣松果或小绵菊）"),
     },
     daily.XINGHAI: {
         "photo": ("C", "MaaNikki_Android_XinghaiPhoto", "本任务的拍照开关 C（AndroidXinghaiPhoto）"),
@@ -475,7 +476,7 @@ CAPABILITIES = {
     },
 }
 FORBIDDEN_KEYS = {"chat": "聊天，我们的规则不许"}
-APPROVAL_KEYS = {"jihua": "要花材料，没有维护者批准", "clothes": "要花材料，没有维护者批准"}
+APPROVAL_KEYS = {"clothes": "要花材料，没有维护者批准"}
 ENERGY_STATED = re.compile(r"\d+\s*[/／]\s*\d+")
 
 
@@ -531,10 +532,11 @@ def capability(mode, card):
 
 # This task's acting switches (CAPABILITIES' codes) and their words: (noun, done today, skipped, acting).
 ACTS = {"C": ("拍照", "拍过", "没有拍", "拍一张"), "D": ("点赞", "点过赞", "没有点赞", "点一个赞"),
-        "M": ("魔物试炼", "挑战过", "没有挑战", "快速挑战一次")}
+        "M": ("魔物试炼", "挑战过", "没有挑战", "快速挑战一次"),
+        "J": ("素材激化", "激化过", "没有激化", "激化一份")}
 # Switches that spend 活跃能量 act only on a wish read that asks for them (the orchestrator 12-11): a wish not read is
 # no reason to spend.
-STRICT = frozenset({"M"})
+STRICT = frozenset({"M", "J"})
 
 
 def wanted(reading, code) -> tuple[bool, str]:

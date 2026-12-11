@@ -115,7 +115,8 @@ class RunnerTests(unittest.TestCase):
             runner.task_override(single, "E", {"Pages": "A,B"})  # one case only
         switches = {"MaaNikki_Android_Dig": ["MaaNikki_Android_DigRepeat"],
                     "MaaNikki_Android_Realm": ["MaaNikki_Android_RealmSpend", "MaaNikki_Android_RealmLevelFuming"],
-                    "MaaNikki_Android_Zhaoxi": ["MaaNikki_Android_ZhaoxiPhoto", "MaaNikki_Android_ZhaoxiMonster"],
+                    "MaaNikki_Android_Zhaoxi": ["MaaNikki_Android_ZhaoxiPhoto", "MaaNikki_Android_ZhaoxiMonster",
+                                                "MaaNikki_Android_ZhaoxiJihua"],
                     "MaaNikki_Android_Xinghai": ["MaaNikki_Android_XinghaiPhoto", "MaaNikki_Android_XinghaiLike"],
                     "MaaNikki_Android_MonthlyExchange": ["MaaNikki_Android_ExchangeSpend"]}
         for entry in runner.PUBLIC_ENTRIES:  # the dig, the realm and the two daily tasks have options, each off by default
@@ -133,6 +134,7 @@ class RunnerTests(unittest.TestCase):
                                     ("MaaNikki_Android_Xinghai", "AndroidXinghaiPhoto", "MaaNikki_Android_XinghaiPhoto"),
                                     ("MaaNikki_Android_Xinghai", "AndroidXinghaiLike", "MaaNikki_Android_XinghaiLike"),
                                     ("MaaNikki_Android_Zhaoxi", "AndroidZhaoxiMonster", "MaaNikki_Android_ZhaoxiMonster"),
+                                    ("MaaNikki_Android_Zhaoxi", "AndroidZhaoxiJihua", "MaaNikki_Android_ZhaoxiJihua"),
                                     ("MaaNikki_Android_MonthlyExchange", "AndroidExchangeSpend",
                                      "MaaNikki_Android_ExchangeSpend")):
             expected = [{n: {"enabled": n == node}} for n in switches[entry]]

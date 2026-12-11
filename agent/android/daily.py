@@ -1138,6 +1138,7 @@ def collect(rt, mode) -> bool:
     photo_on = options.switch_on(rt, options.DAILY_PHOTO[mode])
     like_on = mode == XINGHAI and options.switch_on(rt, options.XINGHAI_LIKE)
     monster_on = mode == ZHAOXI and options.switch_on(rt, options.ZHAOXI_MONSTER)
+    jihua_on = mode == ZHAOXI and options.switch_on(rt, options.ZHAOXI_JIHUA)
     if not (open_page(rt, mode) and open_tab(rt, mode)):
         return False
     settled = settle(rt, mode)
@@ -1150,7 +1151,7 @@ def collect(rt, mode) -> bool:
         return False
     for line in wish_scan.report(reading, lambda node: options.switch_on(rt, node)):
         rt.log(line)
-    photo_go = like_go = monster_go = False
+    photo_go = like_go = monster_go = jihua_go = False
     if photo_on:
         photo_go, line = wish_scan.wanted(reading, "C")
         rt.log(line)
@@ -1163,8 +1164,14 @@ def collect(rt, mode) -> bool:
         if not monster_go and monster.dev_forced():
             monster_go, line = True, line + f"（开发开关 {monster.DEV_ENV} 设成了今天：照样做一次）"
         rt.log(line)
+    if jihua_on:
+        from android import jihua
+        jihua_go, line = wish_scan.wanted(reading, "J")
+        if not jihua_go and jihua.dev_forced():
+            jihua_go, line = True, line + f"（开发开关 {jihua.DEV_ENV} 设成了今天：照样做一次）"
+        rt.log(line)
     not_done = []  # risk 709: the optional steps that stopped before their own tap and were walked back from
-    if photo_go or like_go or monster_go:
+    if photo_go or like_go or monster_go or jihua_go:
         if not back_home(rt, mode):
             return False
         if photo_go and not optional_step(rt, mode, "拍照", lambda: photo_first(rt, mode, pending.binding), not_done):
@@ -1173,6 +1180,9 @@ def collect(rt, mode) -> bool:
             return False
         if monster_go and not optional_step(rt, mode, "魔物试炼", lambda: monster_first(rt, mode, pending.binding),
                                             not_done, MONSTER_BACK_ATTEMPTS, monster_page):
+            return False
+        if jihua_go and not optional_step(rt, mode, "素材激化", lambda: jihua_first(rt, mode, pending.binding),
+                                          not_done, JIHUA_BACK_ATTEMPTS, jihua_page):
             return False
         if not (open_page(rt, mode) and open_tab(rt, mode)):
             return False
@@ -1210,12 +1220,15 @@ def collect(rt, mode) -> bool:
             steps.append("点赞做完了")
         if monster_go and not any(line.startswith("魔物试炼") for line in not_done):
             steps.append("魔物试炼做完了")
+        if jihua_go and not any(line.startswith("素材激化") for line in not_done):
+            steps.append("素材激化做完了")
         return fail(rt, mode, "；".join(steps) + "；领取照常做完、已回到大世界")
     return home
 
 
 STEP_BACK_ATTEMPTS = 2  # back arrows after a step's stop: 星绘图册, then 美鸭梨 (the camera page alone needs one)
 MONSTER_BACK_ATTEMPTS = 3  # 魔物试炼幻境, 幻境挑战, 奇想日历 (android.monster.TITLES)
+JIHUA_BACK_ATTEMPTS = 3  # 素材激化幻境, 幻境挑战, 奇想日历 (android.jihua.TITLES)
 
 
 def step_page(title, frame, recognize) -> bool:
@@ -1234,6 +1247,13 @@ def monster_page(title, _frame, _recognize) -> bool:
     幻境挑战, 奇想日历), by the whole observed title."""
     from android import monster
     return pages.title_is(title, monster.TITLES)
+
+
+def jihua_page(title, _frame, _recognize) -> bool:
+    """step_back's ``accept`` after the 素材激化 step's stop before 「前往」 (or after the realm was left and the open world
+    proven): the pages it goes through only (jihua.TITLES: 素材激化幻境, 幻境挑战, 奇想日历), by the whole observed title."""
+    from android import jihua
+    return pages.title_is(title, jihua.TITLES)
 
 
 def step_back(rt, rejected, attempts=STEP_BACK_ATTEMPTS, accept=step_page) -> bool:
@@ -1305,6 +1325,17 @@ def like_first(rt, mode, binding) -> bool:
     return bool(lookbook.like(rt, data_root(), binding, sent_inputs)) and not rt.stopped
 
 
+def jihua_first(rt, mode, binding) -> bool:
+    """朝夕心愿 with its 素材激化 switch on (options.ZHAOXI_JIHUA, off by default) and a wish asking for it (or the dev
+    override): one portion of 「闪亮泡泡」 (android.jihua) from the HUD before the page opens again. False when the run
+    stopped; jihua.Stop when it cannot finish safely."""
+    from android import jihua, options
+    if mode != ZHAOXI or not options.switch_on(rt, options.ZHAOXI_JIHUA):
+        return True
+    rt.log(f"{NAMES[mode]}：素材激化开关已开启，先在素材激化幻境激化一份「{jihua.PRODUCT}」（{jihua.COST} 活跃能量 + 一个纽扣松果或小绵菊）。")
+    return jihua.run_step(rt, binding)
+
+
 def monster_first(rt, mode, binding) -> bool:
     """朝夕心愿 with its 魔物试炼 switch on (options.ZHAOXI_MONSTER, off by default) and a wish asking for it (or the
     dev override): one quick challenge of 「攀越」 (android.monster) from the HUD before the page opens again, so the
@@ -1320,7 +1351,7 @@ def run(rt, mode) -> bool:
     from navigation.models import NavigationError
     if mode not in MODES:
         return False
-    rt.log(f"{NAMES[mode]}（安卓）：读今天的心愿、领取已达成的奖励；心愿只读不做（拍照、点赞、魔物试炼只在开关打开、心愿需要时做）。")
+    rt.log(f"{NAMES[mode]}（安卓）：读今天的心愿、领取已达成的奖励；心愿只读不做（拍照、点赞、魔物试炼、素材激化只在开关打开、心愿需要时做）。")
     from android import realm, wish_scan
     try:
         return bool(collect(rt, mode)) and not rt.stopped
