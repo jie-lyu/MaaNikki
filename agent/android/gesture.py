@@ -458,6 +458,90 @@ def perform(controller, gesture: Gesture, abort, keep_queue=None, not_after=None
     return result
 
 
+# ---- the steered hold (speed track, risk 805; dev only, android.steer through AndroidRuntime.steered) ----
+# One contact-0 hold whose moves are decided while it is held by ``drive(move)`` (android.steer.steer_push on fast
+# frames, the orchestrator's rule of 2026-12-11 19:00). Only this module posts: the down at the joystick's centre,
+# each move ``drive`` asks for through ``move(point)`` (_steer_move), and the lift (lift(), in ``finally``: also when
+# ``drive`` raises). A move must lie inside the frame and within STEER_TRAVEL_PX of the centre, and is refused past
+# STEER_MAX_S after the down (the caller's own bound is 4.0 s); each is awaited by STEER_MOVE_LIMIT_S.
+STEERED = "steered_joystick"
+STEER_MAX_S = 4.5  # FLOAT_MAX_S: never longer than the longest hold the walker already sends
+STEER_MOVE_LIMIT_S = 0.15
+STEER_TRAVEL_PX = DEFAULT_LAYOUT.ring * MAX_REACH
+
+
+def perform_steered(controller, drive, abort, keep_queue=None, not_after=None, layout: Layout = DEFAULT_LAYOUT):
+    """Send a steered hold through ``controller``: (result, drive's value). Results as perform's: DONE, ABORTED
+    (``abort()`` true: lifted early), FAILED (a call failed or was rejected, a move refused, a lift not reported done
+    within CLEANUP_S), OVERRUN (a call not done by its limit), EXPIRED (``not_after`` passed before the down: nothing
+    posted). Every contact posted is lifted in ``finally`` (perform's cleanup, ``keep_queue`` included); an
+    exception from ``drive`` propagates after that lift."""
+    held, pending = {}, []
+    result, value, lifted, late, failed = FAILED, None, False, False, False
+    try:
+        result, value = _steer_steps(controller, drive, abort, held, pending, not_after, layout)
+    finally:
+        try:
+            lifted, late, failed = lift(controller, held, pending)
+        finally:
+            if held and keep_queue is not None:
+                keep_queue()
+    if result == EXPIRED and not held and not pending:
+        return EXPIRED, value
+    if result == OVERRUN or late:
+        return OVERRUN, value
+    if failed or not lifted:
+        return FAILED, value
+    return result, value
+
+
+def _steer_steps(controller, drive, abort, held, pending, not_after, layout):
+    if not_after is not None and time.monotonic() > not_after:
+        return EXPIRED, None
+    start = time.monotonic()
+    held[0] = None  # before the call: a down that raised may still have reached the device
+    job = controller.post_touch_down(*layout.joystick, 0, 1)
+    pending.append((job, start + OVERRUN_S))
+    stopped = _await(job, start + OVERRUN_S, abort)
+    if stopped:
+        return stopped, None
+    pending.pop()
+    seen = []  # the first failed or overrun move's result: the hold ends there
+
+    def move(point):
+        if seen:  # nothing more is posted after a failed or overrun move
+            return False if seen[0] == FAILED else None
+        if abort():
+            return True  # not posted: drive sees abort() next and returns; the lift follows
+        result = _steer_move(controller, point, abort, pending, start, layout)
+        if result in (FAILED, OVERRUN):
+            seen.append(result)
+            return False if result == FAILED else None
+        return True
+
+    value = drive(move)
+    if seen:
+        return seen[0], value
+    return (ABORTED if abort() else DONE), value
+
+
+def _steer_move(controller, point, abort, pending, start, layout):
+    """One move of the held contact: None when done, ABORTED, FAILED (refused point or failed call) or OVERRUN."""
+    x, y = point
+    if type(x) is not int or type(y) is not int or not (0 <= x < FRAME_SIZE[0] and 0 <= y < FRAME_SIZE[1]) \
+            or math.hypot(x - layout.joystick[0], y - layout.joystick[1]) > STEER_TRAVEL_PX + 1:
+        return FAILED
+    now = time.monotonic()
+    if now - start > STEER_MAX_S:
+        return OVERRUN
+    job = controller.post_touch_move(x, y, 0, 1)
+    pending.append((job, now + STEER_MOVE_LIMIT_S))
+    stopped = _await(job, now + STEER_MOVE_LIMIT_S, abort)
+    if stopped is None:
+        pending.pop()
+    return stopped  # ABORTED, FAILED, OVERRUN: the job stays pending for lift()
+
+
 def _opens_pair(steps, index) -> bool:
     """Whether optional step ``index`` is a re-assertion pair's first (off) move: its partner follows next,
     REASSERT_PAIR_S later (with_reassert)."""

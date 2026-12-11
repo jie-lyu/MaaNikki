@@ -577,6 +577,44 @@ class AndroidRuntime:
                                                          not_after),
                                     not_after=not_after, confirm_overrun=gesture.name == FLOAT)
 
+    def steered(self, drive, *, source_frame, not_after, fields):
+        """A steered hold (android.gesture.perform_steered; dev only, android.steer, risk 805) decided on
+        ``source_frame``: the gesture's rules for its begin (a controller frame, never a fast one; focus; the frame
+        captured after every earlier input and not superseded; the touch marker and intent first; not_after right
+        before the down) and its end (every contact lifted in ``finally``, also when ``drive`` raises; the device
+        must show the final lift). ``drive(move)`` decides the moves while the contact is held; ``move(point)``:
+        True (done), False (failed: the hold ends), None (overran: the hold ends). Returns (sent, drive's value)."""
+        from android.gesture import perform_steered
+        _refuse_fast_source(source_frame, "手势")
+        _require_deadline(not_after, "手势")
+        if source_frame is None:
+            raise UnsupportedInput("安卓模拟器上的手势必须说明它依据的是哪一张截图，这一步暂不支持。")
+        if self.stopped:
+            return False, None
+        self.check_focus()
+        if not self.ensure_frame():
+            return False, None
+        self.invalidate_frame()
+        self.evidence.observe("input", action=self.GESTURE_ACTION, fields=fields)
+        inputs = self._active_inputs()
+        if inputs is not None:
+            inputs.check()
+        state = device_input()
+
+        def abort():  # local checks only, as gesture()'s
+            return state.halted or self.navigation_halted or state.stop_requested() or state.parent_exited
+
+        def keep_queue():
+            with state.lock:
+                state.lifts_outstanding = True
+        value = [None]
+
+        def send():
+            result, value[0] = perform_steered(self.controller, drive, abort, keep_queue, not_after)
+            return result
+        sent = self._dispatch_touch(self.GESTURE_ACTION, fields, None, source_frame, send=send, not_after=not_after)
+        return sent, value[0]
+
     def _device_touch_released(self, target, baseline, timing=None):
         """True once the device shows an injected UP newer than ``baseline`` and than the UP that confirmed
         the latest touch (DeviceInputState.last_lift: no two touches share a lift), with no contact held; otherwise

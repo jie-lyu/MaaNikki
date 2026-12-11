@@ -554,8 +554,9 @@ class StaticTests(unittest.TestCase):
             ("runtime.py", "post_screencap"): {"_capture"},
             # every tasker stop goes through the queued-lift guard (review round 1 of P2, finding 2)
             ("device.py", "post_stop"): {"post_stop_unless_lift_queued"},
-            ("gesture.py", "post_touch_down"): {"_send_steps"},
-            ("gesture.py", "post_touch_move"): {"_send_steps"},
+            # the steered hold (risk 805): its down in _steer_steps, its moves in _steer_move, its lift by lift()
+            ("gesture.py", "post_touch_down"): {"_send_steps", "_steer_steps"},
+            ("gesture.py", "post_touch_move"): {"_send_steps", "_steer_move"},
             ("gesture.py", "post_touch_up"): {"_send_steps", "post"},  # lift's inner post()
             ("target.py", "post_shell"): {"_shell"},
         }
@@ -576,13 +577,18 @@ class StaticTests(unittest.TestCase):
                    if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_send_steps"
                           for n in ast.walk(node))}
         self.assertEqual(callers, {"perform"})
+        for sender, caller in (("_steer_steps", "perform_steered"), ("_steer_move", "_steer_steps")):
+            self.assertEqual({name for name, node in functions.items()
+                              if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == sender
+                                     for n in ast.walk(node))}, {caller})
         # perform and lift are reached from AndroidRuntime only: no other module imports them or calls
         # gesture.perform / gesture.lift (gesture.py itself calls lift from perform).
         importers = {path.name for path in android_files() for module, names, _l in imports(path)
-                     if module == "android.gesture" and set(names or ()) & {"perform", "lift", "_send_steps"}}
+                     if module == "android.gesture" and set(names or ()) & {"perform", "lift", "_send_steps", "perform_steered", "_steer_steps", "_steer_move"}}
         self.assertEqual(importers, {"runtime.py"})
         attribute_users = {path.name for path in android_files() for attr, _f, _a, _l in calls(path)
-                           if attr in ("perform", "lift", "_send_steps")}
+                           if attr in ("perform", "lift", "_send_steps", "perform_steered", "_steer_steps",
+                                       "_steer_move")}
         self.assertEqual(attribute_users, set())
 
     def test_pipeline_actions_run_only_in_the_tap_dispatch_and_only_the_message_node_runs(self):

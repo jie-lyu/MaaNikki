@@ -334,13 +334,15 @@ def _at_or_before(history, when):
 # ---- the device ----
 
 class DeviceIo:
-    """steer_push's io on the device: called only inside Runtime._dispatch_touch's send (the input reserved, contact 0
-    down). Fast frames only through the source's grab() (HTTP, never adb); the focus read is the runtime's own."""
+    """steer_push's io on the device, inside AndroidRuntime.steered's hold (the input reserved, contact 0 down). It
+    never talks to the controller: ``move`` is the hold's callback (android.gesture.perform_steered posts it). Fast
+    frames only through the source's grab() (HTTP, never adb); the focus read is the runtime's own."""
 
-    def __init__(self, rt, controller, source, reader, abort, held, pending, clock=time.monotonic):
+    def __init__(self, rt, source, reader, move, clock=time.monotonic):
+        from android.device import device_input
         from android.move import TRACK_SEARCH
-        self.rt, self.controller, self.source, self.reader = rt, controller, source, reader
-        self.abort_check, self.held, self.pending, self.clock = abort, held, pending, clock
+        self.rt, self.source, self.reader, self._move, self.clock = rt, source, reader, move, clock
+        self.state = device_input()
         self.radius = TRACK_SEARCH
 
     def now(self):
@@ -351,7 +353,8 @@ class DeviceIo:
             time.sleep(min(0.002, max(0.0, due - self.clock())))
 
     def abort(self):
-        return bool(self.abort_check())
+        state = self.state
+        return bool(state.halted or self.rt.navigation_halted or state.stop_requested() or state.parent_exited)
 
     def grab(self):
         return self.source.grab()
@@ -375,23 +378,13 @@ class DeviceIo:
         return self.reader.fix(frame, hint, self.radius)
 
     def move(self, point):
-        from android.gesture import _await
-        job = self.controller.post_touch_move(int(point[0]), int(point[1]), 0, 1)
-        stopped = _await(job, self.clock() + MOVE_LIMIT_S, self.abort_check)
-        if stopped is None:
-            return True
-        from android.gesture import ABORTED, FAILED
-        if stopped == ABORTED:
-            return True  # done or not, the loop sees abort() next and returns; the lift follows
-        return False if stopped == FAILED else None
+        return self._move((int(point[0]), int(point[1])))
 
 
-def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params(), record=None):
-    """One steered push decided on the controller frame ``obs_frame`` (fix ``start``), sent like Runtime.gesture
-    sends a joystick step. Returns (sent: bool, Outcome or None). Raises what Runtime._dispatch_touch raises."""
-    from android import gesture as g
-    from android.device import device_input
-    from android.fast_frames import is_fast, source_for
+def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params()):
+    """One steered push decided on the controller frame ``obs_frame`` (fix ``start``), sent by
+    AndroidRuntime.steered. Returns (sent: bool, Outcome or None). Raises what the runtime raises."""
+    from android.fast_frames import REFEREE_SECONDS, is_fast, source_for
     from android.move import joystick_reach
     from android.target import UnsupportedInput
     if obs_frame is None or is_fast(obs_frame):
@@ -399,61 +392,21 @@ def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, re
     source = source_for(rt.controller)
     if source is None or not source.running or source.orientation is None:
         raise UnsupportedInput("快速截图没有在运行，转向推动没有发送。")
-    from android.fast_frames import REFEREE_SECONDS
     if source.referee_due or source.clock() - source.last_referee >= REFEREE_SECONDS - params.max_s - 2.0:
         source.reference(obs_frame)  # the channel's own check against the deciding controller frame, before the push
         if source.referee_due or not source.running:
             raise UnsupportedInput("快速截图和控制器截图核对没有通过，转向推动没有发送。")
-    if rt.stopped:
-        return False, None
-    rt.check_focus()
-    if not rt.ensure_frame():
-        return False, None
-    rt.invalidate_frame()
     fields = {"gesture": "steer", "target": [round(target[0], 2), round(target[1], 2)], "radius": radius,
               "angle": round(initial_angle, 1), "max_s": params.max_s}
-    rt.evidence.observe("input", action=rt.GESTURE_ACTION, fields=fields)
-    inputs = rt._active_inputs()
-    if inputs is not None:
-        inputs.check()
-    state = device_input()
 
-    def abort():
-        return state.halted or rt.navigation_halted or state.stop_requested() or state.parent_exited
+    def drive(move):
+        out = steer_push(DeviceIo(rt, source, reader, move), start, target, radius, initial_angle, params,
+                         reach_of=joystick_reach)
+        out.lifted_at = time.monotonic()  # the lift follows at once (perform_steered's finally)
+        return out
 
-    outcome = [None]
-
-    def send():
-        controller = rt.controller
-        held, pending = {}, []
-        result, lifted, late, failed = g.FAILED, False, False, False
-        try:
-            if time.monotonic() > not_after:
-                return g.EXPIRED
-            cx, cy = g.DEFAULT_LAYOUT.joystick
-            held[0] = None
-            job = controller.post_touch_down(cx, cy, 0, 1)
-            stopped = g._await(job, time.monotonic() + MOVE_LIMIT_S, abort)
-            if stopped is not None:
-                result = g.ABORTED if stopped == g.ABORTED else stopped
-                return result
-            io = DeviceIo(rt, controller, source, reader, abort, held, pending)
-            out = steer_push(io, start, target, radius, initial_angle, params, reach_of=joystick_reach)
-            outcome[0] = out
-            result = g.ABORTED if out.reason == "aborted" else g.DONE if out.clean else \
-                g.FAILED if out.reason == "move_failed" else g.OVERRUN
-        finally:
-            lifted, late, failed = g.lift(controller, held, pending)
-            if outcome[0] is not None:
-                outcome[0].lifted_at = time.monotonic()
-        if late:
-            return g.OVERRUN
-        if failed or not lifted:
-            return g.FAILED
-        return result
-
-    sent = rt._dispatch_touch(rt.GESTURE_ACTION, fields, None, obs_frame, send=send, not_after=not_after)
-    return bool(sent), outcome[0]
+    sent, out = rt.steered(drive, source_frame=obs_frame, not_after=not_after, fields=fields)
+    return bool(sent), out
 
 
 # ---- the dev entry ----

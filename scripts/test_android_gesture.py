@@ -557,6 +557,81 @@ class JoystickTests(GestureTestCase):
         self.assert_halted_with_marker("unconfirmed: device reports no new lift")
 
 
+class SteeredHoldTests(GestureTestCase):
+    """AndroidRuntime.steered / gesture.perform_steered (risk 805): only gesture.py posts; the moves come from the
+    drive callback; the lift on every exit, confirmed by the device."""
+
+    def kinds(self):
+        return [(kind, args) for _t, kind, args, _m, _l in self.controller.calls]
+
+    def test_the_hold_posts_down_moves_and_one_lift_confirmed(self):
+        rt = self.runtime()
+
+        def drive(move):
+            return [move((212, 540)), move((240, 520)), move((250, 510))]
+        with android_run():
+            sent, value = rt.steered(drive, source_frame=self.frame, not_after=LATER, fields={"gesture": "steer"})
+        self.assertTrue(sent)
+        self.assertEqual(value, [True, True, True])
+        self.assertEqual(self.kinds(), [("down", (212, 572, 0)), ("move", (212, 540, 0)), ("move", (240, 520, 0)),
+                                        ("move", (250, 510, 0)), ("up", (0,))])
+
+    def test_an_exception_inside_the_steering_callback_lifts_the_finger(self):
+        rt = self.runtime()
+
+        def drive(move):
+            move((212, 540))
+            raise RuntimeError("a fault in the decision")
+        with android_run():
+            with self.assertRaises(device.InputUnconfirmed):  # as any exception inside a gesture: input halted
+                rt.steered(drive, source_frame=self.frame, not_after=LATER, fields={"gesture": "steer"})
+        self.assertEqual(self.kinds(), [("down", (212, 572, 0)), ("move", (212, 540, 0)), ("up", (0,))])
+        self.assert_halted_with_marker("raised RuntimeError")
+
+    def test_a_point_off_the_joystick_is_refused_and_ends_the_hold(self):
+        rt = self.runtime()
+        answers = []
+
+        def drive(move):
+            answers.extend([move((965, 537)), move((212, 540))])  # the jump button: never a steered point
+            return answers
+        with android_run():
+            try:
+                rt.steered(drive, source_frame=self.frame, not_after=LATER, fields={"gesture": "steer"})
+            except Exception:  # noqa: BLE001 - a failed hold is unconfirmed: the runtime raises
+                pass
+        self.assertEqual(answers, [False, False])
+        self.assertEqual(self.kinds(), [("down", (212, 572, 0)), ("up", (0,))])
+
+    def test_past_the_hold_bound_a_move_overruns(self):
+        rt = self.runtime()
+        answers = []
+
+        def drive(move):
+            self.clock.sleep(g.STEER_MAX_S + 0.1)
+            answers.append(move((212, 540)))
+            return answers
+        with android_run():
+            try:
+                rt.steered(drive, source_frame=self.frame, not_after=LATER, fields={"gesture": "steer"})
+            except Exception:  # noqa: BLE001 - an overrun is unconfirmed
+                pass
+        self.assertEqual(answers, [None])
+        self.assertNotIn("move", [k for k, _a in self.kinds()])
+        self.assertEqual(self.kinds()[-1], ("up", (0,)))
+
+    def test_a_fast_frame_or_an_expired_frame_sends_nothing(self):
+        from android.fast_frames import mark_fast
+        rt = self.runtime()
+        fast = mark_fast(np.zeros((720, 1280, 3), np.uint8))
+        with android_run():
+            with self.assertRaises(UnsupportedInput):
+                rt.steered(lambda move: None, source_frame=fast, not_after=LATER, fields={})
+            sent, _ = g.perform_steered(self.controller, lambda move: None, lambda: False, not_after=-1.0)
+        self.assertEqual(sent, g.EXPIRED)
+        self.assertEqual(self.kinds(), [])
+
+
 @patch.object(g, "REASSERT", False)  # these address the calls by index (J): the plain hold
 class RuleTests(GestureTestCase):
     def test_the_marker_is_held_for_the_whole_gesture_and_cleared_after_the_device_confirms(self):

@@ -11,6 +11,7 @@ runs at its rate. The product modules never import the module. Prints ASCII only
 """
 from __future__ import annotations
 
+import ast
 import math
 import os
 from pathlib import Path
@@ -342,9 +343,12 @@ class Isolation(unittest.TestCase):
         for path in (ROOT / "agent" / "android").glob("*.py"):
             if path.name in ("steer.py", "walk_probe.py"):
                 continue
-            text = path.read_bytes().decode("utf-8")
-            self.assertNotIn("android.steer", text, path.name)
-            self.assertNotIn("import steer", text, path.name)
+            tree = ast.parse(path.read_bytes().decode("utf-8"))
+            for node in ast.walk(tree):
+                names = [a.name for a in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else []
+                module = getattr(node, "module", None) or ""
+                self.assertFalse(module == "android.steer" or "android.steer" in names
+                                 or (module == "android" and "steer" in names), path.name)
 
     def test_geometry(self):
         self.assertAlmostEqual(steer.screen_angle(0.0, 0.0), 270.0)
