@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time as real_time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -35,34 +36,36 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 from android import shell_pipe as sp  # noqa: E402
 
 # A scripted stand-in for the device's sh, reading the pipe's two-line requests "( CMD" / ") 2>/dev/null; echo
-# "TAG$?"". Commands: "echo $$" -> a pid; "say TEXT"; "nonl TEXT" (no newline); "fail" (status 1); "hang"; "double"
-# (an extra stray answer); "quit" (the shell ends).
+# "TAG$?"" (the first line also echoes the start marker). Commands: "echo $$" -> a pid; "say TEXT"; "nonl TEXT"; "fail" (status 1); "hang"; "late"
+# (a stray copy of its answer, late); "quit" (the shell ends).
 FAKE_SHELL = r'''
 import sys, time
-out = sys.stdout
+out = sys.stdout.buffer  # binary: the same bytes on every host
 while True:
     first = sys.stdin.readline()
     if not first:
         break
     second = sys.stdin.readline()
-    cmd = first[2:].rstrip("\n")
+    begin = first.split()[1].rstrip(";")
+    cmd = first.split("( ", 1)[1].rstrip("\n")
     tag = second.split('echo "', 1)[1].split("$?", 1)[0]
     status = 0
+    out.write((begin + "\n").encode())
     if cmd == "echo $$":
-        out.write("4321\n")
+        out.write(b"4321\n")
     elif cmd.startswith("say "):
-        out.write(cmd[4:] + "\n")
+        out.write((cmd[4:] + "\n").encode())
     elif cmd.startswith("nonl "):
-        out.write(cmd[5:])
+        out.write(cmd[5:].encode())
     elif cmd == "fail":
         status = 1
     elif cmd == "hang":
         out.flush(); time.sleep(5)
-    elif cmd == "double":
-        out.write("x\n" + tag + "0\n")
+    elif cmd == "late":  # its answer, then (after a while) a stray copy of it
+        out.write(b"x\n" + (tag + "0\n").encode()); out.flush(); time.sleep(0.3)
     elif cmd == "quit":
         out.flush(); sys.exit(0)
-    out.write(tag + str(status) + "\n")
+    out.write((tag + str(status) + "\n").encode())
     out.flush()
 '''
 
@@ -107,9 +110,12 @@ class FakeShellTests(FakeShellCase):
         self.assertEqual(len(self.spawned), 2)
 
     def test_answer_out_of_step_is_never_used(self):
-        self.assertIsNone(self.pipe.run("double", 3000))
-        self.assertTrue(any("多于一条" in line for line in self.logs))
-        self.assertEqual(self.pipe.run("say fresh", 3000), "fresh\n")
+        self.assertEqual(self.pipe.run("late", 3000), "x\n")  # its own answer, read up to its end marker
+        real_time.sleep(0.6)  # the stray copy is now waiting in the pipe
+        self.assertIsNone(self.pipe.run("say fresh", 3000))  # never attributed to the next command
+        self.assertTrue(any("迟到" in line for line in self.logs))
+        self.assertEqual(self.pipe.run("say fresh", 3000), "fresh\n")  # a new pipe
+        self.assertEqual(len(self.spawned), 2)
 
     def test_close_ends_the_client(self):
         self.pipe.run("say x", 3000)

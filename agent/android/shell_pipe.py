@@ -44,7 +44,8 @@ class ShellPipe:
 
     def _spawn_adb(self):
         extra = {"start_new_session": True} if os.name == "posix" else {}
-        return subprocess.Popen([self.adb_path, "-s", self.serial, "shell"], stdin=subprocess.PIPE,
+        # -T: no pty (stdin is a pipe anyway): no CR/LF translation of the output on any host.
+        return subprocess.Popen([self.adb_path, "-s", self.serial, "shell", "-T"], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **extra)
 
     def _start(self) -> bool:
@@ -120,9 +121,12 @@ class ShellPipe:
     def _exchange(self, command: str, timeout_ms: int) -> str | None:
         """One command on the current pipe, read back to its own random end marker (a per-command token, so no
         output is ever attributed to another command)."""
-        tag = f"__mn_{secrets.token_hex(8)}_"
+        token = secrets.token_hex(8)
+        begin, tag = f"__mn_{token}_b", f"__mn_{token}_e"
+        # A start and an end marker of this command alone: anything before the start is another command's late
+        # output (out of step: a failed read, the pipe dropped), so no output is ever attributed to another command.
         # A subshell: an ``exit`` inside the command ends only it; stderr is dropped as post_shell drops it.
-        line = f"( {command}\n) 2>/dev/null; echo \"{tag}$?\"\n"
+        line = f"echo {begin}; ( {command}\n) 2>/dev/null; echo \"{tag}$?\"\n"
         try:
             self.process.stdin.write(line.encode("utf-8"))
             self.process.stdin.flush()
@@ -132,9 +136,19 @@ class ShellPipe:
             return None
         deadline = time.monotonic() + timeout_ms / 1000
         buffer = b""
-        marker = tag.encode()
+        marker, opening = tag.encode(), begin.encode() + b"\n"
+        started = False
         while True:
-            at = buffer.find(marker)
+            if not started:
+                at = buffer.find(opening)
+                if at > 0 or (at < 0 and buffer and not opening.startswith(buffer[:len(opening)])):
+                    self.failures += 1
+                    self._drop("读到了上一条命令迟到的输出")
+                    return None
+                if at == 0:
+                    buffer = buffer[len(opening):]
+                    started = True
+            at = buffer.find(marker) if started else -1
             if at >= 0:
                 end = buffer.find(b"\n", at)
                 if end >= 0:
