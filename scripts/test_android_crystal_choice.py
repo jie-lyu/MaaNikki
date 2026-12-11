@@ -892,8 +892,16 @@ class CrystalWalkTests(unittest.TestCase):
 
     def test_the_route_entry_dispatches_walk_alone(self):
         rt = SimpleNamespace(stopped=False, log=lambda *a, **k: None)
-        with patch("android.crystal_walk.run", lambda rt, value, float_cap=None: value == "2:12") as _run:
+        seen = []
+        with patch("android.crystal_walk.run",
+                   lambda rt, value, float_cap=None, steer=None: seen.append(steer) or value == "2:12") as _run:
             self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "2:12"}))
+            # lead 82 (risk 807): steer=chain only with walk, passed through
+            self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "2:12", "steer": "chain"}))
+            self.assertEqual(seen, [None, "chain"])
+            self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "steer": "chain"}))
+            self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "route": "2", "steer": "chain"}))
+            self.assertEqual(seen, [None, "chain"])
             self.assertFalse(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "2:12", "scan": "card"}))
 
     def test_float_cap_only_lowers_the_bound_for_one_dev_walk(self):
@@ -925,7 +933,7 @@ class CrystalWalkTests(unittest.TestCase):
     def test_float_cap_is_refused_outside_a_dev_walk(self):
         rt = SimpleNamespace(stopped=False, log=lambda *a, **k: None)
         seen = []
-        with patch("android.crystal_walk.run", lambda rt, value, float_cap=None: seen.append(float_cap) or True), \
+        with patch("android.crystal_walk.run", lambda rt, value, float_cap=None, steer=None: seen.append(float_cap) or True), \
                 patch.object(crystal_route, "Run", side_effect=AssertionError("the route ran")):
             self.assertTrue(crystal_route.run(rt, {"kind": "android_crystal_route", "walk": "3:31-33",
                                                    "float_cap": "2.85"}))
