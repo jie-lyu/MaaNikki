@@ -238,7 +238,7 @@ class StopTests(FreshAndroidState):
             saved = cv2.imread(str(path))
         self.assertEqual(len(files), 1)
         self.assertTrue(files[0].startswith("logs/android/on_error/android_weekly/"), files)
-        self.assertTrue(files[0].endswith("-before_first_swipe.jpg"), files)
+        self.assertTrue(files[0].endswith("-before_first_swipe.jpg"), files)  # routine: JPEG (risk 713)
         self.assertLess(int(saved[312, 1000].max()), 30)  # the menu's UID (MENU_UID_ROI)
         self.assertLess(int(saved[710, 10].max()), 30)  # the HUD corner's (upstream's uid_roi)
         self.assertGreater(int(saved[360, 640].min()), 170)

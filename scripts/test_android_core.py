@@ -1013,11 +1013,12 @@ class MenuUidMaskTests(unittest.TestCase):
         root = data / "logs" / "android"
         self.assertFalse((data / "debug").exists())
         records = sorted((root / "on_error").glob("*.json"))
-        images = [cv2.imread(str(path)) for path in sorted((root / "on_error").glob("*.jpg"))]
+        images = [cv2.imread(str(path)) for path in sorted((root / "on_error").glob("*"))
+                  if path.suffix in (".jpg", ".png")]
         return reference, [json.loads(path.read_text(encoding="utf-8")) for path in records], images
 
     def assert_masked(self, image):
-        self.assertLess(image[295:330, 905:1175].max(), 20)  # the menu's UID panel (JPEG: near black)
+        self.assertLess(image[295:330, 905:1175].max(), 20)  # the menu's UID panel (near black on a JPEG)
         self.assertLess(image[685:715, 5:205].max(), 20)      # upstream's HUD corner, still masked
         self.assertGreater(image[100:200, 300:600].min(), 180)  # the rest kept
 
@@ -1041,6 +1042,29 @@ class MenuUidMaskTests(unittest.TestCase):
         reference, records, images = self.saved(lambda: evidence.save("android_stage", "y"))
         self.assertIsNone(reference)
         self.assertEqual(images, [])
+
+    def test_a_stop_frame_is_saved_lossless_and_a_routine_one_as_jpeg(self):
+        """Risk 713: the frames of a stop are PNG, pixel for pixel the judged frame outside the two masked UID places;
+        the routine stages (the walker's shadow and float-air frames) stay JPEG."""
+        from android.session import AndroidEvidence, ROUTINE_STAGES, masked_frame
+        from diagnostics import diagnostic_image
+        frame = np.random.default_rng(7).integers(0, 256, (720, 1280, 3), dtype=np.uint8)
+        expected, _corner = diagnostic_image(masked_frame(frame))
+        for stage in ("android_daily_stop_0", "android_move_screen", "action_failed", "android_move_silent"):
+            evidence = AndroidEvidence()
+            reference, records, images = self.saved(lambda: evidence.save(stage, "x", image=frame))
+            self.assertTrue(reference["image"].endswith(".png"), (stage, reference))
+            self.assertTrue(records[0]["image"].endswith(".png"))
+            self.assertTrue((images[0] == expected).all(), stage)  # lossless: the judged image, masks aside
+            self.assertEqual(int(images[0][295:330, 905:1175].max()), 0)  # the menu's UID panel
+            self.assertEqual(int(images[0][685:715, 5:205].max()), 0)  # the HUD corner's
+        self.assertEqual(ROUTINE_STAGES, {"android_move_shadow", "android_move_float_air"})
+        for stage in sorted(ROUTINE_STAGES):
+            evidence = AndroidEvidence()
+            reference, _records, images = self.saved(lambda: evidence.save(stage, "x", image=frame))
+            self.assertTrue(reference["image"].endswith(".jpg"), (stage, reference))
+            self.assertLess(int(images[0][300:325, 910:1170].max()), 40)  # still masked (JPEG: near black)
+            self.assertFalse((images[0] == expected).all())  # JPEG: not the same pixels
 
     def test_the_runtime_s_diagnostic_saves_it_masked(self):
         from android.session import AndroidEvidence

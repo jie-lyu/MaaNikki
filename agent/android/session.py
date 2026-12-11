@@ -108,6 +108,19 @@ def menu_box(frame):
     return [left, top, right - left, bottom - top] if right > left and bottom > top else None
 
 
+# Risk 713: OCR answers differently on a frame and on its JPEG copy (22 of 22 lossless frames read other full-frame
+# text after JPEG q85, the screen kind never), so a stop frame read offline was not the image the task judged. The
+# frames of a stop are saved lossless (PNG, save_image's compression 1), UID places masked as before; only the stages
+# saved routinely while a run goes on as planned stay JPEG (about 1.1 MB a PNG against 0.12 MB a JPEG; the walker's
+# shadow frames were 1071 of 12-10's 1228). The kind is told by the stage's name alone, nothing in the callers.
+ROUTINE_STAGES = frozenset({"android_move_shadow", "android_move_float_air"})
+
+
+def evidence_suffix(stage: str) -> str:
+    """The file extension of a saved frame of ``stage``: ".jpg" for ROUTINE_STAGES, ".png" (lossless) for any other."""
+    return ".jpg" if stage in ROUTINE_STAGES else ".png"
+
+
 def masked_frame(frame):
     """A copy of ``frame`` with MENU_UID_ROI blacked out (menu_box); ``frame`` itself is not changed. Frames without
     pixels are returned as they are."""
@@ -195,7 +208,7 @@ class AndroidEvidence(FailureEvidence):
                     # upstream's corner mask but listed only the menu panel's box): the HUD's bottom-left corner by
                     # upstream's image policy (diagnostic_image), the 美鸭梨 menu's profile panel (masked_frame).
                     image, corner = diagnostic_image(masked_frame(frame))
-                    path = save_image(folder / (stem + ".jpg"), image)  # (masks the corner again: no change)
+                    path = save_image(folder / (stem + evidence_suffix(stage)), image)  # (masks the corner again)
                     record.update(image=EVIDENCE_DIR + "/" + path.name, image_status="saved",
                                   masked=["uid_roi (resource/data/diagnostic_images.json)", corner,
                                           "menu profile panel (android.session.MENU_UID_ROI)", menu_box(frame)])
