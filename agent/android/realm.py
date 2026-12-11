@@ -319,20 +319,20 @@ class Trial:
         return self.count, self.cost, self.times_line
 
 
-def trial_dialog(screen, recognize):
+def trial_dialog(screen, recognize, page=BLESS):
     """The 「试炼奖励」 dialog on this frame (a Trial with its values), or None. It identifies itself: read_screen calls
-    the frame "unknown" (or the page titled exactly 祝福闪光幻境 beneath it), and any page title read through the dim is
-    exactly 祝福闪光幻境; the quit dialog's own title, the 兑换奖励 modal's title, a shared forbidden word anywhere (a paid
+    the frame "unknown" (or the page titled exactly ``page`` beneath it: 祝福闪光幻境, or 魔物试炼幻境 for android.monster,
+    whose quick challenge opens the same dialog), and any page title read through the dim is exactly ``page``; the quit dialog's own title, the 兑换奖励 modal's title, a shared forbidden word anywhere (a paid
     screen) and a reward layer are not read; among the frame's rows each TRIAL_ROWS text exactly once with every box at
     its place, no other row holding TRIAL_OTHER wording; 取消 and 注入活跃能量 on one row; 取消's centre at least
     TRIAL_CLEAR from every box of the commit and of any 「N倍」 badge. The quit dialog counts only by its own title: its
     取消 node alone matches this dialog's 取消. A check that could not run refuses."""
     from android import dig, touch_point
-    if screen is None or not (screen.kind == "unknown" or pages.is_exactly(screen, BLESS)):
+    if screen is None or not (screen.kind == "unknown" or pages.is_exactly(screen, page)):
         return None
     if screen.kind == "unknown":
         title = recognize(actions.PAGE_TITLE)
-        if title is None or any(text != BLESS for text, _box in actions._blocks(title)):
+        if title is None or any(text != page for text, _box in actions._blocks(title)):
             return None
     for node in (actions.QUIT_TITLE, actions.REDEEM_TITLE, pages.FORBIDDEN):
         result = recognize(node)
@@ -401,7 +401,7 @@ def trial_partial(screen, recognize) -> bool:
     return any(row[0] in (TRIAL_TITLE, TRIAL_LINE, TRIAL_COMMIT) for row in own)
 
 
-def committable(screen, recognize):
+def committable(screen, recognize, page=BLESS):
     """The 「试炼奖励」 dialog on a commit tap frame, recognised positively (Codex p8-spend-r1, finding 1): read_screen's
     exact CONFIRM_LIKE reason for an unknown screen (the duplicate-login and quit checks ran and only the dialog's 取消
     matched); the 「重复登录提醒」 check run and negative; trial_dialog (the title, the line, both buttons in place, no
@@ -414,7 +414,7 @@ def committable(screen, recognize):
         return None
     if actions.duplicate_login(recognize) is not False:
         return None
-    trial = trial_dialog(screen, recognize)
+    trial = trial_dialog(screen, recognize, page)
     if trial is None or trial.per is None or trial.energy is None:
         return None
     if not close_marks_only_at(recognize, TRIAL_MODAL_CLOSE) or not regions_read(recognize, TRIAL_COMMIT):
@@ -548,8 +548,8 @@ def cancel_guard(screen, recognize) -> str | None:
     return _dialog_guard(screen, recognize, TRIAL_CANCEL)
 
 
-def _dialog_guard(screen, recognize, label):
-    if trial_dialog(screen, recognize) is None:
+def _dialog_guard(screen, recognize, label, page=BLESS):
+    if trial_dialog(screen, recognize, page) is None:
         return "检查不了要点的地方附近有没有危险按钮"
     rows = frame_rows(recognize)
     own = next(row for row in rows if row[0] == label)
@@ -930,7 +930,7 @@ def settled(rt, what, read, key=lambda value: value, timeout=None, same=None):
     return None
 
 
-def wait_dialog(rt):
+def wait_dialog(rt, page=BLESS):
     """After 快速挑战: fresh frames until one shows the 「试炼奖励」 dialog (trial_dialog). The 祝福闪光幻境 page, frames with
     nothing recognised, a page fading, a frame reading the dialog's title (drawing in) and the dialog not read whole
     yet (trial_partial) are waited through within OPEN_WAIT; anything else stops at once with that frame (an energy
@@ -941,11 +941,11 @@ def wait_dialog(rt):
         if frame is None:
             return None
         if rt._frame_still_valid(frame):
-            if trial_dialog(screen, recognize) is not None:
+            if trial_dialog(screen, recognize, page) is not None:
                 return frame
             rows = frame_rows(recognize) or []
             drawing = screen.kind == "unknown" and any(row[0] == TRIAL_TITLE for row in rows)
-            if not (pages.is_exactly(screen, BLESS) or pages.nothing_recognised(screen, recognize) or drawing
+            if not (pages.is_exactly(screen, page) or pages.nothing_recognised(screen, recognize) or drawing
                     or pages.fading(screen, recognize) or trial_partial(screen, recognize)):
                 raise Stop("点了「快速挑战」之后出现的不是认得的「试炼奖励」弹窗（手机上还没见过），没有再点，弹窗如果还开着请手动关掉",
                            [frame])
@@ -957,18 +957,18 @@ def wait_dialog(rt):
 
 # ---- taps ----
 
-def _locate(label):
+def _locate(label, page=BLESS):
     from android import touch_point
 
     def locate(screen, recognize):
-        trial = trial_dialog(screen, recognize)
+        trial = trial_dialog(screen, recognize, page)
         if trial is None:
             return None
         return touch_point(trial.cancel if label == TRIAL_CANCEL else trial.commit)
     return locate
 
 
-def tap_cancel(rt, level) -> bool:
+def tap_cancel(rt, level, page=BLESS, shown=None) -> bool:
     """One tap on the dialog's 取消 (pages.tap_on_layer: the dialog identified on both tap frames, the point from each,
     cancel_guard on each), then fresh frames until the 祝福闪光幻境 page shows again with ``level`` selected
     (level_shown).
@@ -976,8 +976,11 @@ def tap_cancel(rt, level) -> bool:
     The first look and a refusing tap frame on which the dialog is not read whole yet (trial_partial) are read again
     on fresh frames within OPEN_WAIT (pages.until_settled; both tap frames still identify the dialog); the wait after
     the tap also takes the dialog not read whole and the page with its level heading not read yet (title exactly
-    祝福闪光幻境, no reward layer). Another dialog, an energy shortage or another screen still stops at once."""
-    locate = _locate(TRIAL_CANCEL)
+    祝福闪光幻境, no reward layer). Another dialog, an energy shortage or another screen still stops at once.
+    ``page`` and ``shown(screen, frame, recognize)`` (the page back with the level selected) for another page that
+    opens the same dialog (android.monster)."""
+    locate = _locate(TRIAL_CANCEL, page)
+    shown = shown or (lambda s, f, r: _bless_page(s, f, r, level))
     deadline = time.monotonic() + OPEN_WAIT
     while True:
         screen, frame, recognize = pages.screen_now(rt)
@@ -991,12 +994,13 @@ def tap_cancel(rt, level) -> bool:
         if rt.stopped or not rt.pause(pages.SETTLE_STEP):
             return False
     if not pages.until_settled(rt, lambda: pages.tap_on_layer(rt, "「试炼奖励」弹窗", lambda s, r: locate(s, r) is not None,
-                                                              point, guard=cancel_guard, locate=locate),
+                                                              point, guard=lambda s, r: _dialog_guard(s, r, TRIAL_CANCEL, page),
+                                                              locate=locate),
                                lambda s, f, r: trial_partial(s, r), OPEN_WAIT) or rt.stopped:
         return False
-    return wait(rt, "点了「取消」", lambda s, f, r: _bless_page(s, f, r, level),
-                lambda s, f, r: trial_dialog(s, r) is not None or trial_partial(s, r)
-                or (pages.is_exactly(s, BLESS) and not _layer(r))) is not None
+    return wait(rt, "点了「取消」", shown,
+                lambda s, f, r: trial_dialog(s, r, page) is not None or trial_partial(s, r)
+                or (pages.is_exactly(s, page) and not _layer(r))) is not None
 
 
 def tap_max(rt, told) -> bool:
@@ -1007,7 +1011,7 @@ def tap_max(rt, told) -> bool:
     return pages.tap_on_layer(rt, "「试炼奖励」弹窗（数量控件）", accept, MAX_POINT, guard=max_guard)
 
 
-def tap_commit(rt, told, expected, day=None) -> bool:
+def tap_commit(rt, told, expected, day=None, page=BLESS, fits=None) -> bool:
     """The one committing tap on 「注入活跃能量」: pages.tap_on_layer, decided and confirmed on two fresh frames that both
     identify the dialog with the count and cost line ``expected`` (Trial.order), the energy read and enough for it,
     and the account told at the start still holding,
@@ -1015,9 +1019,11 @@ def tap_commit(rt, told, expected, day=None) -> bool:
     deadline; LayerMismatch with the first tap frame that does not pass, GuardRefusal next to a danger word; never
     tried again. ``day``: the game day the record was written for; each tap frame must still be at least SPEND_MARGIN
     before that day's end (the send follows the confirming frame within actions.CONFIRM_DEADLINE_S: Codex p8-unit2-r2,
-    1, a stall between the record and the tap)."""
+    1, a stall between the record and the tap). ``page`` and ``fits(trial)`` (instead of "the count is the maximum the
+    energy allows") for another page that opens the same dialog (android.monster: exactly one time)."""
     from account_state import game_day
-    locate_commit = _locate(TRIAL_COMMIT)
+    locate_commit = _locate(TRIAL_COMMIT, page)
+    fits = fits or (lambda trial: trial.energy[0] // trial.per == trial.count)
     screen, frame, recognize = pages.screen_now(rt)
     if frame is None:
         return False
@@ -1028,14 +1034,14 @@ def tap_commit(rt, told, expected, day=None) -> bool:
     def locate(screen_, recognize_):
         # The count must still be the maximum the energy allows on this frame (Codex p8-spend-r1, finding 4: a refill
         # past the next multiple between the reads and the tap would otherwise inject less than the maximum).
-        trial = committable(screen_, recognize_)
+        trial = committable(screen_, recognize_, page)
         if trial is None or trial.order() != expected \
-                or trial.energy[0] // trial.per != trial.count or not told.valid(rt) \
+                or not fits(trial) or not told.valid(rt) \
                 or (day is not None and game_day(now() + SPEND_MARGIN) != day):
             return None
         return locate_commit(screen_, recognize_)
     return pages.tap_on_layer(rt, "「试炼奖励」弹窗（注入活跃能量）", lambda s, r: locate(s, r) is not None, point,
-                              guard=commit_guard, locate=locate)
+                              guard=lambda s, r: _dialog_guard(s, r, TRIAL_COMMIT, page), locate=locate)
 
 
 # ---- the record ----
@@ -1157,11 +1163,11 @@ def open_dialog(rt, choice=LEVEL_FUMING):
     return None if frame is None or rt.stopped else (energy, frame, level)
 
 
-def read_dialog(rt, what="「试炼奖励」弹窗"):
+def read_dialog(rt, what="「试炼奖励」弹窗", page=BLESS):
     """The dialog's values read the same on two frames: ``(Trial, frame)``, the count, the cost line and the energy all
     read and agreeing (Trial.per). Stop otherwise."""
     def read(screen, _frame, recognize):
-        trial = trial_dialog(screen, recognize)
+        trial = trial_dialog(screen, recognize, page)
         return trial if trial is not None and trial.per is not None and trial.energy is not None else None
     return settled(rt, what, read, key=Trial.values)
 
@@ -1206,7 +1212,7 @@ def _overflow_drawing(screen, recognize) -> bool:
         row[0] == OVERFLOW_TITLE for row in frame_rows(recognize) or [])
 
 
-def watch_after(rt):
+def watch_after(rt, page=BLESS):
     """After the commit: fresh frames within OPEN_WAIT while the 「试炼奖励」 dialog still shows (whole or not read
     whole yet), the overflow dialog's title draws in or the 「恭喜获得」 layer's texts are read but not the whole layer
     (drawing in); the overflow dialog recognised (overflow_dialog): that Overflow; the layer recognised whole
@@ -1225,7 +1231,7 @@ def watch_after(rt):
             if mailbox.is_claim_layer(screen, recognize):
                 return LAYER
             if time.monotonic() - start >= OPEN_WAIT or not (
-                    trial_dialog(screen, recognize) is not None or trial_partial(screen, recognize)
+                    trial_dialog(screen, recognize, page) is not None or trial_partial(screen, recognize)
                     or _overflow_drawing(screen, recognize)
                     or (screen is not None and screen.kind == "unknown" and _layer(recognize))):
                 return None

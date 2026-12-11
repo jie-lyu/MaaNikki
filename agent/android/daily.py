@@ -1137,6 +1137,7 @@ def collect(rt, mode) -> bool:
     from android import options, wish_scan
     photo_on = options.switch_on(rt, options.DAILY_PHOTO[mode])
     like_on = mode == XINGHAI and options.switch_on(rt, options.XINGHAI_LIKE)
+    monster_on = mode == ZHAOXI and options.switch_on(rt, options.ZHAOXI_MONSTER)
     if not (open_page(rt, mode) and open_tab(rt, mode)):
         return False
     settled = settle(rt, mode)
@@ -1149,20 +1150,29 @@ def collect(rt, mode) -> bool:
         return False
     for line in wish_scan.report(reading, lambda node: options.switch_on(rt, node)):
         rt.log(line)
-    photo_go = like_go = False
+    photo_go = like_go = monster_go = False
     if photo_on:
         photo_go, line = wish_scan.wanted(reading, "C")
         rt.log(line)
     if like_on:
         like_go, line = wish_scan.wanted(reading, "D")
         rt.log(line)
+    if monster_on:
+        from android import monster
+        monster_go, line = wish_scan.wanted(reading, "M")
+        if not monster_go and monster.dev_forced():
+            monster_go, line = True, line + f"（开发开关 {monster.DEV_ENV} 设成了今天：照样做一次）"
+        rt.log(line)
     not_done = []  # risk 709: the optional steps that stopped before their own tap and were walked back from
-    if photo_go or like_go:
+    if photo_go or like_go or monster_go:
         if not back_home(rt, mode):
             return False
         if photo_go and not optional_step(rt, mode, "拍照", lambda: photo_first(rt, mode, pending.binding), not_done):
             return False
         if like_go and not optional_step(rt, mode, "点赞", lambda: like_first(rt, mode, pending.binding), not_done):
+            return False
+        if monster_go and not optional_step(rt, mode, "魔物试炼", lambda: monster_first(rt, mode, pending.binding),
+                                            not_done, MONSTER_BACK_ATTEMPTS, monster_page):
             return False
         if not (open_page(rt, mode) and open_tab(rt, mode)):
             return False
@@ -1198,11 +1208,14 @@ def collect(rt, mode) -> bool:
             steps.insert(0, "拍照做完了")
         if like_go and not any(line.startswith("点赞") for line in not_done):
             steps.append("点赞做完了")
+        if monster_go and not any(line.startswith("魔物试炼") for line in not_done):
+            steps.append("魔物试炼做完了")
         return fail(rt, mode, "；".join(steps) + "；领取照常做完、已回到大世界")
     return home
 
 
 STEP_BACK_ATTEMPTS = 2  # back arrows after a step's stop: 星绘图册, then 美鸭梨 (the camera page alone needs one)
+MONSTER_BACK_ATTEMPTS = 3  # 魔物试炼幻境, 幻境挑战, 奇想日历 (android.monster.TITLES)
 
 
 def step_page(title, frame, recognize) -> bool:
@@ -1216,12 +1229,19 @@ def step_page(title, frame, recognize) -> bool:
     return pages.title_is(title, lookbook.MENU) and dig.guarded(actions.BACK_ARROW)(frame, recognize)
 
 
-def step_back(rt, rejected) -> bool:
+def monster_page(title, _frame, _recognize) -> bool:
+    """step_back's ``accept`` after the 魔物试炼 step's stop: the pages it goes through only (monster.TITLES: 魔物试炼幻境,
+    幻境挑战, 奇想日历), by the whole observed title."""
+    from android import monster
+    return pages.title_is(title, monster.TITLES)
+
+
+def step_back(rt, rejected, attempts=STEP_BACK_ATTEMPTS, accept=step_page) -> bool:
     """After an optional step's stop before its own tap (risk 709): back to the HUD by the back arrows of the pages
     the step goes through only (pages.to_hud single, step_page: two fresh frames per tap, the usual guards, one tap
     per page, each lift device-confirmed, the page seen gone before the next), then the HUD on two more fresh valid
     frames. False when the run stopped or anything else showed (``rejected(frame, reason)`` receives it)."""
-    if not pages.to_hud(rt, STEP_BACK_ATTEMPTS, rejected=rejected, single=True, accept=step_page):
+    if not pages.to_hud(rt, attempts, rejected=rejected, single=True, accept=accept):
         return False
     for _ in range(2):
         screen, frame, _recognize = pages.screen_now(rt)
@@ -1233,7 +1253,7 @@ def step_back(rt, rejected) -> bool:
     return True
 
 
-def optional_step(rt, mode, name, step, not_done) -> bool:
+def optional_step(rt, mode, name, step, not_done, attempts=STEP_BACK_ATTEMPTS, accept=step_page) -> bool:
     """One optional step of the wish task (C 拍照, D 点赞; ``step()``: photo_first or like_first) from the HUD (risk
     709). Its own result when it completes or stops the run. When it stops before its own tap
     (claim_records.StepNotDone: nothing of that tap sent, its day record not kept): the stop's frames saved, the way
@@ -1252,7 +1272,7 @@ def optional_step(rt, mode, name, step, not_done) -> bool:
         if rt.stopped:
             return False
         refused = []
-        if not step_back(rt, lambda frame, why: refused.append((frame, why))):
+        if not step_back(rt, lambda frame, why: refused.append((frame, why)), attempts, accept):
             if refused:
                 raise Stop(f"{name}在按下之前停下了（{reason}），之后没能安全地回到大世界：{refused[0][1]}，没有再点",
                            [refused[0][0]]) from None
@@ -1285,19 +1305,30 @@ def like_first(rt, mode, binding) -> bool:
     return bool(lookbook.like(rt, data_root(), binding, sent_inputs)) and not rt.stopped
 
 
+def monster_first(rt, mode, binding) -> bool:
+    """朝夕心愿 with its 魔物试炼 switch on (options.ZHAOXI_MONSTER, off by default) and a wish asking for it (or the
+    dev override): one quick challenge of 「攀越」 (android.monster) from the HUD before the page opens again, so the
+    score read afterwards shows it. False when the run stopped; monster.Stop after the commit."""
+    from android import monster, options
+    if mode != ZHAOXI or not options.switch_on(rt, options.ZHAOXI_MONSTER):
+        return True
+    rt.log(f"{NAMES[mode]}：魔物试炼开关已开启，先在魔物试炼幻境快速挑战「{monster.LEVEL}」一次（{monster.COST} 活跃能量）。")
+    return monster.run_step(rt, binding)
+
+
 def run(rt, mode) -> bool:
     from navigation.models import NavigationError
     if mode not in MODES:
         return False
-    rt.log(f"{NAMES[mode]}（安卓）：读今天的心愿、领取已达成的奖励；心愿只读不做（拍照、点赞只在开关打开、心愿需要时做）。")
-    from android import wish_scan
+    rt.log(f"{NAMES[mode]}（安卓）：读今天的心愿、领取已达成的奖励；心愿只读不做（拍照、点赞、魔物试炼只在开关打开、心愿需要时做）。")
+    from android import realm, wish_scan
     try:
         return bool(collect(rt, mode)) and not rt.stopped
     except wish_scan.WishStop as error:  # after a selection tap: the designed stop, then the page's own way back
         for index, frame in enumerate(error.frames):
             rt.diagnostic(f"android_daily_stop_{index}", str(error), image=frame)
         fail(rt, mode, str(error) + ("" if leave_after_stop(rt, mode) else "；没能安全地回到大世界，画面留在原处"))
-    except (Stop, photo.Stop, lookbook.Stop) as error:
+    except (Stop, photo.Stop, lookbook.Stop, realm.Stop) as error:  # realm.Stop: android.monster's (after its commit)
         for index, frame in enumerate(error.frames):
             rt.diagnostic(f"android_daily_stop_{index}", str(error), image=frame)
         fail(rt, mode, str(error))

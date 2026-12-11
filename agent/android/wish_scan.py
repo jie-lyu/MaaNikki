@@ -465,6 +465,7 @@ CAPABILITIES = {
         "energy": ("A", None, "幻境任务的注入活跃能量开关 A（AndroidRealmSpend）"),
         "bless": ("A", None, "幻境任务的注入活跃能量开关 A（AndroidRealmSpend；祝福闪光满了的时候游戏不注入）"),
         "dig": ("B", None, "挖掘任务的再次挖掘开关 B（AndroidDigRepeat；它算不算一次挖掘还没在设备上验证过）"),
+        "monster": ("M", "MaaNikki_Android_ZhaoxiMonster", "本任务的魔物试炼开关（AndroidZhaoxiMonster；快速挑战「攀越」一次，40 活跃能量）"),
     },
     daily.XINGHAI: {
         "photo": ("C", "MaaNikki_Android_XinghaiPhoto", "本任务的拍照开关 C（AndroidXinghaiPhoto）"),
@@ -529,7 +530,11 @@ def capability(mode, card):
 
 
 # This task's acting switches (CAPABILITIES' codes) and their words: (noun, done today, skipped, acting).
-ACTS = {"C": ("拍照", "拍过", "没有拍", "拍一张"), "D": ("点赞", "点过赞", "没有点赞", "点一个赞")}
+ACTS = {"C": ("拍照", "拍过", "没有拍", "拍一张"), "D": ("点赞", "点过赞", "没有点赞", "点一个赞"),
+        "M": ("魔物试炼", "挑战过", "没有挑战", "快速挑战一次")}
+# Switches that spend 活跃能量 act only on a wish read that asks for them (the orchestrator 12-11): a wish not read is
+# no reason to spend.
+STRICT = frozenset({"M"})
 
 
 def wanted(reading, code) -> tuple[bool, str]:
@@ -537,7 +542,7 @@ def wanted(reading, code) -> tuple[bool, str]:
     this run, by the wishes read on its page (orchestrator 12-10), and the report line saying why. An unfinished wish it
     fulfils read (by CAPABILITIES, upstream's rule keys): act. Else a finished one read (ticked, 0 left): skip. Else
     any wish not read, or read and not classified: act as before (the switch is the user's consent), the line names
-    what was not read. Else skip: no wish needs it. Acting still skips on today's record (android.photo, lookbook)."""
+    what was not read (a STRICT code: skip). Else skip: no wish needs it. Acting still skips on today's record (android.photo, lookbook)."""
     name = daily.NAMES[reading.mode]
     noun, done, skipped, acting = ACTS[code]
     fulfils = [entry for entry in reading.entries if entry.card is not None and
@@ -552,6 +557,9 @@ def wanted(reading, code) -> tuple[bool, str]:
     unsure += ["一开始选中的心愿说明栏没读到" for entry in reading.entries if entry.card is None]
     unsure += ["一个心愿认不出是哪一种" for entry in reading.entries
                if entry.card is not None and entry.card.rule is None and entry.card.remaining != 0]
+    if unsure and code in STRICT:
+        return False, (f"{name}：没有读到需要{noun}的心愿（有心愿没读到：{'；'.join(unsure)}）；这一步要花活跃能量，"
+                       f"只在读到需要它的心愿时做，{skipped}。")
     if unsure:
         return True, (f"{name}：有心愿没读到（{'；'.join(unsure)}），不知道它要不要{noun}；开关开着，照常{acting}"
                       f"（今天{done}就跳过）。")

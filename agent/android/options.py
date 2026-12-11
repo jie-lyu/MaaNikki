@@ -21,9 +21,12 @@ XINGHAI_PHOTO = "MaaNikki_Android_XinghaiPhoto"
 DAILY_PHOTO = {"zhaoxi": ZHAOXI_PHOTO, "xinghai": XINGHAI_PHOTO}
 # 星海拾光: today's one like on 星绘图册's first card before the rewards (android.lookbook; it costs no vote)
 XINGHAI_LIKE = "MaaNikki_Android_XinghaiLike"
+# 朝夕心愿: one quick challenge of 魔物试炼's 「攀越」 (40 活跃能量) when today's wish list asks for it (android.monster)
+ZHAOXI_MONSTER = "MaaNikki_Android_ZhaoxiMonster"
 # 每月五抽兑换: exchange 静谧水滴 for this month's 启示水晶/共鸣水晶 instead of only reporting the cards (android.exchange)
 EXCHANGE_SPEND = "MaaNikki_Android_ExchangeSpend"
-SWITCHES = (DIG_REPEAT, REALM_SPEND, REALM_LEVEL_FUMING, ZHAOXI_PHOTO, XINGHAI_PHOTO, XINGHAI_LIKE, EXCHANGE_SPEND)
+SWITCHES = (DIG_REPEAT, REALM_SPEND, REALM_LEVEL_FUMING, ZHAOXI_PHOTO, XINGHAI_PHOTO, XINGHAI_LIKE, EXCHANGE_SPEND,
+            ZHAOXI_MONSTER)
 
 
 def switch_on(rt, node: str) -> bool:

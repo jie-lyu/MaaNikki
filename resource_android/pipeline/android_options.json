@@ -47,5 +47,12 @@
     "enabled": false,
     "next": [],
     "on_error": []
+  },
+  "MaaNikki_Android_ZhaoxiMonster": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
   }
 }

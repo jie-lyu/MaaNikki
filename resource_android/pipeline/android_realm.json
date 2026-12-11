@@ -62,5 +62,23 @@
     "roi": [760, 315, 85, 70],
     "threshold": 0.9,
     "action": "DoNothing"
+  },
+  "MaaNikki_Android_RealmMonsterCard": {
+    "recognition": "OCR",
+    "roi": [60, 245, 210, 75],
+    "expected": "^魔物试炼幻境$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_MonsterLevel": {
+    "recognition": "OCR",
+    "roi": [660, 125, 420, 65],
+    "expected": "^挑战幻象贪婪囚鸟[·・]攀越$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_MonsterRow": {
+    "recognition": "OCR",
+    "roi": [140, 90, 420, 560],
+    "expected": "^挑战幻象贪婪囚鸟[·・]攀越$",
+    "action": "DoNothing"
   }
 }

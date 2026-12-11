@@ -2045,14 +2045,14 @@ class OptionalStepTests(unittest.TestCase):
     back from, noted and the task goes on; every other stop stays final."""
     L, C, N = daily.LIT, daily.CLAIMED, daily.LOCKED
 
-    def collect(self, *, photo_step=True, like_step=True, back=True, mode=daily.XINGHAI):
+    def collect(self, *, photo_step=True, like_step=True, back=True, mode=daily.XINGHAI, monster_step=True):
         from android import options, wish_scan
         frame = np.zeros((720, 1280, 3), np.uint8)
         self.frame = frame
         rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
         rt.log = lambda text: rt.logs.append(text)
         records = Mock(keys=Mock(return_value=set()), load=Mock(return_value={"pending": {}}), binding="b")
-        self.calls = []
+        self.calls, self.walks = [], []
 
         def step(name, outcome):
             def run(*_args):
@@ -2062,8 +2062,9 @@ class OptionalStepTests(unittest.TestCase):
                 return outcome
             return run
 
-        def walked(rt_, rejected):
+        def walked(rt_, rejected, attempts=daily.STEP_BACK_ATTEMPTS, accept=daily.step_page):
             self.calls.append("step_back")
+            self.walks.append((attempts, accept))
             if back is True:
                 return True
             rejected("refused frame", "画面不对")
@@ -2079,12 +2080,27 @@ class OptionalStepTests(unittest.TestCase):
                 patch.object(options, "switch_on", return_value=True), \
                 patch.object(daily, "photo_first", side_effect=step("photo", photo_step)), \
                 patch.object(daily, "like_first", side_effect=step("like", like_step)), \
+                patch.object(daily, "monster_first", side_effect=step("monster", monster_step)), \
                 patch.object(daily, "step_back", side_effect=walked), \
                 patch.object(daily, "claim", return_value=(done, frame)) as self.claim, \
                 patch.object(daily, "back_home", return_value=True) as self.home, \
                 patch("android.device.android_user_stop", return_value=False):
             result = daily.collect(rt, mode)
         return result, rt
+
+    def test_the_monster_step_follows_the_photo_on_zhaoxi_and_walks_back_by_its_own_pages(self):
+        from android import claim_records
+        result, rt = self.collect(mode=daily.ZHAOXI)
+        self.assertTrue(result)
+        self.assertEqual(self.calls, ["photo", "monster"])  # no like on 朝夕心愿
+        stop = pages.FrameMismatch("弹窗不对", None, "dlg", None)
+        result, rt = self.collect(mode=daily.ZHAOXI, monster_step=claim_records.StepNotDone(stop))
+        self.assertFalse(result)
+        self.assertEqual(self.calls, ["photo", "monster", "step_back"])
+        self.assertEqual(self.walks, [(daily.MONSTER_BACK_ATTEMPTS, daily.monster_page)])
+        self.assertIn("拍照做完了；魔物试炼没有做完（弹窗不对）", rt.logs[-1])
+        self.assertTrue(all(daily.monster_page(title, "f", "r") for title in ("魔物试炼幻境", "幻境挑战", "奇想日历")))
+        self.assertFalse(any(daily.monster_page(title, "f", "r") for title in ("祝福闪光幻境", "星绘图册", "美鸭梨")))
 
     def test_no_stop_is_as_before(self):
         result, rt = self.collect()

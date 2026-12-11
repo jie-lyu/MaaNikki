@@ -1308,11 +1308,14 @@ SURVEY_LABELS = {
     # Another difficulty tab (page track, lead 25, for plan risk 314: frames of 困难 not selected, then selected).
     # 简单/普通/困难 sit at [724|878|1032,347] on the saved page frames; a tab tap changes the selection only.
     "普通": ("祝福闪光幻境",),
-    "快速挑战": ("祝福闪光幻境",),  # upstream MaaNikki_Bless_Quick: opens the dialog whose 确认 spends (never tapped)
+    "快速挑战": ("祝福闪光幻境", "魔物试炼幻境"),  # upstream MaaNikki_Bless_Quick: opens the dialog whose 确认 spends (never tapped)
     # The 魔物试炼 survey (page track lead 65, 2026-12-10; read-only): the realm page's list entry (upstream
     # MaaNikki_Monster_Entrance, 「魔物试炼幻境」 in the left list, roi [70,210,250,140] on PC), only on 幻境挑战; the page
     # it opens is read and left by its back arrow, no level or button on it is a label.
     "魔物试炼幻境": ("幻境挑战",),
+    # The 魔物试炼 step (page track lead 76, 2026-12-11; the orchestrator 16:4x): upstream's default level row (MonsterTarget
+    # Climb, MaaNikki_Monster_Level 「攀越」; selecting only) and the page's 快速挑战 (opens the quantity box, never its 确认).
+    "挑战幻象贪婪囚鸟·攀越": ("魔物试炼幻境",),
     # The 乐园构想 survey (page track, lead 20; no task code taps it yet): the entry at the 奇迹之旅 page's bottom left,
     # inside the corner pagetap --text otherwise never reads (paradise_label).
     "乐园构想": ("奇迹之旅",),  # upstream MaaNikki_Monthly_ToParadise
@@ -1358,7 +1361,8 @@ PARADISE_ICON, PARADISE_ICON_CHARS = [0, 636, 86, 54], 2
 # energy-shortage answer to 快速挑战 may offer instead of the count dialog (upstream confirm_unavailable reads
 # 「(活跃)?能量(不足|不够)|体力(不足|不够)」; a restore with an item or a currency: 补充, 恢复, 钻石, 水晶, 花露, 使用, 获取, 开通).
 # The same list guards --realm-cancel's 取消.
-REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "普通", "快速挑战", "魔物试炼幻境"})
+REALM_LABELS = frozenset({"幻境挑战", "祝福闪光幻境", "福鸣之井", "困难", "普通", "快速挑战", "魔物试炼幻境",
+                          "挑战幻象贪婪囚鸟·攀越"})
 PARADISE_TAB = "乐园纪事"
 # The 巅峰赛 survey's labels (SURVEY_LABELS above): the menu entry on the page titled exactly 美鸭梨, the rest on a
 # page whose title starts with 奇迹之冠 (CROWN_PREFIXED), each checked by crown_check on both frames.
@@ -1432,6 +1436,7 @@ TRIAL_COST_PLACE = (496, 422, 293, 28)
 # Pages a modal may be read over (foreign_layer's ``over``): the dig choice over the dig page, the quick challenge
 # dialog over the 祝福闪光幻境 page; each only with that exact title (pages.is_exactly), never another page.
 DIG_PAGE_TITLE, BLESS_PAGE_TITLE = "美鸭梨挖掘", "祝福闪光幻境"
+MONSTER_PAGE_TITLE = "魔物试炼幻境"
 # pagetap --node taps only these recognition nodes, each only on the screen named here, as the task code taps it
 # (pages.tap_on_page with exact=True: the page whose whole title is this one, whitespace aside; for the nodes in
 # SURVEY_MODALS, kind="modal": the recognised modal of that name), with the task's own check on both frames
@@ -2097,7 +2102,11 @@ def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str |
     button and of any 「N倍」 badge. The guard: no shared forbidden word and no REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of 取消's box but the dialog's own cost line (exactly TRIAL_COST at TRIAL_COST_PLACE)."""
     m = _android()
+    # The same 试炼奖励 dialog opens over 魔物试炼幻境 (lead 76, 2026-12-11 16:30, 攀越: 「消耗40活跃能量，领取奖励1次」).
+    # Either page may lie beneath; the dialog's own rows below are the same.
     foreign = foreign_layer(screen, recognize, paid=True, over=BLESS_PAGE_TITLE, quit_by_title=True)
+    if foreign:
+        foreign = foreign_layer(screen, recognize, paid=True, over=MONSTER_PAGE_TITLE, quit_by_title=True)
     if foreign:
         return None, foreign, None
     if m.dig.layer_evidence(recognize):
