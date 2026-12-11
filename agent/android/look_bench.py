@@ -21,9 +21,29 @@ MAX_LOOKS = 150
 
 
 def _score(result):
+    """The best result's score; for a miss, the top score among all results (how far it was from its threshold)."""
     best = getattr(result, "best_result", None)
     score = getattr(best, "score", None)
+    if score is None:
+        scores = [getattr(item, "score", None) for item in (getattr(result, "all_results", None) or [])]
+        scores = [float(value) for value in scores if isinstance(value, (int, float))]
+        score = max(scores) if scores else None
     return None if score is None else round(float(score), 4)
+
+
+def _leaves(value, strings, numbers):
+    """The strings and the numbers of a verdict's nested tuples, in order (texts apart from their boxes)."""
+    if isinstance(value, str):
+        strings.append(value)
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        numbers.append(float(value))
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            _leaves(item, strings, numbers)
+    elif hasattr(value, "__dict__"):
+        for item in vars(value).values():
+            _leaves(item, strings, numbers)
+    return strings, numbers
 
 
 def _recorder(rt, frame, table):
@@ -84,6 +104,7 @@ def run(rt, options: dict) -> bool:
         return False
     reader = MinimapReader(map_id) if hint is not None else None
     folder = android_output_dir("android_look_bench", datetime.now().strftime("%Y%m%d-%H%M%S"))
+    folder.mkdir(parents=True, exist_ok=True)
     out = open(folder / "looks.jsonl", "a", encoding="utf-8")
     try:
         out.write(json.dumps({"kind": "start", "looks": looks, "pairs": pairs, "path": path, "map": map_id,
@@ -113,9 +134,15 @@ def run(rt, options: dict) -> bool:
             nodes_a, nodes_b = {}, {}
             record_a, texts_a = _look(rt, a, reader, hint, radius, nodes_a)
             record_b, texts_b = _look(rt, b, reader, hint, radius, nodes_b)
+            strings_a, numbers_a = _leaves(texts_a, [], [])
+            strings_b, numbers_b = _leaves(texts_b, [], [])
+            box_diff = max((abs(x - y) for x, y in zip(numbers_a, numbers_b)), default=0.0) \
+                if len(numbers_a) == len(numbers_b) else None
             out.write(json.dumps({"kind": "pair", "i": index, "b_fast": is_fast(b), "a": record_a, "b": record_b,
-                                  "nodes_a": nodes_a, "nodes_b": nodes_b,
-                                  "texts_equal": texts_a == texts_b}) + "\n")
+                                  "nodes_a": nodes_a, "nodes_b": nodes_b, "texts_equal": texts_a == texts_b,
+                                  "strings_equal": strings_a == strings_b,
+                                  "strings_count": [len(strings_a), len(strings_b)],
+                                  "numbers_max_diff": box_diff}) + "\n")
             out.flush()
         out.write(json.dumps({"kind": "end"}) + "\n")
         rt.log(f"look_bench 完成：{folder}")
