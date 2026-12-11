@@ -52,8 +52,10 @@ def _recorder(rt, frame, table):
     def recognize(node, override=None, image=None):
         result = base(node, override, image)
         if image is None:
+            count = getattr(getattr(result, "best_result", None), "count", None)
             table[node] = {"hit": bool(getattr(result, "hit", False)) if result is not None else None,
-                           "score": _score(result) if result is not None else None}
+                           "score": _score(result) if result is not None else None,
+                           "count": count if isinstance(count, int) else None}  # a ColorMatch's pixel count
         return result
     return recognize
 
