@@ -40,6 +40,8 @@ class Minimap(Sim):
         sx, sy = self.shown
         if self.flip_at is not None and t >= self.flip_at:
             yaw = (yaw + 180.0) % 360
+        if len(self.calls["fix"]) - 1 in getattr(self, "no_yaw", ()):
+            yaw = None
         if self.far_from is not None and t >= self.far_from:
             return Fix(sx + 30.0, sy, yaw)  # somewhere else, trusted and consistent: a teleport, a wrong place
         if self.tracks and -8.0 <= sy <= 0.0:
@@ -120,6 +122,23 @@ class Stretch(unittest.TestCase):
     def test_the_same_tracks_end_the_old_push_at_once(self):
         sim = Minimap(yaw=0.0, start=(0.0, 3.0), tracks=True)
         self.assertEqual(steer.steer_push(sim, (0.0, 3.0), LINE[1], 1.0, 0.0).reason, "lost")
+
+    def test_the_blind_aim_is_the_last_trusted_ticks_even_without_its_yaw(self):  # follow-up review
+        target = (5.0, -4.0)
+
+        def run(no_yaw=()):
+            sim = Minimap(yaw=0.0, start=(0.0, 0.0), cam_rate=120.0, far_from=100.7)  # rejected from 0.7 s: blind
+            sim.no_yaw = set(no_yaw)
+            return tracked_push(sim, target)[0]
+        sure = [i for i, t in enumerate(run().ticks) if "remaining" in t]
+        k = sure[-1]
+        out = run({k - 1, k})  # the last two trusted ticks read no yaw
+        self.assertIsNone(out.ticks[k]["yaw"])
+        blind = next(t for t in out.ticks[k + 1:] if "want" in t)
+        aim = lambda e: steer.bearing(target[0] - e[0], target[1] - e[1])  # noqa: E731
+        right, stale = aim(out.ticks[k]["estimate"]), aim(out.ticks[sure[-3]]["estimate"])
+        self.assertGreater(abs(steer.signed_diff(right, stale)), 2.0)  # the two aims differ: the test means it
+        self.assertLess(abs(steer.signed_diff(blind["want"], steer.screen_angle(right, blind["yaw"]))), 0.2)
 
     def test_named_only_for_a_push_to_its_end_from_its_line_before_the_end(self):
         for start, target in (((0.0, 3.0), (0.0, -4.0)),  # another target

@@ -254,6 +254,7 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
                 if back is not None and back[2] - remaining < p.converge_min_u:
                     out.reason = "not_converging"
                     return _end(out, tick)
+        aim = bearing(target[0] - here[0], target[1] - here[1]) if sure else aim  # blind: the world aim held
         if fix.heading is None:
             misses += 1
             tick["heading_miss"] = misses
@@ -263,7 +264,6 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
             result = True
         else:
             misses = 0
-            aim = bearing(target[0] - here[0], target[1] - here[1]) if sure else aim  # blind: the world aim held
             wanted = screen_angle(aim, fix.heading)
             diff = signed_diff(wanted, knob.angle)
             tick["want"] = round(wanted, 1)
