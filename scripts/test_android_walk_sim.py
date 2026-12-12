@@ -78,7 +78,10 @@ class Update(unittest.TestCase):
         rows = sweep(sim.Minimap(update_s=sim.MINIMAP_UPDATE_S, phase=0.05), (0, 0), (0, -30), 5.0, dt=1 / 13)
         changes = [rows[i][0] for i in range(1, len(rows)) if rows[i][2] != rows[i - 1][2]]
         gaps = [b - a for a, b in zip(changes, changes[1:])]
+        self.assertGreater(len(changes), 15)
         self.assertTrue(all(0.2 - 1 / 13 - 1e-6 <= g <= 0.2 + 1 / 13 + 1e-6 for g in gaps), gaps)
+        later = sweep(sim.Minimap(update_s=sim.MINIMAP_UPDATE_S, phase=0.15), (0, 0), (0, -30), 5.0, dt=1 / 13)
+        self.assertNotEqual([r[2] for r in rows], [r[2] for r in later])  # the phase places the updates
         repeated = sum(rows[i][2] == rows[i - 1][2] for i in range(1, len(rows))) / (len(rows) - 1)
         self.assertGreater(repeated, 0.5)  # 12-11: 58 % of the 13 Hz ticks
         self.assertTrue(all(kind == sim.TRUSTED for *_, kind in rows))
@@ -149,6 +152,56 @@ class TwoTracks(unittest.TestCase):
         rows = sweep(minimap, A, B, 6.0, dt=1 / 13)
         changes = [rows[i][0] for i in range(1, len(rows)) if rows[i][2] != rows[i - 1][2]]
         self.assertTrue(all(b - a >= 0.2 - 1 / 13 - 1e-6 for a, b in zip(changes, changes[1:])))
+
+
+class Boundaries(unittest.TestCase):  # review round 1
+    LINE = ((0.0, 0.0), (10.0, 0.0))
+
+    def test_a_repeat_never_carries_a_reading_across_a_boundary(self):
+        minimap = sim.Minimap(update_s=0.2, ridge=sim.Ridge(*self.LINE, seed=1))
+        self.assertEqual(minimap.read(100.0, (-0.1, 0.0))[1], sim.TRUSTED)
+        self.assertEqual(minimap.read(100.1, (0.1, 0.0))[1], sim.CANDIDATE)
+        minimap = sim.Minimap(update_s=0.2, ridge=sim.Ridge(*sim.ROUTE2_RIDGE, preset=sim.RIDGE_ARRIVAL_1))
+        b = sim.ROUTE2_RIDGE[1]
+        minimap.read(100.0, b)
+        past = (b[0] + 0.5 * (b[0] - sim.ROUTE2_RIDGE[0][0]) / 9.2, b[1] + 0.5 * (b[1] - sim.ROUTE2_RIDGE[0][1]) / 9.2)
+        self.assertEqual(minimap.read(100.1, past), (past, sim.TRUSTED))
+
+    def test_coming_back_starts_the_runs_again(self):
+        ridge = sim.Ridge(*self.LINE, runs=(1.0, 1.0), seed=3)
+        minimap = sim.Minimap(ridge=ridge)
+        first = minimap.read(0.0, (5.0, 0.0))
+        minimap.read(0.5, (-1.0, 0.0))
+        self.assertEqual(minimap.read(0.99, (5.0, 0.0)), minimap.read(1.01, (5.0, 0.0)))
+        self.assertEqual(minimap.read(1.5, (5.0, 0.0)), first)  # the same seeded first run again
+
+    def test_runs_end_on_their_update_instants_none_skipped_none_longer(self):
+        for runs, phase in (((0.2, 0.2), 0.0), ((2.0, 2.0), 0.05), ((0.4, 0.4), 0.07)):
+            minimap = sim.Minimap(update_s=0.2, phase=phase, ridge=sim.Ridge(*self.LINE, runs=runs, seed=2))
+            seen = [minimap.read(phase + 0.8 + k * 0.2, (5.0, 0.0))[0] for k in range(40)]
+            spells, count = [], 1
+            for a, b in zip(seen, seen[1:]):
+                if a == b:
+                    count += 1
+                else:
+                    spells.append(count)
+                    count = 1
+            self.assertEqual(set(spells), {round(runs[0] / 0.2)}, (runs, phase, spells))
+
+    def test_exactly_two_tracks(self):
+        for seed in range(10):
+            minimap = sim.Minimap(ridge=sim.Ridge(*self.LINE, seed=seed))
+            offsets = {round(abs(minimap.read(t / 10, (5.0, 0.0))[0][1]), 9) for t in range(400)}
+            self.assertEqual(len(offsets), 2, seed)
+            self.assertIn(0.0, offsets)
+            self.assertTrue(2.3 <= max(offsets) <= 4.2)
+
+    def test_a_recording_holds_its_last_level(self):
+        a, b = sim.ROUTE2_RIDGE
+        minimap = sim.Minimap(ridge=sim.Ridge(a, b, preset=sim.RIDGE_ARRIVAL_2))
+        total = sum(seconds for _, seconds in sim.RIDGE_ARRIVAL_2)
+        self.assertEqual(minimap.read(100.0, a)[0][1], sim.RIDGE_ARRIVAL_2[0][0])
+        self.assertEqual({minimap.read(100.0 + total + k, a)[0][1] for k in range(5)}, {sim.RIDGE_ARRIVAL_2[-1][0]})
 
 
 class SpikesNearAPoint(unittest.TestCase):

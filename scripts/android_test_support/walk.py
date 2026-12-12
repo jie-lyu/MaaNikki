@@ -232,7 +232,7 @@ class FakeReader:
             self.clock.t += move.MAX_DECISION_AGE_S  # with the capture (0.3 s): older than the limit
         x, y = frame.position
         heading = None if frame.number in self.heading_missing else self.world.yaw
-        if frame.number in self.bad:
+        if frame.number in self.bad:  # a test's explicit reading: over a minimap candidate too
             return self.bad[frame.number]
         if getattr(frame, "reading", TRUSTED) == CANDIDATE:  # never reliable; its candidate where the minimap put it
             return Fix(x, y, RIDGE_SCORE, heading, 1.0 if heading is not None else 0.0, False, "outside_camera_cone",
@@ -260,10 +260,11 @@ class Ridge:
     """A two-track stretch from ``start`` to ``end`` (map positions): with the character inside it (along the line,
     within ``width`` u across), every reading is a CANDIDATE on one of two parallel tracks, the tracks taking turns in
     coherent runs of ``runs`` seconds from the first reading inside: track 0 the character's own position, the other
-    that moved ``gap`` u (drawn per run) to one side (drawn once). With ``preset`` (``RIDGE_ARRIVAL_*``) the runs are
-    those literally (cycled), the reading's y the run's, its x the character's. Past ``end``, within ``tail`` u of it,
-    the readings are smooth CANDIDATEs (the character's position); elsewhere TRUSTED. Leaving the stretch cuts the run
-    under way. Seeded (``seed``); nothing from real time."""
+    that moved ``gap`` u to one side (both drawn once per ridge: exactly two tracks). With ``preset``
+    (``RIDGE_ARRIVAL_*``) the runs are those literally, the reading's y the run's, its x the character's; the last run's
+    y holds after them (a recording, exempt from the synthetic bounds: its levels are what was read). Past ``end``,
+    within ``tail`` u of it, the readings are smooth CANDIDATEs (the character's position); elsewhere TRUSTED. Leaving
+    the stretch cuts the run under way; coming back starts the runs again. Seeded (``seed``); nothing from real time."""
 
     def __init__(self, start, end, *, width=6.0, tail=0.0, gap=(2.3, 4.2), runs=(0.2, 2.0), preset=None, seed=0):
         self.start, self.end = (float(start[0]), float(start[1])), (float(end[0]), float(end[1]))
@@ -273,7 +274,7 @@ class Ridge:
         self.unit = ((self.end[0] - self.start[0]) / self.length, (self.end[1] - self.start[1]) / self.length)
         self.width, self.tail, self.gap, self.runs, self.preset = width, tail, gap, runs, preset
         self.rng = random.Random(seed)
-        self.side = self.rng.choice((-1.0, 1.0))
+        self.side, self.offset = self.rng.choice((-1.0, 1.0)), self.rng.uniform(*gap)
         self.first = None  # the time of the first reading inside
         self.schedule = []  # (run end, seconds since ``first``; offset u (0: track 0) or the preset's y)
 
@@ -289,20 +290,23 @@ class Ridge:
         return "tail" if math.dist(position, self.end) <= self.tail else ""
 
     def _run(self, since):
+        since += 1e-9  # a run ends at its sum of durations, read on update instants computed in floating point
         while not self.schedule or self.schedule[-1][0] <= since:
             done = self.schedule[-1][0] if self.schedule else 0.0
             if self.preset:
-                level, seconds = self.preset[len(self.schedule) % len(self.preset)]
+                if len(self.schedule) >= len(self.preset):
+                    return self.schedule[-1][1]  # the recording's last level holds
+                level, seconds = self.preset[len(self.schedule)]
             else:
-                first_track = self.rng.random() < 0.5 if not self.schedule else None
-                far = first_track if first_track is not None else self.schedule[-1][1] == 0.0
-                level, seconds = (self.rng.uniform(*self.gap) if far else 0.0), self.rng.uniform(*self.runs)
+                far = self.rng.random() < 0.5 if not self.schedule else self.schedule[-1][1] == 0.0
+                level, seconds = (self.offset if far else 0.0), self.rng.uniform(*self.runs)
             self.schedule.append((done + seconds, level))
         return next(level for end, level in self.schedule if end > since)
 
     def reading(self, at, position):
         place = self.where(position)
         if place != "stretch":
+            self.first, self.schedule = None, []  # out of the stretch: the runs start again on coming back
             return position, (CANDIDATE if place == "tail" else TRUSTED)
         if self.first is None:
             self.first = at
@@ -339,19 +343,21 @@ class Spikes:
 class Minimap:
     """What the minimap reading shows at time ``at`` for the character at ``position``: with ``update_s`` a new
     reading only on the first read after each ``phase`` + k * ``update_s`` (between those the same reading repeats;
-    the reading is the position at that read, not at the update instant) with the ``ridge``'s tracks as of the update
-    instant; the ``spikes`` on single reads (frames), repeated or not. ``Minimap()`` reads the position itself."""
+    the reading is the position at that read, not at the update instant; a read on the other side of a ridge boundary
+    than the last reading's is a new reading) with the ``ridge``'s tracks as of the update instant; the ``spikes`` on single reads (frames), repeated or not. ``Minimap()`` reads the position itself."""
 
     def __init__(self, *, update_s=None, phase=0.0, ridge=None, spikes=None):
         self.update_s, self.phase, self.ridge, self.spikes = update_s, phase, ridge, spikes
-        self.update, self.shown = None, None
+        self.update, self.shown, self.place = None, None, None
 
     def read(self, at, position):
         """``((x, y), kind)``."""
         position = tuple(position)
         update = math.floor((at - self.phase) / self.update_s + 1e-9) if self.update_s else None
-        if update is None or update != self.update:  # the ridge's runs on the update instants: none skipped
-            self.update, when = update, at if update is None else self.phase + update * self.update_s
+        place = self.ridge.where(position) if self.ridge is not None else ""
+        if update is None or update != self.update or place != self.place:  # a ridge boundary crossed: a new reading
+            self.update, self.place = update, place  # the ridge's runs on the update instants: none skipped
+            when = at if update is None else self.phase + update * self.update_s
             self.shown = self.ridge.reading(when, position) if self.ridge is not None else (position, TRUSTED)
         shown, kind = self.shown
         return (shown if self.spikes is None else self.spikes.reading(shown)), kind
