@@ -233,7 +233,7 @@ class FocusDisplaysShellTests(unittest.TestCase):
         from android import device
         from android.device import DeviceUnreachable
         from android.target import AndroidTarget
-        from test_android_backend import INFO
+        from android_test_support.backend import INFO
         test = self
 
         class Controller:
@@ -256,7 +256,7 @@ class FocusDisplaysShellTests(unittest.TestCase):
 class TargetShellTests(unittest.TestCase):
     def target(self, shell_answers):
         from android.target import AndroidTarget
-        from test_android_backend import INFO
+        from android_test_support.backend import INFO
         posted = []
 
         def post_shell(command, timeout):

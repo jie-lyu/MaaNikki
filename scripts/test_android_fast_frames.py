@@ -397,7 +397,9 @@ class LifecycleTests(ChannelTestCase):
                 self.assertEqual(source.close(), {"process": True, "forward": True, "file": True})  # never started
 
 
-from test_android_backend import FreshAndroidState, INFO  # noqa: E402
+from android_test_support.data_root import use_temporary_data_root  # noqa: E402
+use_temporary_data_root()  # explicit since stage 1 (importing test_android_backend used to do it)
+from android_test_support.backend import FreshAndroidState, INFO  # noqa: E402
 
 
 class RuntimeCaptureTests(FreshAndroidState):

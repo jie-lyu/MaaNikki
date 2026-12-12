@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from android import far_bar, move  # noqa: E402
-from test_android_walk_hud import bar_frame, bar_obs, hud_frame  # noqa: E402
+from android_test_support.hud_frames import bar_frame, bar_obs, hud_frame  # noqa: E402
 
 HUB = "深入锈舌巷，与阿轮会合"  # the name tracked on 12-11 (game text)
 DISPLAY = "寻找唱诗蓝龙，前往星海之滨"  # a synthetic name with the same structure, drawn by bar_frame

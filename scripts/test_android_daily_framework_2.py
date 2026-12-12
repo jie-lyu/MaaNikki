@@ -1,7 +1,7 @@
 """Android 朝夕心愿 / 星海拾光 on the real framework, frame groups 3-4: python scripts/test_android_daily_framework_2.py
 
-The child script, its frame groups and the page checks are in test_android_daily_framework.py (groups 1-2); the
-groups are split over two files so that neither file comes near the per-file limit on a slow CI runner.
+The child script, its frame groups and the page checks are in android_test_support/daily_framework.py; groups 1-2 run
+in test_android_daily_framework.py; the groups are split over two files so that neither file comes near the per-file limit on a slow CI runner.
 """
 from __future__ import annotations
 
@@ -14,9 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # Windows CI's maa package has no bin of its own
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "android"))  # framework_state (as the first file)
 
 from android import daily  # noqa: E402
-from test_android_daily_framework import run  # noqa: E402
+from android_test_support.daily_framework import run  # noqa: E402
 
 
 @unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")

@@ -441,7 +441,7 @@ class CheckTaskTests(unittest.TestCase):
     def test_the_check_reports_the_screen_and_sends_nothing(self):
         import numpy as np
         from android import check
-        from test_android_actions import Scripted
+        from android_test_support.screens import Scripted
         cases = {"hud": (Scripted(duck=True), "当前画面：大世界"),
                  "page": (Scripted(arrow=True), "当前画面：页面（设置）"),
                  "quit": (Scripted(quit=True, cancel=True, duck=True), "当前画面：退出确认框"),
@@ -481,7 +481,7 @@ class CheckTaskTests(unittest.TestCase):
     def test_a_focus_loss_while_deciding_is_never_reported(self):
         import numpy as np
         from android import check
-        from test_android_actions import Scripted
+        from android_test_support.screens import Scripted
         frames = [np.zeros((720, 1280, 3), np.uint8) for _ in range(3)]
         for valid, expected in (([False, True], True), ([False, False, False], False)):
             with self.subTest(valid=valid):

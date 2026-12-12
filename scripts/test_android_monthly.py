@@ -287,7 +287,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
         # the start, on the shortcut's deciding frame or only on its confirming frame: the run stops with that frame
         # and never taps (the probe had emitted Click [797, 40], in the banner's strip). The confirming frame is not
         # classified (actions.confirm_shortcut): its own banner check refuses it.
-        from test_android_actions import BANNER_TEXT, Scripted
+        from android_test_support.screens import BANNER_TEXT, Scripted
         plain = lambda: Scripted(duck=True)  # noqa: E731
         layer_nodes = {monthly.LAYER_TITLE, monthly.LAYER_HINT, *monthly.LAYER_OVER_MONTHLY}
 

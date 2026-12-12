@@ -24,8 +24,8 @@ import numpy as np  # noqa: E402
 
 from android import actions, exchange, mailbox, pages, shop  # noqa: E402
 from android.actions import Screen  # noqa: E402
-import test_android_weekly as weekly  # noqa: E402
-from test_android_weekly import MISS, SHOP, result, row  # noqa: E402
+from android_test_support import weekly  # noqa: E402
+from android_test_support.weekly import MISS, SHOP, result, row  # noqa: E402
 
 # The 3.0 left column as the weekly tests script it, with 共鸣商店 one row below 甄选礼包 (its place on the phone has
 # not been seen yet).

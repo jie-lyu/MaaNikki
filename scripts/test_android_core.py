@@ -40,20 +40,13 @@ from android.gesture import DecisionExpired  # noqa: E402
 from android.runtime import AndroidRuntime  # noqa: E402
 from android.session import ForegroundChanged  # noqa: E402
 from android.target import UnsupportedInput  # noqa: E402
-from test_android_backend import (FOCUS_GAME, FOCUS_LAUNCHER, HAS_FLOCK, INFO, LATER, FakeShellController,  # noqa: E402
-                                  FreshAndroidState, android_run, register_probe)
+from android_test_support.data_root import use_temporary_data_root  # noqa: E402
+use_temporary_data_root()  # explicit since stage 1 (importing test_android_backend used to do it)
+from android_test_support.backend import (FOCUS_GAME, FOCUS_LAUNCHER, HAS_FLOCK, INFO, LATER,  # noqa: E402
+                                         FakeShellController, FreshAndroidState, QuietTimer, android_run,
+                                         register_probe)
 
 UID = "123456789"  # the tests' fake game UID
-
-
-class QuietTimer:
-    """A forced-exit timer that never fires (android.agent_main.parent_exited's ``timer`` in the tests)."""
-
-    def __init__(self, interval, function, args):
-        self.daemon = False
-
-    def start(self):
-        pass
 
 
 class TextInputTests(FreshAndroidState):
@@ -416,7 +409,7 @@ class ReviewRound1Tests(FreshAndroidState):
         rt.check_focus, rt.ensure_frame, rt.invalidate_frame = Mock(), Mock(return_value=True), Mock()
         rt._evidence = SimpleNamespace(observe=Mock(), remember_frame=Mock())
         rt.pause = Mock(return_value=True)
-        from test_android_backend import advancing_snapshots
+        from android_test_support.backend import advancing_snapshots
         rt._device_target = SimpleNamespace(foreground=Mock(return_value=True), exists=Mock(return_value=True),
                                             serial=INFO["adb_serial"],
                                             touch_snapshot=Mock(side_effect=advancing_snapshots()))

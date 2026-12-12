@@ -112,9 +112,8 @@ with patch("maa.agent.agent_server.AgentServer.register_custom_action", return_v
     from android.registration import android_action
 
 import numpy as np
-from test_android_actions import Scripted  # a scripted recogniser (test helper; agent/android modules only)
-from test_android_backend import FOCUS_GAME, FOCUS_LAUNCHER, INFO, advancing_snapshots
-os.environ["MAANIKKI_DATA_DIR"] = str(data)  # the test helpers point it elsewhere on import
+from android_test_support.screens import Scripted  # a scripted recogniser (test helper; agent/android modules only)
+from android_test_support.backend import FOCUS_GAME, FOCUS_LAUNCHER, INFO, advancing_snapshots
 
 # No Android path may reach upstream's writers (debug/messages, debug/on_error): any call is recorded.
 import diagnostics

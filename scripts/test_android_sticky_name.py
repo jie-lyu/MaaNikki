@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cv2  # noqa: E402
 
 from android import account, move, name_only_note  # noqa: E402
-from test_android_walk_hud import bar_frame, bar_obs  # noqa: E402
+from android_test_support.hud_frames import bar_frame, bar_obs  # noqa: E402
 
 NAME = "寻找唱诗蓝龙"
 KEY = "0123456789abcdef"

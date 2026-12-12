@@ -28,7 +28,9 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 import numpy as np  # noqa: E402
 
-from test_android_backend import FreshAndroidState, android_run  # noqa: E402  (sets MAANIKKI_DATA_DIR to a temp dir)
+from android_test_support.data_root import use_temporary_data_root  # noqa: E402
+use_temporary_data_root()  # explicit since stage 1 (importing test_android_backend used to do it)
+from android_test_support.backend import FreshAndroidState, android_run  # noqa: E402
 
 from android import task_actions  # noqa: E402
 from android.session import TaskStopped  # noqa: E402
@@ -262,7 +264,7 @@ class StopTests(FreshAndroidState):
 class DuplicateLoginTests(unittest.TestCase):
     def test_the_check_the_account_confirmation_and_the_walk_stop_on_it(self):
         # The old test_android_actions.py test (it needed android.move, step P4).
-        from test_android_actions import duplicate
+        from android_test_support.screens import duplicate
         from android import account, actions, check, move, pages
         frame = object()
         dialog = duplicate(duck=True)
@@ -511,12 +513,12 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
     @classmethod
     def focus(cls, pid, start, name="(com.papegames.infinitynikki)"):
         """What FOCUS_READING prints with the game in front and one process ``pid`` started at ``start``."""
-        from test_android_backend import FOCUS_GAME
+        from android_test_support.backend import FOCUS_GAME
         return FOCUS_GAME + f"__pidof=0:{pid}\n__stat={pid}:{cls.stat(pid, start, name)}\n"
 
     def target(self, output):
         from android.target import AndroidTarget
-        from test_android_backend import INFO, FakeShellController
+        from android_test_support.backend import INFO, FakeShellController
         controller = FakeShellController({"mCurrentFocus": output})
         return AndroidTarget(INFO, controller), controller
 
@@ -555,7 +557,7 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
         self.assertEqual(self.state.epoch, 1)  # the first sight of a running game
         self.assertTrue(target.foreground())
         self.assertEqual(self.state.epoch, 1)  # the same process: unchanged
-        from test_android_backend import FOCUS_GAME
+        from android_test_support.backend import FOCUS_GAME
         controller.outputs["mCurrentFocus"] = FOCUS_GAME  # no instance line (unreadable): unchanged
         self.assertTrue(target.foreground())
         self.assertEqual(self.state.epoch, 1)
@@ -578,7 +580,7 @@ class GameInstanceTests(BindingHelpers, FreshAndroidState):
         # Narrow review, finding 1: a partial reading of an unchanged process no longer advances the epoch, so the
         # capture loop keeps a frame (after the first sight's one discarded frame) instead of discarding forever.
         from android.runtime import AndroidRuntime
-        from test_android_backend import FOCUS_GAME, SETTLED
+        from android_test_support.backend import FOCUS_GAME, SETTLED
         good, partial = self.focus(1234, 800), FOCUS_GAME + "__pidof=0:1234\n__stat=1234:\n"
         readings = iter([good, partial] * 20)
 
@@ -674,7 +676,7 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
         from android import monthly
         from android.session import AndroidSession
         from android.target import AndroidTarget
-        from test_android_backend import INFO
+        from android_test_support.backend import INFO
         controller = self.Controller(focus)
         target = AndroidTarget(INFO, controller)
         session = AndroidSession(SimpleNamespace(tasker=SimpleNamespace(stopping=False), run_task=Mock()))
@@ -756,7 +758,7 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
                          [(1, "instance_first"), (2, "focus_unreadable"), (3, "focus_unreadable")])
 
     def test_a_reading_of_another_package_voids_the_binding_at_once_without_a_re_read(self):
-        from test_android_backend import FOCUS_LAUNCHER
+        from android_test_support.backend import FOCUS_LAUNCHER
         launcher = FOCUS_LAUNCHER + "__pidof=0:1234\n__stat=1234:" + GameInstanceTests.stat(1234, 800) + "\n"
         with tempfile.TemporaryDirectory() as root, patch("android.target.count") as counted:
             self.four_tasks(root)
@@ -765,7 +767,7 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
         self.assertEqual(self.state.epoch_causes, {"instance_first": 1, "focus_other": 1})
 
     def test_a_re_read_that_does_not_confirm_the_same_process_voids_the_binding(self):
-        from test_android_backend import FOCUS_GAME
+        from android_test_support.backend import FOCUS_GAME
         cases = (("another process", self.game(4321, 900), [self.game(4321, 900)] * 4,
                   {"instance_first": 1, "focus_unreadable": 1, "instance": 1}),
                  ("the same pid restarted", self.game(1234, 801), [self.game(1234, 801)] * 4,
@@ -794,7 +796,7 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
         # Codex p8-unit5-r1, 1: with no game process last seen (pidof confirmed none, the instance ()), a re-read
         # naming the game window with no process again is not "the same instance": a loss as before.
         from android.target import AndroidTarget
-        from test_android_backend import FOCUS_GAME, INFO
+        from android_test_support.backend import FOCUS_GAME, INFO
         none = FOCUS_GAME + "__pidof=1:\n"
         target = AndroidTarget(INFO, self.Controller([none, None, none]))
         self.assertTrue(target.foreground())
@@ -809,7 +811,7 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
         # The framework's stop fails controller reads (the 19:04 client run's 奇迹之旅 counted one re-read for it):
         # after a stop the failed reading is a loss as before, read once, nothing counted.
         from android.target import AndroidTarget
-        from test_android_backend import INFO
+        from android_test_support.backend import INFO
         controller = self.Controller([self.game(), None, self.game()])
         target = AndroidTarget(INFO, controller)
         self.assertTrue(target.foreground())
@@ -821,7 +823,7 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
 
     def test_a_confirmed_re_read_still_makes_earlier_frames_stale_for_taps(self):
         from android.target import AndroidTarget
-        from test_android_backend import INFO
+        from android_test_support.backend import INFO
         target = AndroidTarget(INFO, self.Controller([self.game(), None, self.game()]))
         rt = self.runtime()
         self.assertTrue(target.foreground())  # the first sight of the game
@@ -837,7 +839,7 @@ class ClientRunFocusReadTests(BindingHelpers, FreshAndroidState):
         # captured again (as for any failed reading before), only the account epoch is kept.
         from android.runtime import AndroidRuntime
         from android.target import AndroidTarget
-        from test_android_backend import INFO, SETTLED
+        from android_test_support.backend import INFO, SETTLED
         good = self.game()
         # Per capture: the reading before it, the one as it completes, the one after it. Capture 1 is discarded by
         # the first sight of the game; capture 2's middle reading fails and is re-read; capture 3 is kept.
@@ -959,7 +961,7 @@ class FocusReadingShellTests(BindingHelpers, FreshAndroidState):
         # failures in a row made the device unreachable; the combined command must do the same.
         from android.device import DeviceUnreachable
         from android.target import AndroidTarget, FOCUS_READING
-        from test_android_backend import INFO
+        from android_test_support.backend import INFO
         self.focus_text = ""
         self.stats = {"42": GameInstanceTests.stat(42, 800)}
         test = self

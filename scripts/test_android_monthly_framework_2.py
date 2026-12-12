@@ -1,7 +1,7 @@
 """Android 奇迹之旅奖励 on the real framework, frame groups 3-4: python scripts/test_android_monthly_framework_2.py
 
-The child script and its frame groups are in test_android_monthly_framework.py (groups 1-2); the groups are split
-over two files so that neither file comes near the per-file limit on a slow CI runner.
+The child script and its frame groups are in android_test_support/monthly_framework.py; groups 1-2 run in
+test_android_monthly_framework.py; the groups are split over two files so that neither file comes near the per-file limit on a slow CI runner.
 """
 from __future__ import annotations
 
@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # Windows CI's maa package has no bin of its own
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "android"))  # framework_state (as the first file)
 
-from test_android_monthly_framework import run  # noqa: E402
+from android_test_support.monthly_framework import run  # noqa: E402
 
 
 @unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")

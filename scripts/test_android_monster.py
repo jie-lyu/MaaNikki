@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
-import test_android_realm as tr  # noqa: E402
+from android_test_support import realm as tr  # noqa: E402  (the scripted realm game)
 from android import actions, claim_records, monster, pages, realm, redeem, touch_point, wish_rules, wish_scan  # noqa: E402
 from android.actions import Screen  # noqa: E402
 

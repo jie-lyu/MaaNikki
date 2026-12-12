@@ -1,8 +1,8 @@
 """Android weekly free gifts on the real framework, frame groups 3-4 and game 3.0's shop:
 python scripts/test_android_weekly_framework_2.py
 
-Groups 3-4 of test_android_weekly_framework.py's child script (the script, its frame groups and the checks every frame
-has are there), and game 3.0's loading screen, dimmed HUD and column strokes (its own small child); split over two
+Groups 3-4 of the weekly child script (the script, its frame groups and the checks every frame has are in
+android_test_support/weekly_framework.py; groups 1-2 run in test_android_weekly_framework.py), and game 3.0's loading screen, dimmed HUD and column strokes (its own small child); split over two
 files so that neither file comes near the per-file limit on a slow CI runner.
 """
 from __future__ import annotations
@@ -19,9 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # Windows CI's maa package has no bin of its own
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "android"))  # framework_state (as the first file)
 
 from android import shop  # noqa: E402
-from test_android_weekly_framework import check_every_frame, run  # noqa: E402
+from android_test_support.weekly_framework import check_every_frame, run  # noqa: E402
 
 FRAMEWORK_CHECK_30 = r"""
 import json, sys
