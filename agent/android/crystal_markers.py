@@ -267,11 +267,6 @@ def seen_at(pose, point, band=True) -> bool:
 
 # ---- routes ----
 
-def route_points(route):
-    """The route's points as navigation.geometry wants them (a teleport breaks the polyline)."""
-    return list(route.points)
-
-
 class _XY:  # what navigation.geometry.segment_distance expects: .x and .y
     __slots__ = ("x", "y")
 

@@ -456,7 +456,7 @@ def layer_evidence(recognize) -> bool:
     return _any(recognize, (LAYER_TITLE, LAYER_HINT))
 
 
-HARVEST_CHOICE = ("确认收获", "再次挖掘")  # the PC's choice after 一键收获: on Android never seen, never tapped
+HARVEST_CHOICE = ("确认收获", "再次挖掘")  # the choice after 一键收获 (tap_choice taps either, see CHOICE_FITTED)
 
 
 def harvest_choice(recognize) -> bool:

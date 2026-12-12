@@ -197,7 +197,6 @@ ARRIVE_CROSS_WAIT = 120
 MAP_LINGER = 10  # the map may stay up this long after 传送 before something else must show
 CLEAN_HUD_WAIT = 15
 UNKNOWN_WAIT = 20  # a frame with nothing recognised but text (not a known loading frame) may last this long
-HUD_SETTLE_S = 5.0  # a touch on the HUD waits this long for a clean frame (a remark going, the distance read)
 MAX_COLLAPSES = 3
 STEP = .4
 

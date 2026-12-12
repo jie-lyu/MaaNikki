@@ -46,7 +46,7 @@ import time
 
 import cv2
 
-from android import actions, pages
+from android import actions, pages, pixels
 
 MENU, SETTINGS, MODAL = "美鸭梨", "设置", "兑换奖励"
 MENU_SETTINGS = "MaaNikki_Android_MenuSettings"
@@ -171,19 +171,13 @@ def candidates(rt):
 
 # ---- reading one frame ----
 
-def _fraction(frame, box, lower, upper) -> float:
-    x, y, w, h = box
-    hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
-    return cv2.countNonZero(cv2.inRange(hsv, lower, upper)) / (w * h)
-
-
 def strip_open(frame) -> bool:
     """The system's white input strip across the bottom: the field has the keyboard focus."""
-    return _fraction(frame, STRIP, (0, 0, 235), (180, 25, 255)) >= STRIP_WHITE
+    return pixels.hsv_fraction(frame, STRIP, (0, 0, 235), (180, 25, 255)) >= STRIP_WHITE
 
 
 def use_gold(frame) -> float:
-    return _fraction(frame, USE_FACE, (10, 85, 130), (35, 255, 255))
+    return pixels.hsv_fraction(frame, USE_FACE, (10, 85, 130), (35, 255, 255))
 
 
 def banner_pink(frame) -> float:

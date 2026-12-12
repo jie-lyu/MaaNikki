@@ -86,7 +86,7 @@ import time
 import cv2
 import numpy as np
 
-from android import actions, claim_records, lookbook, pages, photo
+from android import actions, claim_records, lookbook, pages, photo, pixels
 from android.claim_records import RecordError
 
 TITLE, CALENDAR = "每日灵感", "奇想日历"
@@ -212,24 +212,18 @@ _GLOW_RADIUS = np.hypot(_GX, _GY)
 _GLOW_CENTRE, _GLOW_RING = _GLOW_RADIUS <= 8, (_GLOW_RADIUS >= 28) & (_GLOW_RADIUS <= 34)
 
 
-def _fraction(frame, box, lower, upper) -> float:
-    x, y, w, h = box
-    hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
-    return cv2.countNonZero(cv2.inRange(hsv, lower, upper)) / (w * h)
-
-
 def tab_gold(frame, mode) -> float:
-    return _fraction(frame, TAB_LABELS[mode], (10, 40, 100), (35, 200, 255))
+    return pixels.hsv_fraction(frame, TAB_LABELS[mode], (10, 40, 100), (35, 200, 255))
 
 
 def star_colours(frame):
     """``(gold, lavender)`` shares of STAR_BOX."""
-    return (_fraction(frame, STAR_BOX, (10, 60, 120), (35, 255, 255)),
-            _fraction(frame, STAR_BOX, (120, 20, 150), (160, 255, 255)))
+    return (pixels.hsv_fraction(frame, STAR_BOX, (10, 60, 120), (35, 255, 255)),
+            pixels.hsv_fraction(frame, STAR_BOX, (120, 20, 150), (160, 255, 255)))
 
 
 def warm_share(frame, box) -> float:
-    return _fraction(frame, box, (8, 60, 0), (30, 255, 255))
+    return pixels.hsv_fraction(frame, box, (8, 60, 0), (30, 255, 255))
 
 
 def gift_glow(frame, index) -> float:

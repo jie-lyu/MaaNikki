@@ -54,8 +54,6 @@ import numpy as np
 from android import actions, claim_records, options, pages, shop
 
 TASK = "每月五抽兑换"
-SURVEY_FRAMES = 2  # frames of an unseen screen saved before the stop
-SURVEY_GAP_S = 1.0
 AFTER_CONFIRM_S = 1.5
 DETAIL_WAIT_S = 6.0
 
@@ -808,7 +806,9 @@ def exchange(rt, told, card):
     the card read whole and the same; for 共鸣水晶 the second exception's allowance), its 商品详情 read whole on two
     frames, >| once when the count is below the monthly limit left (upstream sets the maximum), the count read equal
     to the limit left and the total to count x price on two frames, the record marked, one 确认 (its two tap frames
-    reading the same), then the frames saved and the run stopped by design (end_run). Always None (the scan ends)."""
+    reading the same), then 恭喜获得 closed and the list read again (after_confirm). Returns ``(frame, recognize, card)``
+    of that list when the exchange is seen to land (the record cleared); None otherwise, and the run is stopped
+    (end_run) once 确认 may have been sent without the exchange seen to land."""
     left = card.limit[0]
     record = ExchangeRecord(data_root(), bound_account(rt, told))
     override = {"expected": f"^{card.name}$"}

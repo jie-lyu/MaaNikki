@@ -165,10 +165,6 @@ def _crown_page(screen, _frame=None, _recognize=None) -> bool:
     return pages.is_page(screen, CROWN)
 
 
-def _has(node):
-    return lambda screen, frame, recognize: _crown_page(screen) and actions._hit(recognize(node))
-
-
 def _subtitle(rows, pattern) -> bool:
     x, y, w, h = SUBTITLE_BAND
     return any(pattern.search(text) and x <= box[0] < x + w and y <= box[1] < y + h for text, box, _every in rows)
@@ -258,11 +254,6 @@ def icon_accept(frame, recognize) -> bool:
         return False
     point = icon_aim(frame, recognize, box)
     return _near_clear(frame, recognize, [point[0], point[1], 1, 1])
-
-
-def _report_layer(recognize) -> bool:
-    rows = realm.frame_rows(recognize)
-    return rows is not None and any(REPORT.search(row[0]) for row in rows)
 
 
 def award_list(screen, recognize) -> bool:

@@ -51,7 +51,7 @@ import time
 
 import cv2
 
-from android import actions, claim_records, pages
+from android import actions, claim_records, pages, pixels
 from android.claim_records import RecordError
 
 TITLE = "奇迹之旅"
@@ -174,22 +174,16 @@ class PendingClaims(claim_records.PendingRecord):
         return self.keys()
 
 
-def _fraction(frame, box, lower, upper) -> float:
-    x, y, w, h = box
-    hsv = cv2.cvtColor(frame[y:y + h, x:x + w], cv2.COLOR_BGR2HSV)
-    return cv2.countNonZero(cv2.inRange(hsv, lower, upper)) / (w * h)
-
-
 def tab_gold(frame, tab) -> float:
-    return _fraction(frame, TAB_LABELS[tab], (10, 40, 100), (35, 200, 255))
+    return pixels.hsv_fraction(frame, TAB_LABELS[tab], (10, 40, 100), (35, 200, 255))
 
 
 def button_gold(frame) -> float:
-    return _fraction(frame, BUTTON_FACE, (10, 85, 130), (35, 255, 255))
+    return pixels.hsv_fraction(frame, BUTTON_FACE, (10, 85, 130), (35, 255, 255))
 
 
 def button_grey(frame) -> float:
-    return _fraction(frame, BUTTON_FACE, (0, 0, 85), (180, 65, 235))
+    return pixels.hsv_fraction(frame, BUTTON_FACE, (0, 0, 85), (180, 65, 235))
 
 
 @dataclass(frozen=True)

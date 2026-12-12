@@ -652,11 +652,6 @@ def now_utc():
     return datetime.now(timezone.utc)
 
 
-def game_day_now():
-    from account_state import game_day
-    return game_day(now_utc())
-
-
 def reset_window(now):
     """``(inside, start)`` for the exclusion window RESET_WINDOW_MIN either side of the 04:00 reset (UTC+8), at full
     precision with both ends inclusive (03:50:00.000 and 04:10:00.000 are inside): whether ``now`` lies in one, and

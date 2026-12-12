@@ -32,12 +32,14 @@ the only touch this module sends; the bell press, off by default, is the one oth
    ridge.
 3. Plan: world bearing to the goal (0 = map up, clockwise; map y grows down) and the camera yaw read from the minimap's
    view cone on the same frame give the joystick's screen angle: screen_angle = bearing - yaw + 270 (screen angles: 0
-   right, 90 down; the camera looks "up" the screen, 270). The joystick is always at full deflection; the distance is
+   right, 90 down; the camera looks "up" the screen, 270). A ground step's joystick is at full deflection (only the
+   stuck jump's step uses STUCK_JUMP_MAGNITUDE; a float may be a half push, HALF_PUSH_*); the distance is
    set by the duration from the measured model expected_distance(T) = SPEED_U_S * (T - DEAD_S), clamped to
    [MIN_STEP_S, MAX_STEP_S] (MAX_STEP_S: the gesture cap less HOLD_MARGIN_S for dispatch latency) and to the time
-   left before the deadline. The camera is never turned. The yaw is the one read from the deciding frame itself
-   (Walker._step_heading: the last minimap reading was made on that frame and is that fix); a frame without one sends
-   nothing, one more frame is captured, and a second miss stops with the frame saved. A decision is sent
+   left before the deadline. The camera is not turned for a ground step (before a float far from screen-up the walker
+   may turn it with camera drags: Walker._camera_align, FLOAT_CONE_DEG). The yaw is the one read from the deciding
+   frame itself (Walker._step_heading: the last minimap reading was made on that frame and is that fix); a frame
+   without one sends nothing, one more frame is captured, and a second miss stops with the frame saved. A decision is sent
    with its frame's expiry (screencap dispatched + MAX_DECISION_AGE_S, and early enough that its hold ends before the
    deadline: gesture ``not_after``): Runtime refuses it right before
    contact-down once expired (DecisionExpired) and the walk captures again and replans; the bell follows the same rule
@@ -494,8 +496,9 @@ class Observation:
     column, never tapped; ``prompts``: each prompt's extent, x0, y0, x1, y1), "narration" (pause), "misread" (one
     recapture), "blank" (the capture returned no image: tried again once) or "other" (stop; ``reason`` says what, a
     fixed Chinese text). ``at``: the clock when its screencap was
-    dispatched (android.device.frame_dispatched; for a "blank", when its capture call started); ``captured``: when
-    the capture call ended (the decision's age counts from there; ``at`` when not given). ``regions``:
+    dispatched (android.device.frame_dispatched; for a "blank", when its capture call started; the decision's age
+    counts from there, MAX_DECISION_AGE_S); ``captured``: when the capture call ended (``at`` when not given).
+    ``regions``:
     Verdict.regions, compared with the walk's first frame."""
     frame: object
     kind: str
@@ -2217,13 +2220,6 @@ def label_span(text: str, box):
                 if abs(box[0] - lo) <= LABEL_EDGE_PX and abs(box[0] + box[2] - hi) <= LABEL_EDGE_PX:
                     return i, j
     return None
-
-
-def label_run(text: str, box) -> int:
-    """How many labels ``text`` is (label_span); 0 otherwise (a misread label or a new word is no part of the label
-    row)."""
-    span = label_span(text, box)
-    return 0 if span is None else span[1] - span[0] + 1
 
 
 # The other HUD text regions' exact observed forms (every form read there on the saved frames, threshold 0.5):
