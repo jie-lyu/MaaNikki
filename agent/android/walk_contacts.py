@@ -5,9 +5,9 @@ controls' discs and the clearance around them (clear_of, controls_clear, the joy
 readings that a contact may lie on (the control icons' noise, a piece of the UID line). Recognition and geometry only:
 no walker state, no input, no clock; imports only the leaf modules screen_size and walk_text, never move or a task.
 Also the decision over a frame's fragments (fragments_clear, contacts_clear) with the permanent text's fixed slots
-(HUD_SLOTS, BLOCK_PX; the block-layout rule that uses them stays in move). android.move re-exports every name (the
-same objects); the joystick's reach per direction (joystick_reach, which keeps clear of android.minimap's disc)
-stays in move."""
+(HUD_SLOTS, BLOCK_PX; their long comment, which also covers move's PING_FORM and PING_PLACE, stays in move above
+PING_FORM). android.move re-exports every name (the same objects); the joystick's reach per direction (joystick_reach,
+which keeps clear of android.minimap's disc) stays in move."""
 from __future__ import annotations
 
 import math
