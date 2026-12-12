@@ -341,14 +341,41 @@ class ReviewRound1Tests(unittest.TestCase):
         self.assertEqual(verdicts[2:], ["rejected", "rejected"])  # 0.7 s of running is 5.6 u (+ lag + noise)
 
     def test_4b_standing_noise_does_not_creep(self):
+        """20 s standing; each try 1.1 u past the last believed reading (inside the pair allowance), a consistent
+        reading after every refusal (so the run never ends lost): the anchor's bound holds the whole time (review
+        round 2: the old version went lost at 0.4 s and never exercised the drift)."""
         tracker = self.anchored()
-        x = 0.0
-        for i in range(1, 200):  # 20 s of readings, each 1.1 u from the last believed one
-            x_try = x + 1.1
-            if tracker.observe(Observation(0.1 * i, (x_try, 0.0), True, 0.9, None)) == "accepted":
-                x = x_try
-        bound = wt.STAND_U_S * (20.0 + wt.FIX_LAG_S) * (1 + wt.FIX_NOISE_U / wt.ANCHOR_RENEW_U) + 2 * wt.FIX_NOISE_U
-        self.assertLessEqual(x, bound)
+        x, t, top = 0.0, 0.0, 0.0
+        while t < 20.0:
+            t += 0.25
+            if tracker.observe(Observation(t, (x + 1.1, 0.0), True, 0.9, None)) == "accepted":
+                x += 1.1
+            else:
+                t += 0.25
+                x -= 0.01
+                self.assertEqual(tracker.observe(Observation(t, (x, 0.0), True, 0.9, None)), "accepted")
+            top = max(top, x)
+            self.assertNotEqual(tracker.estimate(t).state, wt.LOST)
+        self.assertLessEqual(top, wt.STAND_U_S * (t + wt.FIX_LAG_S) + wt.FIX_NOISE_U + 1e-9)
+
+    def test_4c_the_anchor_bounds_what_the_kept_pairs_cannot(self):
+        """Readings at 30 Hz: every 66 readings (2.2 s, more than the HISTORY kept) one step of 1.1 u, inside the
+        pair allowance of every kept fix; 0.5 u/s of creep against the stand's 0.3 u/s. Only the anchor's bound,
+        granted once, stops it."""
+        tracker = self.anchored()
+        a, t, top, refused = 0.0, 0.0, 0.0, 0
+        for _ in range(9):
+            for j in range(66):
+                t += 1 / 30
+                tracker.observe(Observation(t, (a + 0.01 * (j % 2), 0.0), True, 0.9, None))
+            t += 1 / 30
+            if tracker.observe(Observation(t, (a + 1.1, 0.0), True, 0.9, None)) == "accepted":
+                a += 1.1
+                top = max(top, a)
+            else:
+                refused += 1
+        self.assertGreater(refused, 0)
+        self.assertLessEqual(top, wt.STAND_U_S * (t + wt.FIX_LAG_S) + wt.FIX_NOISE_U + 1e-9)
 
     def test_5_a_right_fix_between_repeats_of_the_old_one_ends_lost(self):
         tracker = self.anchored()
@@ -429,10 +456,73 @@ class ReviewRound1Tests(unittest.TestCase):
 
     def test_record_segments_stay_bounded_without_fixes(self):
         tracker = self.anchored()
-        for i in range(1000):
+        for i in range(2000):  # 20 s of class changes without a fix: lost at 15 s, then only the last lag is kept
             tracker.push(0.01 * i, (wt.RUN, wt.WALK)[i % 2], float(i % 360))
-        self.assertLessEqual(len(tracker._segments), wt.MAX_SEGMENTS)
-        self.assertGreaterEqual(tracker.reach(0.0, 10.0), 0.5 * 10.0 * (wt.RUN_MAX_U_S + wt.WALK_MAX_U_S) - 1e-6)
+        self.assertEqual(tracker.estimate(20.0).state, wt.LOST)
+        self.assertLess(len(tracker._segments), 40)
+
+    def test_round2_many_class_changes_keep_the_reach_exact(self):
+        """Review round 2: merging old segments at the larger bound invented reach (2.8 u became 10.5 u)."""
+        tracker = self.anchored()
+        for i in range(64):
+            tracker.push(1 + i / 128, (wt.RUN, wt.WALK)[i % 2])
+        self.assertAlmostEqual(tracker.reach(1.0, 1.5), 32 * (wt.RUN_MAX_U_S + wt.WALK_MAX_U_S) / 128, places=9)
+        self.assertEqual(tracker.observe(Observation(1.5, (6.0, 0.0), True, 0.9, None)), "rejected")
+
+    def test_round2_a_model_s_end_point_counts_only_the_push(self):
+        tracker = self.anchored()
+        tracker.push(1.0, wt.RUN, None, 90.0, 40.0)
+        tracker.lift(1.1)
+        self.assertLessEqual(math.dist(tracker.estimate(1.1).position, (0.0, 0.0)), 0.8 + 1e-9)
+
+    def test_round2_frozen_counts_the_held_push_only_and_any_trust(self):
+        tracker = self.anchored()
+        tracker.push(4.0, wt.RUN)
+        self.assertEqual(tracker.observe(Observation(4.01, (0.0, 0.0), True, 0.9, None)), "repeated")
+        self.assertNotEqual(tracker.estimate(4.01).state, wt.LOST)
+        tracker = self.anchored()
+        tracker.push(0.0, wt.RUN)
+        for k in range(1, 16):  # untrusted identical readings are repeats too
+            self.assertEqual(tracker.observe(Observation(0.2 * k, (0.0, 0.0), False, 0.4, None)), "repeated")
+        self.assertEqual(tracker.estimate(3.0).why, "frozen")
+
+    def test_round2_readers_refuse_non_finite_times(self):
+        tracker = self.anchored()
+        for bad in (lambda: tracker.reach(0.0, math.nan), lambda: tracker.heading(math.nan),
+                    lambda: tracker.motion_bearing(math.nan), lambda: tracker.estimate(math.inf)):
+            with self.assertRaises(ValueError):
+                bad()
+
+    def test_round2_the_stale_deadline_in_floating_point_and_a_tiny_interval(self):
+        tracker = Tracker()
+        tracker.anchor(1.4, (0.0, 0.0))
+        self.assertEqual(tracker.observe(Observation(16.4, (1.0, 0.0), True, 0.9, None)), "lost")
+        tracker = self.anchored()
+        tracker.push(0.0, wt.RUN)
+        tracker.observe(Observation(1e-310, (1.0, 0.0), True, 0.9, None))
+        self.assertTrue(all(math.isfinite(v) for v in tracker.estimate(0.1).position))
+
+    def test_round2_walk_speed_bounds_a_walk(self):
+        tracker = self.anchored()
+        tracker.push(0.0, wt.WALK)  # 1.0 s of walking: 0.105 + 2.0 + 1.2 = 3.3 u; a run would allow 9.3 u
+        self.assertEqual(tracker.observe(Observation(1.0, (5.0, 0.0), True, 0.9, None)), "rejected")
+        self.assertEqual(tracker.observe(Observation(1.1, (3.0, 0.0), True, 0.9, None)), "accepted")
+
+    def test_round2_repeats_between_rejections_do_not_reset_the_run(self):
+        tracker = self.anchored()
+        t = 0.0
+        for k in range(wt.LOST_REJECTIONS):
+            t += 0.1
+            tracker.observe(Observation(t, (20.0 + 5.0 * k, 0.0), True, 0.9, None))  # scattered: not "elsewhere"
+            t += 0.1
+            tracker.observe(Observation(t, (0.0, 0.0), True, 0.9, None))  # a repeat of the anchor
+        self.assertEqual(tracker.estimate(t).why, "rejections")
+
+    def test_round2_a_candidate_outside_the_corridor_is_refused(self):
+        tracker = self.anchored()
+        tracker.push(0.0, wt.RUN, None, 90.0, 5.0)  # modelled east; a candidate behind the start
+        self.assertEqual(tracker.observe(Observation(0.1, (-1.3, 0.0), False, 0.4, None)), "refused")
+        self.assertEqual(tracker.observe(Observation(0.2, (0.6, 0.0), False, 0.4, None)), "candidate")
 
     def test_record_a_second_fix_at_the_same_time_is_not_taken(self):
         tracker = self.anchored()
@@ -539,19 +629,22 @@ class PropertyTests(unittest.TestCase):
             verdict = self.apply(tracker, event)
             t = event[1].t if event[0] == "observe" else event[1]
             anchor = tracker.anchor_fix
-            if anchor != before_anchor and tracker.state != wt.NONE:  # renewed: I2
-                obs = event[1]
-                self.assertEqual((verdict, obs.trusted, anchor), ("accepted", True, (obs.t, *obs.fix)))
-                self.assertGreaterEqual(oracle.reach(before_anchor[0], anchor[0]), wt.ANCHOR_RENEW_U - 1e-9)
+            self.assertEqual(anchor, before_anchor)  # I2: only anchor() moves it (none here after the start)
             if verdict in ("accepted", "candidate"):
-                bound = oracle.reach(before_anchor[0] - wt.FIX_LAG_S, t) + wt.FIX_NOISE_U
-                self.assertLessEqual(math.dist(event[1].fix, before_anchor[1:]), bound + 1e-9)
+                bound = oracle.reach(anchor[0] - wt.FIX_LAG_S, t) + wt.FIX_NOISE_U
+                self.assertLessEqual(math.dist(event[1].fix, anchor[1:]), bound + 1e-9)
+                for g in self.kept[-wt.HISTORY:]:  # every kept pair (the short-term bound)
+                    bound = oracle.reach(g[0] - wt.FIX_LAG_S, t) + wt.FIX_NOISE_U
+                    self.assertLessEqual(math.dist(event[1].fix, g[1:]), bound + 1e-9)
+            if verdict == "accepted":
+                self.kept.append((t, *event[1].fix))
             est = tracker.estimate(t)
             if est.state in (wt.TRUSTED, wt.COASTING):
                 bound = oracle.reach(anchor[0] - wt.FIX_LAG_S, t) + wt.FIX_NOISE_U
                 self.assertLessEqual(math.dist(est.position, anchor[1:]), bound + 1e-9)
         for seed in self.SEEDS:
             with self.subTest(seed=seed):
+                self.kept = [(0.0, 0.0, 0.0)]
                 self.drive(seed, check)
 
     def test_i2_i3_i4_freshness_candidates_and_loss(self):

@@ -8,29 +8,32 @@ fix it believed, and a state.
 
 Terms. The *reach* R(t0, t1) is the integral of the commanded motion's speed bound (run, walk, float, standing;
 a run-on or a float's landing after a lift) over [t0, t1]. A fix shows where the character was up to FIX_LAG_S
-earlier; two readings of one place differ by up to FIX_NOISE_U. The *anchor* A is one believed fix: set by
-``anchor()`` (or the first trusted reading) and renewed to the newest believed trusted fix once R(A.t, now) has
-reached ANCHOR_RENEW_U. A *new* trusted fix is a trusted reading that differs from the last believed one.
+earlier; two readings of one place differ by up to FIX_NOISE_U. The *anchor* A is the walker's ``anchor()`` (or
+the first trusted reading); it never moves by itself. A *new* trusted fix is a trusted reading that differs from
+the last believed one.
 
 Invariants (the tests check each over generated sequences; the code obeys them):
-  I1  Bounded by the motion. Every believed fix f lies within R(g.t - FIX_LAG_S, f.t) + FIX_NOISE_U of the anchor
-      and of every kept believed fix g (the noise is a pair allowance, granted once per pair, never accumulated
-      along a chain), and inside the corridor of a push the walker modelled. The estimate's position at t lies
-      within R(L.t, t) of the last believed fix L, hence within R(A.t - FIX_LAG_S, t) + FIX_NOISE_U of A: the
-      velocity is clamped to the largest speed bound and a model's end point to the reach since its start.
-  I2  Only a new trusted fix that passes I1 is believed, renews the anchor or resets the age. A candidate (a
+  I1  Bounded by the motion. Every believed fix f lies within R(A.t - FIX_LAG_S, f.t) + FIX_NOISE_U of the anchor
+      (the lag and noise granted once per anchor, however long the walk) and within R(g.t - FIX_LAG_S, f.t) +
+      FIX_NOISE_U of every kept believed fix g (the short-term bound; a pair allowance, never chained), and inside
+      the corridor of a push the walker modelled. The estimate's position at t lies within R(L.t, t) of the last
+      believed fix L, hence within the anchor's bound: the velocity is clamped to the largest speed bound and a
+      model's end point to the reach of the push itself (from its start through its run-on).
+  I2  Only a new trusted fix that passes I1 is believed or resets the age; only ``anchor()`` moves A. A candidate (a
       reading the locator does not trust, e.g. on a ridge) must pass I1 too and lie within CANDIDATE_GATE_U of a
       trusted estimate; it refines the position inside the reach, never extends it, and at most CANDIDATE_RUN in
       a row are taken.
   I3  Freshness is new information. A reading identical to the last believed fix is "repeated": it neither renews
       the age nor clears the rejection run (it still constrains: the next fix must be consistent with it as seen at
-      its own time). Repeats under a held push for FROZEN_S: lost, "frozen".
+      its own time), whatever the locator's trust. The same reading for FROZEN_S of one continuously held push:
+      lost, "frozen".
   I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new trusted fix (">="),
       whatever arrives meanwhile; sooner by LOST_REJECTIONS rejections in a row or ELSEWHERE_FIXES that agree with
       each other (a respawn, a teleport, a wrong anchor). Lost is sticky until ``anchor()``; the tracker never
       re-anchors itself to a far place. What then happens (look, re-anchor, stop) is the walker's decision.
-  I5  Non-finite input is refused before any state changes: a time, an anchor or a push argument raises
-      ValueError; a reading's fix, score or yaw makes the observation "invalid" (only the count changes).
+  I5  Non-finite input is refused before any state changes: a time (also a reader's), an anchor or a push
+      argument raises ValueError; a reading's fix, score or yaw makes the observation "invalid" (only the count
+      changes).
 
 Heading: the camera yaw read off the minimap and, beside it, the yaw implied by the motion itself (the bearing of
 the believed fixes over a straight chord of at least HEADING_SPAN_U while one push held the stick at one screen
@@ -52,10 +55,8 @@ RUNON_RUN_U = 2.6  # after a run push's lift: 1.25-2.55 u including the minimap'
 RUNON_WALK_U = 0.8  # from the lift tick's fix: the lag is also covered by FIX_LAG_S); after a walk: 0.5-0.67 u
 FIX_LAG_S = 0.35  # a fix shows the character up to this much earlier (fast frames repeat a fix for 3-4 ticks)
 FIX_NOISE_U = 1.2  # two fixes of one standing place differ by up to this (one minimap cell is about 0.6 u)
-ANCHOR_RENEW_U = 4.0  # the anchor moves on once the reach since it is this much: the pair allowance is granted
-# at most once per 4.0 u of commanded motion (<= 30 % on top of the bound; standing: once per ~13 s)
 MAX_SPEED_U_S = max(RUN_MAX_U_S, WALK_MAX_U_S, FLOAT_MAX_U_S)
-MAX_SEGMENTS = 64  # speed segments kept; beyond, the two oldest merge at the larger bound (the reach only grows)
+_EPS = 1e-9  # time comparisons at a deadline (15.0 - 1.4 + 1.4 is not 15.0 in floating point)
 
 # ---- the corridor: a push with the walker's model (its bearing and expected distance) ----
 # 12-11 route 2, 401 ordinary steps: the after-fix lay within 3.91 u of the model's end point; along the bearing
@@ -165,10 +166,13 @@ class Tracker:
 
     def __init__(self):
         self._t = -math.inf
-        self._segments = [(-math.inf, STAND_U_S)]  # (from t, speed bound u/s), in time order
+        self._segments = [(0.0, STAND_U_S, 0.0)]  # (from t, speed bound u/s, D at from t), in time order; D(t) is
+        # the cumulative reach (the first segment's bound also reaches back before its start)
+        self._anchor_d = 0.0  # D(A.t - FIX_LAG_S)
+        self._held_since = None  # the start of the continuously held push
         self._push = None  # (kind, screen angle or None, angle since t) while a push is held
         self._lift = None  # (t, kind) of the last lift that ended a push
-        self._corridor = None  # ((x, y) start, bearing deg, length u, expected u, start fix's t) of a modelled push
+        self._corridor = None  # ((x, y) start, bearing deg, length u, expected u, push t) of a modelled push
         self._corridor_fixed = False  # a new fix was believed since the modelled push began
         self._anchor = None  # (t, x, y): I1's reference
         self._fixes = deque(maxlen=HISTORY)  # believed new trusted fixes (t, x, y), the last anchor() first
@@ -205,9 +209,11 @@ class Tracker:
         if bearing is not None and expect_u is not None and self._fixes:
             over = max(CORRIDOR_OVER_U, CORRIDOR_OVER_FRACTION * float(expect_u))
             last = self._fixes[-1]
-            self._corridor = (last[1:], float(bearing), float(expect_u) + over, float(expect_u), last[0])
+            self._corridor = (last[1:], float(bearing), float(expect_u) + over, float(expect_u), t)
             self._corridor_fixed = False
         held = self._push
+        if held is None:
+            self._held_since = t
         since = held[2] if held and held[0] == kind and held[1] == screen_angle else t
         self._push = (kind, screen_angle, since)
         self._set_speed(t, _SPEED[kind])
@@ -220,57 +226,68 @@ class Tracker:
         if self._push is None:
             return
         kind = self._push[0]
-        self._push, self._lift = None, (t, kind)
+        self._push, self._lift, self._held_since = None, (t, kind), None
         self._set_speed(t + _RUNON[kind], STAND_U_S, now=t)
 
     def _set_speed(self, start: float, speed: float, now: float | None = None):
         """From ``start`` on the bound is ``speed``; a bound queued for after ``now`` (a run-on's end) is dropped.
-        Equal neighbours merge; beyond MAX_SEGMENTS the two oldest merge at the larger bound."""
+        Equal neighbours merge (nothing else does: the reach is exact)."""
         now = start if now is None else now
         while len(self._segments) > 1 and self._segments[-1][0] > now:
             self._segments.pop()
         if self._segments[-1][1] != speed:
-            self._segments.append((start, speed))
-        while len(self._segments) > MAX_SEGMENTS:
-            (s0, v0), (_, v1) = self._segments[0], self._segments[1]
-            self._segments[0:2] = [(s0, max(v0, v1))]
+            self._segments.append((start, speed, self._d(start)))
+        if self.state != _TRACKING:
+            self._prune()
 
     def anchor(self, t: float, position):
         """The walker's decision: the character is at ``position`` (a start, a respawn, a teleport). Clears LOST."""
         _need_finite(t, *position)
         self._clock(t)
         self._anchor = (t, float(position[0]), float(position[1]))
+        self._anchor_d = self._d(t - FIX_LAG_S)
         self._fixes.clear()
         self._fixes.append(self._anchor)
         self._seen = self._anchor
         self._rejected.clear()
         self._corridor, self._refined, self._candidate_run, self._repeats = None, None, 0, 0
         self.state, self.why = _TRACKING, ""
+        self._prune()
 
     # ---- the reach ----
+    def _d(self, t: float) -> float:
+        for start, speed, d in reversed(self._segments):
+            if start <= t:
+                return d + speed * (t - start)
+        start, speed, d = self._segments[0]
+        return d + speed * (t - start)
+
     def reach(self, t0: float, t1: float) -> float:
-        """The largest distance the character can cover between ``t0`` and ``t1`` by the speed bounds (kept from
-        the anchor's time minus FIX_LAG_S on)."""
-        total = 0.0
-        for i, (start, speed) in enumerate(self._segments):
-            end = self._segments[i + 1][0] if i + 1 < len(self._segments) else math.inf
-            lo, hi = max(start, t0), min(end, t1)
-            if hi > lo:
-                total += speed * (hi - lo)
-        return total
+        """The largest distance the character can cover between ``t0`` and ``t1`` by the speed bounds (exact from
+        the oldest kept fix's time minus FIX_LAG_S on; the anchor's own reach is kept as a number)."""
+        _need_finite(t0, t1)
+        return max(0.0, self._d(t1) - self._d(t0))
+
+    def _anchor_reach(self, t: float) -> float:
+        return max(0.0, self._d(t) - self._anchor_d)
 
     def _radius(self, t: float) -> float:
         return FIX_NOISE_U + self.reach(self._fixes[-1][0] - FIX_LAG_S, t)
 
     def _prune(self):
-        keep_from = min(self._anchor[0], self._fixes[0][0]) - FIX_LAG_S
+        """Segments are kept from the oldest kept fix's time minus FIX_LAG_S (without an anchor or when lost: the
+        last FIX_LAG_S), so they stay bounded by the inputs of one STALE_S."""
+        tracking = self.state == _TRACKING and self._fixes
+        keep_from = (self._fixes[0][0] if tracking else self._t) - FIX_LAG_S
         while len(self._segments) > 1 and self._segments[1][0] <= keep_from:
             self._segments.pop(0)
 
     def _consistent(self, here, t: float) -> bool:
         """I1 for a reading at ``t``: within the reach plus the pair allowance of the anchor, of every kept
         believed fix and of the last one as last seen (I3), and inside a modelled push's corridor."""
-        for ft, fx, fy in (self._anchor, *self._fixes, self._seen):
+        if _dist(here, self._anchor[1:]) > self._anchor_reach(t) + FIX_NOISE_U:
+            return False
+        for ft, fx, fy in (*self._fixes, self._seen):
             if _dist(here, (fx, fy)) > self.reach(ft - FIX_LAG_S, t) + FIX_NOISE_U:
                 return False
         return self._in_corridor(here)
@@ -303,11 +320,11 @@ class Tracker:
             self.anchor(obs.t, here)
             self.counts["accepted"] += 1
             return "accepted"
-        if not obs.trusted:
-            return self._candidate(obs.t, here)
         last = self._fixes[-1]
         if here == last[1:]:
             return self._repeat(obs.t)
+        if not obs.trusted:
+            return self._candidate(obs.t, here)
         if obs.t == last[0]:
             self.counts["duplicate"] += 1
             return "duplicate"
@@ -335,7 +352,7 @@ class Tracker:
         self._repeats += 1
         self.counts["repeated"] += 1
         self._seen = (t, *self._fixes[-1][1:])
-        if self._push is not None and t - self._fixes[-1][0] >= FROZEN_S:
+        if self._push is not None and t - max(self._fixes[-1][0], self._held_since) >= FROZEN_S - _EPS:
             self.state, self.why = LOST, "frozen"
         return "repeated"
 
@@ -352,15 +369,13 @@ class Tracker:
     def _believe(self, t: float, here):
         self._fixes.append((t, here[0], here[1]))
         self._seen = self._fixes[-1]
-        if self.reach(self._anchor[0], t) >= ANCHOR_RENEW_U:
-            self._anchor = self._fixes[-1]
         self._rejected.clear()
         self._corridor_fixed = True
         self._refined, self._candidate_run, self._repeats = None, 0, 0
         self._prune()
 
     def _stale_why(self, t: float) -> str:
-        if self.state != _TRACKING or t - self._fixes[-1][0] < STALE_S:
+        if self.state != _TRACKING or t - self._fixes[-1][0] < STALE_S - _EPS:
             return ""
         return "frozen" if self._repeats else "stale"
 
@@ -387,7 +402,7 @@ class Tracker:
             return (0.0, 0.0)
         t1, x1, y1 = self._seen
         t0, x0, y0 = next((f for f in self._fixes if t1 - f[0] <= VELOCITY_WINDOW_S), self._fixes[-1])
-        if t1 - t0 <= 0:
+        if t1 - t0 <= 1e-6:
             return (0.0, 0.0)
         vx, vy = (x1 - x0) / (t1 - t0), (y1 - y0) / (t1 - t0)
         speed = math.hypot(vx, vy)
@@ -439,6 +454,9 @@ class Tracker:
         """The bearing from the oldest to the newest believed fix within HEADING_WINDOW_S up to ``t`` (and not
         before ``since``) when they are at least HEADING_SPAN_U apart and every fix between lies within
         HEADING_DEVIATION_U of that line (a curve gives no bearing); else None."""
+        _need_finite(t)
+        if math.isnan(since):
+            raise ValueError("since is NaN")
         fixes = [f for f in self._fixes if 0 <= t - f[0] <= HEADING_WINDOW_S and f[0] >= since]
         if len(fixes) < 2:
             return None
@@ -452,6 +470,7 @@ class Tracker:
         return _bearing(x1 - x0, y1 - y0)
 
     def heading(self, t: float) -> Heading:
+        _need_finite(t)
         minimap = self._yaw[1] if self._yaw and 0 <= t - self._yaw[0] <= YAW_FRESH_S else None
         motion = None
         held = self._push
