@@ -2095,7 +2095,7 @@ class GuardedTapTests(unittest.TestCase):
                  "decide", "剩余投票次数"),
                 ("no votes", [page(blocks=(count,))] * 2, "decide", "剩余投票次数"),
                 ("no count", [page(blocks=(votes,))] * 2, "decide", "点赞数"),
-                ("two counts", [page(blocks=(votes, count, ("12", [460, 150, 20, 10])))] * 2, "decide", "点赞数"),
+                ("two counts", [page(blocks=(votes, count, ("12", [410, 150, 20, 10])))] * 2, "decide", "点赞数"),
                 ("a dialog", [page(blocks=(votes, count, ("确认", [720, 400, 120, 40])))] * 2, "decide", "对话框"),
                 ("votes changed", [page(), page(blocks=(("剩余投票次数：51", votes[1]), count))], "confirm", "differ"),
                 ("count changed", [page(), page(blocks=(votes, ("132", count[1])))], "confirm", "differ"),
