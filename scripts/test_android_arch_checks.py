@@ -1,0 +1,217 @@
+"""The refactor track's two guard rails (scripts/android/check_budgets.py, check_imports.py) on synthetic trees, and
+both on this checkout: python -B scripts/test_android_arch_checks.py
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+from pathlib import Path
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "android"))
+
+import check_budgets  # noqa: E402
+import check_imports  # noqa: E402
+
+
+def run(main, *args, root: Path) -> tuple[int, str]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = main(list(args), root=root)
+    return code, out.getvalue()
+
+
+def function(name: str, body_lines: int, indent: str = "") -> str:
+    return f"{indent}def {name}():\n" + "".join(f"{indent}    x = {i}\n" for i in range(body_lines - 1))
+
+
+class BudgetsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "agent" / "android").mkdir(parents=True)
+        (self.root / "scripts" / "android").mkdir(parents=True)
+        self.big = self.root / "agent" / "android" / "big.py"
+        self.big.write_text(function("long", 90) + function("short", 10), encoding="utf-8")
+        self.baseline = self.root / "scripts" / "android" / "budgets_baseline.txt"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def check(self, *args):
+        return run(check_budgets.main, *args, root=self.root)
+
+    def test_new_violation_fails_and_update_refuses_it_without_allow_growth(self):
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("NEW function agent/android/big.py::long: 90 lines", out)
+        code, out = self.check("--update")
+        self.assertEqual(code, 1)
+        self.assertFalse(self.baseline.exists())
+        self.assertEqual(self.check("--update", "--allow-growth")[0], 0)
+        self.assertEqual(self.baseline.read_text(encoding="utf-8").splitlines()[-1],
+                         "function agent/android/big.py::long 90")
+        self.assertEqual(self.check()[0], 0)
+
+    def test_growth_fails_and_update_refuses_it(self):
+        self.check("--update", "--allow-growth")
+        self.big.write_text(function("long", 91) + function("short", 10), encoding="utf-8")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("GREW function agent/android/big.py::long: 91 lines, baseline 90", out)
+        self.assertEqual(self.check("--update")[0], 1)
+        self.assertIn("big.py::long 90", self.baseline.read_text(encoding="utf-8"))
+
+    def test_shrink_without_baseline_update_fails_with_the_hint(self):
+        self.check("--update", "--allow-growth")
+        self.big.write_text(function("long", 85) + function("short", 10), encoding="utf-8")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("SHRANK function agent/android/big.py::long: 85 lines, baseline 90", out)
+        self.assertIn("check_budgets.py --update", out)
+        self.assertEqual(self.check("--update")[0], 0)
+        self.assertEqual(self.check()[0], 0)
+
+    def test_entry_no_longer_violating_must_be_removed(self):
+        self.check("--update", "--allow-growth")
+        self.big.write_text(function("long", 80) + function("short", 10), encoding="utf-8")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("STALE function agent/android/big.py::long", out)
+        self.assertIn("--update", out)
+        self.check("--update")
+        self.assertNotIn("::long", self.baseline.read_text(encoding="utf-8"))
+        self.assertEqual(self.check()[0], 0)
+
+    def test_methods_nested_functions_classes_and_files_are_measured(self):
+        body = "class Big:\n" + "".join(function(f"m{i}", 50, "    ") for i in range(9))
+        body += "def outer():\n" + function("inner", 81, "    ")
+        (self.root / "agent" / "android" / "other.py").write_text(body, encoding="utf-8")
+        tests = self.root / "scripts" / "test_android_x.py"
+        tests.write_text("x = 1\n" * 1200, encoding="utf-8")
+        (self.root / "scripts" / "android" / "tool.py").write_text("x = 1\n" * 701, encoding="utf-8")
+        out = self.check()[1]
+        self.assertIn("NEW class agent/android/other.py::Big: 451 lines, limit 400", out)
+        self.assertIn("NEW function agent/android/other.py::outer.inner: 81 lines", out)
+        self.assertIn("NEW function agent/android/other.py::outer: 82 lines", out)
+        self.assertIn("NEW file scripts/android/tool.py: 701 lines, limit 700", out)
+        self.assertNotIn("test_android_x.py", out)  # a test file's limit is 1,200
+        tests.write_text("x = 1\n" * 1201, encoding="utf-8")
+        self.assertIn("NEW file scripts/test_android_x.py: 1201 lines, limit 1200", self.check()[1])
+
+    def test_a_name_defined_twice_is_measured_twice(self):
+        self.big.write_text(function("long", 90) + function("long", 95), encoding="utf-8")
+        out = self.check()[1]
+        self.assertIn("big.py::long: 90 lines", out)
+        self.assertIn("big.py::long#2: 95 lines", out)
+
+MODULES = {
+    "pages": "",
+    "move": "",
+    "daily": "from android import pages\n",
+    "realm": "from android import pages\n",
+    "entry": "from android import daily, realm\n",
+}
+
+
+class ImportsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.package = self.root / "agent" / "android"
+        self.package.mkdir(parents=True)
+        (self.root / "scripts" / "android").mkdir(parents=True)
+        for name, source in MODULES.items():
+            self.write(name, source)
+        classes = {"TASKS": frozenset({"daily", "realm"}), "ENTRIES": frozenset({"entry"}),
+                   "LIBRARY": frozenset({"pages", "move"})}
+        self.patches = [patch.object(check_imports, name, value) for name, value in classes.items()]
+        for item in self.patches:
+            item.start()
+        self.baseline = self.root / "scripts" / "android" / "imports_baseline.txt"
+
+    def tearDown(self):
+        for item in self.patches:
+            item.stop()
+        self.tmp.cleanup()
+
+    def write(self, name: str, source: str):
+        (self.package / f"{name}.py").write_text(textwrap.dedent(source), encoding="utf-8")
+
+    def check(self, *args):
+        return run(check_imports.main, *args, root=self.root)
+
+    def test_clean_tree_passes(self):
+        self.assertEqual(self.check(), (0, "imports OK (0 baselined instances)\n"))
+
+    def test_a_new_cycle_through_a_function_local_import_fails(self):
+        self.write("pages", "def later():\n    import android.move as m\n    return m\n")
+        self.write("move", "def later():\n    from android.pages import later\n    return later\n")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("NEW cycle move pages", out)
+        self.assertIn("NEW cycle pages move", out)
+
+    def test_a_library_importing_a_task_fails(self):
+        self.write("move", "from android.realm import pages\n")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("NEW library move realm", out)
+
+    def test_a_task_using_another_tasks_private_name_fails(self):
+        self.write("daily", "from android import realm as r\nfrom android.realm import _y\nimport android.realm\n"
+                            "def f():\n    return r._x, android.realm._z, r.public, r.__name__\n")
+        out = self.check()[1]
+        for name in ("_x", "_y", "_z"):
+            self.assertIn(f"NEW private daily realm.{name}", out)
+        self.assertNotIn("realm.public", out)
+        self.assertNotIn("__name__", out)
+        self.write("entry", "from android.realm import _x\n")  # an entry is not a task: allowed
+        self.assertNotIn("private entry", self.check()[1])
+
+    def test_baseline_may_only_shrink(self):
+        self.write("move", "from android.realm import pages\n")
+        self.assertEqual(self.check("--update")[0], 1)  # new: not written without --allow-growth
+        self.assertEqual(self.check("--update", "--allow-growth")[0], 0)
+        self.assertEqual(self.check()[0], 0)
+        self.write("move", "")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("STALE library move realm", out)
+        self.assertIn("check_imports.py --update", out)
+        self.assertEqual(self.check("--update")[0], 0)
+        entries = [line for line in self.baseline.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+        self.assertEqual(entries, [])
+
+    def test_an_unclassified_module_fails_even_with_allow_growth(self):
+        self.write("newtask", "")
+        code, out = self.check("--update", "--allow-growth")
+        self.assertEqual(code, 1)
+        self.assertIn("UNCLASSIFIED module newtask", out)
+        self.assertFalse(self.baseline.exists())
+
+
+
+class CheckoutTest(unittest.TestCase):
+    """This checkout against its own baselines (the CI steps run the same two commands)."""
+
+    def test_imports_within_their_baseline(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check_imports.main([])
+        self.assertEqual(code, 0, out.getvalue())
+
+    def test_budgets_within_their_baseline(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check_budgets.main([])
+        self.assertEqual(code, 0, out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

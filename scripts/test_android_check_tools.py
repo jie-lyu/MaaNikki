@@ -40,6 +40,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(check_seam.classify("agent/main.py agent/android/x.py"), "outside")
         self.assertEqual(check_seam.classify("scripts/test_android_cache/release.ps1"), "outside")
         self.assertEqual(check_seam.classify("scripts/test_android_x.py"), "android")
+        self.assertEqual(check_seam.classify("scripts/android_test_support/walk.py"), "android")
         self.assertEqual(check_seam.classify("scripts/sub/test_android_x.py"), "outside")
         self.assertEqual(check_seam.classify("agent/android_dispatch.py"), "android")
         self.assertEqual(check_seam.classify("agent/android_dispatch.py.bak"), "outside")

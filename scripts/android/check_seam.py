@@ -28,6 +28,7 @@ ANDROID_TREES = (
     "resource_android/",
     "build/android/",
     "scripts/android/",
+    "scripts/android_test_support/",
     "scripts/fixtures/android/",
     "client/src-tauri/src/commands/android_run/",
 )

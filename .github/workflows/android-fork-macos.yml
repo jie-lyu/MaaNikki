@@ -60,6 +60,10 @@ jobs:
         run: |
           .venv/bin/python -B scripts/android/check_uid_literals.py
           .venv/bin/python -B scripts/android/check_uid_literals.py --commits "$BASE_SHA..HEAD"
+      - name: Size budgets and import direction of the Android code
+        run: |
+          .venv/bin/python -B scripts/android/check_budgets.py
+          .venv/bin/python -B scripts/android/check_imports.py
       - name: Upstream tests, merge base versus head
         run: |
           py="$PWD/.venv/bin/python"

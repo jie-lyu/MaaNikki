@@ -82,6 +82,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UID check (tree) failed' }
           python -B scripts/android/check_uid_literals.py --commits "$env:BASE_SHA..HEAD"
           if ($LASTEXITCODE -ne 0) { throw 'UID check (commits) failed' }
+      - name: Size budgets and import direction of the Android code
+        shell: pwsh
+        run: |
+          python -B scripts/android/check_budgets.py
+          if ($LASTEXITCODE -ne 0) { throw 'size budget check failed' }
+          python -B scripts/android/check_imports.py
+          if ($LASTEXITCODE -ne 0) { throw 'import direction check failed' }
       - name: Upstream tests, merge base versus head
         shell: pwsh
         run: |
