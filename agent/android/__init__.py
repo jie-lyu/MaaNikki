@@ -9,13 +9,14 @@ docs/android-on-upstream-design.md describes the design; docs/android-support-pl
 """
 from __future__ import annotations
 
+from android.screen_size import FRAME_SIZE
+
 # Moved from the old stack's agent/host/android/__init__.py (lines 19-64; its CAPABILITIES and the task list are not
 # needed here, docs/android-on-upstream-design.md 3.1 and 3.3).
 
 # Runtime.action types an Android run may dispatch (exact spelling) and the only fields each may carry; anything
 # else (offsets, hover-only swipes, contacts, pressure) would change what reaches the device after the checks.
 DISPATCHABLE_ACTIONS = {"Click": frozenset({"target"}), "Swipe": frozenset({"begin", "end", "duration", "end_hold"})}
-FRAME_SIZE = (1280, 720)
 
 
 def touch_point(target):

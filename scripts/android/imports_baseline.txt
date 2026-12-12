@@ -32,7 +32,6 @@ cycle far_bar account
 cycle far_bar move
 cycle far_bar paths
 cycle far_bar teleport
-cycle gesture __init__
 cycle gesture target
 cycle jihua daily
 cycle jihua realm

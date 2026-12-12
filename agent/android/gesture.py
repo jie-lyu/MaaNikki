@@ -45,7 +45,7 @@ from dataclasses import dataclass
 import math
 import time
 
-from android import FRAME_SIZE
+from android.screen_size import DEFAULT_LAYOUT, FRAME_SIZE, Layout
 
 GESTURE_MAX_S = 1.5  # first down to last up, every gesture but the bell press (docs/android-support-plan.md)
 JOYSTICK = "joystick"
@@ -149,18 +149,6 @@ PRESS_TOLERANCE_S = 0.03
 # done (a diagnostic for the float measurements, plan doc «走路线：第二十四任» item 6; read by the dev walk probe only).
 LAST_TIMINGS: list = []
 LATE_REASSERTS: list = []  # every re-assertion whose call returned past REASSERT_LATE_S in this process (risk 516)
-
-
-@dataclass(frozen=True)
-class Layout:
-    """Where the movement controls are on the 1280x720 frame. The defaults were measured on BlueStacks Air with the
-    default HUD (phase E research); the player can move them, so recognition is to replace these later."""
-    joystick: tuple[int, int] = (212, 572)
-    ring: int = 73  # the joystick ring's radius: a magnitude of 1 pushes the knob to it
-    jump: tuple[int, int] = (965, 537)
-
-
-DEFAULT_LAYOUT = Layout()
 
 
 @dataclass(frozen=True)
