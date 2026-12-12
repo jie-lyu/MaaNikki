@@ -44,9 +44,10 @@ tracks 2.3-4.2 u apart, equally high scores, flips every 0.2-2.0 s, all flagged 
     no repeat (so no frozen), the age keeps growing;
   - re-anchoring (I2 restated): only readings past ``end`` (strictly), trusted or candidate, each passing I1 (the
     reach from the anchor and every kept fix, the corridor), pairwise within the reach of each other, smooth (each new
-    position within REANCHOR_SIDE_U of the line through the run's last two and turning at most REANCHOR_TURN_DEG),
+    position within REANCHOR_SIDE_U of the run's direction and turning at most REANCHOR_TURN_DEG from it; the
+    direction from the latest position at least FIX_NOISE_U back), an unread frame not breaking it,
     spanning REANCHOR_RUN_S with more than REANCHOR_CHANGES positions and REANCHOR_PROGRESS_U of progress along the
-    line, move the anchor, to the run's last reading (the push's corridor stays); nothing else does but ``anchor()``.
+    line, ending REANCHOR_PROGRESS_U past the last believed fix along it (I3: no place read again), move the anchor, to the run's last reading (the push's corridor stays); nothing else does but ``anchor()``.
     A reading past ``end`` that fails I1 is refused (not a rejection); it, a reading not past ``end`` and one that is
     not smooth after the run start the run again;
   - loss (I4 restated): STALE_S still counts from the last believed fix through the stretch; besides, when the dead
@@ -204,13 +205,17 @@ class _Stretch:
     """A named stretch's line and its dead reckoning: pieces (from t, speed u/s) in time order since it was named."""
 
     def __init__(self, t, start, end, origin, speed):
-        self.start, self.length = start, _dist(start, end)
+        self.start, self.end, self.length = start, end, _dist(start, end)
         self.unit = ((end[0] - start[0]) / self.length, (end[1] - start[1]) / self.length)
         self.origin, self.along0 = origin, self.along(origin)
         self.pieces, self.run = [(t, speed)], []  # run: the re-anchor run (t, x, y)
 
     def along(self, p) -> float:
         return (p[0] - self.start[0]) * self.unit[0] + (p[1] - self.start[1]) * self.unit[1]
+
+    def beyond(self, p) -> float:
+        """``p``'s signed distance past ``end`` along the line, measured from ``end`` itself (0.0 exactly at it)."""
+        return (p[0] - self.end[0]) * self.unit[0] + (p[1] - self.end[1]) * self.unit[1]
 
     def move(self, t, speed, until=None):
         """From ``t`` on the speed is ``speed`` (until ``until``, then 0); a queued stop after ``t`` is dropped."""
@@ -239,20 +244,25 @@ class _Stretch:
         return points
 
     def off_line(self, here) -> bool:
-        """``here`` is not smooth after the run: more than REANCHOR_SIDE_U beside the line through its last two
-        positions, or (both steps at least FIX_NOISE_U) turning more than REANCHOR_TURN_DEG from the step before."""
+        """``here`` is not smooth after the run. The run's direction is the chord to its last position from the
+        latest one at least FIX_NOISE_U before it (a step under the noise never sets the direction): ``here`` more
+        than REANCHOR_SIDE_U beside that line, or (its own step at least FIX_NOISE_U) turning more than
+        REANCHOR_TURN_DEG from it."""
         points = self.points()
-        if len(points) < 2 or here == points[-1]:
+        if not points or here == points[-1]:
             return False
-        (x0, y0), (x1, y1) = points[-2], points[-1]
-        before, step = _dist((x0, y0), (x1, y1)), _dist((x1, y1), here)
-        if abs((here[0] - x0) * (y1 - y0) - (here[1] - y0) * (x1 - x0)) / before > REANCHOR_SIDE_U:
+        x1, y1 = points[-1]
+        ref = next((p for p in reversed(points[:-1]) if _dist(p, (x1, y1)) >= FIX_NOISE_U), None)
+        if ref is None:
+            return False
+        dx, dy = x1 - ref[0], y1 - ref[1]
+        if abs((here[0] - ref[0]) * dy - (here[1] - ref[1]) * dx) / math.hypot(dx, dy) > REANCHOR_SIDE_U:
             return True
-        return min(before, step) >= FIX_NOISE_U and _turn(_bearing(x1 - x0, y1 - y0),
-                                                         _bearing(here[0] - x1, here[1] - y1)) > REANCHOR_TURN_DEG
+        return _dist((x1, y1), here) >= FIX_NOISE_U and _turn(_bearing(dx, dy),
+                                                               _bearing(here[0] - x1, here[1] - y1)) > REANCHOR_TURN_DEG
 
     def room(self) -> float:
-        return max(0.0, self.length - self.along0)
+        return max(0.0, -self.beyond(self.origin))
 
     def position(self, t):
         done, speed = self._travel(t)
@@ -474,7 +484,7 @@ class Tracker:
         """A reading while a stretch is open: "stretch" (not past its end), "refused" (past it, failing I1),
         "pending" (joins the re-anchor run) or "reanchored" (the run is complete: the anchor moves to it)."""
         st = self._stretch
-        if st.along(here) <= st.length:  # not past the end: no information; a run it interrupts starts again
+        if st.beyond(here) <= 0.0:  # not past the end: no information; a run it interrupts starts again
             st.run = []
             self.counts["stretch"] += 1
             return "stretch"
@@ -488,7 +498,8 @@ class Tracker:
         st.run.append((t, *here))
         points = st.points()
         if t - st.run[0][0] >= REANCHOR_RUN_S - _EPS and len(points) > REANCHOR_CHANGES \
-                and st.along(points[-1]) - st.along(points[0]) >= REANCHOR_PROGRESS_U:
+                and st.along(points[-1]) - st.along(points[0]) >= REANCHOR_PROGRESS_U \
+                and st.along(here) - st.along(self._fixes[-1][1:]) >= REANCHOR_PROGRESS_U:  # new, not the last (I3)
             corridor = self._corridor  # the walker's model of the held push still bounds what follows (I1)
             self.anchor(t, here)
             self._corridor, self._corridor_fixed = corridor, True

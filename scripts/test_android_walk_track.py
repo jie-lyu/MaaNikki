@@ -881,11 +881,50 @@ class StretchTests(unittest.TestCase):
         verdicts = self.feed(tracker, [(1.0, (5.0, 0.0), False), (1.5, (6.0, 0.0), False), (2.0, (7.5, 0.0), False)])
         self.assertEqual(verdicts[-1], "reanchored")
         self.assertEqual(tracker.observe(Observation(2.1, (9.0, 0.0), True)), "rejected")  # past the corridor's 8.5 u
+        tracker.lift(2.2)  # a fix was believed since the push: the prediction is no longer the model's end (5, 0)
+        self.assertGreater(tracker.estimate(2.3).position[0], 7.0)
 
     def test_review_5_readings_exactly_at_the_end_are_on_the_stretch(self):
         tracker = self.short()
         self.assertEqual(set(self.feed(tracker, [(1.0, (5.0, 0.0), False), (1.5, (5.0, 1.5), False),
                                                  (2.0, (5.0, 3.0), False)])), {"stretch"})
+
+    def test_follow_up_1_a_step_under_the_noise_does_not_reset_the_direction(self):
+        tracker = self.short()
+        readings = [(1.0 + 0.2 * k, (6.0 + 0.5 * k, 0.0), False) for k in range(5)]
+        verdicts = self.feed(tracker, readings + [(2.0, (8.0, -0.3), False), (2.2, (8.5, 3.0), False)])
+        self.assertNotIn("reanchored", verdicts)
+        self.assertNotEqual(tracker.anchor_fix[1:], (8.5, 3.0))
+        tracker = self.short()  # flips every 0.2 s with a jitter step between
+        jitter = [(1.0 + 0.1 * k, (6.0 + 0.5 * (k // 2), (0.0, 0.25, 3.0, 2.75)[k % 4]), False) for k in range(11)]
+        self.assertNotIn("reanchored", self.feed(tracker, jitter))
+
+    def test_follow_up_2_the_last_believed_place_never_renews_its_own_age(self):
+        tracker = Tracker()
+        tracker.anchor(0.0, (6.0, 0.0))
+        tracker.push(0.0, wt.RUN, 0.0)
+        for cycle in range(9):
+            b = 2.0 * cycle
+            self.feed(tracker, [(b + 0.2, (4.5, 0.0), False), (b + 0.4, (3.0, 0.0), False)])
+            try:
+                tracker.stretch(b + 0.4, (3.0, 0.0), (3.25, 0.0))
+            except ValueError:
+                pass
+            self.feed(tracker, [(b + 0.6, (3.5, 0.0), False), (b + 1.2, (4.75, 0.0), False),
+                                (b + 1.6, (4.8, 0.0), False), (b + 2.0, (6.0, 0.0), False)])
+        self.assertEqual(tracker.counts["reanchored"], 0)
+        self.assertEqual(tracker.estimate(18.0).state, wt.LOST)
+
+    def test_follow_up_3_the_end_is_measured_from_itself(self):
+        tracker = Tracker()
+        tracker.anchor(0.0, (861.0, 960.0))
+        tracker.push(0.0, wt.RUN, 0.0)
+        tracker.stretch(0.0, (861.0, 960.0), (864.0, 958.0))
+        self.assertEqual(tracker.observe(Observation(1.0, (864.0, 958.0), False)), "stretch")  # exactly at the end
+        at_end = Tracker()
+        at_end.anchor(0.0, (862.0, 959.0))
+        with self.assertRaises(ValueError):
+            at_end.stretch(0.0, (861.0, 960.0), (862.0, 959.0))  # the estimate exactly at the end
 
     def test_review_7_each_re_anchor_condition_is_needed(self):
         tracker = self.short()  # pairwise reach: 7 u in 0.2 s is no smooth run with the readings before it
