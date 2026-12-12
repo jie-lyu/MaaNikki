@@ -283,8 +283,10 @@ class WorldMap:
 
     def __init__(self, map_id: str = "starsea", resource=None, *, image=None):
         if image is None:
+            if resource is None:
+                raise TypeError("WorldMap needs the resource directory (resource=) or the image (image=)")
             from navigation.models import NavigationError, maps
-            spec = maps(resource or _resource()).get(map_id)
+            spec = maps(resource).get(map_id)
             if spec is None:
                 raise NavigationError("没有这张地图的资源，不能在安卓模拟器上传送。")
             image = cv2.imread(str(spec.image), cv2.IMREAD_UNCHANGED)
@@ -1008,7 +1010,7 @@ class Teleport:
     @property
     def world(self):
         if self._world is None:
-            self._world = WorldMap()
+            self._world = WorldMap(resource=_resource())
         return self._world
 
     @property
