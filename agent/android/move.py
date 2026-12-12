@@ -994,11 +994,11 @@ class Walker:
                 if steer is not None:  # dev only (STEER_MIN_U): None back = nothing sent, the walker's own step
                     hold = min(STEER_MAX_S, self.deadline - self.clock() - DEADLINE_MARGIN_S)
                     pushed = steer(obs.frame, here, (goal.x, goal.y), goal.radius, angle, hold,
-                                   self._not_after(obs, hold, (RUN, angle, world))) if hold >= MIN_STEP_S else None
+                                   self._not_after(obs, hold, (RUN, angle, None))) if hold >= MIN_STEP_S else None
                 if pushed is None:
                     extra = {"magnitude": STUCK_JUMP_MAGNITUDE} if stuck is not None and stuck[0] == "jump" else {}
-                    sent = self.io.step(obs.frame, angle, seconds, jump_at, **extra,
-                                        not_after=self._not_after(obs, seconds, (RUN, angle, world)))
+                    sent = self.io.step(obs.frame, angle, seconds, jump_at,
+                                        not_after=self._not_after(obs, seconds, (RUN, angle, world)), **extra)
                 else:
                     sent = pushed["sent"]
                     seconds = pushed["held_s"] if pushed["held_s"] is not None else hold  # the push's own hold
@@ -1134,8 +1134,8 @@ class Walker:
             record["pips_masked"] = {"box": list(pip_box), "left_out": [[list(extent), text] for extent, text in pip_out]}
         self._recaptures = []
         try:
-            sent = self.io.float_step(obs.frame, angle, hold, magnitude=magnitude,
-                                      not_after=self._not_after(obs, hold, (FLOAT, angle, world, predicted)))
+            sent = self.io.float_step(obs.frame, angle, hold,
+                                      not_after=self._not_after(obs, hold, (FLOAT, angle, world, predicted)), magnitude=magnitude)
         except DecisionExpired:
             return None
         except GestureMistimed as error:  # every contact lifted early, confirmed: the character may be in the air
@@ -1520,7 +1520,7 @@ class Walker:
     def _not_after(self, obs, hold, motion=None) -> float:
         """The latest contact-down for a gesture of ``hold`` s decided on ``obs`` (its age limit from before its capture; the
         hold ends LIFT_MARGIN_S before the deadline); the position hears it begin (``motion``: walk_position.begin)."""
-        self.pos.begin(self.clock(), hold, motion)
+        self.pos.begin(self.clock, hold, motion)
         return min(obs.at + MAX_DECISION_AGE_S, self.deadline - hold - LIFT_MARGIN_S)
 
     def _stale(self, stale, age, obs) -> int:

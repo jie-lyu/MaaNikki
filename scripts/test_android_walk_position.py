@@ -137,6 +137,7 @@ class Sequences(unittest.TestCase):
             self.assertTrue(on)
             self.assertTrue(all(v == "stretch" and not ok for *_, v, ok in on), seed)
             self.assertEqual(pos.tracker.counts["reanchored"], 1, seed)
+            self.assertTrue([ok for *_, v, ok in rows if v == "reanchored"] == [True], seed)  # acted on (round 1)
             self.assertNotEqual(pos.estimate().state, wt.LOST, seed)
             self.assertTrue(rows[-1][4], seed)  # believed again at 39
             self.assertLessEqual(believed_off(rows), wt.FIX_NOISE_U + 1.0, seed)
@@ -167,6 +168,8 @@ class Sequences(unittest.TestCase):
             pos.tick(t, wt.RUN, 70.0)
             fix = fix_of(P36, sim.TRUSTED)
             verdicts.append((pos.observe(t, fix, t), pos.plausible(fix, None, 0.0, None)))
+            if pos.estimate().state == wt.LOST:  # the frame that froze it is not acted on (review round 1)
+                self.assertFalse(verdicts[-1][1])
         self.assertEqual(pos.estimate().state, wt.LOST)
         self.assertEqual(pos.estimate().why, "frozen")
         self.assertFalse(verdicts[-1][1])
@@ -195,21 +198,21 @@ class Contract(unittest.TestCase):
 
     def test_a_time_back_or_not_finite_raises_and_changes_nothing(self):
         pos = self.started()
-        pos.begin(101.0, 0.5, (wt.RUN, 0.0, 90.0))
+        pos.begin(lambda: 101.0, 0.5, (wt.RUN, 0.0, 90.0))
         before = self.state(pos)
-        for call in (lambda: pos.begin(100.5, 0.5, (wt.RUN, 0.0, 90.0)), lambda: pos.released(100.9),
+        for call in (lambda: pos.begin(lambda: 100.5, 0.5, (wt.RUN, 0.0, 90.0)), lambda: pos.released(100.9),
                      lambda: pos.observe("x", fix_of(P36, sim.TRUSTED), 100.9), lambda: pos.tick(100.9, wt.RUN, 0.0),
-                     lambda: pos.begin(math.nan, 0.5), lambda: pos.begin(102.0, 0.5, (wt.RUN, math.inf, 90.0)),
+                     lambda: pos.begin(lambda: math.nan, 0.5), lambda: pos.begin(lambda: 102.0, 0.5, (wt.RUN, math.inf, 90.0)),
                      lambda: pos.observe("x", fix_of(P36, sim.TRUSTED), math.inf),
                      lambda: pos.observe("x", fix_of(P36, sim.TRUSTED), None),
-                     lambda: pos.begin(102.0, 0.5, ("jog", 0.0, 90.0))):
+                     lambda: pos.begin(lambda: 102.0, 0.5, ("jog", 0.0, 90.0))):
             with self.assertRaises(ValueError):
                 call()
             self.assertEqual(self.state(pos), before)
 
     def test_a_motion_is_told_at_its_lift_from_its_own_time(self):
         pos = self.started()
-        pos.begin(101.0, 1.0, (wt.RUN, 0.0, 90.0))
+        pos.begin(lambda: 101.0, 1.0, (wt.RUN, 0.0, 90.0))
         pos.released(102.1)
         self.assertGreaterEqual(pos.tracker.reach(101.0, 102.1), wt.RUN_MAX_U_S * 1.1 - 1e-9)
         ahead = (P36[0] + move.expected_distance(1.0), P36[1])
@@ -219,15 +222,18 @@ class Contract(unittest.TestCase):
 
     def test_a_reading_before_the_lift_drops_a_motion_never_sent(self):
         pos = self.started()
-        pos.begin(101.0, 1.0, (wt.RUN, 0.0, 90.0))  # move.DecisionExpired: nothing sent, the walker reads again
+        pos.begin(lambda: 101.0, 1.0, (wt.RUN, 0.0, 90.0))  # move.DecisionExpired: nothing sent, the walker reads again
         pos.observe("again", fix_of(P36, sim.TRUSTED), 101.2)
-        pos.released(101.3)  # a later gesture without motion
+        try:
+            pos.released(101.3)  # a later gesture without motion
+        except ValueError as error:
+            self.fail(f"the dropped motion was told after all: {error}")
         self.assertLessEqual(pos.tracker.reach(101.0, 102.3), wt.STAND_U_S * 1.3 + 1e-9)
 
     def test_a_gesture_without_motion_ends_a_held_push(self):
         pos = self.started()
         pos.tick(100.5, wt.RUN, 10.0)
-        pos.begin(101.0, 4.0)  # a bell
+        pos.begin(lambda: 101.0, 4.0)  # a bell
         pos.released(105.1)
         self.assertLessEqual(pos.tracker.reach(110.0, 111.0), wt.STAND_U_S + 1e-9)
 
@@ -238,6 +244,7 @@ class Contract(unittest.TestCase):
         pos.tick(100.6, wt.RUN, 10.0, 80.0, 5.0)
         self.assertIs(pos.tracker._corridor, corridor)
         pos.tick(100.7, wt.RUN, 20.0)
+        self.assertIsNotNone(pos.tracker._push)
         self.assertEqual(pos.tracker._push[1:], (20.0, 100.7))
 
     def test_plausible_is_for_the_very_reading_believed(self):
@@ -257,7 +264,7 @@ class Contract(unittest.TestCase):
 
     def test_expect_is_the_estimate_while_tracking(self):
         pos = self.started()
-        pos.begin(101.0, 1.0, (wt.RUN, 0.0, 90.0))
+        pos.begin(lambda: 101.0, 1.0, (wt.RUN, 0.0, 90.0))
         pos.released(102.1)
         anchor, predicted, gate = pos.expect(P36, 1.0, 90.0)
         self.assertEqual(predicted, pos.estimate().position)
@@ -269,13 +276,76 @@ class Contract(unittest.TestCase):
         fix = fix_of(P36, sim.TRUSTED)
         for pos, extra in ((plain, False), (told, True)):
             if extra:
-                pos.begin(100.0, 1.0, (wt.RUN, 0.0, 90.0))
+                pos.begin(lambda: 1 / 0, 1.0, (wt.RUN, 0.0, 90.0))  # the clock is never read
                 pos.tick(100.1, wt.RUN, 5.0)
             pos.released(101.0, (30.0, True))
             pos.step(P36, 1.0, 90.0)
             pos.observe("f", fix, 101.5, wp.TRUSTED_READING) if extra else pos.observe("f", fix)
             pos.accept(P36)
         self.assertEqual(vars(plain), vars(told))
+
+
+class RoundOne(unittest.TestCase):  # review round 1 of TrackedPosition
+    started = Contract.started
+    state = Contract.state
+
+    def test_a_candidate_taken_only_refines_and_is_not_acted_on(self):
+        pos = self.started()
+        fix = fix_of((P36[0] + 0.4, P36[1]), sim.CANDIDATE)
+        self.assertEqual(pos.observe("c", fix, 100.5), "candidate")
+        self.assertFalse(pos.plausible(fix, None, 0.0, None))
+
+    def test_a_repeat_is_acted_on_only_where_the_estimate_stands(self):
+        pos = self.started()
+        fix = fix_of(P36, sim.TRUSTED)
+        self.assertEqual(pos.observe("standing", fix, 100.2), "repeated")
+        self.assertTrue(pos.plausible(fix, None, 0.0, None))
+        pos.begin(lambda: 100.3, 1.3, (wt.RUN, 0.0, 90.0))
+        pos.released(101.7)
+        old = fix_of(P36, sim.TRUSTED)
+        self.assertEqual(pos.observe("old", old, 101.8), "repeated")
+        self.assertFalse(pos.plausible(old, None, 0.0, None))  # the model has it 6 u on
+
+    def test_an_old_verdict_is_not_acted_on(self):
+        pos = self.started()
+        fix = fix_of((P36[0] + 0.5, P36[1]), sim.TRUSTED)
+        pos.observe("a", fix, 100.5)
+        pos.forget()
+        self.assertFalse(pos.plausible(fix, None, 0.0, None))
+        fix = fix_of((P36[0] + 0.6, P36[1]), sim.TRUSTED)
+        pos.observe("b", fix, 100.6)
+        pos.released(116.0)  # and LOST (stale) by then
+        self.assertFalse(pos.plausible(fix, None, 0.0, None))
+
+    def test_a_refused_tick_keeps_the_pending_motion(self):
+        pos = self.started()
+        pos.begin(lambda: 101.0, 1.0, (wt.RUN, 0.0, 90.0))
+        before = self.state(pos)
+        with self.assertRaises(ValueError):
+            pos.tick(102.0, wt.RUN, 10.0, 90.0, -1.0)
+        self.assertEqual(self.state(pos), before)
+
+    def test_an_anchor_or_stretch_after_a_begin_tells_the_motion_first(self):
+        pos = self.started()
+        pos.begin(lambda: 101.0, 1.0, (wt.RUN, 0.0, 90.0))
+        pos.anchor(P36, 102.0)
+        pos.released(103.0)
+        self.assertGreaterEqual(pos.tracker.reach(101.0, 102.0), wt.RUN_MAX_U_S - 1e-9)
+
+    def test_a_trust_is_never_promoted_by_the_caller(self):
+        pos = wp.TrackedPosition()
+        self.assertEqual(pos.observe("x", fix_of(P36, sim.CANDIDATE), 100.0, wp.TRUSTED_READING), "refused")
+
+    def test_the_default_walker_reads_its_clock_as_before(self):
+        reads = []
+
+        def clock():
+            reads.append(1)
+            return 0.0
+        walker = move.Walker(sim.FakeIo(sim.World((0, 0)), sim.Clock()), sim.FakeReader(sim.World((0, 0))), clock=clock)
+        walker.deadline = 1e9
+        walker._not_after(type("Obs", (), {"at": 0.0})(), 1.0, (wt.RUN, 0.0, 90.0))
+        self.assertEqual(reads, [])
 
 
 class WalkerWithIt(unittest.TestCase):
@@ -305,17 +375,16 @@ MUTATIONS = {
     "plausible without the verdict": (Mutation(P + ".plausible", "verdict in BELIEVED", "True"),
                                       [("Sequences", "test_the_ridge_not_named_never_believes_the_far_track"),
                                        ("Sequences", "test_a_spike_is_never_believed_and_does_not_lose_the_track")]),
-    "plausible for any reading": (Mutation(P + ".plausible", "last is fix", "True"),
+    "plausible for any reading": (Mutation(P + ".plausible", "last is not fix", "False"),
                                   [("Contract", "test_plausible_is_for_the_very_reading_believed")]),
     "a candidate trusted": (Mutation(P + ".observe", "kind == TRUSTED_READING", "kind != NO_READING"),
                             [("Sequences", "test_the_ridge_not_named_never_believes_the_far_track")]),
     "a resolved ridge reading trusted": (Mutation("reading_kind", 'getattr(fix, "ridge", None) is not None', None),
                                          [("Contract", "test_a_resolved_ridge_reading_stays_a_candidate")]),
-    "the motion never told": (Mutation(P + ".released", "self.tracker.push(*self._pending)", "None"),
+    "the motion never told": (Mutation(P + "._commit", "self.tracker.push(*begun)", "None"),
                               [("Contract", "test_a_motion_is_told_at_its_lift_from_its_own_time"),
                                ("WalkerWithIt", "test_a_flat_leg_with_stop_and_look_steps_arrives")]),
-    "an unsent motion kept": (Mutation(P + ".observe", "self._pending, self.now, self.verdict = None, at, (fix, verdict)",
-                                       "self.now, self.verdict = at, (fix, verdict)"),
+    "an unsent motion kept": (Mutation(P + ".observe", "self._pending, self.now = None, at", "self.now = at"),
                               [("Contract", "test_a_reading_before_the_lift_drops_a_motion_never_sent")]),
     "time back taken": (Mutation(P + "._time", "self.now is not None and t < self.now", "False"),
                         [("Contract", "test_a_time_back_or_not_finite_raises_and_changes_nothing")]),
@@ -327,6 +396,17 @@ MUTATIONS = {
                                        [("Contract", "test_a_changed_angle_is_a_new_push_and_the_same_one_is_not")]),
     "the same angle a new push": (Mutation(P + ".tick", "self._held != (kind, angle)", "True"),
                                   [("Contract", "test_a_changed_angle_is_a_new_push_and_the_same_one_is_not")]),
+    "a candidate acted on": (Mutation(P + ".plausible", "verdict in BELIEVED", 'verdict in BELIEVED + ("candidate",)'),
+                             [("RoundOne", "test_a_candidate_taken_only_refines_and_is_not_acted_on")]),
+    "a repeat acted on anywhere": (Mutation(P + ".plausible", "_distance(estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U",
+                                            "True"), [("RoundOne", "test_a_repeat_is_acted_on_only_where_the_estimate_stands")]),
+    "lost acted on": (Mutation(P + ".plausible", "estimate.state == LOST", "False"),
+                      [("Sequences", "test_a_stall_under_a_held_push_is_lost_frozen")]),
+    "a forgotten verdict kept": (Mutation("TrackedPosition.forget", "self.verdict = (None, None, False)", "pass"),
+                                 [("RoundOne", "test_an_old_verdict_is_not_acted_on")]),
+    "the caller promotes": (Mutation(P + ".observe", "max(reading_kind(fix), kind or TRUSTED_READING, key=order.index)",
+                                     "kind or reading_kind(fix)"),
+                            [("RoundOne", "test_a_trust_is_never_promoted_by_the_caller")]),
     "the stretch not passed": (Mutation(P + ".stretch", "self.tracker.stretch(t, start, end)", "None"),
                                [("Sequences", "test_the_ridge_named_is_crossed_and_reanchored_past_its_end")]),
 }
@@ -342,7 +422,8 @@ class Mutations(unittest.TestCase):
                 for case, method in tests:
                     result = unittest.TestResult()
                     globals()[case](method).run(result)
-                    self.assertFalse(result.wasSuccessful(), f"{name}: {case}.{method} passed with the fault")
+                    self.assertTrue(result.failures, f"{name}: {case}.{method} did not fail an assertion "
+                                                     f"({len(result.errors)} errors)")
         finally:
             wp = original
             sys.modules.pop("walk_position_mutant", None)
