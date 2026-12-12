@@ -21,12 +21,14 @@ photo taken and leaves by Esc; it saves, uploads and edits nothing (the shutter 
 does this. Any other screen after the shutter has its frames saved, the run ended (realm.end_run: no later task starts
 from an unseen screen) and nothing more sent.
 
-The photo is recorded per game account before the tap (RECORD_NAME, claim_records.PendingRecord): an entry written on
-the current game day holds the day's presses and, once the preview was seen, ``confirmed``. A confirmed entry means
-today's photo was taken. An unconfirmed one (pressed, no preview seen) lets the task press again only while the wish
-page still reads the photo wish open, at most MAX_PRESSES a day (risk 722, retake). An entry of an earlier game day is
-cleared before today's photo. A record that cannot be written refuses the tap (RecordError); a press proven unsent
-puts the entry back as it was.
+The photo is recorded per game account before the tap (RECORD_NAME, claim_records.PendingRecord): an entry of the
+current game day ``{"sent_at", "presses"}`` means today's shutter went out, and no press follows (risk 722). Only a
+preview wait observed to end without the preview (its last frame still a harmless one: the timeout, or a still
+picture) adds ``"preview": "not_seen"``; such an entry lets the task press again while the wish page reads the photo
+wish with progress left (wish_scan.open_wishes, known), at most MAX_PRESSES a day. A marker that cannot be written, an
+entry of the old form or a broken one never allows a retake. An entry of an earlier game day is cleared before
+today's photo. A record that cannot be written refuses the tap (RecordError); a press proven unsent puts the entry
+back as it was. Both tap frames also need the account told at the start and the entry's game day still current.
 
 The frames around a press (Shot: the two tap frames before it, every frame waited on after it) stay in memory and are
 saved, masked like any stop frame, only when the step stops after the shutter; a preview wait that ends on
@@ -97,9 +99,12 @@ class PhotoRecord(claim_records.PendingRecord):
         self._change(lambda pending: (pending.pop(KEY, None) if entry is None else pending.__setitem__(KEY, entry))
                      or True)
 
-    def confirm(self):
-        """The preview seen: today's entry marked ``confirmed``."""
-        self._change(lambda pending: KEY in pending and pending[KEY].update(confirmed=True) is None)
+    def not_seen(self, written):
+        """The preview wait ended without the preview: the entry ``written`` before this press (and only it) marked."""
+        self._change(lambda pending: pending.get(KEY) == written and pending[KEY].update(preview=NOT_SEEN) is None)
+
+
+NOT_SEEN = "not_seen"
 
 
 def presses(entry) -> int:
@@ -109,9 +114,14 @@ def presses(entry) -> int:
 
 
 def retake(entry, wish_open) -> bool:
-    """Risk 722: whether today's ``entry`` lets the task press again: never confirmed, fewer than MAX_PRESSES presses,
-    and the photo wish read open on the wish page (``wish_open``)."""
-    return bool(wish_open) and entry.get("confirmed") is not True and presses(entry) < MAX_PRESSES
+    """Risk 722: whether today's ``entry`` lets the task press again: its preview observed not seen, a readable press
+    time, fewer than MAX_PRESSES presses, and the photo wish read with progress left (``wish_open``)."""
+    from datetime import datetime
+    try:
+        datetime.fromisoformat(str(entry.get("sent_at")))
+    except ValueError:
+        return False
+    return bool(wish_open) and entry.get("preview") == NOT_SEEN and presses(entry) < MAX_PRESSES
 
 
 def still_run(frames) -> int:
@@ -121,41 +131,49 @@ def still_run(frames) -> int:
     captures; a run of identical ones is a picture that stopped (risk 721)."""
     from android.session import masked_frame
     from diagnostics import diagnostic_image
-    frames = [frame for frame in frames if frame is not None and getattr(frame, "ndim", 0) == 3]
-    if not frames:
-        return 0
+    if not frames or getattr(frames[-1], "ndim", 0) != 3:
+        return 0  # a missing last frame breaks the run, and so does one before it
     last, run = diagnostic_image(masked_frame(frames[-1]))[0], 1
     for frame in reversed(frames[:-1]):
-        if frame.shape != frames[-1].shape or not np.array_equal(diagnostic_image(masked_frame(frame))[0], last):
+        if getattr(frame, "ndim", 0) != 3 or frame.shape != frames[-1].shape \
+                or not np.array_equal(diagnostic_image(masked_frame(frame))[0], last):
             break
         run += 1
     return run
 
 
 def skip_reason(entry) -> str:
-    if entry.get("confirmed") is True:
-        return "已经拍过一张照片"
+    if entry.get("preview") != NOT_SEEN:
+        return "已经按过快门"
     if presses(entry) >= MAX_PRESSES:
         return f"已经按了 {MAX_PRESSES} 次快门"
-    return "按过快门还没看到照片预览，心愿页上没有读到还开着的拍照心愿"
+    return "按过快门没看到照片预览，但心愿页上没有读到还有进度的拍照心愿"
 
 
 class Shot:
-    """The frames around one shutter press, kept in memory (``before``: the last two tap frames accepted; ``after``:
-    every frame the preview wait judged) and the record confirmed when the preview is seen."""
+    """One shutter press: the frames around it, kept in memory (``before``: the last two tap frames accepted;
+    ``after``: every frame the preview wait judged), and what each tap frame must still hold (``rt``, ``binding``:
+    the account told at the start; ``written``: the entry written before the press, whose game day must be today)."""
 
-    def __init__(self, record=None):
-        self.before, self.after, self.record = [], [], record
+    def __init__(self, record=None, rt=None, binding=None, written=None):
+        self.before, self.after = [], []
+        self.record, self.rt, self.binding, self.written = record, rt, binding, written
 
     def accept(self, frame, recognize) -> bool:
-        ok = accept(frame, recognize)
+        from android.daily import sent_on_earlier_day
+        ok = accept(frame, recognize) and (self.binding is None or self.binding.valid(self.rt)) \
+            and (self.written is None or not sent_on_earlier_day(self.written))
         if ok:
             self.before = [*self.before[-1:], frame]
         return ok
 
-    def seen(self):
+    def not_seen(self):
+        """Mark the entry retakable; a marker that cannot be written leaves it not retakable (the safe side)."""
         if self.record is not None:
-            self.record.confirm()
+            try:
+                self.record.not_seen(self.written)
+            except claim_records.RecordError:
+                pass
 
 
 def shutter_lit(frame) -> bool:
@@ -286,16 +304,19 @@ def take(rt, root, binding, sent_inputs, wish_open=False) -> bool | None:
         return True
     count = 1 if entry is None else presses(entry) + 1
     if count > 1:
-        rt.log(f"拍照：今天按过快门但没看到照片预览，心愿页上拍照的心愿还开着：再拍一次（今天第 {count} 次，最多 {MAX_PRESSES} 次）。")
+        rt.log(f"拍照：今天按过快门但没看到照片预览，心愿页上拍照的心愿还有进度：再拍一次（今天第 {count} 次，最多 {MAX_PRESSES} 次）。")
     try:
         if open_camera(rt) is None or rt.stopped:
             return None
     except STEP_ERRORS as error:  # risk 709: before the shutter, nothing recorded: the task may walk back
+        if entry is not None:
+            raise  # a retake: the day's earlier press stays on record, so the stop stays final
         raise claim_records.StepNotDone(error) from error
     if not binding.valid(rt):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有按快门")
-    before, shot = sent_inputs(), Shot(record)
-    record.put({"sent_at": claim_records.now_text(), "presses": count})  # RecordError: no tap
+    written = {"sent_at": claim_records.now_text(), "presses": count}
+    before, shot = sent_inputs(), Shot(record, rt, binding, written)
+    record.put(written)  # RecordError: no tap
     sent, now = False, None
     try:
         try:
@@ -312,18 +333,29 @@ def take(rt, root, binding, sent_inputs, wish_open=False) -> bool | None:
         if not sent and claim_records.not_recorded(before, now, record, KEY):
             raise claim_records.StepNotDone(error) from error
         raise
+    return after_press(rt, shot)
+
+
+def after_press(rt, shot) -> bool | None:
+    """After the shutter went out: after_shutter, every failure saving ``shot``'s frames (and its own) and ending the
+    run (stop_after_shutter); a False while the run still runs (a capture that failed) is such a failure too."""
     try:
         back = after_shutter(rt, shot)
     except (Stop, pages.PageMismatch) as error:
         frames = getattr(error, "frames", None) or [getattr(error, "frame", None)]
         stop_after_shutter(rt, str(error), frames, shot)
         raise Stop(f"按了一次快门（照片已存进相册，不会删除）之后：{error}") from None
-    except BaseException:
-        end_run(rt)
+    except BaseException as error:
+        stop_after_shutter(rt, f"出错（{type(error).__name__}）", [], shot)
         raise
     if back:
         rt.log("拍照：按了一次快门，照片存进了相册（不删除），已回到大世界。")
-    return back or None
+        return True
+    if not rt.stopped:
+        reason = "截不到画面，没能确认照片和回去的路"
+        stop_after_shutter(rt, reason, [], shot)
+        raise Stop(f"按了一次快门（照片已存进相册，不会删除）之后{reason}")
+    return None
 
 
 def preview_seen(screen, _frame, recognize) -> bool:
@@ -369,8 +401,9 @@ def after_shutter(rt, shot=None) -> bool:
     tap at the arrow found on the confirming frame), the camera page again within LEAVE_WAIT, its back arrow
     (pages.tap_on_page, no retry), and the HUD (pages.left_page). False when the run stopped; Stop or a pages error
     with the frame on anything else. Upstream's PC flow does the same: it confirms the photo taken and leaves by Esc;
-    no save, upload or edit step (the shutter alone takes the photo). ``shot`` (Shot) keeps each waited frame and is
-    told when the preview is seen; a wait ending on STILL_FRAMES identical frames stops with 「画面没有变化」."""
+    no save, upload or edit step (the shutter alone takes the photo). ``shot`` (Shot) keeps each waited frame; a wait
+    that ends with no preview on a frame it waits through marks the entry not seen (shot.not_seen; risk 722), and one
+    ending on STILL_FRAMES identical frames stops with 「画面没有变化」 and the wait's own reason (risk 721)."""
     import time
     start, shot = time.monotonic(), shot or Shot()
 
@@ -390,15 +423,14 @@ def after_shutter(rt, shot=None) -> bool:
         if pages.wait_screen(rt, "按快门之后等照片预览", seen, waiting, AFTER_WAIT) is None:
             return False
     except pages.FrameMismatch as error:
+        if error.screen is not None and error.recognize is not None \
+                and waiting(error.screen, error.frame, error.recognize):
+            shot.not_seen()  # the wait ran out on a harmless frame: no preview, nothing else shown
         still = still_run(shot.after)
         if still >= STILL_FRAMES:
-            raise Stop(f"按快门之后等照片预览时画面没有变化（最后 {still} 张截图除 UID 角落外一模一样，游戏画面可能卡住了）",
-                       [error.frame]) from None
+            raise Stop(f"按快门之后等照片预览时画面没有变化（最后 {still} 张截图除 UID 角落外一模一样，游戏画面可能卡住了；"
+                       f"{error}）", [error.frame]) from None
         raise
-    try:
-        shot.seen()
-    except claim_records.RecordError:
-        pass  # left unconfirmed: a retake still needs the photo wish read open
 
     def arrow(screen, recognize):
         box, _refusal = preview_back(screen, recognize)

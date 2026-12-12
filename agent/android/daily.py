@@ -1304,7 +1304,7 @@ def photo_first(rt, mode, binding, reading=None) -> bool:
     if not options.switch_on(rt, options.DAILY_PHOTO[mode]):
         return True
     rt.log(f"{NAMES[mode]}：拍照开关已开启，先拍今天的一张照片（存进相册，不删除）。")
-    wish_open = reading is not None and bool(wish_scan.open_wishes(reading, "C"))
+    wish_open = reading is not None and bool(wish_scan.open_wishes(reading, "C", known=True))
     return bool(photo.take(rt, data_root(), binding, sent_inputs, wish_open)) and not rt.stopped
 
 

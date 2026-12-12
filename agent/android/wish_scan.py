@@ -539,11 +539,13 @@ ACTS = {"C": ("拍照", "拍过", "没有拍", "拍一张"), "D": ("点赞", "�
 STRICT = frozenset({"M", "J"})
 
 
-def open_wishes(reading, code) -> list:
+def open_wishes(reading, code, known=False) -> list:
     """The entries read as unfinished wishes that switch ``code`` fulfils (by CAPABILITIES): what ``wanted`` acts on
-    first, and what lets the photo be taken again after a press whose preview was not seen (photo.retake)."""
+    first. ``known``: only those whose progress left was read (a positive number; None is unknown, not open), what
+    lets the photo be taken again after a press whose preview was not seen (photo.retake)."""
     return [entry for entry in reading.entries if entry.card is not None and
-            capability(reading.mode, entry.card)[0] == code and entry.card.remaining != 0]
+            capability(reading.mode, entry.card)[0] == code and entry.card.remaining != 0
+            and (not known or (isinstance(entry.card.remaining, int) and entry.card.remaining > 0))]
 
 
 def wanted(reading, code) -> tuple[bool, str]:

@@ -240,6 +240,11 @@ class ViewTests(unittest.TestCase):
         thumb's slot (LIKE_ROI at that card); the count is still read once."""
         for fragment in (("0", [464, 143, 13, 15]), ("10", [458, 130, 36, 38])):
             self.assertEqual(self.view(found=rows(fragment))[0], lookbook.View(52, 131, lookbook.UNLIKED))
+        merged = ("0", [458, 142, 16, 17], [[455, 143, 13, 15], [458, 142, 16, 17]])  # one box leaves the slot
+        for name, found in (("a merged row partly outside", [*rows(), merged]),
+                            ("three digits in the slot", rows(("100", [458, 140, 36, 20])))):
+            with self.subTest(case=name):
+                self.assertTrue(self.view(found=found)[1].startswith("第一张卡的点赞数"))
         found = rows(*counts(131, 285, 404), ("1", [1146, 145, 15, 13]), ("0", [804, 143, 16, 16]), count=None)
         self.assertEqual([lookbook._counts(found, lookbook.COUNT_PLACE, card) for card in range(3)],
                          [[131], [285], [404]])

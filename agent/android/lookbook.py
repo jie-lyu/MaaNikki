@@ -319,11 +319,11 @@ def _inside(box, roi) -> bool:
 
 
 def numbers(rows, count_place=COUNT_PLACE, slot=LIKE_ROI) -> tuple[list[int], list[int]]:
-    """``(votes, counts)``: every 「剩余投票次数：N」 and every number row inside ``count_place`` not wholly inside the
-    thumb's ``slot``, where only the glyph read as 1-2 digits lay (risk 719; counts start >= 26 px left of it)."""
+    """``(votes, counts)``: every 「剩余投票次数：N」 and every number row inside ``count_place`` but a row of 1-2 digits
+    read only wholly inside the thumb's ``slot`` (every box): the glyph (risk 719; counts start >= 26 px left of it)."""
     votes = [VOTES.match(row[0]) for row in rows]
     counts = [int(row[0]) for row in rows if re.fullmatch(r"\d{1,6}", row[0]) and _inside(list(row[1]), count_place)
-              and not _inside(list(row[1]), slot)]
+              and not (len(row[0]) <= 2 and all(_inside(list(box), slot) for box in row[2]))]
     return [int(v.group(1)) for v in votes if v], counts
 
 
