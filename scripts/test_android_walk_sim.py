@@ -167,6 +167,17 @@ class Boundaries(unittest.TestCase):  # review round 1
         past = (b[0] + 0.5 * (b[0] - sim.ROUTE2_RIDGE[0][0]) / 9.2, b[1] + 0.5 * (b[1] - sim.ROUTE2_RIDGE[0][1]) / 9.2)
         self.assertEqual(minimap.read(100.1, past), (past, sim.TRUSTED))
 
+    def test_a_run_entered_mid_update_lasts_its_time(self):  # follow-up review
+        for runs in ((0.2, 0.2), (1.0, 2.0), (0.2, 2.0)):  # a span of at least one update (or a short one)
+            for seed in range(20):
+                minimap = sim.Minimap(update_s=0.2, ridge=sim.Ridge(*self.LINE, runs=runs, seed=seed))
+                minimap.read(100.0, (-1.0, 0.0))
+                first = minimap.read(100.19, (5.0, 0.0))[0]
+                t = 100.2
+                while minimap.read(t, (5.0, 0.0))[0] == first:
+                    t = round(t + 0.2, 9)
+                self.assertTrue(0.2 - 1e-6 <= t - 100.19 <= 2.0 + 1e-6, (runs, seed, t))
+
     def test_coming_back_starts_the_runs_again(self):
         ridge = sim.Ridge(*self.LINE, runs=(1.0, 1.0), seed=3)
         minimap = sim.Minimap(ridge=ridge)

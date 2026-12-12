@@ -276,6 +276,7 @@ class Ridge:
         self.rng = random.Random(seed)
         self.side, self.offset = self.rng.choice((-1.0, 1.0)), self.rng.uniform(*gap)
         self.first = None  # the time of the first reading inside
+        self.slack = 0.0  # a Minimap's update period: the first run's later end (see _run)
         self.schedule = []  # (run end, seconds since ``first``; offset u (0: track 0) or the preset's y)
 
     def where(self, position) -> str:
@@ -297,9 +298,10 @@ class Ridge:
                 if len(self.schedule) >= len(self.preset):
                     return self.schedule[-1][1]  # the recording's last level holds
                 level, seconds = self.preset[len(self.schedule)]
-            else:
+            else:  # the first run is read from the entry, later ones from update instants: it is drawn one update short
                 far = self.rng.random() < 0.5 if not self.schedule else self.schedule[-1][1] == 0.0
-                level, seconds = (self.offset if far else 0.0), self.rng.uniform(*self.runs)
+                longest = self.runs[1] if self.schedule else max(self.runs[0], self.runs[1] - self.slack)
+                level, seconds = (self.offset if far else 0.0), self.rng.uniform(self.runs[0], longest)
             self.schedule.append((done + seconds, level))
         return next(level for end, level in self.schedule if end > since)
 
@@ -348,6 +350,8 @@ class Minimap:
 
     def __init__(self, *, update_s=None, phase=0.0, ridge=None, spikes=None):
         self.update_s, self.phase, self.ridge, self.spikes = update_s, phase, ridge, spikes
+        if ridge is not None:
+            ridge.slack = update_s or 0.0
         self.update, self.shown, self.place = None, None, None
 
     def read(self, at, position):
@@ -356,8 +360,9 @@ class Minimap:
         update = math.floor((at - self.phase) / self.update_s + 1e-9) if self.update_s else None
         place = self.ridge.where(position) if self.ridge is not None else ""
         if update is None or update != self.update or place != self.place:  # a ridge boundary crossed: a new reading
+            entered = place != self.place and self.update == update  # mid-update: the run starts at this read
             self.update, self.place = update, place  # the ridge's runs on the update instants: none skipped
-            when = at if update is None else self.phase + update * self.update_s
+            when = at if update is None or entered else self.phase + update * self.update_s
             self.shown = self.ridge.reading(when, position) if self.ridge is not None else (position, TRUSTED)
         shown, kind = self.shown
         return (shown if self.spikes is None else self.spikes.reading(shown)), kind
