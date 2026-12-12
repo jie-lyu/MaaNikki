@@ -77,7 +77,23 @@ DYNAMIC_EDGES = {
     "dev_actions": ("walk_probe", "crystal_route"),
 }
 DYNAMIC_CALLS = frozenset({"import_module", "__import__"})
-SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+SCOPES = (ast.Module, ast.ClassDef) + FUNCTIONS + COMPREHENSIONS
+
+
+def outer_parts(scope) -> list:
+    """The parts of a nested scope's node evaluated in the enclosing scope: decorators, defaults, a class's bases and
+    keywords, a comprehension's first iterable."""
+    parts = list(getattr(scope, "decorator_list", []))
+    arguments = getattr(scope, "args", None)
+    if isinstance(arguments, ast.arguments):
+        parts += list(arguments.defaults) + [default for default in arguments.kw_defaults if default is not None]
+    if isinstance(scope, ast.ClassDef):
+        parts += list(scope.bases) + list(scope.keywords)
+    if isinstance(scope, COMPREHENSIONS):
+        parts.append(scope.generators[0].iter)
+    return parts
 
 
 def _target(module: str | None, level: int) -> list[str] | None:
@@ -104,8 +120,10 @@ class _Analysis:
         self.imported: set[str] = set()
         self.private: set[str] = set()
         self.bindings: dict[ast.AST, dict[str, set]] = {}
+        self.redirect: dict[ast.AST, dict[str, ast.AST]] = {}
         tree = ast.parse(source)
-        self._bind_scope(tree)
+        self.root = tree
+        self._bind_scope(tree, [])
         self._resolve(tree, [tree])
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -116,6 +134,7 @@ class _Analysis:
     # ---- bindings ----
 
     def _bind(self, scope, name: str, target) -> None:
+        scope = self.redirect.get(scope, {}).get(name, scope)  # global / nonlocal names bind in the outer scope
         self.bindings.setdefault(scope, {}).setdefault(name, set()).add(target)
 
     def _own_nodes(self, scope):
@@ -125,15 +144,27 @@ class _Analysis:
             node = stack.pop()
             yield node
             if isinstance(node, SCOPES):
-                for default in getattr(getattr(node, "args", None), "defaults", []) + list(
-                        getattr(node, "decorator_list", [])):
-                    stack.append(default)  # evaluated in the enclosing scope
+                stack.extend(outer_parts(node))  # evaluated in the enclosing scope
                 continue
             stack.extend(ast.iter_child_nodes(node))
 
-    def _bind_scope(self, scope) -> None:
+    def _bind_scope(self, scope, parents: list) -> None:
         self.bindings.setdefault(scope, {})
-        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        chain = parents + [scope]
+        for node in self._own_nodes(scope):
+            if isinstance(node, ast.Global):
+                for name in node.names:
+                    self.redirect.setdefault(scope, {})[name] = self.root
+            elif isinstance(node, ast.Nonlocal):
+                functions = [outer for outer in parents if isinstance(outer, FUNCTIONS)]
+                for name in node.names:
+                    self.redirect.setdefault(scope, {})[name] = functions[-1] if functions else self.root
+        if isinstance(scope, COMPREHENSIONS):
+            for generator in scope.generators:
+                for target in ast.walk(generator.target):
+                    if isinstance(target, ast.Name):
+                        self._bind(scope, target.id, None)
+        if isinstance(scope, FUNCTIONS):
             arguments = scope.args
             for arg in arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [arguments.vararg,
                                                                                          arguments.kwarg]:
@@ -174,9 +205,9 @@ class _Analysis:
                         self._bind(scope, bound, None)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 self._bind(scope, node.name, None)
-                self._bind_scope(node)
-            elif isinstance(node, ast.Lambda):
-                self._bind_scope(node)
+                self._bind_scope(node, chain)
+            elif isinstance(node, (ast.Lambda,) + COMPREHENSIONS):
+                self._bind_scope(node, chain)
             elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 self._bind(scope, node.id, None)
             elif isinstance(node, ast.alias):
@@ -209,28 +240,35 @@ class _Analysis:
         return set()
 
     def _resolve(self, node, chain) -> None:
+        if isinstance(node, ast.Attribute):
+            for module in self._modules(node.value, chain):
+                if module == PACKAGE_ALIAS:
+                    self.imported.add(node.attr if node.attr in self.names else "__init__")
+                elif node.attr.startswith("_") and not node.attr.startswith("__"):
+                    self.private.add(f"{module}.{node.attr}")
+        if isinstance(node, SCOPES) and node is not chain[-1]:
+            outer = outer_parts(node)
+            for part in outer:
+                self._resolve(part, chain)
+            inner = chain + [node]
+            for child in ast.iter_child_nodes(node):
+                if not any(child is part for part in outer):
+                    self._resolve(child, inner)
+            return
         for child in ast.iter_child_nodes(node):
-            inner = chain + [child] if isinstance(child, SCOPES) else chain
-            if isinstance(child, ast.Attribute):
-                for module in self._modules(child.value, chain):
-                    if module == PACKAGE_ALIAS:
-                        self.imported.add(child.attr if child.attr in self.names else "__init__")
-                    elif child.attr.startswith("_") and not child.attr.startswith("__"):
-                        self.private.add(f"{module}.{child.attr}")
-            self._resolve(child, inner)
+            self._resolve(child, chain)
 
 
 def dynamic_imports(source: str) -> bool:
-    """Whether the module calls import_module or __import__ (by any spelling: importlib.import_module, an alias)."""
+    """Whether the module names import_module or __import__ anywhere (imported, called, or kept in a variable)."""
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
                 alias.name in DYNAMIC_CALLS or alias.name.split(".")[-1] in DYNAMIC_CALLS for alias in node.names):
             return True
-        if isinstance(node, ast.Call):
-            func = node.func
-            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-            if name in DYNAMIC_CALLS:
-                return True
+        if isinstance(node, ast.Name) and node.id in DYNAMIC_CALLS:
+            return True
+        if isinstance(node, ast.Attribute) and node.attr in DYNAMIC_CALLS:
+            return True
     return False
 
 

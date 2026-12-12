@@ -184,6 +184,22 @@ class ImportsTest(unittest.TestCase):
                             "r._at\n")  # either binding counts
         self.assertIn("NEW private daily realm._at", self.check()[1])
 
+    def test_comprehension_global_and_default_scopes(self):
+        cases = {
+            "a comprehension's variable stays inside it": "from android import realm as r\n"
+                "def f(rows):\n    [r for r in rows]\n    return r._at\n",
+            "a global import binds at module level": "def init():\n    global r\n    from android import realm as r\n"
+                "def use():\n    return r._at\n",
+            "a default is read in the enclosing scope": "class C:\n    from android import realm as r\n"
+                "    def f(self, check=r._at):\n        return check\n",
+            "a nonlocal import binds in the outer function": "def outer():\n    r = None\n    def init():\n"
+                "        nonlocal r\n        from android import realm as r\n    init()\n    return r._at\n",
+        }
+        for name, source in cases.items():
+            with self.subTest(name):
+                self.write("daily", source)
+                self.assertIn("NEW private daily realm._at", self.check()[1])
+
     def test_a_package_alias_reaches_a_task_module(self):
         self.write("daily", "import android as a\nimport android.realm\n"
                             "def f():\n    return a.realm._x, android.realm._y\n")
@@ -208,7 +224,9 @@ class ImportsTest(unittest.TestCase):
         for source in ("from importlib import import_module\nimport_module('android.' + X)\n",
                        "import importlib\nimportlib.import_module(f'android.{x}')\n",
                        "from importlib import import_module as load\nload(x)\n",
-                       "__import__(x)\n"):
+                       "__import__(x)\n",
+                       "import importlib\nload = importlib.import_module\nload(x)\n",
+                       "load = __import__\nload(x)\n"):
             with self.subTest(source=source):
                 self.write("move", source)
                 code, out = self.check("--update", "--allow-growth")
@@ -256,13 +274,24 @@ class CheckoutTest(unittest.TestCase):
             code = check_imports.main([])
         self.assertEqual(code, 0, out.getvalue())
 
-    def test_the_dynamic_edges_are_still_in_the_source(self):
-        """check_imports.DYNAMIC_EDGES models imports made by name: each module named still appears as a string in its
-        importer (so a renamed flow module makes this fail instead of the model going stale)."""
-        for importer, targets in check_imports.DYNAMIC_EDGES.items():
-            source = (ROOT / "agent" / "android" / f"{importer}.py").read_text(encoding="utf-8")
+    def test_the_dynamic_edges_are_exactly_the_dispatch_targets(self):
+        """check_imports.DYNAMIC_EDGES models imports made by name, both ways: agent_main's ACTION_MODULES and the flow
+        modules dev_actions passes to _run_dev (its last argument) are exactly the table's entries."""
+        import ast
+
+        def tree(name):
+            return ast.parse((ROOT / "agent" / "android" / f"{name}.py").read_text(encoding="utf-8"))
+
+        actions = next(node.value for node in tree("agent_main").body if isinstance(node, (ast.Assign, ast.AnnAssign))
+                       and getattr(node.targets[0] if isinstance(node, ast.Assign) else node.target, "id", "")
+                       == "ACTION_MODULES")
+        found = {"agent_main": {element.value.split(".", 1)[1] for element in actions.elts},
+                 "dev_actions": {node.args[-1].value for node in ast.walk(tree("dev_actions"))
+                                 if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_run_dev"}}
+        self.assertEqual(set(check_imports.DYNAMIC_EDGES), set(found))
+        for importer, targets in found.items():
+            self.assertEqual(set(check_imports.DYNAMIC_EDGES[importer]), targets, importer)
             for target in targets:
-                self.assertTrue(f'"{target}"' in source or f'"android.{target}"' in source, (importer, target))
                 self.assertTrue((ROOT / "agent" / "android" / f"{target}.py").exists(), target)
 
     def test_budgets_within_their_baseline(self):
