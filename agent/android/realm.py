@@ -410,7 +410,7 @@ def overflow_dialog(screen, recognize):
     """The 「祝福闪光数量溢出」 dialog on this frame (an Overflow), or None: read_screen's exact actions.CONFIRM_LIKE
     reason; any page title read through the dim exactly 祝福闪光幻境; the 重复登录提醒, the quit dialog's title, the 兑换奖励
     modal's title and the shared forbidden words each checked and not read; no reward layer; the shared ✕ template
-    matched only at OVERFLOW_CLOSE (or not at all); each region of frame_rows read 取消; then the rows as described at
+    matched only at OVERFLOW_CLOSE (or not at all); each region of screen_rows.frame_rows read 取消; then the rows as described at
     OVERFLOW_ROWS. A check that could not run refuses."""
     from android import touch_point
     if screen is None or screen.kind != "unknown" or screen.reason != actions.CONFIRM_LIKE:
@@ -1017,7 +1017,7 @@ def open_dialog(rt, choice=LEVEL_FUMING):
     energy = read[0]
     if energy[0] < MIN_ENERGY:
         return "low", energy
-    # Each label tap: a refusing tap frame of its page that is not settled yet (_label_unsettled: the label, the level
+    # Each label tap: a refusing tap frame of its page that is not settled yet (screen_rows.label_unsettled: the label, the level
     # heading or 困难's lit tile not read beside a particle) is decided again within OPEN_WAIT (pages.until_settled);
     # both tap frames still need everything (label_guard). A guard refusal, a dialog or another screen stop at once.
     for page, node, then in ((CALENDAR, CALENDAR_CARD, HUB), (HUB, HUB_BLESS, BLESS)):
@@ -1108,7 +1108,7 @@ def page_energy(recognize):
 
 
 def area_energy(rows, area):
-    """``(energy, cap)`` of the one ENERGY_TEXT row centred inside ``area`` among ``rows`` (frame_rows), else None
+    """``(energy, cap)`` of the one ENERGY_TEXT row centred inside ``area`` among ``rows`` (screen_rows.frame_rows), else None
     (none, or several that differ: the same value read twice, as 「229/350+」 and 「229/350十」, counts once)."""
     x, y, w, h = area
     found = {read_energy(text) for text, box, _every in rows

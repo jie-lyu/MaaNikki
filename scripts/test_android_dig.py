@@ -2087,12 +2087,12 @@ class EntryTests(unittest.TestCase):
         refuse.assert_not_called()
 
     def test_the_module_imports_no_statistics_and_names_no_spending_node(self):
-        tree = ast.parse((ROOT / "agent/android/dig.py").read_text(encoding="utf-8"))
-        docstrings = {id(body[0].value) for node in ast.walk(tree)
+        trees = [ast.parse((ROOT / f"agent/android/{name}.py").read_text(encoding="utf-8")) for name in ("dig", "reward_layer")]
+        docstrings = {id(body[0].value) for tree in trees for node in ast.walk(tree)
                       if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and (body := node.body)
                       and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)}
         imported, names = set(), set()
-        for node in ast.walk(tree):
+        for node in (node for tree in trees for node in ast.walk(tree)):
             if isinstance(node, ast.Import):
                 imported.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):

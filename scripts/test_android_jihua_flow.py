@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
 
-from android import claim_records, gesture, jihua, pages, realm  # noqa: E402
+from android import claim_records, gesture, jihua, pages, realm, reward_layer, screen_rows  # noqa: E402
 
 PROMPT_ROW = ("打开素材激化台", [790, 330, 183, 29], [])
 HUD_ROWS = [("商城", [636, 61, 38, 24], []), ("任务", [1061, 64, 40, 19], [])]
@@ -70,7 +70,7 @@ class Device:
 def patched(device):
     stack = [mock.patch("time.monotonic", device.clock),
              mock.patch.object(pages, "screen_now", device.screen_now),
-             mock.patch.object(realm, "frame_rows", lambda r: r.rows),
+             mock.patch.object(screen_rows, "frame_rows", lambda r: r.rows),
              mock.patch.object(pages, "nothing_recognised", lambda s, r: False),
              mock.patch.object(pages, "fading", lambda s, r: False),
              mock.patch.object(gesture, "joystick_step", device.push),
@@ -402,7 +402,7 @@ class AfterFinal(unittest.TestCase):
     def watch(self, frames):
         d = Device(frames)
         layer = mock.patch("android.mailbox.is_claim_layer", lambda s, f: f is LAYER)
-        with Run(d), layer, mock.patch.object(realm, "_layer", lambda f: f is LAYER), \
+        with Run(d), layer, mock.patch.object(reward_layer, "layer_evidence", lambda f: f is LAYER), \
                 mock.patch.object(jihua, "AFTER_WAIT", .05):
             return jihua.watch_final(d)
 

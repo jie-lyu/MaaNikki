@@ -138,7 +138,7 @@ def dig_word_near(recognize, box) -> str | None:
 def guarded(node, check=None):
     """``accept(frame, recognize)`` for pages.tap_on_page: no DIG_WORDS label near the target ``node`` (refused as a
     guard, with that frame), no reward layer and no harvest choice (确认收获, 再次挖掘) read anywhere on the frame
-    (layer_evidence, harvest_choice: the tap frame does not agree, so tap_on_page with retry=False stops with it; what
+    (reward_layer.layer_evidence, harvest_choice: the tap frame does not agree, so tap_on_page with retry=False stops with it; what
     follows a harvest tap was never seen and a later start must not tap a back arrow under it) and, when given,
     ``check(frame, recognize)``."""
     def accept(frame, recognize):
@@ -452,7 +452,7 @@ def harvest_choice(recognize) -> bool:
 
 
 def evidence(recognize, *, caption=False) -> bool:
-    """Something positive on a frame that is therefore no mere transition: the reward layer (layer_evidence) or
+    """Something positive on a frame that is therefore no mere transition: the reward layer (reward_layer.layer_evidence) or
     harvest-like text (确认收获, 再次挖掘, ...) on the whole frame or anything read in the 一键收获 caption's place;
     with ``caption`` (only while the dig page is being opened: a page still settling may show it before its counter
     reads) the dig page's own caption, read once in its place (harvest_button) and on the whole frame as nothing but
@@ -535,7 +535,7 @@ def tap_duck(rt) -> bool:
     """The 美鸭梨 menu from the HUD by the shared strict duck tap (pages.tap_duck: the duck in the same place on both
     tap frames, no forbidden label near the whole duck, a quit dialog or any other screen on any frame stops with
     that frame, no second attempt), with this task's words checked around the whole duck on both frames too and no
-    reward layer and no harvest choice read on either (layer_evidence, harvest_choice; LayerMismatch with that frame)."""
+    reward layer and no harvest choice read on either (reward_layer.layer_evidence, harvest_choice; LayerMismatch with that frame)."""
     return pages.tap_duck(rt, words=dig_word_near, check=lambda _screen, recognize: not (
         reward_layer.layer_evidence(recognize) or harvest_choice(recognize)))
 
