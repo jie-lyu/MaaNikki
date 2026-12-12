@@ -47,6 +47,7 @@ LIBRARY = frozenset({
     "isolation", "messages", "minimap", "move", "name_only_note", "options", "pages", "paths", "pixels",
     "redeem_source", "reward_layer",
     "route_resume", "screen_rows", "runtime", "session", "shell_pipe", "steer", "target", "teleport", "walk_hud", "walk_routes",
+    "walk_text",
     "wish_rules",
 })
 

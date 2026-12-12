@@ -5768,7 +5768,7 @@ class PromptColumnTests(unittest.TestCase):
                 self.assertFalse(move.pickup_only(replace(obs, fragments=fragments)))
 
     def test_nothing_in_the_walk_taps(self):
-        source = Path(move.__file__).read_text(encoding="utf-8")
+        source = "".join((ROOT / "agent/android" / f).read_text(encoding="utf-8") for f in ("move.py", "walk_text.py"))
         # the one swipe: the camera drag before a float (decision 1, 12-07 22:4x), through the io and its gesture only
         self.assertEqual(len(re.findall(r"\.camera_drag\(", source)), 2)
         self.assertIn("done = self.io.camera_drag(obs.frame, begin, end, CAMERA_DRAG_S", source)
