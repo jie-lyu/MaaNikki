@@ -707,6 +707,245 @@ class PropertyTests(unittest.TestCase):
                 self.drive(seed, check)
 
 
+# ---- a named stretch (risk 1001) ----
+# The 12-11 ridge between route 2's points 37 and 38 as the perception handover describes it, map coordinates and
+# timings only: the leg from the last trusted fix before the ridge to 38, where the candidate track is smooth again;
+# on x 868-875 the readings flip between a track at y ~957.6 and one at 959.9-961.8, each run lasting 0.2-2.0 s.
+LEG = ((861.0, 960.0), (876.0, 955.0))
+ARRIVALS = {  # (track y, seconds) in order, as measured on the two whole arrivals
+    "21:17": ((957.7, 1.03), (959.9, 0.23), (957.9, 2.0)),
+    "23:12": ((957.6, 1.47), (961.0, 0.43), (957.7, 0.23), (959.9, 1.9), (961.8, 0.98)),  # the last track unnamed
+}
+MINIMAP_S = 0.2  # a new minimap position about five times a second
+
+
+def along_leg(d: float) -> tuple:
+    (x0, y0), (x1, y1) = LEG
+    n = math.dist(LEG[0], LEG[1])
+    return (x0 + (x1 - x0) * d / n, y0 + (y1 - y0) * d / n)
+
+
+def off_leg(p) -> float:
+    """The distance of ``p`` from the leg's line."""
+    (x0, y0), (x1, y1) = LEG
+    return abs((p[0] - x0) * (y1 - y0) - (p[1] - y0) * (x1 - x0)) / math.dist(LEG[0], LEG[1])
+
+
+def ridge_case(name: str, declare: bool = True, wrong_after=None):
+    """Feed one arrival: trusted fixes up to the leg's start, then (one held run push) candidates along the leg,
+    the alternating tracks on x 868-875, the smooth track past 38. Returns (tracker, [(t, x, y, verdict)])."""
+    tracker, out, i = Tracker(), [], 0
+    tracker.anchor(0.0, along_leg(-8.0))
+    tracker.push(0.0, wt.RUN, 0.0)
+    t, d, n = 0.0, -8.0, math.dist(LEG[0], LEG[1])
+    ridge_from, ridge_to = n * 7.0 / 15.0, n * 14.0 / 15.0  # x 868 and 875 along the leg
+    ridge_s, schedule, at = sum(s for _y, s in ARRIVALS[name]), [], 0.0
+    for y, s in ARRIVALS[name]:
+        schedule.append((at, at + s, y))
+        at += s
+    on_ridge_since = None
+    while d < n + 14.0:
+        t, i = t + MINIMAP_S, i + 1
+        if ridge_from <= d < ridge_to:  # slow on the ridge: x 868-875 in the measured time
+            d += (ridge_to - ridge_from) * MINIMAP_S / ridge_s
+        else:
+            d += 6.8 * MINIMAP_S
+        x, y = along_leg(d)
+        trusted = d < 0.0
+        if ridge_from <= d < ridge_to:
+            on_ridge_since = t if on_ridge_since is None else on_ridge_since
+            since = t - on_ridge_since
+            y = next((ty for a, b, ty in schedule if a <= since < b), schedule[-1][2])
+        elif wrong_after is not None and d >= n and t < wrong_after[0]:
+            y += wrong_after[1]  # a coherent wrong track past the end
+        else:
+            x, y = x + 0.1 * math.sin(i), y + 0.1 * math.cos(i)
+        if declare and not trusted and d - 6.8 * MINIMAP_S < 0.0:  # the first reading after the last trusted fix
+            tracker.stretch(t, *LEG)
+        out.append((t, x, y, tracker.observe(Observation(t, (x, y), trusted, 0.96, None))))
+    return tracker, out
+
+
+class StretchTests(unittest.TestCase):
+    def test_both_recorded_arrivals_cross_on_the_model_and_re_anchor_on_the_smooth_track(self):
+        for name in ARRIVALS:
+            with self.subTest(arrival=name):
+                tracker, out = ridge_case(name)
+                verdicts = [v for *_, v in out]
+                self.assertNotIn("rejected", verdicts)
+                self.assertNotIn("lost", verdicts)
+                self.assertEqual(verdicts.count("reanchored"), 1)
+                at = verdicts.index("reanchored")
+                self.assertTrue(all(v == "stretch" for v in verdicts[verdicts.index("stretch"):at]
+                                    if v not in ("pending",)))
+                t, x, y, _ = out[at]
+                self.assertGreaterEqual(x, 876.0)  # past 38, on the smooth track
+                self.assertEqual(tracker.anchor_fix, (t, x, y))
+                self.assertLess(off_leg((x, y)), 0.2)
+                self.assertNotEqual(tracker.estimate(out[-1][0]).state, wt.LOST)
+
+    def test_on_the_stretch_the_estimate_is_dead_reckoning_along_the_leg_never_past_its_end(self):
+        fresh = Tracker()
+        fresh.anchor(0.0, LEG[0])
+        fresh.push(0.0, wt.RUN, 0.0)
+        fresh.stretch(0.0, *LEG)
+        for t in (0.5, 1.0, 2.0, 2.3, 4.0):
+            est = fresh.estimate(t)
+            expected = along_leg(min(6.8 * t, math.dist(*LEG)))
+            self.assertAlmostEqual(est.position[0], expected[0], places=6)
+            self.assertAlmostEqual(est.position[1], expected[1], places=6)
+        fresh.lift(1.0)  # the run-on carries RUNON_CARRY_S, then it stands
+        before = fresh.estimate(1.0 + wt.RUNON_CARRY_S[wt.RUN]).position
+        self.assertAlmostEqual(math.dist(fresh.estimate(1.0).position, before), 6.8 * wt.RUNON_CARRY_S[wt.RUN])
+        self.assertEqual(fresh.estimate(1.9).position, before)
+        idle = Tracker()  # named while standing: a push begun on the stretch moves it
+        idle.anchor(0.0, LEG[0])
+        idle.stretch(0.0, *LEG)
+        idle.push(0.5, wt.RUN, 0.0)
+        self.assertAlmostEqual(math.dist(LEG[0], idle.estimate(1.0).position), 6.8 * 0.5)
+
+    def test_readings_on_the_stretch_neither_reject_nor_renew_nor_freeze(self):
+        tracker = Tracker()
+        tracker.anchor(0.0, LEG[0])
+        tracker.push(0.0, wt.RUN, 0.0)
+        tracker.stretch(0.0, *LEG)
+        for k in range(1, 30):  # far off, repeated, trusted: all "stretch" while not past the end
+            fix = (LEG[0][0] + 1.0, LEG[0][1] + 30.0) if k % 2 else (LEG[0][0] + 3.0, LEG[0][1])
+            self.assertEqual(tracker.observe(Observation(0.1 * k, fix, True)), "stretch")
+        est = tracker.estimate(3.0)
+        self.assertEqual((est.state, round(est.age_s, 6)), (wt.COASTING, 3.0))
+        self.assertEqual(tracker.counts["rejected"] + tracker.counts["repeated"], 0)
+
+    def test_a_short_coherent_wrong_track_past_the_end_is_not_anchored(self):
+        _tracker, plain = ridge_case("21:17")
+        past = next(t for t, *_r, v in plain if v == "pending")  # the first reading past the end
+        for wrong_s in (0.2, 0.6, 0.8):  # 3 u beside the smooth track, shorter than REANCHOR_RUN_S
+            with self.subTest(wrong_s=wrong_s):
+                _tracker, out = ridge_case("21:17", wrong_after=(past + wrong_s, 3.0))
+                at = [v for *_, v in out].index("reanchored")
+                t, x, y, _ = out[at]
+                self.assertGreaterEqual(t, past + wrong_s + wt.REANCHOR_RUN_S - 1e-9)  # a new run on the right one
+                self.assertLess(off_leg((x, y)), 0.2)
+
+    def test_the_limit_a_wrong_track_past_the_end_for_a_whole_run_is_anchored(self):
+        """Why the caller puts the end where the track is smooth (12-11: from 38 on, no flips): the rule cannot
+        tell a coherent wrong track of REANCHOR_RUN_S past the end from the right one."""
+        _tracker, plain = ridge_case("21:17")
+        past = next(t for t, *_r, v in plain if v == "pending")
+        _tracker, out = ridge_case("21:17", wrong_after=(past + wt.REANCHOR_RUN_S + 0.4, 3.0))
+        t, x, y, _ = next(r for r in out if r[3] == "reanchored")
+        self.assertAlmostEqual(off_leg((x, y)), 3.0 * 15.0 / math.dist(*LEG), delta=0.2)
+
+    def test_one_reading_repeated_past_the_end_does_not_re_anchor(self):
+        tracker = Tracker()  # a frozen locator or a stand still past the end: no new position, no smooth track
+        tracker.anchor(0.0, LEG[0])
+        tracker.push(0.0, wt.RUN, 0.0)
+        tracker.stretch(0.0, *LEG)
+        here = along_leg(math.dist(*LEG) + 1.0)
+        verdicts = [tracker.observe(Observation(2.5 + 0.1 * k, here, k % 2 == 0)) for k in range(20)]
+        self.assertEqual(set(verdicts), {"pending"})
+
+    def test_a_reading_past_the_end_beyond_the_motion_is_refused_not_a_rejection(self):
+        tracker = Tracker()
+        tracker.anchor(0.0, LEG[0])
+        tracker.push(0.0, wt.RUN, 0.0)
+        tracker.stretch(0.0, *LEG)
+        self.assertEqual(tracker.observe(Observation(0.5, (900.0, 947.0), True)), "refused")  # 41 u in 0.5 s
+        self.assertEqual(tracker.counts["rejected"], 0)
+
+    def test_without_a_re_anchor_it_is_lost_stretch_after_the_window_and_stale_while_standing(self):
+        tracker = Tracker()
+        tracker.anchor(0.0, LEG[0])
+        tracker.push(0.0, wt.RUN, 0.0)
+        tracker.stretch(0.0, *LEG)
+        reached = math.dist(*LEG) / wt.STRETCH_SPEED_U_S[wt.RUN]
+        self.assertNotEqual(tracker.estimate(reached + wt.REANCHOR_WITHIN_S - 0.01).state, wt.LOST)
+        est = tracker.estimate(reached + wt.REANCHOR_WITHIN_S)
+        self.assertEqual((est.state, est.why), (wt.LOST, "stretch"))
+        tracker.observe(Observation(reached + wt.REANCHOR_WITHIN_S, None))
+        self.assertEqual((tracker.state, tracker.why), (wt.LOST, "stretch"))  # sticky until anchor()
+        standing = Tracker()
+        standing.anchor(0.0, LEG[0])
+        standing.stretch(0.0, *LEG)  # nothing held: the dead reckoning never reaches the end
+        self.assertNotEqual(standing.estimate(wt.STALE_S - 0.01).state, wt.LOST)
+        self.assertEqual(standing.estimate(wt.STALE_S).why, "stale")
+
+    def test_a_stretch_is_refused_too_long_twice_or_without_an_estimate_and_nothing_changes(self):
+        tracker = Tracker()
+        with self.assertRaises(ValueError):
+            tracker.stretch(0.0, *LEG)  # no anchor
+        tracker.anchor(0.0, LEG[0])
+        before = copy.deepcopy(tracker.__dict__)
+        for start, end in (((0.0, 0.0), (wt.STRETCH_MAX_U + 0.1, 0.0)), (LEG[0], LEG[0]), (LEG[0], (math.nan, 1.0))):
+            with self.assertRaises(ValueError):
+                tracker.stretch(1.0, start, end)
+        self.assertEqual(tracker.__dict__, before)
+        tracker.stretch(1.0, *LEG)
+        with self.assertRaises(ValueError):
+            tracker.stretch(1.5, *LEG)
+        tracker.anchor(2.0, LEG[1])  # the walker's anchor closes it
+        self.assertIsNone(tracker._stretch)
+
+    def test_not_declared_the_ridge_is_what_it_was(self):
+        for name in ARRIVALS:
+            with self.subTest(arrival=name):
+                tracker, out = ridge_case(name, declare=False)
+                verdicts = {v for *_, v in out}
+                self.assertFalse(verdicts & {"stretch", "pending", "reanchored"})
+                self.assertIn("refused", verdicts)  # the candidates of the ridge, as before
+                self.assertEqual(tracker.anchor_fix[0], 0.0)
+                self.assertEqual(tracker.counts["stretch"] + tracker.counts["reanchored"], 0)
+
+
+class StretchPropertyTests(unittest.TestCase):
+    """I1, I2 and I4 restated for the stretch, over seeded sequences: a character running along a stretch's line with
+    readings near it, beside it (a wrong track 2.3-4.2 u off), far off, repeated, untrusted."""
+
+    def test_re_anchors_pass_i1_only_reanchored_moves_the_anchor_and_loss_is_bounded(self):
+        for seed in range(60):
+            rng, tracker, oracle = random.Random(500 + seed), Tracker(), Oracle()
+            tracker.anchor(0.0, LEG[0])
+            tracker.push(0.0, wt.RUN, 0.0)
+            oracle.events.append((0.0, wt.RUN))
+            tracker.stretch(0.0, *LEG)
+            t, d, last_new, held = 0.0, 0.0, 0.0, True
+            with self.subTest(seed=seed):
+                for _ in range(rng.randrange(40, 160)):
+                    t += rng.choice((TICK_S, MINIMAP_S, 0.5))
+                    if held:
+                        d += rng.uniform(0.0, 7.0) * MINIMAP_S
+                    if rng.random() < 0.05:
+                        held = not held
+                        tracker.push(t, wt.RUN, 0.0) if held else tracker.lift(t)
+                        oracle.events.append((t, wt.RUN if held else None))
+                        continue
+                    x, y = along_leg(d)
+                    r = rng.random()
+                    fix = ((x, y + rng.choice((-1, 1)) * rng.uniform(2.3, 4.2)) if r < 0.3 else
+                           (x + rng.uniform(-40, 40), y + rng.uniform(-40, 40)) if r < 0.4 else
+                           (x + rng.uniform(-0.3, 0.3), y + rng.uniform(-0.3, 0.3)))
+                    before = tracker.anchor_fix
+                    verdict = tracker.observe(Observation(t, fix, rng.random() < 0.5))
+                    if verdict == "reanchored":
+                        bound = oracle.reach(before[0] - wt.FIX_LAG_S, t) + wt.FIX_NOISE_U
+                        self.assertLessEqual(math.dist(fix, before[1:]), bound + 1e-9)  # I1 at the old anchor
+                        self.assertGreaterEqual(math.dist(LEG[0], fix), math.dist(*LEG) - 1e-9)  # past the end
+                        self.assertEqual(tracker.anchor_fix, (t, *fix))
+                        last_new = t
+                        tracker.stretch(t, along_leg(d - 1.0), along_leg(d + 10.0))  # the next stretch
+                    else:
+                        self.assertEqual(tracker.anchor_fix, before)  # I2: nothing else moves it
+                        self.assertNotEqual(verdict, "accepted")
+                    est = tracker.estimate(t)
+                    if est.state != wt.LOST:
+                        self.assertLess(t - last_new, wt.STALE_S)  # I4
+                        self.assertLessEqual(math.dist(est.position, tracker.anchor_fix[1:]),
+                                             oracle.reach(tracker.anchor_fix[0] - wt.FIX_LAG_S, t)
+                                             + wt.FIX_NOISE_U + 1e-9)  # I1 for the estimate
+                    else:
+                        break
+
+
 class ContractTests(unittest.TestCase):
     def test_time_never_goes_back_and_kinds_are_checked(self):
         tracker = Tracker()

@@ -35,6 +35,24 @@ Invariants (the tests check each over generated sequences; the code obeys them):
       argument raises ValueError; a reading's fix, score or yaw makes the observation "invalid" (only the count
       changes).
 
+A named stretch (``stretch(t, start, end)``, risk 1001): a piece of the way, the line ``start`` -> ``end``, on which
+the minimap's match is known to give coherent wrong tracks (12-11, route 2 between points 37 and 38: two parallel
+tracks 2.3-4.2 u apart, equally high scores, flips every 0.2-2.0 s, all flagged as ridge readings). On it:
+  - the estimate is dead reckoning along the line from the estimate when it was named, at STRETCH_SPEED_U_S of the
+    held push (a lift carries it RUNON_CARRY_S on), never past ``end``; I1's clamp to the reach still applies;
+  - every reading that does not lie past ``end`` along the line is "stretch": no belief, no refinement, no rejection,
+    no repeat (so no frozen), the age keeps growing;
+  - re-anchoring (I2 restated): only readings past ``end``, trusted or candidate, each passing I1 (the reach from the
+    anchor and every kept fix, the corridor), mutually within the reach of each other and smooth
+    (REANCHOR_SIDE_U), spanning REANCHOR_RUN_S with
+    REANCHOR_CHANGES changes of position, move the anchor, to the run's last reading; nothing else does but
+    ``anchor()``. A reading past ``end`` that fails I1 is refused (not a rejection) and a reading inconsistent with
+    the run starts a new run;
+  - loss (I4 restated): STALE_S still counts from the last believed fix through the stretch; besides, when the dead
+    reckoning has reached ``end`` and REANCHOR_WITHIN_S passes without a re-anchor: lost, "stretch".
+A stretch longer than STRETCH_MAX_U is refused (ValueError), and so is one named while another is open or without a
+tracking estimate. The caller decides where stretches are (the tracker knows no route) and the hints it reads with.
+
 Heading: the camera yaw read off the minimap and, beside it, the yaw implied by the motion itself (the bearing of
 the believed fixes over a straight chord of at least HEADING_SPAN_U while one push held the stick at one screen
 angle); the minimap's when fresh, otherwise the motion's.
@@ -94,6 +112,20 @@ RUN, WALK, FLOAT = "run", "walk", "float"
 _SPEED = {RUN: RUN_MAX_U_S, WALK: WALK_MAX_U_S, FLOAT: FLOAT_MAX_U_S}
 _RUNON = {RUN: RUNON_RUN_U / RUN_MAX_U_S, WALK: RUNON_WALK_U / WALK_MAX_U_S, FLOAT: FLOAT_LANDING_S}
 
+# ---- a named stretch (risk 1001; the evidence is the 12-11 ridge measurement, perception handover) ----
+STRETCH_MAX_U = 16.0  # the ridge as crossed on 12-11: the last trusted fix (x ~861) to the smooth track at 38 (876,
+# 955) is ~15.8 u; dead reckoning is measured only up to ~15 u (after steered pushes p90 1.29 / max 1.77 u, n=144).
+# I1 over it at run speed: ~2.3 s at 6.8 u/s, a reach of 8 u/s x 2.3 s + FIX_NOISE_U = ~20 u around the last fix
+STRETCH_SPEED_U_S = {RUN: 6.8, WALK: 1.55, FLOAT: 4.4}  # the nominal speed of a held push: full ring 6.5-7.2 u/s, half
+# ring 1.46-1.67 u/s (speed handover, route 2 hub 12-11); a float 4.41 u per held second (the walker's float model)
+REANCHOR_RUN_S = 1.0  # the smooth track for this long after the stretch (the orchestrator's rule, 12-13)
+REANCHOR_CHANGES = 2  # ... with at least this many new positions in it (the minimap moves ~5 times a second running)
+REANCHOR_SIDE_U = 1.5  # smooth: each new position within this of the line through the run's last two (the wrong
+# tracks lie 2.3-4.2 u beside the right one; a fix's noise is up to FIX_NOISE_U)
+REANCHOR_WITHIN_S = 6.0  # after the dead reckoning reached the end: the 12-11 arrivals spent 3.3 s and 5.0 s on the
+# ridge (21:17, 23:12; x 868-875) where the full-ring model needs ~1 s, so the character reached 38 up to ~3.8 s after
+# the model; plus REANCHOR_RUN_S and a second for the ~5 Hz minimap. The first device run measures the crossing
+
 TRUSTED, COASTING, LOST, NONE = "trusted", "coasting", "lost", "none"
 _TRACKING = "tracking"  # the internal state between an anchor and LOST (estimate() says TRUSTED or COASTING)
 
@@ -116,7 +148,7 @@ class Estimate:
     velocity: tuple  # u/s
     radius_u: float  # where the character can be: FIX_NOISE_U + the reach since the last believed fix
     age_s: float | None  # since the last new believed fix
-    why: str = ""  # LOST's reason: "stale", "frozen", "rejections", "elsewhere"
+    why: str = ""  # LOST's reason: "stale", "frozen", "rejections", "elsewhere", "stretch"
 
 
 @dataclass(frozen=True)
@@ -161,6 +193,70 @@ def _need_finite(*values):
         raise ValueError(f"non-finite input: {values}")
 
 
+class _Stretch:
+    """A named stretch's line and its dead reckoning: pieces (from t, speed u/s) in time order since it was named."""
+
+    def __init__(self, t, start, end, origin, speed):
+        self.start, self.length = start, _dist(start, end)
+        self.unit = ((end[0] - start[0]) / self.length, (end[1] - start[1]) / self.length)
+        self.origin, self.along0 = origin, self.along(origin)
+        self.pieces, self.run = [(t, speed)], []  # run: the re-anchor run (t, x, y)
+
+    def along(self, p) -> float:
+        return (p[0] - self.start[0]) * self.unit[0] + (p[1] - self.start[1]) * self.unit[1]
+
+    def move(self, t, speed, until=None):
+        """From ``t`` on the speed is ``speed`` (until ``until``, then 0); a queued stop after ``t`` is dropped."""
+        while len(self.pieces) > 1 and self.pieces[-1][0] > t:
+            self.pieces.pop()
+        self.pieces.append((t, speed))
+        if until is not None:
+            self.pieces.append((until, 0.0))
+
+    def _travel(self, t) -> tuple:
+        """(dead-reckoned distance at ``t`` before the end's cut, speed at ``t``)."""
+        done, speed = 0.0, 0.0
+        for i, (start, speed) in enumerate(self.pieces):
+            stop = self.pieces[i + 1][0] if i + 1 < len(self.pieces) else math.inf
+            done += speed * max(0.0, min(t, stop) - start)
+            if t < stop:
+                return done, speed
+        return done, speed
+
+    def off_line(self, here) -> bool:
+        """``here`` lies more than REANCHOR_SIDE_U beside the line through the run's last two positions."""
+        points = []
+        for _t, x, y in self.run:
+            if not points or points[-1] != (x, y):
+                points.append((x, y))
+        if len(points) < 2 or here == points[-1]:
+            return False
+        (x0, y0), (x1, y1) = points[-2], points[-1]
+        return abs((here[0] - x0) * (y1 - y0) - (here[1] - y0) * (x1 - x0)) / _dist((x0, y0), (x1, y1)) \
+            > REANCHOR_SIDE_U
+
+    def room(self) -> float:
+        return max(0.0, self.length - self.along0)
+
+    def position(self, t):
+        done, speed = self._travel(t)
+        d = min(done, self.room())
+        velocity = (0.0, 0.0) if done >= self.room() else (self.unit[0] * speed, self.unit[1] * speed)
+        return (self.origin[0] + d * self.unit[0], self.origin[1] + d * self.unit[1]), velocity
+
+    def reached(self):
+        """The time the dead reckoning reaches the end, or None (not yet by the pieces known)."""
+        done, need = 0.0, self.room()
+        if need <= 0.0:  # named at or past its end
+            return self.pieces[0][0]
+        for i, (start, speed) in enumerate(self.pieces):
+            stop = self.pieces[i + 1][0] if i + 1 < len(self.pieces) else math.inf
+            if speed > 0 and done + speed * (stop - start) >= need:
+                return start + (need - done) / speed
+            done += speed * (stop - start) if stop < math.inf else 0.0
+        return None
+
+
 class Tracker:
     """See the module docstring. Times must not go backwards (ValueError)."""
 
@@ -182,9 +278,10 @@ class Tracker:
         self._seen = None  # (t, x, y): the last believed fix as last seen (its own time or its latest repeat's)
         self._yaw = None  # (t, yaw)
         self._rejected = []  # the current run of rejected fixes
+        self._stretch = None  # the named stretch being crossed (_Stretch)
         self.state, self.why = NONE, ""
         self.counts = {"accepted": 0, "rejected": 0, "unread": 0, "candidates": 0, "candidates_refused": 0,
-                       "repeated": 0, "duplicate": 0, "invalid": 0}
+                       "repeated": 0, "duplicate": 0, "invalid": 0, "stretch": 0, "pending": 0, "reanchored": 0}
 
     # ---- inputs ----
     def _clock(self, t: float):
@@ -217,6 +314,8 @@ class Tracker:
         since = held[2] if held and held[0] == kind and held[1] == screen_angle else t
         self._push = (kind, screen_angle, since)
         self._set_speed(t, _SPEED[kind])
+        if self._stretch is not None:
+            self._stretch.move(t, STRETCH_SPEED_U_S[kind])
 
     def lift(self, t: float):
         """The finger lifts: the speed bound stays for the run-on (a float's landing), then the character stands.
@@ -228,6 +327,8 @@ class Tracker:
         kind = self._push[0]
         self._push, self._lift, self._held_since = None, (t, kind), None
         self._set_speed(t + _RUNON[kind], STAND_U_S, now=t)
+        if self._stretch is not None:
+            self._stretch.move(t, STRETCH_SPEED_U_S[kind], until=t + RUNON_CARRY_S[kind])
 
     def _set_speed(self, start: float, speed: float, now: float | None = None):
         """From ``start`` on the bound is ``speed``; a bound queued for after ``now`` (a run-on's end) is dropped.
@@ -251,8 +352,21 @@ class Tracker:
         self._seen = self._anchor
         self._rejected.clear()
         self._corridor, self._refined, self._candidate_run, self._repeats = None, None, 0, 0
-        self.state, self.why = _TRACKING, ""
+        self.state, self.why, self._stretch = _TRACKING, "", None
         self._prune()
+
+    def stretch(self, t: float, start, end):
+        """The caller names the stretch ``start`` -> ``end`` (map positions) being crossed from now (module docstring:
+        dead reckoning on it, re-anchoring after it)."""
+        _need_finite(t, *start, *end)
+        start, end = (float(start[0]), float(start[1])), (float(end[0]), float(end[1]))
+        if not 0.0 < _dist(start, end) <= STRETCH_MAX_U:
+            raise ValueError(f"a stretch of {_dist(start, end):.2f} u (at most {STRETCH_MAX_U})")
+        if self._stretch is not None or self.estimate(t).state not in (TRUSTED, COASTING):
+            raise ValueError("a stretch needs a tracking estimate and no other stretch open")
+        self._clock(t)
+        speed = STRETCH_SPEED_U_S[self._push[0]] if self._push is not None else 0.0
+        self._stretch = _Stretch(t, start, end, self.estimate(t).position, speed)
 
     # ---- the reach ----
     def _d(self, t: float) -> float:
@@ -320,6 +434,8 @@ class Tracker:
             self.anchor(obs.t, here)
             self.counts["accepted"] += 1
             return "accepted"
+        if self._stretch is not None:
+            return self._on_stretch(obs.t, here)
         last = self._fixes[-1]
         if here == last[1:]:
             return self._repeat(obs.t)
@@ -336,6 +452,28 @@ class Tracker:
         self._rejected.append(here)
         self._check_rejections()
         return "rejected"
+
+    def _on_stretch(self, t: float, here) -> str:
+        """A reading while a stretch is open: "stretch" (not past its end), "refused" (past it, failing I1),
+        "pending" (joins the re-anchor run) or "reanchored" (the run is complete: the anchor moves to it)."""
+        st = self._stretch
+        if st.along(here) < st.length:
+            self.counts["stretch"] += 1
+            return "stretch"
+        if not self._consistent(here, t):
+            self.counts["candidates_refused"] += 1
+            return "refused"
+        if st.off_line(here) or any(_dist(here, (x, y)) > self.reach(rt - FIX_LAG_S, t) + FIX_NOISE_U
+                                    for rt, x, y in st.run):
+            st.run = []
+        st.run.append((t, *here))
+        changes = sum(1 for a, b in zip(st.run, st.run[1:]) if a[1:] != b[1:])
+        if t - st.run[0][0] >= REANCHOR_RUN_S - _EPS and changes >= REANCHOR_CHANGES:
+            self.anchor(t, here)
+            self.counts["reanchored"] += 1
+            return "reanchored"
+        self.counts["pending"] += 1
+        return "pending"
 
     def _candidate(self, t: float, here) -> str:
         est = self.estimate(t)
@@ -375,9 +513,12 @@ class Tracker:
         self._prune()
 
     def _stale_why(self, t: float) -> str:
-        if self.state != _TRACKING or t - self._fixes[-1][0] < STALE_S - _EPS:
+        if self.state != _TRACKING:
             return ""
-        return "frozen" if self._repeats else "stale"
+        if t - self._fixes[-1][0] >= STALE_S - _EPS:
+            return "frozen" if self._repeats else "stale"
+        reached = self._stretch.reached() if self._stretch is not None else None
+        return "stretch" if reached is not None and t - reached >= REANCHOR_WITHIN_S - _EPS else ""
 
     def _check_stale(self, t: float):
         why = self._stale_why(t)
@@ -443,7 +584,7 @@ class Tracker:
         why = self.why if self.state == LOST else self._stale_why(t)
         if why:
             return Estimate(LOST, (lx, ly), (0.0, 0.0), radius, age, why)
-        (px, py), velocity = self._predicted(t)
+        (px, py), velocity = self._predicted(t) if self._stretch is None else self._stretch.position(t)
         room, off = self.reach(last_t, t), math.hypot(px - lx, py - ly)
         if off > room:  # I1: never past the reach since the last believed fix
             px, py = lx + (px - lx) * room / off, ly + (py - ly) * room / off
