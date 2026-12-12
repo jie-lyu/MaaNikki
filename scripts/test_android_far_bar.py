@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import os
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
+os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # Windows CI: no maa/bin (an imported test set it)
 
 from android import account, far_bar, move, teleport  # noqa: E402
 from android.minimap import Fix  # noqa: E402

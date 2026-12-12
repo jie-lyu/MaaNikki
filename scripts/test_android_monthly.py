@@ -5,6 +5,7 @@ import itertools
 import json
 from pathlib import Path
 import re
+import os
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
+os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # Windows CI: no maa/bin (an imported test set it)
 
 import numpy as np  # noqa: E402
 

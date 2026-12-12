@@ -372,6 +372,17 @@ class CpuInferenceTests(unittest.TestCase):
     def test_this_tree_passes(self):
         self.assertEqual(check_cpu_inference.problems(), [])
 
+    def test_the_shared_test_support_is_read_too(self):
+        # The framework children moved to scripts/android_test_support/ (refactor stage 1) stay under the rule.
+        with tempfile.TemporaryDirectory() as folder:
+            support = Path(folder) / "scripts" / "android_test_support"
+            support.mkdir(parents=True)
+            (support / "x_framework.py").write_text(self.CHILD_OK, encoding="utf-8")
+            self.assertEqual(check_cpu_inference.problems(Path(folder)), [])
+            (support / "x_framework.py").write_text(self.CHILD_OK.replace("resource.use_cpu()\n", ""),
+                                                   encoding="utf-8")
+            self.assertEqual(len(check_cpu_inference.problems(Path(folder))), 1)
+
     def test_a_child_that_asks_for_the_cpu_passes(self):
         self.assertEqual(self.problems(self.CHILD_OK), [])
 

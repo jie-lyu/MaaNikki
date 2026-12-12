@@ -14,8 +14,9 @@ Reads every ``agent/android/*.py`` and every import in it, function-local ones i
 
 A fourth rule has no baseline: no test file ``scripts/test_android_*.py`` imports another (``TEST_IMPORT``; shared
 fixtures live in ``scripts/android_test_support/``). It reads the files' imports at any depth and the source text in
-their strings (child scripts) for ``import test_android_x`` / ``from test_android_x import`` lines and
-``import_module``/``__import__`` of such a name.
+their strings (child scripts: parsed, or their import lines read when they do not parse), qualified and relative
+imports included, and the string arguments of ``import_module``/``__import__``. Not seen (deliberate): computed names,
+aliased loaders, exec of built text, loading a file by path.
 
 Today's instances (2026-12-12) stand in ``scripts/android/imports_baseline.txt``, which may only shrink: an instance
 not in the baseline fails, and a baseline entry no longer found fails until it is removed (``--update``). A module that
@@ -30,6 +31,7 @@ import ast
 from pathlib import Path
 import re
 import sys
+import textwrap
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = "android"
@@ -279,21 +281,40 @@ def dynamic_imports(source: str) -> bool:
 
 
 TEST_MODULE = re.compile(r"^test_android_\w+$")
-TEST_IMPORT_TEXT = re.compile(r"^\s*(?:from\s+(test_android_\w+)[\w.]*\s+import\b|import\s+(test_android_\w+))"
-                              r"|(?:import_module|__import__)\(\s*[\"'](test_android_\w+)", re.MULTILINE)
+TEST_IMPORT_TEXT = re.compile(r"^\s*(?:from\s+[\w.]*?(test_android_\w+)[\w.]*\s+import\b"
+                              r"|import\s+.*?\b(test_android_\w+))", re.MULTILINE)
+
+
+def _test_names(tree) -> set[str]:
+    """Every dotted part of a module an import names (absolute, qualified or relative, and the names imported from
+    it), and every dotted part of a string given to import_module/__import__ (positional or keyword)."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(part for alias in node.names for part in alias.name.split("."))
+        elif isinstance(node, ast.ImportFrom):
+            names.update((node.module or "").split("."))
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) in DYNAMIC_CALLS:
+            for arg in [*node.args, *(keyword.value for keyword in node.keywords)]:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    names.update(arg.value.split("."))
+    return names
 
 
 def test_import_problems(root: Path) -> list[str]:
-    """One line per test file importing another test file (statically, in a string's child script or by name)."""
+    """One line per test file importing another test file: in its code, or in a string holding code (a child script:
+    parsed when it parses, else its import lines read as text)."""
     found = []
     for path in sorted((root / "scripts").glob("test_android_*.py")):
-        source = path.read_text(encoding="utf-8")
-        names = {match for groups in TEST_IMPORT_TEXT.findall(source) for match in groups if match}
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import):
-                names.update(alias.name.split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                names.add(node.module.split(".")[0])
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = _test_names(tree)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and "test_android_" in node.value:
+                try:
+                    names |= _test_names(ast.parse(textwrap.dedent(node.value)))
+                except SyntaxError:
+                    names.update(match for groups in TEST_IMPORT_TEXT.findall(node.value) for match in groups if match)
         found.extend(f"TEST_IMPORT scripts/{path.name} imports {name}: move what it shares into "
                      f"scripts/android_test_support/" for name in sorted(names) if TEST_MODULE.match(name))
     return found

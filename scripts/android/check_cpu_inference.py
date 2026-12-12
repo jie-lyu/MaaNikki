@@ -159,6 +159,8 @@ def problems(root: Path = ROOT) -> list[str]:
     found = []
     for path in sorted((root / "scripts").glob("test_android_*.py")):
         found += test_file_problems(path)
+    for path in sorted((root / "scripts" / "android_test_support").glob("*.py")):  # the tests' shared children
+        found += test_file_problems(path)
     for path in sorted((root / "scripts" / "android").glob("*.py")):
         if path.name != Path(__file__).name:
             found += tool_problems(path)

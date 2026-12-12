@@ -245,22 +245,33 @@ class ImportsTest(unittest.TestCase):
     def test_a_test_file_importing_another_is_refused_without_a_baseline(self):
         scripts = self.root / "scripts"
         (scripts / "android_test_support").mkdir()
-        (scripts / "test_android_b.py").write_text("x = 1\n", encoding="utf-8")
-        clean = ("from android_test_support import teleport\nimport android_test_support.backend\n"
-                 "NAME = 'test_android_b.py'  # a file name, not an import\n")
+        b = "test_" + "android_b"  # built at run time: this file's own strings hold no such import
+        (scripts / f"{b}.py").write_text("x = 1\n", encoding="utf-8")
+        clean = (f"from android_test_support import teleport\nimport android_test_support.backend\n"
+                 f"NAME = '{b}.py'  # a file name, not an import\nTEXT = 'see {b} for the fixtures'\n")
         (scripts / "test_android_a.py").write_text(clean, encoding="utf-8")
         self.assertEqual(self.check(), (0, "imports OK (0 baselined instances)\n"))
-        cases = {"static": "import test_android_b as tb\n",
-                 "from": "from test_android_b import x\n",
-                 "function-local": "def f():\n    from test_android_b import x\n    return x\n",
-                 "child script": "CHILD = r\"\"\"\nimport os\nfrom test_android_b import x\n\"\"\"\n",
-                 "by name": "from importlib import import_module\nmodule = import_module('test_" + "android_b')\n"}
+        cases = {"static": f"import {b} as tb\n",
+                 "from": f"from {b} import x\n",
+                 "function-local": f"def f():\n    from {b} import x\n    return x\n",
+                 "qualified": f"from scripts import {b}\n",
+                 "qualified from": f"from scripts.{b} import x\n",
+                 "relative": f"from .{b} import x\n",
+                 "one of several": f"import os, {b}\n",
+                 "child script": f'CHILD = r"""\nimport os\nfrom {b} import x\n"""\n',
+                 "one-line child": f'CHILD = "from {b} import x"\n',
+                 "escaped child": f'CHILD = "import os\\nimport {b}"\n',
+                 "indented child": f'CHILD = """\n    import os, {b}\n"""\n',
+                 "unparsable child": f'CHILD = """\nfrom {b} import x\n)(\n"""\n',
+                 "by name": f"from importlib import import_module\nmodule = import_module('{b}')\n",
+                 "by keyword": f"from importlib import import_module\nmodule = import_module(name='{b}')\n",
+                 "dunder": f"module = __import__('{b}')\n"}
         for case, source in cases.items():
             with self.subTest(case=case):
                 (scripts / "test_android_a.py").write_text(clean + source, encoding="utf-8")
                 code, out = self.check("--update", "--allow-growth")
                 self.assertEqual(code, 1)
-                self.assertIn("TEST_IMPORT scripts/test_android_a.py imports test_android_b", out)
+                self.assertIn(f"TEST_IMPORT scripts/test_android_a.py imports {b}", out)
                 self.assertFalse(self.baseline.exists())
 
     def test_baseline_may_only_shrink(self):

@@ -15,6 +15,7 @@ import numpy as np  # noqa: E402
 from android import walk_hud  # noqa: E402
 from android_test_support import hud  # noqa: E402
 from android_test_support.overlay import overlay_task  # noqa: E402
+from android_test_support.test_files import test_methods  # noqa: E402
 from android_test_support.walk import Clock, World, walker  # noqa: E402
 
 
@@ -50,6 +51,35 @@ class WalkTests(unittest.TestCase):
 class OverlayTests(unittest.TestCase):
     def test_overlay_task_reads_the_overlay(self):
         self.assertEqual(overlay_task("MaaNikki_Android_Mailbox")["entry"], "MaaNikki_Android_Mailbox")
+
+
+class TestFilesTests(unittest.TestCase):
+    """test_methods: a test file's group tests as unittest would find them, from the source."""
+
+    def methods(self, source):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test_android_x.py"
+            path.write_text(source, encoding="utf-8")
+            return test_methods(path, "test_group_")
+
+    def test_testcase_classes_and_their_own_group_methods(self):
+        source = ("import unittest\n\n\nclass A(unittest.TestCase):\n    def test_group_a(self): pass\n"
+                  "    def test_other(self): pass\n\n\nclass B(A):\n    def test_group_b(self): pass\n\n\n"
+                  "class Helper:\n    def test_group_h(self): pass\n")
+        self.assertEqual(self.methods(source), ["test_group_a", "test_group_b"])
+
+    def test_a_shadowed_class_or_method_is_not_counted(self):
+        source = ("import unittest\n\n\nclass FrameworkTests(unittest.TestCase):\n    def test_group_a(self): pass\n"
+                  "    def test_group_b(self): pass\n    test_group_b = None\n\n\n"
+                  "class Other(unittest.TestCase):\n    def test_group_c(self): pass\n\n\n"
+                  "class FrameworkTests(unittest.TestCase):\n    def test_group_d(self): pass\n\n\nOther = None\n")
+        self.assertEqual(self.methods(source), ["test_group_d"])
+        # the three second framework files as they are have group tests
+        for x in ("daily", "monthly", "weekly"):
+            path = ROOT / "scripts" / f"test_android_{x}_framework_2.py"
+            with self.subTest(x):
+                self.assertTrue(test_methods(path, "test_group_"))
 
 
 if __name__ == "__main__":
