@@ -75,7 +75,8 @@ PENDING_BROKEN = ("巅峰赛的安卓领取记录（数据目录里的 config/an
 # The calendar card's 巅峰赛 row (2026-12-06 frame): the label 「巅峰赛」 at [890,334,71,28], its stars 「24/24」 at
 # [1064,337,88,28] on the same row. A stars row: N/24 (upstream parse_progress: total 24; OCR may attach the
 # decorative star, 「*21/24」), its box right of the label (x from STARS_X) and its middle within STARS_ROW_DY of the
-# label's. 「尚未解锁」 centred in the card with no 搭配赛 or 巅峰赛 row: locked (upstream read_progress).
+# label's. One value read in several rows is one reading (risk 720: 12-12 the row read 「*24/24」 in one ROW_RECT and
+# 「24/24」 in the other on every calendar frame after the first two); two different values refuse. 「尚未解锁」 centred in the card with no 搭配赛 or 巅峰赛 row: locked (upstream read_progress).
 SUMMIT_ROW_LABEL = "巅峰赛"
 STARS = re.compile(r"^[^\d]{0,2}(\d{1,2})[/／](\d{2})$")
 STARS_X, STARS_ROW_DY = 1000, 14
@@ -89,7 +90,7 @@ def _middle_y(box) -> float:
 
 def read_progress(screen, recognize):
     """The 奇想日历 frame's 巅峰赛 stars: ``(current, total)``, ``"locked"``, or None when not read on this frame (not
-    the calendar, the label or its stars not read, two stars rows, or a count above the total)."""
+    the calendar, the label or its stars not read, two different stars values, or a count above the total)."""
     if not pages.is_exactly(screen, CALENDAR):
         return None
     rows = realm.frame_rows(recognize)
@@ -105,14 +106,14 @@ def read_progress(screen, recognize):
     if len(labels) != 1:
         return None
     label = labels[0][1]
-    found = []
+    found = set()
     for text, box, _every in rows:
         match = STARS.match(text)
         if match and box[0] >= STARS_X and abs(_middle_y(box) - _middle_y(label)) <= STARS_ROW_DY:
-            found.append((int(match.group(1)), int(match.group(2))))
+            found.add((int(match.group(1)), int(match.group(2))))
     if len(found) != 1:
         return None
-    current, total = found[0]
+    current, total = found.pop()
     return (current, total) if 0 <= current <= total == 24 else None
 
 

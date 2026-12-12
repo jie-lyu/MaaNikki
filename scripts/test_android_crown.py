@@ -97,6 +97,14 @@ class ProgressTests(unittest.TestCase):
                 rows = [r if r[0] != "24/24" else (text, r[1]) for r in CAL_ROWS]
                 self.assertEqual(crown.read_progress(page("奇想日历"), recognizer(rows)), expected)
 
+    def test_one_value_read_twice_is_one_reading(self):
+        """Risk 720 (12-12, every calendar frame after the first two): the row read 「*24/24」 in one rect and
+        「24/24」 in the other is one reading; two different values on the row still refuse."""
+        self.assertEqual(crown.read_progress(page("奇想日历"), recognizer(
+            CAL_ROWS + [("*24/24", [1060, 337, 92, 29])])), (24, 24))
+        self.assertIsNone(crown.read_progress(page("奇想日历"), recognizer(
+            CAL_ROWS + [("*23/24", [1060, 337, 92, 29])])))
+
     def test_not_read_when_off_the_row_doubled_or_not_the_calendar(self):
         moved = [r if r[0] != "24/24" else (r[0], [1064, 300, 88, 28]) for r in CAL_ROWS]  # the 搭配赛 row's height
         cases = {
