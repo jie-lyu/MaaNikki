@@ -28,8 +28,8 @@ def defined_names() -> list:
 
 class CompatibilityTests(unittest.TestCase):
     def test_move_exports_every_name_as_the_same_object(self):
-        # Callers, tools and tests read these through move (move.PROMPT_COLUMN, from android.move import
-        # joystick_reach, patch.object(move, "joystick_reach") where move's Walker calls it, ...).
+        # Callers, tools and tests read these through move (move.PROMPT_COLUMN, move.controls_clear,
+        # from android.move import HUD_ICONS, _within, icon_reading in teleport, ...).
         names = defined_names()
         self.assertEqual(len(names), len(set(names)))
         self.assertGreaterEqual(len(names), 44)
