@@ -30,17 +30,18 @@ class CompatibilityTests(unittest.TestCase):
     def test_move_exports_every_name_as_the_same_object(self):
         # Callers, tools and tests read these through move (move.SCREEN_TEXT, from android.move import _glyph, ...).
         names = defined_names()
-        self.assertGreaterEqual(len(names), 52)
+        self.assertGreaterEqual(len(names), 60)
         for name in sorted(names):
             with self.subTest(name=name):
                 self.assertIs(getattr(move, name), getattr(walk_text, name))
 
     def test_hud_text_imports_nothing_of_the_agent(self):
-        # Recognition only: no walker state, no input, no frames, no clock; nothing from android (not move, no task).
+        # Recognition only: no walker state, no input, no frames, no clock; from android only the leaf hud_layout (not
+        # move, no task).
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-        self.assertEqual(imported, {"__future__", "re"})
+        self.assertEqual(imported, {"__future__", "re", "android.hud_layout"})
 
 
 if __name__ == "__main__":

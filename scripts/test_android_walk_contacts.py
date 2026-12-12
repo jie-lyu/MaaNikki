@@ -32,7 +32,7 @@ class CompatibilityTests(unittest.TestCase):
         # from android.move import HUD_ICONS, _within, icon_reading in teleport, ...).
         names = defined_names()
         self.assertEqual(len(names), len(set(names)))
-        self.assertGreaterEqual(len(names), 44)
+        self.assertGreaterEqual(len(names), 50)
         for name in sorted(names):
             with self.subTest(name=name):
                 self.assertIs(getattr(move, name), getattr(walk_contacts, name))

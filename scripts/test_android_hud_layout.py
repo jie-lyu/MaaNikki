@@ -12,7 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
-from android import account, actions, hud_layout, move  # noqa: E402
+from android import account, actions, hud_layout, move, walk_text  # noqa: E402
 
 PACKAGE = ROOT / "agent" / "android"
 FROM_ACTIONS = ("HUD_LABEL_ROW",)
@@ -34,15 +34,18 @@ def top_level_names(path) -> list:
 
 class CompatibilityTests(unittest.TestCase):
     def test_re_exports_are_the_same_objects(self):
-        # Every existing reference (actions.HUD_LABEL_ROW read by pages, account's UID readers, move's imports of
-        # them, teleport's function-local import of account.in_slot) must reach the one definition, not a copy.
+        # Every existing reference (actions.HUD_LABEL_ROW read by pages, account's UID readers, walk_text's label
+        # centres and UID form, move's UID slot, teleport's function-local import of account.in_slot) must reach the
+        # one definition, not a copy.
         for name in FROM_ACTIONS:
             self.assertIs(getattr(actions, name), getattr(hud_layout, name), name)
         for name in FROM_ACCOUNT:
             self.assertIs(getattr(account, name), getattr(hud_layout, name), name)
-        self.assertIs(move.HUD_LABEL_ROW, hud_layout.HUD_LABEL_ROW)
-        self.assertIs(move.UID_DIGITS, hud_layout.UID_DIGITS)
-        self.assertIs(move.UID_PREFIX, hud_layout.UID_PREFIX)
+        self.assertIs(walk_text.LABEL_CENTRES, hud_layout.HUD_LABEL_ROW)
+        self.assertIs(move.LABEL_CENTRES, hud_layout.HUD_LABEL_ROW)
+        self.assertIs(walk_text.UID_DIGITS, hud_layout.UID_DIGITS)
+        self.assertIs(walk_text.UID_PREFIX, hud_layout.UID_PREFIX)
+        self.assertTrue(move.UID_FORM.pattern.startswith(hud_layout.UID_PREFIX))
         self.assertIs(move.in_uid_slot, hud_layout.in_slot)
 
     def test_defined_once(self):

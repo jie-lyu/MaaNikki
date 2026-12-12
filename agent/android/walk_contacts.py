@@ -4,16 +4,17 @@ The interaction-prompt column (where the prompt row lies, its icon and gold line
 controls' discs and the clearance around them (clear_of, controls_clear, the joystick's travel), and the HUD's own
 readings that a contact may lie on (the control icons' noise, a piece of the UID line). Recognition and geometry only:
 no walker state, no input, no clock; imports only the leaf modules screen_size and walk_text, never move or a task.
-android.move re-exports every name (the same objects); the decision over a frame's fragments (fragments_clear,
-contacts_clear, with the 心誓 bar's slot from move's HUD_SLOTS) and the joystick's reach per direction
-(joystick_reach, which keeps clear of android.minimap's disc) stay in move."""
+Also the decision over a frame's fragments (fragments_clear, contacts_clear) with the permanent text's fixed slots
+(HUD_SLOTS, BLOCK_PX; the block-layout rule that uses them stays in move). android.move re-exports every name (the
+same objects); the joystick's reach per direction (joystick_reach, which keeps clear of android.minimap's disc)
+stays in move."""
 from __future__ import annotations
 
 import math
 import re
 
 from android.screen_size import DEFAULT_LAYOUT
-from android.walk_text import _cjk
+from android.walk_text import LABEL_CENTRES, LABEL_HALF_CHAR_PX, _cjk
 
 
 # ---- the interaction-prompt column ----
@@ -277,3 +278,50 @@ def prompt_verdict(column, frame):
     extent = (min(icon[0], line[0], x), min(icon[1], line[1], y), max(x + w, line[0] + line[2]),
               max(icon[1] + icon[3], y + h))
     return "", (extent,)
+
+
+def in_hearts_slot(extent) -> bool:
+    """A dropped piece of the 心誓 bar: in its fixed slot (HUD_SLOTS' hearts row, centre within BLOCK_PX of it); on
+    the saved frames OCR drops 3, 33, 333 and ×1 there, next to the bell's clearance."""
+    _region, x0, x1, cy, _ping = next(slot for slot in HUD_SLOTS if slot[0] == "hearts")
+    return x0 <= extent[0] and extent[2] <= x1 and abs((extent[1] + extent[3]) / 2 - cy) <= BLOCK_PX
+
+
+def fragments_clear(fragments, controls) -> bool:
+    """Whether no dropped text group (Observation.fragments: (extent, text)) lies within CONTROL_CLEAR_PX of a
+    control in ``controls`` ((centre, radius)), except the 心誓 bar's own pieces (in_hearts_slot) and the HUD icons'
+    own readings (icon_reading) and a piece of the UID line wholly inside its box (uid_line_piece, risk 550)."""
+    for extent, text in fragments:
+        if in_hearts_slot(extent) or icon_reading(extent, text) or uid_line_piece(extent, text):  # risk 550
+            continue
+        if not all(clear_of(extent, centre, radius) for centre, radius in controls):
+            return False
+    return True
+
+
+def contacts_clear(obs, *, jump=False, bell=None, layout=DEFAULT_LAYOUT) -> bool:
+    """Whether nothing on ``obs`` lies on or next to a control the gesture touches (controls_clear): no interaction
+    prompt (Observation.prompts), and no text the noise filters dropped (Observation.fragments: single characters
+    and low-score rows, adjacent ones judged together; route review round 3, finding 2: 「确」「认」 over the jump
+    button were dropped one by one) beyond the HUD's own readings there (fragments_clear)."""
+    controls = [(layout.joystick, joystick_travel_px(layout))]
+    if jump:
+        controls.append((layout.jump, JUMP_RADIUS_PX))
+    if bell is not None:
+        controls.append((tuple(bell), BELL_RADIUS_PX))
+    return all(controls_clear(extent, jump=jump, bell=bell, layout=layout)
+               for extent in (*obs.prompts, *getattr(obs, "world_labels", ()))) \
+        and fragments_clear(getattr(obs, "fragments", ()), controls)
+
+
+# The permanent-HUD block tolerance: see android.move's block-layout comment above PING_FORM.
+BLOCK_PX = 12
+
+
+def _slots():
+    labels = tuple(("labels", x - len(label) * LABEL_HALF_CHAR_PX - BLOCK_PX, x + len(label) * LABEL_HALF_CHAR_PX
+                    + BLOCK_PX, 73.5, False) for label, x in LABEL_CENTRES)
+    return labels + (("hearts", 500, 735, 679.0, False), ("uid", 0, 92, 708.0, False))
+
+
+HUD_SLOTS = _slots()  # (region, x0, x1, cy, False): where the permanent text always is on the saved frames

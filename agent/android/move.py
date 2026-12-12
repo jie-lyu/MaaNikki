@@ -73,7 +73,7 @@ import re
 import time
 
 from android.actions import UNRECOGNISED
-from android.hud_layout import HUD_LABEL_ROW, UID_DIGITS, UID_PREFIX, in_slot as in_uid_slot
+from android.hud_layout import in_slot as in_uid_slot
 from android import FRAME_SIZE
 from android.gesture import (BELL_PRESS_MAX_S, DEFAULT_LAYOUT, FLOAT_AT_S, FLOAT_MAX_S, FLOAT_PRESSES, GESTURE_MAX_S,
                              JUMP_TAP_S, DecisionExpired, GestureMistimed)
@@ -82,21 +82,24 @@ from android.walk_routes import (ARRIVAL_U, EDGE_HOPS, GROUND_FLOATS, GROUND_SHO
                                  SHORT_GROUND_MIN_U, TAKEOFF_OVERRIDES, WATER_FLOATS, Goal, float_jumps,
                                  route_goals)  # compatibility exports (stage 2): the same objects
 from android.walk_text import (  # noqa: F401 (re-exported: callers and tests read these through move)
-    AMBIENT_SPEAKERS, ASCII_SCORE, BAR_DISTANCE_FORM, BAR_DISTANCE_RIGHT_MAX, BAR_DISTANCE_X0, BAR_LINE_GAP, BAR_LINE_H,
-    BAR_NAME_X0, BAR_NAME_Y0, BAR_WRAP_RIGHT, BAR_WRAP_X0, CAP_FORM, CAP_RIGHT, COUNT_CHANGE_FORM, COUNT_CHANGE_H,
-    COUNT_CHANGE_RIGHT, HUD_REGIONS, LABEL_ZONE, LINE_GAP_PX, LINE_MAX_CHARS, LINE_MERGE_PX, LINE_Y, NAME_ONLY_X0,
-    NARRATION_DENY, OVERLAY_GLYPHS, PICKUP_COLUMN_PX, PICKUP_FORM, PICKUP_LEFT, PICKUP_MAX, PICKUP_NAME,
-    PICKUP_PITCH_PX, PICKUP_SLOTS_Y, PICKUP_SLOT_PX, PICKUP_ZONE, SCREEN_TEXT, SUBTITLE_BAND, TEXT_SCORE, TRACKER_AREA,
-    TRACKER_DISTANCE, WORLD_LABEL, WORLD_LABELS_MAX, WORLD_LABEL_MAX, WORLD_LABEL_READINGS, _alnum, _cjk, _glyph,
-    _stack_slot, counts_as_text, merge_fragments, pickup_notice, tracker_name, world_label)
+    AMBIENT_SPEAKERS, ASCII_SCORE, BAR_DISTANCE_FORM, BAR_DISTANCE_RIGHT_MAX, BAR_DISTANCE_X0, BAR_LINE_GAP,
+    BAR_LINE_H, BAR_NAME_X0, BAR_NAME_Y0, BAR_WRAP_RIGHT, BAR_WRAP_X0, CAP_FORM, CAP_RIGHT, COUNT_CHANGE_FORM,
+    COUNT_CHANGE_H, COUNT_CHANGE_RIGHT, HEARTS_FORM, HUD_REGIONS, LABEL_CENTRES, LABEL_EDGE_PX, LABEL_HALF_CHAR_PX,
+    LABEL_ZONE, LINE_GAP_PX, LINE_MAX_CHARS, LINE_MERGE_PX, LINE_Y, MIN_LABELS, NAME_ONLY_X0, NARRATION_DENY,
+    OVERLAY_GLYPHS, PICKUP_COLUMN_PX, PICKUP_FORM, PICKUP_LEFT, PICKUP_MAX, PICKUP_NAME, PICKUP_PITCH_PX,
+    PICKUP_SLOTS_Y, PICKUP_SLOT_PX, PICKUP_ZONE, SCREEN_TEXT, SUBTITLE_BAND, TEXT_SCORE, TRACKER_AREA,
+    TRACKER_DISTANCE, TRACKER_DISTANCE_FORM, UID_FORM, WORLD_LABEL, WORLD_LABELS_MAX, WORLD_LABEL_MAX,
+    WORLD_LABEL_READINGS, _alnum, _cjk, _glyph, _stack_slot, counts_as_text, label_span, merge_fragments,
+    pickup_notice, tracker_name, world_label)
 from android.walk_contacts import (  # noqa: F401 (re-exported: callers and tests read these through move)
-    BELL_RADIUS_PX, CONTROL_CLEAR_PX, HUD_ICONS, ICON_LATIN, ICON_LATIN_ONLY, ICON_NOISE_MAX_CJK, JOYSTICK_REACH,
-    JUMP_RADIUS_PX, PROMPT_COLUMN, PROMPT_ICON_AREA, PROMPT_ICON_FILL, PROMPT_ICON_H, PROMPT_ICON_PIXELS,
-    PROMPT_ICON_SOLIDITY, PROMPT_ICON_VERTICES, PROMPT_ICON_W, PROMPT_ICON_X0, PROMPT_ICON_Y0, PROMPT_LINE_CONTRAST,
-    PROMPT_LINE_GAP, PROMPT_LINE_MAX_ROWS, PROMPT_LINE_RED, PROMPT_LINE_ROWS, PROMPT_LINE_SPAN, PROMPT_LINE_WARMTH,
-    PROMPT_LINE_X, PROMPT_TEXT_CY, PROMPT_TEXT_X0_MAX, UID_LINE_BOX, UID_LINE_CHARS, UID_LINE_STRAYS, _hexagon,
-    _rect_disk_distance, _usable, _within, clear_of, controls_clear, icon_reading, joystick_travel_px, line_thin,
-    prompt_icon, prompt_line, prompt_verdict, uid_line_piece)
+    BELL_RADIUS_PX, BLOCK_PX, CONTROL_CLEAR_PX, HUD_ICONS, HUD_SLOTS, ICON_LATIN, ICON_LATIN_ONLY, ICON_NOISE_MAX_CJK,
+    JOYSTICK_REACH, JUMP_RADIUS_PX, PROMPT_COLUMN, PROMPT_ICON_AREA, PROMPT_ICON_FILL, PROMPT_ICON_H,
+    PROMPT_ICON_PIXELS, PROMPT_ICON_SOLIDITY, PROMPT_ICON_VERTICES, PROMPT_ICON_W, PROMPT_ICON_X0, PROMPT_ICON_Y0,
+    PROMPT_LINE_CONTRAST, PROMPT_LINE_GAP, PROMPT_LINE_MAX_ROWS, PROMPT_LINE_RED, PROMPT_LINE_ROWS, PROMPT_LINE_SPAN,
+    PROMPT_LINE_WARMTH, PROMPT_LINE_X, PROMPT_TEXT_CY, PROMPT_TEXT_X0_MAX, UID_LINE_BOX, UID_LINE_CHARS,
+    UID_LINE_STRAYS, _hexagon, _rect_disk_distance, _slots, _usable, _within, clear_of, contacts_clear, controls_clear,
+    fragments_clear, icon_reading, in_hearts_slot, joystick_travel_px, line_thin, prompt_icon, prompt_line,
+    prompt_verdict, uid_line_piece)
 
 # ---- the measured model ----
 # Displacement at full deflection (m2-fb10, m2-rl10b): 0.5 s -> ~1.2 u, 1.0 s -> 4.2-4.8 u, 1.5 s -> 6.6-7.9 u. A
@@ -2109,40 +2112,6 @@ TRANSIENT_STOPS = {
 # ---- what may move: the screen classes ----
 
 
-# The label row's labels and their x centres on the 1280x720 frame: android.actions.HUD_LABEL_ROW, the one place
-# the HUD label set is kept (account-specific; extend it there).
-LABEL_CENTRES = HUD_LABEL_ROW
-LABEL_HALF_CHAR_PX = 9  # half a label character's width: a run spans its labels' centres +- this x their length
-LABEL_EDGE_PX = 40  # box edges vs. that span (saved rows: within -33..+30 px)
-MIN_LABELS = 7  # labels the full-frame pass must read in place (saved frames: 7-9 of 9, 466 of 492 all 9)
-
-
-def label_span(text: str, box):
-    """``(i, j)``: the indices into LABEL_CENTRES of the first and last label when ``text`` is exactly a contiguous
-    run of the fixed labels (spaces aside) whose box lies where those labels are; None otherwise."""
-    row = re.sub(r"\s", "", text)
-    for i in range(len(LABEL_CENTRES)):
-        for j in range(i, len(LABEL_CENTRES)):
-            if "".join(label for label, _x in LABEL_CENTRES[i:j + 1]) == row:
-                first, last = LABEL_CENTRES[i], LABEL_CENTRES[j]
-                lo, hi = first[1] - len(first[0]) * LABEL_HALF_CHAR_PX, last[1] + len(last[0]) * LABEL_HALF_CHAR_PX
-                if abs(box[0] - lo) <= LABEL_EDGE_PX and abs(box[0] + box[2] - hi) <= LABEL_EDGE_PX:
-                    return i, j
-    return None
-
-
-# The other HUD text regions' exact observed forms (every form read there on the saved frames, threshold 0.5):
-# 心誓5 / 心誓5×1 and its hearts (❤ ♡ や ゃ ～, or 3s with an occasional 0 or 8: 33333×1, 心誓530333, 38333);
-# the UID by its shape, for any account (android.account.UID_PREFIX: 「UID 」, 「UID-」, misread 「LID」 or 「D」,
-# then its digits, also cut short to as few as 3: the walker only judges the layout here, while the account reader
-# needs all UID_DIGITS), accepted only in the left-anchored UID slot (android.account.in_slot) and only once
-# (account review round 2, finding 7: another UID-shaped block in the corner is foreign text, Rows.foreign_uid), and
-# the ping (46ms, 46m, 45mm: PING_FORM, accepted only at PING_PLACE).
-HEARTS_FORM = re.compile(r"(?:心?誓5?)?[308❤♡やゃ～]*(?:[×x]1?)?")
-UID_FORM = re.compile(rf"{UID_PREFIX}\d{{3,{UID_DIGITS[1]}}}")
-TRACKER_DISTANCE_FORM = re.compile(r"◆?\d{1,5}米?")  # 1049米, ◆1048米, 1046 (without 米)
-
-
 # Move review round 1, item 1 (text in the tracker region that is no quest name stops) is narrowed deliberately, and
 # only here (the fourth and final form, orchestrator 2026-12-05 21:45; it replaces the 「前往」-only exception): the
 # name of a quest bar recognised by its own structure exactly as fitted (quest_bar: the name line or lines at the
@@ -2209,25 +2178,6 @@ def joystick_reach(angle_deg, layout=DEFAULT_LAYOUT) -> float:
 def near_pass(goal, left, *, last) -> bool:
     """A stalled step ``left`` u from ``goal`` passes it (NEAR_PASS_U): a plain intermediate point only."""
     return not last and not goal.action and not goal.jump and left <= goal.radius + NEAR_PASS_U
-
-
-def in_hearts_slot(extent) -> bool:
-    """A dropped piece of the 心誓 bar: in its fixed slot (HUD_SLOTS' hearts row, centre within BLOCK_PX of it); on
-    the saved frames OCR drops 3, 33, 333 and ×1 there, next to the bell's clearance."""
-    _region, x0, x1, cy, _ping = next(slot for slot in HUD_SLOTS if slot[0] == "hearts")
-    return x0 <= extent[0] and extent[2] <= x1 and abs((extent[1] + extent[3]) / 2 - cy) <= BLOCK_PX
-
-
-def fragments_clear(fragments, controls) -> bool:
-    """Whether no dropped text group (Observation.fragments: (extent, text)) lies within CONTROL_CLEAR_PX of a
-    control in ``controls`` ((centre, radius)), except the 心誓 bar's own pieces (in_hearts_slot) and the HUD icons'
-    own readings (icon_reading) and a piece of the UID line wholly inside its box (uid_line_piece, risk 550)."""
-    for extent, text in fragments:
-        if in_hearts_slot(extent) or icon_reading(extent, text) or uid_line_piece(extent, text):  # risk 550
-            continue
-        if not all(clear_of(extent, centre, radius) for centre, radius in controls):
-            return False
-    return True
 
 
 # The green item button's two charge pips just above it (game 3.0, on every saved frame since 12-07), inside the jump
@@ -2336,21 +2286,6 @@ def pips_only(obs) -> bool:
     return contacts_clear(replace(obs, fragments=tuple(row for row in fragments if row not in pips)), jump=True)
 
 
-def contacts_clear(obs, *, jump=False, bell=None, layout=DEFAULT_LAYOUT) -> bool:
-    """Whether nothing on ``obs`` lies on or next to a control the gesture touches (controls_clear): no interaction
-    prompt (Observation.prompts), and no text the noise filters dropped (Observation.fragments: single characters
-    and low-score rows, adjacent ones judged together; route review round 3, finding 2: 「确」「认」 over the jump
-    button were dropped one by one) beyond the HUD's own readings there (fragments_clear)."""
-    controls = [(layout.joystick, joystick_travel_px(layout))]
-    if jump:
-        controls.append((layout.jump, JUMP_RADIUS_PX))
-    if bell is not None:
-        controls.append((tuple(bell), BELL_RADIUS_PX))
-    return all(controls_clear(extent, jump=jump, bell=bell, layout=layout)
-               for extent in (*obs.prompts, *getattr(obs, "world_labels", ()))) \
-        and fragments_clear(getattr(obs, "fragments", ()), controls)
-
-
 @dataclass(frozen=True)
 class Verdict:
     kind: str  # "hud", "hud_prompt", "narration", "misread" (only a permanent-HUD block's text differs: see Walker)
@@ -2392,7 +2327,6 @@ def _inside(box, region) -> bool:
 # incompletely (a label, the 心誓 bar's ×1, the ping missing), and on the saved sequences (397 frames after their
 # run's first clean one) the first frame's blocks alone stopped 23 clean frames, with the label and 心誓 slots 10
 # (all pings read as 47m or 45mm), with the observed ping forms too 0.
-BLOCK_PX = 12
 PING_FORM = re.compile(r"\d{1,4}m{1,2}s?")
 PING_PLACE = (110, 192, 700, 716)  # its box's left edge >= 110, right edge <= 192, centre y 700-716 (saved: 118-184)
 BLOCK_REGIONS = ("labels", "hearts", "uid")  # the regions whose block layout a misread frame must keep
@@ -2919,15 +2853,6 @@ def name_only_tracker(rows, frame) -> bool:
         return False
     edges = edge_fraction(frame, area)
     return edges is not None and edges <= DISTANCE_EDGE_MAX
-
-
-def _slots():
-    labels = tuple(("labels", x - len(label) * LABEL_HALF_CHAR_PX - BLOCK_PX, x + len(label) * LABEL_HALF_CHAR_PX
-                    + BLOCK_PX, 73.5, False) for label, x in LABEL_CENTRES)
-    return labels + (("hearts", 500, 735, 679.0, False), ("uid", 0, 92, 708.0, False))
-
-
-HUD_SLOTS = _slots()  # (region, x0, x1, cy, False): where the permanent text always is on the saved frames
 
 
 # ---- the walk's screen rules, shared with every touch decided on the open world (android.teleport) ----

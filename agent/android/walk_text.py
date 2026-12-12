@@ -1,11 +1,14 @@
 """The walker's HUD text (moved from android.move verbatim): the full-frame OCR node and its score floors, what counts
 as text, the quest tracker's name and the quest bar's geometry, the HUD's own text regions, ambient narration, world
 labels and pickup notices, and how adjacent OCR fragments are grouped. Recognition only: no walker state, nothing that
-sends input, no import from android (android.move re-exports every name it or its callers read)."""
+sends input; from android it imports only the leaf hud_layout (the label row, the UID text's form) (android.move
+re-exports every name it or its callers read)."""
 
 from __future__ import annotations
 
 import re
+
+from android.hud_layout import HUD_LABEL_ROW, UID_DIGITS, UID_PREFIX
 
 
 SCREEN_TEXT = "MaaNikki_Android_ScreenText"  # full-frame OCR (android_move.json)
@@ -184,3 +187,37 @@ def merge_fragments(rows) -> tuple:
         else:
             merged.append((extent, text))
     return tuple(merged)
+
+
+# The label row's labels and their x centres on the 1280x720 frame: android.actions.HUD_LABEL_ROW, the one place
+# the HUD label set is kept (account-specific; extend it there).
+LABEL_CENTRES = HUD_LABEL_ROW
+LABEL_HALF_CHAR_PX = 9  # half a label character's width: a run spans its labels' centres +- this x their length
+LABEL_EDGE_PX = 40  # box edges vs. that span (saved rows: within -33..+30 px)
+MIN_LABELS = 7  # labels the full-frame pass must read in place (saved frames: 7-9 of 9, 466 of 492 all 9)
+
+
+def label_span(text: str, box):
+    """``(i, j)``: the indices into LABEL_CENTRES of the first and last label when ``text`` is exactly a contiguous
+    run of the fixed labels (spaces aside) whose box lies where those labels are; None otherwise."""
+    row = re.sub(r"\s", "", text)
+    for i in range(len(LABEL_CENTRES)):
+        for j in range(i, len(LABEL_CENTRES)):
+            if "".join(label for label, _x in LABEL_CENTRES[i:j + 1]) == row:
+                first, last = LABEL_CENTRES[i], LABEL_CENTRES[j]
+                lo, hi = first[1] - len(first[0]) * LABEL_HALF_CHAR_PX, last[1] + len(last[0]) * LABEL_HALF_CHAR_PX
+                if abs(box[0] - lo) <= LABEL_EDGE_PX and abs(box[0] + box[2] - hi) <= LABEL_EDGE_PX:
+                    return i, j
+    return None
+
+
+# The other HUD text regions' exact observed forms (every form read there on the saved frames, threshold 0.5):
+# 心誓5 / 心誓5×1 and its hearts (❤ ♡ や ゃ ～, or 3s with an occasional 0 or 8: 33333×1, 心誓530333, 38333);
+# the UID by its shape, for any account (android.account.UID_PREFIX: 「UID 」, 「UID-」, misread 「LID」 or 「D」,
+# then its digits, also cut short to as few as 3: the walker only judges the layout here, while the account reader
+# needs all UID_DIGITS), accepted only in the left-anchored UID slot (android.account.in_slot) and only once
+# (account review round 2, finding 7: another UID-shaped block in the corner is foreign text, Rows.foreign_uid), and
+# the ping (46ms, 46m, 45mm: PING_FORM, accepted only at PING_PLACE).
+HEARTS_FORM = re.compile(r"(?:心?誓5?)?[308❤♡やゃ～]*(?:[×x]1?)?")
+UID_FORM = re.compile(rf"{UID_PREFIX}\d{{3,{UID_DIGITS[1]}}}")
+TRACKER_DISTANCE_FORM = re.compile(r"◆?\d{1,5}米?")  # 1049米, ◆1048米, 1046 (without 米)
