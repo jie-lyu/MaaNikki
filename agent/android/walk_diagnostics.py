@@ -1,4 +1,4 @@
-"""The dev walks' step records: DiagnosticIo, a move.RuntimeIo that keeps every step's record (and its frame, both
+"""The walks' step records: DiagnosticIo, a move.RuntimeIo that keeps every step's record (and its frame, both
 UIDs masked) in one folder under the data root's logs/android/. Used by the route walks (crystal_route.Run.walk,
 crystal_tree, crystal_walk) and the walk probe's own io classes (walk_probe); it sends nothing itself."""
 from __future__ import annotations
