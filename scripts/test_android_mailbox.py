@@ -20,6 +20,7 @@ import numpy as np  # noqa: E402
 
 from android import actions, mailbox, pages  # noqa: E402
 from android.actions import Screen  # noqa: E402
+from android_test_support.overlay import overlay_task  # noqa: E402
 
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 
@@ -55,13 +56,6 @@ EXPOSED = {actions.DUCK_EXPOSED: hit([30, 18, 54, 54]), actions.HUD_DUCK_LIT: hi
 
 def page(title):
     return Screen("page", {"back": [37, 22, 40, 40]}, title=title)
-
-
-def overlay_task(entry):
-    """The Android task ``entry`` of build/android/interface-overlay.json: the old task list (agent/host/android/
-    tasks.json, gone with the port) became these preview tasks, its notes their descriptions (step P3)."""
-    data = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
-    return next(task for task in data["task"] if task["entry"] == entry)
 
 
 class Rt:

@@ -34,6 +34,7 @@ import numpy as np  # noqa: E402
 from android import account, actions, crystal_route, move, pages, teleport, teleport_look, walk_hud  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android.teleport import Card, Pose, Stop  # noqa: E402
+from android_test_support import hud  # noqa: E402
 
 FIXTURES = ROOT / "scripts/fixtures/android"
 MAIN = {"name": "星梦群屿·主岛", "province": "星海", "region": "星海", "x": 1433.676, "y": 997.388}
@@ -714,15 +715,8 @@ class HudIo:
 READER = SimpleNamespace(present=lambda frame: True)
 
 
-_missing = walk_hud.missing
-
-
-def _fake_missing(frame, **options):
-    """The fake frames carry no pixels: the HUD's pixel check passes on them (real images go through walk_hud)."""
-    return _missing(frame, **options) if hasattr(frame, "shape") else tuple(getattr(frame, "hidden", ()))
-
-
-walk_hud.missing = _fake_missing
+def setUpModule():
+    hud.pixel_free_frames()  # the fake frames carry no pixels: the HUD's pixel check passes on them
 
 
 def scripted_rt(game):

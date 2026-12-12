@@ -23,6 +23,7 @@ import numpy as np  # noqa: E402
 
 from android import actions, mailbox, pages, shop, touch_point  # noqa: E402
 from android.actions import Screen  # noqa: E402
+from android_test_support.overlay import overlay_task  # noqa: E402
 
 BACKGROUND = (193, 226, 238)  # BGR of the empty gift list (saved frames)
 GOLD = (70, 150, 200)
@@ -106,13 +107,6 @@ def list_frame(offset, *, selected=True):
         x, y, w, h = TAB_BOX
         frame[y:y + h, x:x + w] = GOLD
     return frame
-
-
-def overlay_task(entry):
-    """The Android task ``entry`` of build/android/interface-overlay.json: the old task list (agent/host/android/
-    tasks.json, gone with the port) became these preview tasks, its notes their descriptions (step P3)."""
-    data = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
-    return next(task for task in data["task"] if task["entry"] == entry)
 
 
 class Game:

@@ -26,6 +26,7 @@ import numpy as np  # noqa: E402
 
 from android import account, actions, pages, redeem  # noqa: E402
 from android.actions import Screen  # noqa: E402
+from android_test_support.overlay import overlay_task  # noqa: E402
 
 # Where the saved frames show things (1280x720).
 BACK = [37, 22, 40, 40]
@@ -73,13 +74,6 @@ MISS = result([])
 QUIT = (Screen("quit_dialog", {"cancel": [494, 480, 20, 20]}), np.full((720, 1280, 3), 7, np.uint8),
         lambda node, override=None: result([row("退出游戏", [560, 200, 160, 40])])
         if node in (actions.QUIT_TITLE, actions.QUIT_CANCEL) else MISS)
-
-
-def overlay_task(entry):
-    """The Android task ``entry`` of build/android/interface-overlay.json: the old task list (agent/host/android/
-    tasks.json, gone with the port) became these preview tasks, its notes their descriptions (step P3)."""
-    data = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
-    return next(task for task in data["task"] if task["entry"] == entry)
 
 
 class Game:

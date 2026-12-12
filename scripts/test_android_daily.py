@@ -20,6 +20,7 @@ import numpy as np  # noqa: E402
 
 from android import actions, daily, pages  # noqa: E402
 from android.actions import Screen  # noqa: E402
+from android_test_support.overlay import overlay_task  # noqa: E402
 
 FIXTURES = ROOT / "scripts/fixtures/android"
 # Composing a 1280x720 frame from UID-free crops of the device frames, each put back where it was cut. Shared with the
@@ -232,13 +233,6 @@ BLANK = (UNKNOWN, np.zeros((720, 1280, 3), np.uint8), lambda node, override=None
 # 每日灵感 fading in (game 3.0, session 2: ~0.6 s after the card tap): its back arrow matched but dimmed, nothing else.
 FADING = (Screen("unknown", reason="返回箭头被压暗了"), np.zeros((720, 1280, 3), np.uint8),
           lambda node, override=None: hit(BACK) if node == actions.BACK_ARROW else MISS)
-
-
-def overlay_task(entry):
-    """The Android task ``entry`` of build/android/interface-overlay.json: the old task list (agent/host/android/
-    tasks.json, gone with the port) became these preview tasks, its notes their descriptions (step P3)."""
-    data = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
-    return next(task for task in data["task"] if task["entry"] == entry)
 
 
 class Game:

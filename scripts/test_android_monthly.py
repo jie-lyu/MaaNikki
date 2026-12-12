@@ -19,6 +19,7 @@ import numpy as np  # noqa: E402
 
 from android import actions, monthly, pages  # noqa: E402
 from android.actions import Screen  # noqa: E402
+from android_test_support.overlay import overlay_task  # noqa: E402
 
 GOLD, GREY, BLUE = (70, 150, 200), (150, 152, 155), (220, 60, 20)  # BGR: gold in both HSV ranges; grey; blue
 
@@ -76,13 +77,6 @@ REWARD_LAYER = other(Screen("unknown", reason="认不出当前画面"), _layer_n
 # The layer's texts over another page (no 奇迹之旅 landmark beneath): not the layer this task may tap.
 LAYER_ELSEWHERE = other(Screen("unknown", reason="认不出当前画面"),
                         {k: v for k, v in _layer_nodes.items() if k not in monthly.LAYER_OVER_MONTHLY})
-
-
-def overlay_task(entry):
-    """The Android task ``entry`` of build/android/interface-overlay.json: the old task list (agent/host/android/
-    tasks.json, gone with the port) became these preview tasks, its notes their descriptions (step P3)."""
-    data = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
-    return next(task for task in data["task"] if task["entry"] == entry)
 
 
 class Game:

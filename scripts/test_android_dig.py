@@ -23,6 +23,7 @@ import numpy as np  # noqa: E402
 
 from android import account, actions, dig, pages  # noqa: E402
 from android.actions import Screen  # noqa: E402
+from android_test_support.overlay import overlay_task  # noqa: E402
 
 # Where the saved frames show things (1280x720).
 BACK = [37, 22, 40, 40]
@@ -64,13 +65,6 @@ def result(rows):
 
 
 MISS = result([])
-
-
-def overlay_task(entry):
-    """The Android task ``entry`` of build/android/interface-overlay.json: the old task list (agent/host/android/
-    tasks.json, gone with the port) became these preview tasks, its notes their descriptions (step P3)."""
-    data = json.loads((ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8"))
-    return next(task for task in data["task"] if task["entry"] == entry)
 
 
 class Game:

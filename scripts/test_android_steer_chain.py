@@ -20,13 +20,19 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from android import move  # noqa: E402
 from android.move import DecisionExpired  # noqa: E402
 from android.move import Goal  # noqa: E402
-import test_android_move as tm  # noqa: E402
+from android_test_support import hud  # noqa: E402
+from android_test_support import walk as sim  # noqa: E402
+
+
+def setUpModule():
+    hud.pixel_free_frames()
+
 
 RUNON_U = 1.2
 LAG_SPAN_U = 6.0  # with World(lag=0.3): 1.8 u short on the first frame after the lift
 
 
-class SteerIo(tm.FakeIo):
+class SteerIo(sim.FakeIo):
     """FakeIo with the dev chain's ``steer``: each call is one steered push (or ``results``' next entry: None = the
     channel not ready, an exception raised before anything is sent, a dict merged into the push's report)."""
 
@@ -81,9 +87,9 @@ class SteerIo(tm.FakeIo):
 
 
 def walker(world, results=None, jump_u=0.0, **options):
-    clock = tm.Clock()
+    clock = sim.Clock()
     io = SteerIo(world, clock, results, jump_u)
-    return move.Walker(io, tm.FakeReader(world), clock=clock, **options), io
+    return move.Walker(io, sim.FakeReader(world), clock=clock, **options), io
 
 
 def corner():
@@ -98,7 +104,7 @@ def steps_of(io):
 
 class Chain(unittest.TestCase):
     def test_a_chain_with_a_corner_is_steered_leg_by_leg_and_the_last_point_by_steps(self):
-        world = tm.World((0, 0), yaw=30.0, lag=0.3)
+        world = sim.World((0, 0), yaw=30.0, lag=0.3)
         walk, io = walker(world)
         result = walk.walk(corner(), (0.3, 0), 120)
         self.assertTrue(result.ok, result.message)
@@ -121,10 +127,10 @@ class Chain(unittest.TestCase):
             self.assertLessEqual(push["max_s"], move.STEER_MAX_S)
 
     def test_the_chain_needs_fewer_inputs_than_the_step_walker(self):
-        world_a, world_b = tm.World((0, 0), yaw=30.0), tm.World((0, 0), yaw=30.0)
+        world_a, world_b = sim.World((0, 0), yaw=30.0), sim.World((0, 0), yaw=30.0)
         walk_a, io_a = walker(world_a)
         self.assertTrue(walk_a.walk(corner(), (0, 0), 120).ok)
-        walk_b, io_b = tm.walker(world_b)
+        walk_b, io_b = sim.walker(world_b)
         self.assertTrue(walk_b.walk(corner(), (0, 0), 120).ok)
         self.assertLess(len(io_a.pushes) + len(io_a.steps), len(io_b.steps))
 
@@ -133,8 +139,8 @@ class Chain(unittest.TestCase):
         same steps with the same records."""
         runs = []
         for steer in ("absent", None):
-            world = tm.World((0, 0), yaw=30.0, lag=0.3)
-            walk, io = tm.walker(world)
+            world = sim.World((0, 0), yaw=30.0, lag=0.3)
+            walk, io = sim.walker(world)
             if steer is None:
                 io.steer = None
             result = walk.walk(corner(), (0.3, 0), 120)
@@ -144,7 +150,7 @@ class Chain(unittest.TestCase):
         self.assertFalse(any("steered" in record for record in runs[0][2]))
 
     def test_a_channel_not_ready_leaves_the_step_to_the_walker(self):
-        world = tm.World((0, 0), yaw=30.0)
+        world = sim.World((0, 0), yaw=30.0)
         walk, io = walker(world, results=[None])
         self.assertTrue(walk.walk(corner(), (0, 0), 120).ok)
         first = steps_of(io)[0]
@@ -152,27 +158,27 @@ class Chain(unittest.TestCase):
         self.assertLessEqual(first["seconds"], move.MAX_STEP_S)  # the walker's own blind step on that frame
 
     def test_a_push_not_confirmed_stops(self):
-        walk, io = walker(tm.World((0, 0), yaw=30.0), results=[{"sent": False}])
+        walk, io = walker(sim.World((0, 0), yaw=30.0), results=[{"sent": False}])
         result = walk.walk(corner(), (0, 0), 120)
         self.assertEqual(result.outcome, "stopped")
 
     def test_an_expired_decision_is_taken_again_on_a_fresh_frame(self):
-        walk, io = walker(tm.World((0, 0), yaw=30.0), results=[DecisionExpired("late")])
+        walk, io = walker(sim.World((0, 0), yaw=30.0), results=[DecisionExpired("late")])
         self.assertTrue(walk.walk(corner(), (0, 0), 120).ok)
         self.assertGreater(io.pushes[0]["frame"].number, 1)
 
     def test_the_gate_counts_the_hold_and_is_not_widened(self):
         # a 15 u leg is one push of about 2.3 s: its fix is plausible for the hold, not for a blind step's 1.3 s
-        walk, io = walker(tm.World((0, 0), yaw=30.0))
+        walk, io = walker(sim.World((0, 0), yaw=30.0))
         self.assertTrue(walk.walk(corner(), (0, 0), 120).ok)
         self.assertGreater(io.pushes[0]["held"], move.MAX_STEP_S)
         # a fix farther than the hold allows (8 u more than the push could go) is refused as for any step
-        walk, io = walker(tm.World((0, 0), yaw=30.0), jump_u=8.0)
+        walk, io = walker(sim.World((0, 0), yaw=30.0), jump_u=8.0)
         result = walk.walk(corner(), (0, 0), 120)
         self.assertEqual(result.outcome, "lost")
 
     def test_a_blocked_push_is_judged_by_the_walkers_stall_rule(self):
-        world = tm.World((0, 0), yaw=30.0, blocked=True)
+        world = sim.World((0, 0), yaw=30.0, blocked=True)
         walk, io = walker(world, results=[{"reason": "blocked"}] * 10)
         result = walk.walk(corner(), (0, 0), 120)
         self.assertEqual(result.outcome, "blocked")
@@ -181,7 +187,7 @@ class Chain(unittest.TestCase):
 
     def test_a_push_ended_by_the_channel_hands_that_point_to_the_step_walker(self):
         # 12-11 21:23, route 2's point 38: the fast fix untrusted on every push's first tick
-        walk, io = walker(tm.World((0, 0), yaw=30.0), results=[{"reason": "lost", "travel": 0.05}])
+        walk, io = walker(sim.World((0, 0), yaw=30.0), results=[{"reason": "lost", "travel": 0.05}])
         self.assertTrue(walk.walk(corner(), (0, 0), 120).ok)
         records = steps_of(io)
         self.assertEqual(records[0]["steered"]["reason"], "lost")
@@ -190,12 +196,12 @@ class Chain(unittest.TestCase):
         self.assertIn((12, -15), [push["target"] for push in io.pushes])  # the next point is steered again
         for reason in move.STEER_KEEP_REASONS:
             with self.subTest(reason=reason):
-                walk, io = walker(tm.World((0, 0), yaw=30.0), results=[{"reason": reason}])
+                walk, io = walker(sim.World((0, 0), yaw=30.0), results=[{"reason": reason}])
                 walk.walk(corner(), (0, 0), 120)
                 self.assertNotIn(0, walk._unsteered)
 
     def test_the_push_never_outlasts_the_deadline(self):
-        walk, io = walker(tm.World((0, 0), yaw=30.0))
+        walk, io = walker(sim.World((0, 0), yaw=30.0))
         result = walk.walk(corner(), (0, 0), 3.0)  # 3 s for 31 u
         for push in io.pushes:
             self.assertLessEqual(push["max_s"], 3.0 - move.DEADLINE_MARGIN_S)
@@ -217,7 +223,7 @@ class TakeOff(unittest.TestCase):
         self.addCleanup(bound.stop)
 
     def test_the_take_off_leg_and_the_float_are_the_walkers(self):
-        walk, io = walker(tm.World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        walk, io = walker(sim.World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
         walk.walk(self.route(), (0, 0), 120)
         targets = {push["target"] for push in io.pushes}
         self.assertEqual(targets, {(0, -12)})  # neither the approach's first leg (to -24) nor the take-off leg
@@ -229,7 +235,7 @@ class TakeOff(unittest.TestCase):
 
 def bare_walker(steer=object()):
     io = types.SimpleNamespace(steer=steer)
-    return move.Walker(io, tm.FakeReader(tm.World((0, 0))), clock=tm.Clock())
+    return move.Walker(io, sim.FakeReader(sim.World((0, 0))), clock=sim.Clock())
 
 
 class Steerable(unittest.TestCase):

@@ -16,6 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from android import move, route_resume  # noqa: E402
 from android.minimap import Fix  # noqa: E402
 from android.move import Goal, WalkResult  # noqa: E402
+from android_test_support import hud  # noqa: E402
+
+
+def setUpModule():
+    hud.pixel_free_frames()  # the simulated walks' frames carry no pixels (android_test_support.walk)
+
 
 ROUTE = [Goal(0, 0), Goal(0, -3), Goal(0, -6), Goal(0, -9), Goal(0, -22, jump=True, jump_mode="float"),
          Goal(0, -25), Goal(0, -28)]
@@ -237,13 +243,13 @@ class WalkerClassTests(unittest.TestCase):
 
     def test_transient_classes_are_named_and_unknown_ones_refused(self):
         self.assertEqual(set(move.TRANSIENT_STOPS), {"pickup", "tree_notice", "landing", "hud_wait", "text", "stale"})
-        from test_android_move import World, walker
+        from android_test_support.walk import World, walker
         walk, _io = walker(World((0, 0), yaw=0.0))
         with self.assertRaises(ValueError):
             walk._fail("screen", "x", None, transient="dialogue")
 
     def test_a_hud_wait_that_ran_out_is_transient_and_another_screen_is_not(self):
-        from test_android_move import World, walker
+        from android_test_support.walk import World, walker
         hidden = (move.TRANSITION, move.HUD_HIDDEN)
         walk, _io = walker(World((0, 0), yaw=0.0), kinds=["hud"] * 4 + [hidden] * 30)
         result = walk.walk([Goal(0, -30)], (0, 0), 120)

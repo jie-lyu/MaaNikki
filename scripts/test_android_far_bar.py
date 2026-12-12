@@ -21,7 +21,14 @@ from android.minimap import Fix  # noqa: E402
 from android.move import Observation  # noqa: E402
 from android.teleport import Stop  # noqa: E402
 
-import test_android_teleport as tt  # noqa: E402
+from android_test_support import hud  # noqa: E402
+from android_test_support import walk as sim  # noqa: E402
+import test_android_teleport as tt  # noqa: E402  (its scripted game; to move into android_test_support)
+
+
+def setUpModule():
+    hud.pixel_free_frames()
+
 
 BAR = "前往银岸沙滩了解大喵的神秘计划"
 KEY = account.account_key("123456789")
@@ -133,8 +140,7 @@ class WriteTests(DataDir):
         self.assertNotEqual(self.stored()["at"], first)
 
     def test_the_walkers_trusted_first_fix_tells_the_map(self):
-        import test_android_move as tm
-        walk, io = tm.walker(tm.World((0, 0), yaw=0.0), map_id="miraland")
+        walk, io = sim.walker(sim.World((0, 0), yaw=0.0), map_id="miraland")
         io.rt = runtime(android_account_key=KEY, android_quest_bar=(BAR, 8944), android_bar_place=0)
         walk.reader.map_id = "miraland"
         walk.walk([move.Goal(0, -6)], (0, 0), 60)
