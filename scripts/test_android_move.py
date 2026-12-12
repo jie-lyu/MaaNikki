@@ -577,8 +577,8 @@ class ResultTests(unittest.TestCase):
         # risk 546: the stop carries the fix read on its last decision frame (logged with the saved frame)
         self.assertEqual(result.transient, "stale")
         self.assertIsInstance(result.decided_fix, Fix)
-        self.assertEqual(result.decided_fix, walk._fixed[1])
-        self.assertIs(walk._fixed[0], io.saved[-1][2])
+        self.assertEqual(result.decided_fix, walk.pos.fixed[1])
+        self.assertIs(walk.pos.fixed[0], io.saved[-1][2])
         self.assertEqual(io.details[-1]["decided_fix"], result.decided_fix.log())
 
     def test_a_stale_stop_without_its_frames_own_fix_carries_none(self):
@@ -586,7 +586,7 @@ class ResultTests(unittest.TestCase):
         world = World((0, 0))
         walk, io = walker(world)
         frame, fix = object(), Fix(0, 0, 0.9, 0.0, 1.0, True)
-        walk._fixed = (frame, fix)
+        walk.pos.fixed = (frame, fix)
         obs = move.Observation(object(), "hud", 0.0, "")
         with self.assertRaises(move.Halt) as caught:
             walk._stale(move.STALE_DECISIONS - 1, 1.0, obs)
@@ -3745,8 +3745,7 @@ class WaterFloatTests(unittest.TestCase):
         fix = SimpleNamespace(x=0.0, y=0.0, heading=10.0)
         for water, expected in ((True, None), (False, "weak")):
             walk, _io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
-            walk._lift_at = 5.0
-            walk._push_yaw = (5.0, 10.0, True)
+            walk.pos.lift_at, walk.pos.push_yaw = 5.0, (5.0, 10.0, True)
             nudge = walk._weak_nudge(1, Goal(0, 0, 0.95), replace(point, water=water), fix)
             with self.subTest(water=water):
                 self.assertEqual(nudge if nudge is None else nudge[0], expected)
@@ -4363,11 +4362,11 @@ class CarriedLagTests(unittest.TestCase):
 
     def test_the_bound_with_and_without_a_carry(self):
         walk, _io = walker(World((0, 0)))
-        walk.position = (0.0, 0.0)
+        walk.pos.position = (0.0, 0.0)
         fix = SimpleFix(8.0, 0.0)
-        self.assertFalse(walk._good(fix, (0.0, 0.0), 0.805, None))
-        self.assertFalse(walk._good(fix, (0.0, 0.0), 0.805, None, None, 2.0))  # under PLAUSIBLE_SLACK_U: no change
-        self.assertTrue(walk._good(fix, (0.0, 0.0), 0.805, None, None, 4.28))
+        self.assertFalse(walk.pos.plausible(fix, (0.0, 0.0), 0.805, None))
+        self.assertFalse(walk.pos.plausible(fix, (0.0, 0.0), 0.805, None, None, 2.0))  # under PLAUSIBLE_SLACK_U: no change
+        self.assertTrue(walk.pos.plausible(fix, (0.0, 0.0), 0.805, None, None, 4.28))
 
 
 class RidgeReader(FakeReader):

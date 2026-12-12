@@ -101,6 +101,7 @@ from android.walk_contacts import (  # noqa: F401 (re-exported: callers and test
     fragments_clear, icon_reading, in_hearts_slot, joystick_travel_px, line_thin, prompt_icon, prompt_line,
     prompt_verdict, uid_line_piece)
 
+from android.walk_position import LookPosition
 from android.walk_model import (  # noqa: F401 (re-exported: callers and tests read these through move)
     DEAD_S, LAG_U, MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, RIDGE_MODEL_FRACTION, RIDGE_SLACK_U,
     SETTLE_S, SPEED_U_S, _distance, expected_distance, flight_offsets, plausible_distance, ridge_gate, turn_angle)
@@ -720,13 +721,10 @@ class Walker:
         self._advances = {}  # float goal -> steps along its line taken for a segment over the model (FLOAT_ADVANCE_STEPS)
         self.leash = leash  # (x, y, radius): every fix must stay inside, the dev walk's safety fence
         self.steps: list[dict] = []
-        self.position = None
+        self.pos = LookPosition()  # where the walker is and how sure (android.walk_position): only through it
         self.deadline = None
-        self._lift_at = None  # the clock when the last gesture returned (its lift confirmed)
         self._end_step = False  # the last input was the route's final step (END_UNCONFIRMED)
-        self._last_step = None  # (origin fix, seconds, bearing, reach or None) of the last step (reach: a float's)
         self._pending = []  # (kind, record, frame) to write once no decision is waiting for its gesture
-        self._anchor = None  # the first fix after the last input: no-input rechecks stay within REFIX_SHIFT_U of it
         self._gestured = False  # any gesture (step or bell) sent yet
         self._start = (None, None)  # (first goal, start radius) for the guard before the first gesture
         self._regions = None  # the first frame's quest name (Verdict.regions)
@@ -737,10 +735,8 @@ class Walker:
         self._blocks = None  # the first frame's permanent-HUD text block layout (Verdict.blocks)
         self._after_misread = False  # the frame just returned follows a misread one: its fix must hold, no retry
         self._recaptures = []  # the text-class re-captures before the next step (its record's "recaptures")
-        self._fixed = (None, None)  # (frame, fix) of the last minimap reading: a step's yaw must be that frame's own
         self._unstuck = {}  # goal index -> unstuck jump steps sent towards it (UNSTUCK_JUMPS)
         self._edge_hops = {}  # goal index -> edge hop steps sent towards it (EDGE_HOPS)
-        self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
         self._goal = None  # the goal index walked to (WalkResult.goal)
         self._unsteered = set()  # goal indices whose steered push ended outside STEER_KEEP_REASONS (dev chain only)
         self._flight = None  # the float in the air: WalkResult.flight when its landing is not recognised
@@ -748,10 +744,8 @@ class Walker:
         self.float_classes = []  # one entry per landed float of this walker (float_class)
         self.silent_passes = []  # risk 545: one entry per row of silent passes, {"step", "reads", "resolved"}
         self._silent = 0  # silent passes in the current row (PASS_SILENT_READS)
-        self._yaws = []  # (last lift, frame, yaw) of the last two minimap readings with a yaw (_camera_align)
         self._yaw_waits = {}  # (float goal, last lift) -> frames captured again for a yaw still turning
         self._nudges = {}  # float goal -> short steps taken off a spot where the yaw reads weak (WEAK_NUDGES)
-        self._push_yaw = None  # (its lift, yaw, usable) of the last walking step: the yaw a nudge may carry
         self._stuck = {}  # float goal -> [state, probe bearing] of the way out of the terrain (STUCK_STALLS)
         self._float_stalls = {}  # float goal -> its own steps under the STALL threshold in a row (STUCK_STALLS)
         # the route point before goals[0] (a cut or resumed walk): the segment the take-off point goals[0] was reached
@@ -779,7 +773,7 @@ class Walker:
                 from android import name_only_note
                 name_only_note.write(rt)  # the restart note, when the run established name-only on clean frames
                 rt.android_walk_map = None
-        result.position = result.position or self.position
+        result.position = result.position or self.pos.position
         result.steps = list(self.steps)
         result.goal = self._goal
         result.floated = tuple(sorted(self._floated))
@@ -1018,10 +1012,9 @@ class Walker:
                 obs, fix = self._refix(self._look(), fix)
                 continue
             stale = 0
-            self._lift_at = self.clock()
-            self._push_yaw = (self._lift_at, heading, turn_angle(angle, 270.0) <= WEAK_PUSH_DEG
-                              and (heading != own or not _weak(fix)))
-            self._anchor, self._gestured = None, True
+            self.pos.released(self.clock(), (heading, turn_angle(angle, 270.0) <= WEAK_PUSH_DEG
+                                         and (heading != own or not _weak(fix))))
+            self._gestured = True
             self._end_step = index == len(goals) - 1 and expected_distance(seconds) >= remaining - goal.radius
             record["confirmed"] = bool(sent)
             self.steps.append(record)
@@ -1033,8 +1026,7 @@ class Walker:
                 self._edge_hops[index] = self._edge_hops.get(index, 0) + 1
             self._check_stop()
             origin = here
-            carry, self._carry = self._carry, 0.0
-            self._last_step = (origin, seconds, world, None, carry)
+            carry = self.pos.step(origin, seconds, world)
             obs, fix = self._track(self._look(), origin, seconds, world, carry=carry)
             if pushed is not None and not self._settled(obs):  # a steered lift: judged on a settled frame (STEER_MIN_U)
                 obs, fix = self._settle(obs, fix)
@@ -1047,7 +1039,7 @@ class Walker:
             if stuck is not None:  # a step of the way out: judged on a settled frame, not counted as an approach
                 obs, fix, moved = self._judged(obs, fix, origin, record, moved)
                 self._stuck_after(index, stuck, moved, origin, obs, fix)
-                stalls, previous, self._carry = 0, origin, 0.0
+                stalls, previous = 0, origin  # no lag carried: the step took it over
                 continue
             if floating and aim is not None and index not in self._stuck:
                 # at or below the STALL threshold (under one pixel): did not move; above the jitter: moved; between:
@@ -1059,7 +1051,7 @@ class Walker:
                     obs, fix, moved = self._judged(obs, fix, origin, record, moved)
                     if moved < threshold:
                         self._stuck_begin(index, goals, obs, fix)
-                        stalls, previous, self._carry = 0, origin, 0.0
+                        stalls, previous = 0, origin  # no lag carried: the step took it over
                         since_best += 1
                         continue
                     self._float_stalls[index] = 0
@@ -1076,8 +1068,8 @@ class Walker:
             if stalls and near_pass(goal, left, last=index == len(goals) - 1):
                 # stalled just outside a plain intermediate point (NEAR_PASS_U): passed; the next point is walked to
                 self._detail(f"passed point {index}: the step stalled {left:.2f} u from it (radius {goal.radius:g})")
-                self._carry = 0.0 if self._settled(obs) else max(0.0, PLAUSIBLE_FACTOR * expected_distance(seconds)
-                                                                 - moved)
+                self.pos.carry_over(0.0 if self._settled(obs)
+                                    else max(0.0, PLAUSIBLE_FACTOR * expected_distance(seconds) - moved))
                 index, best, since_best, stalls, previous = index + 1, math.inf, 0, 0, origin
                 continue
             if stalls >= STALL_STEPS:
@@ -1091,7 +1083,8 @@ class Walker:
                     self._fail("blocked", f"连续 {STALL_STEPS} 步几乎没有移动（可能被挡住了），已停止", obs)
                 stalls = 0
             # what this step may still show on the next fix (unsettled frames only; the stall path settles first)
-            self._carry = 0.0 if self._settled(obs) else max(0.0, PLAUSIBLE_FACTOR * expected_distance(seconds) - moved)
+            self.pos.carry_over(0.0 if self._settled(obs)
+                                else max(0.0, PLAUSIBLE_FACTOR * expected_distance(seconds) - moved))
             previous = origin
 
     def _float(self, index, goal, obs, fix, here, remaining, heading, start_radius, first):
@@ -1147,20 +1140,14 @@ class Walker:
             return None
         except GestureMistimed as error:  # every contact lifted early, confirmed: the character may be in the air
             self._floated.add(index)
-            self._lift_at = self.clock()
-            self._end_step = False
-            self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
-            self._anchor, self._gestured = None, True
+            self._lifted()
             record.update(confirmed=True, mistimed=str(error))
             self.steps.append(record)
             self._pending.append(("step", record, obs.frame))
             self._flush()
             self._fail("stopped", "漂浮跳有一次按键没按准时间（已提前抬起所有触点，设备确认），已停止", obs)
         self._floated.add(index)
-        self._lift_at = self.clock()
-        self._end_step = False
-        self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
-        self._anchor, self._gestured = None, True
+        self._lifted()
         record["confirmed"] = bool(sent)
         self.steps.append(record)
         self._pending.append(("step", record, obs.frame))
@@ -1188,7 +1175,7 @@ class Walker:
                                         "side": round(side, 2), "after": fix.log(), "landed": True,
                                         "float_class": kind, "air_frames": air["frames"],
                                         "last_air_s": air["last_s"]}, None))
-        self._last_step = (here, hold, world, predicted)
+        self.pos.step(here, hold, world, predicted)
         tolerance = max(FLOAT_ALONG_MIN_U, FLOAT_ALONG_FRACTION * predicted)
         numbers = {"predicted": round(predicted, 2), "along": round(along, 2), "side": round(side, 2),
                    "hold": hold, "fix": fix.log()}
@@ -1238,12 +1225,11 @@ class Walker:
         weak = _weak(fix)
         if off <= FLOAT_CONE_DEG and not sent and not weak:
             return None
-        prev = self._yaws[-2] if len(self._yaws) >= 2 and self._yaws[-1][1] is obs.frame else None
-        if weak or prev is None or prev[0] != self._lift_at \
-                or abs(signed_turn(prev[2], heading)) > CAMERA_STEADY_DEG:
+        prev = self.pos.yaw_before(obs.frame)  # (yaw, read since the last lift)
+        if weak or prev is None or not prev[1] or abs(signed_turn(prev[0], heading)) > CAMERA_STEADY_DEG:
             # the yaw still turning by itself, not yet read twice since the last gesture, or read from the cone
             # finder's low-prominence fallback (HEADING_WEAK_STRENGTH): no drag and no float on it
-            key = (index, self._lift_at)
+            key = (index, self.pos.lift_at)
             waits = self._yaw_waits[key] = self._yaw_waits.get(key, 0) + 1
             nudge = self._weak_nudge(index, takeoff, goal, fix) if weak and waits > WEAK_NUDGE_AFTER else None
             if nudge is not None:
@@ -1251,9 +1237,9 @@ class Walker:
             if waits > CAMERA_STEADY_FRAMES:
                 self._fail("refused", CAMERA_TURNING_STOP, obs,
                            details={"fix": fix.log(), "heading": round(heading, 1),
-                                    "before": None if prev is None else round(prev[2], 1)})
+                                    "before": None if prev is None else round(prev[0], 1)})
             self._detail(f"camera: the yaw reads {heading:.1f}" + (" (weak cone reading)" if weak else "")
-                         + ("" if prev is None or prev[0] != self._lift_at else f" after {prev[2]:.1f}")
+                         + ("" if prev is None or not prev[1] else f" after {prev[0]:.1f}")
                          + f": no drag before it holds, captured again ({waits})")
             self._pause(POLL_S, obs)
             return self._refix(self._look(), fix)
@@ -1297,10 +1283,7 @@ class Walker:
         except DecisionExpired:
             return self._refix(self._look(), fix)
         sent.append((px, heading))
-        self._lift_at = self.clock()
-        self._end_step = False
-        self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
-        self._anchor, self._gestured = None, True
+        self._lifted()
         record["confirmed"] = bool(done)
         self.steps.append(record)
         self._pending.append(("step", record, obs.frame))
@@ -1308,16 +1291,15 @@ class Walker:
         if not done:
             raise Halt(WalkResult("stopped", STOPPED))
         self._check_stop()
-        self._pause(CAMERA_SETTLE_S - (self.clock() - self._lift_at), obs)
+        self._pause(CAMERA_SETTLE_S - (self.clock() - self.pos.lift_at), obs)
         return self._refix(self._look(), fix)
 
     def _weak_nudge(self, index, takeoff, goal, fix):
         """The short step off a spot where the yaw reads weak before the float to point ``index`` (WEAK_NUDGES):
         ``("weak", bearing, seconds, yaw)`` with the carried yaw it is steered by, or None (no such step: the last
         gesture was no usable walking step, the nudges are used up, or no take-off point is known)."""
-        last = self._push_yaw
-        if takeoff is None or last is None or last[0] != self._lift_at or not last[2] \
-                or self._nudges.get(index, 0) >= WEAK_NUDGES:
+        yaw = self.pos.walked_yaw()
+        if takeoff is None or yaw is None or self._nudges.get(index, 0) >= WEAK_NUDGES:
             return None
         here, centre = (fix.x, fix.y), (takeoff.x, takeoff.y)
         seconds = align_seconds()
@@ -1334,8 +1316,8 @@ class Walker:
                 return None
         self._nudges[index] = self._nudges.get(index, 0) + 1
         self._detail(f"float: the yaw reads weak here ({fix.heading:.1f}): a short step at {world:.1f} first, steered "
-                     f"by the last step's yaw {last[1]:.1f} ({self._nudges[index]} of {WEAK_NUDGES})")
-        return "weak", world, seconds, last[1]
+                     f"by the last step's yaw {yaw:.1f} ({self._nudges[index]} of {WEAK_NUDGES})")
+        return "weak", world, seconds, yaw
 
     def _steerable(self, goals, index, remaining, aim, jump_at, unstuck, edge, stuck, floating):
         """The io's steered push (STEER_MIN_U) when this step may be one, else None."""
@@ -1357,7 +1339,7 @@ class Walker:
 
     def _turn(self, world):
         """The step's turn against the last gesture's bearing (walk.jsonl "turn"), None after none or a point action."""
-        last = self._last_step
+        last = self.pos.last_step
         return None if last is None or last[2] is None else round(turn_angle(last[2], world), 1)
 
     def _float_aim(self, takeoff, goal, here, index=None):
@@ -1491,7 +1473,7 @@ class Walker:
         """None when the last gesture leads into a float along ``world`` without a turn: a step (or a float) whose
         bearing lies within FLOAT_TURN_MAX_DEG of it and which went at least FLOAT_LEAD_FRACTION of its expected
         displacement along its own bearing, measured from its origin to ``here``; else why not (a log text)."""
-        last = self._last_step
+        last = self.pos.last_step
         if last is None or last[2] is None:
             return "no step before it"
         origin, seconds, previous, reach = last[:4]
@@ -1520,8 +1502,7 @@ class Walker:
         """The camera yaw a step decided on ``obs`` may use: ``fix.heading``, only when the walk's last minimap
         reading was made on ``obs.frame`` and returned this ``fix`` (the deciding frame's own reading, never one
         carried over from an earlier frame); anything else stops with the frame saved. None: no yaw on this frame."""
-        frame, last = self._fixed
-        if frame is None or frame is not obs.frame or last is not fix:
+        if not self.pos.read_on(obs.frame, fix):
             self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
         return fix.heading
 
@@ -1546,8 +1527,7 @@ class Walker:
         stale += 1
         self._detail(f"decision {age:.2f} s after its capture: captured again ({stale})")
         if stale >= STALE_DECISIONS:  # nothing sent since: the character stands where this frame's fix put it (546)
-            frame, fixed = self._fixed
-            decided = fixed if frame is not None and frame is obs.frame else None
+            decided = self.pos.decided(obs.frame)
             self._fail("screen", "连续几次判断用的时间太长，截图已经不能代表当前画面，已停止", obs, transient="stale",
                        details={"decided_fix": decided.log() if hasattr(decided, "log") else None}, decided=decided)
         return stale
@@ -1669,7 +1649,7 @@ class Walker:
             return False
         self._recaptures.append("silent")  # in the next step's record
         self.io.save("android_move_silent", f"{PASS_SILENT}；第 {self._silent} 次，不在这张图上做决定，重新截一张",
-                     obs.frame, {"position": self.position, "steps": len(self.steps), "silent": self._silent})
+                     obs.frame, {"position": self.pos.position, "steps": len(self.steps), "silent": self._silent})
         self._detail(f"silent pass {self._silent} of {PASS_SILENT_READS}: frame saved, nothing decided, "
                      f"captured again in {PASS_REREAD_S} s")
         self._pause(PASS_REREAD_S, obs)
@@ -1704,9 +1684,9 @@ class Walker:
             # key back at most 3.2 s, on nine saved flights 1.8-3.7 s, after the gesture returned), checked before every
             # capture and on the frame that would count as landed (Codex l36-r1 finding 1): a frame captured after it
             # never authorises the next step, whatever it shows.
-            transition_since = other_since = self._lift_at
+            transition_since = other_since = self.pos.lift_at
             self._air = {"frames": 0, "last_s": None, "kept": []}
-            landed_by = self._lift_at + FLOAT_LAND_WAIT_S
+            landed_by = self.pos.lift_at + FLOAT_LAND_WAIT_S
         while True:
             self._check_stop()
             if landed_by is not None and self.clock() >= landed_by:
@@ -1718,7 +1698,7 @@ class Walker:
             obs = joystick_wait(obs)
             if landing and airborne(obs):  # counted for the flight's class (float_class), nothing decided on it
                 self._air["frames"] += 1
-                self._air["last_s"] = round(obs.at - self._lift_at, 3)
+                self._air["last_s"] = round(obs.at - self.pos.lift_at, 3)
                 if len(self._air["kept"]) < AIR_KEEP_MAX:  # saved when the class is not normal (_keep_air)
                     self._air["kept"].append((self._air["last_s"], obs.frame))
             if landing and obs.kind == TRANSITION and obs.reason == PICKUP_TEXT and obs.at < landed_by \
@@ -1824,7 +1804,7 @@ class Walker:
         names = {0: "tracker", 1: "name_only"}
         self._recaptures.append(names.get(kind, kind))
         saved = self.io.save("android_move_text_recapture", f"{reason}；不在这张图上做决定，重新截一张", obs.frame,
-                             {"position": self.position, "steps": len(self.steps), **read})
+                             {"position": self.pos.position, "steps": len(self.steps), **read})
         self._check_stop()
         if not saved:
             self._fail("screen", f"{reason}，截图也没能保存，已停止所有输入", obs)
@@ -1833,13 +1813,18 @@ class Walker:
         self._pause(POLL_S, obs)
         return 1
 
+    def _lifted(self):
+        """A gesture other than a walking step returned (its lift confirmed): no lag carried, no final step pending."""
+        self.pos.released(self.clock())
+        self._end_step, self._gestured = False, True
+
     def _settled(self, obs) -> bool:
-        return self._lift_at is None or obs.at - self._lift_at >= SETTLE_S
+        return self.pos.settled(obs.at)
 
     def _settle(self, obs, fix):
         """Wait until SETTLE_S after the last lift and fix on a fresh frame."""
         self._check_deadline(obs)
-        wait = SETTLE_S - (self.clock() - self._lift_at)
+        wait = self.pos.settle_wait(self.clock())
         self._detail(f"settle wait {max(0.0, wait):.2f} s")
         self._pause(wait, obs)
         return self._refix(self._look(), fix)
@@ -1848,8 +1833,8 @@ class Walker:
         """A fix on a new frame without input since the last one (a settle, a retry, a point action): plausible for
         the last step when there was one, and within REFIX_SHIFT_U of the first fix after the last input (the whole
         no-input interval, not only the fix before)."""
-        if self._last_step is not None:
-            return self._track(obs, *self._last_step)
+        if self.pos.last_step is not None:
+            return self._track(obs, *self.pos.last_step)
         return self._track(obs, (fix.x, fix.y), 0.0, None, None)
 
     # -- fixing --
@@ -1866,54 +1851,34 @@ class Walker:
             self._fail("refused", "在提示的起点附近认不出小地图上的位置，不从猜测的位置开始移动", obs,
                        details={"hint": list(hint), "fix": fix.log()})
         self._pending.append(("first_fix", {"hint": list(hint), "fix": fix.log()}, obs.frame))
-        self._anchor = (fix.x, fix.y)
+        self.pos.anchor((fix.x, fix.y))
         rt = getattr(self.io, "rt", None)
         if rt is not None and getattr(self.reader, "map_id", None):  # a trusted hinted fix: the map is known
             from android import far_bar
             far_bar.note_map(rt, self.reader.map_id)
         return self._accept(obs, fix)
 
-    def _good(self, fix, origin, seconds, anchor, reach=None, carry=0.0) -> bool:
-        """Trusted, plausible for the last step (a float's: within PLAUSIBLE_FACTOR x its predicted ``reach`` plus the
-        slack), and without input since the anchor: within REFIX_SHIFT_U of both the anchor and the preceding accepted
-        fix (two false peaks on either side of the anchor cannot add up)."""
-        here = (fix.x, fix.y)
-        limit = plausible_distance(seconds) + max(0.0, carry + MATCH_SPREAD_U - PLAUSIBLE_SLACK_U) \
-            if reach is None else PLAUSIBLE_FACTOR * reach + PLAUSIBLE_SLACK_U
-        return fix.reliable and _distance(here, origin) <= limit and (
-            anchor is None or (_distance(here, anchor) <= REFIX_SHIFT_U
-                               and _distance(here, self.position) <= REFIX_SHIFT_U))
-
     def _track(self, obs, origin, seconds, world, reach=None, carry=0.0):
         """Fix ``obs`` after a step of ``seconds`` along ``world`` from ``origin``, and within REFIX_SHIFT_U of the
-        first fix after the last input (self._anchor; set by the first fix accepted after an input). A frame without
+        first fix after the last input (the position's anchor; set by the first fix accepted after an input). A frame without
         the minimap's player chevron stops the walk (something covers the HUD: no position retry); a bad fix gets one
         wider retry on a fresh settled frame, then the walk stops. Returns (obs, fix): the frame it used."""
-        anchor = self._anchor
-        if world is None:
-            predicted, ahead = origin, 0.0
-        else:
-            ahead = expected_distance(seconds) if reach is None else reach  # a float: the model's landing distance
-            predicted = (origin[0] + ahead * math.sin(math.radians(world)),
-                         origin[1] - ahead * math.cos(math.radians(world)))
-        gate = ridge_gate(ahead, carry)
-        if anchor is not None:
-            predicted, gate = anchor, REFIX_SHIFT_U
+        anchor, predicted, gate = self.pos.expect(origin, seconds, world, reach, carry)
         self._require_minimap(obs)
         fix = self._fix_on(obs, predicted, TRACK_SEARCH, (predicted, gate))
         after_misread, self._after_misread = self._after_misread, False
-        if self._good(fix, origin, seconds, anchor, reach, carry):
+        if self.pos.plausible(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
         if after_misread:  # the recapture after a misread must pass fully: no second chance for its fix either
             self._end_unconfirmed(obs, fix)
             self._fail("lost", "重新截的图上小地图定位不可信，已停止", obs, details={"fix": fix.log()})
         self._detail(f"bad fix {fix.log()} near {predicted}; one wider retry")
-        if self._lift_at is not None:
-            self._pause(SETTLE_S - (self.clock() - self._lift_at), obs)
+        if self.pos.lift_at is not None:
+            self._pause(self.pos.settle_wait(self.clock()), obs)
         obs = self._look()
         self._require_minimap(obs)
         fix = self._fix_on(obs, anchor or origin, WIDE_SEARCH, (predicted, gate))
-        if self._good(fix, origin, seconds, anchor, reach, carry):
+        if self.pos.plausible(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
         self._end_unconfirmed(obs, fix)
         self._fail("lost", "小地图定位不可信（匹配分数太低或位置跳变），已停止", obs,
@@ -1923,13 +1888,11 @@ class Walker:
     def _fix_on(self, obs, hint, radius, prediction=None):
         """The minimap reading of ``obs.frame`` (a ridge reading resolved against ``prediction``, (position, gate):
         _on_ridge); remembered with that frame (Walker._step_heading)."""
-        self._fixed = (None, None)
+        self.pos.forget()
         fix = self.reader.fix(obs.frame, hint, radius)
         if getattr(fix, "ridge", None) is not None:
             fix = self._on_ridge(fix, prediction)
-        self._fixed = (obs.frame, fix)
-        if getattr(fix, "heading", None) is not None:  # the last two yaws read since a gesture (CAMERA_STEADY_DEG)
-            self._yaws = (self._yaws + [(self._lift_at, obs.frame, fix.heading)])[-2:]
+        self.pos.observe(obs.frame, fix)
         return fix
 
     def _on_ridge(self, fix, prediction):
@@ -1946,9 +1909,7 @@ class Walker:
     def _accept(self, obs, fix):
         if self.leash is not None and _distance((fix.x, fix.y), self.leash[:2]) > self.leash[2]:
             self._fail("leash", "位置超出了允许的范围，已停止", obs, details={"fix": fix.log()})
-        self.position = (fix.x, fix.y)
-        if self._anchor is None:
-            self._anchor = (fix.x, fix.y)
+        self.pos.accept((fix.x, fix.y))
         return obs, fix
 
     # -- point actions --
@@ -1979,15 +1940,12 @@ class Walker:
                 sent = self.io.bell(obs.frame, not_after=self._not_after(obs, press))
             except DecisionExpired:
                 return (*self._refix(self._look(), fix), False)
-            self._lift_at = self.clock()
-            self._end_step = False
-            self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
-            self._anchor, self._gestured = None, True
+            self._lifted()
             self._pending.append(("bell", {"fix": fix.log(), "confirmed": bool(sent)}, obs.frame))
             self._flush()
             if not sent:
                 raise Halt(WalkResult("stopped", STOPPED))
-            self._last_step = ((fix.x, fix.y), 0.0, None, None)
+            self.pos.step((fix.x, fix.y), 0.0, None)
             return (*self._refix(self._look(), fix), True)
         self._detail(f"point action {goal.action!r} not supported on Android; skipped")
         return obs, fix, True
@@ -2018,10 +1976,10 @@ class Walker:
             return
         saved = self.io.save(f"android_move_{END_UNCONFIRMED}", END_UNCONFIRMED_TEXT,
                              obs.frame if obs is not None else None,
-                             {"position": self.position, "steps": len(self.steps),
+                             {"position": self.pos.position, "steps": len(self.steps),
                               "fix": fix.log() if fix is not None else None})
         raise Halt(WalkResult(END_UNCONFIRMED, f"{END_UNCONFIRMED_TEXT}，画面已保存。" if saved
-                              else f"{END_UNCONFIRMED_TEXT}。", position=self.position, saved=saved))
+                              else f"{END_UNCONFIRMED_TEXT}。", position=self.pos.position, saved=saved))
 
     def _fail(self, outcome, message, obs, details=None, transient="", decided=None):
         """Stop the walk with ``message``, the frame saved. ``transient``: the TRANSIENT_STOPS class of a stop the
@@ -2033,7 +1991,7 @@ class Walker:
             transient = "landing"  # its landing not checked against the model yet: the resume needs the landing band
         flight = self._flight if transient == "landing" else None
         saved = self.io.save(f"android_move_{outcome}", message, obs.frame if obs is not None else None,
-                             {"position": self.position, "steps": len(self.steps), **(details or {}),
+                             {"position": self.pos.position, "steps": len(self.steps), **(details or {}),
                               **({"transient": transient} if transient else {})})
         raise Halt(WalkResult(outcome, f"{message}，画面已保存。" if saved else f"{message}。",
                               saved=saved, transient=transient, flight=flight,

@@ -365,9 +365,9 @@ class RidgeTicks(unittest.TestCase):  # risk 808: a ridge reading resolved as th
 
     def test_the_walker_and_the_tick_share_one_rule(self):
         import inspect
-        from android import move
+        from android import move, walk_position
         self.assertIn("resolve_ridge(fix, prediction)", inspect.getsource(move.Walker._on_ridge))
-        self.assertIn("ridge_gate(ahead, carry)", inspect.getsource(move.Walker._track))
+        self.assertIn("ridge_gate(ahead, carry)", inspect.getsource(walk_position.LookPosition.expect))
 
 
 class TornFrame(unittest.TestCase):  # risk 809: a fast frame black from row 708 down (and its right edge) raised through the hold

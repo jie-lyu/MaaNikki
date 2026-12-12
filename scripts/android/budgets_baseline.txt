@@ -1,7 +1,7 @@
 # Size budget violations allowed to remain (scripts/android/check_budgets.py): kind path[::name] measure.
 # Entries may only shrink; lower or remove them with check_budgets.py --update.
 class agent/android/crystal_scan.py::Scan 804
-class agent/android/move.py::Walker 1335
+class agent/android/move.py::Walker 1292
 class agent/android/runtime.py::AndroidRuntime 1007
 class agent/android/teleport.py::Teleport 888
 class scripts/test_android_actions.py::RuntimeKeyTests 470
@@ -27,7 +27,7 @@ file agent/android/exchange.py 976
 file agent/android/gesture.py 870
 file agent/android/jihua.py 958
 file agent/android/lookbook.py 701
-file agent/android/move.py 3969
+file agent/android/move.py 3927
 file agent/android/pages.py 1186
 file agent/android/realm.py 1428
 file agent/android/redeem.py 949
@@ -43,7 +43,7 @@ file scripts/test_android_daily.py 2101
 file scripts/test_android_dig.py 2335
 file scripts/test_android_gesture.py 1844
 file scripts/test_android_mailbox.py 1427
-file scripts/test_android_move.py 6116
+file scripts/test_android_move.py 6115
 file scripts/test_android_probe.py 2636
 file scripts/test_android_realm.py 1289
 file scripts/test_android_redeem.py 1336
@@ -59,10 +59,10 @@ function agent/android/lookbook.py::like 81
 function agent/android/mailbox.py::back_from_mail 109
 function agent/android/mailbox.py::run 85
 function agent/android/monthly.py::claim 94
-function agent/android/move.py::Walker._camera_align 87
-function agent/android/move.py::Walker._float 114
+function agent/android/move.py::Walker._camera_align 83
+function agent/android/move.py::Walker._float 108
 function agent/android/move.py::Walker._look 121
-function agent/android/move.py::Walker._walk 308
+function agent/android/move.py::Walker._walk 307
 function agent/android/move.py::read_rows 90
 function agent/android/pages.py::tap_on_page 101
 function agent/android/runtime.py::AndroidRuntime._capture 111

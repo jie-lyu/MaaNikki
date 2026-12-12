@@ -24,7 +24,7 @@ REFIX_SHIFT_U = LAG_U + 0.5  # without input in between, a new fix moves at most
 # A step whose origin fix was taken before the minimap settled (the walk does not wait far from a precise goal) may
 # show the previous step's unshown travel on top of its own: up to CARRY = PLAUSIBLE_FACTOR x the previous step's
 # expected distance less what its fix showed. The bound's slack is then max(PLAUSIBLE_SLACK_U, CARRY + MATCH_SPREAD_U)
-# (Walker._good). Device 12-10 00:02 (route 2, steps 0-1): step 0 (1.3 s) showed 3.78 u on an unsettled frame, step 1
+# (walk_position.LookPosition.plausible). Device 12-10 00:02 (route 2, steps 0-1): step 0 (1.3 s) showed 3.78 u on an unsettled frame, step 1
 # (0.805 s, bound 7.07 u) then showed 8.0 u and the walk stopped as lost; both fixes were right (the character had run
 # 11.6 u, 1.24x the model). With the carry (4.28 u) the bound is 8.85 u. Risk 500.
 MATCH_SPREAD_U = 0.5
