@@ -23,7 +23,8 @@ Invariants (the tests check each over generated sequences; the code obeys them):
       trusted estimate; it refines the position inside the reach, never extends it, and at most CANDIDATE_RUN in
       a row are taken.
   I3  Freshness is new information. A reading identical to the last believed fix is "repeated": it neither renews
-      the age nor clears the rejection run. Repeats under a held push for FROZEN_S: lost, "frozen".
+      the age nor clears the rejection run (it still constrains: the next fix must be consistent with it as seen at
+      its own time). Repeats under a held push for FROZEN_S: lost, "frozen".
   I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new trusted fix (">="),
       whatever arrives meanwhile; sooner by LOST_REJECTIONS rejections in a row or ELSEWHERE_FIXES that agree with
       each other (a respawn, a teleport, a wrong anchor). Lost is sticky until ``anchor()``; the tracker never
@@ -174,6 +175,7 @@ class Tracker:
         self._refined = None  # (t, x, y): the last candidate taken since the last believed fix
         self._candidate_run = 0
         self._repeats = 0  # readings identical to the last believed fix since it
+        self._seen = None  # (t, x, y): the last believed fix as last seen (its own time or its latest repeat's)
         self._yaw = None  # (t, yaw)
         self._rejected = []  # the current run of rejected fixes
         self.state, self.why = NONE, ""
@@ -240,6 +242,7 @@ class Tracker:
         self._anchor = (t, float(position[0]), float(position[1]))
         self._fixes.clear()
         self._fixes.append(self._anchor)
+        self._seen = self._anchor
         self._rejected.clear()
         self._corridor, self._refined, self._candidate_run, self._repeats = None, None, 0, 0
         self.state, self.why = _TRACKING, ""
@@ -265,9 +268,9 @@ class Tracker:
             self._segments.pop(0)
 
     def _consistent(self, here, t: float) -> bool:
-        """I1 for a reading at ``t``: within the reach plus the pair allowance of the anchor and of every kept
-        believed fix, and inside a modelled push's corridor."""
-        for ft, fx, fy in (self._anchor, *self._fixes):
+        """I1 for a reading at ``t``: within the reach plus the pair allowance of the anchor, of every kept
+        believed fix and of the last one as last seen (I3), and inside a modelled push's corridor."""
+        for ft, fx, fy in (self._anchor, *self._fixes, self._seen):
             if _dist(here, (fx, fy)) > self.reach(ft - FIX_LAG_S, t) + FIX_NOISE_U:
                 return False
         return self._in_corridor(here)
@@ -331,6 +334,7 @@ class Tracker:
     def _repeat(self, t: float) -> str:
         self._repeats += 1
         self.counts["repeated"] += 1
+        self._seen = (t, *self._fixes[-1][1:])
         if self._push is not None and t - self._fixes[-1][0] >= FROZEN_S:
             self.state, self.why = LOST, "frozen"
         return "repeated"
@@ -347,6 +351,7 @@ class Tracker:
 
     def _believe(self, t: float, here):
         self._fixes.append((t, here[0], here[1]))
+        self._seen = self._fixes[-1]
         if self.reach(self._anchor[0], t) >= ANCHOR_RENEW_U:
             self._anchor = self._fixes[-1]
         self._rejected.clear()
@@ -376,11 +381,12 @@ class Tracker:
 
     # ---- outputs (read-only: they change nothing, not even the clock) ----
     def velocity(self) -> tuple:
-        """The believed fixes' displacement over VELOCITY_WINDOW_S, clamped to the largest speed bound."""
+        """The believed fixes' displacement over VELOCITY_WINDOW_S up to the last one as last seen (repeats of a
+        standing place slow it down), clamped to the largest speed bound."""
         if len(self._fixes) < 2:
             return (0.0, 0.0)
-        t1, x1, y1 = self._fixes[-1]
-        t0, x0, y0 = next(f for f in self._fixes if t1 - f[0] <= VELOCITY_WINDOW_S)
+        t1, x1, y1 = self._seen
+        t0, x0, y0 = next((f for f in self._fixes if t1 - f[0] <= VELOCITY_WINDOW_S), self._fixes[-1])
         if t1 - t0 <= 0:
             return (0.0, 0.0)
         vx, vy = (x1 - x0) / (t1 - t0), (y1 - y0) / (t1 - t0)

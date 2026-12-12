@@ -361,6 +361,29 @@ class ReviewRound1Tests(unittest.TestCase):
         self.assertEqual(tracker.estimate(t).why, "elsewhere")
         self.assertLessEqual(t, 2 * wt.ELSEWHERE_FIXES)
 
+    def test_5c_a_repeat_still_constrains_the_next_fix_at_its_own_time(self):
+        """The minimap showed the start until 1.0 s (the character was there at some time in [0.65, 1.0]): 6 u at
+        1.05 s is 3.2 u + the allowance beyond that; against the start's own time it would fit (8.5 u + 1.2)."""
+        tracker = self.anchored()
+        tracker.push(0.0, wt.RUN, None)
+        for i in range(1, 11):
+            self.assertEqual(tracker.observe(Observation(0.1 * i, (0.0, 0.0), True, 0.9, None)), "repeated")
+        self.assertEqual(tracker.observe(Observation(1.05, (6.0, 0.0), True, 0.9, None)), "rejected")
+        self.assertEqual(tracker.observe(Observation(1.1, (3.0, 0.0), True, 0.9, None)), "accepted")
+
+    def test_5d_repeats_under_a_push_stop_the_prediction(self):
+        """A run, then the same reading for 0.6 s under the held push (a stall, or the minimap's slow refresh): the
+        velocity is taken up to the reading as last seen, so the prediction stays at the stall (12-11 replay: a
+        steered stop at point 33 was predicted 2.8 u past the stop before this)."""
+        tracker = self.anchored()
+        _, here, t = run(tracker, (0.0, 0.0), 90.0, 1.0, lift=False)
+        stall = tracker._fixes[-1][1:]
+        for i in range(1, 9):
+            self.assertEqual(tracker.observe(Observation(t + i * TICK_S, stall, True, 0.9, None)), "repeated")
+        est = tracker.estimate(t + 8 * TICK_S)
+        self.assertLess(math.hypot(*est.velocity), 0.5)
+        self.assertLess(math.dist(est.position, stall), 0.5)
+
     def test_5b_a_frozen_locator_while_standing_is_reported(self):
         tracker = self.anchored()
         for k in range(1, 40):
