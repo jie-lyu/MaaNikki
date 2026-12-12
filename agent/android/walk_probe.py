@@ -346,7 +346,7 @@ class CameraIo(DiagnosticIo):
             index += 1
 
 
-def chain_steer(rt, io, reader):
+def chain_steer(rt, io, reader, judge=None):
     """steer=chain (android.crystal_walk, dev only; risk 807): give ``io`` (a DiagnosticIo) the walker's steered
     ground pushes (android.steer.chain, logged to steer.jsonl in io's folder) once the fast channel runs. Returns the
     log to close, or None (nothing set) without --fast-frames or when the channel does not start. This module is the
@@ -361,7 +361,7 @@ def chain_steer(rt, io, reader):
         return None
     out, write = steer._writer(io.folder)
     write("chain_start", params=steer.replace(steer.Params(), runon_u=steer.CHAIN_RUNON_U).__dict__)
-    io.steer = steer.chain(rt, reader, write)
+    io.steer = steer.chain(rt, reader, write, judge=judge)  # judge: crystal_walk's pos=tracked (steer_tracked)
     return out
 
 

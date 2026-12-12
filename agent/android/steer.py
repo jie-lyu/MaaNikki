@@ -172,11 +172,12 @@ class _Knob:
         return True
 
 
-def steer_push(io, start, target, radius, initial_angle, params: Params = Params(), *, reach_of=None) -> Outcome:
+def steer_push(io, start, target, radius, initial_angle, params: Params = Params(), *, reach_of=None,
+               judge=None) -> Outcome:
     """One steered push: contact 0 is already down at the joystick's centre (the caller's io.down); ramp out to
     ``initial_angle`` and steer toward ``target`` (map units) until within ``radius`` + params.runon_u, or a check
     fails. Never lifts: the caller lifts in ``finally`` whatever this returns or raises. ``start``: the deciding
-    controller frame's fix (x, y)."""
+    controller frame's fix (x, y). ``judge(start, target, t0, params)``: what each tick's fix means (FixJudge unless given)."""
     p = params
     out = Outcome("ticks")
     knob = _Knob(io, p, reach_of)
@@ -187,12 +188,11 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
         out.reason, out.clean = ("move_failed" if moved is False else "move_overrun"), False
         return out
     last_focus = last_text = t0  # the deciding frame's checks stand for the push's start
-    prev = (float(start[0]), float(start[1]))
-    prev_t = t0
-    history = [(t0, prev, math.hypot(target[0] - prev[0], target[1] - prev[1]))]
+    judge = (judge or FixJudge)(start, target, t0, p)
+    out.final = judge.hint()
+    history = [(t0, out.final, math.hypot(target[0] - out.final[0], target[1] - out.final[1]))]
     best = history[0][2]
     misses = 0
-    out.final = prev
     for _ in range(MAX_TICKS):
         tick = {}
         now = io.now()
@@ -223,59 +223,37 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
             return _end(out, tick)
         tick["hud_ms"] = round((io.now() - began) * 1000, 1)
         began = io.now()
-        fix = io.fix(frame, prev)
+        fix = io.fix(frame, judge.hint())
         tick["fix_ms"] = round((io.now() - began) * 1000, 1)
-        tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
-        tick["yaw"] = None if fix.heading is None else round(fix.heading, 1)
-        # the fast fix's own numbers (12-11 21:23: untrusted on fast frames by route 2's point 38 while the controller
-        # frames' fixes there were trusted; an open item): score, method, trust, the matcher's candidate when kept
-        tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, bool(fix.reliable)
-        if getattr(fix, "candidate", None) is not None:
-            tick["candidate"] = [round(float(v), 2) for v in fix.candidate]
-        if getattr(fix, "ridge", None) is not None:  # a ridge reading (risk 808): resolved as the walker resolves it
-            tick["ridge"] = True  # (move.resolve_ridge) against this push's prediction: the last trusted fix moved
-            # toward the target by the walker's step model over the time since that fix (move.expected_distance from
-            # the push's start), inside move.ridge_gate of it; a candidate outside stays untrusted and the push lifts
-            fix, why = _ridge_resolved(fix, prev, prev_t, requested, t0, target)
-            tick["ridge_ok"] = bool(fix.reliable)
-            if fix.reliable:  # the tick's own numbers become the resolved fix's (the reading's position kept)
-                tick["ridge_raw"] = tick["fix"]
-                tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
-                tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, True
-            if why is not None:
-                tick["ridge_why"] = why
-        if not fix.reliable:
-            out.reason = "lost"
+        judged = judge.judge(io, tick, fix, requested, knob.angle)
+        if isinstance(judged, str):  # the judge ends the push (the position lost, a named stretch passed)
+            out.reason = judged
             return _end(out, tick)
-        here = (float(fix.x), float(fix.y))
-        now = io.now()
-        step = math.hypot(here[0] - prev[0], here[1] - prev[1])
-        if step > p.jump_speed_u_s * max(0.0, now - prev_t) + p.jump_slack_u:
-            out.reason = "jump"
-            tick["step_u"] = round(step, 2)
-            return _end(out, tick)
-        prev, prev_t, out.final = here, now, here
-        remaining = math.hypot(target[0] - here[0], target[1] - here[1])
-        best = min(best, remaining)
-        history.append((now, here, remaining))
-        tick["remaining"] = round(remaining, 2)
-        tick["xtrack"] = round(cross_track(start, target, here), 2)
-        if remaining <= radius + p.runon_u:
-            out.reason = "arrived"
-            return _end(out, tick)
-        if remaining < PASSED_NEAR_U + radius and remaining > best + PASSED_U:
-            out.reason = "passed"
-            return _end(out, tick)
-        if now - t0 >= p.stall_grace_s + p.stall_window_s:
-            back = _at_or_before(history, now - p.stall_window_s)
-            if back is not None and math.hypot(here[0] - back[1][0], here[1] - back[1][1]) < p.stall_min_u:
-                out.reason = "blocked"
+        here, now, sure = judged  # sure: steer and judge arrival from here; else blind (the knob held)
+        if sure:
+            out.final = here
+        if here is not None:  # None: on a named stretch, whose own bounds rule (android.steer_tracked)
+            remaining = math.hypot(target[0] - here[0], target[1] - here[1])
+            best = min(best, remaining) if sure else best
+            history.append((now, here, remaining))
+            tick["remaining"] = round(remaining, 2)
+            tick["xtrack"] = round(cross_track(start, target, here), 2)
+            if sure and remaining <= radius + p.runon_u:
+                out.reason = "arrived"
                 return _end(out, tick)
-        if now - t0 >= p.stall_grace_s + p.converge_window_s:
-            back = _at_or_before(history, now - p.converge_window_s)
-            if back is not None and back[2] - remaining < p.converge_min_u:
-                out.reason = "not_converging"
+            if sure and remaining < PASSED_NEAR_U + radius and remaining > best + PASSED_U:
+                out.reason = "passed"
                 return _end(out, tick)
+            if now - t0 >= p.stall_grace_s + p.stall_window_s:
+                back = _at_or_before(history, now - p.stall_window_s)
+                if back is not None and math.hypot(here[0] - back[1][0], here[1] - back[1][1]) < p.stall_min_u:
+                    out.reason = "blocked"
+                    return _end(out, tick)
+            if now - t0 >= p.stall_grace_s + p.converge_window_s:
+                back = _at_or_before(history, now - p.converge_window_s)
+                if back is not None and back[2] - remaining < p.converge_min_u:
+                    out.reason = "not_converging"
+                    return _end(out, tick)
         if fix.heading is None:
             misses += 1
             tick["heading_miss"] = misses
@@ -285,7 +263,8 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
             result = True
         else:
             misses = 0
-            wanted = screen_angle(bearing(target[0] - here[0], target[1] - here[1]), fix.heading)
+            wanted = screen_angle(bearing(target[0] - here[0], target[1] - here[1]), fix.heading) if sure \
+                else knob.angle  # blind: no correction, the held point said again on the beat
             diff = signed_diff(wanted, knob.angle)
             tick["want"] = round(wanted, 1)
             age = io.now() - requested
@@ -322,6 +301,50 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
         out.ticks.append(tick)
     out.reason = "ticks"
     return out
+
+
+class FixJudge:
+    """What a tick's fast fix means, today's rule (risks 807-808; moved verbatim from steer_push): a ridge reading
+    resolved against this push's prediction (_ridge_resolved), then the fix trusted and not jumping from the last
+    trusted one, else the push lifts ("lost", "jump"). ``judge`` returns that reason, or (here, now, True)."""
+
+    def __init__(self, start, target, t0, params):
+        self.prev, self.prev_t = (float(start[0]), float(start[1])), t0  # the last trusted fix and its time
+        self.target, self.t0, self.params = target, t0, params
+
+    def hint(self):
+        return self.prev
+
+    def judge(self, io, tick, fix, requested, angle):
+        tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
+        tick["yaw"] = None if fix.heading is None else round(fix.heading, 1)
+        # the fast fix's own numbers (12-11 21:23: untrusted on fast frames by route 2's point 38 while the controller
+        # frames' fixes there were trusted; an open item): score, method, trust, the matcher's candidate when kept
+        tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, bool(fix.reliable)
+        if getattr(fix, "candidate", None) is not None:
+            tick["candidate"] = [round(float(v), 2) for v in fix.candidate]
+        if getattr(fix, "ridge", None) is not None:  # a ridge reading (risk 808): resolved as the walker resolves it
+            tick["ridge"] = True  # (move.resolve_ridge) against this push's prediction: the last trusted fix moved
+            # toward the target by the walker's step model over the time since that fix (move.expected_distance from
+            # the push's start), inside move.ridge_gate of it; a candidate outside stays untrusted and the push lifts
+            fix, why = _ridge_resolved(fix, self.prev, self.prev_t, requested, self.t0, self.target)
+            tick["ridge_ok"] = bool(fix.reliable)
+            if fix.reliable:  # the tick's own numbers become the resolved fix's (the reading's position kept)
+                tick["ridge_raw"] = tick["fix"]
+                tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
+                tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, True
+            if why is not None:
+                tick["ridge_why"] = why
+        if not fix.reliable:
+            return "lost"
+        here = (float(fix.x), float(fix.y))
+        now = io.now()
+        step = math.hypot(here[0] - self.prev[0], here[1] - self.prev[1])
+        if step > self.params.jump_speed_u_s * max(0.0, now - self.prev_t) + self.params.jump_slack_u:
+            tick["step_u"] = round(step, 2)
+            return "jump"
+        self.prev, self.prev_t = here, now
+        return here, now, True
 
 
 def _ridge_resolved(fix, prev, prev_t, at, t0, target):
@@ -434,7 +457,7 @@ def ready(rt, obs_frame, params=Params()):
     return source
 
 
-def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params()):
+def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params(), judge=None):
     """One steered push decided on the controller frame ``obs_frame`` (fix ``start``), sent by
     AndroidRuntime.steered. Returns (sent: bool, Outcome or None). Raises what the runtime raises."""
     from android.move import joystick_reach
@@ -444,7 +467,7 @@ def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, re
 
     def drive(move):
         out = steer_push(DeviceIo(rt, source, reader, move), start, target, radius, initial_angle, params,
-                         reach_of=joystick_reach)
+                         reach_of=joystick_reach, judge=judge)
         out.lifted_at = time.monotonic()  # the lift follows at once (perform_steered's finally)
         return out
 
@@ -462,10 +485,11 @@ def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, re
 CHAIN_RUNON_U = 1.2  # lead 81's measured run-on at the hub: 1.2-1.9 u after the lift (inertia + the minimap's lag)
 
 
-def chain(rt, reader, write, params=None):
+def chain(rt, reader, write, params=None, judge=None):
     """push(frame, start, target, radius, angle, max_s, not_after) for move.Walker: None when the fast channel is not
     ready (ready() refused: nothing sent, the walker sends its own step); else a dict with sent, reason, held_s (the
-    contact's hold, down to the lift), final (the last trusted fast fix or None), clean, ticks, rate."""
+    contact's hold, down to the lift), final (the last trusted fast fix or None), clean, ticks, rate. ``judge``:
+    steer_push's (android.steer_tracked; FixJudge when None)."""
     from android.target import UnsupportedInput
     base = params or replace(Params(), runon_u=CHAIN_RUNON_U)
 
@@ -476,7 +500,7 @@ def chain(rt, reader, write, params=None):
         except UnsupportedInput as error:
             write("chain_refused", why=str(error), target=[round(v, 2) for v in target])
             return None
-        sent, out = send_push(rt, frame, start, target, radius, angle, not_after, reader, p)
+        sent, out = send_push(rt, frame, start, target, radius, angle, not_after, reader, p, judge)
         info = chain_summary(sent, out)
         write("chain_push", start=[round(v, 2) for v in start], target=[round(v, 2) for v in target], radius=radius,
               angle=round(angle, 1), max_s=round(p.max_s, 3), **info, tick_log=out.ticks if out else [])

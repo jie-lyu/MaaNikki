@@ -84,16 +84,22 @@ def parse_cap(value):
     return cap
 
 
-def run(rt, value, float_cap=None, steer=None) -> bool:
+def run(rt, value, float_cap=None, steer=None, pos=None) -> bool:
     """The partial walk; True when the walker arrived at point M (the captures after it are evidence only).
     ``float_cap``: the dev option's value (parse_cap), the longest float hold for this walk only. ``steer``: "chain"
-    (dev only, with --fast-frames; risk 807): the walker's plain ground legs as steered pushes (move.Walker._steerable)."""
+    (dev only, with --fast-frames; risk 807): the walker's plain ground legs as steered pushes (move.Walker._steerable).
+    ``pos``: "tracked" (dev only, with steer=chain; risk 1004): the walker on a walk_position.TrackedPosition, the
+    pushes reading every tick through it (android.steer_tracked), the route's named stretches (walk_routes.STRETCHES)
+    crossed by them, the points passed on a stretch left out of the goals."""
     from android import move
     if steer is not None and steer != "chain":
         rt.log("结晶路线分段走（开发用）：steer 只能是 chain，没有执行。")
         return False
+    if pos is not None and (pos != "tracked" or steer != "chain"):
+        rt.log("结晶路线分段走（开发用）：pos 只能是 tracked，而且要和 steer=chain 一起用，没有执行。")
+        return False
     if float_cap is None:
-        return _run(rt, value, steer=steer)
+        return _run(rt, value, steer=steer, pos=pos)
     try:
         cap = parse_cap(float_cap)
     except ValueError as error:
@@ -101,10 +107,32 @@ def run(rt, value, float_cap=None, steer=None) -> bool:
         return False
     from android.walk_limits import WalkLimits
     say(rt, f"结晶路线分段走（开发用）：这一次漂浮最长按住 {cap} 秒（开发用的上限，比产品的 {move.FLOAT_MAX_HOLD_S} 秒短）。")
-    return _run(rt, value, cap, steer=steer, limits=WalkLimits(float_max_hold_s=cap))
+    return _run(rt, value, cap, steer=steer, limits=WalkLimits(float_max_hold_s=cap), pos=pos)
 
 
-def _run(rt, value, cap=None, steer=None, limits=None) -> bool:
+def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monotonic):
+    """pos=tracked's pieces for goals ``first``..``last`` of ``route``: (the goals without the points passed on its
+    named stretches, a walker factory for route_resume.walk building Walkers on a TrackedPosition, the steered chain's
+    judge reading through the latest walker's position)."""
+    from android.move import Walker
+    from android.steer_tracked import judge_for
+    from android.walk_position import TrackedPosition
+    from android.walk_routes import stretches_for
+    stretches = stretches_for(route.id, first, last)
+    passed = {index for entry in stretches for index in entry[2]}
+    lines = [(start, (goals[end - first].x, goals[end - first].y)) for start, end, _ in stretches]
+    current = []
+
+    def make():
+        walker = Walker(io, reader, clock=clock, allow_jump=True, allow_float=True, map_id=route.map_id,
+                        limits=limits, position=TrackedPosition)
+        current[:] = [judge_for(walker.pos, lines)]
+        return walker
+    kept = [goal for index, goal in enumerate(goals, first) if index not in passed]
+    return kept, make, lambda *args: current[0](*args)
+
+
+def _run(rt, value, cap=None, steer=None, limits=None, pos=None) -> bool:
     from navigation.models import NavigationError, load_route
     from android.paths import RESOURCE_ROOT, android_output_dir
     try:
@@ -138,19 +166,22 @@ def _run(rt, value, cap=None, steer=None, limits=None) -> bool:
     io.record("start", {"route": route.id, "first": first_index, "last": last, "points": len(goals),
                         "start_radius": start_radius, "timeout": route.timeout}, None)
     reader = MinimapReader(route.map_id)
-    steer_log = None
+    steer_log = factory = judge = None
+    if pos == "tracked":
+        goals, factory, judge = tracked(io, reader, route, goals, first_index, last, limits)
     if steer == "chain":
         from android.walk_probe import chain_steer
-        steer_log = chain_steer(rt, io, reader)
+        steer_log = chain_steer(rt, io, reader, judge)
         if steer_log is None:
             rt.log("结晶路线分段走（开发用）：steer=chain 需要快速截图（--fast-frames）在运行，没有执行。")
             return False
         say(rt, "结晶路线分段走（开发用）：地面的普通腿用转向推动（开发用，risk 807）；跳、漂浮、等待、起飞点照旧。")
-        io.record("steer", {"mode": steer}, None)
+        io.record("steer", {"mode": steer, **({"pos": pos} if pos else {})}, None)
     try:
         walked = route_resume.walk(io, reader, goals, (first.x, first.y), route.timeout,
                                    start_radius=start_radius, map_id=route.map_id, numbered_from=first_index,
-                                   before=route_goals(route)[first_index - 1] if first_index else None, limits=limits)
+                                   before=route_goals(route)[first_index - 1] if first_index else None, limits=limits,
+                                   walker_factory=factory)
     finally:
         if steer_log is not None:
             steer_log.close()

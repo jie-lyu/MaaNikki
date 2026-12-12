@@ -8,6 +8,15 @@ from dataclasses import dataclass, field, replace
 
 ARRIVAL_U = 1.8  # the default arrival radius for a single point (the route points carry their own)
 
+# Named stretches (risk 1004; walk_track.Tracker.stretch): a piece of a route on which the minimap's match gives coherent
+# wrong tracks, crossed by dead reckoning, only by a steered push reading a TrackedPosition (dev: crystal_walk's
+# steer=chain pos=tracked; android.steer_tracked). Per route: (the line's start (map x, y), the index of the point it ends
+# at, the points passed on it: no arrival there, the push aims at the end). Route 2 (12-11 recordings, perception lead
+# 97): between points 37 and 38 two parallel map-match tracks 2.3-4.2 u apart, every reading a ridge reading; the last
+# trusted fix before them at x 861-863 on the way from 36 to 37 (start: x 863 on that line); the smooth track again at
+# 38; 15.4 u (walk_track.STRETCH_MAX_U 16). Point 37 lies on it.
+STRETCHES = {"xinghai_crystal_2": (((863.0, 962.81), 38, (37,)),)}
+
 # Floats whose miss is ground: hand-marked by the profile rule (the comment above move.FLOAT_GROUND_HOLD_S).
 GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
 # The least distance is per point (the orchestrator 14:2x): the larger of SHORT_GROUND_MIN_U and the end of the last
@@ -129,3 +138,11 @@ def route_goals(route) -> list[Goal]:
                 raise ValueError(f"{route_id}: EDGE_HOPS names point {index}, not a plain point")
             goals[index] = replace(goals[index], edge_hop_u=float(within), edge_hop_steps=int(steps))
     return goals
+
+
+def stretches_for(route_id, first: int, last: int) -> tuple:
+    """Route ``route_id``'s named stretches wholly inside a walk of its points ``first``..``last`` that starts before
+    each of them (its passed points and the point before them in the walk): ((start, end point index, passed
+    indices), ...). A walk starting on or after a stretch's first passed point gets none of it."""
+    return tuple(entry for entry in STRETCHES.get(route_id, ())
+                 if first < min(entry[2], default=entry[1]) and entry[1] <= last)

@@ -614,6 +614,11 @@ class Tracker:
             ahead, vx, vy = 0.0, 0.0, 0.0
         return (x + vx * ahead, y + vy * ahead), (vx, vy)
 
+    @property
+    def stretching(self) -> bool:
+        """A named stretch is open: from ``stretch`` to the re-anchor after it (or the next ``anchor``)."""
+        return self._stretch is not None
+
     def estimate(self, t: float) -> Estimate:
         """The estimate at ``t`` (not before the last input). Read-only: a stale deadline passed at ``t`` is
         reported here and recorded by the next input."""

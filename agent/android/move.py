@@ -1881,7 +1881,7 @@ class Walker:
         if self.pos.plausible(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
         self._end_unconfirmed(obs, fix)
-        self._fail("lost", "小地图定位不可信（匹配分数太低或位置跳变），已停止", obs,
+        self._fail("lost", self.pos.lost_text(), obs,
                    details={"origin": list(origin), "anchor": list(anchor) if anchor else None,
                             "fix": fix.log() if fix else None})
 

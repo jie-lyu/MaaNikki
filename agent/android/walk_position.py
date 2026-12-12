@@ -23,6 +23,10 @@ from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_NOISE_U, FLOAT, 
 
 KINDS = (RUN, WALK, FLOAT)  # a push's speed class (walk_track)
 TRUSTED_READING, CANDIDATE_READING, NO_READING = "trusted", "candidate", "none"  # a reading's reliability (observe)
+LOST_TEXT = "小地图定位不可信（匹配分数太低或位置跳变），已停止"
+# the tracker's LOST reasons (walk_track.Estimate.why) in TrackedPosition's stop message (risk 1004)
+LOST_WHY = {"stale": "太久没有新的可信定位", "frozen": "推着走时读数一直没变", "rejections": "连续多个读数被拒",
+            "elsewhere": "连续几个读数一致指向别处", "stretch": "命名段走完后没能重新定位"}
 BELIEVED = ("accepted", "reanchored")  # the tracker's verdicts that let the walker act on the reading (plausible)
 
 
@@ -154,6 +158,10 @@ class LookPosition:
             return None
         lift, _frame, yaw = self.yaws[-2]
         return yaw, lift == self.lift_at
+
+    def lost_text(self) -> str:
+        """The walker's stop message when no fix was plausible after its retry (Walker._track)."""
+        return LOST_TEXT
 
     def walked_yaw(self):
         """The yaw the last gesture, a walking step, was steered by when it is usable (push_yaw); else None."""
@@ -311,6 +319,13 @@ class TrackedPosition(LookPosition):
         if verdict in BELIEVED:
             return True
         return verdict == "repeated" and trusted and _distance(estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U
+
+    def lost_text(self) -> str:
+        """LookPosition's message, or the tracker's reason when it is LOST (risk 1004)."""
+        estimate = self.tracker.estimate(self.now) if self.now is not None else None
+        if estimate is None or estimate.state != LOST:
+            return LOST_TEXT
+        return f"小地图定位丢失（{LOST_WHY.get(estimate.why, estimate.why)}），已停止"
 
     def stretch(self, start, end, t=None):
         t = self._time(t)
