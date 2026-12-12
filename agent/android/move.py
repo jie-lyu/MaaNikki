@@ -2139,7 +2139,7 @@ TRACKER_DISTANCE_FORM = re.compile(r"◆?\d{1,5}米?")  # 1049米, ◆1048米, 1
 # only here (the fourth and final form, orchestrator 2026-12-05 21:45; it replaces the 「前往」-only exception): the
 # name of a quest bar recognised by its own structure exactly as fitted (quest_bar: the name line or lines at the
 # bar's place, directly under them the distance line in the bar's format, every line bounded on all four sides by
-# BAR_LINE_H and the places above, and no other OCR row at any score over the bar's box) whose distance is at least
+# the walk_text BAR_* places, and no other OCR row at any score over the bar's box) whose distance is at least
 # QUEST_MIN_DISTANCE_M is quest text, not prompt text: its words are not judged at all (tracker_name_denied). NARRATION_DENY
 # holds single characters (找, 去, 请), so most quest names hold one; the guard exists for narration or an instruction
 # appearing where the bar is, and such text breaks the structure. The guard's purpose, never walking into a quest's
