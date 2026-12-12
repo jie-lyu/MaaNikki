@@ -25,9 +25,28 @@ import runner  # noqa: E402
 from android import device  # noqa: E402
 
 
+def own_signal_handlers(case):
+    """SIGINT and SIGTERM set to the test's own handlers until it ends, so a restore check does not depend on what the
+    process inherited (a background job of a non-interactive shell, nohup's included, starts Python with SIGINT
+    ignored). Returns the handlers and the signals that reached them (none should: while the runner runs, its own
+    handlers take every signal)."""
+    import signal
+    reached, handlers = [], {}
+    for number in (signal.SIGINT, signal.SIGTERM):
+        handlers[number] = lambda signum, _frame: reached.append(signum)
+        case.addCleanup(signal.signal, number, signal.signal(number, handlers[number]))
+    return handlers, reached
+
+
+def signal_handlers():
+    import signal
+    return {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.interface = runner.android_interface()
+        self.handlers, self.reached = own_signal_handlers(self)
 
     def test_the_overlay_masks_are_maatouch_and_raw_with_gzip(self):
         self.assertEqual(runner.masks(runner.controller_definition(self.interface)), (4, 4))
@@ -634,7 +653,6 @@ class RunnerTests(unittest.TestCase):
 
     def test_a_ctrl_c_during_teardown_is_deferred_until_the_agent_is_reaped(self):
         import _thread
-        import signal
         import tempfile
         # interrupt_main raises SIGINT's handler in the main thread on every OS (os.kill(SIGINT) would terminate
         # the whole test process on Windows).
@@ -645,7 +663,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(children[0].calls, ["wait"])  # still reaped
         self.assertIs(records[0]["interrupted_during_cleanup"], True)
         self.assertEqual(records[0]["agent_exit"], 0)
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)  # restored
+        self.assertEqual((signal_handlers(), self.reached), (self.handlers, []))  # restored
 
     def test_a_ctrl_c_while_the_record_is_collected_still_writes_it(self):
         import _thread
@@ -688,8 +706,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIs(records[0]["stop_requested"], True)
         self.assertIs(records[0]["interrupted_during_cleanup"], True)
         self.assertEqual(children[0].calls[:1], ["wait"])  # the agent is still reaped
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)  # restored
-        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        self.assertEqual((signal_handlers(), self.reached), (self.handlers, []))  # restored
 
     def test_a_sigterm_while_the_task_runs_stops_it_through_the_handshake(self):
         import _thread
@@ -712,7 +729,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(results, [2])
         self.assertEqual((records[0]["status"], records[0]["stop_path"]), ("interrupted", "post_stop"))
         self.assertEqual(calls["stop_request_at_post_stop"], [True])
-        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        self.assertEqual((signal_handlers(), self.reached), (self.handlers, []))  # restored
 
     def test_the_device_lock_is_the_host_unique_fixed_path_whatever_tmpdir_or_serial_says(self):
         import tempfile
