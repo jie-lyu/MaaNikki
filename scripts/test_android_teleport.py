@@ -146,7 +146,7 @@ class LookTests(unittest.TestCase):
         hub = pose.to_screen(HUB["x"], HUB["y"])
         self.assertLess(abs(hub[0] - 646) + abs(hub[1] - 536), 12)
         self.assertEqual(pose.log()["edge"], True)
-        with patch.object(teleport, "EDGE_COVER", teleport.LOCATE_COVER):  # no edge pass: the old failure
+        with patch("android.map_geometry.EDGE_COVER", teleport.LOCATE_COVER):  # no edge pass: the old failure
             self.assertFalse(WORLD.locate(frame).trusted)
         # followed with its own cover: the same frame in a window around it, the edge floor
         near = WORLD.locate_near(frame, pose, teleport.DRAG_TOLERANCE * pose.scale)
@@ -190,7 +190,7 @@ class LookTests(unittest.TestCase):
         # character at the hub, a third off the map, sits at LOCATE_COVER: its edge best lies 1 px into the place
         # left out and is an edge pose)
         frame = compose(FIXTURES, ("map_terrain_max_30.jpg",))
-        with patch.object(teleport, "LOCATE_MIN", 0.95):
+        with patch("android.map_geometry.LOCATE_MIN", 0.95):
             pose = WORLD.locate(frame)
             self.assertFalse(pose.trusted or pose.edge, pose)
 

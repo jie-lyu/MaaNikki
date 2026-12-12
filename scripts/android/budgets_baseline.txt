@@ -33,7 +33,7 @@ file agent/android/realm.py 1428
 file agent/android/redeem.py 949
 file agent/android/runtime.py 1125
 file agent/android/shop.py 1583
-file agent/android/teleport.py 1999
+file agent/android/teleport.py 1706
 file scripts/android/probe.py 3734
 file scripts/android/runner.py 885
 file scripts/test_android_actions.py 1961
