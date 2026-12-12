@@ -29,7 +29,8 @@ def test_methods(path: Path, prefix: str) -> list[str]:
     """The names starting with ``prefix`` that unittest would see on the test file ``path``'s TestCase classes, read
     from its source: the classes still bound at the top level when the module finishes (a later class, function,
     import or assignment of the same name replaces an earlier one), counted when a base is ``unittest.TestCase`` or
-    such a class of the file; in each class, the names its own body binds (each once), in source order."""
+    such a class of the file; in each class, the names whose last binding in its own body is a def (each once), in
+    source order."""
     tree = ast.parse(Path(path).read_text(encoding="utf-8"))
     bound: dict[str, ast.ClassDef | None] = {}
     for node in tree.body:
@@ -49,11 +50,13 @@ def test_methods(path: Path, prefix: str) -> list[str]:
                 changed = True
     names: list[str] = []
     for case in sorted(cases, key=lambda case: case.lineno):
-        own: dict[str, None] = {}
+        own: dict[str, bool] = {}  # name -> whether its last binding in the class body is a method (a def)
         for node in case.body:
-            if isinstance(node, ast.ClassDef):
-                own[node.name] = None
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                own[node.name] = True
+            elif isinstance(node, ast.ClassDef):
+                own[node.name] = False
             else:
-                own.update(dict.fromkeys(sorted(_top_level_names(node))))
-        names += [name for name in own if name.startswith(prefix)]
+                own.update(dict.fromkeys(sorted(_top_level_names(node)), False))
+        names += [name for name, method in own.items() if method and name.startswith(prefix)]
     return names

@@ -75,6 +75,11 @@ class TestFilesTests(unittest.TestCase):
                   "class Other(unittest.TestCase):\n    def test_group_c(self): pass\n\n\n"
                   "class FrameworkTests(unittest.TestCase):\n    def test_group_d(self): pass\n\n\nOther = None\n")
         self.assertEqual(self.methods(source), ["test_group_d"])
+        # a method rebound to something else in its own class body is no test (unittest finds no callable)
+        source = ("import unittest\n\n\nclass FrameworkTests(unittest.TestCase):\n    def test_group_a(self): pass\n"
+                  "    def test_group_b(self): pass\n    test_group_b = None\n    test_group_c = None\n"
+                  "    def test_group_c(self): pass\n")
+        self.assertEqual(self.methods(source), ["test_group_a", "test_group_c"])
         # the three second framework files as they are have group tests
         for x in ("daily", "monthly", "weekly"):
             path = ROOT / "scripts" / f"test_android_{x}_framework_2.py"
