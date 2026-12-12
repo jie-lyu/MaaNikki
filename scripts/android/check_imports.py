@@ -12,6 +12,11 @@ Reads every ``agent/android/*.py`` and every import in it, function-local ones i
 - ``private A B._name``: the task module A uses a private name of another task module B (``from android.B import _x``
   or ``B._x``), which makes B's internals A's infrastructure.
 
+A fourth rule has no baseline: no test file ``scripts/test_android_*.py`` imports another (``TEST_IMPORT``; shared
+fixtures live in ``scripts/android_test_support/``). It reads the files' imports at any depth and the source text in
+their strings (child scripts) for ``import test_android_x`` / ``from test_android_x import`` lines and
+``import_module``/``__import__`` of such a name.
+
 Today's instances (2026-12-12) stand in ``scripts/android/imports_baseline.txt``, which may only shrink: an instance
 not in the baseline fails, and a baseline entry no longer found fails until it is removed (``--update``). A module that
 is not classified below (or a classified one that no longer exists) fails too: put a new module in exactly one class.
@@ -272,6 +277,27 @@ def dynamic_imports(source: str) -> bool:
     return False
 
 
+TEST_MODULE = re.compile(r"^test_android_\w+$")
+TEST_IMPORT_TEXT = re.compile(r"^\s*(?:from\s+(test_android_\w+)[\w.]*\s+import\b|import\s+(test_android_\w+))"
+                              r"|(?:import_module|__import__)\(\s*[\"'](test_android_\w+)", re.MULTILINE)
+
+
+def test_import_problems(root: Path) -> list[str]:
+    """One line per test file importing another test file (statically, in a string's child script or by name)."""
+    found = []
+    for path in sorted((root / "scripts").glob("test_android_*.py")):
+        source = path.read_text(encoding="utf-8")
+        names = {match for groups in TEST_IMPORT_TEXT.findall(source) for match in groups if match}
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                names.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names.add(node.module.split(".")[0])
+        found.extend(f"TEST_IMPORT scripts/{path.name} imports {name}: move what it shares into "
+                     f"scripts/android_test_support/" for name in sorted(names) if TEST_MODULE.match(name))
+    return found
+
+
 def subpackage_problems(root: Path) -> list[str]:
     base = root / "agent" / "android"
     found = sorted({path.parent.relative_to(base).parts[0] for path in base.rglob("*.py")
@@ -339,7 +365,7 @@ def instances(root: Path) -> tuple[set[str], list[str]]:
     component = strongly_connected(graph)
     for name, targets in graph.items():
         found.update(f"cycle {name} {target}" for target in targets if component[target] == component[name])
-    return found, classification_problems(names) + subpackage_problems(root) + dynamic
+    return found, classification_problems(names) + subpackage_problems(root) + dynamic + test_import_problems(root)
 
 
 def read_baseline(path: Path) -> set[str]:

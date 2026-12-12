@@ -242,6 +242,27 @@ class ImportsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("SUBPACKAGE agent/android/sub/", out)
 
+    def test_a_test_file_importing_another_is_refused_without_a_baseline(self):
+        scripts = self.root / "scripts"
+        (scripts / "android_test_support").mkdir()
+        (scripts / "test_android_b.py").write_text("x = 1\n", encoding="utf-8")
+        clean = ("from android_test_support import teleport\nimport android_test_support.backend\n"
+                 "NAME = 'test_android_b.py'  # a file name, not an import\n")
+        (scripts / "test_android_a.py").write_text(clean, encoding="utf-8")
+        self.assertEqual(self.check(), (0, "imports OK (0 baselined instances)\n"))
+        cases = {"static": "import test_android_b as tb\n",
+                 "from": "from test_android_b import x\n",
+                 "function-local": "def f():\n    from test_android_b import x\n    return x\n",
+                 "child script": "CHILD = r\"\"\"\nimport os\nfrom test_android_b import x\n\"\"\"\n",
+                 "by name": "from importlib import import_module\nmodule = import_module('test_" + "android_b')\n"}
+        for case, source in cases.items():
+            with self.subTest(case=case):
+                (scripts / "test_android_a.py").write_text(clean + source, encoding="utf-8")
+                code, out = self.check("--update", "--allow-growth")
+                self.assertEqual(code, 1)
+                self.assertIn("TEST_IMPORT scripts/test_android_a.py imports test_android_b", out)
+                self.assertFalse(self.baseline.exists())
+
     def test_baseline_may_only_shrink(self):
         self.write("move", "from android.realm import pages\n")
         self.assertEqual(self.check("--update")[0], 1)  # new: not written without --allow-growth
