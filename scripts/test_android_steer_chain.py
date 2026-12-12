@@ -1,9 +1,9 @@
 """The walker's steered chain (risk 807; agent/android/move.py Walker._steerable, android.steer.chain) without a
 device: python/python.exe -B scripts/test_android_steer_chain.py.
 
-The walker side runs on test_android_move's fake world (simulated clock, no real time); a steered push there moves the
-character straight toward its target at the walker's own speed model until within radius + run-on, then the run-on
-(the steering itself is test_android_steer's)."""
+The walker side runs on android_test_support.walk's fake world (simulated clock, no real time); a steered push there
+moves the character straight toward its target at the walker's own speed model until within radius + run-on, then the
+run-on (the steering itself is test_android_steer's)."""
 from __future__ import annotations
 
 import math

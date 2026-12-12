@@ -25,6 +25,7 @@ from dataclasses import replace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))  # android_test_support (the embedded Python has no script dir)
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 from android import move  # noqa: E402
@@ -4949,7 +4950,6 @@ class DevEntryTests(unittest.TestCase):
             self.assertNotIn(self.ENTRY, (ROOT / path).read_text(encoding="utf-8"), path)
 
     def test_the_runner_turns_options_into_the_parameters_and_enables_only_that_agent(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
         sys.path.insert(0, str(ROOT / "scripts" / "android"))
         import runner
         override = runner.dev_override(self.ENTRY, {"hint": "9880.5,10010.6", "target": "9884.5,10016.5",

@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))  # android_test_support (the embedded Python has no script dir)
 
 import numpy as np  # noqa: E402
 

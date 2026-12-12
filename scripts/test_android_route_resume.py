@@ -239,7 +239,7 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual([entry["step"] for entry in walked.late_reasserts], [9, 10])
 
 class WalkerClassTests(unittest.TestCase):
-    """The walker marks only waits that ran out as transient (the real Walker on test_android_move's fakes)."""
+    """The walker marks only waits that ran out as transient (the real Walker on android_test_support.walk's fakes)."""
 
     def test_transient_classes_are_named_and_unknown_ones_refused(self):
         self.assertEqual(set(move.TRANSIENT_STOPS), {"pickup", "tree_notice", "landing", "hud_wait", "text", "stale"})

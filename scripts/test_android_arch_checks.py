@@ -174,6 +174,56 @@ class ImportsTest(unittest.TestCase):
         self.write("entry", "from android.realm import _x\n")  # an entry is not a task: allowed
         self.assertNotIn("private entry", self.check()[1])
 
+    def test_a_function_local_alias_does_not_hide_another_functions_private_use(self):
+        self.write("daily", "def first():\n    from android import realm as r\n    return r._at\n\n"
+                            "def second():\n    from android import pages as r\n    return r\n")
+        self.assertIn("NEW private daily realm._at", self.check()[1])
+        self.write("daily", "from android import realm as r\n\ndef f(r):\n    return r._at\n")  # a parameter
+        self.assertNotIn("private", self.check()[1])
+        self.write("daily", "if X:\n    from android import realm as r\nelse:\n    from android import pages as r\n"
+                            "r._at\n")  # either binding counts
+        self.assertIn("NEW private daily realm._at", self.check()[1])
+
+    def test_a_package_alias_reaches_a_task_module(self):
+        self.write("daily", "import android as a\nimport android.realm\n"
+                            "def f():\n    return a.realm._x, android.realm._y\n")
+        out = self.check()[1]
+        self.assertIn("NEW private daily realm._x", out)
+        self.assertIn("NEW private daily realm._y", out)
+
+    def test_a_bare_package_import_is_an_edge_to_the_package(self):
+        self.write("__init__", "from android import move\n")
+        self.write("move", "import android\nSIZE = android.FRAME_SIZE\n")
+        with patch.object(check_imports, "ENTRIES", frozenset({"entry", "__init__"})):
+            out = self.check()[1]
+        self.assertIn("NEW cycle move __init__", out)
+        self.assertIn("NEW cycle __init__ move", out)
+
+    def test_imports_by_name_are_edges(self):
+        self.write("pages", "MODULES = ('android.move',)\n")
+        self.write("move", "from android import pages\n")
+        self.assertIn("NEW cycle pages move", self.check()[1])
+
+    def test_a_dynamic_import_without_a_table_entry_fails(self):
+        for source in ("from importlib import import_module\nimport_module('android.' + X)\n",
+                       "import importlib\nimportlib.import_module(f'android.{x}')\n",
+                       "from importlib import import_module as load\nload(x)\n",
+                       "__import__(x)\n"):
+            with self.subTest(source=source):
+                self.write("move", source)
+                code, out = self.check("--update", "--allow-growth")
+                self.assertEqual(code, 1)
+                self.assertIn("DYNAMIC import in move", out)
+        with patch.object(check_imports, "DYNAMIC_EDGES", {"move": ("pages",)}):
+            self.assertNotIn("DYNAMIC", self.check()[1])
+
+    def test_a_subpackage_is_refused(self):
+        (self.package / "sub").mkdir()
+        (self.package / "sub" / "task.py").write_text("", encoding="utf-8")
+        code, out = self.check("--update", "--allow-growth")
+        self.assertEqual(code, 1)
+        self.assertIn("SUBPACKAGE agent/android/sub/", out)
+
     def test_baseline_may_only_shrink(self):
         self.write("move", "from android.realm import pages\n")
         self.assertEqual(self.check("--update")[0], 1)  # new: not written without --allow-growth
@@ -205,6 +255,15 @@ class CheckoutTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             code = check_imports.main([])
         self.assertEqual(code, 0, out.getvalue())
+
+    def test_the_dynamic_edges_are_still_in_the_source(self):
+        """check_imports.DYNAMIC_EDGES models imports made by name: each module named still appears as a string in its
+        importer (so a renamed flow module makes this fail instead of the model going stale)."""
+        for importer, targets in check_imports.DYNAMIC_EDGES.items():
+            source = (ROOT / "agent" / "android" / f"{importer}.py").read_text(encoding="utf-8")
+            for target in targets:
+                self.assertTrue(f'"{target}"' in source or f'"android.{target}"' in source, (importer, target))
+                self.assertTrue((ROOT / "agent" / "android" / f"{target}.py").exists(), target)
 
     def test_budgets_within_their_baseline(self):
         out = io.StringIO()

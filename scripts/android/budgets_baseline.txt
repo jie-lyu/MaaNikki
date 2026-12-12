@@ -10,7 +10,7 @@ class scripts/test_android_crystal_choice.py::ChooseTests 407
 class scripts/test_android_daily.py::FlowTests 1031
 class scripts/test_android_mailbox.py::MailboxTests 863
 class scripts/test_android_monthly.py::FlowTests 547
-class scripts/test_android_move.py::DevEntryTests 542
+class scripts/test_android_move.py::DevEntryTests 541
 class scripts/test_android_move.py::Game30LinkTests 433
 class scripts/test_android_probe.py::GuardedTapTests 1901
 class scripts/test_android_probe.py::ProbeTests 474
