@@ -725,6 +725,12 @@ def along_leg(d: float) -> tuple:
     return (x0 + (x1 - x0) * d / n, y0 + (y1 - y0) * d / n)
 
 
+def along(line, p) -> float:
+    """``p``'s projection on ``line`` from its start."""
+    (x0, y0), (x1, y1) = line
+    return ((p[0] - x0) * (x1 - x0) + (p[1] - y0) * (y1 - y0)) / math.dist(line[0], line[1])
+
+
 def off_leg(p) -> float:
     """The distance of ``p`` from the leg's line."""
     (x0, y0), (x1, y1) = LEG
@@ -809,17 +815,17 @@ class StretchTests(unittest.TestCase):
         tracker.anchor(0.0, LEG[0])
         tracker.push(0.0, wt.RUN, 0.0)
         tracker.stretch(0.0, *LEG)
-        for k in range(1, 30):  # far off, repeated, trusted: all "stretch" while not past the end
-            fix = (LEG[0][0] + 1.0, LEG[0][1] + 30.0) if k % 2 else (LEG[0][0] + 3.0, LEG[0][1])
-            self.assertEqual(tracker.observe(Observation(0.1 * k, fix, True)), "stretch")
-        est = tracker.estimate(3.0)
-        self.assertEqual((est.state, round(est.age_s, 6)), (wt.COASTING, 3.0))
+        for k in range(1, 36):  # the believed fix itself, far off, trusted: all "stretch" while not past the end
+            fix = LEG[0] if k % 3 else (LEG[0][0] + 1.0, LEG[0][1] + 30.0)
+            self.assertEqual(tracker.observe(Observation(0.1 * k, fix, True)), "stretch")  # 3.5 s > FROZEN_S
+        est = tracker.estimate(3.5)
+        self.assertEqual((est.state, round(est.age_s, 6)), (wt.COASTING, 3.5))
         self.assertEqual(tracker.counts["rejected"] + tracker.counts["repeated"], 0)
 
     def test_a_short_coherent_wrong_track_past_the_end_is_not_anchored(self):
         _tracker, plain = ridge_case("21:17")
         past = next(t for t, *_r, v in plain if v == "pending")  # the first reading past the end
-        for wrong_s in (0.2, 0.6, 0.8):  # 3 u beside the smooth track, shorter than REANCHOR_RUN_S
+        for wrong_s in (0.6, 0.8):  # 3 u beside the smooth track, shorter than REANCHOR_RUN_S
             with self.subTest(wrong_s=wrong_s):
                 _tracker, out = ridge_case("21:17", wrong_after=(past + wrong_s, 3.0))
                 at = [v for *_, v in out].index("reanchored")
@@ -835,6 +841,64 @@ class StretchTests(unittest.TestCase):
         _tracker, out = ridge_case("21:17", wrong_after=(past + wt.REANCHOR_RUN_S + 0.4, 3.0))
         t, x, y, _ = next(r for r in out if r[3] == "reanchored")
         self.assertAlmostEqual(off_leg((x, y)), 3.0 * 15.0 / math.dist(*LEG), delta=0.2)
+
+    def short(self, end=(5.0, 0.0), corridor=None):
+        """The review's frame: anchored at (0, 0), a held run push (with ``corridor`` (bearing, expect_u)), a stretch
+        to ``end``."""
+        tracker = Tracker()
+        tracker.anchor(0.0, (0.0, 0.0))
+        tracker.push(0.0, wt.RUN, 0.0, *(corridor or (None, None)))
+        tracker.stretch(0.0, (0.0, 0.0), end)
+        return tracker
+
+    def feed(self, tracker, readings):
+        return [tracker.observe(Observation(t, fix, trusted)) for t, fix, trusted in readings]
+
+    def test_review_1_tracks_flipping_every_0_2_s_past_the_end_never_re_anchor(self):
+        tracker = self.short()
+        readings = [(1.0 + 0.2 * k, (6.0 + 0.5 * k, 3.0 * (k % 2)), False) for k in range(12)]
+        self.assertNotIn("reanchored", self.feed(tracker, readings))
+
+    def test_review_2_a_run_interrupted_by_a_reading_not_past_the_end_or_refused_starts_again(self):
+        for gap in ((4.0, 0.0), (100.0, 0.0)):  # not past the end; past it but beyond the motion
+            with self.subTest(gap=gap):
+                tracker = self.short()
+                verdicts = self.feed(tracker, [(1.0, (6.0, 3.0), False), (1.2, gap, False), (1.8, (7.0, 3.0), False),
+                                               (2.0, (8.0, 3.0), False), (2.4, (9.5, 3.0), False)])
+                self.assertNotIn("reanchored", verdicts)
+
+    def test_review_3_no_progress_no_re_anchor_and_no_stretch_behind_the_estimate(self):
+        tracker = Tracker()
+        tracker.observe(Observation(0.0, (6.0, 0.0), True))
+        with self.assertRaises(ValueError):
+            tracker.stretch(0.0, (0.0, 0.0), (5.0, 0.0))  # its end behind the estimate
+        tracker = self.short()  # one place read again and two flickering: no new places
+        verdicts = self.feed(tracker, [(1.0 + 0.25 * k, (6.0 + 0.1 * (k % 2), 0.0), False) for k in range(12)])
+        self.assertNotIn("reanchored", verdicts)
+
+    def test_review_4_the_held_push_s_corridor_survives_the_re_anchor(self):
+        tracker = self.short(end=(4.0, 0.0), corridor=(90.0, 5.0))
+        verdicts = self.feed(tracker, [(1.0, (5.0, 0.0), False), (1.5, (6.0, 0.0), False), (2.0, (7.5, 0.0), False)])
+        self.assertEqual(verdicts[-1], "reanchored")
+        self.assertEqual(tracker.observe(Observation(2.1, (9.0, 0.0), True)), "rejected")  # past the corridor's 8.5 u
+
+    def test_review_5_readings_exactly_at_the_end_are_on_the_stretch(self):
+        tracker = self.short()
+        self.assertEqual(set(self.feed(tracker, [(1.0, (5.0, 0.0), False), (1.5, (5.0, 1.5), False),
+                                                 (2.0, (5.0, 3.0), False)])), {"stretch"})
+
+    def test_review_7_each_re_anchor_condition_is_needed(self):
+        tracker = self.short()  # pairwise reach: 7 u in 0.2 s is no smooth run with the readings before it
+        self.assertNotIn("reanchored", self.feed(tracker, [(2.0, (6.0, 0.0), False), (2.2, (13.0, 0.0), False),
+                                                           (3.0, (14.0, 0.0), False)]))
+        tracker = self.short()  # one new position after a second of one: more than REANCHOR_CHANGES needed
+        self.assertNotIn("reanchored", self.feed(tracker, [(1.0 + 0.1 * k, (6.0, 0.0), False) for k in range(11)]
+                                                 + [(2.1, (8.5, 0.0), False)]))
+        later = Tracker()  # stretch() sets the clock
+        later.anchor(0.0, (0.0, 0.0))
+        later.stretch(2.0, (0.0, 0.0), (5.0, 0.0))
+        with self.assertRaises(ValueError):
+            later.observe(Observation(1.0, (1.0, 0.0)))
 
     def test_one_reading_repeated_past_the_end_does_not_re_anchor(self):
         tracker = Tracker()  # a frozen locator or a stand still past the end: no new position, no smooth track
@@ -876,7 +940,8 @@ class StretchTests(unittest.TestCase):
             tracker.stretch(0.0, *LEG)  # no anchor
         tracker.anchor(0.0, LEG[0])
         before = copy.deepcopy(tracker.__dict__)
-        for start, end in (((0.0, 0.0), (wt.STRETCH_MAX_U + 0.1, 0.0)), (LEG[0], LEG[0]), (LEG[0], (math.nan, 1.0))):
+        too_long = (LEG[0][0] + wt.STRETCH_MAX_U + 0.1, LEG[0][1])
+        for start, end in ((LEG[0], too_long), (LEG[0], LEG[0]), (LEG[0], (math.nan, 1.0))):
             with self.assertRaises(ValueError):
                 tracker.stretch(1.0, start, end)
         self.assertEqual(tracker.__dict__, before)
@@ -908,7 +973,7 @@ class StretchPropertyTests(unittest.TestCase):
             tracker.push(0.0, wt.RUN, 0.0)
             oracle.events.append((0.0, wt.RUN))
             tracker.stretch(0.0, *LEG)
-            t, d, last_new, held = 0.0, 0.0, 0.0, True
+            t, d, last_new, held, line = 0.0, 0.0, 0.0, True, LEG
             with self.subTest(seed=seed):
                 for _ in range(rng.randrange(40, 160)):
                     t += rng.choice((TICK_S, MINIMAP_S, 0.5))
@@ -929,10 +994,11 @@ class StretchPropertyTests(unittest.TestCase):
                     if verdict == "reanchored":
                         bound = oracle.reach(before[0] - wt.FIX_LAG_S, t) + wt.FIX_NOISE_U
                         self.assertLessEqual(math.dist(fix, before[1:]), bound + 1e-9)  # I1 at the old anchor
-                        self.assertGreaterEqual(math.dist(LEG[0], fix), math.dist(*LEG) - 1e-9)  # past the end
+                        self.assertGreater(along(line, fix), math.dist(*line))  # past this stretch's end
                         self.assertEqual(tracker.anchor_fix, (t, *fix))
                         last_new = t
-                        tracker.stretch(t, along_leg(d - 1.0), along_leg(d + 10.0))  # the next stretch
+                        line = (along_leg(d - 1.0), along_leg(d + 10.0))
+                        tracker.stretch(t, *line)  # the next stretch
                     else:
                         self.assertEqual(tracker.anchor_fix, before)  # I2: nothing else moves it
                         self.assertNotEqual(verdict, "accepted")

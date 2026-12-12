@@ -42,16 +42,18 @@ tracks 2.3-4.2 u apart, equally high scores, flips every 0.2-2.0 s, all flagged 
     held push (a lift carries it RUNON_CARRY_S on), never past ``end``; I1's clamp to the reach still applies;
   - every reading that does not lie past ``end`` along the line is "stretch": no belief, no refinement, no rejection,
     no repeat (so no frozen), the age keeps growing;
-  - re-anchoring (I2 restated): only readings past ``end``, trusted or candidate, each passing I1 (the reach from the
-    anchor and every kept fix, the corridor), mutually within the reach of each other and smooth
-    (REANCHOR_SIDE_U), spanning REANCHOR_RUN_S with
-    REANCHOR_CHANGES changes of position, move the anchor, to the run's last reading; nothing else does but
-    ``anchor()``. A reading past ``end`` that fails I1 is refused (not a rejection) and a reading inconsistent with
-    the run starts a new run;
+  - re-anchoring (I2 restated): only readings past ``end`` (strictly), trusted or candidate, each passing I1 (the
+    reach from the anchor and every kept fix, the corridor), pairwise within the reach of each other, smooth (each new
+    position within REANCHOR_SIDE_U of the line through the run's last two and turning at most REANCHOR_TURN_DEG),
+    spanning REANCHOR_RUN_S with more than REANCHOR_CHANGES positions and REANCHOR_PROGRESS_U of progress along the
+    line, move the anchor, to the run's last reading (the push's corridor stays); nothing else does but ``anchor()``.
+    A reading past ``end`` that fails I1 is refused (not a rejection); it, a reading not past ``end`` and one that is
+    not smooth after the run start the run again;
   - loss (I4 restated): STALE_S still counts from the last believed fix through the stretch; besides, when the dead
     reckoning has reached ``end`` and REANCHOR_WITHIN_S passes without a re-anchor: lost, "stretch".
-A stretch longer than STRETCH_MAX_U is refused (ValueError), and so is one named while another is open or without a
-tracking estimate. The caller decides where stretches are (the tracker knows no route) and the hints it reads with.
+A stretch longer than STRETCH_MAX_U is refused (ValueError), and so is one named while another is open, without a
+tracking estimate, or with the estimate already at or past its end. Coordinates are map units (hundreds to a few
+thousand): far beyond, floating-point rounding can exceed I1's clamp (review note). The caller decides where stretches are (the tracker knows no route) and the hints it reads with.
 
 Heading: the camera yaw read off the minimap and, beside it, the yaw implied by the motion itself (the bearing of
 the believed fixes over a straight chord of at least HEADING_SPAN_U while one push held the stick at one screen
@@ -122,6 +124,11 @@ REANCHOR_RUN_S = 1.0  # the smooth track for this long after the stretch (the or
 REANCHOR_CHANGES = 2  # ... with at least this many new positions in it (the minimap moves ~5 times a second running)
 REANCHOR_SIDE_U = 1.5  # smooth: each new position within this of the line through the run's last two (the wrong
 # tracks lie 2.3-4.2 u beside the right one; a fix's noise is up to FIX_NOISE_U)
+REANCHOR_TURN_DEG = 60.0  # ... and, both steps at least FIX_NOISE_U long, turning at most this from the step before
+# (running at ~6.8 u/s a 5 Hz minimap step is ~1.4 u with noise ~0.3 u, ~12 deg; route 2's 38 -> 39 bends 37 deg;
+# a flip between tracks 2.3-4.2 u apart turns 60-160 deg)
+REANCHOR_PROGRESS_U = 2 * FIX_NOISE_U  # the run's first to last position along the stretch: new places, not one
+# place read again or two flickering (I3)
 REANCHOR_WITHIN_S = 6.0  # after the dead reckoning reached the end: the 12-11 arrivals spent 3.3 s and 5.0 s on the
 # ridge (21:17, 23:12; x 868-875) where the full-ring model needs ~1 s, so the character reached 38 up to ~3.8 s after
 # the model; plus REANCHOR_RUN_S and a second for the ~5 Hz minimap. The first device run measures the crossing
@@ -223,17 +230,26 @@ class _Stretch:
                 return done, speed
         return done, speed
 
-    def off_line(self, here) -> bool:
-        """``here`` lies more than REANCHOR_SIDE_U beside the line through the run's last two positions."""
+    def points(self):
+        """The run's distinct positions in order (a repeat of the last one is no new position)."""
         points = []
         for _t, x, y in self.run:
             if not points or points[-1] != (x, y):
                 points.append((x, y))
+        return points
+
+    def off_line(self, here) -> bool:
+        """``here`` is not smooth after the run: more than REANCHOR_SIDE_U beside the line through its last two
+        positions, or (both steps at least FIX_NOISE_U) turning more than REANCHOR_TURN_DEG from the step before."""
+        points = self.points()
         if len(points) < 2 or here == points[-1]:
             return False
         (x0, y0), (x1, y1) = points[-2], points[-1]
-        return abs((here[0] - x0) * (y1 - y0) - (here[1] - y0) * (x1 - x0)) / _dist((x0, y0), (x1, y1)) \
-            > REANCHOR_SIDE_U
+        before, step = _dist((x0, y0), (x1, y1)), _dist((x1, y1), here)
+        if abs((here[0] - x0) * (y1 - y0) - (here[1] - y0) * (x1 - x0)) / before > REANCHOR_SIDE_U:
+            return True
+        return min(before, step) >= FIX_NOISE_U and _turn(_bearing(x1 - x0, y1 - y0),
+                                                         _bearing(here[0] - x1, here[1] - y1)) > REANCHOR_TURN_DEG
 
     def room(self) -> float:
         return max(0.0, self.length - self.along0)
@@ -246,9 +262,7 @@ class _Stretch:
 
     def reached(self):
         """The time the dead reckoning reaches the end, or None (not yet by the pieces known)."""
-        done, need = 0.0, self.room()
-        if need <= 0.0:  # named at or past its end
-            return self.pieces[0][0]
+        done, need = 0.0, self.room()  # > 0: a stretch is named before its end (Tracker.stretch)
         for i, (start, speed) in enumerate(self.pieces):
             stop = self.pieces[i + 1][0] if i + 1 < len(self.pieces) else math.inf
             if speed > 0 and done + speed * (stop - start) >= need:
@@ -364,9 +378,12 @@ class Tracker:
             raise ValueError(f"a stretch of {_dist(start, end):.2f} u (at most {STRETCH_MAX_U})")
         if self._stretch is not None or self.estimate(t).state not in (TRUSTED, COASTING):
             raise ValueError("a stretch needs a tracking estimate and no other stretch open")
-        self._clock(t)
         speed = STRETCH_SPEED_U_S[self._push[0]] if self._push is not None else 0.0
-        self._stretch = _Stretch(t, start, end, self.estimate(t).position, speed)
+        stretch = _Stretch(t, start, end, self.estimate(t).position, speed)
+        if stretch.room() <= 0.0:
+            raise ValueError("the estimate is already at or past the stretch's end")
+        self._clock(t)
+        self._stretch = stretch
 
     # ---- the reach ----
     def _d(self, t: float) -> float:
@@ -457,19 +474,24 @@ class Tracker:
         """A reading while a stretch is open: "stretch" (not past its end), "refused" (past it, failing I1),
         "pending" (joins the re-anchor run) or "reanchored" (the run is complete: the anchor moves to it)."""
         st = self._stretch
-        if st.along(here) < st.length:
+        if st.along(here) <= st.length:  # not past the end: no information; a run it interrupts starts again
+            st.run = []
             self.counts["stretch"] += 1
             return "stretch"
         if not self._consistent(here, t):
+            st.run = []
             self.counts["candidates_refused"] += 1
             return "refused"
         if st.off_line(here) or any(_dist(here, (x, y)) > self.reach(rt - FIX_LAG_S, t) + FIX_NOISE_U
                                     for rt, x, y in st.run):
             st.run = []
         st.run.append((t, *here))
-        changes = sum(1 for a, b in zip(st.run, st.run[1:]) if a[1:] != b[1:])
-        if t - st.run[0][0] >= REANCHOR_RUN_S - _EPS and changes >= REANCHOR_CHANGES:
+        points = st.points()
+        if t - st.run[0][0] >= REANCHOR_RUN_S - _EPS and len(points) > REANCHOR_CHANGES \
+                and st.along(points[-1]) - st.along(points[0]) >= REANCHOR_PROGRESS_U:
+            corridor = self._corridor  # the walker's model of the held push still bounds what follows (I1)
             self.anchor(t, here)
+            self._corridor, self._corridor_fixed = corridor, True
             self.counts["reanchored"] += 1
             return "reanchored"
         self.counts["pending"] += 1
