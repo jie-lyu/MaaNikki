@@ -1,0 +1,11 @@
+{
+  "MaaNikki_AndroidCrystalRoute": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.crystal_route",
+    "custom_action_param": {"kind": "android_crystal_route"},
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  }
+}

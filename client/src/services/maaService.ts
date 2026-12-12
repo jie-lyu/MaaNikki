@@ -529,6 +529,7 @@ export const maaService = {
    * @param tcpCompatMode 通信兼容模式（强制使用 TCP）
    * @param piEnvs PI v2.5.0 环境变量（Agent 子进程注入）
    * @param controllerInfo 当前 controller 的名称与类型（仅用于遥测埋点）
+   * @param beforeSubmit 安卓模拟器的开始才传：请求发出前的最后一次同步检查（期间按过停止就抛错，不提交）
    * @returns 任务 ID 列表
    */
   async startTasks(
@@ -540,6 +541,7 @@ export const maaService = {
     piEnvs?: Record<string, string>,
     controllerInfo?: ControllerTelemetryInfo,
     logRedactSecrets?: string[],
+    beforeSubmit?: () => void,
   ): Promise<number[]> {
     if (isUpdateInstalledPendingRestart()) {
       throw new TaskStartRejectedError('软件更新已安装完成，请先重启客户端后再运行任务。');
@@ -583,6 +585,7 @@ export const maaService = {
         tcpCompatMode,
       );
     }
+    beforeSubmit?.();
     if (!isTauri()) {
       const result = await apiPost<{ taskIds: number[] }>(
         `/maa/instances/${instanceId}/tasks/start`,

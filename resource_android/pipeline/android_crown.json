@@ -1,0 +1,48 @@
+{
+  "MaaNikki_Android_MenuCrown": {
+    "recognition": "OCR",
+    "roi": [
+      91,
+      176,
+      587,
+      395
+    ],
+    "expected": "^奇迹之冠$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_CrownMatchLabel": {
+    "recognition": "OCR",
+    "roi": [
+      120,
+      340,
+      480,
+      180
+    ],
+    "expected": "^奇迹之冠搭配赛$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_CrownSummitTab": {
+    "recognition": "TemplateMatch",
+    "template": "android/crown_summit_tab.png",
+    "roi": [
+      0,
+      380,
+      140,
+      200
+    ],
+    "threshold": 0.9,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_CrownAwardIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/crown_award_icon.png",
+    "roi": [
+      1120,
+      540,
+      160,
+      110
+    ],
+    "threshold": 0.9,
+    "action": "DoNothing"
+  }
+}

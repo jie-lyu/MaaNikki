@@ -1,0 +1,16 @@
+{
+  "MaaNikki_Android_MenuLookbook": {
+    "recognition": "OCR",
+    "roi": [91, 176, 587, 395],
+    "expected": "^星绘图册$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_LookbookLike": {
+    "recognition": "TemplateMatch",
+    "template": "android/lookbook_like.png",
+    "roi": [457, 128, 44, 42],
+    "threshold": 0.6,
+    "green_mask": true,
+    "action": "DoNothing"
+  }
+}

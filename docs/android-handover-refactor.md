@@ -1,0 +1,105 @@
+# 安卓重构线交接（2026-12-12 起，第八十五任开线）
+
+**现状（12-12 21:1x，第九十三任）**：第 0–5 阶段、两个叶子（`screen_size.py`、`hud_layout.py`）完成，第 5 阶段后的评估在下面。**重构线暂停，等协调者决定**；协调者说继续时从「如果协调者说继续」开始。
+
+维护者 12-12：「以后中频让 gpt 6.3 astra review 代码架构方面能优化也优化吧 别搞成屎山代码」。依据是 12-12 对 `4dfaf918` 的一次 GPT-6.3-Astra 架构审查（诊断、十个阶段、不能动的安全件、约定、十项小改）。审查原文不在仓库里。各阶段的审查结论和逐任经过在提交说明里（`git log --grep "review round"`）。
+
+## 规则（每一阶段都一样）
+
+- **只搬不改**：同一个提交里不顺手修行为；看到的怪处记在下面「没动的怪处」，交给协调者。
+- **先定性再搬**：搬之前在旧布局上记下每个受影响测试文件的测试 id 和结果，以及代表性模拟走路的完整轨迹（手势记录器的每次调用、假时钟读数）；搬完同样的 id 全过、轨迹逐字节相同。不删、不改名、不放松任何测试；提交说明写每个文件的测试数。
+- 审查第 3 节的安全件不改形状：`pages.tap_on_page`/`tap_on_layer`/`swipe_on_page`/`Teleport.send`、`AndroidRuntime._dispatch_touch`/`gesture.perform`、`test_android_isolation.py`、`actions.read_screen`/`pages.nothing_recognised`/`move.first_frame_rule`、`account.Binding`/`claim_records.PendingRecord`/`crystal_route.BellRecord`、`android_run.rs`；`fast_frames.py`、`shell_pipe.py` 不动。只有 `runtime.py`、`gesture.py` 发输入，新帮手不发。
+- 注释：搬代码时，带编号的事故经过只有在 `docs/android-support-plan.md` 同一风险号下已有同样叙述时（grep 确认）才可缩成「不变量、单位、证据范围、风险 N」，否则原样保留。
+- **基线一条都不许变大**（协调者 12-12 15:2x：两行也不行，不用 `--allow-growth`）。搬代码让某个文件变大时，从这个文件里找一个真正属于 `android_test_support/` 的件一起搬出去（同样核对 id 和结果），不能靠删空行、并语句；实在找不到可搬的，先问协调者。
+- 每个有分量的单元一次 GPT-6.3-Astra 审查（一轮 + 至多一次只看修复的复查），审查只给干净检出（`review-tree`），提示词开头是数据规则原文。重构线风险编号 900 起（目前没用到）。
+
+## 十个阶段
+
+| 阶段 | 内容 | 提交 | 同一性检查 |
+| --- | --- | --- | --- |
+| 0 | 护栏：大小预算、导入方向两个检查进 CI | `32a72a4c`，修复 `3999b1fc`、`b2fdd284` | 合成树测试（`test_android_arch_checks.py`） |
+| 小改 | 审查第 5 节十项 | `506efed0` | 删除前 grep 全仓；全部测试文件过 |
+| 1 | 测试基础设施 `scripts/android_test_support/`；测试文件之间不再互相导入（TEST_IMPORT） | `c6c6f335`、`8ec35f4e`、`0bbb25c9`、`afeae9ad`，修复 `3f1740ab`、`29b37fe6` | 25 个文件 1,032 条 id 与结果；FakeIo/HudIo 轨迹；数据目录哨兵实验 |
+| 2 | 路线策略 `walk_routes.py`（`move` 再导出） | `34b1399c` | 189 条路线 + 1–8 号路线各表 5,840 行快照；三条走路轨迹 |
+| 3 | 共用屏幕测量 `screen_rows.py`、`reward_layer.py`（realm/dig 的私有帮手改公开名，调用方按模块属性读） | `c083ed0f`，修复 `b3881015` | 黄金脚本 2,600 行；60 个文件 2,646 条 id；dig 源码扫描植入变异 |
+| 4a | 走路的 HUD 文字 `walk_text.py`（52 个名字，`move` 再导出） | `101633fe`、`cf248be4` | `golden4.py` 129,149 行；五条轨迹；61 个文件 2,656 条 id |
+| 叶子 | `FRAME_SIZE`、`Layout`、`DEFAULT_LAYOUT` → `screen_size.py`（只导入 dataclasses；`android`、`gesture` 再导出同一批对象；gesture 只改导入行） | `48cc3d2f`、`bda9277a`（第九十一任） | gesture.py 其余顶层节点 AST 与源码相同；手势测试 ScriptedController 调用轨迹、三条走路轨迹逐字节相同；12 个文件 id 相同；导入基线 134→133 |
+| 4b | 接触净空 `walk_contacts.py`（提示列识别、`clear_of`/`controls_clear`/`joystick_travel_px`、HUD 图标读数、UID 行；44 个名字，`move` 再导出） | `34d92d54`、审查记下项 `82bba105`（第九十一任） | `golden4.py` 129,149 行旧新相同（对象地址抹掉）；走路、传送、far_bar 轨迹相同（far_bar 的墙钟抹掉）；63 个文件 2,662 条 id 相同；六个 UID 变异都咬；往 walk_contacts 植入 `io.tap(` 时「走路不点」扫描失败 |
+| B2 | 叶子 `hud_layout.py`（`HUD_LABEL_ROW` 自 actions；`UID_PREFIX`/`UID_DIGITS`/`UID_TEXT`/`UID_BOX_*`/`in_slot` 自 account；两边再导出同一批对象）；`LABEL_*`/`label_span`/三个 `*_FORM` 进 walk_text，`in_hearts_slot`/`fragments_clear`/`contacts_clear`/`BLOCK_PX`/`_slots`/`HUD_SLOTS` 进 walk_contacts（move 再导出 14 个名字） | `ff4aae1f`、`f32ec085`、审查记下项 `dc603d89`（第九十二任） | `golden4.py` 129,149 行、新的 `goldenB2.py` 1,490 行（经 actions/account/move/pages：常量、UID 框各边、label_span、心誓槽）旧新相同；走路、传送、far_bar 轨迹相同（墙钟抹掉）；64 个文件 2,665 条 id 相同，新 `test_android_hud_layout.py` 5 条；第六个 UID 变异（`# risk 550`）现在在 walk_contacts 里，仍咬；导入基线 133→132 |
+| 5 | 地图几何 `map_geometry.py`（阈值、`Pose`、`WorldMap`、`texture_share`/`agrees`/`blank_at`/`in_zone`/`plan_drag`，32 个名字，teleport 再导出）；先一个非逐字提交：`WorldMap` 不再自己找资源目录，`Teleport.world` 传 `resource=_resource()` | `dbc5ebd7`、`b5851551`（第九十三任） | 新黄金 `goldenC.py` 2,520 行（常量、Pose 边界、掩码分数面 sha256、12 帧 ×3 比例的 locate/locate_near（含边缘位姿）、残差/渲染 sha256、agrees/blank_at/in_zone 边界、plan_drag 1,299 行端点）旧新只差检出路径一行；`golden4` 相同；走路、传送、far_bar 轨迹相同；66 个文件 2,673 条 id 相同；两个改目标的补丁改回 teleport 时各自的测试失败 |
+| 6 | 产品与开发分开（`DiagnosticIo` → `walk_diagnostics.py`，`crystal_dev.py`，`run_product`） | 未开始 | 公开/畸形/开发调用矩阵 |
+| 7 | 每次走路的漂浮上限 `WalkLimits`（去掉 `crystal_walk` 对 `move.FLOAT_MAX_HOLD_S` 的全局改写） | 未开始 | 有上限/无上限、续走 |
+| 8 | 页面等待 `page_wait.wait_state()`（只 daily、monthly） | 未开始 | 脚本化无效帧、淡入、超时边界 |
+| 9 | 探针拆分（`tool_runtime.py`、`probe_survey.py`，去掉 runner/probe 循环） | 未开始 | 参数默认值、拒绝类别、控制器调用轨迹 |
+| 10 | 走路规划 `walk_model.py`、`walk_plan.py` | 未开始 | 完整模拟走路（卡住、弱偏航、缩短的期限、边缘跳） |
+
+审查建议做完第 5 阶段停下来评估一次可维护性。维护者 12-12 定了：第 5 阶段之后在干净的底子上重做走路的感知（快帧上的连续定位、起跳前的对准）；所以 4、5 阶段把感知和地图几何放进单向依赖、没有走路状态的模块。
+
+### B2 留下的件（第九十二任查过，原因如下）
+
+1. `joystick_reach`、`_other_controls`、`REACH_STEP`、`REACH_EDGE_PX`、`FRAME_W/H` 留在 move：`_other_controls` 函数内 `from android.minimap import CENTER, RADIUS`，`minimap → paths` 在大环上。要搬先把 `minimap.CENTER/RADIUS` 的来源理清（是不是 `navigation.models` 的 `MINIMAP_CENTER/RADIUS`）；`patch.object(move, "joystick_reach")` 的调用方（Walker、RuntimeIo）都在 move。
+2. pips（`ITEM_PIPS`、`PIP_*`、`item_pips`、`pips_mask`、`pips_only`……）留在 move：测试打 `move.item_pips`、`move.PIP_SCORE` 补丁，调用方在 move。要搬就同时把补丁目标改到新模块并证明拦到同一批调用。
+3. `PING_FORM`、`PING_PLACE`、`BLOCK_REGIONS` 留在 move（`account` 函数内从 move 导入 `PING_FORM`、`PING_PLACE`、`HUD_REGIONS`、`_inside`）；`BLOCK_PX` 那段长注释留在 `PING_FORM` 上面（它也管 PING），walk_contacts 里 `BLOCK_PX` 上只有一行指过去的注释。
+4. `actions.HUD_ROW_TEXT` 留在 actions（导入时由再导出的 `HUD_LABEL_ROW` 算出）；`account.Binding`、`_uid_text`、`in_footer`、`read_slot`、`SLOT`、`slot_read` 都没动。
+
+### 第 5 阶段做了什么、留下什么（第九十三任）
+
+- 唯一的非逐字改动（协调者 12-12 20:4x 选的 C，单独一个提交在搬之前）：`android.paths` 在大环上，`map_geometry` 一导入它就进环，所以 `WorldMap.__init__` 的默认资源目录（`_resource()`）留给调用方；全仓只有 `Teleport.world` 靠默认，改成同一时刻传同一个值；两样都不给就 `TypeError`（`test_android_map_geometry.py` 测着）。
+- 留在 teleport：`TARGET_ZONE`、`DRAG_MS`、`DRAG_HOLD_MS`、`DRAG_GAIN`、`DRAG_SETTLE_S`、`MAX_DRAGS`、`POSE_TOLERANCE`（流程和发送用的）、`_resource`、柱子的 `pillar_expected`/`pillar_window`（不在审查范围）、整个 `Teleport`（`send`、`located`、`view_of`、`center` 和它决定拖动的闭包）。
+- 补丁：`EDGE_COVER`、`LOCATE_MIN` 只有搬走的代码读，测试改打 `android.map_geometry.*`；`test_android_tree` 打的 `android.teleport.blank_at`/`in_zone` 拦的是 `crystal_tree` 函数内从 teleport 的导入（那几条测试用假地图，不经过 `plan_drag`），照旧打 teleport。
+
+## 第 5 阶段后的评估（第九十三任，12-12）
+
+- 行数（轨道起点 `a8f77714` → 现在）：`move.py` 4,646 → 4,026；`teleport.py` 2,000 → 1,706；`realm.py` 1,519 → 1,428；`dig.py` 1,423 → 1,407；`scripts/android/probe.py` 3,734 → 3,734（没动）；`agent/android/` 55 → 64 个模块、33,851 → 34,093 行（总量没少，是分开了）。
+- 最大的函数 `move.Walker._walk` 308 行、最大的类 `move.Walker` 1,335 行（48 个方法、47 个属性）——起点也是这两个数，五个阶段一行没碰；其后 `AndroidRuntime` 1,007、`Teleport` 888、`crystal_scan.Scan` 804；函数 `runtime._dispatch_touch` 192、`probe.build_parser` 159、`crystal_scan.choose` 159。
+- 基线：大小 83 → 82 条，导入 156 → 132 条。
+- 剩下的环（检查自己的图，`tools/cycles.py`）：① 23 个模块的核心环（`__init__ account actions claim_records device far_bar gesture mailbox messages minimap move name_only_note pages paths redeem redeem_source registration runtime session shop target teleport walk_hud`），104 条边，没有一条边单独拆得开；最大的一刀是 `target → session`（剩 14 个模块、49 条环边），其次 `device → target`、`account → move`、`pages → shop`（各剩 18 个）；贪心拆完要 12 条边。② 页面任务 8 个（`daily dig jihua lookbook monster photo realm wish_scan`，18 条）：`realm → daily`（`sent_on_earlier_day`）一刀剩 6 个，枢纽是 `daily`（它到 jihua/lookbook/monster/photo/wish_scan 每条都在环上）。③ 星海 5 个（`crystal_route crystal_scan crystal_tree crystal_walk teleport_look`，8 条）：`teleport_look → crystal_route` 一刀剩 3 个。
+- `Walker` 里感知和状态的纠缠（重做感知的输入）：感知调用直接写走路状态——`_first_look` 写第一帧的文字基线 `_bar_distance/_blocks/_lines/_name_only/_regions/_last_distance`，`_look` 写 `_air`（原地改）、`_after_misread`、`_last_distance`，`_silent_again` 写 `_silent`、追加 `silent_passes`，`_text_recapture` 追加 `_recaptures`，`_fix_on` 写 `_fixed`、`_yaws`，`_first_fix`/`_accept` 写 `_anchor` 和 `position`；反过来读手势侧写的 `_lift_at`（落地等待、定位窗口从它算）、`_anchor`（上次输入后第一次定位）、`_last_step`（`_refix`）、`leash`。手势侧（`_walk`、`_float`、`_point_action`、`_camera_align`）也写 `_anchor`、`_lift_at`、`_recaptures`。共享的就是 `_anchor`、`_lift_at`、`position`：连续定位要把它们收成一个位置跟踪对象（输入：帧、抬手时刻；输出：位置、置信），`_walk` 只读它。
+- 建议。**重做之前做**：第 7 阶段 `WalkLimits`（去掉 `crystal_walk.py:103/107` 对 `move.FLOAT_MAX_HOLD_S` 的全局改写；新感知会多次试走，全局改写最危险，300–550 行）；测试变异机制换成 AST/注入谓词（审查说值得重写；`steer_chain` 19 个、UID 6 个按原文替换，重做感知正好改这些行，不换就会大面积假失败）；第 6 阶段只做 `DiagnosticIo` → `walk_diagnostics.py`（快帧会接在 `RuntimeIo` 上，先把开发包装分出去）。**重做会取代**：第 10 阶段（`walk_model`/`walk_plan` 从 `_walk` 抽规划——`_walk` 的分支是按每步一次定位写的，连续定位会改它的结构，先抽等于白做）；`Walker` 的 `_look/_track/_fix_on/_first_fix/_accept` 不要先搬。**可以等**：第 8 阶段 `page_wait`（只 daily/monthly，和走路无关）、第 9 阶段探针拆分、`crystal_dev.py`/`run_product`、拆核心环（`target → session` 那一刀单独值得做，不挡重做）。
+- 不做：不整体重写 `Walker`、页面流程或 runtime（审查第 2 节）；不为了降环去改 `paths`/`device` 的形状；不动审查第 3 节的安全件；重做前不在 `_walk` 上再打补丁（维护者 12-12 定的）。
+
+## 如果协调者说继续
+
+先第 7 阶段（`WalkLimits`，见上），再测试变异机制、`walk_diagnostics.py`。每一步照旧：旧布局定性（`before.sh`）、搬/改、`goldenC`/`golden4`/轨迹/id 比对、一轮 GPT-6.3-Astra。
+
+## 没动的怪处（交给协调者，不在搬代码时修）
+
+1. `move.Observation.captured`：`observation_of` 和 `__post_init__` 会填它，但 `agent/android/` 里没有人读它（决策年龄从 `at`，即截图请求发出时算）。是诊断字段还是遗留，待定。
+2. `test_android_move.py` 的 `RiskUidLineTests.test_mutations` 和 `test_android_steer_chain.py` 的 `Mutations` 按原文字符串（含 `# risk 550` 这样的注释）做替换；改这些行的注释会让测试失败（审查建议以后换成 AST 变异或注入谓词，保留已有的反例）。4b 起 UID 行变异在 `walk_contacts.py`、`move.py` 里找含目标文本的那一个文件（要求恰好一个文件含一次），walk_contacts 的变异副本以 `android.walk_contacts` 的名字放进 `sys.modules`，move 的变异副本导入它，结束后复原；steer_chain 的 19 个仍只看 `move.py`，搬它们的目标代码时要同样处理。
+3. `test_android_route_resume.py` 以前只在第一次 `from test_android_move import ...` 之后才换掉 `walk_hud.missing`（之前跑的测试用真函数）；现在整个模块都换。结果、轨迹都相同，只是记一笔。
+
+4. `agent/android/far_bar.py` 的 `_now()` 用真实墙钟（UTC），`test_android_far_bar.py` 有几条测试也用 `datetime.now`：写下的记录带真实时间，测试结果不受影响（轨迹比对时把这几处抹掉了）。
+5. `walk_routes` 里水面、地面两张漂浮表重叠时的拒绝，第 2 阶段前没有任何测试覆盖（把检查关掉，`test_android_move` 照样过）；现在由 `test_android_walk_routes.py` 覆盖。
+6. `Goal.__module__` 现在是 `android.walk_routes`（审查确认没有地方依赖它）；`move.py` 的变异测试执行的突变副本现在从 `android.walk_routes` 导入 `Goal` 和表，不再各自定义（25 个变异仍然都咬）。
+7. 几个测试文件在同一个进程里一起跑时（unittest discover），每个文件都会调用一次 `use_temporary_data_root()`，各建一个临时根；CI 是逐个文件跑的。`test_files.test_methods` 只看文件自己定义的类，不算从别处导入的 TestCase 类（原来的 `vars(module)` 会算）；今天三个第二文件都没有这种导入。
+8. `daily.py`、`mailbox.py` 各自另定义了同名的 `LAYER_TITLE`/`LAYER_HINT`（同样的节点名）和自己的层判断（两样都读到才算），第 3 阶段没合并到 `reward_layer`（合并就是改，不是搬）。
+9. `move.py` 有自己的 `_overlaps(box, area)`，`shop._overlaps(box, zone)` 写法一样；都没动（shop 的见第 3 阶段「没做的」）。
+10. `realm` 依赖 `daily.sent_on_earlier_day`（记录帮手），`daily` 又依赖 `dig.guarded`，所以 `cycle dig realm` 还在基线里。
+11. 第 4 阶段的黄金脚本在不固定 `PYTHONHASHSEED` 时，`AMBIENT_SPEAKERS`（frozenset）的 repr 顺序每次进程都可能不同（字符串哈希随机化），所以比对要固定种子；不是行为差异。
+12. `test_android_far_bar` 的传送轨迹里有 `far_bar._now()` 写下的真实 UTC 时间（怪处 4），比对时连同对象地址一起抹掉。
+13. `teleport.py` 有自己的 `_cjk`（和 walk_text 的写法一样），`teleport.read_text` 同时用 move 再导出的 `_glyph`；没合并。
+14. `walk_text.py` 里 `WORLD_LABEL` 上面的注释说两个世界标签就停，而 `WORLD_LABELS_MAX = 3`（12-06 18:4x 放宽时注释没改；搬之前就这样，没动）。
+15. `Layout.__module__` 现在是 `android.screen_size`（审查确认没有地方依赖；旧 pickle 经再导出仍能读）。
+16. 4b：`JOYSTICK_REACH` 上面那段「the joystick's reach」注释（超行程、`REACH_EDGE_PX`、`REACH_STEP`、端点范围）跟着 `JOYSTICK_REACH` 进了 walk_contacts，而它描述的 `REACH_STEP`、`REACH_EDGE_PX`、`joystick_reach` 留在 move（见 B2 第 4 条），move 里的 `REACH_STEP` 现在没有节标题注释。那段注释说默认布局下每个方向都满行程，而向下的方向受 move 里 y 645 那条线限制（`test_android_move` 测着；搬之前就这样，4b 审查记下）。
+17. `golden4.py` 的输出含对象地址（` at 0x…`），`test_android_far_bar` 的传送轨迹含 `far_bar._now()` 的真实时间（怪处 4）：比对时都要抹掉，不是行为差异。
+18. 以前各轮审查记下、没修的（原来分散在各任的审查结论里）：`check_cpu_inference` 认不出 `from maa import resource as res` 再 `res.Resource()`；TEST_IMPORT 认不出字符串里拼出来的动态导入；`probe.dig_guard` 调两次 `_android()`（有缓存）；`screen_rows.regions_read` 只按文字判断，不单独过滤 UID 角的框；jihua_flow 里半层的正向处理没测；`check_imports` 明知看不到赋值别名、`getattr`、`exec`（见「检查」）。
+19. B2：walk_text 里 `LABEL_CENTRES` 上面的注释和 `test_android_move.py` 约 1051 行的注释仍说「到 actions 里扩展标签行」，定义现在在 `hud_layout.py`（actions 再导出同一个对象）；`UID_FORM` 上面的注释说 `android.account.UID_PREFIX`/`in_slot`（也是再导出，照常）。
+20. B2：`test_android_move` 的「走路不点」源码扫描读 move、walk_text、walk_contacts，不读 `hud_layout.py`（那里只有 `in_slot`，不发输入；`test_android_isolation` 管整个包）。
+21. 第 5 阶段的第一个提交（`WorldMap` 的资源目录）单独看时 `teleport.py` 是 2,001 行，比当时的基线 1,999 多两行（`test_android_arch_checks` 的预算测试只在那一个提交上失败）；紧接着的搬移提交降到 1,706 并降了基线。推上去的头是绿的。
+22. 第 5 阶段：teleport 里 `# ---- the world map ----` 现在只管 `_resource`；`# ---- drags and the target zone ----` 留在 teleport 的 `TARGET_ZONE` 上面；`map_geometry` 新写了一行 `# ---- drags (plan_drag, agrees) ----`，搬过去的几组常量之间的空行收了。
+23. 第 5 阶段：`pillar_expected`/`pillar_window`（位姿到屏幕的几何）和 `POSE_TOLERANCE` 留在 teleport（审查没列）；重做地图感知时一起看。`WorldMap.__init__` 函数内导入 `navigation.models`（包外，`check_imports` 不看）。
+24. 第 5 阶段审查记下（0 条必须修）：`_resource()` 现在在进构造函数之前求值（以前在函数内导入 `navigation.models` 之后），值和首次使用的时刻相同；`Pose`/`WorldMap` 等的 `__module__` 现在是 `android.map_geometry`（没有依赖它的地方）；搬之前就有的两处旧文字：`teleport.py` 模块说明 30–31 行还提已撤回的 0.375 比例，`test_android_teleport.py` 第 1 行写的是旧路径 `agent/host/android/`。
+
+## 检查（CI 里两个工作流都跑，在 UID 检查之后）
+
+- `scripts/android/check_budgets.py`：`agent/android/`、`scripts/android/`、`scripts/android_test_support/`、`scripts/test_android_*.py` 的大小预算（产品文件 700 行、测试文件 1200、函数 80、类 400；嵌套函数和方法各自算，`def` 行到最后一行，不算装饰器）。基线 `scripts/android/budgets_baseline.txt` 只能变小：新违规失败、变大失败、变小但没降基线失败、已经不违规但没删失败。
+- `scripts/android/check_imports.py`：`agent/android/*.py` 的导入图（函数内的导入也算）。三类实例：`cycle A B`（这条边在导入环上）、`library A B`（库模块导入任务模块）、`private A B._x`（任务模块用另一个任务模块的私有名）。基线 `scripts/android/imports_baseline.txt` 只能删。每个模块都要在 `TASKS`/`ENTRIES`/`LIBRARY` 里恰好出现一次，新模块先归类。
+- **`check_imports.py` 拒绝什么、看不到什么**（协调者 12-12：检查器自己不能变成它要管的东西——它自己 451 行、最长函数 66 行，不在基线里）。直接拒绝、不能进基线：`agent/android/` 下的子包；没归类或归类了却不存在的模块；任何提到 `import_module`/`__import__` 这个名字（导入、调用、存进变量）而 `DYNAMIC_EDGES` 没有条目的模块。按 Python 的作用域解析（不拒绝）：函数内导入的别名、内层遮住外层、参数、推导式变量、`global`/`nonlocal`、默认值/装饰器/基类在外层作用域求值、同一作用域里条件导入的几个模块都算。曾考虑「同名既绑模块又绑别的就拒绝」这种更保守的规则：今天的产品代码里有 5 处合法的这种写法（`crystal_route` 的 `accounts`、`crystal_scan`/`crystal_tree` 的 `cr`、`runtime` 的 `gesture`、`walk_probe` 的 `steer`），拒绝就得改产品代码，所以没用。**明知看不到**：赋值别名（`r = realm` 后 `r._x`）、`getattr(realm, "_x")`、推导式里的海象赋值、`exec`、类体里的名字在其方法中可见这种非 Python 语义的写法。
+- **TEST_IMPORT**（第八十七任，没有基线，出现就失败）：任何 `scripts/test_android_*.py` 导入另一个测试文件（导入写在哪一层都算，也包括字符串里子脚本的导入，见上）。共用的东西放进 `scripts/android_test_support/`。`check_cpu_inference.py` 也扫这个目录。
+- **更新基线**：代码变小以后跑 `python -B scripts/android/check_budgets.py --update`（或 `check_imports.py --update`），把基线的变化一起提交。`--update` 遇到新增或变大会拒绝写；确实要放行（比如把大函数原样搬进新模块）时加 `--allow-growth`，基线的 diff 就是要审查的例外，提交说明里写理由。
+- 12-12 的基线（第九十三任之后）：大小 82 条（第 5 阶段 `teleport.py` 1,999 → 1,706；`move.py` 4,519 → 4,354（4a）→ 4,101（4b）；`gesture.py` 882 → 870），导入 133 条（第八十九任 156 → 134，叶子那步去掉 `cycle gesture __init__`；B2 后 132 条，去掉 `cycle move account`，`move.py` 4,101 → 4,026，`actions.py` 719 → 715；剩环上的边、`pages → shop`、`private exchange shop._overlaps`；第 5 阶段不变，`map_geometry` 归 LIBRARY）。
+
+## 工具（不在仓库里）
+
+`android-speed` 工作树 `.build/refactor/l93/`（第九十三任，含前几任的；`tools/goldenC.py`（第 5 阶段黄金，只经 `android.teleport`；`S4ROOT=检出`，比对时检出路径那一行不同）、`tools/cycles.py ROOT`（用检查自己的图列环、单边拆分、贪心拆边）、`tools/largest.py DIR…`、`plant5.sh`；`before.sh TREE TAG OUT` 在另一个检出（`git worktree add --detach /tmp/…`，链上 `maafw`、`.venv`）上做全套定性，改代码不碍事；`tools/goldenB2.py`）：`hjob.sh`（负载高于 9 先等，再拿 mkdir 锁；拿不到不跑；`owner` 里改成自己的编号）、`runset.sh LIST OUTDIR`（逐个文件在锁下跑 `-v`）、`checks.sh BASE`（工作流的七项静态检查）、`walktrace.sh TAG`、`trace_both.sh TAG`（走路、传送、far_bar 轨迹）、`tools/gtrace.py OUT`（手势测试的 ScriptedController 调用轨迹；比对时把 5 位以上的小数抹掉，那是主机单调时钟）、`tools/golden4.py OUT`（第 4 阶段黄金脚本，只经 `android.move`；`PYTHONHASHSEED=0`，比对时抹掉 ` at 0x…`）、`tools/mv.py SRC DEST NAME… --dry`（报告行段、需要的导入、要导回的名字；**zsh 不拆分变量，名字表用 `$(cat 文件)`**）、`tools/cut.py SRC DEST MVLOG`（按行段剪切，不重打字）、`tools/deps.py FILE LO HI`、`tools/ids.py LOG OUT`（测试 id 与结果）、`stageA/`、`stageB/`（两步的搬移脚本、证明脚本）、`oldlayout.sh`、`sentinel.sh`、`review-prompt*.md`、`review-*-r1.md`。
+
