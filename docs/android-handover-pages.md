@@ -4,7 +4,7 @@
 
 **这一份只写现状，每次交接整篇重写（不超过约 150 行）。接手的页面线读这一份就够，不要读计划文档（太长）；要查某条风险的来历，去计划文档的「风险」一节按编号 grep。**
 
-写于 2026-12-12 15:0x，第八十六任 → 下一任页面线。
+写于 2026-12-12 15:0x，第八十六任 → 下一任页面线；15:3x 第八十八任补了预览包 `.10`（「下一任要做的」第 1 项、「预览包」一节）。
 
 ## 分支
 
@@ -25,7 +25,7 @@
 
 ## 下一任要做的
 
-1. **打预览包 `0.9.44-android.10`**，从推送后两个工作流都绿的那个提交打（`NOTES_TEXT` 和两个拍照开关的说明已经在这次推送里改好）。做法和检查见下面「预览包」：`--skip-build` 只有客户端树没变时才能用，`interface-overlay.json` 这次改了，先确认它是不是在客户端树里。然后把包的路径、SHA256、检查结果写进这一篇再推。
+1. ~~打预览包 `0.9.44-android.10`~~：第八十八任 12-12 15:30 打好并检查过，见下面「预览包」。
 2. 下一个游戏日（12-13 05:00 以后）整套跑一次：点赞会不会又停在读点赞数上（719）、巅峰赛（720）、拍照（只拍一次；`not_seen` 那条路只有画面冻住时才会走到）。
 3. 开放项 14、15。
 
@@ -75,9 +75,10 @@
 
 ## 预览包
 
+- **`0.9.44-android.10`**（12-12 第八十八任）：`.build/android-package-10/MaaNikki-v0.9.44-android.10-macos-arm64.zip`，从 `35be3114`（两个工作流绿，今天设备上跑的就是它）打，SHA256 `c1a4f8f85c362c019de9a30e36111780c06a4b6ffe373110c79182dadc77665b`。客户端树自 `.9` 变了（`android_run.rs`，715/718 两个提交；`interface-overlay.json` 在 `build/android/`，不在客户端树里，`--skip-build` 只看 `HEAD:client`），所以全量构建（15:27–15:29，Rust 重编约 50 秒），新的 stamp 记 `35be3114`、客户端树 `b8ba8e04`。检查：`package_android.py verify` 过；拒绝名单 UID 扫描 6060 个文件命中 [0, 0]；zip 13432 项，没有 `.apk`/`.jar`/`.dex`、DroidCast 文件、`.build` 内容；包里 `interface.json` 版本 `0.9.44-android.10`、没有 telemetry/statistics；九个 `Android*` 开关都默认关（`AndroidRealmLevel` 默认 `Last`），新加的 `AndroidZhaoxiMonster`、`AndroidZhaoxiJihua` 也是 `No`；预设 9 项不带开关值；说明文字（zip 里和目录里一样）写的是今天的情况：点赞（719）、巅峰赛（720）、重拍和它的限制（722）、12-11 的两个心愿开关、结晶只走 2、3 号路线。无头检查（`.build/l57/pv/check.sh … headless`，协调者批准跑一次，维护者桌面上会闪一下窗口）：15:30:40–15:30:44，临时 HOME，`/devices` 列出模拟器（只是枚举，没有连接）、版本对、只结束自己启动的 pid、临时目录里输入 0 行、客户端日志空；维护者的 `MaaNikki-Android-Preview` 104 项修改时间前后一样。没有做设备检查（这一单元不碰设备）。
 - **`0.9.44-android.9`**：`.build/android-package-9/MaaNikki-v0.9.44-android.9-macos-arm64.zip`，从 `b33aa8ca`（两个工作流绿）打，SHA256 `bcb217fa0c0a2350f8ba41c2e4277ee5ae49b2dbad4026650843ac434d41e0e2`。12-11 15:13：`package_android.py verify` 过、拒绝名单 UID 扫描 6053 个文件命中 [0, 0]、无头检查和只截图的设备检查（连上、截图、断开，0 行输入）都过。客户端树和 `.8` 相同，用了 `--skip-build`。
 - 打包：先改 `scripts/android/package_android.py` 里 `NOTES_TEXT` 的「这一版的变化」并推、等绿；然后在锁里 `scripts/android/package_macos_android.sh --out .build/android-package-N --build N --python /Users/jie/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none [--skip-build]`（`--skip-build` 只在客户端树没变时），`python3 -I scripts/android/package_android.py verify --out …`，`python3 -I .build/l63/uidscan.py 拒绝名单 目录`，`.build/l57/pv/check.sh 包里的MaaNikki.app headless|device`（device 要设备会话的全套规矩）。
-- 现有 `.build/android-package-3` 到 `-9`：永远不删、不移、不覆盖；下一个是 `-10`。
+- 现有 `.build/android-package-3` 到 `-10`：永远不删、不移、不覆盖；下一个是 `-11`。
 
 ## 账号和设备的规矩
 
