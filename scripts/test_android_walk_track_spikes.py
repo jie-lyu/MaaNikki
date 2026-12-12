@@ -107,8 +107,8 @@ class Spike(unittest.TestCase):
         self.assertEqual((tracker.counts["rejected"], tracker.counts["rejected_again"]), (1, 2))
         self.assertNotIn("rejected", [v for _, v, s in rows if not s])
 
-    def test_a_far_place_read_unchanged_for_ever_is_lost_by_stale_or_frozen(self):
-        for held, why, after in ((None, "stale", wt.STALE_S), (90.0, "frozen", wt.FROZEN_S)):
+    def test_a_far_place_read_unchanged_for_ever_is_lost_at_stale(self):
+        for held in (None, 90.0):
             tracker = Tracker()
             tracker.anchor(0.0, (0.0, 0.0))
             if held is not None:
@@ -119,9 +119,26 @@ class Spike(unittest.TestCase):
                 verdict = tracker.observe(Observation(t, (30.0, 0.0), True, 0.9, None))
                 self.assertIn(verdict, ("rejected", "rejected_again", "lost"))
                 lost_at = t if tracker.state == wt.LOST else None
-            self.assertEqual(tracker.why, why)
-            self.assertLess(lost_at - after, TICK_S + 1e-9, held)  # the first tick at or past the deadline
-            self.assertGreaterEqual(lost_at, after - 1e-9, held)
+            self.assertEqual(tracker.why, "stale")
+            self.assertLess(lost_at - wt.STALE_S, TICK_S + 1e-9, held)  # the first tick at or past the deadline
+            self.assertGreaterEqual(lost_at, wt.STALE_S - 1e-9, held)
+
+    def test_review1_a_two_read_spike_late_in_a_held_push_is_not_frozen(self):
+        tracker = Tracker()
+        tracker.anchor(0.0, (0.0, 0.0))
+        tracker.push(0.0, wt.RUN, 90.0)
+        for k in range(1, 38):
+            self.assertEqual(tracker.observe(Observation(k / 13, (0.0, 0.0), True, 0.9, None)), "repeated")
+        self.assertEqual(tracker.observe(Observation(38 / 13, (6.0, 0.0), True, 0.9, None)), "rejected")
+        self.assertEqual(tracker.observe(Observation(39 / 13, (6.0, 0.0), True, 0.9, None)), "rejected_again")
+        self.assertEqual(tracker.observe(Observation(40 / 13, (0.5, 0.0), True, 0.9, None)), "accepted")
+
+    def test_review1_an_untrusted_reread_of_a_rejected_reading_is_rejected_again(self):
+        tracker = Tracker()
+        tracker.anchor(0.0, (0.0, 0.0))  # standing: 1.4 u is out of reach at 0.01 s, within it by 0.4 s
+        self.assertEqual(tracker.observe(Observation(0.01, (1.4, 0.0), True, 0.9, None)), "rejected")
+        self.assertEqual(tracker.observe(Observation(0.4, (1.4, 0.0), False, 0.4, None)), "rejected_again")
+        self.assertEqual(tracker.observe(Observation(0.45, (1.4, 0.0), True, 0.9, None)), "rejected_again")
 
     def test_a_far_place_read_with_the_locators_jitter_is_lost_elsewhere_at_the_third_reading(self):
         tracker = Tracker()
@@ -164,8 +181,9 @@ MUTATIONS = {  # planted faults: each must fail a named test (risk 1003)
     "a rejected reading judged anew": (Mutation("Tracker.observe", "here in self._rejected", "False"), [
         ("Spike", "test_one_update_read_one_to_three_times_is_never_believed_and_never_loses_the_track"),
         ("Spike", "test_the_repeats_are_rejected_again_and_never_count_towards_loss")]),
-    "a repeated rejection never frozen": (Mutation("Tracker.observe", "self._check_frozen(obs.t)", "None"), [
-        ("Spike", "test_a_far_place_read_unchanged_for_ever_is_lost_by_stale_or_frozen")]),
+    "only a trusted reread rejected again": (Mutation("Tracker.observe", "here in self._rejected",
+                                                      "obs.trusted and here in self._rejected"), [
+        ("Spike", "test_review1_an_untrusted_reread_of_a_rejected_reading_is_rejected_again")]),
 }
 
 

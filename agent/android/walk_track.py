@@ -26,10 +26,11 @@ Invariants (the tests check each over generated sequences; the code obeys them):
   I3  Freshness is new information. A reading identical to the last believed fix is "repeated": it neither renews
       the age nor clears the rejection run (it still constrains: the next fix must be consistent with it as seen at
       its own time), whatever the locator's trust. The same reading for FROZEN_S of one continuously held push:
-      lost, "frozen". Likewise a reading identical to one rejected since the last believed fix is "rejected_again":
-      it changes nothing but "frozen" (as a repeat), so time alone never turns a refused place into a believed one,
-      nor counts it twice towards loss (risk 1003: a one-update spike read 1-3 times; a far place read unchanged
-      for ever: lost at FROZEN_S under a held push, else at STALE_S).
+      lost, "frozen". Likewise a reading identical to one rejected since the last believed fix is "rejected_again",
+      whatever the locator's trust: it changes nothing of the position's bookkeeping (a yaw it carries is read as
+      any reading's), so time alone never turns a refused place into a believed one, nor counts it twice towards
+      loss (risk 1003: a one-update spike read 1-3 times; a far place read unchanged for ever: lost at STALE_S).
+      A named stretch judges its readings by its own rules (below), a reading rejected before it included.
   I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new trusted fix (">="),
       whatever arrives meanwhile; sooner by LOST_REJECTIONS rejections in a row or ELSEWHERE_FIXES that agree with
       each other (a respawn, a teleport, a wrong anchor). Lost is sticky until ``anchor()``; the tracker never
@@ -473,7 +474,6 @@ class Tracker:
             return self._repeat(obs.t)
         if here in self._rejected:  # I3: not new information, whatever the time since (risk 1003)
             self.counts["rejected_again"] += 1
-            self._check_frozen(obs.t)
             return "rejected_again"
         if not obs.trusted:
             return self._candidate(obs.t, here)
@@ -532,12 +532,9 @@ class Tracker:
         self._repeats += 1
         self.counts["repeated"] += 1
         self._seen = (t, *self._fixes[-1][1:])
-        self._check_frozen(t)
-        return "repeated"
-
-    def _check_frozen(self, t: float):
         if self._push is not None and t - max(self._fixes[-1][0], self._held_since) >= FROZEN_S - _EPS:
             self.state, self.why = LOST, "frozen"
+        return "repeated"
 
     def _in_corridor(self, here) -> bool:
         if self._corridor is None:

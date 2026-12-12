@@ -239,6 +239,18 @@ class SpikesNearAPoint(unittest.TestCase):
                 self.assertAlmostEqual(math.dist(spell[0][1], spell[0][2]), 6.0, places=9)
                 self.assertLessEqual(spell[-1][0] - spell[0][0], sim.MINIMAP_UPDATE_S)
 
+    def test_the_drawn_seconds_bound_each_spell(self):  # review round 1: a longer spell must fail
+        centre = sim.ROUTE2_SPIKES
+        for kind, seconds in ((sim.Spikes, (0.05, 0.15)), (sim.Spikes, (0.2, 0.2)), (sim.Excursion, (0.5, 0.6))):
+            for seed in range(6):
+                minimap = sim.Minimap(spikes=kind(centre, chance=1.0, seconds=seconds, seed=seed))
+                rows = sweep(minimap, centre, centre, 1.0, dt=0.005)
+                off = [math.dist(here, reading) > 3.0 for _, here, reading, _ in rows]
+                self.assertTrue(off[0], (kind, seed))
+                length = rows[off.index(False) - 1][0] - rows[0][0]  # the first spell's first to last read
+                self.assertLessEqual(length, seconds[1] + 1e-9, (kind, seed))
+                self.assertGreaterEqual(length, seconds[0] - 0.005 - 1e-9, (kind, seed))
+
     def test_an_excursion_follows_the_character_over_several_updates(self):
         spells = self.spells(sim.Excursion, sim.MINIMAP_UPDATE_S)
         self.assertTrue(any(len({r for _, r, _ in s}) >= 3 for s in spells))
