@@ -58,6 +58,8 @@ def dev_walk(value="3:31-33", float_cap=None, *, walker=None, boom=False):
         try:
             ok = cw.run(rt, value, float_cap=float_cap)
         except RuntimeError as error:
+            if not boom:
+                raise
             ok = error
     return ok, io, seen
 
@@ -69,6 +71,9 @@ class LimitTests(unittest.TestCase):
         self.assertEqual(WalkLimits(3.5).float_cap(3.0), 3.0)
         with self.assertRaises(dataclasses.FrozenInstanceError):
             WalkLimits(2.5).float_max_hold_s = 3.5
+        for bad in (float("nan"), float("inf"), 0, -1.0, "2.5", True):  # GPT round 1: NaN would defeat every bound
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                WalkLimits(bad)
 
     def test_the_longest_hold_takes_the_walk_s_limits_and_a_patched_default(self):
         ground = move.Goal(0, -16, 1.25, jump=True, jump_mode="float", ground=True)
@@ -110,14 +115,14 @@ class DevWalkTests(unittest.TestCase):
     def test_a_capped_walk_flies_under_its_cap_and_the_next_walk_under_the_product_bound(self):
         product = move.FLOAT_MAX_HOLD_S
         ok, io, seen = dev_walk()
-        self.assertTrue(ok)
+        self.assertIs(ok, True)
         self.assertEqual([entry["seconds"] for entry in io.floats], [UNCAPPED_HOLD])
         ok, io, seen = dev_walk(float_cap="2.85")
-        self.assertTrue(ok)
+        self.assertIs(ok, True)
         self.assertEqual([entry["seconds"] for entry in io.floats], [CAPPED_HOLD])
         self.assertEqual(seen, [product])  # the global is never lowered, not even during the capped walk
         ok, io, seen = dev_walk()
-        self.assertEqual((ok, [entry["seconds"] for entry in io.floats]), (True, [UNCAPPED_HOLD]))
+        self.assertEqual((ok is True, [entry["seconds"] for entry in io.floats]), (True, [UNCAPPED_HOLD]))
 
     def test_the_route_check_refuses_under_the_cap_before_anything_is_recorded_or_sent(self):
         ok, io, seen = dev_walk(float_cap="2.0")  # 32 -> 33 is more than the steps along can make up under 2.0 s
@@ -128,7 +133,7 @@ class DevWalkTests(unittest.TestCase):
         self.assertIsInstance(ok, RuntimeError)
         self.assertEqual((seen, move.FLOAT_MAX_HOLD_S), ([3.0], 3.0))
         ok, io, _seen = dev_walk()
-        self.assertEqual((ok, [entry["seconds"] for entry in io.floats]), (True, [UNCAPPED_HOLD]))
+        self.assertEqual((ok is True, [entry["seconds"] for entry in io.floats]), (True, [UNCAPPED_HOLD]))
 
     def test_every_resumed_walker_gets_the_walk_s_limits(self):
         made = []
@@ -143,7 +148,7 @@ class DevWalkTests(unittest.TestCase):
                     return move.WalkResult("lost", "transient", position=tuple(hint), transient="text", goal=1)
                 return super().walk(goals, hint, timeout, start_radius=start_radius)
         ok, io, _seen = dev_walk(float_cap="2.85", walker=FirstTransient)
-        self.assertTrue(ok)
+        self.assertIs(ok, True)
         self.assertEqual(len(made), 2)
         self.assertIs(made[0], made[1])
         self.assertEqual(made[0], WalkLimits(2.85))
