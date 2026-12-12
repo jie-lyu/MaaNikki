@@ -1,0 +1,131 @@
+"""Route policy for the Android walker (moved verbatim from android.move, refactor stage 2): ``Goal``, the hand-marked
+per-route tables and ``route_goals``, which turns a navigation.models.Route into the walker's goals and refuses a
+malformed table before anything is sent; ``float_jumps``. android.move re-exports every name here (the same objects:
+tests patch the tables through move with patch.dict). No input, no frames, no time."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+
+ARRIVAL_U = 1.8  # the default arrival radius for a single point (the route points carry their own)
+
+# Floats whose miss is ground: hand-marked by the profile rule (the comment above move.FLOAT_GROUND_HOLD_S).
+GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
+# The least distance is per point (the orchestrator 14:2x): the larger of SHORT_GROUND_MIN_U and the end of the last
+# stretch of the line at or below the sea (-2.2) plus SHORT_GROUND_MIN_U (both 1.0 u then, raised for the jitter below), so a fix inside or just behind a water band
+# (or the respawn at the take-off after a fall) stays the old stop. Hand-marked from the terrain's top layer (the
+# highest of navigation.overlay's query_layers, 0.01 u steps along the line from the take-off point): route 1's
+# 36 -> 37 is at or below -2.2 from 0.71 to 2.05 u. Every GROUND_FLOATS point needs its entry (route_goals).
+# The least distance and the margin past the band are 1.0 u plus MINIMAP_JITTER_U (14:5x: a reading may be off by one
+# pixel in both axes, so 1.0 alone could be a respawn read one pixel off, or a fix still inside the band).
+SHORT_GROUND_MIN_U = 2.0
+GROUND_SHORT_FROM_U = {"xinghai_crystal_1": {37: 2.05 + SHORT_GROUND_MIN_U}}
+# Floats whose miss is water (risk 531, walking lead 61, the orchestrator 12-10 12:3x, after route 5's 17 -> 18 fell
+# into the sea at 11:56): marked by hand, found by the height profile (at least half of the line's top surface at or
+# below -2.2, the sea; upstream's terrain layers): route 5's 14 -> 15 (53 %) and 17 -> 18 (81 %), route 6's 13 -> 14
+# (56 %) and 16 -> 17 (81 %); no other float of routes 1-8. Before such a float every small step (alignment, back into
+# the take-off radius, the step forward, the weak-yaw nudge) must end inside the take-off radius at WATER_STEP_HI_U, the
+# upper spread of a 0.4-0.5 s step (12-10: 0.55-1.39 u for the model's 0.62), not at the model's length; a step that
+# would not is not taken and the walk stops (WATER_STEP_STOP), so the float goes only from where the character stands
+# when that already satisfies the rules.
+# Route 1's 34 -> 35 (risk 548, the orchestrator 12-10 22:0x, walking lead 71): marked from the device, not the profile
+# (42 % of its line at or below -2.2): on 12-10 21:55 the walker's second alignment step from point 34 (the edge of
+# the pink star-shaped platform, radius 0.95) towards 195 deg took the character off the platform into the sea (the
+# screen recording shows the fall, the dark fade and the respawn on the platform); the float was never sent.
+WATER_FLOATS = {"xinghai_crystal_1": (35,), "xinghai_crystal_5": (15, 18), "xinghai_crystal_6": (14, 17)}
+# Take-off positions overridden on the Android side (the orchestrator's decision of 2026-12-10 14:5x, walking lead 64):
+# (route, point) -> (x, y, radius) the walker stands at instead of the copied route point; the float line from it, its
+# distance and its profile are computed from the override (route_goals applies it, nothing else changes). Route 1's
+# point 6 (1587.2, 1154.8, r 1.2), before the float 6 -> 7: the character stood at its south end (1587.2, 1155.7) in
+# the shallows beside the pink pier's corner, and every alignment step east moved 0.0-0.16 u on 12-10 14:27-14:53
+# (four walks) while steps north and west moved; the pier is not in the terrain data. 1.6 u north of the point, the
+# line to point 7 is 12.67 u at 101.8 deg (hold 2.79 s) over rising sand by the terrain (-1.8 to +0.3). Looked at before
+# its first float. Removed again 12-10 15:4x (risk 537): the step to it moved 0.05 u (15:23), the raised star-shaped
+# platform's edge blocks north as well; the route means the hop at point 5 to mount the platform (HOP_LEADS).
+TAKEOFF_OVERRIDES: dict = {}
+# Single hops pressed later in the push on the Android side (the orchestrator 12-10 15:3x, risk 537): (route, point) ->
+# the model's distance before the point at which the hop is pressed (Goal.hop_lead; hop_at), instead of JUMP_AT_S
+# after the ramp. Route 1's point 5 (1586.5, 1155.3) is the hop onto the raised star-shaped platform (not in the
+# terrain data) that point 6 stands on; four walks on 12-10 (14:26, 14:50, 15:05, 15:23) pressed the hop 0.35 s into
+# a 0.95-1.08 s push, about 0.3 u after the start and 4 u before the point, and the push ended at the platform's edge
+# (y 1155.7-1156.5) in the wet sand. 1.6 u: about 1 u before the edge, the push going on past it.
+HOP_LEADS = {("xinghai_crystal_1", 5): 1.6}
+# Steps down a dune slope taken with a single hop on the Android side (risk 539; the orchestrator 12-10 16:2x, walking
+# lead 67): (route, point) -> (EDGE_HOP_U, EDGE_HOP_STEPS): every plain step towards the point that starts within
+# EDGE_HOP_U of it (and outside its radius) carries the walker's single jump (JUMP_AT_S, as the unstuck jump), at most
+# EDGE_HOP_STEPS such steps per point; then the ordinary rules. Route 3's point 12 (1378.1, 1048.8) is the float 12 -> 13's
+# take-off point at the foot of a dune slope: twice on 12-10 (11:02, 16:02) the push from the top (1380.53, 1046.33)
+# left the character at the slope's edge (1379.33, 1047.58), and the next short push from the edge put it into the
+# game's air layout for 10 s while it slid 2.5 u onto the point, caught in a seam there (every later push showed the
+# air layout again and moved nothing; the probe back and the jump in place did not free it: risk 529's stop). The
+# four walks that passed went down in one push or, at 15:50, by the unstuck jump pressed at JUMP_AT_S from the top,
+# which landed at (1378.12, 1048.12) without the long air layout.
+# 16:25-16:31 (walk=3:10-14 three times at 3.5 u): the hop from the top at 3.01 u landed at (1378.72, 1049.33) with only
+# the jump's own air frame; a push without it from (1379.92, 1045.12), 4.1 u, slid down cleanly once and once into the
+# seam (air layout 6.8 s, then (1377.53, 1049.33)): widened to 5.0 u (the orchestrator 16:4x), past point 11's 4.5 u.
+EDGE_HOPS = {("xinghai_crystal_3", 12): (5.0, 3)}
+
+
+@dataclass(frozen=True)
+class Goal:
+    x: float
+    y: float
+    radius: float = ARRIVAL_U
+    jump: bool = False
+    action: str = ""  # "" (pass through), "wait" (params.seconds, no input) or "bell"
+    params: dict = field(default_factory=dict)
+    # navigation.models.Point.jump_mode for a jump point: "single" (one hop) or "float" (upstream presses twice, or
+    # three times on some 3.0 outfits, to glide; a route point's default since game 3.0's jump cushions, upstream
+    # ed0bb0b2). A single hop is one tap of contact 1 inside the joystick gesture (gesture.joystick_step); a "float"
+    # point is reached by one float step (Walker._float, allow_float) or, without allow_float, refused before any
+    # input (see Walker._walk). "" (a goal built without a route): a single hop, as before.
+    jump_mode: str = ""
+    # a float point whose miss is water (WATER_FLOATS): the small steps before it are bounded by WATER_STEP_HI_U
+    water: bool = False
+    # a float point whose miss is ground (GROUND_FLOATS): planned with a hold up to FLOAT_GROUND_HOLD_S (longest_hold)
+    ground: bool = False
+    # a ground float's least distance along its line for a short landing to be walked on (GROUND_SHORT_FROM_U)
+    short_from: float = 0.0
+    # a single hop pressed this far (model units) before the point instead of JUMP_AT_S after the ramp (HOP_LEADS)
+    hop_lead: float = 0.0
+    # steps starting within this distance (model units) of the point carry a single hop (EDGE_HOPS), at most
+    # edge_hop_steps of them
+    edge_hop_u: float = 0.0
+    edge_hop_steps: int = 0
+
+
+def float_jumps(goals) -> int:
+    """How many of ``goals`` are jump points asking for a float jump (Goal.jump_mode): only a walker with
+    allow_float takes them (one float step each, Walker._float); with allow_jump alone they are refused."""
+    return sum(1 for goal in goals if goal.jump and goal.jump_mode == "float")
+
+
+def route_goals(route) -> list[Goal]:
+    """navigation.models.Route points as goals (radius, jump, action, params and jump_mode kept)."""
+    water = WATER_FLOATS.get(getattr(route, "id", None), ())
+    ground = GROUND_FLOATS.get(getattr(route, "id", None), ())
+    if set(water) & set(ground):  # never both (a hand-marking slip): neither list may decide
+        raise ValueError(f"{route.id}: a float point is listed in both WATER_FLOATS and GROUND_FLOATS")
+    short = GROUND_SHORT_FROM_U.get(getattr(route, "id", None), {})
+    if set(short) != set(ground):  # every ground float's short-landing bound marked by hand, nothing else
+        raise ValueError(f"{route.id}: GROUND_SHORT_FROM_U does not name exactly the GROUND_FLOATS points")
+    goals = [Goal(p.x, p.y, p.radius, p.jump, p.action or "", dict(p.params or {}), getattr(p, "jump_mode", "") or "",
+                  index in water, index in ground,
+                  max(SHORT_GROUND_MIN_U, short[index]) if index in ground else 0.0)
+             for index, p in enumerate(route.points)]
+    for (route_id, index), (x, y, radius) in TAKEOFF_OVERRIDES.items():  # the standing position, the float line's start
+        if route_id == getattr(route, "id", None):
+            if index + 1 >= len(goals) or goals[index + 1].jump_mode != "float" or goals[index].jump:
+                raise ValueError(f"{route_id}: TAKEOFF_OVERRIDES names point {index}, not a plain float take-off point")
+            goals[index] = replace(goals[index], x=x, y=y, radius=radius)
+    for (route_id, index), lead in HOP_LEADS.items():  # the hop later in the push
+        if route_id == getattr(route, "id", None):
+            if index >= len(goals) or not goals[index].jump or goals[index].jump_mode != "single" or lead <= 0:
+                raise ValueError(f"{route_id}: HOP_LEADS names point {index}, not a single-hop point")
+            goals[index] = replace(goals[index], hop_lead=float(lead))
+    for (route_id, index), (within, steps) in EDGE_HOPS.items():  # the steps down a slope with a hop
+        if route_id == getattr(route, "id", None):
+            if index >= len(goals) or goals[index].jump or goals[index].action or within <= goals[index].radius \
+                    or steps < 1:
+                raise ValueError(f"{route_id}: EDGE_HOPS names point {index}, not a plain point")
+            goals[index] = replace(goals[index], edge_hop_u=float(within), edge_hop_steps=int(steps))
+    return goals
