@@ -6,6 +6,7 @@ only every MINIMAP_UPDATE_S, a two-track ridge whose readings are never trusted,
 from __future__ import annotations
 
 import math
+import random
 from pathlib import Path
 import sys
 import time
@@ -248,8 +249,10 @@ class SpikesNearAPoint(unittest.TestCase):
                 off = [math.dist(here, reading) > 3.0 for _, here, reading, _ in rows]
                 self.assertTrue(off[0], (kind, seed))
                 length = rows[off.index(False) - 1][0] - rows[0][0]  # the first spell's first to last read
-                self.assertLessEqual(length, seconds[1] + 1e-9, (kind, seed))
-                self.assertGreaterEqual(length, seconds[0] - 0.005 - 1e-9, (kind, seed))
+                draws = random.Random(seed)
+                draws.random()  # the chance
+                drawn = draws.uniform(*seconds)  # follow-up review: the spell lasts its own draw, not any in range
+                self.assertTrue(drawn - 0.005 - 1e-9 <= length <= drawn + 1e-9, (kind, seed, drawn, length))
 
     def test_an_excursion_follows_the_character_over_several_updates(self):
         spells = self.spells(sim.Excursion, sim.MINIMAP_UPDATE_S)
