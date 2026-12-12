@@ -344,8 +344,9 @@ MUTATIONS = {  # each is applied structurally (android_test_support.mutation): a
                               "seconds = seconds"), "Chain", "test_the_gate_counts_the_hold_and_is_not_widened"),
     "settled": (Mutation(W, "pushed is not None and not self._settled(obs)", "False"), "Chain",
                 "test_a_chain_with_a_corner_is_steered_leg_by_leg_and_the_last_point_by_steps"),
-    "deadline": (Mutation(W, "hold = min(STEER_MAX_S, self.deadline - self.clock() - DEADLINE_MARGIN_S)",
-                          "hold = STEER_MAX_S"), "Chain", "test_the_push_never_outlasts_the_deadline"),
+    "deadline": (Mutation(W, "hold = min(self.pos.hold_for(here, goal, STEER_MAX_S), self.deadline - self.clock() - "
+                             "DEADLINE_MARGIN_S)", "hold = self.pos.hold_for(here, goal, STEER_MAX_S)"), "Chain",
+                 "test_the_push_never_outlasts_the_deadline"),
 }
 
 

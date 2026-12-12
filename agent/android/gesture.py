@@ -447,27 +447,27 @@ def perform(controller, gesture: Gesture, abort, keep_queue=None, not_after=None
 
 
 # ---- the steered hold (speed track, risk 805; dev only, android.steer through AndroidRuntime.steered) ----
-# One contact-0 hold whose moves are decided while it is held by ``drive(move)`` (android.steer.steer_push on fast
-# frames, the orchestrator's rule of 2026-12-11 19:00). Only this module posts: the down at the joystick's centre,
-# each move ``drive`` asks for through ``move(point)`` (_steer_move), and the lift (lift(), in ``finally``: also when
-# ``drive`` raises). A move must lie inside the frame and within STEER_TRAVEL_PX of the centre, and is refused past
-# STEER_MAX_S after the down (the caller's own bound is 4.0 s); each is awaited by STEER_MOVE_LIMIT_S.
+# One contact-0 hold whose moves ``drive(move)`` decides while held (android.steer.steer_push, 12-11 19:00). Only this
+# module posts: the down at the joystick's centre, each ``move(point)`` (_steer_move: in the frame, within STEER_TRAVEL_PX
+# of the centre, awaited STEER_MOVE_LIMIT_S, refused past the hold's limit after the down), the lift (in ``finally``).
 STEERED = "steered_joystick"
-STEER_MAX_S = 4.5  # FLOAT_MAX_S: never longer than the longest hold the walker already sends
+STEER_MAX_S = 4.5  # the limit by default: FLOAT_MAX_S, never longer than the longest hold the walker already sends
+STEER_STRETCH_MAX_S = 6.0  # a passed limit's ceiling: only a push crossing a named stretch asks (risk 1005, its bound + 0.5)
 STEER_MOVE_LIMIT_S = 0.15
 STEER_TRAVEL_PX = DEFAULT_LAYOUT.ring * MAX_REACH
 
 
-def perform_steered(controller, drive, abort, keep_queue=None, not_after=None, layout: Layout = DEFAULT_LAYOUT):
-    """Send a steered hold through ``controller``: (result, drive's value). Results as perform's: DONE, ABORTED
-    (``abort()`` true: lifted early), FAILED (a call failed or was rejected, a move refused, a lift not reported done
-    within CLEANUP_S), OVERRUN (a call not done by its limit), EXPIRED (``not_after`` passed before the down: nothing
-    posted). Every contact posted is lifted in ``finally`` (perform's cleanup, ``keep_queue`` included); an
-    exception from ``drive`` propagates after that lift."""
+def perform_steered(controller, drive, abort, keep_queue=None, not_after=None, layout: Layout = DEFAULT_LAYOUT, limit=None):
+    """Send a steered hold through ``controller``: (result, drive's value). Results as perform's (DONE, ABORTED, FAILED,
+    OVERRUN: also a move past the hold's limit) and EXPIRED (``not_after`` passed before the down: nothing posted). Every
+    contact posted is lifted in ``finally`` (``keep_queue`` too), also when ``drive`` raises. ``limit``: None (STEER_MAX_S)
+    or from STEER_MAX_S to STEER_STRETCH_MAX_S; anything else (NaN, inf) is refused (ValueError) before anything is posted."""
+    if limit is not None and not STEER_MAX_S <= limit <= STEER_STRETCH_MAX_S:  # NaN compares false: refused too
+        raise ValueError(f"a steered hold's limit of {limit} s (from {STEER_MAX_S} to {STEER_STRETCH_MAX_S} s)")
     held, pending = {}, []
     result, value, lifted, late, failed = FAILED, None, False, False, False
     try:
-        result, value = _steer_steps(controller, drive, abort, held, pending, not_after, layout)
+        result, value = _steer_steps(controller, drive, abort, held, pending, not_after, layout, limit or STEER_MAX_S)
     finally:
         try:
             lifted, late, failed = lift(controller, held, pending)
@@ -483,7 +483,7 @@ def perform_steered(controller, drive, abort, keep_queue=None, not_after=None, l
     return result, value
 
 
-def _steer_steps(controller, drive, abort, held, pending, not_after, layout):
+def _steer_steps(controller, drive, abort, held, pending, not_after, layout, limit):
     if not_after is not None and time.monotonic() > not_after:
         return EXPIRED, None
     start = time.monotonic()
@@ -505,7 +505,7 @@ def _steer_steps(controller, drive, abort, held, pending, not_after, layout):
         if not _steer_keeps_the_ring(point, ring, layout):  # risk 810: refused, never posted; the hold ends
             seen.append(FAILED)
             return False
-        result = _steer_move(controller, point, abort, pending, start, layout)
+        result = _steer_move(controller, point, abort, pending, start, layout, limit)
         if result in (FAILED, OVERRUN):
             seen.append(result)
             return False if result == FAILED else None
@@ -539,14 +539,14 @@ def _steer_keeps_the_ring(point, ring, layout) -> bool:
     return True
 
 
-def _steer_move(controller, point, abort, pending, start, layout):
+def _steer_move(controller, point, abort, pending, start, layout, limit):
     """One move of the held contact: None when done, ABORTED, FAILED (refused point or failed call) or OVERRUN."""
     x, y = point
     if type(x) is not int or type(y) is not int or not (0 <= x < FRAME_SIZE[0] and 0 <= y < FRAME_SIZE[1]) \
             or math.hypot(x - layout.joystick[0], y - layout.joystick[1]) > STEER_TRAVEL_PX + 1:
         return FAILED
     now = time.monotonic()
-    if now - start > STEER_MAX_S:
+    if now - start > limit:
         return OVERRUN
     job = controller.post_touch_move(x, y, 0, 1)
     pending.append((job, now + STEER_MOVE_LIMIT_S))

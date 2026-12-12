@@ -338,7 +338,7 @@ class Mutations(unittest.TestCase):
 class Isolation(unittest.TestCase):
     def test_product_modules_never_import_steer(self):
         for path in (ROOT / "agent" / "android").glob("*.py"):
-            if path.name in ("steer.py", "walk_probe.py"):
+            if path.name in ("steer.py", "walk_probe.py", "steer_tracked.py"):  # the dev doors (steer_tracked: risk 1004)
                 continue
             tree = ast.parse(path.read_bytes().decode("utf-8"))
             for node in ast.walk(tree):

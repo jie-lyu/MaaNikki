@@ -8,14 +8,17 @@ from dataclasses import dataclass, field, replace
 
 ARRIVAL_U = 1.8  # the default arrival radius for a single point (the route points carry their own)
 
-# Named stretches (risk 1004; walk_track.Tracker.stretch): a piece of a route on which the minimap's match gives coherent
-# wrong tracks, crossed by dead reckoning, only by a steered push reading a TrackedPosition (dev: crystal_walk's
-# steer=chain pos=tracked; android.steer_tracked). Per route: (the line's start (map x, y), the index of the point it ends
-# at, the points passed on it: no arrival there, the push aims at the end). Route 2 (12-11 recordings, perception lead
-# 97): between points 37 and 38 two parallel map-match tracks 2.3-4.2 u apart, every reading a ridge reading; the last
-# trusted fix before them at x 861-863 on the way from 36 to 37 (start: x 863 on that line); the smooth track again at
-# 38; 15.4 u (walk_track.STRETCH_MAX_U 16). Point 37 lies on it.
-STRETCHES = {"xinghai_crystal_2": (((863.0, 962.81), 38, (37,)),)}
+# Named stretches (risks 1004-1005; walk_track.Tracker.stretch): a piece of a route on which the minimap's match gives
+# coherent wrong tracks, crossed by one steered push reading a TrackedPosition (dev: crystal_walk's steer=chain
+# pos=tracked; walk_position.Crossing, android.steer_tracked). Per route: (the stop point the walker arrives at and looks
+# from before it, the line's start (map x, y), the index of the point it ends at, the points passed on it); the stop
+# point replaces the passed points among the goals, the end point is left out too: the push aims along the line and
+# on past the end toward the point after it. Route 2 (12-11 recordings, perception lead 97, n = 5, along 36 -> 37):
+# trusted fixes up to 7.1-8.8 u from 36 (x 860.7-862.5), the first ridge candidate at 7.4-10.0 u (x 860.8-863.6); the
+# stop point at 5.4 u (x 859.1), where all 5 read trusted, 1.7 u before the earliest candidate. Between 37 and 38 two
+# parallel map-match tracks 2.3-4.2 u apart, every reading a ridge reading; the line from x 863 on 36 -> 37 to 38,
+# 15.4 u (walk_track.STRETCH_MAX_U 16); 4.4 u from the stop point to its start. Point 37 lies on it.
+STRETCHES = {"xinghai_crystal_2": (((859.1, 964.8), (863.0, 962.81), 38, (37,)),)}
 
 # Floats whose miss is ground: hand-marked by the profile rule (the comment above move.FLOAT_GROUND_HOLD_S).
 GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
@@ -142,7 +145,7 @@ def route_goals(route) -> list[Goal]:
 
 def stretches_for(route_id, first: int, last: int) -> tuple:
     """Route ``route_id``'s named stretches wholly inside a walk of its points ``first``..``last`` that starts before
-    each of them (its passed points and the point before them in the walk) and goes on past its end (a walk's last
-    point is never steered): ((start, end point index, passed indices), ...)."""
+    each of them (its passed points and the point before them in the walk) and goes on past the point after its end
+    (the crossing's goal; a walk's last point is never steered): ((stop, start, end point index, passed indices), ...)."""
     return tuple(entry for entry in STRETCHES.get(route_id, ())
-                 if first < min(entry[2], default=entry[1]) and entry[1] < last)
+                 if first < min(entry[3], default=entry[2]) and entry[2] + 1 < last)

@@ -1,6 +1,5 @@
 """Dev-only closed-loop steering (speed track, lead 81): one joystick push held while its direction is corrected from
-fast frames (android.fast_frames), run through MaaNikki_AndroidWalkProbe with --option steer=... Off by default: the
-product walker (android.move, the crystals task) never calls this module.
+fast frames (android.fast_frames). Off by default: the product walker (android.move, the crystals task) never calls it.
 
 The rule (the orchestrator, 2026-12-11 19:00; it replaces risk 803's restriction only inside one steered push):
 
@@ -14,17 +13,16 @@ The rule (the orchestrator, 2026-12-11 19:00; it replaces risk 803's restriction
   FRAME_MAX_AGE_S when its move is posted, the HUD landmark (actions.HUD_DUCK) present, the minimap fix trusted and not
   jumping; about every FOCUS_EVERY_S the game's focus read from the device; about every TEXT_EVERY_S the walker's
   classification (read_screen + full-frame OCR) on a fast frame must be "hud". Any of these failing, a move not
-  completed within MOVE_LIMIT_S, a stop request, or PUSH_MAX_S reached -> the finger is lifted at once; the next
-  decision is the caller's, on a controller frame.
+  completed within MOVE_LIMIT_S, a stop request, or the push's bound reached (PUSH_MAX_S; a stretch crossing's own,
+  risk 1005) -> the finger is lifted at once; the next decision is the caller's, on a controller frame.
 - After the opening ramp the knob stays on the full ring or beyond (direction only); a correction of TURN_LIFT_DEG or
   more lifts ("reversal") instead of coming back toward the down point (risk 810; gesture.perform_steered refuses such
   a move as well).
 
-The loop (steer_push) is pure: it talks to an ``io`` object (DeviceIo on the device, the simulator in
-scripts/test_android_steer.py) and returns the reason it ended and one record per tick. Everything else here is the
-dev entry's driver (run): ``steer=noise`` (capture only: fast frames, fix and yaw on a standing character) and
-``steer=leg`` (pushes toward ``target`` and back to ``back``, ``legs`` legs, ``start_off`` degrees off at the start).
-Risks 805-806 (docs/android-support-plan.md). One JSON line per tick/push/look to DATA_ROOT/logs/android/android_steer/<time>/steer.jsonl; no frame is written.
+The loop (steer_push) is pure: it talks to an ``io`` (DeviceIo, or scripts/android_test_support/steer_sim.py) and
+returns why it ended and one record per tick. The rest is the dev entry's driver (run): ``steer=noise`` (capture only)
+and ``steer=leg`` (pushes toward ``target`` and back to ``back``, ``legs`` legs, ``start_off`` degrees off at the
+start). Risks 805-806. One JSON line per tick/push/look to DATA_ROOT/logs/android/android_steer/<time>/steer.jsonl.
 """
 from __future__ import annotations
 
@@ -35,6 +33,8 @@ import math
 import time
 
 PUSH_MAX_S = 4.0  # the orchestrator's bound for one steered push (12-11)
+HOLD_MARGIN_S = 0.5  # gesture.STEER_MAX_S less PUSH_MAX_S: a longer push asks the gesture for its bound + this (1005)
+CROSSING_MAX_S = 5.5  # gesture.STEER_STRETCH_MAX_S less HOLD_MARGIN_S: a stretch crossing's bound (walk_position) at most
 FOCUS_EVERY_S = 0.25
 TEXT_EVERY_S = 1.0
 FRAME_MAX_AGE_S = 0.25  # a fast frame's request to its move's post
@@ -254,7 +254,7 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
                 if back is not None and back[2] - remaining < p.converge_min_u:
                     out.reason = "not_converging"
                     return _end(out, tick)
-        aim = bearing(target[0] - here[0], target[1] - here[1]) if sure else aim  # blind: the world aim held
+        aim = judge.aim(aim, here, sure, target)  # blind: the world aim held (a stretch crossing's: steer_tracked)
         if fix.heading is None:
             misses += 1
             tick["heading_miss"] = misses
@@ -314,11 +314,13 @@ class FixJudge:
     def hint(self):
         return self.prev
 
+    def aim(self, aim, here, sure, target):
+        return bearing(target[0] - here[0], target[1] - here[1]) if sure else aim
+
     def judge(self, io, tick, fix, requested, angle):
         tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
         tick["yaw"] = None if fix.heading is None else round(fix.heading, 1)
-        # the fast fix's own numbers (12-11 21:23: untrusted on fast frames by route 2's point 38 while the controller
-        # frames' fixes there were trusted; an open item): score, method, trust, the matcher's candidate when kept
+        # the fast fix's own numbers (12-11 21:23: untrusted fast fixes by route 2's 38): score, method, trust, candidate
         tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, bool(fix.reliable)
         if getattr(fix, "candidate", None) is not None:
             tick["candidate"] = [round(float(v), 2) for v in fix.candidate]
@@ -457,8 +459,7 @@ def ready(rt, obs_frame, params=Params()):
 
 
 def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params(), judge=None):
-    """One steered push decided on the controller frame ``obs_frame`` (fix ``start``), sent by
-    AndroidRuntime.steered. Returns (sent: bool, Outcome or None). Raises what the runtime raises."""
+    """One steered push decided on controller frame ``obs_frame`` (fix ``start``) via rt.steered: (sent, Outcome or None)."""
     from android.move import joystick_reach
     source = ready(rt, obs_frame, params)
     fields = {"gesture": "steer", "target": [round(target[0], 2), round(target[1], 2)], "radius": radius,
@@ -470,30 +471,29 @@ def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, re
         out.lifted_at = time.monotonic()  # the lift follows at once (perform_steered's finally)
         return out
 
-    sent, out = rt.steered(drive, source_frame=obs_frame, not_after=not_after, fields=fields)
+    sent, out = rt.steered(drive, source_frame=obs_frame, not_after=not_after, fields=fields,  # a longer push's limit:
+                           **({"limit": params.max_s + HOLD_MARGIN_S} if params.max_s > PUSH_MAX_S else {}))
     return bool(sent), out
 
 
 # ---- the walker's chain (risk 807) ----
-# The walker's ground legs as steered pushes (the orchestrator 12-11 21:00, lead 82; dev only): crystal_walk's
-# steer=chain (with walk= and --fast-frames) gives the walk's io a ``steer`` (android.walk_probe.chain_steer, the one
-# dev door: no product module imports this one). move.Walker calls it in place of its own joystick step where that step
-# would be a plain ground step toward a plain waypoint (Walker._steerable): every push is begun on the walker's
-# controller frame after all of its checks, and the walker judges the next controller frame after the lift by its own
-# rules (its position gate counts the push's held seconds, never a wider gate).
+# The walker's ground legs as steered pushes (12-11 21:00, lead 82; dev only): crystal_walk's steer=chain (walk= and
+# --fast-frames) gives the walk's io a ``steer`` (walk_probe.chain_steer, the one dev door). move.Walker calls it in
+# place of a plain ground step toward a plain waypoint (Walker._steerable): every push begun on the walker's controller
+# frame after all of its checks; the walker judges the next controller frame after the lift by its own rules.
 CHAIN_RUNON_U = 1.2  # lead 81's measured run-on at the hub: 1.2-1.9 u after the lift (inertia + the minimap's lag)
 
 
 def chain(rt, reader, write, params=None, judge=None):
     """push(frame, start, target, radius, angle, max_s, not_after) for move.Walker: None when the fast channel is not
     ready (ready() refused: nothing sent, the walker sends its own step); else a dict with sent, reason, held_s (the
-    contact's hold, down to the lift), final (the last trusted fast fix or None), clean, ticks, rate. ``judge``:
-    steer_push's (android.steer_tracked; FixJudge when None)."""
+    contact's hold, down to the lift), final (the last trusted fast fix or None), clean, ticks, rate. ``judge``: steer_push's
+    (steer_tracked; FixJudge when None); with one, ``max_s`` (the walker's position's hold_for) up to CROSSING_MAX_S."""
     from android.target import UnsupportedInput
     base = params or replace(Params(), runon_u=CHAIN_RUNON_U)
 
     def push(frame, start, target, radius, angle, max_s, not_after):
-        p = replace(base, max_s=max(0.0, min(base.max_s, float(max_s))))
+        p = replace(base, max_s=max(0.0, min(base.max_s if judge is None else CROSSING_MAX_S, float(max_s))))
         try:
             ready(rt, frame, p)
         except UnsupportedInput as error:

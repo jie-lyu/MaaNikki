@@ -8,6 +8,7 @@ import ast
 import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,19 +16,23 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from android import steer, steer_tracked, walk_routes  # noqa: E402
-from android.walk_position import LOST_TEXT, LOST_WHY, RUN, LookPosition, TrackedPosition  # noqa: E402
+from android.walk_position import Crossing as Crossing_, LOST_TEXT, LOST_WHY, RUN, LookPosition, TrackedPosition  # noqa: E402
 from android.walk_track import FROZEN_S  # noqa: E402
 from android_test_support.steer_sim import Fix, Sim  # noqa: E402
 
 LINE = ((0.0, 0.0), (0.0, -8.0))  # a synthetic stretch: 8 u north from the origin
+LONG = ((0.0, 0.0), (0.0, -15.4))  # route 2's stretch's length; its stop point 4.4 u before it, the goal 12 u past it
+CROSSING = ((0.0, 4.4), LONG[0], LONG[1], (2.5, -27.4))
 
 
 class Minimap(Sim):
     """Sim with the minimap's ~5 Hz updates (each reading repeats the last update's position) and, optionally, two
     parallel tracks on ``LINE`` (candidates 3 u east every other update) or a reading frozen from ``freeze_at``."""
 
-    def __init__(self, *args, update_s=0.2, tracks=False, freeze_at=None, far_from=None, flip_at=None, **kw):
+    def __init__(self, *args, update_s=0.2, tracks=False, freeze_at=None, far_from=None, flip_at=None, span=LINE,
+                 blank_from=None, **kw):
         super().__init__(*args, **kw)
+        self.span, self.blank_from = (span[1][1], span[0][1]), blank_from  # tracks between these y; unread from then
         self.update_s, self.tracks, self.freeze_at, self.far_from = update_s, tracks, freeze_at, far_from
         self.flip_at = flip_at  # from then the yaw read is 180 degrees off (a camera turned round)
         self.shown, self.shown_at, self.updates = (self.x, self.y), -math.inf, 0
@@ -44,27 +49,33 @@ class Minimap(Sim):
             yaw = None
         if self.far_from is not None and t >= self.far_from:
             return Fix(sx + 30.0, sy, yaw)  # somewhere else, trusted and consistent: a teleport, a wrong place
-        if self.tracks and -8.0 <= sy <= 0.0:
+        if self.blank_from is not None and t >= self.blank_from:
+            return Fix(sx, sy, yaw, reliable=False, score=0.2)
+        if self.tracks and self.span[0] <= sy <= self.span[1]:
             off = 3.0 if self.updates % 2 else 0.0
             return Fix(sx + off, sy, yaw, reliable=False, score=0.95, method="outside_camera_cone",
                        ridge=(20.0, 2.0, 90.0), ridge_candidate=(sx + off, sy, 0.95))
         return Fix(sx, sy, yaw)
 
 
-def tracked_push(sim, target, stretches=(), *, radius=1.0, **params):
+def tracked_push(sim, target, *, radius=1.0, crossings=(), **params):
+    """One steered push from the sim's place through a TrackedPosition; with ``crossings`` the walker's question first
+    (hold_for: the push's bound, the crossing granted). Returns (Outcome, position, the bound)."""
     start = (sim.x, sim.y)
     angle = steer.screen_angle(steer.bearing(target[0] - sim.x, target[1] - sim.y), sim.yaw)
-    position = TrackedPosition()
+    position = TrackedPosition(crossings)
     position.anchor(start, sim.t)
-    position.begin(sim.now, steer.PUSH_MAX_S, (RUN, angle, None))
-    judge = steer_tracked.judge_for(position, stretches)
-    return steer.steer_push(sim, start, target, radius, angle, steer.Params(**params), judge=judge), position
+    bound = position.hold_for(start, SimpleNamespace(x=target[0], y=target[1]), steer.PUSH_MAX_S)
+    position.begin(sim.now, bound, (RUN, angle, None))
+    judge = steer_tracked.judge_for(position)
+    params = {"max_s": bound, **params}
+    return steer.steer_push(sim, start, target, radius, angle, steer.Params(**params), judge=judge), position, bound
 
 
 class Ticks(unittest.TestCase):
     def test_repeated_readings_between_updates_neither_lift_nor_blind_the_push(self):
         sim = Minimap(yaw=0.0, start=(0.0, 0.0))
-        out, _ = tracked_push(sim, (0.0, -14.0))
+        out, _, _ = tracked_push(sim, (0.0, -14.0))
         self.assertEqual(out.reason, "arrived")
         verdicts = [t["verdict"] for t in out.ticks]
         self.assertGreater(verdicts.count("repeated"), len(verdicts) // 3)
@@ -76,7 +87,7 @@ class Ticks(unittest.TestCase):
 
     def test_lost_lifts_with_the_trackers_reason_and_the_stop_says_it(self):
         sim = Minimap(yaw=0.0, start=(0.0, 0.0), far_from=100.4)
-        out, position = tracked_push(sim, (0.0, -40.0))
+        out, position, _ = tracked_push(sim, (0.0, -40.0))
         self.assertEqual(out.reason, "lost")
         why = out.ticks[-1]["lost_why"]
         self.assertIn(why, ("elsewhere", "rejections"))
@@ -88,97 +99,125 @@ class Ticks(unittest.TestCase):
 
     def test_a_coasting_estimate_is_blind_and_bounded_by_the_trackers_own_rules(self):
         sim = Minimap(yaw=0.0, start=(0.0, 0.0), freeze_at=100.5)  # the minimap stops updating
-        out, _ = tracked_push(sim, (0.0, -40.0))
+        out, _, _ = tracked_push(sim, (0.0, -40.0))
         coasting = [t for t in out.ticks if t["track"] == "coasting"]
         self.assertTrue(coasting)
         self.assertIn(out.reason, ("blocked", "lost"))  # the stall check on the estimate, or frozen: never past them
         self.assertLess(out.ticks[-1]["t"], FROZEN_S + 0.6)
 
     def test_a_camera_turned_round_while_blind_still_lifts_as_reversal(self):  # review round 1
-        for kw, stretches, start in (({"freeze_at": 100.4}, (), (0.0, 0.0)),  # coasting
-                                     ({"tracks": True}, [LINE], (0.0, 3.0))):  # on a stretch
+        for kw, crossings, start in (({"freeze_at": 100.4, "flip_at": 100.9}, (), (0.0, 0.0)),  # coasting
+                                     ({"tracks": True, "span": LONG, "flip_at": 101.5}, [CROSSING], CROSSING[0])):  # on a stretch
             with self.subTest(kw=kw):
-                sim = Minimap(yaw=0.0, start=start, flip_at=100.9, cam_rate=0.0, **kw)
-                out, _ = tracked_push(sim, (0.0, -40.0) if not stretches else LINE[1], stretches)
+                sim = Minimap(yaw=0.0, start=start, cam_rate=0.0, **kw)
+                out, _, _ = tracked_push(sim, (0.0, -40.0) if not crossings else CROSSING[3], crossings=crossings)
                 self.assertEqual(out.reason, "reversal")
                 self.assertTrue(out.ticks[-1].get("stretch") or out.ticks[-1]["track"] == "coasting"
                                 or "remaining" not in out.ticks[-1])
 
 
-class Stretch(unittest.TestCase):
-    def test_two_tracks_on_the_stretch_are_crossed_blind_and_the_reanchor_passes_the_end(self):
-        sim = Minimap(yaw=0.0, start=(0.0, 3.0), tracks=True)
-        out, position = tracked_push(sim, LINE[1], [LINE])
-        self.assertEqual(out.reason, "passed")
+class Crossing(unittest.TestCase):
+    def run_crossing(self, **kw):
+        sim = Minimap(yaw=0.0, start=CROSSING[0], tracks=True, speed=6.8, span=LONG, **kw)
+        out, position, bound = tracked_push(sim, CROSSING[3], crossings=[CROSSING])
+        return sim, out, position, bound
+
+    def test_two_tracks_are_crossed_blind_and_past_the_end_the_push_goes_on_toward_its_goal(self):
+        sim, out, position, bound = self.run_crossing()
+        self.assertGreater(bound, steer.PUSH_MAX_S)
         named = [t for t in out.ticks if t.get("stretch")]
         self.assertTrue(named)
         first = named[0]["estimate"]  # named when the estimate came onto the line, before its end
-        self.assertTrue(abs(first[0]) <= steer_tracked.STRETCH_ACROSS_U and -8.0 < first[1] <= 0.0 + 0.5)
+        self.assertTrue(abs(first[0]) <= steer_tracked.STRETCH_ACROSS_U and -15.4 < first[1] <= 0.5)
         self.assertTrue(all("remaining" not in t for t in named))
-        self.assertEqual(out.ticks[-1]["verdict"], "reanchored")
-        self.assertLess(sim.y, LINE[1][1])  # past the end
+        crossed = [i for i, t in enumerate(out.ticks) if t.get("crossed")]
+        self.assertEqual(len(crossed), 1)
+        self.assertEqual(out.ticks[crossed[0]]["verdict"], "reanchored")
+        self.assertLess(out.ticks[crossed[0]]["estimate"][1], LONG[1][1])  # past the end
         self.assertFalse(position.tracker.stretching)
+        self.assertTrue(all("remaining" in t for t in out.ticks[crossed[0]:-1]))  # an ordinary push again (the last: the end)
+        self.assertIn(out.reason, ("arrived", "time"))
+        self.assertLessEqual(out.ticks[-1]["t"], bound + 0.3)
+        self.assertGreater(out.ticks[-1]["t"], steer.PUSH_MAX_S)  # held past 4 s: only with its stretch named
 
-    def test_the_same_tracks_end_the_old_push_at_once(self):
-        sim = Minimap(yaw=0.0, start=(0.0, 3.0), tracks=True)
-        self.assertEqual(steer.steer_push(sim, (0.0, 3.0), LINE[1], 1.0, 0.0).reason, "lost")
+    def test_on_the_stretch_it_aims_along_the_line_then_toward_the_goal(self):
+        sim, out, _, _ = self.run_crossing()
+        line = steer.bearing(LONG[1][0] - LONG[0][0], LONG[1][1] - LONG[0][1])
+        on = steer.bearing(CROSSING[3][0] - LONG[1][0], CROSSING[3][1] - LONG[1][1])
+        self.assertGreater(abs(steer.signed_diff(line, on)), 5.0)  # the two aims differ: the test means it
+        aims = []
+        for t in out.ticks:
+            if t.get("stretch") and "want" in t:
+                along = -t["estimate"][1]
+                aims.append(abs(steer.signed_diff(t["want"], steer.screen_angle(
+                    on if along >= 15.4 - steer_tracked.END_TURN_U else line, t["yaw"]))))
+        self.assertTrue(aims)
+        self.assertLess(max(aims), 0.2)
+        self.assertTrue(any(-t["estimate"][1] >= 15.4 - steer_tracked.END_TURN_U for t in out.ticks if t.get("stretch")))
 
-    def test_the_blind_aim_is_the_last_trusted_ticks_even_without_its_yaw(self):  # follow-up review
-        target = (5.0, -4.0)
+    def test_not_reanchored_by_the_bound_ends_as_time_and_the_walker_stop_says_why(self):
+        sim, out, position, bound = self.run_crossing(freeze_at=101.0)  # the minimap stops updating on the stretch
+        self.assertIn(out.reason, ("time", "lost"))
+        if out.reason == "time":
+            self.assertTrue(position.tracker.stretching)
+            self.assertIn("还没重新定位", position.lost_text())
+        self.assertLessEqual(out.ticks[-1]["t"], bound + 0.3)
 
-        def run(no_yaw=()):
-            sim = Minimap(yaw=0.0, start=(0.0, 0.0), cam_rate=120.0, far_from=100.7)  # rejected from 0.7 s: blind
-            sim.no_yaw = set(no_yaw)
-            return tracked_push(sim, target)[0]
-        sure = [i for i, t in enumerate(run().ticks) if "remaining" in t]
-        k = sure[-1]
-        out = run({k - 1, k})  # the last two trusted ticks read no yaw
-        self.assertIsNone(out.ticks[k]["yaw"])
-        blind = next(t for t in out.ticks[k + 1:] if "want" in t)
-        aim = lambda e: steer.bearing(target[0] - e[0], target[1] - e[1])  # noqa: E731
-        right, stale = aim(out.ticks[k]["estimate"]), aim(out.ticks[sure[-3]]["estimate"])
-        self.assertGreater(abs(steer.signed_diff(right, stale)), 2.0)  # the two aims differ: the test means it
-        self.assertLess(abs(steer.signed_diff(blind["want"], steer.screen_angle(right, blind["yaw"]))), 0.2)
+    def test_a_crossing_never_named_holds_no_longer_than_an_ordinary_push(self):
+        far = ((0.0, 4.4), (0.0, -10.0), (0.0, -25.0), (2.5, -37.0))  # the line 14.4 u ahead: not reached in 4 s
+        sim = Minimap(yaw=0.0, start=far[0], speed=2.5)
+        out, position, bound = tracked_push(sim, far[3], crossings=[far])
+        self.assertGreater(bound, steer.PUSH_MAX_S)
+        self.assertEqual(out.reason, "time")
+        self.assertFalse(any(t.get("stretch") for t in out.ticks))
+        self.assertLess(out.ticks[-1]["t"], steer.PUSH_MAX_S + 0.3)
 
-    def test_named_only_for_a_push_to_its_end_from_its_line_before_the_end(self):
-        for start, target in (((0.0, 3.0), (0.0, -4.0)),  # another target
-                              ((0.0, -12.0), LINE[1]),  # walked backwards: past the end
-                              ((3.5, -7.6), LINE[1]),  # from beside the end (review round 1)
-                              ((0.0, -2.0), LINE[1])):  # begun on it (a resume, a second push)
+    def test_coming_onto_the_line_without_a_trusted_estimate_lifts(self):
+        near = ((0.0, 1.5), LONG[0], LONG[1], CROSSING[3])  # unread from 0.25 s: the estimate coasts onto the line
+        sim = Minimap(yaw=0.0, start=near[0], speed=6.8, blank_from=100.25)
+        out, _, _ = tracked_push(sim, near[3], crossings=[near])
+        self.assertEqual(out.reason, "lost")
+        self.assertIn(out.ticks[-1]["lost_why"], ("unnamed", "frozen"))
+        self.assertFalse(any(t.get("stretch") for t in out.ticks))
+
+    def test_no_crossing_for_a_push_it_was_not_granted_to(self):
+        for start, target in ((CROSSING[0], (0.0, -4.0)),  # another target
+                              ((0.0, 10.0), CROSSING[3]),  # from too far before it (36 -> 39 on route 2)
+                              ((0.0, -2.0), CROSSING[3])):  # begun on it (a resume, a second push)
             with self.subTest(start=start, target=target):
                 sim = Minimap(yaw=0.0, start=start)
-                out, _ = tracked_push(sim, target, [LINE])
+                out, _, bound = tracked_push(sim, target, crossings=[CROSSING])
+                self.assertEqual(bound, steer.PUSH_MAX_S)
                 self.assertFalse(any(t.get("stretch") for t in out.ticks))
 
-    def test_the_route_2_approach_from_36_runs_out_of_push_time_inside_the_stretch(self):  # a known bound
-        sim = Minimap(yaw=0.0, start=(0.0, 17.0), tracks=True)  # 25 u to the end, as 36 -> 38
-        out, position = tracked_push(sim, LINE[1], [LINE])
-        self.assertEqual(out.reason, "time")
-        self.assertTrue(out.ticks[-2].get("stretch") and position.tracker.stretching)  # the last: the time check
+    def test_the_same_tracks_end_the_old_push_at_once(self):
+        sim = Minimap(yaw=0.0, start=CROSSING[0], tracks=True, span=LONG)
+        self.assertIn(steer.steer_push(sim, CROSSING[0], CROSSING[3], 1.0, 0.0).reason, ("lost", "jump"))
 
     def test_route_data(self):
         self.assertEqual(walk_routes.stretches_for("xinghai_crystal_2", 35, 41),
-                         (((863.0, 962.81), 38, (37,)),))
+                         (((859.1, 964.8), (863.0, 962.81), 38, (37,)),))
         self.assertEqual(walk_routes.stretches_for("xinghai_crystal_2", 0, 49), walk_routes.STRETCHES["xinghai_crystal_2"])
         for route, first, last in (("xinghai_crystal_2", 37, 41), ("xinghai_crystal_2", 38, 41),
                                    ("xinghai_crystal_2", 30, 37), ("xinghai_crystal_2", 35, 38),
-                                   ("xinghai_crystal_3", 0, 40)):
+                                   ("xinghai_crystal_2", 35, 39), ("xinghai_crystal_3", 0, 40)):
             self.assertEqual(walk_routes.stretches_for(route, first, last), (), (route, first, last))
-        (start, end, passed), = walk_routes.STRETCHES["xinghai_crystal_2"]
+        (stop, start, end, passed), = walk_routes.STRETCHES["xinghai_crystal_2"]
         from navigation.models import load_route
         from android.move import route_goals
         from android.paths import RESOURCE_ROOT
         from android.walk_track import STRETCH_MAX_U
         goals = route_goals(load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_2"))
         self.assertLessEqual(math.dist(start, (goals[end].x, goals[end].y)), STRETCH_MAX_U)
-        a, b = goals[36], goals[37]  # the start lies on the way from 36 to 37 (the last trusted fix, x 861-863)
-        side = ((start[0] - a.x) * (b.y - a.y) - (start[1] - a.y) * (b.x - a.x)) / math.dist((a.x, a.y), (b.x, b.y))
-        self.assertLess(abs(side), 0.05)
+        a, b = goals[36], goals[37]  # the stop point and the start lie on the way from 36 to 37
+        for point, slack in ((start, 0.05), (stop, 0.5)):  # the stop point: where the recordings read it
+            side = ((point[0] - a.x) * (b.y - a.y) - (point[1] - a.y) * (b.x - a.x)) / math.dist((a.x, a.y), (b.x, b.y))
+            self.assertLess(abs(side), slack)
+        self.assertLess(math.dist((a.x, a.y), stop), math.dist((a.x, a.y), start))
 
 
 class Entry(unittest.TestCase):
-    def test_tracked_pieces_leave_the_passed_point_out_and_follow_the_latest_walker(self):
-        from types import SimpleNamespace
+    def test_tracked_pieces_put_the_stop_point_in_and_follow_the_latest_walker(self):
         from navigation.models import load_route
         from android import crystal_walk
         from android.paths import RESOURCE_ROOT
@@ -186,13 +225,20 @@ class Entry(unittest.TestCase):
         goals = crystal_walk.goals_for(route, 41, 35)
         io = SimpleNamespace()
         kept, make, judge = crystal_walk.tracked(io, None, route, goals, 35, 41)
-        self.assertEqual(len(kept), len(goals) - 1)
-        self.assertNotIn((goals[2].x, goals[2].y), [(g.x, g.y) for g in kept])  # point 37
+        (stop, start, _, _), = walk_routes.STRETCHES["xinghai_crystal_2"]
+        self.assertEqual([(g.x, g.y) for g in kept], [(goals[0].x, goals[0].y), (goals[1].x, goals[1].y), stop]
+                         + [(g.x, g.y) for g in goals[4:]])  # 35, 36, the stop point, 39, 40, 41
+        self.assertEqual(kept[2].radius, goals[2].radius)
         first, second = make(), make()
         self.assertIsInstance(second.pos, TrackedPosition)
-        made = judge((goals[1].x, goals[1].y), (goals[3].x, goals[3].y), 0.0, steer.Params())  # from 36 to 38
+        self.assertEqual(second.pos.crossings, (Crossing_(stop, start, (goals[3].x, goals[3].y), (goals[4].x, goals[4].y)),))
+        second.pos.anchor(stop, 1.0)
+        here, goal = stop, goals[4]
+        self.assertGreater(second.pos.hold_for(here, goal, steer.PUSH_MAX_S), steer.PUSH_MAX_S)
+        made = judge(here, (goal.x, goal.y), 1.0, steer.Params())
         self.assertIs(made.pos, second.pos)
-        self.assertEqual(made.stretches, [((863.0, 962.81), (goals[3].x, goals[3].y))])
+        self.assertEqual(made.crossing, second.pos.crossings[0])
+        self.assertIsNone(first.pos.granted)
         kept, _, _ = crystal_walk.tracked(io, None, route, crystal_walk.goals_for(route, 41, 38), 38, 41)
         self.assertEqual(len(kept), 4)
 

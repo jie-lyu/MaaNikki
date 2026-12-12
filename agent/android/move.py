@@ -992,7 +992,7 @@ class Walker:
             try:  # the frame's expiry travels to the last check before contact-down (Runtime._dispatch_touch)
                 pushed = None
                 if steer is not None:  # dev only (STEER_MIN_U): None back = nothing sent, the walker's own step
-                    hold = min(STEER_MAX_S, self.deadline - self.clock() - DEADLINE_MARGIN_S)
+                    hold = min(self.pos.hold_for(here, goal, STEER_MAX_S), self.deadline - self.clock() - DEADLINE_MARGIN_S)
                     pushed = steer(obs.frame, here, (goal.x, goal.y), goal.radius, angle, hold,
                                    self._not_after(obs, hold, (RUN, angle, None))) if hold >= MIN_STEP_S else None
                 if pushed is None:

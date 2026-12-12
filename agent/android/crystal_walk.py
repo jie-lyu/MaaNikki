@@ -90,7 +90,7 @@ def run(rt, value, float_cap=None, steer=None, pos=None) -> bool:
     (dev only, with --fast-frames; risk 807): the walker's plain ground legs as steered pushes (move.Walker._steerable).
     ``pos``: "tracked" (dev only, with steer=chain; risk 1004): the walker on a walk_position.TrackedPosition, the
     pushes reading every tick through it (android.steer_tracked), the route's named stretches (walk_routes.STRETCHES)
-    crossed by them, the points passed on a stretch left out of the goals."""
+    each crossed by one push from its stop point (walk_position.Crossing; its passed points and end left out)."""
     from android import move
     if steer is not None and steer != "chain":
         rt.log("结晶路线分段走（开发用）：steer 只能是 chain，没有执行。")
@@ -111,24 +111,33 @@ def run(rt, value, float_cap=None, steer=None, pos=None) -> bool:
 
 
 def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monotonic):
-    """pos=tracked's pieces for goals ``first``..``last`` of ``route``: (the goals without the points passed on its
-    named stretches, a walker factory for route_resume.walk building Walkers on a TrackedPosition, the steered chain's
-    judge reading through the latest walker's position)."""
+    """pos=tracked's pieces for goals ``first``..``last`` of ``route``: (the goals with each named stretch's stop point in
+    place of its passed points and without its end point, a walker factory for route_resume.walk building Walkers on a
+    TrackedPosition that knows the crossings, the steered chain's judge reading through the latest walker's position)."""
+    from dataclasses import replace
     from android.move import Walker
     from android.steer_tracked import judge_for
     from android.walk_position import TrackedPosition
     from android.walk_routes import stretches_for
     stretches = stretches_for(route.id, first, last)
-    passed = {index for entry in stretches for index in entry[2]}
-    lines = [(start, (goals[end - first].x, goals[end - first].y)) for start, end, _ in stretches]
+    crossings = [(stop, start, (goals[end - first].x, goals[end - first].y), (goals[end + 1 - first].x,
+                                                                         goals[end + 1 - first].y))
+                 for stop, start, end, _ in stretches]
+    stops = {min(passed, default=end): stop for stop, _, end, passed in stretches}
+    left_out = {index for _, _, end, passed in stretches for index in (*passed, end)}
+    kept = []
+    for index, goal in enumerate(goals, first):
+        if index in stops:  # the stop point: a plain waypoint with the first passed point's radius
+            kept.append(replace(goal, x=float(stops[index][0]), y=float(stops[index][1])))
+        if index not in left_out:
+            kept.append(goal)
     current = []
 
     def make():
         walker = Walker(io, reader, clock=clock, allow_jump=True, allow_float=True, map_id=route.map_id,
-                        limits=limits, position=TrackedPosition)
-        current[:] = [judge_for(walker.pos, lines)]
+                        limits=limits, position=lambda: TrackedPosition(crossings))
+        current[:] = [judge_for(walker.pos)]
         return walker
-    kept = [goal for index, goal in enumerate(goals, first) if index not in passed]
     return kept, make, lambda *args: current[0](*args)
 
 

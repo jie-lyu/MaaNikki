@@ -18,8 +18,8 @@ from typing import NamedTuple
 
 from android.walk_model import (MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, SETTLE_S,
                                 _distance, expected_distance, plausible_distance, ridge_gate)
-from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_NOISE_U, FLOAT, LOST, RUN, TRUSTED, WALK, Observation,
-                                Tracker)
+from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_LAG_S, FIX_NOISE_U, FLOAT, LOST, REANCHOR_RUN_S, RUN,
+                                TRUSTED, WALK, Observation, Tracker)
 
 KINDS = (RUN, WALK, FLOAT)  # a push's speed class (walk_track)
 TRUSTED_READING, CANDIDATE_READING, NO_READING = "trusted", "candidate", "none"  # a reading's reliability (observe)
@@ -28,6 +28,40 @@ LOST_TEXT = "小地图定位不可信（匹配分数太低或位置跳变），�
 LOST_WHY = {"stale": "太久没有新的可信定位", "frozen": "推着走时读数一直没变", "rejections": "连续多个读数被拒",
             "elsewhere": "连续几个读数一致指向别处", "stretch": "命名段走完后没能重新定位"}
 BELIEVED = ("accepted", "reanchored")  # the tracker's verdicts that let the walker act on the reading (plausible)
+CROSSING_TEXT = "穿过命名段的推动到了时间界，段终点之后还没重新定位（{}），已停止"
+
+# ---- a named stretch crossed by one steered push (risk 1005; route data walk_routes.STRETCHES) ----
+# The push begins at the stop point before the stretch (within CROSSING_FROM_U of it, before the line's start, the
+# estimate TRUSTED), aims along the stretch, past its end toward the next goal, and is bounded by
+#   (its start's distance to the line's start + the stretch's length) / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S,
+# never above CROSSING_CAP_S: the character's run to the end at the slowest full-ring speed, then the re-anchor
+# (walk_track: the first reading past the end shows up at most FIX_LAG_S + one minimap update after the character
+# passes it; the smooth run then spans REANCHOR_RUN_S). Route 2 from its stop point: (4.4 + 15.4) / 6.5 + 1.55 = 4.6 s.
+CROSSING_FROM_U = 2.0  # the stop point's arrival radius (1.35 u) and the look's noise
+RUN_SLOWEST_U_S = 6.5  # full ring 6.5-7.2 u/s (route 2's hub, 12-11): the input the first device crossings check
+MINIMAP_UPDATE_S = 0.2  # the minimap moves about 5 times a second (perception lead 97)
+REANCHOR_WINDOW_S = FIX_LAG_S + MINIMAP_UPDATE_S + REANCHOR_RUN_S
+CROSSING_CAP_S = 5.5  # steer.CROSSING_MAX_S: gesture.STEER_STRETCH_MAX_S (6.0) less the 0.5 s margin (a test holds it)
+
+
+class Crossing(NamedTuple):
+    """One crossing: the stop point, the stretch's line (start, end) and the push's goal after it (map x, y)."""
+    stop: tuple
+    start: tuple
+    end: tuple
+    goal: tuple
+
+    def along_across(self, point):
+        """``point``'s distance along the line from its start and across it."""
+        (sx, sy), (ex, ey) = self.start, self.end
+        length = math.hypot(ex - sx, ey - sy)
+        ux, uy, dx, dy = (ex - sx) / length, (ey - sy) / length, point[0] - sx, point[1] - sy
+        return dx * ux + dy * uy, abs(dx * uy - dy * ux)
+
+    def bound(self, start) -> float:
+        """The push's computed bound from ``start`` (the comment above)."""
+        path = max(0.0, -self.along_across(start)[0]) + _distance(self.start, self.end)
+        return min(CROSSING_CAP_S, path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S)
 
 
 class Step(NamedTuple):
@@ -60,6 +94,10 @@ class LookPosition:
 
     def tick(self, t, kind, angle, bearing=None, expect_u=None):
         """A steered push's stick at ``t`` (a changed kind or angle is a new push). Nothing here (one step, one look)."""
+
+    def hold_for(self, start, goal, ordinary):
+        """A steered push's bound from ``start`` toward ``goal``: ``ordinary`` (the stop-and-look walker crosses nothing)."""
+        return ordinary
 
     def released(self, t, walked=None):
         """A gesture returned at ``t`` (its lift confirmed): the next accepted fix becomes the anchor. ``walked``: a
@@ -197,9 +235,11 @@ class TrackedPosition(LookPosition):
     a new fix ("accepted", "reanchored"), or a trusted repeat of the believed fix that the estimate still stands on; a
     candidate the tracker took only refines its estimate and is never acted on (review round 1)."""
 
-    def __init__(self):
+    def __init__(self, crossings=()):
         super().__init__()
         self.tracker = Tracker()
+        self.crossings = tuple(Crossing(*map(_point, entry)) for entry in crossings)
+        self.granted = None  # (start, goal, Crossing, bound) of the push hold_for granted, until its judge takes it
         self.now = None  # the latest time told (a begin's, a tick's, a lift's, an anchor's or a reading's)
         self.verdict = (None, None, False)  # (fix, the tracker's verdict, the reading trusted) of the last reading
         self._pending = None  # (t, kind, angle, bearing, expect u) of a motion begun, not yet told to the tracker
@@ -320,9 +360,32 @@ class TrackedPosition(LookPosition):
             return True
         return verdict == "repeated" and trusted and _distance(estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U
 
+    def hold_for(self, start, goal, ordinary):
+        """A crossing's computed bound when the push from ``start`` toward ``goal`` is one (its goal; ``start`` within
+        CROSSING_FROM_U of its stop point and before its line's start; the estimate TRUSTED at the last time told; no
+        stretch open), granted to that push only (``take``); else ``ordinary``."""
+        self.granted = None
+        start, target = _point(start), (float(goal.x), float(goal.y))
+        if self.now is None or self.tracker.stretching or self.tracker.estimate(self.now).state != TRUSTED:
+            return ordinary
+        for crossing in self.crossings:
+            if target == crossing.goal and _distance(start, crossing.stop) <= CROSSING_FROM_U \
+                    and crossing.along_across(start)[0] < 0.0:
+                self.granted = (start, target, crossing, crossing.bound(start))
+                return self.granted[3]
+        return ordinary
+
+    def take(self, start, target):
+        """The Crossing granted to the push from ``start`` toward ``target`` (once), else None."""
+        granted, self.granted = self.granted, None
+        return granted[2] if granted is not None and granted[:2] == (_point(start), _point(target)) else None
+
     def lost_text(self) -> str:
-        """LookPosition's message, or the tracker's reason when it is LOST (risk 1004)."""
+        """LookPosition's message, the crossing's when a stretch is still open, or the tracker's reason when it is LOST
+        (risks 1004, 1005)."""
         estimate = self.tracker.estimate(self.now) if self.now is not None else None
+        if estimate is not None and estimate.state != LOST and self.tracker.stretching:
+            return CROSSING_TEXT.format(f"估计 {estimate.state}，上一个可信定位在 {estimate.age_s:.1f} s 前")
         if estimate is None or estimate.state != LOST:
             return LOST_TEXT
         return f"小地图定位丢失（{LOST_WHY.get(estimate.why, estimate.why)}），已停止"
@@ -343,3 +406,7 @@ class TrackedPosition(LookPosition):
 
     def heading(self, t=None):
         return self.tracker.heading(self._time(t))
+
+
+def _point(p) -> tuple:
+    return float(p[0]), float(p[1])

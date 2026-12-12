@@ -1,0 +1,254 @@
+"""A named stretch crossed by one steered push (risk 1005): the hold's limit in android.gesture (STEER_MAX_S by default,
+a passed one up to STEER_STRETCH_MAX_S, anything else refused before the down), the crossing's eligibility and computed
+bound (walk_position.TrackedPosition.hold_for / take), the limit android.steer passes only for a longer push, and the
+route data's stop point. Without a device: python/python.exe -B scripts/test_android_steer_crossing.py. The crossing's
+ticks in the simulator are test_android_steer_tracked's (Crossing). Prints ASCII only."""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from android import gesture, steer, walk_position as wp, walk_routes  # noqa: E402
+from android.walk_track import RUN, TRUSTED  # noqa: E402
+from android_test_support.mutation import Mutation, load  # noqa: E402
+
+# a synthetic crossing: the stop point 4 u before the line's start, the line 8 u north, the goal beyond it
+STOP, START, END, GOAL = (0.0, 4.0), (0.0, 0.0), (0.0, -8.0), (2.0, -20.0)
+CROSSING = (STOP, START, END, GOAL)
+
+
+def goal(point):
+    return SimpleNamespace(x=point[0], y=point[1])
+
+
+def position(at=STOP, t=10.0, crossings=(CROSSING,)):
+    pos = wp.TrackedPosition(crossings)
+    pos.anchor(at, t)
+    return pos
+
+
+class Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+
+class Job:
+    job_id, status = 1, SimpleNamespace(succeeded=True, pending=False, running=False)
+
+
+class Controller:
+    def __init__(self):
+        self.calls = []
+
+    def post_touch_down(self, *args):
+        self.calls.append(("down", args))
+        return Job()
+
+    def post_touch_move(self, *args):
+        self.calls.append(("move", args))
+        return Job()
+
+    def post_touch_up(self, *args):
+        self.calls.append(("up", args))
+        return Job()
+
+
+def hold(limit=None, at=(), clock=None):
+    """perform_steered with a move after each of ``at`` seconds from the down: (result, the moves' answers, calls)."""
+    clock, controller = clock or Clock(), Controller()
+
+    def drive(move):
+        answers, began = [], clock.now
+        for s in at:
+            clock.now = began + s
+            answers.append(move((212, 499)))
+        return answers
+    with patch.object(gesture, "time", clock):
+        result, answers = gesture.perform_steered(controller, drive, lambda: False, limit=limit)
+    return result, answers, controller.calls
+
+
+class Limit(unittest.TestCase):
+    def test_the_default_limit_is_unchanged(self):
+        self.assertEqual(gesture.STEER_MAX_S, 4.5)
+        result, answers, _ = hold(None, (4.4, 4.6))
+        self.assertEqual((result, answers), (gesture.OVERRUN, [True, None]))
+
+    def test_a_passed_limit_moves_the_overrun_there(self):
+        result, answers, calls = hold(5.1, (4.6, 5.0, 5.2))
+        self.assertEqual((result, answers), (gesture.OVERRUN, [True, True, None]))
+        self.assertEqual([kind for kind, _ in calls], ["down", "move", "move", "up"])
+        self.assertEqual(hold(5.1, (4.6, 5.0))[:2], (gesture.DONE, [True, True]))
+
+    def test_a_limit_outside_default_to_ceiling_is_refused_before_the_down(self):
+        self.assertEqual(gesture.STEER_STRETCH_MAX_S, 6.0)
+        for limit in (6.01, 4.49, 0.0, -1.0, math.nan, math.inf):
+            with self.subTest(limit=limit):
+                controller = Controller()
+                with self.assertRaises(ValueError):
+                    gesture.perform_steered(controller, lambda move: move((212, 499)), lambda: False, limit=limit)
+                self.assertEqual(controller.calls, [])
+        for limit in (4.5, 6.0):
+            self.assertEqual(hold(limit, ())[0], gesture.DONE)
+
+    def test_the_margins_hold_together(self):  # the walker's own bound always ends a push before the gesture's
+        self.assertAlmostEqual(steer.HOLD_MARGIN_S, gesture.STEER_MAX_S - steer.PUSH_MAX_S)
+        self.assertAlmostEqual(steer.CROSSING_MAX_S, gesture.STEER_STRETCH_MAX_S - steer.HOLD_MARGIN_S)
+        self.assertEqual(wp.CROSSING_CAP_S, steer.CROSSING_MAX_S)
+
+
+class Eligibility(unittest.TestCase):
+    def test_a_push_from_the_stop_point_toward_the_goal_gets_the_computed_bound_once(self):
+        pos = position()
+        bound = pos.hold_for(STOP, goal(GOAL), 4.0)
+        self.assertAlmostEqual(bound, (4.0 + 8.0) / wp.RUN_SLOWEST_U_S + wp.REANCHOR_WINDOW_S)
+        self.assertAlmostEqual(wp.REANCHOR_WINDOW_S, 0.35 + 0.2 + 1.0)
+        self.assertIsNone(pos.take(STOP, END))  # another push: nothing (and the grant is gone)
+        pos.hold_for(STOP, goal(GOAL), 4.0)
+        crossing = pos.take(STOP, GOAL)
+        self.assertEqual((crossing.start, crossing.end, crossing.goal), (START, END, GOAL))
+        self.assertIsNone(pos.take(STOP, GOAL))  # once
+
+    def test_no_other_push_gets_more_than_the_ordinary_bound(self):
+        cases = {
+            "another goal": (position(), STOP, END),
+            "far from the stop point": (position(at=(0.0, 6.5)), (0.0, 6.5), GOAL),
+            "on the line already": (position(at=(0.0, -0.5)), (0.0, -0.5), GOAL),
+            "near a stop point, past the start": (position(at=(0.5, -0.5), crossings=(((0.0, 1.0), START, END, GOAL),)),
+                                                  (0.5, -0.5), GOAL),
+            "no crossing known": (position(crossings=()), STOP, GOAL),
+        }
+        for name, (pos, start, target) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(pos.hold_for(start, goal(target), 4.0), 4.0)
+                self.assertIsNone(pos.take(start, target))
+        self.assertEqual(wp.LookPosition().hold_for(STOP, goal(GOAL), 4.0), 4.0)
+
+    def test_not_from_an_estimate_that_is_not_trusted(self):
+        pos = position()
+        pos.tick(30.0, RUN, 0.0)  # 20 s later: stale (lost)
+        self.assertNotEqual(pos.estimate(30.0).state, TRUSTED)
+        self.assertEqual(pos.hold_for(STOP, goal(GOAL), 4.0), 4.0)
+        pos = position()
+        pos.stretch(START, END, 10.0)  # a stretch open: never a second crossing
+        self.assertEqual(pos.hold_for(STOP, goal(GOAL), 4.0), 4.0)
+
+    def test_the_bound_is_capped(self):
+        far = wp.Crossing((0.0, 60.0), START, END, GOAL)
+        self.assertEqual(far.bound((0.0, 60.0)), wp.CROSSING_CAP_S)
+
+    def test_route_2s_crossing(self):
+        (stop, start, end, passed), = walk_routes.STRETCHES["xinghai_crystal_2"]
+        from navigation.models import load_route
+        from android.paths import RESOURCE_ROOT
+        goals = walk_routes.route_goals(load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_2"))
+        crossing = wp.Crossing(stop, start, (goals[end].x, goals[end].y), (goals[end + 1].x, goals[end + 1].y))
+        self.assertEqual(stop, (859.1, 964.8))
+        self.assertAlmostEqual(-crossing.along_across(stop)[0], 4.4, delta=0.1)
+        bound = crossing.bound(stop)
+        self.assertAlmostEqual(bound, 4.6, delta=0.05)  # (4.4 + 15.4) / 6.5 + 1.55
+        self.assertLess(bound + steer.HOLD_MARGIN_S, gesture.STEER_STRETCH_MAX_S)
+        for index in (*passed, end, end + 1):  # plain ground points: crossed by one push, the goal steerable
+            self.assertFalse(goals[index].jump or goals[index].action or goals[index].edge_hop_u, index)
+
+
+class Passing(unittest.TestCase):
+    """steer.send_push asks the gesture for a limit only for a push longer than PUSH_MAX_S; steer.chain lets a push
+    be longer only with a judge (pos=tracked), never past CROSSING_MAX_S."""
+
+    def sent(self, max_s, judge=None, walker_max_s=None):
+        seen = []
+
+        def steered(drive, **kwargs):
+            seen.append(kwargs)
+            return False, None
+        rt = SimpleNamespace(steered=steered)
+        with patch.object(steer, "ready", lambda *a: object()):
+            if walker_max_s is None:
+                steer.send_push(rt, None, (0.0, 0.0), (0.0, -9.0), 1.0, 0.0, 1e9, None,
+                                steer.replace(steer.Params(), max_s=max_s))
+            else:
+                push = steer.chain(rt, None, lambda *a, **k: None, judge=judge)
+                push(None, (0.0, 0.0), (0.0, -9.0), 1.0, 0.0, walker_max_s, 1e9)
+        return seen[0]
+
+    def test_an_ordinary_push_passes_no_limit(self):
+        for max_s in (4.0, 3.2):
+            self.assertNotIn("limit", self.sent(max_s))
+        self.assertEqual(self.sent(4.6)["limit"], 4.6 + steer.HOLD_MARGIN_S)
+
+    def test_the_chain_without_a_judge_keeps_push_max_s(self):
+        self.assertNotIn("limit", self.sent(None, walker_max_s=5.0))
+        self.assertEqual(self.sent(None, walker_max_s=5.0)["fields"]["max_s"], steer.PUSH_MAX_S)
+        judge = lambda *a: None  # noqa: E731
+        self.assertEqual(self.sent(None, judge=judge, walker_max_s=4.6)["limit"], 4.6 + steer.HOLD_MARGIN_S)
+        self.assertEqual(self.sent(None, judge=judge, walker_max_s=9.0)["limit"], gesture.STEER_STRETCH_MAX_S)
+        self.assertNotIn("limit", self.sent(None, judge=judge, walker_max_s=4.0))
+
+
+# Each rule removed must make its tests fail (android_test_support.mutation: structural).
+H = "TrackedPosition.hold_for"
+MUTATIONS = {
+    "trusted estimate": ("walk_position", Mutation(H, "self.tracker.estimate(self.now).state != TRUSTED", "False"),
+                         [("Eligibility", "test_not_from_an_estimate_that_is_not_trusted")]),
+    "stretch open": ("walk_position", Mutation(H, "self.tracker.stretching", "False"),
+                     [("Eligibility", "test_not_from_an_estimate_that_is_not_trusted")]),
+    "its goal": ("walk_position", Mutation(H, "target == crossing.goal", "True"),
+                 [("Eligibility", "test_no_other_push_gets_more_than_the_ordinary_bound")]),
+    "near the stop": ("walk_position", Mutation(H, "_distance(start, crossing.stop) <= CROSSING_FROM_U", "True"),
+                      [("Eligibility", "test_no_other_push_gets_more_than_the_ordinary_bound")]),
+    "before the start": ("walk_position", Mutation(H, "crossing.along_across(start)[0] < 0.0", "True"),
+                         [("Eligibility", "test_no_other_push_gets_more_than_the_ordinary_bound")]),
+    "taken once": ("walk_position", Mutation("TrackedPosition.take", "granted, self.granted = self.granted, None",
+                                             "granted = self.granted"),
+                   [("Eligibility", "test_a_push_from_the_stop_point_toward_the_goal_gets_the_computed_bound_once")]),
+    "cap": ("walk_position", Mutation("Crossing.bound", "min(CROSSING_CAP_S, path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S)",
+                                      "path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S"),
+            [("Eligibility", "test_the_bound_is_capped")]),
+    "limit only when longer": ("steer", Mutation("send_push", "params.max_s > PUSH_MAX_S", "True"),
+                               [("Passing", "test_an_ordinary_push_passes_no_limit")]),
+    "chain without judge": ("steer", Mutation("chain.push", "base.max_s if judge is None else CROSSING_MAX_S",
+                                              "CROSSING_MAX_S"),
+                            [("Passing", "test_the_chain_without_a_judge_keeps_push_max_s")]),
+    "gesture refusal": ("gesture", Mutation("perform_steered", "not STEER_MAX_S <= limit <= STEER_STRETCH_MAX_S",
+                                            "False"),
+                        [("Limit", "test_a_limit_outside_default_to_ceiling_is_refused_before_the_down")]),
+    "gesture overrun at the limit": ("gesture", Mutation("_steer_move", "now - start > limit", "now - start > STEER_MAX_S"),
+                                     [("Limit", "test_a_passed_limit_moves_the_overrun_there")]),
+}
+
+
+class Mutations(unittest.TestCase):
+    def test_each_rule_is_needed(self):
+        global gesture, steer, wp
+        saved = {"gesture": gesture, "steer": steer, "walk_position": wp}
+        try:
+            for name, (file, mutation, tests) in MUTATIONS.items():
+                mutant = load(file, f"{file}_mutant", mutation)
+                gesture, steer, wp = (mutant if file == key else saved[key] for key in ("gesture", "steer",
+                                                                                         "walk_position"))
+                for case, method in tests:
+                    result = unittest.TestResult()
+                    globals()[case](method).run(result)
+                    self.assertFalse(result.wasSuccessful(), f"{name}: {case}.{method} passed without the rule")
+                sys.modules.pop(f"{file}_mutant", None)
+        finally:
+            gesture, steer, wp = saved["gesture"], saved["steer"], saved["walk_position"]
+
+
+if __name__ == "__main__":
+    unittest.main()
