@@ -92,6 +92,11 @@ def drive(path, minimap, *, speed=6.8, stretch=None, after_s=1.5, jump=None, t0=
         rows.append((t, truth, fix, verdict, pos.plausible(fix, None, 0.0, None)))
 
 
+EXCURSION_OUTCOMES = [(True, False), (True, True), (True, True), (True, False), (True, False), (True, False),
+                      (True, False), (False, False), (False, False), (True, False), (True, True),
+                      (True, True)]  # (acted on, lost) per seed, risk 1003's known bound pinned on 12-13
+
+
 def believed_off(rows):
     """The largest distance from the truth of a reading the position said yes to."""
     return max([math.dist(truth, (fix.x, fix.y)) for t, truth, fix, verdict, ok in rows if ok] or [0.0])
@@ -142,21 +147,26 @@ class Sequences(unittest.TestCase):
             self.assertTrue(rows[-1][4], seed)  # believed again at 39
             self.assertLessEqual(believed_off(rows), wt.FIX_NOISE_U + 1.0, seed)
 
-    def spikes(self, frames, seeds=range(6)):
+    def spikes(self, kind=sim.Spikes, update_s=None, seeds=range(6)):
+        """Route 2 through point 41 with ``kind`` near it; per seed: (any spiked reading acted on, lost, verdicts)."""
+        out = []
         for seed in seeds:
-            minimap = sim.Minimap(spikes=sim.Spikes(P41, chance=0.3, frames=frames, seed=seed))
+            minimap = sim.Minimap(update_s=update_s, phase=0.01 * seed, spikes=kind(P41, chance=0.3, seed=seed))
             pos, rows = drive([(P41[0] - 12, P41[1] + 6), P41, (P41[0] + 10, P41[1] - 4)], minimap)
-            spiked = [ok for t, truth, fix, v, ok in rows if abs(math.dist(truth, (fix.x, fix.y)) - 6.0) < 1e-6]
+            spiked = [(v, ok) for t, truth, fix, v, ok in rows if math.dist(truth, (fix.x, fix.y)) > 3.0]
             self.assertTrue(spiked, seed)
-            self.assertFalse(any(spiked), seed)
-            self.assertNotEqual(pos.estimate().state, wt.LOST, seed)
+            out.append((any(ok for _, ok in spiked), pos.estimate().state == wt.LOST, [v for v, _ in spiked]))
+        return out
 
-    def test_a_spike_is_never_believed_and_does_not_lose_the_track(self):
-        self.spikes((1, 1))
+    def test_a_spike_is_never_believed_and_does_not_lose_the_track(self):  # risk 1003: one update, re-read 1-3 times
+        for update_s in (None, sim.MINIMAP_UPDATE_S):
+            out = self.spikes(update_s=update_s, seeds=range(12))
+            self.assertEqual([(ok, lost) for ok, lost, _ in out], [(False, False)] * 12, update_s)
+            self.assertIn("rejected_again", sum((v for *_, v in out), []), update_s)  # the repeats were read
 
-    @unittest.expectedFailure
-    def test_a_spike_of_several_frames_known_limit(self):  # risk 1003: I1's FIX_LAG_S grant (8 u/s x 0.35 s) lets a
-        self.spikes((1, 5))  # 6 u spike's second frame pass; the next true fixes are then "elsewhere": lost
+    def test_an_excursion_over_several_updates_known_bound(self):  # risk 1003: pinned, not a tracker rule
+        out = self.spikes(sim.Excursion, sim.MINIMAP_UPDATE_S, seeds=range(12))
+        self.assertEqual([(ok, lost) for ok, lost, _ in out], EXCURSION_OUTCOMES)
 
     def test_a_stall_under_a_held_push_is_lost_frozen(self):
         pos = wp.TrackedPosition()

@@ -253,7 +253,7 @@ MINIMAP_UPDATE_S = 0.2  # 12-11 fast frames: a new minimap position about every 
 ROUTE2_RIDGE = ((868.75, 960.45), (876.6, 955.65))  # points 37 and 38
 RIDGE_ARRIVAL_1 = ((957.7, 1.03), (959.9, 0.23), (957.9, 2.0))
 RIDGE_ARRIVAL_2 = ((957.6, 1.47), (961.0, 0.43), (957.7, 0.23), (959.9, 1.9), (961.8, 0.98))
-ROUTE2_SPIKES = (904.1, 935.25)  # point 41: 1-5-frame 6 u spikes near it
+ROUTE2_SPIKES = (904.1, 935.25)  # point 41: spikes of at most one minimap update near it (Spikes)
 
 
 class Ridge:
@@ -320,33 +320,53 @@ class Ridge:
 
 
 class Spikes:
-    """Within ``radius`` of ``centre``, a reading starts a spike with ``chance``: it and the next 0-4 readings (1-5 in
-    all, ``frames``) moved ``size`` u in one drawn direction; the reading's kind kept; the reading after a spike is
-    clean (two spikes never join into a longer one). Seeded."""
+    """Within ``radius`` of ``centre``, a read starts a spike with ``chance``: one far reading, ``size`` u off the
+    reading before it (as the recordings were measured) in a drawn direction, held unchanged for a drawn ``seconds`` (every read inside gets that same
+    reading: the repeats the 13 Hz ticks see), then the reading is clean again for at least one read. The default
+    lasts at most one minimap update (MINIMAP_UPDATE_S): route 2's point 41 on 12-11 (lead 97's per-frame fixes, 2
+    passes), 3 spikes of 0.03-0.18 s (1-5 frames at 30 fps), 6.1-8.3 u, one far reading each. Seeded."""
+    FOLLOWS = False  # the far reading stays where it appeared
 
-    def __init__(self, centre, *, radius=4.0, chance=0.15, frames=(1, 5), size=6.0, seed=0):
-        self.centre, self.radius, self.chance, self.frames, self.size = centre, radius, chance, frames, size
+    def __init__(self, centre, *, radius=4.0, chance=0.15, seconds=(0.03, MINIMAP_UPDATE_S), size=6.0, seed=0):
+        self.centre, self.radius, self.chance, self.seconds, self.size = centre, radius, chance, seconds, size
         self.rng = random.Random(seed)
-        self.left, self.direction, self.rest = 0, 0.0, False
+        self.until, self.far, self.offset, self.last = None, None, None, None
 
-    def reading(self, position):
-        if self.rest:
-            self.rest = False
-            return position
-        if not self.left and math.dist(position, self.centre) <= self.radius and self.rng.random() < self.chance:
-            self.left, self.direction = self.rng.randint(*self.frames), self.rng.uniform(0.0, 2 * math.pi)
-        if not self.left:
-            return position
-        self.left -= 1
-        self.rest = not self.left
-        return (position[0] + self.size * math.sin(self.direction), position[1] - self.size * math.cos(self.direction))
+    def reading(self, at, shown):
+        self.last = self._reading(at, shown)  # the reading before the next one
+        return self.last
+
+    def _reading(self, at, shown):
+        if self.until is not None:
+            if at < self.until - 1e-9:
+                return (shown[0] + self.offset[0], shown[1] + self.offset[1]) if self.FOLLOWS else self.far
+            self.until = None
+            return shown
+        if math.dist(shown, self.centre) > self.radius or self.rng.random() >= self.chance:
+            return shown
+        self.until, direction = at + self.rng.uniform(*self.seconds), self.rng.uniform(0.0, 2 * math.pi)
+        base = self.last or shown
+        self.far = (base[0] + self.size * math.sin(direction), base[1] - self.size * math.cos(direction))
+        self.offset = (self.far[0] - shown[0], self.far[1] - shown[1])
+        return self.far
+
+
+class Excursion(Spikes):
+    """Not a spike: the reading moved ``size`` u for a drawn ``seconds`` over several minimap updates, following the
+    character (each update a new far reading) -- the kind of a ridge's coherent wrong track. No recording shows one
+    off a ridge; the tracker's known bound (risk 1003: it may believe one and then lose the track)."""
+    FOLLOWS = True
+
+    def __init__(self, centre, *, seconds=(0.4, 1.0), **options):
+        super().__init__(centre, seconds=seconds, **options)
 
 
 class Minimap:
     """What the minimap reading shows at time ``at`` for the character at ``position``: with ``update_s`` a new
     reading only on the first read after each ``phase`` + k * ``update_s`` (between those the same reading repeats;
     the reading is the position at that read, not at the update instant; a read on the other side of a ridge boundary
-    than the last reading's is a new reading) with the ``ridge``'s tracks as of the update instant; the ``spikes`` on single reads (frames), repeated or not. ``Minimap()`` reads the position itself."""
+    than the last reading's is a new reading) with the ``ridge``'s tracks as of the update instant; the ``spikes``
+    (or an ``Excursion``) on the reads, by time. ``Minimap()`` reads the position itself."""
 
     def __init__(self, *, update_s=None, phase=0.0, ridge=None, spikes=None):
         self.update_s, self.phase, self.ridge, self.spikes = update_s, phase, ridge, spikes
@@ -365,7 +385,7 @@ class Minimap:
             when = at if update is None or entered else self.phase + update * self.update_s
             self.shown = self.ridge.reading(when, position) if self.ridge is not None else (position, TRUSTED)
         shown, kind = self.shown
-        return (shown if self.spikes is None else self.spikes.reading(shown)), kind
+        return (shown if self.spikes is None else self.spikes.reading(at, shown)), kind
 
 
 def walker(world, *, kinds=None, step_results=None, reader=None, clock=None, minimap=None, **options):

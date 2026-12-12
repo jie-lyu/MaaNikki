@@ -378,15 +378,17 @@ class ReviewRound1Tests(unittest.TestCase):
         self.assertLessEqual(top, wt.STAND_U_S * (t + wt.FIX_LAG_S) + wt.FIX_NOISE_U + 1e-9)
 
     def test_5_a_right_fix_between_repeats_of_the_old_one_ends_lost(self):
-        tracker = self.anchored()
-        t = 0.0
-        for k in range(1, 41):
-            t = float(k)
-            tracker.observe(Observation(t, (30.0, 0.0) if k % 2 else (0.0, 0.0), True, 0.9, None))
-            if tracker.estimate(t).state == wt.LOST:
-                break
-        self.assertEqual(tracker.estimate(t).why, "elsewhere")
-        self.assertLessEqual(t, 2 * wt.ELSEWHERE_FIXES)
+        for jitter, why, by in ((0.05, "elsewhere", 2 * wt.ELSEWHERE_FIXES), (0.0, "frozen", wt.STALE_S + 1)):
+            tracker = self.anchored()  # the far place with the locator's 0.05 u flicker, or unchanged (risk 1003: a
+            t = 0.0  # rejected reading read again is no new information; then STALE_S, "frozen" by the repeats)
+            for k in range(1, 41):
+                t = float(k)
+                far = (30.0 + jitter * (k // 2 % 3), 0.0)
+                tracker.observe(Observation(t, far if k % 2 else (0.0, 0.0), True, 0.9, None))
+                if tracker.estimate(t).state == wt.LOST:
+                    break
+            self.assertEqual(tracker.estimate(t).why, why)
+            self.assertLessEqual(t, by)
 
     def test_5c_a_repeat_still_constrains_the_next_fix_at_its_own_time(self):
         """The minimap showed the start until 1.0 s (the character was there at some time in [0.65, 1.0]): 6 u at

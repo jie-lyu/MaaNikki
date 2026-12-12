@@ -216,25 +216,33 @@ class Boundaries(unittest.TestCase):  # review round 1
 
 
 class SpikesNearAPoint(unittest.TestCase):
-    def test_one_to_five_readings_six_units_off_and_only_near_the_point(self):
+    def spells(self, kind, update_s=None):
         centre = sim.ROUTE2_SPIKES
-        minimap = sim.Minimap(spikes=sim.Spikes(centre, chance=0.3, seed=4))
-        rows = sweep(minimap, (centre[0] - 10, centre[1]), (centre[0] + 10, centre[1]), 20.0, dt=0.05)
-        spells, current = [], 0
-        for t, here, reading, kind in rows:
-            off = math.dist(here, reading)
-            self.assertEqual(kind, sim.TRUSTED)
-            self.assertTrue(off < 1e-9 or abs(off - 6.0) < 1e-9)
-            if off:
-                current += 1
+        minimap = sim.Minimap(update_s=update_s, spikes=kind(centre, chance=0.3, seed=4))
+        rows = sweep(minimap, (centre[0] - 10, centre[1]), (centre[0] + 10, centre[1]), 20.0, dt=1 / 13)
+        spells, current = [], []
+        for i, (t, here, reading, kind_read) in enumerate(rows):
+            self.assertEqual(kind_read, sim.TRUSTED)
+            if math.dist(here, reading) > 3.0:
+                current.append((t, reading, rows[i - 1][2]))
             elif current:
                 spells.append(current)
-                current = 0
+                current = []
         self.assertTrue(spells)
-        self.assertTrue(all(1 <= n <= 5 for n in spells), spells)
-        starts = [rows[i][1] for i in range(1, len(rows)) if math.dist(rows[i][1], rows[i][2]) and
-                  not math.dist(rows[i - 1][1], rows[i - 1][2])]
-        self.assertTrue(all(math.dist(here, centre) <= 4.0 for here in starts))
+        self.assertTrue(all(math.dist(s[0][1], centre) <= 4.0 + 7.0 for s in spells))
+        return spells
+
+    def test_a_spike_is_one_far_reading_six_units_from_the_one_before_for_at_most_one_update(self):
+        for update_s in (None, sim.MINIMAP_UPDATE_S):
+            for spell in self.spells(sim.Spikes, update_s):
+                self.assertEqual(len({r for _, r, _ in spell}), 1, spell)  # read again unchanged
+                self.assertAlmostEqual(math.dist(spell[0][1], spell[0][2]), 6.0, places=9)
+                self.assertLessEqual(spell[-1][0] - spell[0][0], sim.MINIMAP_UPDATE_S)
+
+    def test_an_excursion_follows_the_character_over_several_updates(self):
+        spells = self.spells(sim.Excursion, sim.MINIMAP_UPDATE_S)
+        self.assertTrue(any(len({r for _, r, _ in s}) >= 3 for s in spells))
+        self.assertTrue(all(0.3 <= s[-1][0] - s[0][0] <= 1.0 for s in spells))
 
 
 class Reader(unittest.TestCase):

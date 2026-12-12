@@ -26,7 +26,10 @@ Invariants (the tests check each over generated sequences; the code obeys them):
   I3  Freshness is new information. A reading identical to the last believed fix is "repeated": it neither renews
       the age nor clears the rejection run (it still constrains: the next fix must be consistent with it as seen at
       its own time), whatever the locator's trust. The same reading for FROZEN_S of one continuously held push:
-      lost, "frozen".
+      lost, "frozen". Likewise a reading identical to one rejected since the last believed fix is "rejected_again":
+      it changes nothing but "frozen" (as a repeat), so time alone never turns a refused place into a believed one,
+      nor counts it twice towards loss (risk 1003: a one-update spike read 1-3 times; a far place read unchanged
+      for ever: lost at FROZEN_S under a held push, else at STALE_S).
   I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new trusted fix (">="),
       whatever arrives meanwhile; sooner by LOST_REJECTIONS rejections in a row or ELSEWHERE_FIXES that agree with
       each other (a respawn, a teleport, a wrong anchor). Lost is sticky until ``anchor()``; the tracker never
@@ -304,8 +307,9 @@ class Tracker:
         self._rejected = []  # the current run of rejected fixes
         self._stretch = None  # the named stretch being crossed (_Stretch)
         self.state, self.why = NONE, ""
-        self.counts = {"accepted": 0, "rejected": 0, "unread": 0, "candidates": 0, "candidates_refused": 0,
-                       "repeated": 0, "duplicate": 0, "invalid": 0, "stretch": 0, "pending": 0, "reanchored": 0}
+        self.counts = {"accepted": 0, "rejected": 0, "rejected_again": 0, "unread": 0, "candidates": 0,
+                       "candidates_refused": 0, "repeated": 0, "duplicate": 0, "invalid": 0, "stretch": 0,
+                       "pending": 0, "reanchored": 0}
 
     # ---- inputs ----
     def _clock(self, t: float):
@@ -436,9 +440,10 @@ class Tracker:
     # ---- observations ----
     def observe(self, obs: Observation) -> str:
         """Feed one reading; returns "accepted", "repeated" (identical to the last believed fix: no new
-        information), "candidate", "rejected", "refused" (an untrusted reading not taken), "unread" (no position),
-        "duplicate" (a second fix at the last believed fix's time), "invalid" (a non-finite fix, score or yaw;
-        nothing changes but the count) or "lost" (the tracker is lost; nothing is taken)."""
+        information), "candidate", "rejected", "rejected_again" (identical to a reading rejected since that fix),
+        "refused" (an untrusted reading not taken), "unread" (no position), "duplicate" (a second fix at the last
+        believed fix's time), "invalid" (a non-finite fix, score or yaw; nothing changes but the count) or "lost"
+        (the tracker is lost; nothing is taken)."""
         _need_finite(obs.t)
         fix = obs.fix
         if not _finite(obs.score, obs.yaw) or (fix is not None and not _finite(*fix)):
@@ -466,6 +471,10 @@ class Tracker:
         last = self._fixes[-1]
         if here == last[1:]:
             return self._repeat(obs.t)
+        if here in self._rejected:  # I3: not new information, whatever the time since (risk 1003)
+            self.counts["rejected_again"] += 1
+            self._check_frozen(obs.t)
+            return "rejected_again"
         if not obs.trusted:
             return self._candidate(obs.t, here)
         if obs.t == last[0]:
@@ -523,9 +532,12 @@ class Tracker:
         self._repeats += 1
         self.counts["repeated"] += 1
         self._seen = (t, *self._fixes[-1][1:])
+        self._check_frozen(t)
+        return "repeated"
+
+    def _check_frozen(self, t: float):
         if self._push is not None and t - max(self._fixes[-1][0], self._held_since) >= FROZEN_S - _EPS:
             self.state, self.why = LOST, "frozen"
-        return "repeated"
 
     def _in_corridor(self, here) -> bool:
         if self._corridor is None:
