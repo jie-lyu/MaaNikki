@@ -21,6 +21,7 @@ from android import move  # noqa: E402
 from android.move import DecisionExpired  # noqa: E402
 from android.move import Goal  # noqa: E402
 from android_test_support import hud  # noqa: E402
+from android_test_support.mutation import Mutation, load  # noqa: E402
 from android_test_support import walk as sim  # noqa: E402
 
 
@@ -318,52 +319,43 @@ class Steerable(unittest.TestCase):
         self.assertIsNone(self.call(goals))
 
 
-MUTATIONS = {
-    "aim": ("steer is None or aim is not None or ", "steer is None or ", "Steerable", "test_an_aimed_step"),
-    "jump_at": ("or jump_at is not None or unstuck", "or unstuck", "Steerable", "test_a_jump_in_the_step"),
-    "unstuck": ("or unstuck or edge or", "or edge or", "Steerable", "test_an_unstuck_step"),
-    "edge": ("or unstuck or edge or stuck is not None \\\n", "or unstuck or stuck is not None \\\n", "Steerable",
-             "test_an_edge_hop_step"),
-    "stuck": ("or stuck is not None \\\n                or floating:", "\\\n                or floating:",
-              "Steerable", "test_a_way_out_of_the_terrain"),
-    "floating": ("\\\n                or floating:\n            return None\n        goal = goals[index]",
-                 ":\n            return None\n        goal = goals[index]", "Steerable", "test_a_float_point_being_floated"),
-    "last": ("if index == len(goals) - 1 or goal.jump", "if goal.jump", "Steerable", "test_the_last_point"),
-    "jump point": ("or goal.jump or goal.action", "or goal.action", "Steerable", "test_a_jump_point"),
-    "action": ("or goal.action or goal.edge_hop_u", "or goal.edge_hop_u", "Steerable", "test_a_point_with_an_action"),
-    "edge hop point": ("or goal.edge_hop_u > 0 or remaining", "or remaining", "Steerable", "test_an_edge_hop_point"),
-    "near": ("goal.edge_hop_u > 0 or remaining < STEER_MIN_U \\", "goal.edge_hop_u > 0 \\", "Steerable",
-             "test_close_to_the_point"),
-    "approach jump": ("if following.jump or following.edge_hop_u > 0 or", "if following.edge_hop_u > 0 or",
-                      "Steerable", "test_a_take_off_point"),
-    "approach edge hop": ("or following.edge_hop_u > 0 or (index", "or (index", "Steerable",
+S, W = "Walker._steerable", "Walker._walk"  # the functions the conditions live in
+MUTATIONS = {  # each is applied structurally (android_test_support.mutation): a missing target is an error
+    "aim": (Mutation(S, "aim is not None"), "Steerable", "test_an_aimed_step"),
+    "jump_at": (Mutation(S, "jump_at is not None"), "Steerable", "test_a_jump_in_the_step"),
+    "unstuck": (Mutation(S, "unstuck"), "Steerable", "test_an_unstuck_step"),
+    "edge": (Mutation(S, "edge"), "Steerable", "test_an_edge_hop_step"),
+    "stuck": (Mutation(S, "stuck is not None"), "Steerable", "test_a_way_out_of_the_terrain"),
+    "floating": (Mutation(S, "floating"), "Steerable", "test_a_float_point_being_floated"),
+    "last": (Mutation(S, "index == len(goals) - 1"), "Steerable", "test_the_last_point"),
+    "jump point": (Mutation(S, "goal.jump"), "Steerable", "test_a_jump_point"),
+    "action": (Mutation(S, "goal.action"), "Steerable", "test_a_point_with_an_action"),
+    "edge hop point": (Mutation(S, "goal.edge_hop_u > 0"), "Steerable", "test_an_edge_hop_point"),
+    "near": (Mutation(S, "remaining < STEER_MIN_U"), "Steerable", "test_close_to_the_point"),
+    "approach jump": (Mutation(S, "following.jump"), "Steerable", "test_a_take_off_point"),
+    "approach edge hop": (Mutation(S, "following.edge_hop_u > 0"), "Steerable",
                           "test_the_waypoint_an_approach_starts_from"),
-    "approach float": ('or (index + 2 < len(goals) and goals[index + 2].jump\n', "or (False and goals[index + 2].jump\n",
-                       "Steerable", "test_the_waypoint_an_approach_starts_from"),
-    "handed back": (" \\\n                or index in self._unsteered:", ":", "Steerable", "test_a_point_handed_back"),
-    "hand back": ('if pushed["reason"] not in STEER_KEEP_REASONS:', "if False:", "Chain",
+    "approach float": (Mutation(S, "index + 2 < len(goals)", "False"), "Steerable",
+                       "test_the_waypoint_an_approach_starts_from"),
+    "handed back": (Mutation(S, "index in self._unsteered"), "Steerable", "test_a_point_handed_back"),
+    "hand back": (Mutation(W, 'pushed["reason"] not in STEER_KEEP_REASONS', "False"), "Chain",
                   "test_a_push_ended_by_the_channel_hands_that_point_to_the_step_walker"),
-    "held seconds": ('seconds = pushed["held_s"] if pushed["held_s"] is not None else hold',
-                     "seconds = seconds", "Chain", "test_the_gate_counts_the_hold_and_is_not_widened"),
-    "settled": ("if pushed is not None and not self._settled(obs):", "if False:", "Chain",
+    "held seconds": (Mutation(W, 'seconds = pushed["held_s"] if pushed["held_s"] is not None else hold',
+                              "seconds = seconds"), "Chain", "test_the_gate_counts_the_hold_and_is_not_widened"),
+    "settled": (Mutation(W, "pushed is not None and not self._settled(obs)", "False"), "Chain",
                 "test_a_chain_with_a_corner_is_steered_leg_by_leg_and_the_last_point_by_steps"),
-    "deadline": ("hold = min(STEER_MAX_S, self.deadline - self.clock() - DEADLINE_MARGIN_S)", "hold = STEER_MAX_S",
-                 "Chain", "test_the_push_never_outlasts_the_deadline"),
+    "deadline": (Mutation(W, "hold = min(STEER_MAX_S, self.deadline - self.clock() - DEADLINE_MARGIN_S)",
+                          "hold = STEER_MAX_S"), "Chain", "test_the_push_never_outlasts_the_deadline"),
 }
 
 
 class Mutations(unittest.TestCase):
     def test_each_condition_is_needed(self):
-        source = (ROOT / "agent" / "android" / "move.py").read_bytes().decode("utf-8").replace("\r\n", "\n")
         original = move
         try:
-            for name, (old, new, case, method) in MUTATIONS.items():
+            for name, (mutation, case, method) in MUTATIONS.items():
                 with self.subTest(name):
-                    self.assertEqual(source.count(old), 1, name)
-                    mutant = types.ModuleType("move_mutant_807")
-                    sys.modules["move_mutant_807"] = mutant  # dataclasses look their module up
-                    exec(compile(source.replace(old, new), "move_mutant_807.py", "exec"), mutant.__dict__)
-                    globals()["move"] = mutant
+                    globals()["move"] = load("move", "move_mutant_807", mutation)
                     result = unittest.TestResult()
                     globals()[case](method).run(result)
                     self.assertFalse(result.wasSuccessful(), f"{name}: {case}.{method} passed without the check")

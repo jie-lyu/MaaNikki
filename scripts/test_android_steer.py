@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 from android import steer  # noqa: E402
+from android_test_support.mutation import Mutation, load  # noqa: E402
 
 CENTRE, RING = (212, 572), 73
 
@@ -318,25 +319,26 @@ class Entry(unittest.TestCase):
 
 
 # Each kept check removed from the source (old -> new, exactly once) must make its tests fail.
+P = "steer_push"  # where the kept checks live; each mutation is structural (android_test_support.mutation)
+JUMP = "step > p.jump_speed_u_s * max(0.0, now - prev_t) + p.jump_slack_u"
+HYPOT = "math.hypot(here[0] - back[1][0], here[1] - back[1][1])"
 MUTATIONS = {
-    "focus period": ("if now - last_focus >= p.focus_every_s:", "if False:",
+    "focus period": (Mutation(P, "now - last_focus >= p.focus_every_s", "False"),
                      [("Reaching", "test_rates_of_the_kept_checks"), ("KeptChecks", "test_focus")]),
-    "HUD landmark": ("if not io.hud(frame):", "if not (io.hud(frame) or True):", [("KeptChecks", "test_hud")]),
-    "fix trusted": ("if not fix.reliable:", "if False:", [("KeptChecks", "test_fix_trusted")]),
-    "fix jump": ("if step > p.jump_speed_u_s", "if False and step > p.jump_speed_u_s", [("KeptChecks", "test_fix_jump")]),
-    "text pass": ("if not ok:\n                out.reason = \"screen\"", "if False:\n                out.reason = \"screen\"",
-                  [("KeptChecks", "test_text")]),
-    "frame age": ("if age > p.frame_max_age_s:", "if False:", [("KeptChecks", "test_stale_frame")]),
-    "fetch failure": ("if frame is None:\n            out.reason = \"fetch\"", "if False:\n            out.reason = \"fetch\"",
-                      [("KeptChecks", "test_fetch")]),
-    "4.0 s bound": ("if now - t0 >= p.max_s:", "if False:", [("Reaching", "test_time_bound")]),
-    "stall": ("< p.stall_min_u:", "< -1.0:", [("KeptChecks", "test_blocked_by_a_wall")]),
-    "ridge resolved": ("fix, why = _ridge_resolved(fix, prev, prev_t, requested, t0, target)",
-                       "why = None", [("RidgeTicks", "test_a_ridge_reading_by_the_prediction_is_taken")]),
-    "ridge gate": ("return resolve_ridge(fix, (predicted, ridge_gate(ahead)))",
-                   "return resolve_ridge(fix, (predicted, ridge_gate(ahead) + 50.0))",
+    "HUD landmark": (Mutation(P, "not io.hud(frame)", "not (io.hud(frame) or True)"), [("KeptChecks", "test_hud")]),
+    "fix trusted": (Mutation(P, "not fix.reliable", "False"), [("KeptChecks", "test_fix_trusted")]),
+    "fix jump": (Mutation(P, JUMP, "False and " + JUMP), [("KeptChecks", "test_fix_jump")]),
+    "text pass": (Mutation(P, "not ok", "False"), [("KeptChecks", "test_text")]),
+    "frame age": (Mutation(P, "age > p.frame_max_age_s", "False"), [("KeptChecks", "test_stale_frame")]),
+    "fetch failure": (Mutation(P, "frame is None", "False"), [("KeptChecks", "test_fetch")]),
+    "4.0 s bound": (Mutation(P, "now - t0 >= p.max_s", "False"), [("Reaching", "test_time_bound")]),
+    "stall": (Mutation(P, f"{HYPOT} < p.stall_min_u", f"{HYPOT} < -1.0"), [("KeptChecks", "test_blocked_by_a_wall")]),
+    "ridge resolved": (Mutation(P, "fix, why = _ridge_resolved(fix, prev, prev_t, requested, t0, target)",
+                                "why = None"),
+                       [("RidgeTicks", "test_a_ridge_reading_by_the_prediction_is_taken")]),
+    "ridge gate": (Mutation("_ridge_resolved", "ridge_gate(ahead)", "ridge_gate(ahead) + 50.0"),
                    [("RidgeTicks", "test_a_ridge_reading_off_the_prediction_lifts")]),
-    "torn frame": ("return game_frame_or_none(self.source.grab())", "return self.source.grab()",
+    "torn frame": (Mutation("DeviceIo.grab", "game_frame_or_none(self.source.grab())", "self.source.grab()"),
                    [("TornFrame", "test_the_push_never_sees_a_torn_or_wrong_sized_frame")]),
 }
 
@@ -403,17 +405,11 @@ class TextShape(unittest.TestCase):
 
 class Mutations(unittest.TestCase):
     def test_each_kept_check_is_needed(self):
-        import types
-        source = (ROOT / "agent" / "android" / "steer.py").read_bytes().decode("utf-8").replace("\r\n", "\n")
         global steer
         original = steer
         try:
-            for name, (old, new, tests) in MUTATIONS.items():
-                self.assertEqual(source.count(old), 1, name)
-                mutant = types.ModuleType("steer_mutant")
-                sys.modules["steer_mutant"] = mutant  # dataclasses look their module up
-                exec(compile(source.replace(old, new), "steer_mutant.py", "exec"), mutant.__dict__)
-                steer = mutant
+            for name, (mutation, tests) in MUTATIONS.items():
+                steer = load("steer", "steer_mutant", mutation)
                 for case, method in tests:
                     result = unittest.TestResult()
                     globals()[case](method).run(result)

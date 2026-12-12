@@ -1490,33 +1490,31 @@ class RiskUidLineTests(unittest.TestCase):
     def test_prompts_in_the_line_still_stop(self):
         self.assertFalse(move.contacts_clear(move.Observation(object(), "hud", 0.0, prompts=(self.RECORDED,))))
 
-    def test_mutations(self):
-        import types
-        sources = {name: (ROOT / "agent" / "android" / f"{file}.py").read_bytes().decode("utf-8").replace("\r\n", "\n") for name, file in (("android.walk_contacts", "walk_contacts"), ("move_mutant_550", "move"))}
+    def test_mutations(self):  # structural (android_test_support.mutation): a missing target is an error
+        from android_test_support.mutation import Mutation, load
         mutations = {
-            "the exemption removed": (" or uid_line_piece(extent, text):  # risk 550", ":",
+            "the exemption removed": (Mutation("fragments_clear", "uid_line_piece(extent, text)"),
                                       "test_the_recorded_group_with_a_uid_piece_is_the_huds_own"),
             "wholly inside -> any overlap": (
-                "    if not _within(extent, UID_LINE_BOX):\n",
-                "    if not (extent[0] < UID_LINE_BOX[2] and extent[1] < UID_LINE_BOX[3]):\n",
+                Mutation("uid_line_piece", "_within(extent, UID_LINE_BOX)",
+                         "(extent[0] < UID_LINE_BOX[2] and extent[1] < UID_LINE_BOX[3])"),
                 "test_a_group_only_partly_in_the_line_still_stops"),
-            "non-empty": ("    if not text:\n        return False\n", "", "test_anything_else_in_the_line_still_stops"),
-            "ASCII only": ('    if not all("!" <= ch <= "~" or ch == "：" for ch in text):', "    if False:",
+            "non-empty": (Mutation("uid_line_piece", "if not text:\n    return False"),
+                          "test_anything_else_in_the_line_still_stops"),
+            "ASCII only": (Mutation("uid_line_piece", 'not all("!" <= ch <= "~" or ch == "：" for ch in text)', "False"),
                            "test_anything_else_in_the_line_still_stops"),
-            "the stray limit": ("return strays <= UID_LINE_STRAYS", "return strays <= UID_LINE_STRAYS + 1",
-                                "test_two_strays_stop"),
-            "the line's characters": ('UID_LINE_CHARS = "UID:："', 'UID_LINE_CHARS = "UID:：ms"',
+            "the stray limit": (
+                Mutation("uid_line_piece", "strays <= UID_LINE_STRAYS", "strays <= UID_LINE_STRAYS + 1"),
+                "test_two_strays_stop"),
+            "the line's characters": (Mutation("", 'UID_LINE_CHARS = "UID:："', 'UID_LINE_CHARS = "UID:：ms"'),
                                       "test_anything_else_in_the_line_still_stops"),
         }
         global move
         original, contacts = move, sys.modules["android.walk_contacts"]
         try:
-            for name, (old, new, method) in mutations.items():
-                self.assertEqual(sorted(source.count(old) for source in sources.values()), [0, 1], name)
-                for module, source in sources.items():  # walk_contacts' mutant first, in its place in sys.modules: move's mutant imports it
-                    mutant = sys.modules[module] = types.ModuleType(module)  # dataclasses look their module up
-                    exec(compile(source.replace(old, new), f"{module}.py", "exec"), mutant.__dict__)
-                move = mutant
+            for name, (mutation, method) in mutations.items():
+                load("walk_contacts", "android.walk_contacts", mutation)  # in its place: move's mutant imports it
+                move = load("move", "move_mutant_550")
                 result = unittest.TestResult()
                 RiskUidLineTests(method).run(result)
                 self.assertFalse(result.wasSuccessful(), f"{name}: {method} passed without the check")
