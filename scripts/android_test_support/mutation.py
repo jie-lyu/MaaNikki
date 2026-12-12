@@ -24,8 +24,9 @@ class MutationTargetError(LookupError):
 @dataclass(frozen=True)
 class Mutation:
     """``where``: the qualified name of the function or class searched ("Walker._steerable"; "" for the module's own
-    statements only). ``old``: one expression or one statement. ``new``: its replacement, of the same kind; None drops
-    it (an operand of an ``and``/``or``, or a statement)."""
+    statements only); a definition nested in it is not searched (name it instead). ``old``: one expression or one
+    statement. ``new``: its replacement, of the same kind; None drops it (an operand of an ``and``/``or``, or a
+    statement)."""
     where: str
     old: str
     new: str | None = None
@@ -42,9 +43,13 @@ def _parse(text):
         return body[0], False
 
 
+DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
 def _scope(tree, where):
+    """The definition ``where`` names (its own body is searched, never a definition nested in it), or the module."""
     if not where:
-        return tree, False
+        return tree
     nodes = [tree]
     for name in where.split("."):
         found = [child for node in nodes for child in ast.iter_child_nodes(node)
@@ -52,11 +57,13 @@ def _scope(tree, where):
         if len(found) != 1:
             raise MutationTargetError(f"{where}: {len(found)} definitions named {name!r}")
         nodes = found
-    return nodes[0], True
+    return nodes[0]
 
 
-def _walk(scope, deep):
-    """Every (parent, field, index, node) under ``scope``; the module's own statements only when not ``deep``."""
+def _walk(scope, nested=False):
+    """Every (parent, field, index, node) under ``scope``; a definition nested in it (function, class, lambda) is
+    neither yielded nor entered unless ``nested`` (GPT round 1: a nested function's lone match must not stand in for
+    the check the mutation names)."""
     stack = [scope]
     while stack:
         parent = stack.pop()
@@ -65,23 +72,24 @@ def _walk(scope, deep):
             for index, child in enumerate(children):
                 if not isinstance(child, ast.AST):
                     continue
+                if not nested and isinstance(child, DEFINITIONS):
+                    continue
                 yield parent, field, index if isinstance(value, list) else None, child
-                if deep or not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    stack.append(child)
+                stack.append(child)
 
 
 def apply(tree: ast.Module, mutation: Mutation) -> ast.Module:
     """A changed copy of ``tree``; MutationTargetError unless exactly one node matches and the copy differs."""
     tree = copy.deepcopy(tree)
-    scope, deep = _scope(tree, mutation.where)
+    scope = _scope(tree, mutation.where)
     old, expression = _parse(mutation.old)
     key = ast.dump(old)
     kind = ast.expr if expression else ast.stmt
     if mutation.new is None and expression:  # an operand dropped from its and/or
-        hits = [(parent, index) for parent, field, index, node in _walk(scope, deep)
+        hits = [(parent, index) for parent, field, index, node in _walk(scope)
                 if isinstance(parent, ast.BoolOp) and field == "values" and ast.dump(node) == key]
     else:
-        hits = [(parent, field, index) for parent, field, index, node in _walk(scope, deep)
+        hits = [(parent, field, index) for parent, field, index, node in _walk(scope)
                 if isinstance(node, kind) and ast.dump(node) == key]
     if len(hits) != 1:
         raise MutationTargetError(f"{mutation.where or 'module'}: {len(hits)} matches for {mutation.old!r}")

@@ -30,6 +30,12 @@ def check(a, b, text):
 class Box:
     def check(self, a):
         return a or LIMIT
+
+
+def outer(frame):
+    def size(frame):
+        return 0 if frame is None else len(frame)
+    return size(frame) or (lambda: frame is None)()
 '''
 
 
@@ -87,14 +93,22 @@ class Loud(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(MutationTargetError):
                 apply(self.tree, mutation)
 
+    def test_a_match_only_inside_a_nested_definition_is_an_error(self):
+        # GPT round 1: the lone `frame is None` of a nested helper must not stand in for the named function's check
+        for mutation in (Mutation("outer", "frame is None", "False"), Mutation("", "len(text) > LIMIT", "False")):
+            with self.subTest(mutation=mutation), self.assertRaises(MutationTargetError):
+                apply(self.tree, mutation)
+        tree = apply(self.tree, Mutation("outer.size", "frame is None", "False"))  # named: found
+        self.assertEqual(ast.unparse(tree.body[3].body[0].body[0]), "return 0 if False else len(frame)")
+
     def test_a_change_to_the_same_shape_is_an_error(self):
         with self.assertRaises(MutationTargetError):
             apply(self.tree, Mutation("", "LIMIT = 3", "LIMIT = 3  # another comment"))
 
     def test_the_real_modules_load_and_a_moved_target_errors(self):
-        module = load("walk_limits", "walk_limits_mutant",
-                      Mutation("WalkLimits.float_cap", "min(self.float_max_hold_s, product)", "self.float_max_hold_s"))
         try:
+            module = load("walk_limits", "walk_limits_mutant", Mutation(
+                "WalkLimits.float_cap", "min(self.float_max_hold_s, product)", "self.float_max_hold_s"))
             self.assertEqual(module.WalkLimits(3.5).float_cap(3.0), 3.5)
             with self.assertRaises(MutationTargetError):
                 load("walk_limits", "walk_limits_mutant", Mutation("WalkLimits.float_cap", "max(1, product)", "2"))
