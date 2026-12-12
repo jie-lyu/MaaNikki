@@ -7,6 +7,7 @@ installs android_test_support.hud's scoped walk_hud.missing in its setUpModule. 
 from __future__ import annotations
 
 import math
+import random
 
 from android import move
 from android.minimap import Fix
@@ -65,6 +66,7 @@ class FakeIo:
         self.quest_distance = lambda number: None  # Verdict.quest_distance: the quest bar's metres on frame ``number``
         self.kinds_seen = {}
         self.floats, self.float_results, self.air_until = [], [], None  # the float step (lead 36)
+        self.minimap = None  # a Minimap: what the minimap shows over time (None: the position, as always)
 
     def stopped(self):
         return (self.stop_after_steps is not None and len(self.steps) >= self.stop_after_steps) or (
@@ -85,7 +87,12 @@ class FakeIo:
             bx, by = self.world.before
             x, y = bx + (x - bx) * (1 - self.world.lag), by + (y - by) * (1 - self.world.lag)
         self.observed += 1
+        reading = None
+        if self.minimap is not None:
+            (x, y), reading = self.minimap.read(at, (x, y))
         frame = Frame(self.observed, (x, y), kind, reason=reason, present=self.present)
+        if reading is not None:
+            frame.reading = reading  # FakeReader.fix: a CANDIDATE reads as a ridge reading
         if self.air_until is not None and at < self.air_until:
             frame.hidden = ("jump",)  # in the air after a float: the jump key's icon is not its template
         self.frames.append(frame)
@@ -227,10 +234,131 @@ class FakeReader:
         heading = None if frame.number in self.heading_missing else self.world.yaw
         if frame.number in self.bad:
             return self.bad[frame.number]
+        if getattr(frame, "reading", TRUSTED) == CANDIDATE:  # never reliable; its candidate where the minimap put it
+            return Fix(x, y, RIDGE_SCORE, heading, 1.0 if heading is not None else 0.0, False, "outside_camera_cone",
+                       ridge=RIDGE_SHAPE, ridge_candidate=(x, y, RIDGE_SCORE))
         return Fix(x, y, self.score, heading, 1.0 if heading is not None else 0.0, self.score >= 0.55, "luma")
 
 
-def walker(world, *, kinds=None, step_results=None, reader=None, clock=None, **options):
+# -- what the minimap shows over time (lead 99, all off by default: FakeIo.minimap None reads the position as always) --
+
+TRUSTED, CANDIDATE = "trusted", "candidate"  # a reading's kind (Minimap.read); a CANDIDATE is never reliable
+RIDGE_SCORE = 0.95  # 12-11 on route 2's ridge: both tracks matched alike, and high
+RIDGE_SHAPE = (20.0, 2.0, 0.0)  # minimap.Fix.ridge of FakeReader's ridge readings (long u, short u, axis bearing)
+MINIMAP_UPDATE_S = 0.2  # 12-11 fast frames: a new minimap position about every 0.2 s (58 % of the 13 Hz ticks repeated)
+
+# Route 2 (xinghai_crystal_2) between points 37 and 38: the map match there has two parallel tracks. The two recorded
+# whole arrivals (12-11): the reading's y (map units) and how long it stayed there (s), x following the character
+# (868-875). Map coordinates and timings only.
+ROUTE2_RIDGE = ((868.75, 960.45), (876.6, 955.65))  # points 37 and 38
+RIDGE_ARRIVAL_1 = ((957.7, 1.03), (959.9, 0.23), (957.9, 2.0))
+RIDGE_ARRIVAL_2 = ((957.6, 1.47), (961.0, 0.43), (957.7, 0.23), (959.9, 1.9), (961.8, 0.98))
+ROUTE2_SPIKES = (904.1, 935.25)  # point 41: 1-5-frame 6 u spikes near it
+
+
+class Ridge:
+    """A two-track stretch from ``start`` to ``end`` (map positions): with the character inside it (along the line,
+    within ``width`` u across), every reading is a CANDIDATE on one of two parallel tracks, the tracks taking turns in
+    coherent runs of ``runs`` seconds from the first reading inside: track 0 the character's own position, the other
+    that moved ``gap`` u (drawn per run) to one side (drawn once). With ``preset`` (``RIDGE_ARRIVAL_*``) the runs are
+    those literally (cycled), the reading's y the run's, its x the character's. Past ``end``, within ``tail`` u of it,
+    the readings are smooth CANDIDATEs (the character's position); elsewhere TRUSTED. Leaving the stretch cuts the run
+    under way. Seeded (``seed``); nothing from real time."""
+
+    def __init__(self, start, end, *, width=6.0, tail=0.0, gap=(2.3, 4.2), runs=(0.2, 2.0), preset=None, seed=0):
+        self.start, self.end = (float(start[0]), float(start[1])), (float(end[0]), float(end[1]))
+        self.length = math.dist(self.start, self.end)
+        if not self.length:
+            raise ValueError("a ridge needs a start and an end apart")
+        self.unit = ((self.end[0] - self.start[0]) / self.length, (self.end[1] - self.start[1]) / self.length)
+        self.width, self.tail, self.gap, self.runs, self.preset = width, tail, gap, runs, preset
+        self.rng = random.Random(seed)
+        self.side = self.rng.choice((-1.0, 1.0))
+        self.first = None  # the time of the first reading inside
+        self.schedule = []  # (run end, seconds since ``first``; offset u (0: track 0) or the preset's y)
+
+    def where(self, position) -> str:
+        """"stretch", "tail" or "" for a map position."""
+        dx, dy = position[0] - self.start[0], position[1] - self.start[1]
+        along = dx * self.unit[0] + dy * self.unit[1]
+        across = abs(dx * self.unit[1] - dy * self.unit[0])
+        if across > self.width or along < 0:
+            return ""
+        if along <= self.length:
+            return "stretch"
+        return "tail" if math.dist(position, self.end) <= self.tail else ""
+
+    def _run(self, since):
+        while not self.schedule or self.schedule[-1][0] <= since:
+            done = self.schedule[-1][0] if self.schedule else 0.0
+            if self.preset:
+                level, seconds = self.preset[len(self.schedule) % len(self.preset)]
+            else:
+                first_track = self.rng.random() < 0.5 if not self.schedule else None
+                far = first_track if first_track is not None else self.schedule[-1][1] == 0.0
+                level, seconds = (self.rng.uniform(*self.gap) if far else 0.0), self.rng.uniform(*self.runs)
+            self.schedule.append((done + seconds, level))
+        return next(level for end, level in self.schedule if end > since)
+
+    def reading(self, at, position):
+        place = self.where(position)
+        if place != "stretch":
+            return position, (CANDIDATE if place == "tail" else TRUSTED)
+        if self.first is None:
+            self.first = at
+        level = self._run(max(0.0, at - self.first))
+        if self.preset:
+            return (position[0], level), CANDIDATE
+        normal = (-self.unit[1] * self.side, self.unit[0] * self.side)
+        return (position[0] + level * normal[0], position[1] + level * normal[1]), CANDIDATE
+
+
+class Spikes:
+    """Within ``radius`` of ``centre``, a reading starts a spike with ``chance``: it and the next 0-4 readings (1-5 in
+    all, ``frames``) moved ``size`` u in one drawn direction; the reading's kind kept; the reading after a spike is
+    clean (two spikes never join into a longer one). Seeded."""
+
+    def __init__(self, centre, *, radius=4.0, chance=0.15, frames=(1, 5), size=6.0, seed=0):
+        self.centre, self.radius, self.chance, self.frames, self.size = centre, radius, chance, frames, size
+        self.rng = random.Random(seed)
+        self.left, self.direction, self.rest = 0, 0.0, False
+
+    def reading(self, position):
+        if self.rest:
+            self.rest = False
+            return position
+        if not self.left and math.dist(position, self.centre) <= self.radius and self.rng.random() < self.chance:
+            self.left, self.direction = self.rng.randint(*self.frames), self.rng.uniform(0.0, 2 * math.pi)
+        if not self.left:
+            return position
+        self.left -= 1
+        self.rest = not self.left
+        return (position[0] + self.size * math.sin(self.direction), position[1] - self.size * math.cos(self.direction))
+
+
+class Minimap:
+    """What the minimap reading shows at time ``at`` for the character at ``position``: with ``update_s`` a new
+    reading only on the first read after each ``phase`` + k * ``update_s`` (between those the same reading repeats;
+    the reading is the position at that read, not at the update instant) with the ``ridge``'s tracks as of the update
+    instant; the ``spikes`` on single reads (frames), repeated or not. ``Minimap()`` reads the position itself."""
+
+    def __init__(self, *, update_s=None, phase=0.0, ridge=None, spikes=None):
+        self.update_s, self.phase, self.ridge, self.spikes = update_s, phase, ridge, spikes
+        self.update, self.shown = None, None
+
+    def read(self, at, position):
+        """``((x, y), kind)``."""
+        position = tuple(position)
+        update = math.floor((at - self.phase) / self.update_s + 1e-9) if self.update_s else None
+        if update is None or update != self.update:  # the ridge's runs on the update instants: none skipped
+            self.update, when = update, at if update is None else self.phase + update * self.update_s
+            self.shown = self.ridge.reading(when, position) if self.ridge is not None else (position, TRUSTED)
+        shown, kind = self.shown
+        return (shown if self.spikes is None else self.spikes.reading(shown)), kind
+
+
+def walker(world, *, kinds=None, step_results=None, reader=None, clock=None, minimap=None, **options):
     clock = clock or Clock()
     io = FakeIo(world, clock, kinds, step_results)
+    io.minimap = minimap
     return Walker(io, reader or FakeReader(world), clock=clock, **options), io
