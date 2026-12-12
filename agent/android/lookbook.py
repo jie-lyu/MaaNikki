@@ -13,10 +13,9 @@ factor on each colour channel (a grey veil keeps the photo's hue). So the thumb 
 - the veil's neutrality: the spread of that factor over B, G and R at most SPREAD_MAX (seen 0.003-0.20; non-thumb
   places that pass the first two: 0.35);
 - the parts: the cuff bar and the thumb's tip each darker than the pixels beside them within PART_RANGE.
-Fitted on the two saved frames (12-10 06:41 and 07:09), every card's thumb on them: 10 of 11 pass (the one refused
-lies across a photo's edge, shape 0.74), no other place of either frame passes (best other shapes 0.74-0.77 with a
-darkening of 0.73-0.99 or a spread of 0.08-0.35); cards still fading in (darkening 0.83-0.87) are refused; over 31
-frames of other pages (camera, exchange, menu, HUD) no place passes (four passed the first three, not the parts).
+Fitted on two frames (12-10), every card's thumb on them: 10 of 11 pass (one across a photo's edge, shape 0.74), no
+other place passes (best other shapes 0.74-0.77 with a darkening of 0.73-0.99 or a spread of 0.08-0.35); cards fading
+in (darkening 0.83-0.87) are refused; on 31 frames of other pages no place passes (four passed all but the parts).
 
 The liked look, ``thumb_red`` (seen once: the first like, 12-10 07:26, the probe's guarded tap): the thumb turns a
 solid salmon red (BGR ~105/101/239) and the card gets a cream selection frame, which lifts it a few px (the count row
@@ -35,9 +34,8 @@ same view on both tap frames). Success, on two settled frames after it: the vote
 1, the thumb red. Anything else is the designed stop: its frames saved, nothing tapped but the page's own back arrow
 when 星绘图册 is still recognised, and the run ends (end_run). Back on the HUD by the back arrows (pages.to_hud).
 
-The top row, cards 1 -> 2 -> 3 (risk 714, the orchestrator 2026-12-11; page track lead 74): a first card whose thumb
-is neither not-liked nor liked (12-11: a picture's edge behind the glyph, shape 0.54) no longer ends the step there.
-``row_refusal`` reads the top row left to right, each card by the same strict rule as the first (the thumb at
+The top row, cards 1 -> 2 -> 3 (risk 714): a first card whose thumb is neither not-liked nor liked no longer ends the
+step there. ``row_refusal`` reads the top row left to right, each card by the same strict rule as the first (the thumb at
 THUMB_PLACE, the count in COUNT_PLACE, the red in RED_REGION and the picture in CARD_AREA, all moved right by
 CARD_SHIFT: the same grid on all 24 kept frames); the first card whose thumb is either look decides the frame, and
 only a card whose thumb is neither lets the next one be read. So a first card that passes decides exactly as before
@@ -320,10 +318,12 @@ def _inside(box, roi) -> bool:
     return x >= rx and y >= ry and x + w <= rx + rw and y + h <= ry + rh
 
 
-def numbers(rows, count_place=COUNT_PLACE) -> tuple[list[int], list[int]]:
-    """``(votes, counts)``: every 「剩余投票次数：N」 and every number row inside ``count_place``."""
+def numbers(rows, count_place=COUNT_PLACE, slot=LIKE_ROI) -> tuple[list[int], list[int]]:
+    """``(votes, counts)``: every 「剩余投票次数：N」 and every number row inside ``count_place`` not wholly inside the
+    thumb's ``slot``, where only the glyph read as 1-2 digits lay (risk 719; counts start >= 26 px left of it)."""
     votes = [VOTES.match(row[0]) for row in rows]
-    counts = [int(row[0]) for row in rows if re.fullmatch(r"\d{1,6}", row[0]) and _inside(list(row[1]), count_place)]
+    counts = [int(row[0]) for row in rows if re.fullmatch(r"\d{1,6}", row[0]) and _inside(list(row[1]), count_place)
+              and not _inside(list(row[1]), slot)]
     return [int(v.group(1)) for v in votes if v], counts
 
 
@@ -366,7 +366,7 @@ def _page_refusal(screen, frame, recognize):
 
 
 def _counts(rows, count_place, card):
-    return numbers(rows, at_card(count_place, card))[1]
+    return numbers(rows, at_card(count_place, card), at_card(LIKE_ROI, card))[1]
 
 
 def view_refusal(screen, frame, recognize, count_place=COUNT_PLACE, card=0):

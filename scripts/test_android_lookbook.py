@@ -224,7 +224,9 @@ class ViewTests(unittest.TestCase):
                 ("votes twice", {"found": rows(("剩余投票次数：52", [1000, 60, 200, 30]))}, "「剩余投票次数」"),
                 ("no votes", {"found": rows(votes=None)}, "「剩余投票次数」"),
                 ("no count", {"found": rows(count=None)}, "第一张卡的点赞数"),
-                ("two counts", {"found": rows(("9", [470, 150, 10, 10]))}, "第一张卡的点赞数"),
+                ("two counts", {"found": rows(("9", [410, 150, 10, 10]))}, "第一张卡的点赞数"),
+                ("the thumb read into a count", {"found": rows(("1311", [425, 139, 60, 24]))}, "第一张卡的点赞数"),
+                ("a row half on the thumb", {"found": rows(("0", [452, 143, 13, 15]))}, "第一张卡的点赞数"),
                 ("the lifted count before", {"found": rows(count=lifted)}, "第一张卡的点赞数"),
                 ("no thumb", {"frame": page_frame(thumb=None)}, "第一张卡的拇指")):
             with self.subTest(case=name):
@@ -232,6 +234,15 @@ class ViewTests(unittest.TestCase):
                 self.assertIsNone(view)
                 self.assertTrue(why.startswith(start), why)
         self.assertEqual(self.view(found=rows(count=lifted), place=lookbook.COUNT_PLACE_AFTER)[0].count, 117)
+
+    def test_a_row_wholly_on_the_thumb_is_the_glyph_not_a_count(self):
+        """Risk 719: the glyph read as 1-2 digits (12-12: "0" at [464, 143, 13, 15], score 0.34) lies wholly in the
+        thumb's slot (LIKE_ROI at that card); the count is still read once."""
+        for fragment in (("0", [464, 143, 13, 15]), ("10", [458, 130, 36, 38])):
+            self.assertEqual(self.view(found=rows(fragment))[0], lookbook.View(52, 131, lookbook.UNLIKED))
+        found = rows(*counts(131, 285, 404), ("1", [1146, 145, 15, 13]), ("0", [804, 143, 16, 16]), count=None)
+        self.assertEqual([lookbook._counts(found, lookbook.COUNT_PLACE, card) for card in range(3)],
+                         [[131], [285], [404]])
 
     def test_the_thumb_refusal_names_the_measure_and_its_number(self):
         """Risk 710 (c): the thumb's line says which measure refused, its value and its bound."""
@@ -347,7 +358,7 @@ class RowTests(unittest.TestCase):
     def test_the_deciding_cards_count_must_read_once_or_the_frame_is_refused(self):
         frame = row_frame(None, "unliked", "unliked")
         for name, found in (("missing", rows(*counts(131, None, 404), count=None)),
-                            ("twice", rows(*counts(131, 285, 404), ("9", [812, 150, 10, 10]), count=None)),
+                            ("twice", rows(*counts(131, 285, 404), ("9", [752, 150, 10, 10]), count=None)),
                             ("lifted", rows(*counts(131, 285, 404, lifted=True), count=None))):
             with self.subTest(count=name):
                 (view, why), _ = self.row(frame, found)
