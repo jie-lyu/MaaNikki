@@ -52,19 +52,9 @@ import hashlib
 from pathlib import Path
 import re
 
-# The UID text's shape, for any account (shared with android.move's UID slot, so the two cannot drift): the
-# label as seen on the device frames, 「UID」 or misread 「LID」 / 「D」, then a space, a hyphen or nothing, then the
-# digits. No UID itself is written anywhere in the code or the tests (they use made-up digits).
-UID_PREFIX = r"(?:UID|LID|D)[\s\-]?"
-UID_DIGITS = (9, 9)  # digits of the UIDs seen on the device (both accounts so far: nine)
-UID_TEXT = re.compile(UID_PREFIX + r"([0-9]+)")
-# Where the UID row's box lies on the saved device frames (full reads: x0 0-1, y0 698-701, height 15-19, right edge
-# 86-89; with the cut-short and misread reads: x0 0-2, y0 700-702, height 14-18, right edge 79-90), with margin: the
-# walker's UID slot (in_slot; a UID-shaped block elsewhere is foreign text to it). The account's own read is SLOT's.
-UID_BOX_X0 = (0, 4)
-UID_BOX_Y0 = (694, 706)
-UID_BOX_H = (12, 26)  # 22 until 12-06: over the bright bushes by the 星忆晶树 the row read [0,694,89,25] (20:05)
-UID_BOX_X1 = (78, 96)
+from android.hud_layout import (  # noqa: F401 (re-exported: callers and tests read these through account)
+    UID_BOX_H, UID_BOX_X0, UID_BOX_X1, UID_BOX_Y0, UID_DIGITS, UID_PREFIX, UID_TEXT, in_slot)
+
 # The UID's own read (read_slot): its slot cut from the frame (x0, y0, x1, y1: the UID row lies at y 703-714 and ends
 # by x 96 on the saved frames; the ping starts at x >= 118), enlarged at each of SCALES and OCR'd on its own; every
 # scale must give the same clean read (slot_read: one row at SLOT_SCORE or above, nothing else with a digit).
@@ -122,15 +112,6 @@ def _uid_text(text):
     if match is None or not UID_DIGITS[0] <= len(match.group(1)) <= UID_DIGITS[1]:
         return None
     return match.group(1)
-
-
-def in_slot(box) -> bool:
-    """Whether an OCR box (x, y, w, h) lies in the left-anchored UID slot: starting where the UID row starts on the
-    device frames, on its row and at its height, ending by its right edge (UID_BOX_*); a full read or one cut short
-    (android.move's walker accepts a UID-shaped block only here)."""
-    x, y, w, h = box
-    return (UID_BOX_X0[0] <= x <= UID_BOX_X0[1] and UID_BOX_Y0[0] <= y <= UID_BOX_Y0[1]
-            and UID_BOX_H[0] <= h <= UID_BOX_H[1] and x + w <= UID_BOX_X1[1])
 
 
 def in_footer(box) -> bool:

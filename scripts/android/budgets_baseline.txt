@@ -18,7 +18,7 @@ class scripts/test_android_redeem.py::FlowTests 415
 class scripts/test_android_runner.py::RunnerTests 885
 class scripts/test_android_teleport.py::RouteTests 449
 class scripts/test_android_teleport.py::TeleportFlowTests 1030
-file agent/android/actions.py 719
+file agent/android/actions.py 715
 file agent/android/crystal_route.py 743
 file agent/android/crystal_scan.py 986
 file agent/android/daily.py 1395

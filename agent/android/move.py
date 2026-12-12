@@ -72,8 +72,8 @@ import math
 import re
 import time
 
-from android.actions import HUD_LABEL_ROW, UNRECOGNISED
-from android.account import UID_DIGITS, UID_PREFIX, in_slot as in_uid_slot
+from android.actions import UNRECOGNISED
+from android.hud_layout import HUD_LABEL_ROW, UID_DIGITS, UID_PREFIX, in_slot as in_uid_slot
 from android import FRAME_SIZE
 from android.gesture import (BELL_PRESS_MAX_S, DEFAULT_LAYOUT, FLOAT_AT_S, FLOAT_MAX_S, FLOAT_PRESSES, GESTURE_MAX_S,
                              JUMP_TAP_S, DecisionExpired, GestureMistimed)

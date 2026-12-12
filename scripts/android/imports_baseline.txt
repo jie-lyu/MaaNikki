@@ -52,7 +52,6 @@ cycle minimap paths
 cycle monster daily
 cycle monster realm
 cycle move __init__
-cycle move account
 cycle move actions
 cycle move device
 cycle move far_bar
