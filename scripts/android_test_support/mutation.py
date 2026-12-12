@@ -63,11 +63,13 @@ def _scope(tree, where):
 def _walk(scope, nested=False):
     """Every (parent, field, index, node) under ``scope``; a definition nested in it (function, class, lambda) is
     neither yielded nor entered unless ``nested`` (GPT round 1: a nested function's lone match must not stand in for
-    the check the mutation names)."""
+    the check the mutation names); of the named definition itself only its body (not its decorators, defaults,
+    annotations or bases: the follow-up review)."""
     stack = [scope]
     while stack:
         parent = stack.pop()
-        for field, value in ast.iter_fields(parent):
+        fields = [("body", parent.body)] if parent is scope and not nested else ast.iter_fields(parent)
+        for field, value in fields:
             children = value if isinstance(value, list) else [value]
             for index, child in enumerate(children):
                 if not isinstance(child, ast.AST):

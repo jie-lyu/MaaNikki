@@ -35,7 +35,15 @@ class Box:
 def outer(frame):
     def size(frame):
         return 0 if frame is None else len(frame)
-    return size(frame) or (lambda: frame is None)()
+    return size(frame) or (lambda: frame == 0)()
+
+
+
+frame = None  # the default below is evaluated when the fixture runs
+
+
+def guarded(frame, empty=frame is None):
+    return None is frame
 '''
 
 
@@ -95,8 +103,10 @@ class Loud(unittest.TestCase):
 
     def test_a_match_only_inside_a_nested_definition_is_an_error(self):
         # GPT round 1: the lone `frame is None` of a nested helper must not stand in for the named function's check
-        for mutation in (Mutation("outer", "frame is None", "False"), Mutation("", "len(text) > LIMIT", "False")):
-            with self.subTest(mutation=mutation), self.assertRaises(MutationTargetError):
+        # the follow-up review: one match each (the helper, the lambda, the default), so an error here means 0 matches
+        for mutation in (Mutation("outer", "frame is None", "False"), Mutation("outer", "frame == 0", "False"),
+                         Mutation("guarded", "frame is None", "False"), Mutation("", "len(text) > LIMIT", "False")):
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(MutationTargetError, " 0 matches "):
                 apply(self.tree, mutation)
         tree = apply(self.tree, Mutation("outer.size", "frame is None", "False"))  # named: found
         self.assertEqual(ast.unparse(tree.body[3].body[0].body[0]), "return 0 if False else len(frame)")
