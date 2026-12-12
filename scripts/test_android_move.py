@@ -1492,7 +1492,7 @@ class RiskUidLineTests(unittest.TestCase):
 
     def test_mutations(self):
         import types
-        source = (ROOT / "agent" / "android" / "move.py").read_bytes().decode("utf-8").replace("\r\n", "\n")
+        sources = {name: (ROOT / "agent" / "android" / f"{file}.py").read_bytes().decode("utf-8").replace("\r\n", "\n") for name, file in (("android.walk_contacts", "walk_contacts"), ("move_mutant_550", "move"))}
         mutations = {
             "the exemption removed": (" or uid_line_piece(extent, text):  # risk 550", ":",
                                       "test_the_recorded_group_with_a_uid_piece_is_the_huds_own"),
@@ -1509,19 +1509,19 @@ class RiskUidLineTests(unittest.TestCase):
                                       "test_anything_else_in_the_line_still_stops"),
         }
         global move
-        original = move
+        original, contacts = move, sys.modules["android.walk_contacts"]
         try:
             for name, (old, new, method) in mutations.items():
-                self.assertEqual(source.count(old), 1, name)
-                mutant = types.ModuleType("move_mutant_550")
-                sys.modules["move_mutant_550"] = mutant  # dataclasses look their module up
-                exec(compile(source.replace(old, new), "move_mutant_550.py", "exec"), mutant.__dict__)
+                self.assertEqual(sorted(source.count(old) for source in sources.values()), [0, 1], name)
+                for module, source in sources.items():  # walk_contacts' mutant first, in its place in sys.modules: move's mutant imports it
+                    mutant = sys.modules[module] = types.ModuleType(module)  # dataclasses look their module up
+                    exec(compile(source.replace(old, new), f"{module}.py", "exec"), mutant.__dict__)
                 move = mutant
                 result = unittest.TestResult()
                 RiskUidLineTests(method).run(result)
                 self.assertFalse(result.wasSuccessful(), f"{name}: {method} passed without the check")
         finally:
-            move = original
+            move, sys.modules["android.walk_contacts"] = original, contacts
             sys.modules.pop("move_mutant_550", None)
 
 
@@ -5768,7 +5768,7 @@ class PromptColumnTests(unittest.TestCase):
                 self.assertFalse(move.pickup_only(replace(obs, fragments=fragments)))
 
     def test_nothing_in_the_walk_taps(self):
-        source = "".join((ROOT / "agent/android" / f).read_text(encoding="utf-8") for f in ("move.py", "walk_text.py"))
+        source = "".join((ROOT / "agent/android" / f).read_text(encoding="utf-8") for f in ("move.py", "walk_text.py", "walk_contacts.py"))
         # the one swipe: the camera drag before a float (decision 1, 12-07 22:4x), through the io and its gesture only
         self.assertEqual(len(re.findall(r"\.camera_drag\(", source)), 2)
         self.assertIn("done = self.io.camera_drag(obs.frame, begin, end, CAMERA_DRAG_S", source)

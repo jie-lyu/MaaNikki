@@ -27,7 +27,7 @@ file agent/android/exchange.py 976
 file agent/android/gesture.py 870
 file agent/android/jihua.py 958
 file agent/android/lookbook.py 701
-file agent/android/move.py 4354
+file agent/android/move.py 4101
 file agent/android/pages.py 1186
 file agent/android/realm.py 1428
 file agent/android/redeem.py 949
