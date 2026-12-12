@@ -2,6 +2,8 @@
 
 **现状（12-12 23:0x，第九十四任）**：第 0–5 阶段、两个叶子、第 7 阶段（`WalkLimits`）、测试变异机制（AST 结构变异）完成并推上去；重做感知之前还剩一件：第 6 阶段里的 `DiagnosticIo` → `walk_diagnostics.py`（范围见「如果协调者说继续」）。
 
+**第九十五任（12-12 23:42）**：`DiagnosticIo` → `walk_diagnostics.py` 推了（`e2af68dc`；68 个文件 2,693 条 id 相同，golden4、走路/传送轨迹相同；改目标的补丁其实是 4 处：teleport 2、crystal_choice 1、walk_limits 1，改回旧目标时 teleport、walk_limits 失败，crystal_choice 那处本来就不承重——真类写进临时目录）。重做感知前的三件都做完；本线其余（8、9、`crystal_dev`/`run_product`、拆核心环）可以等；感知重做的现状见 [`android-handover-perception.md`](android-handover-perception.md)。
+
 维护者 12-12：「以后中频让 gpt 6.3 astra review 代码架构方面能优化也优化吧 别搞成屎山代码」。依据是 12-12 对 `4dfaf918` 的一次 GPT-6.3-Astra 架构审查（诊断、十个阶段、不能动的安全件、约定、十项小改）。审查原文不在仓库里。各阶段的审查结论和逐任经过在提交说明里（`git log --grep "review round"`）。
 
 ## 规则（每一阶段都一样）
