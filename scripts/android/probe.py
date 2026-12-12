@@ -1559,11 +1559,11 @@ def _android():
         sys.path.insert(0, str(AGENT))
     from types import SimpleNamespace
 
-    from android import (actions, daily, dig, jihua, monthly, pages, photo, realm, redeem, shop, signin, target,
-                         touch_point)
+    from android import (actions, daily, dig, jihua, monthly, pages, photo, realm, redeem, reward_layer, shop, signin,
+                         target, touch_point)
     return SimpleNamespace(actions=actions, daily=daily, dig=dig, jihua=jihua, monthly=monthly, pages=pages, photo=photo,
-                           realm=realm, redeem=redeem, shop=shop, signin=signin, target=target,
-                           touch_point=touch_point)
+                           realm=realm, redeem=redeem, reward_layer=reward_layer, shop=shop, signin=signin,
+                           target=target, touch_point=touch_point)
 
 
 def guard_label(found) -> str | None:
@@ -1606,7 +1606,7 @@ def survey_check(node: str | None, screen, image, recognize, target, *, back: bo
         return resonance_check(screen, target)
     if label in EXCHANGE_LABELS:
         return exchange_check(screen, image, recognize, label, target)
-    if label == PARADISE_LABEL and dig.layer_evidence(recognize):
+    if label == PARADISE_LABEL and m.reward_layer.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
     if node == redeem.OTHER_TAB and not redeem.image_view(screen, recognize):
         return "the settings page is not titled exactly so or does not show its image tab", None
@@ -1681,7 +1681,7 @@ def exchange_check(screen, image, recognize, label, target) -> tuple[str | None,
         return "共鸣商店 is not the selected tab of the left column (or the frame is missing)", None
     if target is None or not _inside(list(target), EXCHANGE_LABELS[label]):
         return "the label is not where the page shows it", None
-    if m.dig.layer_evidence(recognize):
+    if m.reward_layer.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
     rows = frame_rows(recognize)
     if not rows:
@@ -1755,13 +1755,13 @@ def near_uid_corner(box) -> bool:
 
 
 def realm_check(recognize, label, target, rows=None) -> tuple[str | None, str | None]:
-    """A realm survey label on one frame: no reward layer read (dig.layer_evidence; a check that could not run counts);
+    """A realm survey label on one frame: no reward layer read (reward_layer.layer_evidence; a check that could not run counts);
     the whole frame's rows read (frame_rows: a read that could not run, or that read no row at all, refuses: these
     pages always show text, so an empty read is a failed one); no dialog button (取消, 确认, 确定 as a whole row) read
     anywhere (a dialog is open over the page); and, as the guard, no REALM_DANGER row within pages.FORBIDDEN_MARGIN of
     ``target`` but the label's own (danger_near)."""
     m = _android()
-    if m.dig.layer_evidence(recognize):
+    if m.reward_layer.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
     if rows is None:  # ``rows``: frame_rows(boxes=True) already read on this frame by the caller (crown_check)
         rows = frame_rows(recognize, boxes=True)
@@ -1849,10 +1849,10 @@ def without_cost_row(rows, target) -> list:
 
 
 def dig_guard(recognize, target) -> tuple[str | None, str | None]:
-    """dig.guarded on one frame: no reward layer read (dig.layer_evidence; a check that could not run counts) and no
+    """dig.guarded on one frame: no reward layer read (reward_layer.layer_evidence; a check that could not run counts) and no
     dig.DIG_WORDS label within pages.FORBIDDEN_MARGIN of ``target`` (dig.dig_word_near)."""
     dig = _android().dig
-    if dig.layer_evidence(recognize):
+    if _android().reward_layer.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
     found = dig.dig_word_near(recognize, target)
     return (None, "unchecked" if found == GUARD_UNCHECKED else DIG_GUARD) if found else (None, None)
@@ -1964,7 +1964,7 @@ def _other_word_near(recognize, node, own, pattern, around) -> str | None:
 def harvest_check(recognize, label) -> tuple[str | None, str | None]:
     """The 一键收获 button on one frame (``label``: DIG_HARVEST_ALL's box; the caller has checked the page's whole
     title, 美鸭梨挖掘): that label read exactly once; the tap point (harvest_aim) within HARVEST_POINT_REGION; no reward
-    layer read (dig.layer_evidence); the queue header read and the counter reading n of 4 with n > 0 (dig.read_count,
+    layer read (reward_layer.layer_evidence); the queue header read and the counter reading n of 4 with n > 0 (dig.read_count,
     the surveyed four-slot layout); no harvest-like text (dig.HARVEST_LIKE: 确认收获, 再次挖掘, 领取, ...) anywhere but
     the label's own row (own_row; else a modal or another layer is up); and, as the guard, no dig.DIG_WORDS row
     within pages.FORBIDDEN_MARGIN of the button (icon and label) but the label's own row."""
@@ -1977,7 +1977,7 @@ def harvest_check(recognize, label) -> tuple[str | None, str | None]:
     x0, y0, x1, y1 = HARVEST_POINT_REGION
     if not (x0 <= tap[0] <= x1 and y0 <= tap[1] <= y1):
         return "the harvest button is not where the dig page's is", None
-    if dig.layer_evidence(recognize):
+    if m.reward_layer.layer_evidence(recognize):
         return "a reward layer is read on the frame (or its check could not run)", None
     counted = dig.read_count(recognize) if m.actions._hit(recognize(dig.QUEUE_HEADER)) else None
     if counted is None:
@@ -2061,7 +2061,7 @@ def dig_choice(screen, recognize) -> tuple[list[int] | None, str | None, str | N
     foreign = foreign_layer(screen, recognize, paid=True, over=DIG_PAGE_TITLE, read_beneath=False)
     if foreign:
         return None, foreign, None
-    if m.dig.layer_evidence(recognize):
+    if m.reward_layer.layer_evidence(recognize):
         return None, "a reward layer is read on the frame (or its check could not run)", None
     found = {}
     for name, node in (("confirm", DIG_GATHER_CONFIRM), ("again", DIG_AGAIN)):
@@ -2118,7 +2118,7 @@ def realm_cancel(screen, recognize) -> tuple[list[int] | None, str | None, str |
         foreign = foreign_layer(screen, recognize, paid=True, over=MONSTER_PAGE_TITLE, quit_by_title=True)
     if foreign:
         return None, foreign, None
-    if m.dig.layer_evidence(recognize):
+    if m.reward_layer.layer_evidence(recognize):
         return None, "a reward layer is read on the frame (or its check could not run)", None
     rows = frame_rows(recognize, boxes=True)
     if rows is None:
@@ -2376,7 +2376,7 @@ def crown_list(screen, recognize, point) -> tuple[list[int] | None, str | None, 
         return None, f"the frame is recognised as a {screen.kind}", None
     if a.duplicate_login(recognize) is not False:
         return None, "the duplicate-login stop screen is read (or its check could not run)", None
-    if m.dig.layer_evidence(recognize):
+    if m.reward_layer.layer_evidence(recognize):
         return None, "a reward layer is read on the frame (or its check could not run)", None
     rows = frame_rows(recognize, boxes=True)
     if rows is None:
@@ -2411,7 +2411,7 @@ def detail_close(screen, recognize) -> tuple[list[int] | None, str | None, str |
         result = recognize(node)
         if result is None or a._hit(result):
             return None, f"part of the {name} is read (or its check could not run)", None
-    if m.dig.layer_evidence(recognize):
+    if m.reward_layer.layer_evidence(recognize):
         return None, "a reward layer is read on the frame (or its check could not run)", None
     rows = m.shop.detail_rows(recognize)
     if rows is None:

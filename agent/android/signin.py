@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 
-from android import actions, dig, pages, realm
+from android import actions, pages, reward_layer, screen_rows
 
 ROW = "点击领取今日奖励"
 ROW_PLACE = (568, 571, 142, 23)
@@ -48,7 +48,7 @@ def danger_seen(recognize) -> bool:
     forbidden = recognize(pages.FORBIDDEN)
     if forbidden is None or getattr(forbidden, "hit", False):
         return True
-    rows = realm.frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     return rows is None or any(DANGER.search(row[0]) for row in rows)
 
 
@@ -72,12 +72,12 @@ def read(screen, recognize):
         result = recognize(node)
         if result is None or actions._hit(result):
             return None, None, f"{node} is read on the frame (or its check could not run)"
-    if dig.layer_evidence(recognize):
+    if reward_layer.layer_evidence(recognize):
         return None, None, "a reward layer is read on the frame (or its check could not run)"
     forbidden = recognize(pages.FORBIDDEN)
     if forbidden is None or getattr(forbidden, "hit", False):
         return None, None, "a forbidden word is read on the frame (or its check could not run)"
-    rows = realm.frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if not rows:
         return None, None, "the whole-frame text check could not run or read nothing"
     if any(DANGER.search(row[0]) for row in rows):

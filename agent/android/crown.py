@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from android import actions, claim_records, pages, realm
+from android import actions, claim_records, pages, realm, reward_layer, screen_rows
 from android.claim_records import RecordError
 
 NAME = "奇迹之冠巅峰赛"
@@ -93,7 +93,7 @@ def read_progress(screen, recognize):
     the calendar, the label or its stars not read, two different stars values, or a count above the total)."""
     if not pages.is_exactly(screen, CALENDAR):
         return None
-    rows = realm.frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if rows is None:
         return None
     labels = [row for row in rows if row[0] == SUMMIT_ROW_LABEL]
@@ -132,20 +132,19 @@ def label_guard(node):
     not empty; no dialog button (取消, 确认, 确定 as a whole row) and no 速报 row anywhere; the label's own row exactly
     LABELS[node], once; and, as the guard (GuardRefusal with the frame), no REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of the label, nor (the 搭配赛 arena) of the point above it."""
-    from android import dig
     label = LABELS[node]
 
     def accept(frame, recognize):
         result = recognize(node)
-        if not actions._hit(result) or dig.layer_evidence(recognize):
+        if not actions._hit(result) or reward_layer.layer_evidence(recognize):
             return False
         target = actions._box(result)
-        rows = realm.frame_rows(recognize)
-        if not rows or realm.in_uid_corner(target):
+        rows = screen_rows.frame_rows(recognize)
+        if not rows or screen_rows.in_uid_corner(target):
             return False
-        if any(realm.DIALOG_BUTTON.match(row[0]) or REPORT.search(row[0]) for row in rows):
+        if any(screen_rows.DIALOG_BUTTON.match(row[0]) or REPORT.search(row[0]) for row in rows):
             return False
-        own = [row for row in rows if row[0] == label and any(realm._same_block(box, target) for box in row[2])]
+        own = [row for row in rows if row[0] == label and any(screen_rows.same_block(box, target) for box in row[2])]
         if len(own) != 1:
             return False
         arounds = [target] + ([_point_box(match_aim(frame, recognize, target))] if node == MATCH_LABEL else [])
@@ -181,7 +180,7 @@ def match_page(screen, recognize) -> bool:
     巅峰赛 icon tab matched (SUMMIT_TAB, unselected)."""
     if not pages.is_exactly(screen, CROWN) or not actions._hit(recognize(SUMMIT_TAB)):
         return False
-    rows = realm.frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     return bool(rows) and _subtitle(rows, MATCH_SUBTITLE) and not _subtitle(rows, SUMMIT_SUBTITLE)
 
 
@@ -203,10 +202,9 @@ def summit_page(screen, recognize) -> bool:
     """The 巅峰赛 page, by itself (the game reopens it directly when it was the last tab: 2026-12-09 23:56): titled
     exactly 奇迹之冠, its subtitle 「…奇迹之冠巅峰赛」 in SUBTITLE_BAND (not 「…搭配赛」), a door row (「第N场」), the
     赛事嘉奖 icon with its caption under it (award_icon); no reward layer, no 速报 row."""
-    from android import dig
-    if not pages.is_exactly(screen, CROWN) or dig.layer_evidence(recognize):
+    if not pages.is_exactly(screen, CROWN) or reward_layer.layer_evidence(recognize):
         return False
-    rows = realm.frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if not rows or any(REPORT.search(row[0]) for row in rows):
         return False
     return _subtitle(rows, SUMMIT_SUBTITLE) and not _subtitle(rows, MATCH_SUBTITLE) \
@@ -216,11 +214,10 @@ def summit_page(screen, recognize) -> bool:
 def _near_clear(frame, recognize, around):
     """The shared checks of an icon tap frame: the whole frame read, no dialog button or 速报 row, no reward layer; as
     the guard (GuardRefusal) a REALM_DANGER row or a shared forbidden word within the margin of ``around``."""
-    from android import dig
-    rows = realm.frame_rows(recognize)
-    if not rows or dig.layer_evidence(recognize):
+    rows = screen_rows.frame_rows(recognize)
+    if not rows or reward_layer.layer_evidence(recognize):
         return False
-    if any(realm.DIALOG_BUTTON.match(row[0]) or REPORT.search(row[0]) for row in rows):
+    if any(screen_rows.DIALOG_BUTTON.match(row[0]) or REPORT.search(row[0]) for row in rows):
         return False
     word = pages._forbidden_near(recognize, around) or realm.danger_near(rows, around)
     if word:
@@ -246,7 +243,7 @@ def icon_accept(frame, recognize) -> bool:
     page has its own gift icon and caption at the same place: 12-08 19:17), the caption under the icon (award_icon)
     and the checks around its centre (_near_clear: the 晶石兑换 caption ends 49 px above the point, 「领取奖励」 by a
     door never near)."""
-    rows = realm.frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if not rows or not _subtitle(rows, SUMMIT_SUBTITLE) or _subtitle(rows, MATCH_SUBTITLE) \
             or not any(DOOR.match(row[0]) for row in rows):
         return False
@@ -259,9 +256,8 @@ def icon_accept(frame, recognize) -> bool:
 
 def award_list(screen, recognize) -> bool:
     """The 赛事嘉奖 list: its title (AWARD_TITLE) read in the top band, no reward layer, no 速报."""
-    from android import dig
-    rows = realm.frame_rows(recognize)
-    if rows is None or dig.layer_evidence(recognize):
+    rows = screen_rows.frame_rows(recognize)
+    if rows is None or reward_layer.layer_evidence(recognize):
         return False
     return any(AWARD_TITLE.search(text) and box[1] < AWARD_TITLE_BAND for text, box, _every in rows) \
         and not any(REPORT.search(text) for text, _box, _every in rows)
@@ -274,11 +270,11 @@ def list_in_place(screen, recognize) -> bool:
         return False
     if actions.duplicate_login(recognize) is not False or not award_list(screen, recognize):
         return False
-    rows = realm.frame_rows(recognize)
-    if any(realm.DIALOG_BUTTON.match(row[0]) for row in rows):
+    rows = screen_rows.frame_rows(recognize)
+    if any(screen_rows.DIALOG_BUTTON.match(row[0]) for row in rows):
         return False
     titles = [row for row in rows if row[0] == LIST_TITLE]
-    return len(titles) == 1 and all(realm._at(box, LIST_TITLE_PLACE, LIST_TOLERANCE) for box in titles[0][2])
+    return len(titles) == 1 and all(screen_rows.at(box, LIST_TITLE_PLACE, LIST_TOLERANCE) for box in titles[0][2])
 
 
 def _bright(frame, box, level) -> int:
@@ -352,10 +348,10 @@ def tap_label(rt, page_prefix, node, *, exact=False):
 def _tap(rt, page_prefix, node, accept, aim, exact):
     def unsettled(screen, frame, recognize):
         on = pages.is_exactly(screen, page_prefix) if exact else pages.is_page(screen, page_prefix)
-        if not on or realm._layer(recognize):
+        if not on or reward_layer.layer_evidence(recognize):
             return False
-        rows = realm.frame_rows(recognize)
-        return rows is not None and not any(realm.DIALOG_BUTTON.match(row[0]) or REPORT.search(row[0])
+        rows = screen_rows.frame_rows(recognize)
+        return rows is not None and not any(screen_rows.DIALOG_BUTTON.match(row[0]) or REPORT.search(row[0])
                                             for row in rows)
     return pages.until_settled(rt, lambda: pages.tap_on_page(
         rt, page_prefix, node, accept=accept, retry=False, exact=exact, aim=aim), unsettled, realm.OPEN_WAIT)
@@ -365,12 +361,12 @@ def stars(rt):
     """HUD -> 奇想日历 -> the 巅峰赛 stars read the same on two frames -> back to the HUD. The value, or None."""
     if not pages.tap_shortcut(rt, "calendar") or rt.stopped:
         return None
-    if realm.wait(rt, "打开奇想日历", realm._titled(CALENDAR), lambda s, f, r: s is not None and s.kind == "hud") is None:
+    if realm.wait(rt, "打开奇想日历", screen_rows.titled(CALENDAR), lambda s, f, r: s is not None and s.kind == "hud") is None:
         return None
     read = realm.settled(rt, "奇想日历上巅峰赛的星数", lambda s, f, r: read_progress(s, r))
     if read is None or rt.stopped:
         return None
-    if not pages.to_hud(rt, single=True, accept=lambda _t, _f, r: not realm._layer(r)) or rt.stopped:
+    if not pages.to_hud(rt, single=True, accept=lambda _t, _f, r: not reward_layer.layer_evidence(r)) or rt.stopped:
         return None
     return read[0]
 
@@ -383,9 +379,9 @@ def open_summit(rt):
     """HUD -> 美鸭梨 -> 奇迹之冠 -> (the mode page: the 搭配赛 arena) -> (the 搭配赛 page: the 巅峰赛 tab) -> the 巅峰赛
     page, recognised by itself (summit_page) whichever of these the game reopens; or the 巅峰赛速报 layer over it
     (report_target). ``(screen, frame, recognize)`` of that frame, or None."""
-    if not pages.tap_duck(rt, check=lambda _screen, recognize: not realm._layer(recognize)):
+    if not pages.tap_duck(rt, check=lambda _screen, recognize: not reward_layer.layer_evidence(recognize)):
         return None
-    if pages.wait_screen(rt, "打开美鸭梨菜单", realm._titled(MENU),
+    if pages.wait_screen(rt, "打开美鸭梨菜单", screen_rows.titled(MENU),
                          lambda s, f, r: s.kind == "hud" or pages.half_read(s), 5, fade=pages.FADE_ALLOWANCE) is None:
         return None
     if not tap_label(rt, MENU, MENU_CROWN, exact=True) or rt.stopped:
@@ -415,13 +411,12 @@ def report_target(screen, recognize):
     whole frame), or None. NEVER SEEN on the phone: upstream's PC places. Refused too: read_screen calling the frame
     the HUD, the quit dialog or the 重复登录提醒 (or that check not run), a reward layer, a dialog button, an offer word
     anywhere (realm.TRIAL_OFFER), a shared forbidden word, another REALM_DANGER row within the margin of the button."""
-    from android import dig
     if screen is None or screen.kind in ("hud", "quit_dialog", actions.DUPLICATE_LOGIN_KIND):
         return None
-    if actions.duplicate_login(recognize) is not False or dig.layer_evidence(recognize):
+    if actions.duplicate_login(recognize) is not False or reward_layer.layer_evidence(recognize):
         return None
-    rows = realm.frame_rows(recognize)
-    if not rows or any(realm.DIALOG_BUTTON.match(row[0]) or realm.TRIAL_OFFER.search(row[0]) for row in rows):
+    rows = screen_rows.frame_rows(recognize)
+    if not rows or any(screen_rows.DIALOG_BUTTON.match(row[0]) or realm.TRIAL_OFFER.search(row[0]) for row in rows):
         return None
     titles = [row for row in rows if row[0] == REPORT_TITLE]
     claims = [row for row in rows if row[0] == REPORT_CLAIM]
@@ -559,7 +554,7 @@ def claim_row(rt, told, point):
                    and abs(state[1][1] - point[1]) <= GIFT_SLACK for state in row_states(frame))
 
     def guard(screen, recognize):
-        rows = realm.frame_rows(recognize)
+        rows = screen_rows.frame_rows(recognize)
         if rows is None:
             return "检查不了要点的地方附近有没有危险按钮"
         box = [point[0], point[1], 1, 1]
@@ -579,9 +574,9 @@ def close_list(rt):
     def accept(screen, recognize):
         if not list_in_place(screen, recognize):
             return False
-        rows = realm.frame_rows(recognize)
+        rows = screen_rows.frame_rows(recognize)
         x, y = CLOSE_POINT
-        return not any(realm._distance((x, y), box) < CLOSE_CLEAR for row in rows for box in row[2])
+        return not any(screen_rows.distance((x, y), box) < CLOSE_CLEAR for row in rows for box in row[2])
 
     def verify(frame):
         return _bright(frame, CLOSE_BOX, CLOSE_BRIGHT) >= CLOSE_MIN
@@ -660,7 +655,7 @@ def flow(rt) -> bool:
         return False
     if not close_list(rt):
         return False
-    if not pages.to_hud(rt, single=True, accept=lambda _t, _f, r: not realm._layer(r)) or rt.stopped:
+    if not pages.to_hud(rt, single=True, accept=lambda _t, _f, r: not reward_layer.layer_evidence(r)) or rt.stopped:
         return False
     done = "领取了「巅峰赛速报」的奖励；" if report else ""
     awards_text = f"领取了 {claimed} 次赛事嘉奖，现在都已领完" if claimed else "赛事嘉奖都已领完"

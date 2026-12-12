@@ -46,7 +46,7 @@ import re
 
 import numpy as np
 
-from android import actions, claim_records, pages
+from android import actions, claim_records, pages, reward_layer, screen_rows
 
 # The glyph's box on the 1280x720 frame (32 x 30, the template lookbook_like.png's own pixels, '#' the glyph), its
 # top-left at (463, 134) on the first card on both frames; the empty rows and columns hold the ring around it.
@@ -347,14 +347,13 @@ class View:
 def _page_refusal(screen, frame, recognize):
     """``(votes, rows, None)`` for 星绘图册 as it opens (title, tabs, no layer, text read, no dialog button, the votes
     read once), or ``(None, None, why not)``."""
-    from android import dig, realm
     if not pages.is_exactly(screen, TITLE):
         return None, None, "不是「星绘图册」页面"
     if not tabs_as_opened(frame):
         return None, None, "「首页推荐」和「绘色橱窗」不是选中的页签"
-    if dig.layer_evidence(recognize):
+    if reward_layer.layer_evidence(recognize):
         return None, None, "画面上有奖励层（或者检查不了）"
-    rows = realm.frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if not rows:
         return None, None, "整个画面的文字读不出"
     if any(DIALOG_BUTTON.match(row[0]) for row in rows):
@@ -544,15 +543,15 @@ def open_lookbook(rt):
     """HUD -> the duck -> 美鸭梨 -> 「星绘图册」 -> the page. True, or False when the run stopped (FrameMismatch on
     anything else)."""
     from android import realm
-    if not pages.tap_duck(rt, check=lambda _screen, recognize: not realm._layer(recognize)):
+    if not pages.tap_duck(rt, check=lambda _screen, recognize: not reward_layer.layer_evidence(recognize)):
         return False
-    if pages.wait_screen(rt, "打开美鸭梨菜单", realm._titled(MENU),
+    if pages.wait_screen(rt, "打开美鸭梨菜单", screen_rows.titled(MENU),
                          lambda s, f, r: s.kind == "hud" or pages.half_read(s), 5, fade=pages.FADE_ALLOWANCE) is None:
         return False
     if not pages.until_settled(rt, lambda: pages.tap_on_page(rt, MENU, MENU_LOOKBOOK, retry=False, exact=True),
-                               realm._label_unsettled(MENU), OPEN_WAIT) or rt.stopped:
+                               screen_rows.label_unsettled(MENU), OPEN_WAIT) or rt.stopped:
         return False
-    return realm.wait(rt, "打开星绘图册", realm._titled(TITLE), realm._titled(MENU)) is not None and not rt.stopped
+    return realm.wait(rt, "打开星绘图册", screen_rows.titled(TITLE), screen_rows.titled(MENU)) is not None and not rt.stopped
 
 
 def settled_view(rt, what, count_place=COUNT_PLACE, card=None):

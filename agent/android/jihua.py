@@ -42,7 +42,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from android import actions, claim_records, pages, realm
+from android import actions, claim_records, pages, realm, reward_layer, screen_rows
 from android.claim_records import RecordError
 
 GO_TITLE = "素材激化幻境"  # the realm page (pages.JIHUA_GO_TITLE); its 「前往」: pages.jihua_go_row (risk 717)
@@ -72,7 +72,7 @@ ENERGY_HUE, ENERGY_MIN_PIXELS = (95, 115), 40  # survey: hue 104, 85 px; the gai
 
 
 def _pairs(rows):
-    """``(text, box)`` of realm.frame_rows' rows (which also carry every box a row was read at)."""
+    """``(text, box)`` of screen_rows.frame_rows' rows (which also carry every box a row was read at)."""
     return [(row[0], list(row[1])) for row in rows or ()]
 
 
@@ -223,7 +223,7 @@ def final_ready(rows, cell, owned_before):
     """The filled slot the final confirmation is sent on (both tap frames): PRODUCT chosen (product_chosen), the staged
     cost exactly COST, 预计获得 GAIN, 「激化材料」 once at FINAL_BOX, exactly one 「N/M」 count on the grid and it is
     COUNT/``owned_before`` inside ``cell``'s lower part, and the energy at the top right (realm.PAGE_ENERGY_AREA) read
-    and at least COST. ``rows``: realm.frame_rows' rows (text, box, every box)."""
+    and at least COST. ``rows``: screen_rows.frame_rows' rows (text, box, every box)."""
     pairs = _pairs(rows)
     if not product_chosen(pairs) or staged_cost(pairs) != COST or _digits_at(pairs, FILLED_GAIN_AT) != GAIN \
             or _once(pairs, STAGE_BUTTON, FINAL_BOX) is None:
@@ -328,7 +328,7 @@ class JihuaRecord(claim_records.PendingRecord):
         return True
 
 
-# ---- frame predicates (rows: realm.frame_rows) ----
+# ---- frame predicates (rows: screen_rows.frame_rows) ----
 
 def loading(screen, rows) -> bool:
     """A loading screen: not the HUD, a percentage alone at LOADING_AREA (the 大喵 / 旅者 quotes vary)."""
@@ -384,15 +384,14 @@ def go_guard(frame, recognize):
 
 
 def _label_accept(node, label, frame, recognize, go=False):
-    from android import dig
     result = recognize(node)
-    if not actions._hit(result) or dig.layer_evidence(recognize):
+    if not actions._hit(result) or reward_layer.layer_evidence(recognize):
         return False
     target = actions._box(result)
-    rows = realm.frame_rows(recognize)
-    if not rows or any(realm.DIALOG_BUTTON.match(row[0]) for row in rows) or realm.in_uid_corner(target):
+    rows = screen_rows.frame_rows(recognize)
+    if not rows or any(screen_rows.DIALOG_BUTTON.match(row[0]) for row in rows) or screen_rows.in_uid_corner(target):
         return False
-    own = [row for row in rows if row[0] == label and any(realm._same_block(box, target) for box in row[2])]
+    own = [row for row in rows if row[0] == label and any(screen_rows.same_block(box, target) for box in row[2])]
     if len(own) != 1:
         return False
     if go and not pages.jihua_go_row(actions.read_screen(recognize), label, own[0][1]):
@@ -408,7 +407,7 @@ def open_page(rt):
     ``("open", (energy, cap))`` on the page; None when the run stopped."""
     if not pages.tap_shortcut(rt, "calendar") or rt.stopped:
         return None
-    if realm.wait(rt, "打开奇想日历", realm._titled(realm.CALENDAR),
+    if realm.wait(rt, "打开奇想日历", screen_rows.titled(realm.CALENDAR),
                   lambda s, f, r: s is not None and s.kind == "hud") is None:
         return None
     read = realm.settled(rt, "奇想日历上的活跃能量", lambda s, f, r: realm.node_energy(r, realm.CALENDAR_ENERGY)
@@ -420,10 +419,10 @@ def open_page(rt):
     for page, node, then, guard in ((realm.CALENDAR, realm.CALENDAR_CARD, realm.HUB,
                                      realm.label_guard(realm.CALENDAR_CARD)), (realm.HUB, CARD, PAGE, card_guard)):
         if not pages.until_settled(rt, lambda page=page, node=node, guard=guard: pages.tap_on_page(
-                rt, page, node, accept=guard, retry=False, exact=True), realm._label_unsettled(page),
+                rt, page, node, accept=guard, retry=False, exact=True), screen_rows.label_unsettled(page),
                 realm.OPEN_WAIT) or rt.stopped:
             return None
-        if realm.wait(rt, f"打开{then}", realm._titled(then), realm._titled(page)) is None:
+        if realm.wait(rt, f"打开{then}", screen_rows.titled(then), screen_rows.titled(page)) is None:
             return None
     read = realm.settled(rt, "素材激化幻境上的活跃能量",
                          lambda s, f, r: realm.page_energy(r) if pages.is_exactly(s, PAGE) else None)
@@ -434,7 +433,7 @@ def open_page(rt):
 
 def tap_go(rt) -> bool:
     return pages.until_settled(rt, lambda: pages.tap_on_page(rt, PAGE, GO, accept=go_guard, retry=False, exact=True),
-                               realm._label_unsettled(PAGE), realm.OPEN_WAIT)
+                               screen_rows.label_unsettled(PAGE), realm.OPEN_WAIT)
 
 
 def _watch(rt, what, seconds, step=.4):
@@ -445,7 +444,7 @@ def _watch(rt, what, seconds, step=.4):
         if frame is None:
             return
         if rt._frame_still_valid(frame):
-            yield screen, frame, realm.frame_rows(recognize) or [], recognize
+            yield screen, frame, screen_rows.frame_rows(recognize) or [], recognize
             if time.monotonic() - start >= seconds:
                 yield None
                 return
@@ -501,7 +500,7 @@ def push(rt, angle, seconds, ready) -> bool | None:
             return None
         if not rt._frame_still_valid(frame):
             continue
-        if not ready(screen, realm.frame_rows(recognize) or []):
+        if not ready(screen, screen_rows.frame_rows(recognize) or []):
             return False
         try:
             done = gesture.joystick_step(rt, frame, angle, 1.0, seconds,
@@ -519,7 +518,7 @@ def find_prompt(rt):
     pushes = 0
     while True:
         def read(screen, _frame, recognize):
-            rows = realm.frame_rows(recognize) or []
+            rows = screen_rows.frame_rows(recognize) or []
             if not realm_view(screen, rows):
                 return None
             box, why = prompt_box(rows)
@@ -544,12 +543,12 @@ def find_prompt(rt):
 
 
 def _prompt_accept(screen, recognize):
-    rows = realm.frame_rows(recognize) or []
+    rows = screen_rows.frame_rows(recognize) or []
     return realm_view(screen, rows) and prompt_box(rows)[0] is not None
 
 
 def _prompt_point(screen, recognize):
-    rows = realm.frame_rows(recognize) or []
+    rows = screen_rows.frame_rows(recognize) or []
     box = prompt_box(rows)[0] if realm_view(screen, rows) else None
     return None if box is None else centre(box)
 
@@ -560,12 +559,12 @@ def open_station(rt, box):
     if not pages.tap_on_layer(rt, f"幻境里的「{PROMPT}」提示", _prompt_accept, centre(box), locate=_prompt_point) \
             or rt.stopped:
         return None
-    return realm.wait(rt, "打开素材激化台", lambda s, f, r: on_station(realm.frame_rows(r) or []),
+    return realm.wait(rt, "打开素材激化台", lambda s, f, r: on_station(screen_rows.frame_rows(r) or []),
                       lambda s, f, r: _prompt_accept(s, r) or s is None or s.kind == "unknown")
 
 
 def _rows_of(recognize):
-    return realm.frame_rows(recognize) or []
+    return screen_rows.frame_rows(recognize) or []
 
 
 def choose_product(rt):
@@ -700,7 +699,7 @@ def watch_final(rt):
         if mailbox.is_claim_layer(screen, recognize):
             return True
         if on_station(rows) or animation(screen, rows) or (
-                screen is not None and screen.kind == "unknown" and realm._layer(recognize)):
+                screen is not None and screen.kind == "unknown" and reward_layer.layer_evidence(recognize)):
             continue
         raise Stop("点了「激化材料」之后出现了认不出的画面，停在这里，什么都不再点；今天的记录留着", [frame])
     return None
@@ -820,14 +819,14 @@ def prove_open_world(rt) -> bool:
     """Upstream jihua_leave's proof: 奇想日历 opens, its 幻境挑战 page opens, then the back arrows to the HUD."""
     if not pages.tap_shortcut(rt, "calendar") or rt.stopped:
         return False
-    if realm.wait(rt, "走出幻境后打开奇想日历", realm._titled(realm.CALENDAR),
+    if realm.wait(rt, "走出幻境后打开奇想日历", screen_rows.titled(realm.CALENDAR),
                   lambda s, f, r: s is not None and s.kind == "hud") is None:
         return False
     if not pages.until_settled(rt, lambda: pages.tap_on_page(
             rt, realm.CALENDAR, realm.CALENDAR_CARD, accept=realm.label_guard(realm.CALENDAR_CARD), retry=False,
-            exact=True), realm._label_unsettled(realm.CALENDAR), realm.OPEN_WAIT) or rt.stopped:
+            exact=True), screen_rows.label_unsettled(realm.CALENDAR), realm.OPEN_WAIT) or rt.stopped:
         return False
-    if realm.wait(rt, "走出幻境后打开幻境挑战", realm._titled(realm.HUB), realm._titled(realm.CALENDAR)) is None:
+    if realm.wait(rt, "走出幻境后打开幻境挑战", screen_rows.titled(realm.HUB), screen_rows.titled(realm.CALENDAR)) is None:
         return False
     return back_home(rt)
 

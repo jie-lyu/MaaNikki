@@ -682,7 +682,7 @@ class FakeFrame:
 def task_nodes():
     """The nodes the survey targets' task checks read besides the targets (probe.survey_check)."""
     m = probe._android()
-    return (m.redeem.ROW_LABEL, m.redeem.IMAGE_CONTENT, m.dig.DIG_WORDS, m.dig.LAYER_TITLE, m.dig.LAYER_HINT,
+    return (m.redeem.ROW_LABEL, m.redeem.IMAGE_CONTENT, m.dig.DIG_WORDS, m.reward_layer.LAYER_TITLE, m.reward_layer.LAYER_HINT,
             m.dig.QUEUE_HEADER, m.dig.QUEUE_COUNT, m.actions.BACK_ARROW, m.dig.HARVEST_LIKE, probe.DIG_GATHER_CONFIRM,
             probe.DIG_AGAIN, m.actions.REDEEM_TITLE)
 
@@ -1317,7 +1317,7 @@ class GuardedTapTests(unittest.TestCase):
         return self.page(title=title, rows={**rows, **kw.pop("rows", {})}, **kw)
 
     def test_dig_guard_on_the_dig_entry_and_both_back_arrows_of_the_dig_path(self):
-        dig = probe._android().dig
+        dig, reward_layer = probe._android().dig, probe._android().reward_layer
         near_entry = [DIG_ENTRY[0], DIG_ENTRY[1] + DIG_ENTRY[3] + 30, 90, 30]  # 30 px below: inside the margin
         near_back = [90, 25, 80, 30]
         far = [797, 639, 73, 39]  # the dig button's row on the saved frame
@@ -1345,7 +1345,7 @@ class GuardedTapTests(unittest.TestCase):
                 self.out = self.root / f"{name}-unchecked"
                 status = self.pagetap([make(failed={dig.DIG_WORDS}), make()], extra, title=title)
                 self.assert_refused(status, "decide", "unchecked")
-            for layer in (dig.LAYER_TITLE, dig.LAYER_HINT):
+            for layer in (reward_layer.LAYER_TITLE, reward_layer.LAYER_HINT):
                 for stage in ("decide", "confirm"):
                     layered = make(nodes={layer: [560, 180, 160, 40]})
                     frames = [layered, make()] if stage == "decide" else [make(), layered]
@@ -1428,7 +1428,7 @@ class GuardedTapTests(unittest.TestCase):
                     self.assert_no_ocr_text(*words)
 
     def test_harvest_all_refused_on_either_frame(self):
-        dig = probe._android().dig
+        dig, reward_layer = probe._android().dig, probe._android().reward_layer
         near = [1100, 650, 40, 30]  # 26 px left of the label: inside the margin
         modal = "harvest-like text besides"
         counter = "does not read a finished or running dig"
@@ -1447,8 +1447,8 @@ class GuardedTapTests(unittest.TestCase):
             # on the confirming frame a label outside the region has also moved from the deciding frame's
             "outside the region": (dict(label=[1000, 661, 83, 35]), {"decide": "not where", "confirm": "moved"}),
             "harvest check failed": (dict(failed={dig.HARVEST_LIKE}), "check could not run"),
-            "reward layer": (dict(nodes={dig.LAYER_HINT: [569, 640, 140, 19]}), "reward layer"),
-            "layer check failed": (dict(failed={dig.LAYER_TITLE}), "reward layer"),
+            "reward layer": (dict(nodes={reward_layer.LAYER_HINT: [569, 640, 140, 19]}), "reward layer"),
+            "layer check failed": (dict(failed={reward_layer.LAYER_TITLE}), "reward layer"),
             "another title": (dict(title="美鸭梨挖掘 2"), {"decide": "not the page", "confirm": "not the same page"}),
             "挖掘 within the margin": (dict(rows={dig.DIG_WORDS: [("键收获", HARVEST_LABEL), ("挖掘", near)]}),
                                     ("guard", probe.DIG_GUARD)),
@@ -1515,7 +1515,7 @@ class GuardedTapTests(unittest.TestCase):
                          self.stderr)
 
     def test_signin_refused_on_either_frame(self):
-        a, dig = self.actions, probe._android().dig
+        a, reward_layer = self.actions, probe._android().reward_layer
         once = "not read exactly once at its place"
         row = self.SIGNIN_ROW
         self.run_refusals(self.signin_frame, lambda frames, name: self.layertap(frames, ["--signin"], name), {
@@ -1537,7 +1537,7 @@ class GuardedTapTests(unittest.TestCase):
             "the quit title": (dict(nodes={a.QUIT_TITLE: [560, 200, 160, 40]}), a.QUIT_TITLE),
             "the quit 取消": (dict(nodes={a.QUIT_CANCEL: [446, 483, 72, 41]}), a.QUIT_CANCEL),
             "the redeem modal": (dict(nodes={a.REDEEM_TITLE: [560, 160, 160, 40]}), a.REDEEM_TITLE),
-            "a reward layer": (dict(nodes={dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "a reward layer": (dict(nodes={reward_layer.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
             "购买 anywhere": (dict(word=f"{SECRET}购买"), "forbidden word"),
             "a check that could not run": (dict(failed={a.MODAL_CLOSE}), "could not run"),
             "the duplicate-login check could not run": (dict(failed={a.DUPLICATE_LOGIN}), "duplicate-login"),
@@ -1636,7 +1636,7 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(self.layertap(frames, ["--detail-close"], "detail close over the page"), 0, self.stderr)
 
     def test_detail_close_refused_on_either_frame(self):
-        a, dig = self.actions, probe._android().dig
+        a, reward_layer = self.actions, probe._android().reward_layer
         title = "not read exactly once inside its panel"
         detail = self.DETAIL
         self.run_refusals(self.detail_popup, lambda frames, name: self.layertap(frames, ["--detail-close"], name), {
@@ -1652,7 +1652,7 @@ class GuardedTapTests(unittest.TestCase):
             "the quit title": (dict(nodes={a.QUIT_TITLE: [560, 200, 160, 40]}), "quit dialog"),
             "the quit 取消": (dict(nodes={a.QUIT_CANCEL: [446, 483, 72, 41]}), "quit dialog"),
             "the redeem modal": (dict(nodes={a.REDEEM_TITLE: [560, 160, 160, 40]}), "redeem modal"),
-            "a reward layer": (dict(nodes={dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "a reward layer": (dict(nodes={reward_layer.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
             "the text check failed": (dict(failed={probe._android().shop.DETAIL_TEXT}), "could not run"),
             "a forbidden word by the mark": (dict(word=f"{SECRET}购买"), ("guard", "购买")),
         }, ("商品详情", "虹迹赠礼", SECRET))
@@ -1746,7 +1746,7 @@ class GuardedTapTests(unittest.TestCase):
             "another page": (dict(kind="page", title="幻境挑战"), "recognised as a page"),
             "the HUD": (dict(kind="hud"), "recognised as a hud"),
             "购买 anywhere": (dict(word=f"{SECRET}购买"), "forbidden word is read on the frame"),
-            "reward layer": (dict(nodes={probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "reward layer": (dict(nodes={probe._android().reward_layer.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
             "the cost line moved": (dict(change={"cost": ("消耗40活跃能量，领取奖励1次", [496, 450, 293, 28])}),
                                     ("guard", probe.REALM_GUARD)),
             "the cost line with more": (dict(change={"cost": ("消耗40活跃能量，领取奖励1次钻石", [496, 422, 293, 28])}),
@@ -1784,7 +1784,7 @@ class GuardedTapTests(unittest.TestCase):
             "a 确定 alone": (dict(blocks=[("确定", [440, 400, 120, 40])]), "a dialog's button"),
             "a prefixed page": (dict(title="祝福闪光幻境商城"), {"decide": "not the page with that title",
                                                               "confirm": "not the same page"}),
-            "reward layer": (dict(nodes={probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "reward layer": (dict(nodes={probe._android().reward_layer.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
         }, ("开始挑战", "确认", "补充", "取消", "确定"))
 
     def realm_pagetap(self, frames, name):
@@ -1858,7 +1858,7 @@ class GuardedTapTests(unittest.TestCase):
                 ("乐园纪事 under a reward layer", "乐园构想", "乐园纪事", chronicle, [], None, "layer")):
             with self.subTest(case=name):
                 self.out = self.root / f"tabs-{name}"
-                nodes = {probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]} if outcome == "layer" else {}
+                nodes = {probe._android().reward_layer.LAYER_TITLE: [500, 140, 280, 90]} if outcome == "layer" else {}
                 frame = self.page(title=page or title, blocks=[(label, box), *blocks], nodes=nodes)
                 status = self.pagetap([frame, frame], ["--text", label], title=title)
                 if outcome == "tap":
@@ -1998,7 +1998,7 @@ class GuardedTapTests(unittest.TestCase):
                 ("awards under a reward layer", "奇迹之冠", "奇迹之冠巅峰赛", "赛事嘉奖", award, [], "layer")):
             with self.subTest(case=name):
                 self.out = self.root / f"crown-{name}"
-                nodes = {probe._android().dig.LAYER_TITLE: [500, 140, 280, 90]} if outcome == "layer" else {}
+                nodes = {probe._android().reward_layer.LAYER_TITLE: [500, 140, 280, 90]} if outcome == "layer" else {}
                 frame = self.page(title=page, blocks=[(label, box), *blocks], nodes=nodes)
                 status = self.pagetap([frame, frame], ["--text", label], title=title)
                 if isinstance(outcome, tuple):
@@ -2196,7 +2196,7 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(self.layertap(frames, ["--dig-confirm"], "own row"), 0, self.stderr)
 
     def test_dig_confirm_refused_on_either_frame(self):
-        dig, a = probe._android().dig, self.actions
+        dig, a, reward_layer = probe._android().dig, self.actions, probe._android().reward_layer
         near = [CHOICE_CONFIRM[0], CHOICE_CONFIRM[1] + 60, 80, 24]  # 20 px below 确认收获: inside the margin
         hit = [500, 300, 200, 40]
         self.run_refusals(self.choice, lambda frames, name: self.layertap(frames, ["--dig-confirm"], name), {
@@ -2223,7 +2223,7 @@ class GuardedTapTests(unittest.TestCase):
             "another 确认 row": (dict(more={probe.DIG_CHOICE_TEXT: [("确认购买", [500, 640, 120, 30])]}),
                                  "other dialog wording"),
             "dialog wording check failed": (dict(failed={probe.DIG_CHOICE_TEXT}), "dialog wording check could not run"),
-            "reward layer": (dict(nodes={dig.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
+            "reward layer": (dict(nodes={reward_layer.LAYER_TITLE: [500, 140, 280, 90]}), "reward layer"),
             # never another screen, whatever labels it shows (Codex p7-probe-r1, 2)
             "the HUD": (dict(kind="hud"), "recognised as a hud"),
             "the quit dialog": (dict(kind="quit_dialog"), "recognised as a quit_dialog"),
@@ -2267,8 +2267,8 @@ class GuardedTapTests(unittest.TestCase):
     def reward_layer(self, kind="unknown", layer=True, blocks=(), **kw):
         """The shared 「恭喜获得」 layer (its title and hint, as daily.is_reward_layer reads them; boxes as monthly's),
         on plain pixels unless ``image`` is given."""
-        dig = probe._android().dig
-        nodes = {dig.LAYER_TITLE: [560, 160, 160, 40], dig.LAYER_HINT: [569, 640, 140, 19]} if layer else {}
+        reward_layer = probe._android().reward_layer
+        nodes = {reward_layer.LAYER_TITLE: [560, 160, 160, 40], reward_layer.LAYER_HINT: [569, 640, 140, 19]} if layer else {}
         nodes.update(kw.pop("nodes", {}))
         texts = [("恭喜获得", [560, 160, 160, 40]), ("点击空白区域继续", [569, 640, 140, 19]), (SECRET, [300, 400, 100, 30])]
         return FakeFrame(self.actions.Screen(kind, {}), nodes=nodes, blocks=[*texts, *blocks], **kw)
@@ -2289,7 +2289,7 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(probe.dismiss_points(), {"redeem": (600, 705), "daily": (800, 705), "monthly": (480, 660)})
 
     def test_reward_layer_tap_refused_on_either_frame(self):
-        dig, a = probe._android().dig, self.actions
+        dig, a, reward_layer = probe._android().dig, self.actions, probe._android().reward_layer
         layer, text = "reward layer is not recognised", "text is read within the guard margin"
         hit = [500, 300, 200, 40]
         icon = np.full((720, 1280, 3), 40, np.uint8)
@@ -2299,7 +2299,7 @@ class GuardedTapTests(unittest.TestCase):
         texture = np.random.default_rng(7).integers(0, 255, (720, 1280, 3), dtype=np.uint8)  # busy pixels
         self.run_refusals(self.reward_layer, lambda frames, name: self.layertap(frames, ["--reward"], name), {
             "no layer": (dict(layer=False), layer),
-            "only the title": (dict(layer=False, nodes={dig.LAYER_TITLE: [560, 160, 160, 40]}), layer),
+            "only the title": (dict(layer=False, nodes={reward_layer.LAYER_TITLE: [560, 160, 160, 40]}), layer),
             "a page": (dict(kind="page"), "recognised as a page"),
             "a modal": (dict(kind="modal"), "recognised as a modal"),
             "a quit dialog title": (dict(nodes={a.QUIT_TITLE: hit}), "part of the quit dialog"),

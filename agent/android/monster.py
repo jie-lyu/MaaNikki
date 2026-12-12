@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import os
 
-from android import actions, claim_records, pages, realm
+from android import actions, claim_records, pages, realm, reward_layer, screen_rows
 from android.claim_records import RecordError
 
 PAGE = "魔物试炼幻境"
@@ -102,8 +102,8 @@ class MonsterRecord(claim_records.PendingRecord):
 
 def level_selected(screen, frame, recognize) -> bool:
     """魔物试炼幻境 (title exactly so) with LEVEL's heading read (LEVEL_NODE), no reward layer, no dialog button."""
-    return (pages.is_exactly(screen, PAGE) and actions._hit(recognize(LEVEL_NODE)) and not realm._layer(recognize)
-            and realm._no_dialog_rows(recognize))
+    return (pages.is_exactly(screen, PAGE) and actions._hit(recognize(LEVEL_NODE)) and not reward_layer.layer_evidence(recognize)
+            and screen_rows.no_dialog_rows(recognize))
 
 
 def label_guard(node):
@@ -111,21 +111,20 @@ def label_guard(node):
     layer; the frame's rows read; no dialog button; the label's own row exactly its text; for QUICK the level's heading
     read; as the guard (GuardRefusal) no REALM_DANGER row within pages.FORBIDDEN_MARGIN of the label but its own (for
     QUICK also its cost label in place)."""
-    from android import dig
     label = LABELS[node]
 
     def accept(frame, recognize):
         result = recognize(node)
-        if not actions._hit(result) or dig.layer_evidence(recognize):
+        if not actions._hit(result) or reward_layer.layer_evidence(recognize):
             return False
         if node == QUICK and not actions._hit(recognize(LEVEL_NODE)):
             return False
         target = actions._box(result)
-        rows = realm.frame_rows(recognize)
-        if not rows or any(realm.DIALOG_BUTTON.match(row[0]) for row in rows) or realm.in_uid_corner(target):
+        rows = screen_rows.frame_rows(recognize)
+        if not rows or any(screen_rows.DIALOG_BUTTON.match(row[0]) for row in rows) or screen_rows.in_uid_corner(target):
             return False
         own = [row for row in rows if row[0].replace("・", "·") == label
-               and any(realm._same_block(box, target) for box in row[2])]
+               and any(screen_rows.same_block(box, target) for box in row[2])]
         if len(own) != 1:
             return False
         cost = realm.quick_cost_row(rows, target) if node == QUICK else None
@@ -137,7 +136,7 @@ def label_guard(node):
 
 
 def tap_label(rt, page, node):
-    unsettled = realm._label_unsettled(page)
+    unsettled = screen_rows.label_unsettled(page)
     if node == QUICK:
         unsettled = lambda s, f, r, base=unsettled: base(s, f, r) and actions._hit(r(LEVEL_NODE))  # noqa: E731
     return pages.until_settled(rt, lambda: pages.tap_on_page(rt, page, node, accept=label_guard(node), retry=False,
@@ -149,7 +148,7 @@ def select_level(rt) -> bool:
     the heading then read. The row not on the list as opened: NotDone (no scrolling: the game opens the list at the
     selected level)."""
     def read(screen, frame, recognize):
-        if not pages.is_exactly(screen, PAGE) or realm._layer(recognize):
+        if not pages.is_exactly(screen, PAGE) or reward_layer.layer_evidence(recognize):
             return None
         if actions._hit(recognize(LEVEL_NODE)):
             return "selected"
@@ -164,7 +163,7 @@ def select_level(rt) -> bool:
     if not tap_label(rt, PAGE, ROW) or rt.stopped:
         return False
     return realm.wait(rt, f"选中「{LEVEL}」", level_selected,
-                      lambda s, f, r: pages.is_exactly(s, PAGE) and not realm._layer(r)) is not None
+                      lambda s, f, r: pages.is_exactly(s, PAGE) and not reward_layer.layer_evidence(r)) is not None
 
 
 def open_dialog(rt):
@@ -173,7 +172,7 @@ def open_dialog(rt):
     dialog shows; None when the run stopped."""
     if not pages.tap_shortcut(rt, "calendar") or rt.stopped:
         return None
-    if realm.wait(rt, "打开奇想日历", realm._titled(realm.CALENDAR),
+    if realm.wait(rt, "打开奇想日历", screen_rows.titled(realm.CALENDAR),
                   lambda s, f, r: s is not None and s.kind == "hud") is None:
         return None
     read = realm.settled(rt, "奇想日历上的活跃能量", lambda s, f, r: realm.node_energy(r, realm.CALENDAR_ENERGY)
@@ -185,10 +184,10 @@ def open_dialog(rt):
     for page, node, then in ((realm.CALENDAR, realm.CALENDAR_CARD, realm.HUB), (realm.HUB, CARD, PAGE)):
         guard = realm.label_guard(node) if node == realm.CALENDAR_CARD else label_guard(node)
         if not pages.until_settled(rt, lambda page=page, node=node, guard=guard: pages.tap_on_page(
-                rt, page, node, accept=guard, retry=False, exact=True), realm._label_unsettled(page),
+                rt, page, node, accept=guard, retry=False, exact=True), screen_rows.label_unsettled(page),
                 realm.OPEN_WAIT) or rt.stopped:
             return None
-        if realm.wait(rt, f"打开{then}", realm._titled(then), realm._titled(page)) is None:
+        if realm.wait(rt, f"打开{then}", screen_rows.titled(then), screen_rows.titled(page)) is None:
             return None
     if not select_level(rt) or rt.stopped:
         return None
@@ -228,8 +227,8 @@ def after_layer(rt, binding, trial):
     if not realm.close_layer(rt, binding) or rt.stopped:
         return None
     if realm.wait(rt, "关掉奖励层", level_selected,
-                  lambda s, f, r: (s is not None and s.kind == "unknown" and realm._layer(r))
-                  or (pages.is_exactly(s, PAGE) and not realm._layer(r))) is None or rt.stopped:
+                  lambda s, f, r: (s is not None and s.kind == "unknown" and reward_layer.layer_evidence(r))
+                  or (pages.is_exactly(s, PAGE) and not reward_layer.layer_evidence(r))) is None or rt.stopped:
         return None
     read = realm.settled(rt, "魔物试炼幻境上的活跃能量",
                          lambda s, f, r: realm.page_energy(r) if level_selected(s, f, r) else None)

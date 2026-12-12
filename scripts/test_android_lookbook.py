@@ -202,8 +202,8 @@ def rows(*extra, votes=VOTES, count=COUNT):
 class ViewTests(unittest.TestCase):
     def view(self, screen=PAGE, frame=None, found=None, layer=False, place=lookbook.COUNT_PLACE):
         frame = page_frame() if frame is None else frame
-        with patch("android.realm.frame_rows", return_value=rows() if found is None else found), \
-                patch("android.dig.layer_evidence", return_value=layer):
+        with patch("android.screen_rows.frame_rows", return_value=rows() if found is None else found), \
+                patch("android.reward_layer.layer_evidence", return_value=layer):
             return lookbook.view_refusal(screen, frame, None, place)
 
     def test_the_page_as_it_opens(self):
@@ -278,8 +278,8 @@ class SettledViewTests(unittest.TestCase):
             read(PAGE, frame, None)
             raise realm.Stop(f"{what}一直读不稳", [frame])
         with patch("android.realm.settled", side_effect=settled), \
-                patch("android.realm.frame_rows", return_value=found), \
-                patch("android.dig.layer_evidence", return_value=False):
+                patch("android.screen_rows.frame_rows", return_value=found), \
+                patch("android.reward_layer.layer_evidence", return_value=False):
             with self.assertRaises(lookbook.Stop) as caught:
                 lookbook.settled_view(SimpleNamespace(), "第一张卡")
         return caught.exception
@@ -328,8 +328,8 @@ class RowTests(unittest.TestCase):
 
     def row(self, frame, found=None, screen=PAGE):
         found = rows(*counts(131, 285, 404)[1:]) if found is None else found
-        with patch("android.realm.frame_rows", return_value=found), \
-                patch("android.dig.layer_evidence", return_value=False):
+        with patch("android.screen_rows.frame_rows", return_value=found), \
+                patch("android.reward_layer.layer_evidence", return_value=False):
             return lookbook.row_refusal(screen, frame, None), lookbook.view_refusal(screen, frame, None)
 
     def test_a_first_card_that_passes_or_is_red_decides_exactly_as_before(self):
@@ -392,8 +392,8 @@ class RowTests(unittest.TestCase):
 
     def test_the_after_view_reads_the_tapped_card(self):
         frame = row_frame(None, "liked", None)
-        with patch("android.realm.frame_rows", return_value=rows(*counts(132, 286, 405, lifted=True), count=None)), \
-                patch("android.dig.layer_evidence", return_value=False):
+        with patch("android.screen_rows.frame_rows", return_value=rows(*counts(132, 286, 405, lifted=True), count=None)), \
+                patch("android.reward_layer.layer_evidence", return_value=False):
             self.assertEqual(lookbook.after_view(PAGE, frame, None, 1), lookbook.View(52, 286, lookbook.LIKED, 1))
             self.assertIsNone(lookbook.after_view(PAGE, frame, None, 0))
             self.assertIsNone(lookbook.after_view(PAGE, frame, None, 2))
@@ -440,13 +440,13 @@ class LoadingTests(unittest.TestCase):
             return left[0] > 0
         rt.pause = pause
         with patch.object(pages, "screen_now", side_effect=lambda _rt: (PAGE, frames.pop(0), None)), \
-                patch("android.realm.frame_rows", return_value=rows(*counts(131, 131, 404), count=None)), \
-                patch("android.dig.layer_evidence", return_value=False), patch.object(realm, "OPEN_WAIT", 60.0):
+                patch("android.screen_rows.frame_rows", return_value=rows(*counts(131, 131, 404), count=None)), \
+                patch("android.reward_layer.layer_evidence", return_value=False), patch.object(realm, "OPEN_WAIT", 60.0):
             return lookbook.settled_view(rt, "上面一行")
 
     def test_a_loading_frame_decides_on_the_first_card(self):
-        with patch("android.realm.frame_rows", return_value=rows(*counts(131, 285, 404)[1:])), \
-                patch("android.dig.layer_evidence", return_value=False):
+        with patch("android.screen_rows.frame_rows", return_value=rows(*counts(131, 285, 404)[1:])), \
+                patch("android.reward_layer.layer_evidence", return_value=False):
             view = lookbook.row_refusal(PAGE, self.LOADING, None)[0]
         self.assertEqual(view, lookbook.View(52, 131, lookbook.UNLIKED))
 

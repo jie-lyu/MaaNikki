@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from android import actions, claim_records, pages
+from android import actions, claim_records, pages, reward_layer
 
 TITLE = "大喵相机"
 # The camera page's whole titles (risk 708): 「大喵相机」 (survey 2026-12-10) and 「大喵相机·普通模式」 (both stops of
@@ -376,16 +376,15 @@ def preview_seen(screen, _frame, recognize) -> bool:
 def preview_pending(screen, recognize) -> bool:
     """Risk 711: a frame after the shutter that is not the preview yet (preview_back refused) and shows nothing
     dangerous: untitled (read_screen took it for no HUD, page, modal, quit dialog or 重复登录提醒), and no
-    duplicate-login header, no dialog part, no reward layer (dig.layer_evidence) and no forbidden word read on it,
+    duplicate-login header, no dialog part, no reward layer (reward_layer.layer_evidence) and no forbidden word read on it,
     each check that could not run counting as seen. Such a frame is waited through within AFTER_WAIT."""
-    from android import dig
     if screen is None or screen.kind != "unknown" or actions.duplicate_login(recognize) is not False:
         return False
     for node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
         result = recognize(node)
         if result is None or actions._hit(result):
             return False
-    if dig.layer_evidence(recognize):
+    if reward_layer.layer_evidence(recognize):
         return False
     forbidden = recognize(pages.FORBIDDEN)
     return forbidden is not None and not actions._hit(forbidden)

@@ -47,7 +47,7 @@ from datetime import datetime, timedelta, timezone
 import re
 import time
 
-from android import actions, claim_records, pages
+from android import actions, claim_records, pages, reward_layer, screen_rows
 from android.claim_records import RecordError
 
 CALENDAR, HUB, BLESS = "奇想日历", "幻境挑战", "祝福闪光幻境"
@@ -78,16 +78,11 @@ LEVEL_STOP = f"祝福闪光幻境上选中的不是「{LEVEL}」（选别的关�
 ENERGY_TEXT = re.compile(r"^(\d{1,4})[/／](\d{2,4})[+十]?$")  # the dialog's 「+」 read once as 「十」 (device 12-10)
 MIN_ENERGY = 40  # upstream Gameplay.MIN_ENERGY["bless"]
 
-# Every row read on the frame minus the UID corner (x < 260, y > 660; the probe's ocr_rects): the part above it and the
-# part right of it, a row read in both counted once (frame_rows).
-UID_CORNER_X, UID_CORNER_Y = 260, 660
-ROW_RECTS = ([0, 0, 1280, UID_CORNER_Y + 1], [UID_CORNER_X, 0, 1280 - UID_CORNER_X, 720])
 # The guard on the realm pages (the probe's realm_check, fitted on device slots 1 and 2): what starts or commits
 # something (挑战 anywhere: 开始挑战, a merged 「快速挑战 挑战」; a confirmation, a purchase or exchange, a spend, a sweep,
 # 前往, and an energy shortage's offers: upstream confirm_unavailable reads 「(活跃)?能量(不足|不够)」).
 REALM_DANGER = re.compile("挑战|确认|确定|注入|购买|兑换|消耗|扫荡|前往|领取|充值|立即|补充|恢复|钻石|水晶|花露|使用|获取|开通|不足|不够")
 REALM_INERT = re.compile(r"^\d{1,2}:\d{2}:\d{2}后全部恢复$")  # the calendar's refill timer above the card: no control
-DIALOG_BUTTON = re.compile("^(取消|确认|确定)$")
 # 快速挑战's own cost label: exactly one such row, at its place relative to the label (device slot 1: [805,603,196,27]
 # against [706,648,129,34]); anything else refuses as a danger row.
 QUICK_COST = re.compile(r"^收取奖励消耗[：:]\d{1,3}$")
@@ -173,52 +168,6 @@ class Stop(Exception):
 
 # ---- reading ----
 
-def _same_block(a, b) -> bool:
-    width = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
-    height = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
-    return width > 0 and height > 0 and width * height >= .5 * min(a[2] * a[3], b[2] * b[3])
-
-
-def in_uid_corner(box) -> bool:
-    return box[0] < UID_CORNER_X and box[1] + box[3] > UID_CORNER_Y + 1
-
-
-def frame_rows(recognize):
-    """Every text row read on the frame minus the UID corner, each ``(text without whitespace, box, every box it was
-    read at)`` (the same text read in both rects in overlapping places is one row, with the larger box). None when a
-    read could not run. The texts stay in memory (never logged)."""
-    rows = []
-    for rect in ROW_RECTS:
-        result = recognize(actions.EXPOSED_TEXT, {"roi": list(rect)})
-        if result is None:
-            return None
-        for text, box in actions._blocks(result):
-            if in_uid_corner(box):
-                continue
-            same = next((i for i, (seen, seen_box, _all) in enumerate(rows)
-                         if seen == text and _same_block(seen_box, box)), None)
-            if same is None:
-                rows.append((text, box, [box]))
-                continue
-            seen, seen_box, every = rows[same]
-            every.append(box)
-            if box[2] * box[3] > seen_box[2] * seen_box[3]:
-                rows[same] = (text, box, every)
-    return rows
-
-
-def _at(box, place, tolerance) -> bool:
-    return all(abs(int(a) - int(b)) <= tolerance for a, b in zip(box, place))
-
-
-def _distance(point, box) -> float:
-    x, y = point
-    bx, by, bw, bh = box
-    dx = max(bx - x, 0, x - (bx + bw - 1))
-    dy = max(by - y, 0, y - (by + bh - 1))
-    return (dx * dx + dy * dy) ** .5
-
-
 def danger_near(rows, around, skip=(), inert=False) -> str | None:
     """The first row within pages.FORBIDDEN_MARGIN of ``around`` (every box it was read at) holding a REALM_DANGER
     word, other than the rows in ``skip`` (by identity) and, with ``inert`` (the calendar's card only), a REALM_INERT
@@ -252,22 +201,21 @@ def label_guard(node, level=None):
     福鸣之井试炼's heading); for 快速挑战
     困难 selected (BLESS_HARD_SELECTED); and, as the guard (GuardRefusal with the frame), no REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of the label but its own (and, for 快速挑战, its cost label in place)."""
-    from android import dig
     label = LABELS[node]
 
     def accept(frame, recognize):
         result = recognize(node)
-        if not actions._hit(result) or dig.layer_evidence(recognize):
+        if not actions._hit(result) or reward_layer.layer_evidence(recognize):
             return False
         if node in (BLESS_HARD, BLESS_QUICK) and not level_on_frame(frame, recognize, level or FUMING):
             return False  # the level selected on both tap frames (Codex p8-unit2-r1, 3; the level option 12-10)
         if node == BLESS_QUICK and not _hard_selected(recognize):
             return False  # 困难 selected on both tap frames of 快速挑战 (risk 314)
         target = actions._box(result)
-        rows = frame_rows(recognize)
-        if not rows or any(DIALOG_BUTTON.match(row[0]) for row in rows) or in_uid_corner(target):
+        rows = screen_rows.frame_rows(recognize)
+        if not rows or any(screen_rows.DIALOG_BUTTON.match(row[0]) for row in rows) or screen_rows.in_uid_corner(target):
             return False
-        own = [row for row in rows if row[0] == label and any(_same_block(box, target) for box in row[2])]
+        own = [row for row in rows if row[0] == label and any(screen_rows.same_block(box, target) for box in row[2])]
         if len(own) != 1:
             return False
         skip = own + ([quick_cost_row(rows, target)] if node == BLESS_QUICK and quick_cost_row(rows, target) else [])
@@ -327,7 +275,7 @@ def trial_dialog(screen, recognize, page=BLESS):
     its place, no other row holding TRIAL_OTHER wording; 取消 and 注入活跃能量 on one row; 取消's centre at least
     TRIAL_CLEAR from every box of the commit and of any 「N倍」 badge. The quit dialog counts only by its own title: its
     取消 node alone matches this dialog's 取消. A check that could not run refuses."""
-    from android import dig, touch_point
+    from android import touch_point
     if screen is None or not (screen.kind == "unknown" or pages.is_exactly(screen, page)):
         return None
     if screen.kind == "unknown":
@@ -338,38 +286,38 @@ def trial_dialog(screen, recognize, page=BLESS):
         result = recognize(node)
         if result is None or actions._hit(result):
             return None
-    if dig.layer_evidence(recognize):
+    if reward_layer.layer_evidence(recognize):
         return None
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if not rows:
         return None
     found = {}
     for text, place in TRIAL_ROWS.items():
         same = [row for row in rows if row[0] == text]
-        if len(same) != 1 or not all(_at(box, place, TRIAL_TOLERANCE) for box in same[0][2]):
+        if len(same) != 1 or not all(screen_rows.at(box, place, TRIAL_TOLERANCE) for box in same[0][2]):
             return None
         found[text] = same[0]
     if any(TRIAL_OTHER.search(row[0]) and not any(row is own for own in found.values()) for row in rows):
         return None
     cancel, commits = found[TRIAL_CANCEL], found[TRIAL_COMMIT][2]
     point = touch_point(cancel[1])
-    if any(in_uid_corner(box) for box in cancel[2]):
+    if any(screen_rows.in_uid_corner(box) for box in cancel[2]):
         return None
     for box in commits:
-        if abs(point[1] - touch_point(box)[1]) >= TRIAL_ROW_DY or _distance(point, box) < TRIAL_CLEAR:
+        if abs(point[1] - touch_point(box)[1]) >= TRIAL_ROW_DY or screen_rows.distance(point, box) < TRIAL_CLEAR:
             return None
-    if any(TRIAL_BADGE.match(row[0]) and any(_distance(point, box) < TRIAL_CLEAR for box in row[2]) for row in rows):
+    if any(TRIAL_BADGE.match(row[0]) and any(screen_rows.distance(point, box) < TRIAL_CLEAR for box in row[2]) for row in rows):
         return None
     costs = [row for row in rows if TRIAL_COST.match(row[0])]
     cost = times_line = None
-    if len(costs) == 1 and all(_at(box, TRIAL_COST_PLACE, TRIAL_TOLERANCE) for box in costs[0][2]):
+    if len(costs) == 1 and all(screen_rows.at(box, TRIAL_COST_PLACE, TRIAL_TOLERANCE) for box in costs[0][2]):
         match = TRIAL_COST.match(costs[0][0])
         cost, times_line = int(match.group(1)), int(match.group(2))
     count_result = recognize(TRIAL_COUNT)
     counts = actions._blocks(count_result) if actions._hit(count_result) else []
     count = int(counts[0][0]) if len(counts) == 1 and counts[0][0].isdigit() else None
     times = [TRIAL_TIMES.match(row[0]) for row in rows
-             if TRIAL_TIMES.match(row[0]) and all(_at(box, TRIAL_TIMES_PLACE, TRIAL_TOLERANCE) for box in row[2])]
+             if TRIAL_TIMES.match(row[0]) and all(screen_rows.at(box, TRIAL_TIMES_PLACE, TRIAL_TOLERANCE) for box in row[2])]
     times_left = (int(times[0].group(1)), int(times[0].group(2))) if len(times) == 1 else None
     return Trial(cancel[1], found[TRIAL_COMMIT][1], count, cost, times_line, area_energy(rows, TRIAL_ENERGY_AREA),
                  times_left)
@@ -388,12 +336,12 @@ def trial_partial(screen, recognize) -> bool:
         result = recognize(node)
         if result is None or actions._hit(result):
             return False
-    if _layer(recognize):
+    if reward_layer.layer_evidence(recognize):
         return False
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if not rows:
         return False
-    own = [row for row in rows if row[0] in TRIAL_ROWS and all(_at(box, TRIAL_ROWS[row[0]], TRIAL_TOLERANCE)
+    own = [row for row in rows if row[0] in TRIAL_ROWS and all(screen_rows.at(box, TRIAL_ROWS[row[0]], TRIAL_TOLERANCE)
                                                                for box in row[2])]
     if any((TRIAL_OTHER.search(row[0]) and not any(row is mine for mine in own)) or TRIAL_SHORT.search(row[0])
            for row in rows):
@@ -417,15 +365,15 @@ def committable(screen, recognize, page=BLESS):
     trial = trial_dialog(screen, recognize, page)
     if trial is None or trial.per is None or trial.energy is None:
         return None
-    if not close_marks_only_at(recognize, TRIAL_MODAL_CLOSE) or not regions_read(recognize, TRIAL_COMMIT):
+    if not close_marks_only_at(recognize, TRIAL_MODAL_CLOSE) or not screen_rows.regions_read(recognize, TRIAL_COMMIT):
         return None
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     # The shared forbidden words too, on the rows already read (Codex p8-spend-r3, 1: the full-frame FORBIDDEN read
     # may miss a word these regional reads found).
     if not rows or any(TRIAL_OFFER.search(row[0]) or re.search(pages.FORBIDDEN_WORDS, row[0]) for row in rows):
         return None
     own = [row for row in rows if row[0] in (TRIAL_LINE, TRIAL_COMMIT)
-           or (TRIAL_COST.match(row[0]) and all(_at(box, TRIAL_COST_PLACE, TRIAL_TOLERANCE) for box in row[2]))]
+           or (TRIAL_COST.match(row[0]) and all(screen_rows.at(box, TRIAL_COST_PLACE, TRIAL_TOLERANCE) for box in row[2]))]
     x, y, w, h = TRIAL_PANEL
     for row in rows:
         if REALM_DANGER.search(row[0]) and not any(row is mine for mine in own) and any(
@@ -443,19 +391,8 @@ def close_marks_only_at(recognize, place) -> bool:
     if not actions._hit(close):
         return True
     boxes = [list(getattr(row, "box", None) or []) for row in pages._rows(close) if row is not None]
-    return place is not None and bool(boxes) and all(len(box) == 4 and _at(box, place, TRIAL_MODAL_SLACK)
+    return place is not None and bool(boxes) and all(len(box) == 4 and screen_rows.at(box, place, TRIAL_MODAL_SLACK)
                                                      for box in boxes)
-
-
-def regions_read(recognize, text) -> bool:
-    """Each region frame_rows reads (ROW_RECTS) ran and read ``text`` (the button about to be tapped, which lies in
-    both): a region whose OCR came back empty cannot hide an offer word from the commit's scan (Codex p8-spend-r2,
-    2: a failed inference may return zero rows)."""
-    for rect in ROW_RECTS:
-        result = recognize(actions.EXPOSED_TEXT, {"roi": list(rect)})
-        if result is None or not any(found == text for found, _box in actions._blocks(result)):
-            return False
-    return True
 
 
 @dataclass
@@ -475,7 +412,7 @@ def overflow_dialog(screen, recognize):
     modal's title and the shared forbidden words each checked and not read; no reward layer; the shared ✕ template
     matched only at OVERFLOW_CLOSE (or not at all); each region of frame_rows read 取消; then the rows as described at
     OVERFLOW_ROWS. A check that could not run refuses."""
-    from android import dig, touch_point
+    from android import touch_point
     if screen is None or screen.kind != "unknown" or screen.reason != actions.CONFIRM_LIKE:
         return None
     if actions.duplicate_login(recognize) is not False:
@@ -487,16 +424,16 @@ def overflow_dialog(screen, recognize):
         result = recognize(node)
         if result is None or actions._hit(result):
             return None
-    if dig.layer_evidence(recognize) or not close_marks_only_at(recognize, OVERFLOW_CLOSE) \
-            or not regions_read(recognize, OVERFLOW_CANCEL):
+    if reward_layer.layer_evidence(recognize) or not close_marks_only_at(recognize, OVERFLOW_CLOSE) \
+            or not screen_rows.regions_read(recognize, OVERFLOW_CANCEL):
         return None
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if not rows:
         return None
     found = []
     for pattern, place in OVERFLOW_ROWS:
         same = [row for row in rows if _matches(pattern, row[0])]
-        if len(same) != 1 or not all(_at(box, place, OVERFLOW_TOLERANCE) for box in same[0][2]):
+        if len(same) != 1 or not all(screen_rows.at(box, place, OVERFLOW_TOLERANCE) for box in same[0][2]):
             return None
         found.append(same[0])
     _title, capacity, question, cancel, confirm = found
@@ -512,11 +449,11 @@ def overflow_dialog(screen, recognize):
         if REALM_DANGER.search(row[0]) and row is not question and row is not confirm and any(
                 x <= bx + bw / 2 < x + w and y <= by + bh / 2 < y + h for bx, by, bw, bh in row[2]):
             return None
-    if any(in_uid_corner(box) for box in cancel[2]):
+    if any(screen_rows.in_uid_corner(box) for box in cancel[2]):
         return None
     point = touch_point(cancel[1])
     for box in confirm[2]:
-        if abs(point[1] - touch_point(box)[1]) >= TRIAL_ROW_DY or _distance(point, box) < TRIAL_CLEAR:
+        if abs(point[1] - touch_point(box)[1]) >= TRIAL_ROW_DY or screen_rows.distance(point, box) < TRIAL_CLEAR:
             return None
     numbers = OVERFLOW_CAPACITY.match(capacity[0])
     return Overflow(cancel[1], (int(numbers.group(1)), int(numbers.group(2))))
@@ -527,7 +464,7 @@ def overflow_guard(screen, recognize) -> str | None:
     pages.FORBIDDEN_MARGIN of 取消 (every box it was read at). A check that could not run refuses."""
     if overflow_dialog(screen, recognize) is None:
         return "检查不了要点的地方附近有没有危险按钮"
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     own = next(row for row in rows if row[0] == OVERFLOW_CANCEL)
     for box in own[2]:
         word = pages._forbidden_near(recognize, box) or danger_near(rows, box, [own])
@@ -551,10 +488,10 @@ def cancel_guard(screen, recognize) -> str | None:
 def _dialog_guard(screen, recognize, label, page=BLESS):
     if trial_dialog(screen, recognize, page) is None:
         return "检查不了要点的地方附近有没有危险按钮"
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     own = next(row for row in rows if row[0] == label)
     costs = [row for row in rows if TRIAL_COST.match(row[0])]
-    skip = [own] + ([costs[0]] if len(costs) == 1 and all(_at(box, TRIAL_COST_PLACE, TRIAL_TOLERANCE)
+    skip = [own] + ([costs[0]] if len(costs) == 1 and all(screen_rows.at(box, TRIAL_COST_PLACE, TRIAL_TOLERANCE)
                                                           for box in costs[0][2]) else [])
     for box in own[2]:
         word = pages._forbidden_near(recognize, box) or danger_near(rows, box, skip)
@@ -569,9 +506,9 @@ def max_guard(screen, recognize) -> str | None:
     if trial_dialog(screen, recognize) is None:
         return "检查不了要点的地方附近有没有危险按钮"
     found = recognize(TRIAL_MAX)
-    if not actions._hit(found) or not _at(actions._box(found), MAX_BOX, MAX_SLACK):
+    if not actions._hit(found) or not screen_rows.at(actions._box(found), MAX_BOX, MAX_SLACK):
         return "数量控件不在原处"
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     box = [MAX_POINT[0], MAX_POINT[1], 1, 1]
     return pages._forbidden_near(recognize, box) or danger_near(rows, box)
 
@@ -583,32 +520,9 @@ def _bless_page(screen, frame, recognize, level) -> bool:
     return level_shown(screen, frame, recognize, level)
 
 
-def _layer(recognize) -> bool:
-    """The 「恭喜获得」 layer's texts read on the frame (dig.layer_evidence; a check that could not run counts)."""
-    from android import dig
-    return dig.layer_evidence(recognize)
-
-
 def _hard_selected(recognize) -> bool:
     """The 困难 tab lit as the selected one (BLESS_HARD_SELECTED)."""
     return actions._hit(recognize(BLESS_HARD_SELECTED))
-
-
-def _titled(title):
-    return lambda screen, frame, recognize: pages.is_exactly(screen, title)
-
-
-def _label_unsettled(page):
-    """``unsettled(screen, frame, recognize)`` for a label tap on ``page`` (pages.until_settled): a refusing tap frame
-    that is that page (title exactly so) with no reward layer and no dialog button row (取消, 确认, 确定) read, i.e. the
-    label, the level heading or the rows not read on that frame (OCR flicker beside a particle): read again. A guard
-    refusal, another page or a dialog still stop at once."""
-    def unsettled(screen, frame, recognize):
-        if not pages.is_exactly(screen, page) or _layer(recognize):
-            return False
-        rows = frame_rows(recognize)
-        return rows is not None and not any(DIALOG_BUTTON.match(row[0]) for row in rows)
-    return unsettled
 
 
 def selected_level(screen, recognize):
@@ -621,7 +535,7 @@ def selected_level(screen, recognize):
     if actions._hit(recognize(BLESS_LEVEL)):
         return LEVEL
     x, y, w, h = LEVEL_PLACE
-    for text, box, _every in frame_rows(recognize) or []:
+    for text, box, _every in screen_rows.frame_rows(recognize) or []:
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
         if x <= cx <= x + w and y <= cy <= y + h and LEVEL_NAME not in text and actions._cjk(text) >= 2:
             return "other"
@@ -694,7 +608,7 @@ def list_entries(recognize):
     centred within LINE_SLACK of a line's first row joins it), each line read as its widest row; a line whose text
     (level_key) ends with 「炼」 is an entry (every level is 「…试炼」; a fragment alone still makes the line an entry,
     with no valid name). None when the rows could not be read."""
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if rows is None:
         return None
     x, y, w, h = LIST_AREA
@@ -747,16 +661,16 @@ def strip_clear(frame, y) -> bool:
 def strip_text_clear(recognize, y) -> bool:
     """No row read on the frame within STRIP_TEXT of the swipe's start (STRIP_X, ``y``); a read that cannot run
     refuses."""
-    rows = frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     return rows is not None and not any(
-        _distance((STRIP_X, y), box) <= STRIP_TEXT for _text, _box, every in rows for box in every)
+        screen_rows.distance((STRIP_X, y), box) <= STRIP_TEXT for _text, _box, every in rows for box in every)
 
 
 def heading_key(recognize):
     """The right panel's level heading (the one row centred in LEVEL_PLACE with at least two CJK characters) as a
     level_key, or None (no such row, or more than one)."""
     x, y, w, h = LEVEL_PLACE
-    found = [text for text, box, _every in frame_rows(recognize) or []
+    found = [text for text, box, _every in screen_rows.frame_rows(recognize) or []
              if x <= box[0] + box[2] / 2 <= x + w and y <= _cy(box) <= y + h and actions._cjk(text) >= 2]
     return level_key(found[0]) if len(found) == 1 else None
 
@@ -782,15 +696,10 @@ def level_on_frame(frame, recognize, level) -> bool:
         and looks_selected(frame, last.box)
 
 
-def _no_dialog_rows(recognize) -> bool:
-    rows = frame_rows(recognize)
-    return rows is not None and not any(DIALOG_BUTTON.match(row[0]) for row in rows)
-
-
 def _list_read(screen, _frame, recognize):
     """The level list (list_entries) on the 祝福闪光幻境 page with no reward layer and no dialog button, when it holds
     any entry; else None."""
-    if not pages.is_exactly(screen, BLESS) or _layer(recognize) or not _no_dialog_rows(recognize):
+    if not pages.is_exactly(screen, BLESS) or reward_layer.layer_evidence(recognize) or not screen_rows.no_dialog_rows(recognize):
         return None
     return list_entries(recognize) or None
 
@@ -801,7 +710,7 @@ def swipe_list(rt, start, before) -> bool:
     (strip_clear, strip_text_clear) and the list as read before (``before``, same_list). A refusing frame of the page in
     that state otherwise (OCR flicker) is decided again within OPEN_WAIT (pages.until_settled); anything else stops."""
     def accept(frame, recognize):
-        return not _layer(recognize) and _no_dialog_rows(recognize) and strip_clear(frame, start) \
+        return not reward_layer.layer_evidence(recognize) and screen_rows.no_dialog_rows(recognize) and strip_clear(frame, start) \
             and strip_text_clear(recognize, start) and same_list(list_entries(recognize), before)
 
     def attempt():
@@ -858,10 +767,10 @@ def entry_guard(level):
     """tap_on_page's ``accept`` for the last entry: no reward layer, no dialog button, and no REALM_DANGER row within
     pages.FORBIDDEN_MARGIN of the entry's name but the rows of its own line (GuardRefusal with the frame)."""
     def accept(frame, recognize):
-        if _layer(recognize):
+        if reward_layer.layer_evidence(recognize):
             return False
-        rows = frame_rows(recognize)
-        if not rows or any(DIALOG_BUTTON.match(row[0]) for row in rows):
+        rows = screen_rows.frame_rows(recognize)
+        if not rows or any(screen_rows.DIALOG_BUTTON.match(row[0]) for row in rows):
             return False
         entries = list_entries(recognize)
         if not entries or entries[-1].key != level.key:
@@ -897,7 +806,7 @@ def select_last(rt):
             aim=entry_aim(level)), lambda s, f, r: _list_read(s, f, r) is not None, OPEN_WAIT) or rt.stopped:
         return None
     if wait(rt, f"点了关卡「{level.name}」", lambda s, f, r: level_shown(s, f, r, level),
-            lambda s, f, r: pages.is_exactly(s, BLESS) and not _layer(r)) is None or rt.stopped:
+            lambda s, f, r: pages.is_exactly(s, BLESS) and not reward_layer.layer_evidence(r)) is None or rt.stopped:
         return None
     return level
 
@@ -943,7 +852,7 @@ def wait_dialog(rt, page=BLESS):
         if rt._frame_still_valid(frame):
             if trial_dialog(screen, recognize, page) is not None:
                 return frame
-            rows = frame_rows(recognize) or []
+            rows = screen_rows.frame_rows(recognize) or []
             drawing = screen.kind == "unknown" and any(row[0] == TRIAL_TITLE for row in rows)
             if not (pages.is_exactly(screen, page) or pages.nothing_recognised(screen, recognize) or drawing
                     or pages.fading(screen, recognize) or trial_partial(screen, recognize)):
@@ -1000,7 +909,7 @@ def tap_cancel(rt, level, page=BLESS, shown=None) -> bool:
         return False
     return wait(rt, "点了「取消」", shown,
                 lambda s, f, r: trial_dialog(s, r, page) is not None or trial_partial(s, r)
-                or (pages.is_exactly(s, page) and not _layer(r))) is not None
+                or (pages.is_exactly(s, page) and not reward_layer.layer_evidence(r))) is not None
 
 
 def tap_max(rt, told) -> bool:
@@ -1099,7 +1008,7 @@ def open_dialog(rt, choice=LEVEL_FUMING):
     cap))`` when the energy is below MIN_ENERGY (nothing tapped past the calendar); None when the run stopped."""
     if not pages.tap_shortcut(rt, "calendar") or rt.stopped:
         return None
-    if wait(rt, "打开奇想日历", _titled(CALENDAR), lambda s, f, r: s is not None and s.kind == "hud") is None:
+    if wait(rt, "打开奇想日历", screen_rows.titled(CALENDAR), lambda s, f, r: s is not None and s.kind == "hud") is None:
         return None
     read = settled(rt, "奇想日历上的活跃能量",
                    lambda s, f, r: node_energy(r, CALENDAR_ENERGY) if pages.is_exactly(s, CALENDAR) else None)
@@ -1113,10 +1022,10 @@ def open_dialog(rt, choice=LEVEL_FUMING):
     # both tap frames still need everything (label_guard). A guard refusal, a dialog or another screen stop at once.
     for page, node, then in ((CALENDAR, CALENDAR_CARD, HUB), (HUB, HUB_BLESS, BLESS)):
         if not pages.until_settled(rt, lambda page=page, node=node: pages.tap_on_page(
-                rt, page, node, accept=label_guard(node), retry=False, exact=True), _label_unsettled(page),
+                rt, page, node, accept=label_guard(node), retry=False, exact=True), screen_rows.label_unsettled(page),
                 OPEN_WAIT) or rt.stopped:
             return None
-        if wait(rt, f"打开{then}", _titled(then), _titled(page)) is None:
+        if wait(rt, f"打开{then}", screen_rows.titled(then), screen_rows.titled(page)) is None:
             return None
     # The heading not read on a frame is not settled yet (None); another level read on two frames stops, and so does a
     # heading that never reads within OPEN_WAIT (with the same text).
@@ -1135,7 +1044,7 @@ def open_dialog(rt, choice=LEVEL_FUMING):
         if settled(rt, f"关卡「{level.name}」", lambda s, f, r: True if level_shown(s, f, r, level) else None,
                    timeout=f"祝福闪光幻境上没有稳定地看到关卡「{level.name}」选中，没有点") is None or rt.stopped:
             return None
-    bless = _label_unsettled(BLESS)
+    bless = screen_rows.label_unsettled(BLESS)
     for node in (BLESS_HARD, BLESS_QUICK):
         # 快速挑战 is decided again only while 困难 shows selected: a frame with 困难 not lit is no flicker (risk 314).
         unsettled = bless if node == BLESS_HARD else lambda s, f, r: bless(s, f, r) and _hard_selected(r)
@@ -1149,7 +1058,7 @@ def open_dialog(rt, choice=LEVEL_FUMING):
         # its frame.
         if node == BLESS_HARD:
             if wait(rt, "点了「困难」", lambda s, f, r: _bless_page(s, f, r, level) and _hard_selected(r),
-                    lambda s, f, r: pages.is_exactly(s, BLESS) and not _layer(r)) is None:
+                    lambda s, f, r: pages.is_exactly(s, BLESS) and not reward_layer.layer_evidence(r)) is None:
                 return None
             # 快速挑战 offered for this level on 困难 (read the same on two frames): else no other level is tried.
             offered = settled(rt, "「快速挑战」", lambda s, f, r: actions._hit(r(BLESS_QUICK))
@@ -1195,7 +1104,7 @@ def keep_after(rt) -> int:
 
 def page_energy(recognize):
     """The page's own energy (PAGE_ENERGY_AREA) as ``(energy, cap)``, or None (not read exactly once there)."""
-    return area_energy(frame_rows(recognize) or [], PAGE_ENERGY_AREA)
+    return area_energy(screen_rows.frame_rows(recognize) or [], PAGE_ENERGY_AREA)
 
 
 def area_energy(rows, area):
@@ -1209,7 +1118,7 @@ def area_energy(rows, area):
 
 def _overflow_drawing(screen, recognize) -> bool:
     return screen is not None and screen.kind == "unknown" and any(
-        row[0] == OVERFLOW_TITLE for row in frame_rows(recognize) or [])
+        row[0] == OVERFLOW_TITLE for row in screen_rows.frame_rows(recognize) or [])
 
 
 def watch_after(rt, page=BLESS):
@@ -1233,7 +1142,7 @@ def watch_after(rt, page=BLESS):
             if time.monotonic() - start >= OPEN_WAIT or not (
                     trial_dialog(screen, recognize, page) is not None or trial_partial(screen, recognize)
                     or _overflow_drawing(screen, recognize)
-                    or (screen is not None and screen.kind == "unknown" and _layer(recognize))):
+                    or (screen is not None and screen.kind == "unknown" and reward_layer.layer_evidence(recognize))):
                 return None
         if not rt.pause(.3):
             return None
@@ -1254,7 +1163,7 @@ def close_layer(rt, told) -> bool:
         return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and told.valid(rt)
 
     def unsettled(screen, _frame, recognize):
-        return screen.kind == "unknown" and _layer(recognize) and told.valid(rt)
+        return screen.kind == "unknown" and reward_layer.layer_evidence(recognize) and told.valid(rt)
     return pages.until_settled(rt, lambda: pages.tap_on_layer(
         rt, "注入活跃能量之后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
         verify=lambda frame: not redeem.strip_open(frame) and mailbox.point_plain(frame)), unsettled, OPEN_WAIT)
@@ -1268,8 +1177,8 @@ def after_layer(rt, told, trial, times, level):
     if not close_layer(rt, told) or rt.stopped:
         return None
     if wait(rt, "关掉奖励层", lambda s, f, r: _bless_page(s, f, r, level),
-            lambda s, f, r: (s is not None and s.kind == "unknown" and _layer(r))
-            or (pages.is_exactly(s, BLESS) and not _layer(r))) is None or rt.stopped:
+            lambda s, f, r: (s is not None and s.kind == "unknown" and reward_layer.layer_evidence(r))
+            or (pages.is_exactly(s, BLESS) and not reward_layer.layer_evidence(r))) is None or rt.stopped:
         return None
     read = settled(rt, "祝福闪光幻境上的活跃能量", lambda s, f, r: page_energy(r) if _bless_page(s, f, r, level) else None)
     if read is None or rt.stopped:
@@ -1301,7 +1210,7 @@ def leave_overflow(rt, record, energy, found, level):
     shown = wait(rt, "点了溢出框的「取消」",
                  lambda s, f, r: trial_dialog(s, r) is not None or _bless_page(s, f, r, level),
                  lambda s, f, r: overflow_dialog(s, r) is not None or _overflow_drawing(s, r) or trial_partial(s, r)
-                 or (pages.is_exactly(s, BLESS) and not _layer(r)))
+                 or (pages.is_exactly(s, BLESS) and not reward_layer.layer_evidence(r)))
     if shown is None or rt.stopped:
         return None
     if trial_dialog(shown[0], shown[2]) is not None and (not tap_cancel(rt, level) or rt.stopped):

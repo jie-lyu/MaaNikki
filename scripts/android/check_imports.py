@@ -45,8 +45,8 @@ ENTRIES = frozenset({"__init__", "agent_main", "check_action", "dev_actions", "r
 LIBRARY = frozenset({
     "account", "actions", "claim_records", "crystal_markers", "device", "far_bar", "fast_frames", "gesture",
     "isolation", "messages", "minimap", "move", "name_only_note", "options", "pages", "paths", "pixels",
-    "redeem_source",
-    "route_resume", "runtime", "session", "shell_pipe", "steer", "target", "teleport", "walk_hud", "walk_routes",
+    "redeem_source", "reward_layer",
+    "route_resume", "screen_rows", "runtime", "session", "shell_pipe", "steer", "target", "teleport", "walk_hud", "walk_routes",
     "wish_rules",
 })
 

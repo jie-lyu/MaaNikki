@@ -21,7 +21,7 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 import numpy as np  # noqa: E402
 
-from android import account, actions, dig, pages  # noqa: E402
+from android import account, actions, dig, pages, reward_layer  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android_test_support.overlay import overlay_task  # noqa: E402
 
@@ -117,9 +117,9 @@ class Game:
         if node == actions.MODAL_CLOSE:
             return result([row("", CLOSE)]) if where == "popup" else MISS
         layer = where == "layer" or state["layer"]
-        if node == dig.LAYER_TITLE:
+        if node == reward_layer.LAYER_TITLE:
             return result([row("恭喜获得", [560, 170, 160, 40])]) if layer else MISS
-        if node == dig.LAYER_HINT:
+        if node == reward_layer.LAYER_HINT:
             return result([row("点击空白区域继续", [540, 640, 200, 30])]) if layer else MISS
         if node in (actions.HUD_DUCK, actions.DUCK_EXPOSED, actions.HUD_DUCK_LIT):  # the duck, exposed (risk 158)
             return result([row("", DUCK)]) if where == "hud" else MISS
@@ -942,7 +942,7 @@ class ChoiceGame(Game):
         if where == "choice":
             if node == actions.EXPOSED_TEXT and self.override != {"roi": dig.CHOICE_READ,
                                                                  "expected": dig.CHOICE_WORDING}:
-                # the whole frame's rows (realm.frame_rows, the 再次挖掘 tap's positive check): by the region asked
+                # the whole frame's rows (screen_rows.frame_rows, the 再次挖掘 tap's positive check): by the region asked
                 roi = (self.override or {}).get("roi", [0, 0, 1280, 720])
                 return result([row(*item) for item in self.choice_rows + self.choice_words
                                if roi[0] <= item[1][0] < roi[0] + roi[2] and roi[1] <= item[1][1] < roi[1] + roi[3]])
@@ -956,7 +956,7 @@ class ChoiceGame(Game):
                 return result([row(*item) for item in self.choice_rows if "挖掘产出" not in item[0]])
             if node == dig.DIG_WORDS:
                 return result([row(*item) for item in self.choice_rows + self.choice_words])
-            if node in (dig.LAYER_TITLE, dig.LAYER_HINT, dig.HARVEST_ALL, dig.COUNTDOWN):
+            if node in (reward_layer.LAYER_TITLE, reward_layer.LAYER_HINT, dig.HARVEST_ALL, dig.COUNTDOWN):
                 return MISS
         return super().recognize(where, state, node)
 
@@ -1954,7 +1954,7 @@ class SettleTests(unittest.TestCase):
     def test_the_layer_not_read_whole_on_tap_frames_is_read_again_before_its_dismiss(self):
         game = ChoiceGame()
         layer = game.snapshot("layer")
-        part = masked(layer, dig.LAYER_HINT)
+        part = masked(layer, reward_layer.LAYER_HINT)
         # settle_dig's frame (the layer), a deciding frame not whole, a confirming one not whole, then two whole
         game.screens = {4: [layer, part, layer, part, layer, layer]}
         outcome, rt = play_fitted(game)

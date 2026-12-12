@@ -59,7 +59,7 @@ import time
 
 import cv2
 
-from android import actions, claim_records, pages
+from android import actions, claim_records, pages, reward_layer, screen_rows
 from android.claim_records import RecordError
 
 MENU, DIG = "美鸭梨", "美鸭梨挖掘"
@@ -71,8 +71,6 @@ HARVEST_LIKE = "MaaNikki_Android_DigHarvestLike"
 COUNTDOWN = "MaaNikki_Android_DigCountdown"
 HARVEST_ALL = "MaaNikki_Android_DigHarvestAll"  # the name scripts/android/probe.py's survey target reads it by
 NODES = (MENU_DIG, QUEUE_HEADER, QUEUE_COUNT, DIG_WORDS, HARVEST_LIKE, COUNTDOWN, HARVEST_ALL)
-# The shared 「恭喜获得」 layer's texts (android_monthly.json): positive evidence that a frame is no mere transition.
-LAYER_TITLE, LAYER_HINT = "MaaNikki_Android_RewardLayerTitle", "MaaNikki_Android_RewardLayerHint"
 
 COUNT_TEXT = re.compile(r"^[(（]?\s*(\d+)\s*[/／]\s*(\d+)\s*[)）]?$")
 # The queue slots (centres on the saved frame) and how much of a SLOT_HALF*2 square around each may be bright for the
@@ -145,7 +143,7 @@ def guarded(node, check=None):
     ``check(frame, recognize)``."""
     def accept(frame, recognize):
         result = recognize(node)
-        if not actions._hit(result) or layer_evidence(recognize) or harvest_choice(recognize):
+        if not actions._hit(result) or reward_layer.layer_evidence(recognize) or harvest_choice(recognize):
             return False
         word = dig_word_near(recognize, actions._box(result))
         if word:  # the label read goes to the diagnostic only (pages.diagnostic_reason)
@@ -442,20 +440,6 @@ def stopped(rt) -> bool:
     return rt.stopped or android_user_stop()
 
 
-def _any(recognize, nodes) -> bool:
-    for node in nodes:
-        result = recognize(node)
-        if result is None or actions._hit(result):
-            return True
-    return False
-
-
-def layer_evidence(recognize) -> bool:
-    """The 「恭喜获得」 layer's title or hint read on the frame (a check that could not run counts): over a page that
-    still reads, too. No page is accepted and no tap sent on such a frame."""
-    return _any(recognize, (LAYER_TITLE, LAYER_HINT))
-
-
 HARVEST_CHOICE = ("确认收获", "再次挖掘")  # the choice after 一键收获 (tap_choice taps either, see CHOICE_FITTED)
 
 
@@ -475,7 +459,7 @@ def evidence(recognize, *, caption=False) -> bool:
     its own row (own_row), is no evidence. A check that could not run counts as evidence. Without ``caption`` (the second
     read, the way back) the caption counts: an unsettled frame between two digging reads that shows it contradicts
     them."""
-    if layer_evidence(recognize):
+    if reward_layer.layer_evidence(recognize):
         return True
     harvest, buttons = recognize(HARVEST_LIKE), recognize(HARVEST_ALL)
     if harvest is None or buttons is None:
@@ -506,7 +490,7 @@ def wait_until(rt, what, done, source=lambda s, f, r: False, transitional=lambda
         if frame is None:
             return None
         if rt._frame_still_valid(frame):
-            if layer_evidence(recognize):  # neither the screen expected nor one being left, whatever reads beneath
+            if reward_layer.layer_evidence(recognize):  # neither the screen expected nor one being left, whatever reads beneath
                 raise Stop(f"{what}时出现了奖励层", [frame])
             if harvest_choice(recognize):  # what may follow a harvest tap: never waited through
                 raise Stop(f"{what}时出现了「确认收获」或「再次挖掘」", [frame])
@@ -553,7 +537,7 @@ def tap_duck(rt) -> bool:
     that frame, no second attempt), with this task's words checked around the whole duck on both frames too and no
     reward layer and no harvest choice read on either (layer_evidence, harvest_choice; LayerMismatch with that frame)."""
     return pages.tap_duck(rt, words=dig_word_near, check=lambda _screen, recognize: not (
-        layer_evidence(recognize) or harvest_choice(recognize)))
+        reward_layer.layer_evidence(recognize) or harvest_choice(recognize)))
 
 
 # Where a known page's back arrow may lead: the dig page back to the menu (or straight to the HUD), the menu to the HUD.
@@ -595,7 +579,7 @@ def to_hud(rt, what, *, any_page=False, watch=None) -> bool:
             if not rt._frame_still_valid(frame):
                 rt.pause(.4)
                 continue
-        if layer_evidence(recognize):  # a reward layer over the HUD or a page: neither is reached nor tapped
+        if reward_layer.layer_evidence(recognize):  # a reward layer over the HUD or a page: neither is reached nor tapped
             raise Stop(f"{what}时出现了奖励层", [frame])
         if harvest_choice(recognize):  # what may follow a harvest tap: no back arrow under it, no HUD reached
             raise Stop(f"{what}时出现了「确认收获」或「再次挖掘」", [frame])
@@ -617,7 +601,7 @@ def to_hud(rt, what, *, any_page=False, watch=None) -> bool:
         def unsettled(s, f, r, t=title, dig=known == DIG):
             # A tap frame of the same page (whole title) with no reward layer or harvest choice on it whose back
             # arrow, or (the dig page) queue header and counter, is not read yet: read again, never tapped on.
-            return pages.is_exactly(s, t) and not layer_evidence(r) and not harvest_choice(r) \
+            return pages.is_exactly(s, t) and not reward_layer.layer_evidence(r) and not harvest_choice(r) \
                 and not (dig and dig_ready(f, r))
         if not pages.until_settled(rt, lambda t=title, p=place, k=known: pages.tap_on_page(
                 rt, t, actions.BACK_ARROW, retry=False, exact=True, place=p,
@@ -652,7 +636,7 @@ def _entry_unsettled(screen, frame, recognize) -> bool:
     """A tap frame of the menu entry that is the menu (title exactly 美鸭梨) with no reward layer and no harvest choice
     on it and the entry 「美鸭梨挖掘」 not read (OCR flicker beside a particle): not settled yet, read again. Page 2 of
     the menu reads like this too: it stops when the wait runs out, nothing sent."""
-    return pages.is_exactly(screen, MENU) and not layer_evidence(recognize) and not harvest_choice(recognize) \
+    return pages.is_exactly(screen, MENU) and not reward_layer.layer_evidence(recognize) and not harvest_choice(recognize) \
         and not actions._hit(recognize(MENU_DIG))
 
 
@@ -837,7 +821,7 @@ def harvest_ready(rt, binding, expected=None):
     reward layer read, the queue reading HARVEST by its whole evidence (classify: header, n of 4, the caption once in
     its place, nothing else harvest-like, no countdown) and the account told at the start still holding."""
     def accept(screen, recognize):
-        if not dig_page(screen) or layer_evidence(recognize) or not binding.valid(rt):
+        if not dig_page(screen) or reward_layer.layer_evidence(recognize) or not binding.valid(rt):
             return False
         queue = read_queue(recognize)
         if queue is None or classify(*queue, ())[0] != HARVEST:
@@ -900,7 +884,7 @@ def harvest_unsettled(rt, binding):
     not read once): not settled yet. A queue read EMPTY or RUNNING (or HARVEST and refused for another reason) is no
     flicker: it stops."""
     def unsettled(screen, frame, recognize):
-        if not dig_page(screen) or not binding.valid(rt) or layer_evidence(recognize) or harvest_choice(recognize) \
+        if not dig_page(screen) or not binding.valid(rt) or reward_layer.layer_evidence(recognize) or harvest_choice(recognize) \
                 or counter_conflict(recognize):
             return False
         timers = recognize(COUNTDOWN)
@@ -989,7 +973,7 @@ def choice_buttons(screen, recognize):
     from android import actions, touch_point
     if screen is None or not (screen.kind == "unknown" or pages.is_exactly(screen, DIG)):
         return None
-    if layer_evidence(recognize):
+    if reward_layer.layer_evidence(recognize):
         return None
     forbidden = recognize(pages.FORBIDDEN)
     if forbidden is None or actions._hit(forbidden):
@@ -1019,7 +1003,7 @@ def again_committable(screen, recognize) -> bool:
     orchestrator 12-10): read_screen's exact actions.UNRECOGNISED reason (every check ran: no duplicate-login screen,
     no quit dialog or its 取消, no close mark, no duck or back arrow; the choice's four saved frames of 12-05 read so),
     the 「重复登录提醒」 check run and negative, the shared ✕ template run and not matched, choice_buttons, and on the whole
-    frame's rows (realm.frame_rows, read and not empty) no offer word (realm.TRIAL_OFFER: 补充, 恢复, 钻石, 水晶, 花露,
+    frame's rows (screen_rows.frame_rows, read and not empty) no offer word (realm.TRIAL_OFFER: 补充, 恢复, 钻石, 水晶, 花露,
     使用, 获取, 开通, 充值, 购买, 不足, 不够), no shared forbidden word (pages.FORBIDDEN_WORDS) and no REALM_DANGER row but 「确认收获」 at its place (the saved frames read
     only the title, the weight, the counts, the four 「20小时」 and the two buttons). A check that could not run: no."""
     from android import realm
@@ -1034,9 +1018,9 @@ def again_committable(screen, recognize) -> bool:
         if found is None or actions._hit(found):
             return False
     if not realm.close_marks_only_at(recognize, None) or choice_buttons(screen, recognize) is None \
-            or not realm.regions_read(recognize, DIG_AGAIN):
+            or not screen_rows.regions_read(recognize, DIG_AGAIN):
         return False
-    rows = realm.frame_rows(recognize)
+    rows = screen_rows.frame_rows(recognize)
     if not rows:
         return False
     for text, box, every in rows:
@@ -1080,7 +1064,7 @@ def choice_partial(screen, recognize) -> bool:
     UID row (CHOICE_WORDING in CHOICE_READ) at least one row, every one of them 「挖掘产出」, 「确认收获」 or 「再次挖掘」
     at its own place (choice_buttons' places). Any other such row (取消, 确定, a merged row, a row out of place) is
     another dialog: no. A check that could not run: no. Waited through, never tapped on."""
-    if screen is None or screen.kind != "unknown" or layer_evidence(recognize):
+    if screen is None or screen.kind != "unknown" or reward_layer.layer_evidence(recognize):
         return False
     forbidden = recognize(pages.FORBIDDEN)
     if forbidden is None or actions._hit(forbidden):
@@ -1108,7 +1092,7 @@ def wait_choice(rt):
         if rt._frame_still_valid(frame):
             if choice_buttons(screen, recognize) is not None:
                 return frame
-            if layer_evidence(recognize):
+            if reward_layer.layer_evidence(recognize):
                 raise Stop("点了「一键收获」之后直接出现了奖励层（手机上还没见过）", [frame])
             if not (dig_page(screen) or choice_partial(screen, recognize)
                     or pages.nothing_recognised(screen, recognize)):
@@ -1177,13 +1161,13 @@ def settle_dig(rt, what, *, layer_ok=False, seconds=AFTER_CHOICE_WAIT, slots=Fal
         if rt._frame_still_valid(frame):
             if layer_ok and mailbox.is_claim_layer(screen, recognize):
                 return "layer", frame
-            view = None if layer_evidence(recognize) or harvest_choice(recognize) \
+            view = None if reward_layer.layer_evidence(recognize) or harvest_choice(recognize) \
                 else read_view(screen, frame, recognize)
             if view is not None:
                 return inspect(rt, (view, frame), slots=slots)
             waited = choice_buttons(screen, recognize) is not None or choice_partial(screen, recognize) \
                 or pages.nothing_recognised(screen, recognize) or _unsettled_dig(screen, frame, recognize) \
-                or (not layer_ok and (mailbox.is_claim_layer(screen, recognize) or layer_evidence(recognize)))
+                or (not layer_ok and (mailbox.is_claim_layer(screen, recognize) or reward_layer.layer_evidence(recognize)))
             if not waited:
                 raise Stop(f"{what}之后出现了不该出现的画面（手机上还没见过）", [frame])
         rt.pause(.3)
@@ -1203,7 +1187,7 @@ def close_layer(rt, told) -> bool:
         return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and told.valid(rt)
 
     def unsettled(screen, _frame, recognize):
-        return screen.kind == "unknown" and layer_evidence(recognize) and not mailbox.is_claim_layer(screen, recognize) \
+        return screen.kind == "unknown" and reward_layer.layer_evidence(recognize) and not mailbox.is_claim_layer(screen, recognize) \
             and told.valid(rt)
     return pages.until_settled(rt, lambda: pages.tap_on_layer(
         rt, "挖掘收获后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,

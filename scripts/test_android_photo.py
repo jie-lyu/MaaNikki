@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import numpy as np  # noqa: E402
 
-from android import actions, claim_records, daily, dig, options, pages, photo  # noqa: E402
+from android import actions, claim_records, daily, options, pages, photo, reward_layer  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android.claim_records import RecordError  # noqa: E402
 
@@ -533,7 +533,7 @@ def preview_recognizer(*, labels=None, arrow=(37, 22, 40, 40), lit=True, missing
             return result(forbidden, [600, 300, 60, 30] if forbidden else None)
         if node in (actions.QUIT_TITLE, actions.QUIT_CANCEL, actions.MODAL_CLOSE):
             return result(node == dialog, [500, 300, 40, 40] if node == dialog else None)
-        if node in (dig.LAYER_TITLE, dig.LAYER_HINT):
+        if node in (reward_layer.LAYER_TITLE, reward_layer.LAYER_HINT):
             return result(layer, [560, 80, 160, 40] if layer else None)
         raise AssertionError(node)
     recognize.duplicate = duplicate
@@ -853,7 +853,7 @@ class AfterShutterTests(unittest.TestCase):
                 "the quit dialog": {"dialog": actions.QUIT_TITLE}, "its cancel": {"dialog": actions.QUIT_CANCEL},
                 "a modal": {"dialog": actions.MODAL_CLOSE},
                 "a dialog check failed": {"missing": {actions.QUIT_CANCEL}},
-                "a reward layer": {"layer": True}, "the layer check failed": {"missing": {dig.LAYER_HINT}},
+                "a reward layer": {"layer": True}, "the layer check failed": {"missing": {reward_layer.LAYER_HINT}},
                 "a forbidden word": {"forbidden": True}, "the forbidden read failed": {"missing": {pages.FORBIDDEN}},
             }
             for name, kwargs in cases.items():

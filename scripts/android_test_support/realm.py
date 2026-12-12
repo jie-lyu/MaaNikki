@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from android import account, actions, dig, options, pages, realm, redeem, touch_point
+from android import account, actions, options, pages, realm, redeem, reward_layer, touch_point
 from android.actions import Screen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -269,11 +269,11 @@ class Game:
                 else MISS
         if node == actions.QUIT_CANCEL:  # the dialog's 取消 sits where the quit dialog's would
             return result([row("取消", CANCEL)]) if where == "dialog" else MISS
-        if node in (dig.LAYER_TITLE, dig.LAYER_HINT) and where == "layer":  # the layer's title and hint, in place
-            wanted = "恭喜获得" if node == dig.LAYER_TITLE else "点击空白区域继续"
+        if node in (reward_layer.LAYER_TITLE, reward_layer.LAYER_HINT) and where == "layer":  # the layer's title and hint, in place
+            wanted = "恭喜获得" if node == reward_layer.LAYER_TITLE else "点击空白区域继续"
             return result([row(*r) for r in rows_of(where) if r[0] == wanted])
         if node in (actions.QUIT_TITLE, actions.MODAL_CLOSE, actions.REDEEM_TITLE, actions.DUPLICATE_LOGIN,
-                    pages.FORBIDDEN, dig.LAYER_TITLE, dig.LAYER_HINT):
+                    pages.FORBIDDEN, reward_layer.LAYER_TITLE, reward_layer.LAYER_HINT):
             rows = [r for r in rows_of(where) if node == pages.FORBIDDEN and re.search(pages.FORBIDDEN_WORDS, r[0])]
             return result([row(*r) for r in rows])
         if node in (actions.HUD_DUCK, actions.HUD_DUCK_LIT):

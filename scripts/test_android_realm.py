@@ -26,7 +26,7 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 import numpy as np  # noqa: E402
 
-from android import account, actions, dig, options, pages, realm, touch_point  # noqa: E402
+from android import account, actions, options, pages, realm, reward_layer, screen_rows, touch_point  # noqa: E402
 from android.actions import Screen  # noqa: E402
 from android_test_support.realm import (BACK, BLESS_CARD, CANCEL, CARD, COMMIT, END_LIST, HARD, HEADER_BGR,  # noqa: E402
                                        KEY, LAST_NAME, NODES, QUICK, ROW_BGR, SELECTED_BGR, Game, inside, result, row,
@@ -197,7 +197,7 @@ class ReportTests(unittest.TestCase):
                                      "extra": {"dialog": [("试炼奖励", [640, 163, 116, 35])]}},
                  "the quit title": {"hits": {actions.QUIT_TITLE: ("dialog",)}},
                  "a forbidden word": {"extra": {"dialog": [("充值", [1100, 650, 60, 30])]}},
-                 "a reward layer": {"hits": {dig.LAYER_TITLE: ("dialog",)}},
+                 "a reward layer": {"hits": {reward_layer.LAYER_TITLE: ("dialog",)}},
                  "a badge next to 取消": {"extra": {"dialog": [("2倍", [530, 455, 40, 26])]}},
                  "another page beneath": {"hits": {}, "page": True}}
         for name, kwargs in cases.items():
@@ -249,7 +249,7 @@ def layered(shown):
     """``shown`` with the 「恭喜获得」 layer's title read over it."""
     screen, frame, recognize = shown
     return screen, frame, lambda node, override=None: (result([row("恭喜获得", [560, 170, 160, 40])])
-                                                       if node == dig.LAYER_TITLE else recognize(node, override))
+                                                       if node == reward_layer.LAYER_TITLE else recognize(node, override))
 
 
 class SettleTests(unittest.TestCase):
@@ -449,7 +449,7 @@ class SettleTests(unittest.TestCase):
                 screen, _frame, recognize = Game(drop={"dialog": drop}).snapshot("dialog")
                 self.assertIs(realm.trial_partial(screen, recognize), expected)
         for name, kwargs in (("a forbidden word", {"extra": {"dialog": [("充值", [1100, 650, 60, 30])]}}),
-                             ("a reward layer", {"hits": {dig.LAYER_HINT: ("dialog",)}}),
+                             ("a reward layer", {"hits": {reward_layer.LAYER_HINT: ("dialog",)}}),
                              ("the redeem modal", {"hits": {actions.REDEEM_TITLE: ("dialog",)}})):
             with self.subTest(name):
                 screen, _frame, recognize = Game(**kwargs).snapshot("dialog")
@@ -648,9 +648,9 @@ class SpendTests(unittest.TestCase):
         cases = {"the dialog's ✕ and another": lambda node, roi: result([own, other]) if node == actions.MODAL_CLOSE
                  else None,
                  "the right region read empty": lambda node, roi: result([]) if node == actions.EXPOSED_TEXT
-                 and roi == list(realm.ROW_RECTS[1]) else None,
+                 and roi == list(screen_rows.ROW_RECTS[1]) else None,
                  "the top region read empty": lambda node, roi: result([]) if node == actions.EXPOSED_TEXT
-                 and roi == list(realm.ROW_RECTS[0]) else None}
+                 and roi == list(screen_rows.ROW_RECTS[0]) else None}
         for name, change in cases.items():
             with self.subTest(name):
                 game = Game()
@@ -744,7 +744,7 @@ class SpendTests(unittest.TestCase):
             "the quit dialog's title": dict(hits={actions.QUIT_TITLE: ["overflow"]}),
             "the duplicate-login screen": dict(hits={actions.DUPLICATE_LOGIN: ["overflow"]}),
             "another close mark": dict(hits={actions.MODAL_CLOSE: ["overflow"]}),
-            "a reward layer": dict(hits={dig.LAYER_TITLE: ["overflow"]}),
+            "a reward layer": dict(hits={reward_layer.LAYER_TITLE: ["overflow"]}),
             "the capacity line twice": dict(extra={"overflow": [("容量：1043/1000", [540, 600, 199, 29])]}),
         }
         for name, kwargs in cases.items():
@@ -764,7 +764,7 @@ class SpendTests(unittest.TestCase):
                                       if where == "overflow" and node == actions.PAGE_TITLE else None),
             "an empty region": ("recognize", lambda where, node, override: result([])
                                 if where == "overflow" and node == actions.EXPOSED_TEXT
-                                and (override or {}).get("roi") == list(realm.ROW_RECTS[1]) else None),
+                                and (override or {}).get("roi") == list(screen_rows.ROW_RECTS[1]) else None),
         }
         for name, (kind, change) in cases.items():
             with self.subTest(name):
