@@ -539,6 +539,13 @@ ACTS = {"C": ("拍照", "拍过", "没有拍", "拍一张"), "D": ("点赞", "�
 STRICT = frozenset({"M", "J"})
 
 
+def open_wishes(reading, code) -> list:
+    """The entries read as unfinished wishes that switch ``code`` fulfils (by CAPABILITIES): what ``wanted`` acts on
+    first, and what lets the photo be taken again after a press whose preview was not seen (photo.retake)."""
+    return [entry for entry in reading.entries if entry.card is not None and
+            capability(reading.mode, entry.card)[0] == code and entry.card.remaining != 0]
+
+
 def wanted(reading, code) -> tuple[bool, str]:
     """``(act, line)``: whether this task's switch ``code`` (C the photo, D the like; the caller has it on) acts on
     this run, by the wishes read on its page (orchestrator 12-10), and the report line saying why. An unfinished wish it
@@ -549,7 +556,7 @@ def wanted(reading, code) -> tuple[bool, str]:
     noun, done, skipped, acting = ACTS[code]
     fulfils = [entry for entry in reading.entries if entry.card is not None and
                capability(reading.mode, entry.card)[0] == code]
-    open_ = [entry for entry in fulfils if entry.card.remaining != 0]
+    open_ = open_wishes(reading, code)
     if open_:
         labels = "、".join(f"「{entry.card.rule.label}」" for entry in open_)
         return True, f"{name}：今天有需要{noun}的心愿（{labels}），开关开着，{acting}（今天{done}就跳过）。"

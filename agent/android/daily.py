@@ -1168,7 +1168,7 @@ def collect(rt, mode) -> bool:
     if photo_go or like_go or monster_go or jihua_go:
         if not back_home(rt, mode):
             return False
-        if photo_go and not optional_step(rt, mode, "拍照", lambda: photo_first(rt, mode, pending.binding), not_done):
+        if photo_go and not optional_step(rt, mode, "拍照", lambda: photo_first(rt, mode, pending.binding, reading), not_done):
             return False
         if like_go and not optional_step(rt, mode, "点赞", lambda: like_first(rt, mode, pending.binding), not_done):
             return False
@@ -1297,15 +1297,15 @@ def optional_step(rt, mode, name, step, not_done, attempts=STEP_BACK_ATTEMPTS, a
         return not rt.stopped
 
 
-def photo_first(rt, mode, binding) -> bool:
-    """With the task's photo switch on (options.DAILY_PHOTO, off by default): today's one photo (android.photo.take)
-    from the HUD before the page opens, so the score read afterwards shows what it did. False when the run stopped;
-    photo.Stop otherwise (after the shutter: the designed stop for now)."""
-    from android import options
+def photo_first(rt, mode, binding, reading=None) -> bool:
+    """The photo switch on (options.DAILY_PHOTO, off by default): today's photo (android.photo.take; a retake only with
+    the photo wish read open in ``reading``) from the HUD before the page opens. False: the run stopped; else photo.Stop."""
+    from android import options, wish_scan
     if not options.switch_on(rt, options.DAILY_PHOTO[mode]):
         return True
     rt.log(f"{NAMES[mode]}：拍照开关已开启，先拍今天的一张照片（存进相册，不删除）。")
-    return bool(photo.take(rt, data_root(), binding, sent_inputs)) and not rt.stopped
+    wish_open = reading is not None and bool(wish_scan.open_wishes(reading, "C"))
+    return bool(photo.take(rt, data_root(), binding, sent_inputs, wish_open)) and not rt.stopped
 
 
 def like_first(rt, mode, binding) -> bool:
