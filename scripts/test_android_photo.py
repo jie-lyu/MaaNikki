@@ -22,6 +22,8 @@ from android import actions, claim_records, daily, dig, options, pages, photo  #
 from android.actions import Screen  # noqa: E402
 from android.claim_records import RecordError  # noqa: E402
 
+NOW = datetime(2026, 12, 12, 6, 0, tzinfo=timezone.utc)  # 14:00 at UTC+8: the fake clock of the take tests
+TODAY = "2026-12-12T04:12:27+00:00"  # 12:12 at UTC+8, the same game day as NOW
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
 CAMERA = Screen("page", {"back": [37, 22, 40, 40]}, title=photo.TITLE)
 HUD = Screen("hud", {"duck": [24, 12, 66, 66]})
@@ -183,9 +185,10 @@ class TakeBase(unittest.TestCase):
         self.sent = 0
         self.taps = []
         self.ended = Mock()
-        patcher = patch.object(photo, "end_run", self.ended)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (patch.object(photo, "end_run", self.ended),
+                        patch("android.realm.now", return_value=NOW)):  # mid game day: no reset margin
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     @property
     def record_file(self):
@@ -231,7 +234,7 @@ class TakeBase(unittest.TestCase):
 
 
     def today(self):
-        """The fake clock: the record's entry is of the current game day."""
+        """The fake clock: the record's entry is of the current game day (NOW, set for every test in setUp)."""
         return patch.object(daily, "sent_on_earlier_day", return_value=False)
 
 
@@ -552,7 +555,7 @@ class RetakeTests(TakeBase):
     def test_a_press_observed_without_preview_is_taken_again_while_the_wish_has_progress_left(self):
         """Risk 722: pressed, the preview observed not seen (12-12: the picture froze), the wish read with progress
         left: a second press, recorded as such (a new entry: no marker until its own wait ends without it)."""
-        self.set_record("2026-12-12T04:12:27+00:00", preview=photo.NOT_SEEN)
+        self.set_record(TODAY, presses=1, preview=photo.NOT_SEEN)
         rt = self.rt()
         with self.today():
             self.assertTrue(self.take(rt, wish_open=True)[0])
@@ -562,17 +565,22 @@ class RetakeTests(TakeBase):
         self.assertTrue(any("今天第 2 次" in text for text in rt.logs), rt.logs)
 
     def test_no_retake_without_the_marker_the_wish_or_with_two_presses(self):
-        seen = {"preview": photo.NOT_SEEN}
+        """Review r2, 3: only exactly sent_at (aware, today's game day), presses (int 1) and the marker."""
+        seen = {"preview": photo.NOT_SEEN, "presses": 1}
         for name, sent_at, extra, wish_open, said in (
                 ("old form (no marker)", "2026-12-12T04:12:27+00:00", {}, True, "已经按过快门"),
                 ("another marker", "2026-12-12T04:12:27+00:00", {"preview": "seen"}, True, "已经按过快门"),
                 ("no progress left read", "2026-12-12T04:12:27+00:00", seen, False, "没有读到还有进度"),
                 ("two presses", "2026-12-12T04:12:27+00:00", {**seen, "presses": 2}, True, "已经按了 2 次快门"),
                 ("unreadable presses", "2026-12-12T04:12:27+00:00", {**seen, "presses": True}, True, "已经按了 2 次"),
-                ("unreadable press time", "broken", seen, True, "这次不再拍")):
+                ("unreadable press time", "broken", seen, True, "这次不再拍"),
+                ("no press count", TODAY, {**seen, "presses": None}, True, "这次不再拍"),
+                ("a confirmation beside", TODAY, {**seen, "confirmed": True}, True, "这次不再拍"),
+                ("a naive press time", "2026-12-12T12:12:27", seen, True, "这次不再拍"),
+                ("a later game day", "2026-12-13T04:12:27+00:00", seen, True, "这次不再拍")):
             with self.subTest(case=name):
                 self.taps.clear()
-                self.set_record(sent_at, **extra)
+                self.set_record(sent_at, **{k: v for k, v in extra.items() if v is not None})
                 rt = self.rt()
                 with self.today():
                     self.assertTrue(self.take(rt, wish_open=wish_open)[0])
@@ -583,17 +591,16 @@ class RetakeTests(TakeBase):
     def test_a_refused_retake_puts_the_first_press_back(self):
         """Risk 722: a retake proven unsent leaves the day's first press on record (never cleared), so the stop
         stays final."""
-        self.set_record("2026-12-12T04:12:27+00:00", preview=photo.NOT_SEEN)
+        self.set_record(TODAY, presses=1, preview=photo.NOT_SEEN)
         refusal = pages.FrameMismatch("x", CAMERA, "f", None)
         with self.today(), self.assertRaises(pages.FrameMismatch):
             self.take(self.rt(), tap=self.tap(refusal, sends=False), wish_open=True)
-        self.assertEqual(self.record(), {photo.KEY: {"sent_at": "2026-12-12T04:12:27+00:00",
-                                                     "preview": photo.NOT_SEEN}})
+        self.assertEqual(self.record(), {photo.KEY: {"sent_at": TODAY, "presses": 1, "preview": photo.NOT_SEEN}})
         self.ended.assert_not_called()
 
     def test_a_retake_stopping_on_the_way_to_the_camera_stays_final(self):
         """Review r1, 5: the day's earlier press is on record, so this is never StepNotDone."""
-        self.set_record("2026-12-12T04:12:27+00:00", preview=photo.NOT_SEEN)
+        self.set_record(TODAY, presses=1, preview=photo.NOT_SEEN)
         refusal = pages.FrameMismatch("x", HUD, "f", None)
         with self.today(), patch.object(pages, "wait_screen", side_effect=refusal), \
                 self.assertRaises(pages.FrameMismatch):
@@ -608,8 +615,13 @@ class RetakeTests(TakeBase):
         self.assertEqual(self.record()[photo.KEY], written)
         photo.Shot(record, written=written).not_seen()
         self.assertEqual(self.record()[photo.KEY], {**written, "preview": photo.NOT_SEEN})
-        with patch.object(photo.PhotoRecord, "not_seen", side_effect=RecordError("x")):
+        self.set_record(**written)
+        with patch.object(photo.PhotoRecord, "_change", side_effect=RecordError("x")):
             photo.Shot(record, written=written).not_seen()  # a failed write stays not retakable, silently
+        self.assertEqual(self.record()[photo.KEY], written)
+        with self.today():
+            self.assertTrue(self.take(self.rt(), wish_open=True)[0])
+        self.assertEqual(self.taps, [])
 
     def test_the_shot_keeps_the_last_two_accepted_tap_frames(self):
         shot = photo.Shot()
@@ -621,12 +633,25 @@ class RetakeTests(TakeBase):
         """Review r1, 1: a focus change or the game day's reset between the record and the press refuses the tap
         frame (pages.tap_on_page then raises: nothing sent)."""
         written = {"sent_at": "2026-12-12T04:12:27+00:00", "presses": 1}
-        for name, binding, earlier, expected in (("both hold", Binding(), False, True),
-                                                 ("the account void", Binding(valid=False), False, False),
-                                                 ("a new game day", Binding(), True, False)):
+        near = datetime(2026, 12, 11, 19, 55, tzinfo=timezone.utc)  # 03:55 at UTC+8: 5 minutes before the reset
+        for name, binding, earlier, now, expected in (("all hold", Binding(), False, NOW, True),
+                                                      ("the account void", Binding(valid=False), False, NOW, False),
+                                                      ("a new game day", Binding(), True, NOW, False),
+                                                      ("the reset near", Binding(), False, near, False)):
             with self.subTest(case=name), patch.object(photo, "accept", return_value=True), \
-                    patch.object(daily, "sent_on_earlier_day", return_value=earlier):
+                    patch.object(daily, "sent_on_earlier_day", return_value=earlier), \
+                    patch("android.realm.now", return_value=now):
                 self.assertIs(photo.Shot(None, self.rt(), binding, written).accept("f", None), expected)
+
+    def test_no_shutter_near_the_game_days_reset(self):
+        """Review r2, 2: within realm.SPEND_MARGIN before the reset nothing is opened or pressed."""
+        rt = self.rt()
+        with patch("android.realm.now", return_value=datetime(2026, 12, 11, 19, 55, tzinfo=timezone.utc)):
+            self.assertTrue(self.take(rt, wish_open=True)[0])
+        self.assertEqual(self.taps, [])
+        rt.key.assert_not_called()
+        self.assertIsNone(self.record())
+        self.assertTrue(any("重置不到 10 分钟" in text for text in rt.logs), rt.logs)
 
 
 class PreviewTests(unittest.TestCase):
@@ -755,6 +780,7 @@ class AfterShutterTests(unittest.TestCase):
                 if expected is photo.Stop:
                     self.assertIn("画面没有变化", str(caught.exception))
                     self.assertIn("最后 3 张", str(caught.exception))
+                    self.assertIn("按快门之后等照片预览超时", str(caught.exception))  # the wait's own reason kept
         self.assertEqual(photo.still_run([]), 0)
         still = frame()
         self.assertEqual(photo.still_run([still, still, None, still]), 1)  # a missing frame breaks the run
@@ -764,16 +790,26 @@ class AfterShutterTests(unittest.TestCase):
         menu[300, 1000] = 255  # inside the 美鸭梨 menu's UID panel: masked
         self.assertEqual(photo.still_run([still, menu, still]), 3)
 
-    def test_a_wait_running_out_on_a_harmless_frame_marks_the_press_not_seen(self):
-        """Risk 722: only a wait that ended on a frame it waits through (the camera page, a harmless frame) marks the
-        entry retakable; an unexpected screen does not."""
-        for name, screen, marked in (("the camera page", CAMERA, True), ("the HUD", HUD, False)):
+    def test_only_a_wait_that_saw_nothing_but_the_camera_page_marks_the_press_not_seen(self):
+        """Risk 722, review r2, 1: every frame judged after the press the camera page and the wait ran out on it;
+        an untitled frame on the way (a preview read partly, a harmless frame) or another last screen: no marker."""
+        for name, screens, marked in (("camera only", [CAMERA, MODE, CAMERA], True),
+                                      ("an untitled frame between", [CAMERA, UNTITLED, CAMERA], False),
+                                      ("an untitled last frame", [CAMERA, UNTITLED], False),
+                                      ("the HUD last", [CAMERA, HUD], False),
+                                      ("no frame judged", [], False)):
             with self.subTest(case=name):
                 rt = SimpleNamespace(stopped=False, log=lambda *a, **k: None)
                 shot = photo.Shot(Mock(), written={"presses": 1})
-                error = pages.FrameMismatch("按快门之后等照片预览超时", screen, frame(), lambda *a, **k: None)
-                with patch.object(pages, "wait_screen", side_effect=error), \
-                        patch.object(photo, "preview_pending", return_value=False), \
+                images = [frame(background=(90, 70, 61 + i)) for i in range(len(screens))]
+
+                def wait(rt_, what, done, waiting, seconds, screens=screens, images=images):
+                    for screen, image in zip(screens, images):
+                        done(screen, image, preview_recognizer(labels=[]))
+                    raise pages.FrameMismatch(f"{what}超时", screens[-1] if screens else CAMERA,
+                                              images[-1] if images else frame(), None)
+                with patch.object(pages, "wait_screen", side_effect=wait), \
+                        patch.object(actions, "duplicate_login", return_value=False), \
                         self.assertRaises(pages.FrameMismatch):
                     photo.after_shutter(rt, shot)
                 self.assertEqual(shot.record.not_seen.called, marked)
@@ -884,7 +920,7 @@ class SwitchTests(unittest.TestCase):
             SimpleNamespace(card=SimpleNamespace(remaining=value)) for value in (None, 0, 1, True)])
         with patch.object(wish_scan, "capability", return_value=("C", "")):
             self.assertEqual([e.card.remaining for e in wish_scan.open_wishes(reading, "C")], [None, 1, True])
-            self.assertEqual([e.card.remaining for e in wish_scan.open_wishes(reading, "C", known=True)], [1, True])
+            self.assertEqual([e.card.remaining for e in wish_scan.open_wishes(reading, "C", known=True)], [1])
             reading.entries = reading.entries[:2]
             self.assertEqual(wish_scan.open_wishes(reading, "C", known=True), [])
 

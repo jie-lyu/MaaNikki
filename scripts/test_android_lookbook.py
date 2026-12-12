@@ -242,8 +242,11 @@ class ViewTests(unittest.TestCase):
             self.assertEqual(self.view(found=rows(fragment))[0], lookbook.View(52, 131, lookbook.UNLIKED))
         merged = ("0", [458, 142, 16, 17], [[455, 143, 13, 15], [458, 142, 16, 17]])  # one box leaves the slot
         for name, found in (("a merged row partly outside", [*rows(), merged]),
-                            ("three digits in the slot", rows(("100", [458, 140, 36, 20])))):
-            with self.subTest(case=name):
+                            ("three digits in the slot", rows(("100", [458, 140, 36, 20]))),
+                            ("the glyph alone", rows(count=("0", [464, 143, 13, 15]))),
+                            ("three digits alone in the slot", rows(count=("100", [458, 140, 36, 20]))),
+                            ("a merged row alone", [*rows(count=None), merged])):
+            with self.subTest(case=name):  # review r2, 4: nothing in the slot is ever the count
                 self.assertTrue(self.view(found=found)[1].startswith("第一张卡的点赞数"))
         found = rows(*counts(131, 285, 404), ("1", [1146, 145, 15, 13]), ("0", [804, 143, 16, 16]), count=None)
         self.assertEqual([lookbook._counts(found, lookbook.COUNT_PLACE, card) for card in range(3)],

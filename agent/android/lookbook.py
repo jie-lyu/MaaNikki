@@ -17,11 +17,9 @@ Fitted on two frames (12-10), every card's thumb on them: 10 of 11 pass (one acr
 other place passes (best other shapes 0.74-0.77 with a darkening of 0.73-0.99 or a spread of 0.08-0.35); cards fading
 in (darkening 0.83-0.87) are refused; on 31 frames of other pages no place passes (four passed all but the parts).
 
-The liked look, ``thumb_red`` (seen once: the first like, 12-10 07:26, the probe's guarded tap): the thumb turns a
-solid salmon red (BGR ~105/101/239) and the card gets a cream selection frame, which lifts it a few px (the count row
-from y 139 to 127). The red is found as pixels of red hue, saturation >= RED_S and value >= RED_V in RED_REGION: the
-palm (18 x 22 px, 276 px, fill 0.70) and, left of it, the cuff bar (3 x 13 px, 37 px) as two components; the
-not-yet-liked thumbs and their photos on the four 12-10 frames have no such pixel in RED_REGION.
+The liked look, ``thumb_red`` (seen 12-10): a solid salmon red thumb (BGR ~105/101/239) and a cream selection frame
+lifting the card a few px (count row y 139 -> 127); found as red pixels (RED_*) in RED_REGION: the palm and, left of
+it, the cuff bar as two components (no such pixel near the not-yet-liked thumbs of the four 12-10 frames).
 
 The task step, ``like`` (星海拾光's switch options.XINGHAI_LIKE, off by default; the orchestrator's bounds of 12-10):
 HUD -> the duck -> 美鸭梨 -> 「星绘图册」 (MENU_LOOKBOOK) -> 星绘图册 as it opens, read the same on two frames
@@ -39,9 +37,8 @@ step there. ``row_refusal`` reads the top row left to right, each card by the sa
 THUMB_PLACE, the count in COUNT_PLACE, the red in RED_REGION and the picture in CARD_AREA, all moved right by
 CARD_SHIFT: the same grid on all 24 kept frames); the first card whose thumb is either look decides the frame, and
 only a card whose thumb is neither lets the next one be read. So a first card that passes decides exactly as before
-(its count then read once or the frame refused, as before), and a red thumb is never passed over. The view carries the
-card, so two frames settle only on the same card; the tap, its node (LIKE moved by CARD_SHIFT), the success check, the
-day's record and the card file all concern that card.
+(its count then read once or the frame refused), a red thumb is never passed over, and the view carries the card:
+the settling, the tap, its node, the success check, the record and the card file all concern that card.
 """
 from __future__ import annotations
 
@@ -319,11 +316,14 @@ def _inside(box, roi) -> bool:
 
 
 def numbers(rows, count_place=COUNT_PLACE, slot=LIKE_ROI) -> tuple[list[int], list[int]]:
-    """``(votes, counts)``: every 「剩余投票次数：N」 and every number row inside ``count_place`` but a row of 1-2 digits
-    read only wholly inside the thumb's ``slot`` (every box): the glyph (risk 719; counts start >= 26 px left of it)."""
+    """``(votes, counts)``: every 「剩余投票次数：N」 and the number rows inside ``count_place``. With a row starting left
+    of the thumb's ``slot`` (counts start >= 26 px left of it), rows of 1-2 digits read only inside the slot (every
+    box) are the glyph and left out (risk 719); with none, every row is given twice (never a count read once)."""
     votes = [VOTES.match(row[0]) for row in rows]
-    counts = [int(row[0]) for row in rows if re.fullmatch(r"\d{1,6}", row[0]) and _inside(list(row[1]), count_place)
-              and not (len(row[0]) <= 2 and all(_inside(list(box), slot) for box in row[2]))]
+    found = [row for row in rows if re.fullmatch(r"\d{1,6}", row[0]) and _inside(list(row[1]), count_place)]
+    glyph = [row for row in found if len(row[0]) <= 2 and all(_inside(list(box), slot) for box in row[2])]
+    placed = any(row not in glyph and row[1][0] < slot[0] for row in found)
+    counts = [int(row[0]) for row in found if not (placed and row in glyph)] * (1 if placed else 2)
     return [int(v.group(1)) for v in votes if v], counts
 
 

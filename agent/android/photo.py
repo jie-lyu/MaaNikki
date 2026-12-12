@@ -23,10 +23,11 @@ from an unseen screen) and nothing more sent.
 
 The photo is recorded per game account before the tap (RECORD_NAME, claim_records.PendingRecord): an entry of the
 current game day ``{"sent_at", "presses"}`` means today's shutter went out, and no press follows (risk 722). Only a
-preview wait observed to end without the preview (its last frame still a harmless one: the timeout, or a still
-picture) adds ``"preview": "not_seen"``; such an entry lets the task press again while the wish page reads the photo
-wish with progress left (wish_scan.open_wishes, known), at most MAX_PRESSES a day. A marker that cannot be written, an
-entry of the old form or a broken one never allows a retake. An entry of an earlier game day is cleared before
+preview wait during which every frame was the camera page itself and which ran out there adds ``"preview":
+"not_seen"``; such an entry (exactly those three keys, an aware press time of today's game day, one press) lets the
+task press again while the wish page reads the photo wish with progress left (wish_scan.open_wishes, known), at most
+MAX_PRESSES a day. A marker that cannot be written, an entry of the old form or a broken one never allows a retake.
+No shutter within realm.SPEND_MARGIN before the game day's reset (checked again on both tap frames). An entry of an earlier game day is cleared before
 today's photo. A record that cannot be written refuses the tap (RecordError); a press proven unsent puts the entry
 back as it was. Both tap frames also need the account told at the start and the entry's game day still current.
 
@@ -113,15 +114,20 @@ def presses(entry) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else MAX_PRESSES
 
 
-def retake(entry, wish_open) -> bool:
-    """Risk 722: whether today's ``entry`` lets the task press again: its preview observed not seen, a readable press
-    time, fewer than MAX_PRESSES presses, and the photo wish read with progress left (``wish_open``)."""
+def retake(entry, wish_open, now=None) -> bool:
+    """Risk 722: whether today's ``entry`` lets the task press again: exactly the keys sent_at, presses and preview,
+    its preview observed not seen, an aware press time of the game day of ``now``, an int count below MAX_PRESSES,
+    and the photo wish read with progress left (``wish_open``). Anything else: no."""
     from datetime import datetime
+    from account_state import game_day
     try:
-        datetime.fromisoformat(str(entry.get("sent_at")))
+        sent = datetime.fromisoformat(str(entry.get("sent_at")))
     except ValueError:
         return False
-    return bool(wish_open) and entry.get("preview") == NOT_SEEN and presses(entry) < MAX_PRESSES
+    count = entry.get("presses")
+    return bool(wish_open) and set(entry) == {"sent_at", "presses", "preview"} and entry["preview"] == NOT_SEEN \
+        and sent.tzinfo is not None and game_day(sent) == game_day(now) and type(count) is int \
+        and 1 <= count < MAX_PRESSES
 
 
 def still_run(frames) -> int:
@@ -156,13 +162,14 @@ class Shot:
     the account told at the start; ``written``: the entry written before the press, whose game day must be today)."""
 
     def __init__(self, record=None, rt=None, binding=None, written=None):
-        self.before, self.after = [], []
+        self.before, self.after, self.camera_only = [], [], True
         self.record, self.rt, self.binding, self.written = record, rt, binding, written
 
     def accept(self, frame, recognize) -> bool:
+        from android import realm
         from android.daily import sent_on_earlier_day
         ok = accept(frame, recognize) and (self.binding is None or self.binding.valid(self.rt)) \
-            and (self.written is None or not sent_on_earlier_day(self.written))
+            and (self.written is None or not sent_on_earlier_day(self.written)) and not realm.near_reset(realm.now())
         if ok:
             self.before = [*self.before[-1:], frame]
         return ok
@@ -297,9 +304,13 @@ def take(rt, root, binding, sent_inputs, wish_open=False) -> bool | None:
     Stop or a pages error otherwise. After the shutter any failure saves its frames, ends the run (end_run) and
     raises. ``sent_inputs()``: the process's input count (claim_records.sent_inputs); ``wish_open``: the photo wish
     read open on the wish page (retake)."""
+    from android import realm
+    if realm.near_reset(realm.now()):
+        rt.log("拍照：离游戏每天的重置不到 10 分钟，这次不按快门（记录按游戏日算）。")
+        return True
     record = PhotoRecord(root, binding)
     entry = today_entry(record, rt)
-    if entry is not None and not retake(entry, wish_open):
+    if entry is not None and not retake(entry, wish_open, realm.now()):
         rt.log(f"拍照：这个游戏账号今天（游戏日）{skip_reason(entry)}，这次不再拍。")
         return True
     count = 1 if entry is None else presses(entry) + 1
@@ -409,6 +420,7 @@ def after_shutter(rt, shot=None) -> bool:
 
     def seen(screen, frame, recognize):
         shot.after.append(frame)
+        shot.camera_only = shot.camera_only and pages.is_exactly(screen, TITLES)
         box, refusal = preview_back(screen, recognize)
         if box is not None:
             log_preview(rt, start, screen, None, False)
@@ -423,9 +435,8 @@ def after_shutter(rt, shot=None) -> bool:
         if pages.wait_screen(rt, "按快门之后等照片预览", seen, waiting, AFTER_WAIT) is None:
             return False
     except pages.FrameMismatch as error:
-        if error.screen is not None and error.recognize is not None \
-                and waiting(error.screen, error.frame, error.recognize):
-            shot.not_seen()  # the wait ran out on a harmless frame: no preview, nothing else shown
+        if shot.camera_only and shot.after and error.frame is shot.after[-1]:
+            shot.not_seen()  # every frame after the press the camera page, and the wait ran out on the last of them
         still = still_run(shot.after)
         if still >= STILL_FRAMES:
             raise Stop(f"按快门之后等照片预览时画面没有变化（最后 {still} 张截图除 UID 角落外一模一样，游戏画面可能卡住了；"
