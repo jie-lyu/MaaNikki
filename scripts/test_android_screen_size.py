@@ -18,13 +18,15 @@ PACKAGE = ROOT / "agent" / "android"
 MOVED = ("FRAME_SIZE", "Layout", "DEFAULT_LAYOUT")
 
 
-def top_level_names(path) -> set:
-    names = set()
+def top_level_names(path) -> list:
+    # Every top-level binding (def, class, plain or annotated assignment, tuple targets), repeats kept.
+    names = []
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign):
-            names |= {target.id for target in node.targets if isinstance(target, ast.Name)}
+            names.append(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names += [n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name)]
     return names
 
 
@@ -45,8 +47,8 @@ class CompatibilityTests(unittest.TestCase):
         # A second definition (a copied constant, a second Layout class) would split the identity above.
         for path in sorted(PACKAGE.glob("*.py")):
             with self.subTest(file=path.name):
-                found = top_level_names(path) & set(MOVED)
-                self.assertEqual(found, set(MOVED) if path.name == "screen_size.py" else set())
+                found = sorted(name for name in top_level_names(path) if name in MOVED)
+                self.assertEqual(found, sorted(MOVED) if path.name == "screen_size.py" else [])
 
     def test_values(self):
         self.assertEqual(screen_size.FRAME_SIZE, (1280, 720))
