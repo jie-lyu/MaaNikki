@@ -348,6 +348,39 @@ class RoundOne(unittest.TestCase):  # review round 1 of TrackedPosition
         self.assertEqual(reads, [])
 
 
+class FollowUp(unittest.TestCase):  # the follow-up review of TrackedPosition: fixed, not re-sent
+    started = Contract.started
+    state = Contract.state
+
+    def test_a_refused_stretch_tells_no_pending_motion(self):
+        pos = self.started()
+        pos.begin(lambda: 101.0, 1.0, (wt.RUN, 0.0, 90.0))
+        before = self.state(pos)
+        for end in (P36, (math.nan, 0.0), (P36[0] + 40.0, P36[1])):
+            with self.assertRaises(ValueError):
+                pos.stretch(P36, end, 102.0)
+            self.assertEqual(self.state(pos), before)
+
+    def test_no_verdict_survives_a_new_anchor_or_push(self):
+        pos = self.started()
+        fix = fix_of((P36[0] + 0.5, P36[1]), sim.TRUSTED)
+        pos.observe("a", fix, 100.5)
+        pos.tick(100.6, wt.RUN, 10.0)
+        self.assertFalse(pos.plausible(fix, None, 0.0, None))
+        fix = fix_of((P36[0] + 0.9, P36[1]), sim.TRUSTED)
+        pos.observe("b", fix, 100.7)
+        pos.anchor((P36[0] + 40.0, P36[1]), 100.8)
+        self.assertFalse(pos.plausible(fix, None, 0.0, None))
+
+    def test_a_reading_with_a_nan_yaw_tells_its_time_and_keeps_no_yaw(self):
+        pos = wp.TrackedPosition()
+        fix = Fix(P36[0], P36[1], 0.75, math.nan, 1.0, True, "luma")
+        self.assertEqual(pos.observe("first", fix, 100.0), "invalid")
+        self.assertEqual(pos.yaws, [])
+        pos.anchor(P36)  # Walker._first_fix's next call
+        self.assertEqual(pos.now, 100.0)
+
+
 class WalkerWithIt(unittest.TestCase):
     def walk(self, position, minimap=None):
         world = sim.World((0, 0), yaw=30.0, lag=0.3)
@@ -384,7 +417,7 @@ MUTATIONS = {
     "the motion never told": (Mutation(P + "._commit", "self.tracker.push(*begun)", "None"),
                               [("Contract", "test_a_motion_is_told_at_its_lift_from_its_own_time"),
                                ("WalkerWithIt", "test_a_flat_leg_with_stop_and_look_steps_arrives")]),
-    "an unsent motion kept": (Mutation(P + ".observe", "self._pending, self.now = None, at", "self.now = at"),
+    "an unsent motion kept": (Mutation(P + ".observe", "self._pending = None", "pass"),
                               [("Contract", "test_a_reading_before_the_lift_drops_a_motion_never_sent")]),
     "time back taken": (Mutation(P + "._time", "self.now is not None and t < self.now", "False"),
                         [("Contract", "test_a_time_back_or_not_finite_raises_and_changes_nothing")]),
@@ -392,7 +425,8 @@ MUTATIONS = {
                                    [("Contract", "test_expect_is_the_estimate_while_tracking")]),
     "a lift without motion keeps the push": (Mutation(P + ".released", "self.tracker.lifted(t)", "None"),
                                              [("Contract", "test_a_gesture_without_motion_ends_a_held_push")]),
-    "a changed angle not a new push": (Mutation(P + ".tick", "self._held != (kind, angle)", "False"),
+    "a changed angle not a new push": (Mutation(P + ".tick", "self._held != (kind, angle)",
+                                                "self._held is None or self._held[0] != kind"),
                                        [("Contract", "test_a_changed_angle_is_a_new_push_and_the_same_one_is_not")]),
     "the same angle a new push": (Mutation(P + ".tick", "self._held != (kind, angle)", "True"),
                                   [("Contract", "test_a_changed_angle_is_a_new_push_and_the_same_one_is_not")]),

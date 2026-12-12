@@ -12,6 +12,7 @@ and ``Tracker.lifted``.) The walker chooses one at construction (``move.Walker(p
 dev caller says otherwise). Pure: no clock (every time is passed in), no I/O, no input."""
 from __future__ import annotations
 
+import copy
 import math
 from typing import NamedTuple
 
@@ -242,7 +243,7 @@ class TrackedPosition(LookPosition):
         if self._held != (kind, angle):
             self.tracker.push(t, kind, angle, bearing, expect_u)
             self._held = (kind, angle)
-        self.now = t
+        self.now, self.verdict = t, (None, None, False)
 
     def released(self, t, walked=None):
         t = self._time(t)
@@ -271,9 +272,12 @@ class TrackedPosition(LookPosition):
         verdict = self.tracker.observe(Observation(at, where, trusted, getattr(fix, "score", None),
                                                    getattr(fix, "heading", None)))
         if verdict != "invalid":
-            self._pending, self.now = None, at
-        self.verdict = (fix, verdict, trusted)
-        super().observe(frame, fix)
+            self._pending = None
+        self.now, self.verdict = at, (fix, verdict, trusted)
+        if verdict == "invalid":  # a non-finite yaw never joins the yaws (follow-up review)
+            self.fixed = (frame, fix)
+        else:
+            super().observe(frame, fix)
         return verdict
 
     def anchor(self, here, t=None):
@@ -282,7 +286,7 @@ class TrackedPosition(LookPosition):
         _finite(*here)
         self._commit()
         self.tracker.anchor(t, here)
-        self.now = t
+        self.now, self.verdict = t, (None, None, False)
         super().anchor(here)
 
     # -- what the walker asks --
@@ -310,9 +314,14 @@ class TrackedPosition(LookPosition):
 
     def stretch(self, start, end, t=None):
         t = self._time(t)
-        self._commit()
-        self.tracker.stretch(t, start, end)
-        self.now = t
+        saved = copy.deepcopy((self.tracker, self._pending, self._held))
+        try:  # all or nothing: a refused stretch tells no pending motion (follow-up review)
+            self._commit()
+            self.tracker.stretch(t, start, end)
+        except ValueError:
+            self.tracker, self._pending, self._held = saved
+            raise
+        self.now, self.verdict = t, (None, None, False)
 
     def estimate(self, t=None):
         return self.tracker.estimate(self._time(t))
