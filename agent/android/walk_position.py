@@ -4,11 +4,12 @@
 the last accepted minimap fix, a new fix is believed when it is plausible for the last gesture's modelled motion and,
 without input since the anchor (the first fix after the last input), within REFIX_SHIFT_U of it. ``move.Walker``
 reads and writes this state only through these methods; the tracked implementation on ``walk_track.Tracker`` (the
-rebuild) offers the same ones. Mapping to the tracker: ``released`` ~ ``Tracker.lift``, ``step`` ~ ``Tracker.push``
-(the motion of the gesture just lifted), ``observe`` + ``plausible`` + ``accept`` ~ ``Tracker.observe``, ``anchor`` ~
-``Tracker.anchor``, ``expect`` ~ ``Tracker.estimate``, ``yaw_before``/``walked_yaw`` ~ ``Tracker.heading``. (No
-``.lift(`` call may appear outside the runtime: test_android_isolation, hence ``released``.)
-Pure: no clock (every time is passed in), no I/O, no input."""
+rebuild), ``TrackedPosition``, offers the same ones and answers from a ``walk_track.Tracker``: ``begin`` + ``released``
+~ ``Tracker.push`` + ``Tracker.lifted``, ``tick`` ~ ``Tracker.push`` (a steered push's angle), ``observe`` ~
+``Tracker.observe`` (its verdict decides ``plausible``), ``anchor`` ~ ``Tracker.anchor``, ``expect`` ~
+``Tracker.estimate``. (No ``.lift(`` call may appear outside the runtime: test_android_isolation, hence ``released``
+and ``Tracker.lifted``.) The walker chooses one at construction (``move.Walker(position=...)``; LookPosition unless a
+dev caller says otherwise). Pure: no clock (every time is passed in), no I/O, no input."""
 from __future__ import annotations
 
 import math
@@ -16,6 +17,11 @@ from typing import NamedTuple
 
 from android.walk_model import (MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, SETTLE_S,
                                 _distance, expected_distance, plausible_distance, ridge_gate)
+from android.walk_track import CANDIDATE_GATE_U, COASTING, FLOAT, RUN, TRUSTED, WALK, Observation, Tracker
+
+KINDS = (RUN, WALK, FLOAT)  # a push's speed class (walk_track)
+TRUSTED_READING, CANDIDATE_READING, NO_READING = "trusted", "candidate", "none"  # a reading's reliability (observe)
+BELIEVED = ("accepted", "repeated", "candidate")  # the tracker's verdicts TrackedPosition.plausible says yes to
 
 
 class Step(NamedTuple):
@@ -40,6 +46,13 @@ class LookPosition:
         self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
 
     # -- gestures --
+
+    def begin(self, t, hold, motion=None):
+        """A gesture of ``hold`` s is about to be sent at ``t``; ``motion`` (kind, screen angle, world bearing[, a
+        float's reach]) when it moves the character. The stop-and-look walker needs nothing before the lift."""
+
+    def tick(self, t, kind, angle, bearing=None, expect_u=None):
+        """A steered push's stick at ``t`` (a changed kind or angle is a new push). Nothing here (one step, one look)."""
 
     def released(self, t, walked=None):
         """A gesture returned at ``t`` (its lift confirmed): the next accepted fix becomes the anchor. ``walked``: a
@@ -67,8 +80,9 @@ class LookPosition:
         """A reading starts: until it returns, no frame has a reading (a step's yaw must be its frame's own)."""
         self.fixed = (None, None)
 
-    def observe(self, frame, fix):
-        """The minimap reading ``fix`` of ``frame`` (believed or not): its yaw joins the last two since a gesture."""
+    def observe(self, frame, fix, at=None, kind=None):
+        """The minimap reading ``fix`` of ``frame`` (believed or not): its yaw joins the last two since a gesture.
+        ``at`` (the frame's capture request) and ``kind`` (reading_kind) are the tracked implementation's."""
         self.fixed = (frame, fix)
         if getattr(fix, "heading", None) is not None:  # the last two yaws read since a gesture (CAMERA_STEADY_DEG)
             self.yaws = (self.yaws + [(self.lift_at, frame, fix.heading)])[-2:]
@@ -142,3 +156,134 @@ class LookPosition:
         """The yaw the last gesture, a walking step, was steered by when it is usable (push_yaw); else None."""
         last = self.push_yaw
         return None if last is None or last[0] != self.lift_at or not last[2] else last[1]
+
+
+def reading_kind(fix) -> str:
+    """TRUSTED_READING; CANDIDATE_READING for a fix not reliable or a ridge reading (one the walker resolved stays a
+    candidate: Fix.ridge is kept); NO_READING without a fix."""
+    if fix is None:
+        return NO_READING
+    if getattr(fix, "ridge", None) is not None or not fix.reliable:
+        return CANDIDATE_READING
+    return TRUSTED_READING
+
+
+def _finite(*values):
+    if not all(v is None or math.isfinite(v) for v in values):
+        raise ValueError(f"not finite: {values}")
+
+
+class TrackedPosition(LookPosition):
+    """The rebuild's position (risk 1002): LookPosition's bookkeeping for the walker's own questions (the lift, the
+    last step, the yaws, the frame of the last reading) and a walk_track.Tracker that decides what is believed.
+
+    Every time reaches the tracker in order; a time before the latest told (``now``), or one not finite, raises
+    ValueError before anything changes here or in the tracker. A ``begin`` motion is told to the tracker as a push at
+    its own time when its gesture's lift is ``released`` (then the lift) or at the push's first ``tick``; a reading
+    before either means the gesture never went out (move.DecisionExpired): the motion is dropped. A gesture without
+    motion (a bell, a camera drag) ends any held push at its lift."""
+
+    def __init__(self):
+        super().__init__()
+        self.tracker = Tracker()
+        self.now = None  # the latest time told (a begin's, a tick's, a lift's or a reading's)
+        self.verdict = (None, None)  # (fix, the tracker's verdict) of the last reading
+        self._pending = None  # (t, kind, angle, bearing, expect u) of a motion begun, not yet told to the tracker
+        self._held = None  # (kind, angle) of the push the tracker holds from ticks
+
+    def _time(self, t):
+        if t is None:
+            if self.now is None:
+                raise ValueError("no time told yet")
+            return self.now
+        _finite(t)
+        if self.now is not None and t < self.now:
+            raise ValueError(f"time went back: {t} < {self.now}")
+        return t
+
+    # -- gestures --
+
+    def begin(self, t, hold, motion=None):
+        t = self._time(t)
+        pending = None
+        if motion is not None:
+            kind, angle, bearing, reach = (tuple(motion) + (None,))[:4]
+            if kind not in KINDS:
+                raise ValueError(f"unknown push kind {kind!r}")
+            _finite(hold, angle, bearing, reach)
+            expect_u = reach if reach is not None else expected_distance(hold) if kind == RUN else None
+            pending = (t, kind, angle, bearing, None if expect_u is None else max(0.0, expect_u))
+        self._pending, self.now = pending, t
+
+    def tick(self, t, kind, angle, bearing=None, expect_u=None):
+        t = self._time(t)
+        if kind not in KINDS:
+            raise ValueError(f"unknown push kind {kind!r}")
+        _finite(angle, bearing, expect_u)
+        if self._pending is not None:
+            begun, self._pending = self._pending, None
+            self.tracker.push(*begun)
+            self._held = begun[1:3]
+        if self._held != (kind, angle):
+            self.tracker.push(t, kind, angle, bearing, expect_u)
+            self._held = (kind, angle)
+        self.now = t
+
+    def released(self, t, walked=None):
+        t = self._time(t)
+        if self._pending is not None:
+            self.tracker.push(*self._pending)
+        self.tracker.lifted(t)
+        self._pending, self._held, self.now = None, None, t
+        super().released(t, walked)
+
+    # -- readings --
+
+    def observe(self, frame, fix, at=None, kind=None):
+        """Feeds the tracker (``at`` required); returns its verdict, kept for ``plausible``."""
+        if at is None:
+            raise ValueError("a tracked reading needs its time")
+        at = self._time(at)
+        kind = reading_kind(fix) if kind is None else kind
+        if kind not in (TRUSTED_READING, CANDIDATE_READING, NO_READING):
+            raise ValueError(f"unknown reading kind {kind!r}")
+        where = None if fix is None or kind == NO_READING else (fix.x, fix.y)
+        verdict = self.tracker.observe(Observation(at, where, kind == TRUSTED_READING, getattr(fix, "score", None),
+                                                   getattr(fix, "heading", None)))
+        self._pending, self.now, self.verdict = None, at, (fix, verdict)
+        super().observe(frame, fix)
+        return verdict
+
+    def anchor(self, here, t=None):
+        """The walker's decision (its trusted hinted first fix): the tracker's anchor at ``t`` (the last time told)."""
+        t = self._time(t)
+        self.tracker.anchor(t, here)
+        self.now = t
+        super().anchor(here)
+
+    # -- what the walker asks --
+
+    def expect(self, origin, seconds, world, reach=None, carry=0.0, at=None):
+        """LookPosition's anchor; the tracker's estimate at ``at`` (the last time told) and CANDIDATE_GATE_U as the
+        prediction and gate while it tracks; LookPosition's model otherwise (lost: nothing will be plausible)."""
+        anchor, predicted, gate = super().expect(origin, seconds, world, reach, carry)
+        estimate = self.tracker.estimate(self._time(at)) if self.now is not None else None
+        if estimate is not None and estimate.state in (TRUSTED, COASTING):
+            predicted, gate = estimate.position, CANDIDATE_GATE_U
+        return anchor, predicted, gate
+
+    def plausible(self, fix, origin, seconds, anchor, reach=None, carry=0.0) -> bool:
+        """The tracker believed this very reading (BELIEVED); the step's numbers are not consulted."""
+        last, verdict = self.verdict
+        return fix is not None and last is fix and verdict in BELIEVED
+
+    def stretch(self, start, end, t=None):
+        t = self._time(t)
+        self.tracker.stretch(t, start, end)
+        self.now = t
+
+    def estimate(self, t=None):
+        return self.tracker.estimate(self._time(t))
+
+    def heading(self, t=None):
+        return self.tracker.heading(self._time(t))

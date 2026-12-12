@@ -341,7 +341,7 @@ class Tracker:
         if self._stretch is not None:
             self._stretch.move(t, STRETCH_SPEED_U_S[kind])
 
-    def lift(self, t: float):
+    def lifted(self, t: float):
         """The finger lifts: the speed bound stays for the run-on (a float's landing), then the character stands.
         A lift without a held push changes nothing (it must not cut a pending run-on or landing short)."""
         self._clock(t)

@@ -42,7 +42,7 @@ def run(tracker, start, bearing, seconds, t0=0.0, speed=RUN_U_S, kind=wt.RUN, an
         nx, ny = noise(i)
         verdicts.append(tracker.observe(Observation(t, (x + nx, y + ny), True, 0.9, None)))
     if lift:
-        tracker.lift(t)
+        tracker.lifted(t)
     return verdicts, (x, y), t
 
 
@@ -137,11 +137,11 @@ class GatingTests(unittest.TestCase):
         speed would give 32.3 u, no landing window 7.8 u (review round 1: the old test passed either way)."""
         tracker = self.anchored()
         tracker.push(0.0, wt.FLOAT, None)
-        tracker.lift(1.0)
+        tracker.lifted(1.0)
         self.assertEqual(tracker.observe(Observation(4.0, (115.0, 100.0), True, 0.9, None)), "accepted")
         tracker = self.anchored()
         tracker.push(0.0, wt.FLOAT, None)
-        tracker.lift(1.0)
+        tracker.lifted(1.0)
         self.assertEqual(tracker.observe(Observation(4.0, (128.0, 100.0), True, 0.9, None)), "rejected")
 
     def test_standing_the_reach_grows_slowly_after_the_run_on(self):
@@ -186,7 +186,7 @@ class CorridorAndCandidateTests(unittest.TestCase):
         tracker = Tracker()
         tracker.observe(Observation(0.0, (100.0, 100.0), True, 0.9, None))
         tracker.push(0.5, wt.RUN, None, bearing, expected)
-        tracker.lift(1.6)
+        tracker.lifted(1.6)
         return tracker
 
     def test_the_model_s_end_point_is_the_estimate_until_a_fix(self):
@@ -327,7 +327,7 @@ class ReviewRound1Tests(unittest.TestCase):
     def test_3_the_model_s_end_point_is_bounded_by_the_hold(self):
         tracker = self.anchored()
         tracker.push(0.0, wt.RUN, None, 90.0, 40.0)
-        tracker.lift(0.1)
+        tracker.lifted(0.1)
         est = tracker.estimate(0.1)
         self.assertLessEqual(math.dist(est.position, (0.0, 0.0)), tracker.reach(0.0, 0.1) + 1e-9)
         self.assertEqual(tracker.observe(Observation(0.1, (40.0, 0.0), False, 0.4, None)), "refused")
@@ -429,7 +429,7 @@ class ReviewRound1Tests(unittest.TestCase):
         before = snapshot(tracker)
         for bad in (lambda: tracker.observe(Observation(math.nan, (123456.0, 0.0), True, 0.9, None)),
                     lambda: tracker.anchor(1.0, (math.nan, 0.0)), lambda: tracker.push(math.inf, wt.RUN),
-                    lambda: tracker.push(1.0, wt.RUN, None, 90.0, math.nan), lambda: tracker.lift(math.nan)):
+                    lambda: tracker.push(1.0, wt.RUN, None, 90.0, math.nan), lambda: tracker.lifted(math.nan)):
             with self.assertRaises(ValueError):
                 bad()
         self.assertEqual(snapshot(tracker), before)
@@ -449,9 +449,9 @@ class ReviewRound1Tests(unittest.TestCase):
     def test_record_a_lift_without_a_push_keeps_the_landing_window(self):
         tracker = self.anchored()
         tracker.push(0.0, wt.FLOAT, None)
-        tracker.lift(2.0)
+        tracker.lifted(2.0)
         before = tracker.reach(0.0, 5.0)
-        tracker.lift(2.01)
+        tracker.lifted(2.01)
         self.assertEqual(tracker.reach(0.0, 5.0), before)
 
     def test_record_segments_stay_bounded_without_fixes(self):
@@ -472,7 +472,7 @@ class ReviewRound1Tests(unittest.TestCase):
     def test_round2_a_model_s_end_point_counts_only_the_push(self):
         tracker = self.anchored()
         tracker.push(1.0, wt.RUN, None, 90.0, 40.0)
-        tracker.lift(1.1)
+        tracker.lifted(1.1)
         self.assertLessEqual(math.dist(tracker.estimate(1.1).position, (0.0, 0.0)), 0.8 + 1e-9)
 
     def test_round2_frozen_counts_the_held_push_only_and_any_trust(self):
@@ -620,7 +620,7 @@ class PropertyTests(unittest.TestCase):
         if event[0] == "push":
             return tracker.push(*event[1:])
         if event[0] == "lift":
-            return tracker.lift(event[1])
+            return tracker.lifted(event[1])
         return tracker.observe(event[1])
 
     def test_i1_i2_bounded_by_the_motion_and_only_new_trusted_fixes_anchor(self):
@@ -694,7 +694,7 @@ class PropertyTests(unittest.TestCase):
             for attempt in (lambda: tracker.observe(Observation(t, (bad, 0.0), True, 0.5, None)),
                             lambda: tracker.observe(Observation(t, (0.0, 0.0), True, bad, None)),
                             lambda: tracker.observe(Observation(t, (0.0, 0.0), True, 0.5, bad)),
-                            lambda: tracker.observe(Observation(bad, (0.0, 0.0))), lambda: tracker.lift(bad),
+                            lambda: tracker.observe(Observation(bad, (0.0, 0.0))), lambda: tracker.lifted(bad),
                             lambda: tracker.push(t, wt.RUN, bad), lambda: tracker.anchor(t, (0.0, bad))):
                 try:
                     self.assertEqual(attempt(), "invalid")
@@ -800,7 +800,7 @@ class StretchTests(unittest.TestCase):
             expected = along_leg(min(6.8 * t, math.dist(*LEG)))
             self.assertAlmostEqual(est.position[0], expected[0], places=6)
             self.assertAlmostEqual(est.position[1], expected[1], places=6)
-        fresh.lift(1.0)  # the run-on carries RUNON_CARRY_S, then it stands
+        fresh.lifted(1.0)  # the run-on carries RUNON_CARRY_S, then it stands
         before = fresh.estimate(1.0 + wt.RUNON_CARRY_S[wt.RUN]).position
         self.assertAlmostEqual(math.dist(fresh.estimate(1.0).position, before), 6.8 * wt.RUNON_CARRY_S[wt.RUN])
         self.assertEqual(fresh.estimate(1.9).position, before)
@@ -881,7 +881,7 @@ class StretchTests(unittest.TestCase):
         verdicts = self.feed(tracker, [(1.0, (5.0, 0.0), False), (1.5, (6.0, 0.0), False), (2.0, (7.5, 0.0), False)])
         self.assertEqual(verdicts[-1], "reanchored")
         self.assertEqual(tracker.observe(Observation(2.1, (9.0, 0.0), True)), "rejected")  # past the corridor's 8.5 u
-        tracker.lift(2.2)  # a fix was believed since the push: the prediction is no longer the model's end (5, 0)
+        tracker.lifted(2.2)  # a fix was believed since the push: the prediction is no longer the model's end (5, 0)
         self.assertGreater(tracker.estimate(2.3).position[0], 7.0)
 
     def test_review_5_readings_exactly_at_the_end_are_on_the_stretch(self):
@@ -1020,7 +1020,7 @@ class StretchPropertyTests(unittest.TestCase):
                         d += rng.uniform(0.0, 7.0) * MINIMAP_S
                     if rng.random() < 0.05:
                         held = not held
-                        tracker.push(t, wt.RUN, 0.0) if held else tracker.lift(t)
+                        tracker.push(t, wt.RUN, 0.0) if held else tracker.lifted(t)
                         oracle.events.append((t, wt.RUN if held else None))
                         continue
                     x, y = along_leg(d)

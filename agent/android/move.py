@@ -101,7 +101,7 @@ from android.walk_contacts import (  # noqa: F401 (re-exported: callers and test
     fragments_clear, icon_reading, in_hearts_slot, joystick_travel_px, line_thin, prompt_icon, prompt_line,
     prompt_verdict, uid_line_piece)
 
-from android.walk_position import LookPosition
+from android.walk_position import FLOAT, RUN, LookPosition
 from android.walk_model import (  # noqa: F401 (re-exported: callers and tests read these through move)
     DEAD_S, LAG_U, MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, RIDGE_MODEL_FRACTION, RIDGE_SLACK_U,
     SETTLE_S, SPEED_U_S, _distance, expected_distance, flight_offsets, plausible_distance, ridge_gate, turn_angle)
@@ -710,7 +710,7 @@ class Walker:
     ``fix(frame, hint, search_radius)``)."""
 
     def __init__(self, io, reader, *, clock=time.monotonic, allow_bell: bool = False, allow_jump: bool = False,
-                 allow_float: bool = False, leash=None, map_id=None, limits=None):
+                 allow_float: bool = False, leash=None, map_id=None, limits=None, position=LookPosition):
         self.io, self.reader, self.clock, self.limits = io, reader, clock, limits  # limits: a WalkLimits, longest_hold
         # the map walked on (a name-only tracker is accepted only on NAME_ONLY_MAPS): given, else the reader's
         self.map_id = map_id if map_id is not None else getattr(reader, "map_id", None)
@@ -721,7 +721,7 @@ class Walker:
         self._advances = {}  # float goal -> steps along its line taken for a segment over the model (FLOAT_ADVANCE_STEPS)
         self.leash = leash  # (x, y, radius): every fix must stay inside, the dev walk's safety fence
         self.steps: list[dict] = []
-        self.pos = LookPosition()  # where the walker is and how sure (android.walk_position): only through it
+        self.pos = position()  # where the walker is and how sure (android.walk_position): only through it
         self.deadline = None
         self._end_step = False  # the last input was the route's final step (END_UNCONFIRMED)
         self._pending = []  # (kind, record, frame) to write once no decision is waiting for its gesture
@@ -994,11 +994,11 @@ class Walker:
                 if steer is not None:  # dev only (STEER_MIN_U): None back = nothing sent, the walker's own step
                     hold = min(STEER_MAX_S, self.deadline - self.clock() - DEADLINE_MARGIN_S)
                     pushed = steer(obs.frame, here, (goal.x, goal.y), goal.radius, angle, hold,
-                                   self._not_after(obs, hold)) if hold >= MIN_STEP_S else None
+                                   self._not_after(obs, hold, (RUN, angle, world))) if hold >= MIN_STEP_S else None
                 if pushed is None:
                     extra = {"magnitude": STUCK_JUMP_MAGNITUDE} if stuck is not None and stuck[0] == "jump" else {}
-                    sent = self.io.step(obs.frame, angle, seconds, jump_at, not_after=self._not_after(obs, seconds),
-                                        **extra)
+                    sent = self.io.step(obs.frame, angle, seconds, jump_at, **extra,
+                                        not_after=self._not_after(obs, seconds, (RUN, angle, world)))
                 else:
                     sent = pushed["sent"]
                     seconds = pushed["held_s"] if pushed["held_s"] is not None else hold  # the push's own hold
@@ -1128,14 +1128,14 @@ class Walker:
                   "remaining": round(remaining, 2), "bearing": round(world, 1), "heading": round(heading, 1),
                   "angle": round(angle, 1), "seconds": hold, "magnitude": magnitude, "presses": FLOAT_PRESS_COUNT,
                   "expected": round(predicted, 2), "decision_age": round(age, 3), "turn": self._turn(world),
-                  "reach": joystick_reach(angle) if magnitude == 1.0 else 1.0,
-                  "confirmed": False,
+                  "reach": joystick_reach(angle) if magnitude == 1.0 else 1.0, "confirmed": False,
                   "recaptures": list(self._recaptures), "old": obs.shadow}
         if pip_out:
             record["pips_masked"] = {"box": list(pip_box), "left_out": [[list(extent), text] for extent, text in pip_out]}
         self._recaptures = []
         try:
-            sent = self.io.float_step(obs.frame, angle, hold, not_after=self._not_after(obs, hold), magnitude=magnitude)
+            sent = self.io.float_step(obs.frame, angle, hold, magnitude=magnitude,
+                                      not_after=self._not_after(obs, hold, (FLOAT, angle, world, predicted)))
         except DecisionExpired:
             return None
         except GestureMistimed as error:  # every contact lifted early, confirmed: the character may be in the air
@@ -1517,10 +1517,10 @@ class Walker:
             self._fail("screen", "移动要用的按键上或旁边有文字（可能是弹窗或按钮），已停止所有输入", obs,
                        details={"fragments": [list(extent) for extent, _text in obs.fragments]})
 
-    def _not_after(self, obs, hold) -> float:
-        """The latest contact-down for a gesture of ``hold`` seconds decided on ``obs``: within the frame's age limit
-        (from before its capture was requested) and early enough that the hold ends LIFT_MARGIN_S before the
-        deadline."""
+    def _not_after(self, obs, hold, motion=None) -> float:
+        """The latest contact-down for a gesture of ``hold`` s decided on ``obs`` (its age limit from before its capture; the
+        hold ends LIFT_MARGIN_S before the deadline); the position hears it begin (``motion``: walk_position.begin)."""
+        self.pos.begin(self.clock(), hold, motion)
         return min(obs.at + MAX_DECISION_AGE_S, self.deadline - hold - LIFT_MARGIN_S)
 
     def _stale(self, stale, age, obs) -> int:
@@ -1892,7 +1892,7 @@ class Walker:
         fix = self.reader.fix(obs.frame, hint, radius)
         if getattr(fix, "ridge", None) is not None:
             fix = self._on_ridge(fix, prediction)
-        self.pos.observe(obs.frame, fix)
+        self.pos.observe(obs.frame, fix, obs.at)
         return fix
 
     def _on_ridge(self, fix, prediction):
