@@ -21,11 +21,10 @@ frames with both UIDs masked, android.session.masked_frame); failure scenes go t
 from __future__ import annotations
 
 from datetime import datetime
-import json
 import math
 import time
 
-from android.move import RuntimeIo
+from android.walk_diagnostics import DiagnosticIo
 
 ENTRY = "MaaNikki_AndroidWalkProbe"
 KIND = "android_walk_probe"
@@ -147,31 +146,6 @@ class Params:
                 raise ValueError("走路探针的参数 via 不能和 float、jump 一起用")
             if math.dist(self.hint, self.via) > self.leash:
                 raise ValueError("走路探针的起跳点 via 超出了允许的范围（leash）")
-
-
-class DiagnosticIo(RuntimeIo):
-    """move.RuntimeIo whose step records (and their frames) are kept in one folder under the data root's
-    logs/android/."""
-
-    steer = None  # crystal_walk's steer=chain only (chain_steer; risk 807): the walker's steered ground pushes
-
-    def __init__(self, rt, folder):
-        super().__init__(rt)
-        self.folder, self.count = folder, 0
-        folder.mkdir(parents=True, exist_ok=True)
-
-    def record(self, kind, record, frame):
-        path = None
-        if frame is not None:
-            from android.session import masked_frame
-            from diagnostics import save_image
-            path = save_image(self.folder / f"{self.count:03d}-{kind}.png", masked_frame(frame)).name
-            self.count += 1
-        line = {"time": datetime.now().astimezone().isoformat(timespec="milliseconds"), "kind": kind,
-                "frame": path, **record}
-        with (self.folder / "walk.jsonl").open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
-        return path
 
 
 class ArmIo(DiagnosticIo):

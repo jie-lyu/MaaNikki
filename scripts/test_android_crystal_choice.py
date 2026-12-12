@@ -859,7 +859,7 @@ class CrystalWalkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 patch("android.paths.android_output_dir", lambda *parts: Path(folder)), \
                 patch("android.move.Walker", FakeWalker), patch("android.minimap.MinimapReader", lambda m: m), \
-                patch("android.walk_probe.DiagnosticIo", lambda rt, f: SimpleNamespace(folder=f, record=lambda *a: None)), \
+                patch("android.walk_diagnostics.DiagnosticIo", lambda rt, f: SimpleNamespace(folder=f, record=lambda *a: None)), \
                 patch.object(cw, "capture_after", lambda rt, io: 4), \
                 patch("android.teleport_look.identify_account", side_effect=identified if callable(identified)
                       else (lambda rt: identified)), \

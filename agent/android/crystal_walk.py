@@ -130,7 +130,7 @@ def _run(rt, value, cap=None, steer=None, limits=None) -> bool:
     from android import route_resume
     from android.minimap import MinimapReader
     from android.move import route_goals
-    from android.walk_probe import DiagnosticIo
+    from android.walk_diagnostics import DiagnosticIo
     folder = android_output_dir("android_route", datetime.now().strftime("%Y%m%d-%H%M%S"))
     io = DiagnosticIo(rt, folder)
     first = goals[0]

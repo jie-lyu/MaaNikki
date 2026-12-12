@@ -2199,7 +2199,7 @@ class RouteTests(unittest.TestCase):
                                                                 floated=(), transient=None)
         run = crystal_route.Run(rt, reader=READER, world=FakeWorld(), io=HudIo())
         route = SimpleNamespace(id="xinghai_crystal_3", map_id="starsea", start_radius=9, timeout=900, points=())
-        with patch("android.walk_probe.DiagnosticIo", Io), patch("android.move.Walker", walker), \
+        with patch("android.walk_diagnostics.DiagnosticIo", Io), patch("android.move.Walker", walker), \
                 patch("android.move.route_goals", return_value=[]), reports(rt), \
                 patch("android.device.android_user_stop", side_effect=lambda *a, **k: bool(published)):
             run.walk(route, (1, 2))
@@ -2223,7 +2223,7 @@ class RouteTests(unittest.TestCase):
         walked = route_resume.RouteWalk(result, [{"reason": "拾取提示", "point": 7}])
         run = crystal_route.Run(rt, reader=READER, world=FakeWorld(), io=HudIo())
         route = crystal_route.load_crystal_route(2)
-        with patch("android.walk_probe.DiagnosticIo", Io), \
+        with patch("android.walk_diagnostics.DiagnosticIo", Io), \
                 patch("android.route_resume.walk", return_value=walked) as walk, reports(rt), \
                 patch("android.device.android_user_stop", return_value=False):
             self.assertIs(run.walk(route, (HUB["x"], HUB["y"])), walked)

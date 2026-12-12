@@ -49,7 +49,7 @@ def dev_walk(value="3:31-33", float_cap=None, *, walker=None, boom=False):
     with tempfile.TemporaryDirectory() as folder, \
             patch("android.paths.android_output_dir", lambda *parts: Path(folder)), \
             patch("android.minimap.MinimapReader", lambda m: sim.FakeReader(world)), \
-            patch("android.walk_probe.DiagnosticIo", lambda rt, f: io), \
+            patch("android.walk_diagnostics.DiagnosticIo", lambda rt, f: io), \
             patch.object(route_resume, "walk", lambda *a, **k: real_walk(*a, clock=clock, **k)), \
             patch.object(cw, "capture_after", lambda rt, io: 0), patch.object(cw, "announce", lambda rt, t: None), \
             patch.object(cw, "say", lambda rt, t: None), patch("android.device.android_user_stop", lambda: False), \

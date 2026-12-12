@@ -371,7 +371,7 @@ class TreeRun:
         from android.move import Walker, route_goals
         from android.paths import android_output_dir
         from android.teleport import announce
-        from android.walk_probe import DiagnosticIo
+        from android.walk_diagnostics import DiagnosticIo
         folder = android_output_dir("android_tree", datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + route.id)
         io = DiagnosticIo(self.rt, folder)
         io.record("start", {"route": route.id, "hint": list(hint), "start_radius": route.start_radius,

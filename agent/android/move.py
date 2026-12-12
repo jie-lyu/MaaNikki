@@ -761,7 +761,7 @@ STOPPED = "已停止。"
 # ---- the walk ----
 
 class Walker:
-    """One walk on one map. ``io`` is the device binding (RuntimeIo; walk_probe.DiagnosticIo for the dev walk);
+    """One walk on one map. ``io`` is the device binding (RuntimeIo; walk_diagnostics.DiagnosticIo for the dev walks);
     ``reader`` a minimap.MinimapReader (or anything with ``present(frame)``, ``within(x, y)`` and
     ``fix(frame, hint, search_radius)``)."""
 

@@ -559,7 +559,7 @@ class Run:
         from android import route_resume
         from android.move import route_goals
         from android.paths import android_output_dir
-        from android.walk_probe import DiagnosticIo
+        from android.walk_diagnostics import DiagnosticIo
         number = route.id.rsplit("_", 1)[-1]
         folder = android_output_dir("android_route", datetime.now().strftime("%Y%m%d-%H%M%S"))
         io = DiagnosticIo(self.rt, folder)
