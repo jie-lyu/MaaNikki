@@ -23,7 +23,7 @@ from android.teleport import Stop  # noqa: E402
 
 from android_test_support import hud  # noqa: E402
 from android_test_support import walk as sim  # noqa: E402
-import test_android_teleport as tt  # noqa: E402  (its scripted game; to move into android_test_support)
+from android_test_support import teleport as tt  # noqa: E402  (the scripted teleport game)
 
 
 def setUpModule():
