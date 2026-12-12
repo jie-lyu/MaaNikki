@@ -153,11 +153,11 @@ def clean_fix(io, reader, hint, *, clock=time.monotonic, decided=None):
 
 
 def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, allow_float=True,
-         clock=time.monotonic, walker_factory=None, log=None, numbered_from=0, before=None) -> RouteWalk:
+         clock=time.monotonic, walker_factory=None, log=None, numbered_from=0, before=None, limits=None) -> RouteWalk:
     """Walk ``goals`` from ``hint`` within ``timeout`` seconds, resuming after transient stops (the module's
     docstring). ``numbered_from``: the route's number of ``goals[0]`` (a cut route), for the logs and the report. The walkers are ``move.Walker(io, reader, allow_jump=True,
-    allow_float=allow_float, map_id=map_id)`` unless ``walker_factory`` builds them. ``before``: the route point before
-    ``goals[0]`` (a cut route), the arrival segment of a take-off point at goals[0] (move.STUCK_STALLS)."""
+    allow_float=allow_float, map_id=map_id, limits=limits)`` (every resume's too) unless ``walker_factory`` builds
+    them. ``before``: the route point before ``goals[0]`` (a cut route), the arrival segment of a take-off point at goals[0] (move.STUCK_STALLS)."""
     from android import gesture, move
     log = log or (lambda text: io.log(text))
     deadline = clock() + timeout
@@ -183,7 +183,7 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
             classes.extend({**entry, "point": numbered_from + start_index + int(entry["point"])}
                            for entry in (entries if isinstance(entries, list) else ()))
     make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
-                                                  map_id=map_id))
+                                                  map_id=map_id, limits=limits))
     offset, floated, resumes, classes = 0, set(), [], []
     result = walked(0, walker(0), goals, hint, timeout, start_radius=start_radius)
     while True:

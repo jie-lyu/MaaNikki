@@ -46,9 +46,10 @@ def parse(value) -> tuple[int, int, int]:
     return route, first, last
 
 
-def goals_for(route, last, first=0):
+def goals_for(route, last, first=0, limits=None):
     """The route's goals ``first``..``last``; ValueError when the route has no point ``last`` or point ``first`` is
-    a jump or float point; the float plan's refusal (NavigationError) when a float point of the cut does not fit."""
+    a jump or float point; the float plan's refusal (NavigationError, under the walk's ``limits``) when a float point
+    of the cut does not fit."""
     from navigation.models import NavigationError
     from android.move import float_plan, route_goals
     goals = route_goals(route)
@@ -57,7 +58,7 @@ def goals_for(route, last, first=0):
     if goals[first].jump:
         raise ValueError(f"walk 的第一个点 {first} 是跳跃或漂浮的点，不能从那里开始")
     goals = goals[first:last + 1]
-    refusal = float_plan(goals)
+    refusal = float_plan(goals, limits)
     if refusal:
         raise NavigationError(refusal)
     return goals
@@ -66,8 +67,8 @@ def goals_for(route, last, first=0):
 # float_cap=S (dev only, with walk= only; the orchestrator 12-10 10:5x, walking lead 58): the longest float hold for this
 # partial walk, strictly below move.FLOAT_MAX_HOLD_S and at least FLOAT_CAP_MIN_S, so that the step-forward rule (risk
 # 511, Walker._float_aim's "advance") can be flown on a float whose miss lands on ground (route 3's 32 -> 33 at 2.85 s)
-# before route 5's 17 -> 18 needs it. It only ever lowers the bound; the route check and the walker both use it for
-# this walk and the product bound is restored after it.
+# before route 5's 17 -> 18 needs it. It only ever lowers the bound: a WalkLimits given to this walk's route check and
+# walkers (resumed ones too), never written into move.FLOAT_MAX_HOLD_S, so no other walk sees it (refactor stage 7).
 FLOAT_CAP_MIN_S = 2.0
 
 
@@ -98,16 +99,12 @@ def run(rt, value, float_cap=None, steer=None) -> bool:
     except ValueError as error:
         rt.log(f"结晶路线分段走（开发用）：{error}，没有执行。")
         return False
-    product = move.FLOAT_MAX_HOLD_S
-    say(rt, f"结晶路线分段走（开发用）：这一次漂浮最长按住 {cap} 秒（开发用的上限，比产品的 {product} 秒短）。")
-    move.FLOAT_MAX_HOLD_S = cap
-    try:
-        return _run(rt, value, cap, steer=steer)
-    finally:
-        move.FLOAT_MAX_HOLD_S = product
+    from android.walk_limits import WalkLimits
+    say(rt, f"结晶路线分段走（开发用）：这一次漂浮最长按住 {cap} 秒（开发用的上限，比产品的 {move.FLOAT_MAX_HOLD_S} 秒短）。")
+    return _run(rt, value, cap, steer=steer, limits=WalkLimits(float_max_hold_s=cap))
 
 
-def _run(rt, value, cap=None, steer=None) -> bool:
+def _run(rt, value, cap=None, steer=None, limits=None) -> bool:
     from navigation.models import NavigationError, load_route
     from android.paths import RESOURCE_ROOT, android_output_dir
     try:
@@ -115,7 +112,7 @@ def _run(rt, value, cap=None, steer=None) -> bool:
         route = load_route(RESOURCE_ROOT / "resource", f"xinghai_crystal_{number}")
         if route is None or route.map_id != "starsea":
             raise NavigationError(f"读不出 {number} 号星光结晶路线，没有开始。")
-        goals = goals_for(route, last, first_index)
+        goals = goals_for(route, last, first_index, limits)
     except (ValueError, NavigationError) as error:
         rt.log(f"结晶路线分段走（开发用）：{error}，没有执行。")
         return False
@@ -153,7 +150,7 @@ def _run(rt, value, cap=None, steer=None) -> bool:
     try:
         walked = route_resume.walk(io, reader, goals, (first.x, first.y), route.timeout,
                                    start_radius=start_radius, map_id=route.map_id, numbered_from=first_index,
-                                   before=route_goals(route)[first_index - 1] if first_index else None)
+                                   before=route_goals(route)[first_index - 1] if first_index else None, limits=limits)
     finally:
         if steer_log is not None:
             steer_log.close()

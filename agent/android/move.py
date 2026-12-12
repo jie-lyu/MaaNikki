@@ -583,13 +583,13 @@ def float_distance(hold: float) -> float:
     return FLOAT_U_PER_S * hold + FLOAT_OFFSET_U
 
 
-def longest_hold(goal) -> float:
-    """The longest hold a float to ``goal`` may be planned with: FLOAT_GROUND_HOLD_S for a ground float
-    (GROUND_FLOATS), never above the cap's margin, and never above a lowered FLOAT_MAX_HOLD_S (crystal_walk's
-    float_cap); FLOAT_MAX_HOLD_S otherwise."""
-    if getattr(goal, "ground", False) and FLOAT_MAX_HOLD_S >= FLOAT_MODEL_HOLD_S:
+def longest_hold(goal, limits=None) -> float:
+    """The longest hold a float to ``goal`` may be planned with: the walk's cap (``limits``, a WalkLimits; else
+    FLOAT_MAX_HOLD_S); FLOAT_GROUND_HOLD_S (in HOLD_MARGIN_S) for a ground float when cap >= FLOAT_MODEL_HOLD_S."""
+    cap = FLOAT_MAX_HOLD_S if limits is None else limits.float_cap(FLOAT_MAX_HOLD_S)
+    if getattr(goal, "ground", False) and cap >= FLOAT_MODEL_HOLD_S:
         return round(min(FLOAT_MAX_S - HOLD_MARGIN_S, FLOAT_GROUND_HOLD_S), 3)
-    return FLOAT_MAX_HOLD_S
+    return cap
 
 
 def float_hold(distance: float, radius: float, longest: float | None = None):
@@ -652,9 +652,9 @@ def float_push(distance: float, radius: float, longest: float | None = None):
     return None, 1.0, predicted, why
 
 
-def float_plan(goals) -> str | None:
-    """None when every float point of ``goals`` (Goal.jump_mode "float") fits the model from the point before it;
-    otherwise the refusal (Chinese, the point and the numbers), given before anything is sent."""
+def float_plan(goals, limits=None) -> str | None:
+    """None when every float point of ``goals`` (Goal.jump_mode "float") fits the model from the point before it under
+    the walk's ``limits`` (longest_hold); otherwise the refusal (Chinese, the point and the numbers), before any input."""
     for index, goal in enumerate(goals):
         if not (goal.jump and goal.jump_mode == "float"):
             continue
@@ -662,8 +662,8 @@ def float_plan(goals) -> str | None:
             return "路线的第一个点就是漂浮点（没有起跳的那一段），没有开始移动。"
         before = goals[index - 1]
         length = _distance((before.x, before.y), (goal.x, goal.y))
-        _hold, _magnitude, _predicted, why = float_push(length, goal.radius, longest_hold(goal))
-        if why and not advance_fits(length, before.radius, longest_hold(goal)):
+        _hold, _magnitude, _predicted, why = float_push(length, goal.radius, longest_hold(goal, limits))
+        if why and not advance_fits(length, before.radius, longest_hold(goal, limits)):
             return f"路线上第 {index} 个点（从 0 数）是漂浮点：{why}，没有开始移动。"
     return None
 
@@ -766,8 +766,8 @@ class Walker:
     ``fix(frame, hint, search_radius)``)."""
 
     def __init__(self, io, reader, *, clock=time.monotonic, allow_bell: bool = False, allow_jump: bool = False,
-                 allow_float: bool = False, leash=None, map_id=None):
-        self.io, self.reader, self.clock = io, reader, clock
+                 allow_float: bool = False, leash=None, map_id=None, limits=None):
+        self.io, self.reader, self.clock, self.limits = io, reader, clock, limits  # limits: a WalkLimits, longest_hold
         # the map walked on (a name-only tracker is accepted only on NAME_ONLY_MAPS): given, else the reader's
         self.map_id = map_id if map_id is not None else getattr(reader, "map_id", None)
         self.allow_bell, self.allow_jump = allow_bell, allow_jump
@@ -851,7 +851,7 @@ class Walker:
         if not self.reader.within(*hint) or not all(self.reader.within(g.x, g.y) for g in goals):
             raise Halt(WalkResult("refused", "起点或目标的坐标在地图之外，没有开始移动。"))
         if float_jumps(goals) and self.allow_float:
-            problem = float_plan(goals)
+            problem = float_plan(goals, self.limits)
             if problem:
                 raise Halt(WalkResult("refused", problem))
         elif self.allow_jump and float_jumps(goals):
@@ -1158,7 +1158,7 @@ class Walker:
         (Walker._look with ``landing``), a fix and the displacement against the model. Returns ``(obs, fix)`` after a
         plausible landing, None when the decision aged out (nothing sent); otherwise the walk stops."""
         from android import walk_hud
-        hold, magnitude, predicted, why = float_push(remaining, goal.radius, longest_hold(goal))
+        hold, magnitude, predicted, why = float_push(remaining, goal.radius, longest_hold(goal, self.limits))
         if why:
             self._fail("refused", f"第 {index} 个点是漂浮点：{why}，没有起跳，已停止", obs,
                        details={"fix": fix.log(), "remaining": round(remaining, 2)})
@@ -1286,7 +1286,7 @@ class Walker:
         one camera drag toward it (see FLOAT_CONE_DEG), then a settled fresh frame and fix returned ``(obs, fix)``
         (also when the decision aged out, nothing sent). After CAMERA_ATTEMPTS drags still outside the cone: stop."""
         world = bearing(goal.x - fix.x, goal.y - fix.y)
-        if float_push(_distance((fix.x, fix.y), (goal.x, goal.y)), goal.radius, longest_hold(goal))[3]:
+        if float_push(_distance((fix.x, fix.y), (goal.x, goal.y)), goal.radius, longest_hold(goal, self.limits))[3]:
             return None  # the float itself would be refused (_float says why): no drag for it
         off = camera_off(world, heading)
         sent = self._camera.setdefault(index, [])
@@ -1447,7 +1447,7 @@ class Walker:
             return back
         world = bearing(goal.x - here[0], goal.y - here[1])
         end = (here[0] + reach_hi * math.sin(math.radians(world)), here[1] - reach_hi * math.cos(math.radians(world)))
-        over = _distance(here, (goal.x, goal.y)) - float_distance(longest_hold(goal))
+        over = _distance(here, (goal.x, goal.y)) - float_distance(longest_hold(goal, self.limits))
         if 0 < over <= FLOAT_ADVANCE_MAX_U and self._advances.get(index, 0) < FLOAT_ADVANCE_STEPS \
                 and _distance(end, centre) <= takeoff.radius:
             self._advances[index] = self._advances.get(index, 0) + 1

@@ -850,7 +850,8 @@ class CrystalWalkTests(unittest.TestCase):
             def walk(self, goals, hint, timeout, start_radius=None):
                 from android import move as _move
                 made[-1].update(goals=goals, hint=hint, timeout=timeout, start_radius=start_radius,
-                                cap=_move.FLOAT_MAX_HOLD_S, arrival=getattr(self, "arrival_from", "unset"))
+                                cap=_move.longest_hold(None, made[-1].get("limits")), product=_move.FLOAT_MAX_HOLD_S,
+                                arrival=getattr(self, "arrival_from", "unset"))
                 return WalkResult(outcome, "已到达" if outcome == "arrived" else "停下", (804.8, 1071.4))
 
         logs, shown = [], []
@@ -927,7 +928,7 @@ class CrystalWalkTests(unittest.TestCase):
             ok, made, logs, shown = self.run_walk("3:31-33", outcome=outcome, float_cap="2.85")
             self.assertEqual(ok, outcome == "arrived")
             self.assertEqual(made[0]["cap"], 2.85)  # the route check and the walker both under it
-            self.assertEqual(move.FLOAT_MAX_HOLD_S, product)  # restored after the walk
+            self.assertEqual((made[0]["product"], move.FLOAT_MAX_HOLD_S), (product, product))  # never lowered
             self.assertIn("漂浮上限 2.85 秒", shown[-1])
         self.assertEqual(len(made[0]["goals"]), 3)
         self.assertEqual(self.run_walk("3:31-33")[1][0]["cap"], product)  # no option: the product bound
