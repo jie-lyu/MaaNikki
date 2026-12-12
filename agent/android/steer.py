@@ -191,8 +191,8 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
     judge = (judge or FixJudge)(start, target, t0, p)
     out.final = judge.hint()
     history = [(t0, out.final, math.hypot(target[0] - out.final[0], target[1] - out.final[1]))]
-    best = history[0][2]
-    misses = 0
+    aim = bearing(target[0] - out.final[0], target[1] - out.final[1])
+    best, misses = history[0][2], 0
     for _ in range(MAX_TICKS):
         tick = {}
         now = io.now()
@@ -229,7 +229,7 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
         if isinstance(judged, str):  # the judge ends the push (the position lost, a named stretch passed)
             out.reason = judged
             return _end(out, tick)
-        here, now, sure = judged  # sure: steer and judge arrival from here; else blind (the knob held)
+        here, now, sure = judged  # sure: steer, judge arrival from here; else blind (aim held)
         if sure:
             out.final = here
         if here is not None:  # None: on a named stretch, whose own bounds rule (android.steer_tracked)
@@ -263,8 +263,8 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
             result = True
         else:
             misses = 0
-            wanted = screen_angle(bearing(target[0] - here[0], target[1] - here[1]), fix.heading) if sure \
-                else knob.angle  # blind: no correction, the held point said again on the beat
+            aim = bearing(target[0] - here[0], target[1] - here[1]) if sure else aim  # blind: the world aim held
+            wanted = screen_angle(aim, fix.heading)
             diff = signed_diff(wanted, knob.angle)
             tick["want"] = round(wanted, 1)
             age = io.now() - requested
@@ -304,9 +304,8 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
 
 
 class FixJudge:
-    """What a tick's fast fix means, today's rule (risks 807-808; moved verbatim from steer_push): a ridge reading
-    resolved against this push's prediction (_ridge_resolved), then the fix trusted and not jumping from the last
-    trusted one, else the push lifts ("lost", "jump"). ``judge`` returns that reason, or (here, now, True)."""
+    """Today's tick rule (risks 807-808, moved verbatim from steer_push): a ridge reading resolved (_ridge_resolved),
+    the fix trusted and not jumping, else the push lifts ("lost", "jump"); or (here, now, True)."""
 
     def __init__(self, start, target, t0, params):
         self.prev, self.prev_t = (float(start[0]), float(start[1])), t0  # the last trusted fix and its time
@@ -500,7 +499,8 @@ def chain(rt, reader, write, params=None, judge=None):
         except UnsupportedInput as error:
             write("chain_refused", why=str(error), target=[round(v, 2) for v in target])
             return None
-        sent, out = send_push(rt, frame, start, target, radius, angle, not_after, reader, p, judge)
+        sent, out = send_push(rt, frame, start, target, radius, angle, not_after, reader, p,
+                              **({"judge": judge} if judge is not None else {}))  # the default call as before
         info = chain_summary(sent, out)
         write("chain_push", start=[round(v, 2) for v in start], target=[round(v, 2) for v in target], radius=radius,
               angle=round(angle, 1), max_s=round(p.max_s, 3), **info, tick_log=out.ticks if out else [])

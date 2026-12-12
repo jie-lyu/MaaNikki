@@ -16,10 +16,12 @@ and the tracker's estimate decides:
   rejected readings); the tracker's own counts end a run of them (LOST_REJECTIONS, ELSEWHERE_FIXES, STALE_S).
 - COASTING (the normal state between two minimap updates is TRUSTED: TRUST_AGE_S 0.5 s; coasting means no believed fix
   for longer and a reach past TRUST_RADIUS_U): blind. The knob is held at its angle (said again on the beat), no
-  arrival is judged; the stall and convergence checks still run on the estimate. What ends it: the tracker's own bounds
+  arrival is judged; the stall and convergence checks still run on the estimate. Blind keeps the knob's world aim
+  (the last trusted bearing to the target) and corrects it from each tick's yaw, so a camera turn of TURN_LIFT_DEG or
+  more still lifts as "reversal" (review round 1). What ends it: the tracker's own bounds
   (STALE_S, FROZEN_S under the held push) and every check of steer_push, PUSH_MAX_S included. No timer of its own.
-- On a named stretch (walk_routes.STRETCHES, named here when the push's target is the stretch's end point and the
-  TRUSTED estimate has come onto its line): blind as above and without the stall and convergence checks (the dead
+- On a named stretch (walk_routes.STRETCHES, named here when the push's target is the stretch's end point, the push
+  began before its start (along the line < 0, across <= STRETCH_ACROSS_U) and the TRUSTED estimate has come onto it): blind as above and without the stall and convergence checks (the dead
   reckoning stops at the end while the character runs on to the re-anchor); its bounds are the tracker's
   (REANCHOR_WITHIN_S after the end, STALE_S) and PUSH_MAX_S. The next fix's hint is the estimate (dead reckoning on the
   stretch: within the caller's 5 u by construction); the search radius is the push's usual one, never a wide one.
@@ -46,9 +48,18 @@ def judge_for(position, stretches=()):
     lines = tuple(((float(a[0]), float(a[1])), (float(b[0]), float(b[1]))) for a, b in stretches)
 
     def make(start, target, t0, params):
-        mine = [line for line in lines if line[1] == (float(target[0]), float(target[1]))]
+        mine = [line for line in lines if line[1] == (float(target[0]), float(target[1]))
+                and _along_across(line, start)[0] < 0.0 and _along_across(line, start)[1] <= STRETCH_ACROSS_U]
         return TrackedJudge(position, start, mine)
     return make
+
+
+def _along_across(line, point):
+    """``point``'s distance along ``line`` (start, end) from its start and its distance across it."""
+    (sx, sy), (ex, ey) = line
+    length = math.hypot(ex - sx, ey - sy)
+    ux, uy, dx, dy = (ex - sx) / length, (ey - sy) / length, point[0] - sx, point[1] - sy
+    return dx * ux + dy * uy, abs(dx * uy - dy * ux)
 
 
 class TrackedJudge:
@@ -68,12 +79,9 @@ class TrackedJudge:
         estimate = self.pos.estimate(t)
         if estimate.state != TRUSTED:
             return
-        (sx, sy), (ex, ey) = self.stretches[0]
-        length = math.hypot(ex - sx, ey - sy)
-        ux, uy = (ex - sx) / length, (ey - sy) / length
-        dx, dy = estimate.position[0] - sx, estimate.position[1] - sy
-        along, across = dx * ux + dy * uy, abs(dx * uy - dy * ux)
-        if 0.0 <= along < length and across <= STRETCH_ACROSS_U:
+        (sx, sy), (ex, ey) = line = self.stretches[0]
+        along, across = _along_across(line, estimate.position)
+        if 0.0 <= along < math.hypot(ex - sx, ey - sy) and across <= STRETCH_ACROSS_U:
             self.pos.stretch((sx, sy), (ex, ey), t)
             self.named = True
 
@@ -96,7 +104,7 @@ class TrackedJudge:
             return "lost"
         self.hinted = estimate.position
         tick["estimate"] = [round(estimate.position[0], 2), round(estimate.position[1], 2)]
-        if self.named and tick["verdict"] == "reanchored":  # only past the stretch's end, this push's target: passed
+        if self.named and tick["verdict"] == "reanchored" and estimate.state == TRUSTED:  # only past the end: passed
             return "passed"
         if self.pos.tracker.stretching:
             tick["stretch"] = True

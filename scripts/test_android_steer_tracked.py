@@ -26,9 +26,10 @@ class Minimap(Sim):
     """Sim with the minimap's ~5 Hz updates (each reading repeats the last update's position) and, optionally, two
     parallel tracks on ``LINE`` (candidates 3 u east every other update) or a reading frozen from ``freeze_at``."""
 
-    def __init__(self, *args, update_s=0.2, tracks=False, freeze_at=None, far_from=None, **kw):
+    def __init__(self, *args, update_s=0.2, tracks=False, freeze_at=None, far_from=None, flip_at=None, **kw):
         super().__init__(*args, **kw)
         self.update_s, self.tracks, self.freeze_at, self.far_from = update_s, tracks, freeze_at, far_from
+        self.flip_at = flip_at  # from then the yaw read is 180 degrees off (a camera turned round)
         self.shown, self.shown_at, self.updates = (self.x, self.y), -math.inf, 0
 
     def fix(self, frame, hint):
@@ -37,6 +38,8 @@ class Minimap(Sim):
         if t - self.shown_at >= self.update_s and (self.freeze_at is None or t < self.freeze_at):
             self.shown, self.shown_at, self.updates = (x, y), t, self.updates + 1
         sx, sy = self.shown
+        if self.flip_at is not None and t >= self.flip_at:
+            yaw = (yaw + 180.0) % 360
         if self.far_from is not None and t >= self.far_from:
             return Fix(sx + 30.0, sy, yaw)  # somewhere else, trusted and consistent: a teleport, a wrong place
         if self.tracks and -8.0 <= sy <= 0.0:
@@ -86,9 +89,18 @@ class Ticks(unittest.TestCase):
         out, _ = tracked_push(sim, (0.0, -40.0))
         coasting = [t for t in out.ticks if t["track"] == "coasting"]
         self.assertTrue(coasting)
-        self.assertTrue(all(t.get("act") != "turn" and t["want"] == t["stick"] for t in coasting if "want" in t))
         self.assertIn(out.reason, ("blocked", "lost"))  # the stall check on the estimate, or frozen: never past them
         self.assertLess(out.ticks[-1]["t"], FROZEN_S + 0.6)
+
+    def test_a_camera_turned_round_while_blind_still_lifts_as_reversal(self):  # review round 1
+        for kw, stretches, start in (({"freeze_at": 100.4}, (), (0.0, 0.0)),  # coasting
+                                     ({"tracks": True}, [LINE], (0.0, 3.0))):  # on a stretch
+            with self.subTest(kw=kw):
+                sim = Minimap(yaw=0.0, start=start, flip_at=100.9, cam_rate=0.0, **kw)
+                out, _ = tracked_push(sim, (0.0, -40.0) if not stretches else LINE[1], stretches)
+                self.assertEqual(out.reason, "reversal")
+                self.assertTrue(out.ticks[-1].get("stretch") or out.ticks[-1]["track"] == "coasting"
+                                or "remaining" not in out.ticks[-1])
 
 
 class Stretch(unittest.TestCase):
@@ -100,7 +112,7 @@ class Stretch(unittest.TestCase):
         self.assertTrue(named)
         first = named[0]["estimate"]  # named when the estimate came onto the line, before its end
         self.assertTrue(abs(first[0]) <= steer_tracked.STRETCH_ACROSS_U and -8.0 < first[1] <= 0.0 + 0.5)
-        self.assertTrue(all("remaining" not in t and t["want"] == t["stick"] for t in named if "want" in t))
+        self.assertTrue(all("remaining" not in t for t in named))
         self.assertEqual(out.ticks[-1]["verdict"], "reanchored")
         self.assertLess(sim.y, LINE[1][1])  # past the end
         self.assertFalse(position.tracker.stretching)
@@ -111,18 +123,27 @@ class Stretch(unittest.TestCase):
 
     def test_named_only_for_a_push_to_its_end_from_its_line_before_the_end(self):
         for start, target in (((0.0, 3.0), (0.0, -4.0)),  # another target
-                              ((0.0, -12.0), LINE[1])):  # walked backwards: past the end
+                              ((0.0, -12.0), LINE[1]),  # walked backwards: past the end
+                              ((3.5, -7.6), LINE[1]),  # from beside the end (review round 1)
+                              ((0.0, -2.0), LINE[1])):  # begun on it (a resume, a second push)
             with self.subTest(start=start, target=target):
                 sim = Minimap(yaw=0.0, start=start)
                 out, _ = tracked_push(sim, target, [LINE])
                 self.assertFalse(any(t.get("stretch") for t in out.ticks))
+
+    def test_the_route_2_approach_from_36_runs_out_of_push_time_inside_the_stretch(self):  # a known bound
+        sim = Minimap(yaw=0.0, start=(0.0, 17.0), tracks=True)  # 25 u to the end, as 36 -> 38
+        out, position = tracked_push(sim, LINE[1], [LINE])
+        self.assertEqual(out.reason, "time")
+        self.assertTrue(out.ticks[-2].get("stretch") and position.tracker.stretching)  # the last: the time check
 
     def test_route_data(self):
         self.assertEqual(walk_routes.stretches_for("xinghai_crystal_2", 35, 41),
                          (((863.0, 962.81), 38, (37,)),))
         self.assertEqual(walk_routes.stretches_for("xinghai_crystal_2", 0, 49), walk_routes.STRETCHES["xinghai_crystal_2"])
         for route, first, last in (("xinghai_crystal_2", 37, 41), ("xinghai_crystal_2", 38, 41),
-                                   ("xinghai_crystal_2", 30, 37), ("xinghai_crystal_3", 0, 40)):
+                                   ("xinghai_crystal_2", 30, 37), ("xinghai_crystal_2", 35, 38),
+                                   ("xinghai_crystal_3", 0, 40)):
             self.assertEqual(walk_routes.stretches_for(route, first, last), (), (route, first, last))
         (start, end, passed), = walk_routes.STRETCHES["xinghai_crystal_2"]
         from navigation.models import load_route
@@ -150,7 +171,7 @@ class Entry(unittest.TestCase):
         self.assertNotIn((goals[2].x, goals[2].y), [(g.x, g.y) for g in kept])  # point 37
         first, second = make(), make()
         self.assertIsInstance(second.pos, TrackedPosition)
-        made = judge((0.0, 0.0), (goals[3].x, goals[3].y), 0.0, steer.Params())
+        made = judge((goals[1].x, goals[1].y), (goals[3].x, goals[3].y), 0.0, steer.Params())  # from 36 to 38
         self.assertIs(made.pos, second.pos)
         self.assertEqual(made.stretches, [((863.0, 962.81), (goals[3].x, goals[3].y))])
         kept, _, _ = crystal_walk.tracked(io, None, route, crystal_walk.goals_for(route, 41, 38), 38, 41)
@@ -164,6 +185,17 @@ class Entry(unittest.TestCase):
         self.assertFalse(crystal_walk.run(rt, "2:35-41", pos="tracked"))
         self.assertFalse(crystal_walk.run(rt, "2:35-41", steer="chain", pos="look"))
         self.assertEqual(len(logs), 2)
+
+    def test_the_runner_passes_pos_tracked_with_steer_chain_only(self):
+        sys.path.insert(0, str(ROOT / "scripts" / "android"))
+        import runner
+        made = runner.dev_override(runner.CRYSTAL_ROUTE, {"walk": "2:35-41", "steer": "chain", "pos": " tracked"})
+        self.assertEqual(made[0][runner.CRYSTAL_ROUTE]["custom_action_param"],
+                         {"kind": "android_crystal_route", "walk": "2:35-41", "steer": "chain", "pos": "tracked"})
+        for bad in ({"walk": "2:35-41", "pos": "tracked"}, {"walk": "2:35-41", "steer": "chain", "pos": "look"},
+                    {"pos": "tracked", "steer": "chain"}):
+            with self.subTest(bad=bad), self.assertRaises(runner.RunnerError):
+                runner.dev_override(runner.CRYSTAL_ROUTE, bad)
 
     def test_product_modules_never_import_steer_tracked(self):
         for path in (ROOT / "agent" / "android").glob("*.py"):

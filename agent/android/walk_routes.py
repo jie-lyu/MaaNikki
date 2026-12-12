@@ -142,7 +142,7 @@ def route_goals(route) -> list[Goal]:
 
 def stretches_for(route_id, first: int, last: int) -> tuple:
     """Route ``route_id``'s named stretches wholly inside a walk of its points ``first``..``last`` that starts before
-    each of them (its passed points and the point before them in the walk): ((start, end point index, passed
-    indices), ...). A walk starting on or after a stretch's first passed point gets none of it."""
+    each of them (its passed points and the point before them in the walk) and goes on past its end (a walk's last
+    point is never steered): ((start, end point index, passed indices), ...)."""
     return tuple(entry for entry in STRETCHES.get(route_id, ())
-                 if first < min(entry[2], default=entry[1]) and entry[1] <= last)
+                 if first < min(entry[2], default=entry[1]) and entry[1] < last)
