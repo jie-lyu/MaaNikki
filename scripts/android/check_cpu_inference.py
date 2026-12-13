@@ -6,10 +6,12 @@ with no log (a hypothesis from one `sample` stack and the symptoms, not a confir
 checks call ``resource.use_cpu()``; the Android tests do the same.
 
 Rules, over the real-framework code of the tests (the child scripts in ``scripts/test_android_*.py``, i.e. module-level
-string constants assigned to a name that parse as Python importing ``maa``, ``probe`` or ``replay``, and the files' own code);
+string constants assigned to a name that parse as Python importing ``maa``, ``probe``, ``tool_recognizer`` or
+``replay``, and the files' own code);
 constructors are found through the imports, under any alias:
 - every ``Resource()`` is assigned to a name and the very next statement is ``<name>.use_cpu()``;
-- in a child script, every ``probe.Recognizer(...)`` and ``replay.Replay(...)`` passes ``cpu=True``.
+- in a child script, every ``probe.Recognizer(...)`` (defined in ``tool_recognizer``, which probe re-exports) and
+  ``replay.Replay(...)`` passes ``cpu=True``.
 In-process calls of ``probe.Recognizer``/``replay.Replay`` in the test files run on stand-in ``maa`` modules (a test
 that loads the real framework does it in a child interpreter) and are not checked.
 Tools under ``scripts/android/`` that build a recognizer are classified by name: TEST_HELPERS follow the same rules
@@ -25,9 +27,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 TEST_HELPERS = {"parent_exit_probe.py"}
 DEVICE_TOOLS = {"probe.py", "replay.py", "runner.py", "account_frames.py", "fresh_check.py", "move_frames.py",
-                "teleport_frames.py", "replay_compare.py"}
+                "teleport_frames.py", "replay_compare.py", "tool_recognizer.py"}
 # The constructors checked, by the module they are imported from (any alias, `import x as y` or `from x import C as D`).
-CONSTRUCTORS = {"Resource": ("maa.resource", "maa"), "Recognizer": ("probe",), "Replay": ("replay",)}
+CONSTRUCTORS = {"Resource": ("maa.resource", "maa"), "Recognizer": ("probe", "tool_recognizer"), "Replay": ("replay",)}
 
 
 def _name(func) -> str:
@@ -57,11 +59,12 @@ def constructors(tree) -> dict[str, str]:
 
 
 def uses_framework(tree) -> bool:
-    """Imports maa, probe or replay (a child script that runs the real framework, or a tool built on it)."""
+    """Imports maa, probe, tool_recognizer or replay (a child script that runs the real framework, or a tool built
+    on it)."""
     for node in ast.walk(tree):
         modules = ([node.module or ""] if isinstance(node, ast.ImportFrom) and node.level == 0
                    else [alias.name for alias in node.names] if isinstance(node, ast.Import) else [])
-        if any(module.split(".")[0] in ("maa", "probe", "replay") for module in modules):
+        if any(module.split(".")[0] in ("maa", "probe", "tool_recognizer", "replay") for module in modules):
             return True
     return False
 
@@ -113,7 +116,7 @@ def recognizer_problems(tree, where: str) -> list[str]:
 
 def child_scripts(tree) -> list[tuple[int, ast.Module]]:
     """(line, parsed code) for each module-level string constant assigned to a name that is Python importing maa,
-    probe or replay (the real-framework child scripts the tests run in a fresh interpreter)."""
+    probe, tool_recognizer or replay (the real-framework child scripts the tests run in a fresh interpreter)."""
     found = []
     for node in tree.body:
         value = getattr(node, "value", None)

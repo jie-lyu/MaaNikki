@@ -6,9 +6,9 @@
             ...
     results = replay.replay_frames(paths, callback)            # the same, collected: [(path, result), ...]
 
-A Replay owns exactly one probe.Recognizer (one maafw Tasker and Resource, both resource layers by default) and one
-frame controller for the whole replay. Each frame is read from disk and shown to that controller
-(probe.frame_controller's show), so a capture inside the callback is that frame; the callback usually calls
+A Replay owns exactly one tool_recognizer.Recognizer (one maafw Tasker and Resource, both resource layers by
+default) and one frame controller for the whole replay. Each frame is read from disk and shown to that controller
+(tool_recognizer.frame_controller's show), so a capture inside the callback is that frame; the callback usually calls
 ``recognizer.on_one_frame(function)`` or ``recognizer.run_many(nodes)``. The tasker, the resource and the controller
 are freed explicitly when the block ends, also on an exception or an abort (and inside their constructors when setup
 fails half-way). An open Replay cannot be entered again.
@@ -42,13 +42,14 @@ import weakref
 from typing import Any, Callable, Iterable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import probe  # noqa: E402
+import tool_recognizer  # noqa: E402
+import tool_runtime  # noqa: E402
 
 GB = 1024 ** 3
 DISCOVERY_RSS_EVERY = 100  # paths listed between two memory reads while a tool discovers its frames
 
 
-class ReplayLimit(probe.ProbeError):
+class ReplayLimit(tool_runtime.ProbeError):
     """A replay stopped at one of its limits (frames, wall time, memory)."""
 
 
@@ -236,7 +237,7 @@ class Replay:
                  rss: Callable[[], int] | None = None, peak: Callable[[], int] | None = None,
                  cpu: bool | None = None):
         self.android_layer = android_layer
-        self.cpu = cpu  # passed to probe.Recognizer (None: its default)
+        self.cpu = cpu  # passed to tool_recognizer.Recognizer (None: its default)
         self.limits = limits
         self._rss, self._peak = rss, peak
         self.guard = Guard(limits, rss=rss, peak=peak)
@@ -262,10 +263,10 @@ class Replay:
         self.guard, self.frames = Guard(self.limits, rss=self._rss, peak=self._peak), 0
         try:
             self.guard.start()  # setup counts toward the wall time
-            self.controller = probe.frame_controller()
+            self.controller = tool_recognizer.frame_controller()
             # cpu only when asked for: a default replay builds its recognizer exactly as before
             device = {} if self.cpu is None else {"cpu": self.cpu}
-            self.recognizer = probe.Recognizer(self.controller, android_layer=self.android_layer, **device)
+            self.recognizer = tool_recognizer.Recognizer(self.controller, android_layer=self.android_layer, **device)
             self.guard.check_time()
             self.guard.check_memory()
         except BaseException:
@@ -310,7 +311,7 @@ class Replay:
                     recognizer.release()
             finally:
                 if controller is not None:
-                    probe.destroy_native(controller)
+                    tool_recognizer.destroy_native(controller)
 
     def run(self, paths: Iterable[Path], callback: Callable[[Any, Path, Any], Any], *,
             accept: Callable[[Any], bool] | None = None) -> Iterator[tuple[Path, Any]]:
@@ -353,7 +354,7 @@ class Replay:
                 skipped = False
                 try:
                     if accept is None:
-                        image = probe.read_frame(path)
+                        image = tool_recognizer.read_frame(path)
                     else:
                         import cv2
                         image = cv2.imread(str(path))

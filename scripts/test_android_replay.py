@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "android"))
 
 import probe  # noqa: E402
+import tool_recognizer  # noqa: E402
 import replay  # noqa: E402
 
 
@@ -78,10 +79,10 @@ class Fakes:
                 super().release()
                 fakes.events.append("release recognizer")
 
-        self.patches = [patch.object(probe, "Recognizer", Recognizer),
-                        patch.object(probe, "frame_controller", Controller),
-                        patch.object(probe, "read_frame", lambda path: f"pixels of {Path(path).name}"),
-                        patch.object(probe, "destroy_native",
+        self.patches = [patch.object(tool_recognizer, "Recognizer", Recognizer),
+                        patch.object(tool_recognizer, "frame_controller", Controller),
+                        patch.object(tool_recognizer, "read_frame", lambda path: f"pixels of {Path(path).name}"),
+                        patch.object(tool_recognizer, "destroy_native",
                                      lambda obj: fakes.events.append(f"destroy {type(obj).__name__}"))]
         for item in self.patches:
             item.start()
@@ -183,7 +184,7 @@ def fake_framework(log, *, bundle_ok=True, bind_ok=True, connect_ok=True):
         module = ModuleType(f"maa.{name}")
         module.__dict__.update(members)
         modules[f"maa.{name}"] = module
-    with patch.dict(sys.modules, modules), patch.object(probe, "agent_recognitions", lambda: {}), \
+    with patch.dict(sys.modules, modules), patch.object(tool_recognizer, "agent_recognitions", lambda: {}), \
             patch.dict(probe.NATIVE_DESTROYED, clear=True):
         yield SimpleNamespace(Tasker=Tasker, Resource=Resource, Controller=Controller, options=options)
 
@@ -481,7 +482,7 @@ class GuardCoverageTests(unittest.TestCase):
                 reads, outcomes = [], []
                 with Fakes(), contextlib.ExitStack() as stack:
                     if case == "decode":
-                        stack.enter_context(patch.object(probe, "read_frame", unreadable))
+                        stack.enter_context(patch.object(tool_recognizer, "read_frame", unreadable))
                     with replay.Replay(rss=lambda: reads.append(1) or 1,
                                        limits=replay.Limits(max_frames=1, rss_every=1)) as session:
                         for path in frames(3):  # one session, an error caught per frame
@@ -549,7 +550,7 @@ class GuardCoverageTests(unittest.TestCase):
             decoded.append(path.name)
             return f"pixels of {path.name}"
 
-        with Fakes() as fakes, patch.object(probe, "read_frame", read):
+        with Fakes() as fakes, patch.object(tool_recognizer, "read_frame", read):
             with self.assertRaises(replay.ReplayLimit) as at_exit:  # the block's end is refused as well
                 with replay.Replay(rss=lambda: next(reads),
                                    limits=replay.Limits(rss_every=1, max_rss_bytes=1000)) as session:
@@ -602,7 +603,8 @@ class GuardCoverageTests(unittest.TestCase):
             def show(self, image):
                 self.image = image
 
-        with Fakes(), patch.object(probe, "frame_controller", Controller), patch.object(probe, "read_frame", read):
+        with Fakes(), patch.object(tool_recognizer, "frame_controller", Controller), \
+                patch.object(tool_recognizer, "read_frame", read):
             session = replay.Replay(rss=no_rss)
             with session:
                 iterator = session.run(frames(3), lambda r, p, image: r.on_one_frame(lambda captured: None))
@@ -653,7 +655,7 @@ class DiscoveryTests(unittest.TestCase):
             decoded.append(path)
             return "pixels"
 
-        with Fakes() as fakes, patch.object(probe, "read_frame", read):
+        with Fakes() as fakes, patch.object(tool_recognizer, "read_frame", read):
             with self.assertRaises(replay.ReplayLimit):  # the block's end is refused too: the breach sticks
                 with replay.Replay(rss=lambda: next(reads), limits=replay.Limits(max_frames=10 ** 6,
                                                                                  max_rss_bytes=1000)) as session:
@@ -737,7 +739,7 @@ class ReleaseTests(unittest.TestCase):
         def unreadable(path):
             raise probe.ProbeError(f"could not read {path}")
 
-        with Fakes() as fakes, patch.object(probe, "read_frame", unreadable):
+        with Fakes() as fakes, patch.object(tool_recognizer, "read_frame", unreadable):
             with self.assertRaises(probe.ProbeError):
                 replay.replay_frames(frames(2), lambda *a: None, rss=no_rss)
         self.assertEqual(fakes.events, ["release recognizer", "destroy Controller"])
@@ -766,7 +768,7 @@ class ReleaseTests(unittest.TestCase):
         with fake_framework(log, connect_ok=False):
             with self.assertRaises(probe.ProbeError):
                 probe.frame_controller()
-            with patch.object(probe, "read_frame", side_effect=probe.ProbeError("unreadable")):
+            with patch.object(tool_recognizer, "read_frame", side_effect=probe.ProbeError("unreadable")):
                 with self.assertRaises(probe.ProbeError):
                     probe.frame_controller(Path("missing.png"))
         self.assertEqual(log, ["create FrameController", "MaaControllerDestroy"])  # unreadable frame: nothing made

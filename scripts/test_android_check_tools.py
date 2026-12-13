@@ -415,6 +415,27 @@ class CpuInferenceTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertEqual(len(self.problems(child.format(code))), count)
 
+    def test_a_recognizer_built_through_tool_recognizer_is_checked_too(self):
+        # Refactor stage 9 part 2: Recognizer lives in scripts/android/tool_recognizer.py (probe re-exports it); a child
+        # that imports it from there is a framework child and passes cpu=True, as one built through probe does.
+        child = 'CHECK = r"""\n{}\n"""\n'
+        for code, count in (("import tool_recognizer\ntool_recognizer.Recognizer(c)", 1),
+                            ("import tool_recognizer\ntool_recognizer.Recognizer(c, cpu=False)", 1),
+                            ("import tool_recognizer as t\nt.Recognizer(c)", 1),
+                            ("from tool_recognizer import Recognizer\nRecognizer(c)", 1),
+                            ("from tool_recognizer import Recognizer as R\nR(c, cpu=True)", 0),
+                            ("import tool_recognizer\ntool_recognizer.Recognizer(c, cpu=True)", 0)):
+            with self.subTest(code=code):
+                self.assertEqual(len(self.problems(child.format(code))), count)
+        builds = "from tool_recognizer import Recognizer\nrecognizer = Recognizer(c)\n"
+        self.assertEqual(len(check_cpu_inference.tool_problems(Path("new_tool.py"), builds)), 1)  # unclassified
+        self.assertEqual(len(check_cpu_inference.tool_problems(Path("parent_exit_probe.py"), builds)), 1)  # no cpu=
+        # The module itself builds a Resource (MaaFramework's default device unless asked): a device tool by name,
+        # reported under any other name.
+        source = (ROOT / "scripts" / "android" / "tool_recognizer.py").read_text(encoding="utf-8")
+        self.assertEqual(check_cpu_inference.tool_problems(Path("tool_recognizer.py"), source), [])
+        self.assertEqual(len(check_cpu_inference.tool_problems(Path("new_tool.py"), source)), 1)
+
     def test_tools_are_classified_by_name(self):
         builds = "from maa.resource import Resource\nresource = Resource()\n"
         self.assertEqual(check_cpu_inference.tool_problems(Path("probe.py"), builds), [])  # a device tool
