@@ -148,7 +148,7 @@ class ActionMapTests(unittest.TestCase):
 
 
 class DevGateTests(unittest.TestCase):
-    """nikki.android.walk_probe / crystal_route (the flows' own tests are in test_android_move.py and
+    """nikki.android.walk_probe / crystal_route (the flows' own tests are in test_android_move_*.py and
     test_android_teleport.py): the switch first, then the entry and kind, then exactly the old call."""
 
     def run_dev(self, cls_name, entry, kind, enabled, module):
