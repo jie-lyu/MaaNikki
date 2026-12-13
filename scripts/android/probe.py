@@ -614,9 +614,6 @@ def cmd_text(args) -> int:
 TOUCH_MARKER = ROOT / ".build" / "android" / "probe-touch-unresolved.json"
 
 
-# ---- the dig harvest survey targets (pagetap --node DIG_HARVEST_ALL, layertap --dig-confirm, layertap --reward)
-
-
 def touch_reading(device: Device):
     """One device touch reading (android.target.TOUCH_READING: the guest's boot id and `dumpsys input`, one
     shell call) as a TouchSnapshot, or None when it cannot be read."""

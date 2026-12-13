@@ -138,8 +138,8 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual(importers, ["probe.py"])
 
     def test_the_check_files_bind_their_words_from_probe_words(self):
-        # a guard constant the checks read is the probe_words object, never a copy (a test patching it there or an
-        # edit is seen by the checks); the layers' guard helper is the one object the survey calls
+        # a guard constant the checks bind is the probe_words object, never a copy (an in-place edit is seen by the
+        # checks; a patch rebinds one module's name only); the layers' guard helper is the one object the survey calls
         for module in (probe_layers, probe_survey):
             for name in assigned(TOOLS / "probe_words.py"):
                 if hasattr(module, name):

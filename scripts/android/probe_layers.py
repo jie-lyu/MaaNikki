@@ -2,13 +2,15 @@
 re-exports every name): the agent's modules the guards read (_android), the forbidden-word guard's label, reading a
 frame's text rows outside the UID corner (ocr_rects, frame_rows, in_uid_corner, near_uid_corner), the danger words near
 a row, the foreign-layer reading, and the checks of the layers a layertap reaches over a page (the dig choice, the
-realm's cancel and overflow dialogs, the sign-in row, the detail close, the photo back, the reward layer's dismiss points
-and blank patches).
+realm's cancel and overflow dialogs, the sign-in row, the detail close, the photo back, the reward layer's dismiss
+points and blank patches).
 
 Where a new check belongs: here only what every page shares (reading a frame's rows, the layer and guard helpers, the
-UID corner); the checks of particular pages and features (crown, harvest, exchange, 计划站, back checks...) go into
-probe_survey.py, which may read this module, never the reverse. Imports only probe_words, probe_geometry and
-tool_runtime of the probe's modules (scripts/test_android_probe_split.py pins the direction)."""
+UID corner); a new check of one page or feature, its own layers included (as the 计划站 box and the crown list's close
+are), goes into probe_survey.py, which may read this module, never the reverse. The layer checks above came here with
+the helpers they share in stage 9 and stay; a helper a survey check and a layer check both need belongs here. Imports
+only probe_words, probe_geometry and tool_runtime of the probe's modules (scripts/test_android_probe_split.py pins the
+direction)."""
 from __future__ import annotations
 
 import re
@@ -108,6 +110,8 @@ def near_uid_corner(box) -> bool:
     x, y, w, h = box
     return x < UID_CORNER_X + margin and y + h > UID_CORNER_Y - margin
 
+
+# ---- the dig harvest survey targets (pagetap --node DIG_HARVEST_ALL, layertap --dig-confirm, layertap --reward)
 
 def survey_recognize(recognize, node):
     """``node`` recognised on this frame: a SURVEY_OCR name as SURVEY_OCR_BASE with that entry's roi and expected,

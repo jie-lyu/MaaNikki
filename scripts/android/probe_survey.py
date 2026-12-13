@@ -3,9 +3,9 @@ scripts/android/probe.py, which re-exports every name): TapRefused, survey_check
 exchange, realm, crown and its icon, dig and back checks, the 一键收获 harvest), the 计划站 checks (prompt, station
 label and back, box close, materials, final) and the crown list's close.
 
-Where a new check belongs: a check of one page or feature goes here; what every page shares (reading a frame's rows,
-the layer and guard helpers, the UID corner) is in probe_layers.py. This module may import probe_layers, probe_words,
-probe_geometry and tool_runtime of the probe's modules, and nothing imports it but probe.py
+Where a new check belongs: a check of one page or feature goes here, its own layers included; what every page shares
+(reading a frame's rows, the layer and guard helpers, the UID corner) is in probe_layers.py. This module may import
+probe_layers, probe_words, probe_geometry and tool_runtime of the probe's modules, and nothing imports it but probe.py
 (scripts/test_android_probe_split.py pins the direction)."""
 from __future__ import annotations
 
