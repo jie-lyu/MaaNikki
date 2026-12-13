@@ -343,7 +343,7 @@ class TrackedPosition(LookPosition):
             self.believed, self.refused = where, False
         elif verdict in REFUSED:
             self.refused = True
-        as_trusted = trusted or (where is not None and self.tracker.zoned(where))  # at the reading's leg (review)
+        as_trusted = trusted or (verdict == "repeated" and self.tracker.zoned(where))  # its leg (reviews 1, 2)
         self.now, self.verdict = at, (fix, verdict, as_trusted)
         if verdict == "invalid":  # a non-finite yaw never joins the yaws (follow-up review)
             self.fixed = (frame, fix)

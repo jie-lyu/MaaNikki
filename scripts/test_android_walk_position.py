@@ -423,6 +423,17 @@ class Legs(unittest.TestCase):  # risk 1011: the walker's leg reaches the tracke
                 self.assertIs(pos.plausible(repeat, P41, 0.0, P41), acted)
 
 
+    def test_a_non_finite_candidate_with_zones_is_invalid(self):  # follow-up review: fixed, not re-sent
+        pos = wp.TrackedPosition((), [wp.Zone((P39, P41), [P41])])
+        pos.anchor(P39, 0.0)
+        pos.hold_for(P39, SimpleNamespace(x=P41[0], y=P41[1]), 4.0)
+        for bad in (math.nan, math.inf):
+            fix = Fix(bad, P39[1], 0.6, None, 0.0, False)
+            self.assertEqual(pos.observe(None, fix, 0.1), "invalid")
+            self.assertFalse(pos.plausible(fix, P39, 0.0, P39))
+            self.assertTrue(pos.refused)
+
+
 class WalkerWithIt(unittest.TestCase):
     def walk(self, position, minimap=None):
         world = sim.World((0, 0), yaw=30.0, lag=0.3)
@@ -488,8 +499,8 @@ MUTATIONS = {
                                                 'verdict == "repeated" and (trusted or self.tracker.zoned((fix.x, fix.y)))'
                                                 ' and _distance(estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U'),
                                        [("Legs", "test_a_repeat_is_judged_on_the_leg_it_was_read_on")]),
-    "a zoned repeat never acted on": (Mutation(P + ".observe", "trusted or (where is not None and self.tracker.zoned("
-                                               "where))", "trusted"),
+    "a zoned repeat never acted on": (Mutation(P + ".observe", 'trusted or (verdict == "repeated" and '
+                                               'self.tracker.zoned(where))', "trusted"),
                                       [("Legs", "test_a_repeat_is_judged_on_the_leg_it_was_read_on")]),
     "the leg never told": (Mutation(P + ".hold_for", "self.zones.on_leg(target)", "None"),
                            [("Legs", "test_hold_for_tells_the_leg_also_after_a_refused_stretch")]),
