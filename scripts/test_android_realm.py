@@ -1230,7 +1230,7 @@ print(json.dumps(results, ensure_ascii=True))
 @unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")
 class FrameworkTests(unittest.TestCase):
     """The real nodes and OCR, both layers loaded, on frames composed from UID-free crops of the device slot 2 frames
-    (in a fresh interpreter, as in test_android_dig.py)."""
+    (in a fresh interpreter, as in test_android_dig_page.py)."""
 
     def test_the_realm_nodes_the_dialog_and_the_guards_on_the_saved_pages(self):
         if not (ROOT / "resource_android").is_dir():

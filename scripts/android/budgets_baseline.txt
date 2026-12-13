@@ -39,7 +39,6 @@ file scripts/android/runner.py 885
 file scripts/test_android_actions.py 1961
 file scripts/test_android_backend.py 1855
 file scripts/test_android_core.py 1285
-file scripts/test_android_dig.py 2335
 file scripts/test_android_gesture.py 1844
 file scripts/test_android_mailbox.py 1427
 file scripts/test_android_probe.py 2636
