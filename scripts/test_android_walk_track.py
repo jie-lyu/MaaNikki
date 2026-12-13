@@ -655,19 +655,26 @@ class PropertyTests(unittest.TestCase):
             verdict = self.apply(tracker, event)
             t = event[1].t if event[0] == "observe" else event[1]
             run = self.runs
+            if event[0] == "push":
+                run["held"] = event[2]
+            elif event[0] == "lift" and run["held"] is not None:
+                run.update(held=None, lift=t + wt._RUNON[run["held"]] + wt.FIX_LAG_S + wt.MINIMAP_UPDATE_S)
             if verdict == "accepted":
-                run.update(last_new=t, candidates=0, rejected=0)
+                run.update(last_new=t, fresh=t, candidates=0, rejected=0)
+            if verdict == "repeated" and event[1].trusted and run["held"] is None and t >= run["lift"]:
+                run["fresh"] = t  # I3's settled repeat (risk 1014): nothing held, past the run-on, lag and an update
             run["candidates"] += verdict == "candidate"
             run["rejected"] += verdict == "rejected"
             self.assertLessEqual(run["candidates"], wt.CANDIDATE_RUN)
             est = tracker.estimate(t)
             if est.state != wt.LOST:
-                self.assertAlmostEqual(est.age_s, t - run["last_new"], places=9)  # only new trusted fixes renew
+                self.assertAlmostEqual(est.age_s, t - run["fresh"], places=9)  # new trusted fixes, settled repeats
                 self.assertLess(t - run["last_new"], wt.STALE_S)  # I4
                 self.assertLess(run["rejected"], wt.LOST_REJECTIONS)  # repeats/candidates never reset the run
         for seed in self.SEEDS:
             with self.subTest(seed=seed):
-                self.runs = {"last_new": 0.0, "candidates": 0, "rejected": 0}
+                self.runs = {"last_new": 0.0, "fresh": 0.0, "candidates": 0, "rejected": 0, "held": None,
+                             "lift": math.inf}
                 self.drive(seed, check)
 
     def test_i4_lost_in_bounded_time_whatever_arrives_without_a_new_consistent_fix(self):

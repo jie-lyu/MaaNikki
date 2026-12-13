@@ -19,8 +19,8 @@ from typing import NamedTuple
 from android.walk_model import (MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, SETTLE_S,
                                 _distance, expected_distance, plausible_distance, ridge_gate)
 from android.walk_stretch import REANCHOR_RUN_S
-from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_LAG_S, FIX_NOISE_U, FLOAT, LOST, RUN, TRUSTED, WALK,
-                                Observation, Tracker)
+from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_LAG_S, FIX_NOISE_U, FLOAT, LOST, MINIMAP_UPDATE_S, RUN,
+                                TRUSTED, WALK, Observation, Tracker)
 from android.walk_zone import Zone, Zones
 
 KINDS = (RUN, WALK, FLOAT)  # a push's speed class (walk_track)
@@ -42,7 +42,6 @@ CROSSING_TEXT = "穿过命名段的推动结束时段还开着，段终点之后
 # passes it; the smooth run then spans REANCHOR_RUN_S). Route 2 from its stop point: (4.4 + 15.4) / 6.5 + 1.55 = 4.6 s.
 CROSSING_FROM_U = 2.0  # the stop point's arrival radius (1.35 u) and the look's noise
 RUN_SLOWEST_U_S = 6.5  # full ring 6.5-7.2 u/s (route 2's hub, 12-11): the input the first device crossings check
-MINIMAP_UPDATE_S = 0.2  # the minimap moves about 5 times a second (perception lead 97)
 REANCHOR_WINDOW_S = FIX_LAG_S + MINIMAP_UPDATE_S + REANCHOR_RUN_S
 CROSSING_CAP_S = 5.5  # steer.CROSSING_MAX_S: gesture.STEER_STRETCH_MAX_S (6.0) less the 0.5 s margin (a test holds it)
 

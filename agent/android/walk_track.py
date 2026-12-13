@@ -31,11 +31,18 @@ Invariants (the tests check each over generated sequences; the code obeys them):
       whatever the locator's trust: it changes nothing of the position's bookkeeping (a yaw it carries is read as
       any reading's), so time alone never turns a refused place into a believed one, nor counts it twice towards
       loss (risk 1003: a one-update spike read 1-3 times; a far place read unchanged for ever: lost at STALE_S).
+      One exception, a *settled* repeat (risk 1014): a trusted reading (or one in a declared zone) identical to the
+      last believed fix, taken while no push is held and at or after the last lift + its run-on + FIX_LAG_S +
+      MINIMAP_UPDATE_S (it shows the character after the run-on and one more minimap update), confirms the present
+      place: the estimate's age counts from it and the estimate stands at that fix (no run-on or model end point
+      carried). It adds no believed fix, never moves A, never raises a reading's reliability; while a push is held,
+      in the run-on, on a stretch or before any lift a repeat stays no new information.
       A named stretch judges its readings by its own rules (below), a reading rejected before it included.
   I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new trusted fix (">="),
-      whatever arrives meanwhile; sooner by LOST_REJECTIONS rejections in a row or ELSEWHERE_FIXES that agree with
-      each other (a respawn, a teleport, a wrong anchor). Lost is sticky until ``anchor()``; the tracker never
-      re-anchors itself to a far place. What then happens (look, re-anchor, stop) is the walker's decision.
+      whatever arrives meanwhile (a settled repeat included: it renews the age, not this deadline); sooner by
+      LOST_REJECTIONS rejections in a row or ELSEWHERE_FIXES that agree with each other (a respawn, a teleport, a
+      wrong anchor). Lost is sticky until ``anchor()``; the tracker never re-anchors itself to a far place. What
+      then happens (look, re-anchor, stop) is the walker's decision.
   I5  Non-finite input is refused before any state changes: a time (also a reader's), an anchor or a push
       argument raises ValueError; a reading's fix, score or yaw makes the observation "invalid" (only the count
       changes).
@@ -65,6 +72,7 @@ STAND_U_S = 0.3  # no push: the character stands; slack for a slope's slide and 
 RUNON_RUN_U = 2.6  # after a run push's lift: 1.25-2.55 u including the minimap's lag (82 arrivals 0.70-2.89 u
 RUNON_WALK_U = 0.8  # from the lift tick's fix: the lag is also covered by FIX_LAG_S); after a walk: 0.5-0.67 u
 FIX_LAG_S = 0.35  # a fix shows the character up to this much earlier (fast frames repeat a fix for 3-4 ticks)
+MINIMAP_UPDATE_S = 0.2  # the minimap moves about 5 times a second (perception lead 97)
 FIX_NOISE_U = 1.2  # two fixes of one standing place differ by up to this (one minimap cell is about 0.6 u)
 MAX_SPEED_U_S = max(RUN_MAX_U_S, WALK_MAX_U_S, FLOAT_MAX_U_S)
 _EPS = 1e-9  # time comparisons at a deadline (15.0 - 1.4 + 1.4 is not 15.0 in floating point)
@@ -194,6 +202,7 @@ class Tracker:
         self._refined = None  # (t, x, y): the last candidate taken since the last believed fix
         self._candidate_run = 0
         self._repeats = 0  # readings identical to the last believed fix since it
+        self._confirmed = None  # the last settled repeat's time since that fix (I3, risk 1014)
         self._seen = None  # (t, x, y): the last believed fix as last seen (its own time or its latest repeat's)
         self._yaw = None  # (t, yaw)
         self._rejected = []  # the current run of rejected fixes
@@ -272,7 +281,7 @@ class Tracker:
         self._fixes.append(self._anchor)
         self._seen = self._anchor
         self._rejected.clear()
-        self._corridor, self._refined, self._candidate_run, self._repeats = None, None, 0, 0
+        self._corridor, self._refined, self._candidate_run, self._repeats, self._confirmed = None, None, 0, 0, None
         self.state, self.why, self._stretch = _TRACKING, "", None
         self._prune()
 
@@ -368,7 +377,7 @@ class Tracker:
             return self._on_stretch(obs.t, here)
         last = self._fixes[-1]
         if here == last[1:]:
-            return self._repeat(obs.t)
+            return self._repeat(obs.t, obs.trusted or self._zones.covers(here))
         if here in self._rejected:  # I3: not new information, whatever the time since (risk 1003)
             self.counts["rejected_again"] += 1
             return "rejected_again"
@@ -411,10 +420,13 @@ class Tracker:
         self.counts["candidates_refused"] += 1
         return "refused"
 
-    def _repeat(self, t: float) -> str:
+    def _repeat(self, t: float, trusted: bool) -> str:
         self._repeats += 1
         self.counts["repeated"] += 1
         self._seen = (t, *self._fixes[-1][1:])
+        lift = self._lift  # I3's settled repeat (risk 1014): nothing held, past the run-on, the lag and one update
+        if trusted and self._push is None and lift and t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S:
+            self._confirmed = t
         if self._push is not None and t - max(self._fixes[-1][0], self._held_since) >= FROZEN_S - _EPS:
             self.state, self.why = LOST, "frozen"
         return "repeated"
@@ -434,7 +446,7 @@ class Tracker:
         self._seen = self._fixes[-1]
         self._rejected.clear()
         self._corridor_fixed = True
-        self._refined, self._candidate_run, self._repeats = None, 0, 0
+        self._refined, self._candidate_run, self._repeats, self._confirmed = None, 0, 0, None
         self._prune()
 
     def _stale_why(self, t: float) -> str:
@@ -479,6 +491,8 @@ class Tracker:
         """The prediction at ``t`` before I1's clamp: a modelled push's end point (no fix since it began, lifted),
         the velocity carried from the last candidate or fix (held), or the run-on after a lift."""
         last_t, x, y = self._fixes[-1]
+        if self._confirmed is not None and self._push is None and self._confirmed >= self._lift[0]:
+            return (x, y), (0.0, 0.0)  # a settled repeat confirmed the place since the last lift (I3, risk 1014)
         corridor = self._corridor
         if corridor is not None and not self._corridor_fixed and self._push is None:
             (x0, y0), bearing, _, expected, since = corridor
@@ -514,7 +528,7 @@ class Tracker:
         if self._anchor is None:
             return Estimate(NONE, None, (0.0, 0.0), math.inf, None)
         last_t, lx, ly = self._fixes[-1]
-        radius, age = self._radius(t), t - last_t
+        radius, age = self._radius(t), t - max(last_t, self._confirmed or last_t)
         why = self.why if self.state == LOST else self._stale_why(t)
         if why:
             return Estimate(LOST, (lx, ly), (0.0, 0.0), radius, age, why)
