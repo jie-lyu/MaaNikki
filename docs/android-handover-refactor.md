@@ -8,6 +8,8 @@
 
 **第一百一十二～一百一十五任（12-13 晚）**：第 9 阶段（探针拆分）四部分都推了，阶段结束（见「第 9 阶段」）：`probe.py` 3,734 → 1,088，runner↔probe、replay↔probe 两个环消失。下一件见「下一件」：第 8 阶段 `page_wait`、拆核心环 `target → session`。
 
+**第一百一十六任（12-13 22:2x）**：拆核心环的第一刀 `target → session` 推了（`0d98dd53`、`656e15b3`）：正在运行的会话的注册（`ContextVar("android_task")` 和 `active_session()`）逐字下放进叶子 `task_context.py`，session、target 都从它导入同一对象。核心环 23 个模块/104 条边 → 14 个/45 条 + 3 个/4 条（device/paths/target）；导入基线 132 → 77。见「拆环 target → session」；下一刀的第一眼见「下一件」。
+
 ## 规则（每一阶段都一样）
 
 - **只搬不改**：同一个提交里不顺手修行为；看到的怪处记在下面「没动的怪处」，交给协调者。
@@ -36,6 +38,7 @@
 | 变异 | 测试变异机制：`scripts/android_test_support/mutation.py`（`Mutation(函数限定名, 旧表达式/语句, 新的或 None=删掉)`，按 `ast.dump` 匹配，只搜该定义自己的函数体；0 个、多个或不改模块就 `MutationTargetError`，测试报错） | `2aae3629`，修复 `081a3dc1`、`a6c07db7`（第九十四任） | 37 个变异（UID 6、steer_chain 19、steer 12）的突变 AST 与原文替换逐个相同（37/37）；对两种形式跑目标测试，44 个失败结果相同；改名目标时三个套件都报错；换行+注释不再误伤；测试 id 不变，新 `test_android_mutation.py` 9 条 |
 | 8 | 页面等待 `page_wait.wait_state()`（只 daily、monthly） | 未开始 | 脚本化无效帧、淡入、超时边界 |
 | 9 | 探针拆分（`tool_runtime`、`tool_recognizer`、`probe_geometry`/`words`/`layers`/`survey`、`probe_taps`/`window`；去掉 runner/probe、replay/probe 环） | 第 1 部分 `ebd627b9`、`8066b3b6`、`13b2eab9`（112）；第 2 部分 `34e0f97e`、`b484c510`（113）；第 3 部分 `6c077ccd`、`c94480ac`、`0e259d5a`、`dd2380c5`、`1f2689ae`（114）；第 4 部分 `77dbf4c6`、`a7777323`、`1407e3d9`（115） | `pin9.py`：参数树（17 个子命令的帮助原文、默认值）、162 个 `main()` 用例的拒绝类别和控制器调用顺序（假 maa 包、假锁、假时钟）旧新相同；`test_android_probe`/`test_android_replay` 假控制器调用轨迹逐字节相同；全部测试文件 id 相同；改目标的补丁逐个改回会失败；`test_android_probe_split` 钉方向和同一对象 |
+| 拆环 | `target → session`：叶子 `task_context.py`（`ACTIVE`、`active_session()`，只导入 contextvars，LIBRARY）；session `from android.task_context import ACTIVE as _ACTIVE, active_session`（同一对象），target 顶层导入 `active_session`，函数内导入删掉 | `0d98dd53`、审查记下项 `656e15b3`（第一百一十六任） | 新 `test_android_stop_path.py`：`user_stop`/`android_user_stop` 的答案表（18 个场景）在 `2cc3c4b4` 上同样通过，5 个结构变异都让它失败；81 个文件 3,004 条 id 和结果相同；走路三条、传送、steered 轨迹逐字节相同，far_bar 抹掉真实时间后相同 |
 | 10 | 走路规划 `walk_model.py`、`walk_plan.py` | 未开始 | 完整模拟走路（卡住、弱偏航、缩短的期限、边缘跳） |
 
 审查建议做完第 5 阶段停下来评估一次可维护性。维护者 12-12 定了：第 5 阶段之后在干净的底子上重做走路的感知（快帧上的连续定位、起跳前的对准）；所以 4、5 阶段把感知和地图几何放进单向依赖、没有走路状态的模块。
@@ -91,9 +94,19 @@
 ## 下一件（第一百一十五任之后；两件独立，协调者定先后）
 
 **第 8 阶段 `page_wait.wait_state()`（只 daily、monthly）**。现状：两份写法相近的 `wait_state`——`daily.py:542`（`seconds=OPEN_WAIT, fade=False, mixed=False`，每日灵感的「未稳定」）和 `monthly.py:293`（没有这些参数，奇迹之旅页的「未稳定」：两个标签之间、标签或内容标记这一帧没读到）；两份的差别（函数体 `diff` 约 34 行）就是要抽成参数的东西，第一件事是逐行列出差别，判断哪些是同一机制、哪些是各页自己的判断（「未稳定」的定义应该作为调用方传进来的谓词，不进 page_wait）。`daily.py` 1,395 行、`test_android_daily.py` 2,101 行都在基线里：搬走让 daily 变小，测试文件一行不加。这一步不是纯搬（两份合一），所以先一个只搬 daily 那份的逐字提交（monthly 改调它之前不动），再一个合并提交，单独审查。**要的同一性**：脚本化帧序列（无效帧、`nothing_recognised` 在 `TRANSITION_ALLOWANCE` 内外、淡入、离开的状态、超时边界前后一帧、`mixed` 下设置重来）喂给旧的两份和新的一份，返回值、存下的帧、停止原因、假时钟读数逐字节相同；`test_android_daily`/`test_android_monthly` 的 id 和结果、两份流程测试的假 runtime 调用轨迹相同；打在 `daily.wait_state`/`monthly.wait_state` 上的补丁（先 grep 每种写法）改目标并证明改回会失败；导入方向：page_wait 是 LIBRARY，不导入任务模块。
-**拆核心环的一刀 `target → session`**（第 5 阶段后的评估：这一刀之后核心环剩 14 个模块、49 条环边）。第一件事：`target.py:316` 函数内 `from android.session import active_session`，在 `user_stop()`（305 行，用户按了停止吗：先看磁盘上的停止请求，`ask_tasker` 时再问当前会话的 `tasker.stopping`，查询失败算没停）里，只为取 `tasker`；看谁调它（说明说只经 `host.android_user_stop()`）、能不能改成调用方把 tasker（或一个取 tasker 的函数）传进来，或者把 `active_session` 这个注册点下放进一个叶子（session 写、target 读）。先用 `tools/cycles.py` 列出 target 从 session 读的全部名字（函数内的也算）。**要的同一性**：导入基线只删不增（删掉的 `cycle` 条目列在提交说明里，`tools/cycles.py` 前后的环表）；target 的触摸读数/输入路径（安全件，`_dispatch_touch` 不动）在假 tasker 上的调用轨迹逐字节相同；全部测试文件 id 和结果相同；若改成传参，所有调用方都改，且不传时的行为（今天没有会话时返回 None）有测试钉住。
+**拆核心环的下一刀**（第一百一十六任量的，`656e15b3`）：剩下的核心环 14 个模块（`account claim_records far_bar mailbox messages move name_only_note pages redeem registration runtime session shop teleport`）45 条边；单刀最大的是 `account → move`（剩 9 个/34 条），其次 `pages → shop`（剩 10 个/31 条）；另有 3 个模块的小环 `device paths target`（4 条，`device → target`、`target → device`、`device → paths`、`paths → device`）。**第一眼 `account → move`**：account 从 move 读的全是函数内导入——`counts_as_text`（149 行）、`HUD_REGIONS`/`PING_FORM`/`PING_PLACE`/`_inside`（189 行）、`SCREEN_TEXT`（227、257 行）；其中 `counts_as_text`、`HUD_REGIONS`、`SCREEN_TEXT` 定义在 `walk_text.py`（move 再导出），只有 `PING_FORM`、`PING_PLACE`、`_inside` 还在 move（B2 第 3 条）。所以这一刀 = 把 `PING_FORM`/`PING_PLACE`（和 `_inside`，若只是纯几何）逐字下放进 walk_text 或 walk_contacts（move 再导出同一对象），account 改从叶子导入（顶层，不留函数内导入）；先 grep 每种补丁写法（`move.PING_*`、`move._inside`、`patch.object(move, …)`），读者跟着搬就改目标并逐个改回证明会失败；`BLOCK_PX` 那段长注释管 PING，跟着走。要的同一性：golden4/goldenB2（UID 行、ping 例外）、`test_android_account` 的 UID 变异、全部 id。**`pages → shop`**：pages 函数内 `from android import shop` 只为 `shop.arrow_clear`/`shop.Stop`（807–815 行，商城类页的返回箭头检查）；第一眼看能不能把 `arrow_clear` 及其依赖下放（它读 shop 的价格区），或者让调用方传检查进来。
+
+## 拆环 target → session（第一百一十六任，已推）
+
+- **为什么是这个形状**：`user_stop()` 的调用方约 30 处（都经 `device.android_user_stop()`）；让调用方传 tasker 要么每处都去取会话（新边），要么让 device 去取（新的 device → session 环边，环不变小），改动面远大于下放注册点。叶子里只有注册（同一个 ContextVar 对象）和它的读者，没有行为、不导入本包；写的地方仍只有 `session.android_session()`。所以出现、消失的时刻、没注册时 None、查询失败算没停，都和以前一样。
+- **补丁**：`test_android_backend.py` 315、331、477 三处喂 `user_stop` 假会话的补丁原地改打 `android.target.active_session`；1451、1496 喂 session 自己的读者，没动；`android.runtime.active_session` 的补丁没动（runtime 仍从 session 导入同一函数）。逐个改回旧目标（`/tmp` 检出，拒绝 subprocess 的包装下；包装本身让 `test_only_one_agent_process_uses_android_input` 报错，三次都有，去掉不算）：315 多一条错误、477 一条失败；331 不咬（没有会话和查询抛异常时答案一样都是「没停」），不承重，真注册下的抛异常由新测试覆盖。
+- **停止路径测试** `scripts/test_android_stop_path.py`（7 条，不在基线）：答案表——磁盘停止请求、客户端停止管道、tasker 停/没停/抛异常、没注册、真 `android_session` 注册后清掉、查询期间发布的请求、另一线程的原生嵌套回调、没有 tasker 的回调（仍看到外层会话：照旧）、同一进程两次运行、注册失败；问的时候控制器和 `post_stop` 收不到任何东西。变异：`user_stop` 四个（读不到注册、查询失败算停、两处磁盘检查各自忽略）让答案表变；`android_session` 一个（复用会话时不带新 context，GPT 审查记下的）让再次进入那条变。`user_stop` 本身不发输入；推的中途按停止走的是 `ask_tasker=False`（只看磁盘/管道），不读注册。
+- **数**：环（`tools/cycles.py`）：之前 23 个模块 104 条边；之后 14 个/45 条、页面 8 个/18 条、星海 5 个/8 条、`device paths target` 3 个/4 条。导入基线 132 → 77（55 条全是 `cycle`，清单在工具目录 `removed-entries.txt`）；大小基线 82 不变（`target.py` 514 → 515，`session.py` 618 → 612，都在预算内）。
+- **审查**：GPT-6.3-Astra 一轮 0 条必须修；记下：显式 `importlib.reload(task_context)` 会让 session 手里的别名和叶子的新 `ACTIVE` 分开（今天没有这样的 reload）；再次进入的那条（已补测试）。
 
 ## 没动的怪处（交给协调者，不在搬代码时修）
+
+0. 拆环 target → session：`active_session.__module__` 现在是 `android.task_context`（没有地方依赖）；`user_stop` 的 docstring 仍说「只经 host.android_user_stop()」（今天是 `android.device.android_user_stop`，搬之前就这样）。
 
 1. `move.Observation.captured`：`observation_of` 和 `__post_init__` 会填它，但 `agent/android/` 里没有人读它（决策年龄从 `at`，即截图请求发出时算）。是诊断字段还是遗留，待定。
 2. （第九十四任已解决）测试变异以前按原文字符串替换，改注释、换行就会假失败；现在是 `android_test_support/mutation.py` 的结构变异（见阶段表「变异」行），UID 的 6 个仍先把 walk_contacts 的突变副本放进 `sys.modules['android.walk_contacts']`，再执行 move 让它导入。
@@ -141,9 +154,12 @@
 - **`check_imports.py` 拒绝什么、看不到什么**（协调者 12-12：检查器自己不能变成它要管的东西——它自己 451 行、最长函数 66 行，不在基线里）。直接拒绝、不能进基线：`agent/android/` 下的子包；没归类或归类了却不存在的模块；任何提到 `import_module`/`__import__` 这个名字（导入、调用、存进变量）而 `DYNAMIC_EDGES` 没有条目的模块。按 Python 的作用域解析（不拒绝）：函数内导入的别名、内层遮住外层、参数、推导式变量、`global`/`nonlocal`、默认值/装饰器/基类在外层作用域求值、同一作用域里条件导入的几个模块都算。曾考虑「同名既绑模块又绑别的就拒绝」这种更保守的规则：今天的产品代码里有 5 处合法的这种写法（`crystal_route` 的 `accounts`、`crystal_scan`/`crystal_tree` 的 `cr`、`runtime` 的 `gesture`、`walk_probe` 的 `steer`），拒绝就得改产品代码，所以没用。**明知看不到**：赋值别名（`r = realm` 后 `r._x`）、`getattr(realm, "_x")`、推导式里的海象赋值、`exec`、类体里的名字在其方法中可见这种非 Python 语义的写法。
 - **TEST_IMPORT**（第八十七任，没有基线，出现就失败）：任何 `scripts/test_android_*.py` 导入另一个测试文件（导入写在哪一层都算，也包括字符串里子脚本的导入，见上）。共用的东西放进 `scripts/android_test_support/`。`check_cpu_inference.py` 也扫这个目录。
 - **更新基线**：代码变小以后跑 `python -B scripts/android/check_budgets.py --update`（或 `check_imports.py --update`），把基线的变化一起提交。`--update` 遇到新增或变大会拒绝写；确实要放行（比如把大函数原样搬进新模块）时加 `--allow-growth`，基线的 diff 就是要审查的例外，提交说明里写理由。
+- 第一百一十六任之后：大小 82 条（不变），导入 77 条（`task_context` 归 LIBRARY）。
 - 12-12 的基线（第九十四任之后：大小 82 条，`test_android_move.py` 6,118 → 6,116；导入 132 条；`walk_limits` 归 LIBRARY。第九十三任之后）：大小 82 条（第 5 阶段 `teleport.py` 1,999 → 1,706；`move.py` 4,519 → 4,354（4a）→ 4,101（4b）；`gesture.py` 882 → 870），导入 133 条（第八十九任 156 → 134，叶子那步去掉 `cycle gesture __init__`；B2 后 132 条，去掉 `cycle move account`，`move.py` 4,101 → 4,026，`actions.py` 719 → 715；剩环上的边、`pages → shop`、`private exchange shop._overlaps`；第 5 阶段不变，`map_geometry` 归 LIBRARY）。
 
 ## 工具（不在仓库里）
+
+第一百一十六任：`android-speed` 工作树 `.build/refactor/l116/`：l115 的 `tools/`（`cycles.py` 等）、`hjob.sh`（owner lead 116，负载 ≤9 或闲置 ≥15 分钟且 ≤25）、`runall.sh`/`idsall.sh`/`checks.sh`、`char.sh 树 标签`（走路三条、传送、far_bar、steered 轨迹；SNAP 用 l98 的 `snap_new.py`，`snap_old.py` 在今天的 Walker 上报 `_last_step` 不存在）、`dumptable.py 树`（打印停止路径答案表）、`bite.sh`（三处补丁逐个改回）、`cycles.{before,after}.txt`、`removed-entries.txt`、`review-prompt.md`、`review-r1.md`、`all-{old,new}.ids`、`table.old.txt`。分离检出 `/tmp/l116-{old,oldsp,bite,sim}`。far_bar 轨迹比对要抹掉 `datetime.datetime(…, tzinfo=…utc)`。
 
 第一百一十五任：`android-speed` 工作树 `.build/refactor/l115/`：l114 的工具副本（`tools/`）、`hjob.sh`（owner lead 115）、`rec.sh`/`runall.sh`/`idsall.sh`/`checks.sh`、`recold.sh`（旧 = `/tmp/l115-old` = `eb67b41e`）、`recnew.sh 树 标签`；`nosub.py 测试文件`（拒绝一切 subprocess 再跑测试，改回旧目标时不会碰 adb）、`bite.py`（逐个改回旧目标）、`oldnoop.py`（旧布局上把补丁变空，看本来承不承重）、`intercept.py 树`（`dis` + 运行时证明读者从哪个模块读）、`plant.py`（10 个植入故障 + 对照）、`4a.window.mv.log`/`4b.taps.mv.log`（mv.py 干跑，cut.py 按它剪切）、`review-prompt.md`、`review-r1.md`；录好的 `pin9.{old,new}.txt`、`tt.*.{old,new}.txt`、`all-{old,new}.ids`。分离检出 `/tmp/l115-{old,new,bite,plant}`。
 
