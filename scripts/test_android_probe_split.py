@@ -53,7 +53,7 @@ class GeometryTests(unittest.TestCase):
 
     def test_the_geometry_leaf_imports_nothing_of_the_probe(self):
         every, local = imports_of(TOOLS / "probe_geometry.py")
-        self.assertEqual(every, {"math"})
+        self.assertEqual(every, {"__future__", "math"})
         self.assertEqual(local, set())
         self.assertFalse(PROBE_MODULES & every)
 
@@ -64,6 +64,8 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(probe_geometry._union([0, 0, 2, 2], [5, 5, 1, 1]), [0, 0, 6, 6])
         self.assertTrue(probe_geometry._inside([1, 1, 2, 2], [0, 0, 3, 3]))
         self.assertFalse(probe_geometry._inside([1, 1, 3, 2], [0, 0, 3, 3]))
+        # probe.py's `from __future__ import annotations` came along: annotations stay unevaluated strings
+        self.assertEqual(probe_geometry._union.__annotations__["return"], "list[int]")
 
 
 def assigned(path) -> list:
@@ -80,9 +82,10 @@ class WordsTests(unittest.TestCase):
         self.assertEqual(len(self.WORDS), 88)
         for name in self.WORDS:
             self.assertIs(getattr(probe, name), getattr(probe_words, name), name)
-        # the mutable ones the guards read: one object, so a test's patch or an edit is seen by every reader
-        for name in ("SURVEY_LABELS", "SURVEY_NODES", "SURVEY_MODALS", "SURVEY_OCR", "PARADISE_READ", "PARADISE_PLACE",
-                     "PARADISE_ICON", "UID_REGIONS", "CHOICE_TITLE_BOX", "TRIAL_ROWS"):
+        # the mutable ones the guards read (UID_REGIONS: a tuple of lists): one object, so an in-place edit is seen by
+        # every reader (a patch rebinds one module's name only: it reaches the readers that read that module's global)
+        for name in ("SURVEY_LABELS", "SURVEY_NODES", "SURVEY_OCR", "EXCHANGE_LABELS", "TRIAL_ROWS", "PARADISE_READ",
+                     "PARADISE_PLACE", "PARADISE_ICON", "UID_REGIONS"):
             self.assertIs(getattr(probe, name), getattr(probe_words, name), name)
 
     def test_the_probe_no_longer_defines_a_word_constant_itself(self):

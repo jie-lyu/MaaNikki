@@ -2,6 +2,8 @@
 every name): one-pixel point boxes, unions, containment, overlaps, the same OCR block read twice, a point's distance
 to a box, a box's edges. Pure: imports only math, reads no word list, no recognizer, no device and no other module of
 the probe; probe_layers.py and probe_survey.py build on it."""
+from __future__ import annotations
+
 import math
 
 
