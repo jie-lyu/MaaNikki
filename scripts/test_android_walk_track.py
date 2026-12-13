@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
 from android import walk_track as wt  # noqa: E402
+from android.walk_stretch import REANCHOR_RUN_S  # noqa: E402
 from android.walk_track import Observation, Tracker  # noqa: E402
 
 TICK_S = 1 / 13  # the steered push's fast-frame rate
@@ -832,7 +833,7 @@ class StretchTests(unittest.TestCase):
                 _tracker, out = ridge_case("21:17", wrong_after=(past + wrong_s, 3.0))
                 at = [v for *_, v in out].index("reanchored")
                 t, x, y, _ = out[at]
-                self.assertGreaterEqual(t, past + wrong_s + wt.REANCHOR_RUN_S - 1e-9)  # a new run on the right one
+                self.assertGreaterEqual(t, past + wrong_s + REANCHOR_RUN_S - 1e-9)  # a new run on the right one
                 self.assertLess(off_leg((x, y)), 0.2)
 
     def test_the_limit_a_wrong_track_past_the_end_for_a_whole_run_is_anchored(self):
@@ -840,7 +841,7 @@ class StretchTests(unittest.TestCase):
         tell a coherent wrong track of REANCHOR_RUN_S past the end from the right one."""
         _tracker, plain = ridge_case("21:17")
         past = next(t for t, *_r, v in plain if v == "pending")
-        _tracker, out = ridge_case("21:17", wrong_after=(past + wt.REANCHOR_RUN_S + 0.4, 3.0))
+        _tracker, out = ridge_case("21:17", wrong_after=(past + REANCHOR_RUN_S + 0.4, 3.0))
         t, x, y, _ = next(r for r in out if r[3] == "reanchored")
         self.assertAlmostEqual(off_leg((x, y)), 3.0 * 15.0 / math.dist(*LEG), delta=0.2)
 
@@ -1073,9 +1074,11 @@ class ContractTests(unittest.TestCase):
 
     def test_the_module_is_pure(self):
         """No clock, no randomness, no I/O: only the standard library's math, dataclasses, collections and __future__,
-        and of android only its own leaf android.walk_zone (risk 1007), itself importing only math, fractions and
-        __future__."""
-        for name, allowed in (("walk_track", {"__future__", "collections", "dataclasses", "math", "android.walk_zone"}),
+        and of android only its own leaves android.walk_zone (risk 1007), itself importing only math, fractions and
+        __future__, and android.walk_stretch (risk 1001), importing only math, __future__ and walk_zone."""
+        for name, allowed in (("walk_track", {"__future__", "collections", "dataclasses", "math", "android.walk_stretch",
+                                              "android.walk_zone"}),
+                              ("walk_stretch", {"__future__", "math", "android.walk_zone"}),
                               ("walk_zone", {"__future__", "fractions", "math"})):
             tree = ast.parse((ROOT / "agent" / "android" / f"{name}.py").read_text(encoding="utf-8"))
             imported = set()

@@ -18,8 +18,9 @@ from typing import NamedTuple
 
 from android.walk_model import (MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, SETTLE_S,
                                 _distance, expected_distance, plausible_distance, ridge_gate)
-from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_LAG_S, FIX_NOISE_U, FLOAT, LOST, REANCHOR_RUN_S, RUN,
-                                TRUSTED, WALK, Observation, Tracker)
+from android.walk_stretch import REANCHOR_RUN_S
+from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_LAG_S, FIX_NOISE_U, FLOAT, LOST, RUN, TRUSTED, WALK,
+                                Observation, Tracker)
 from android.walk_zone import Zone, Zones
 
 KINDS = (RUN, WALK, FLOAT)  # a push's speed class (walk_track)
