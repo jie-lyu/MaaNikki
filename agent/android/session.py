@@ -20,7 +20,6 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextlib import contextmanager
-from contextvars import ContextVar
 from datetime import datetime
 import json
 import re
@@ -37,6 +36,7 @@ from navigation.models import GameWindowClosed, NavigationError
 from performance import count
 
 from android.messages import write_message
+from android.task_context import ACTIVE as _ACTIVE, active_session
 
 
 def message_override(focus):
@@ -56,15 +56,9 @@ class ForegroundChanged(RuntimeError):
     """A guarded input was cancelled before submission after a focus pause."""
 
 
-_ACTIVE = ContextVar("android_task", default=None)
 _SESSIONS_LOCK = RLock()
 _SESSIONS = OrderedDict()
 _RUNNING = {}
-
-
-def active_session():
-    """The Android session of the running task in this context, or None."""
-    return _ACTIVE.get()
 
 
 def _epoch_details():

@@ -21,6 +21,8 @@ import threading
 from navigation.models import NavigationError
 from performance import count, measure
 
+from android.task_context import active_session
+
 
 class UnsupportedInput(Exception):
     """An input the Android target cannot send (yet). Deliberately not an OSError/RuntimeError/ValueError: callers that
@@ -313,7 +315,6 @@ def user_stop(*, ask_tasker: bool = True) -> bool:
     if not ask_tasker:
         return False
     try:
-        from android.session import active_session
         session = active_session()
         tasker = getattr(getattr(session, "context", None), "tasker", None)
         if tasker is not None and bool(tasker.stopping):

@@ -312,7 +312,7 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
         target = AndroidTarget(INFO, controller)
         tasker = SimpleNamespace(stopping=True)
         session = SimpleNamespace(context=SimpleNamespace(tasker=tasker))
-        with patch("android.session.active_session", return_value=session):
+        with patch("android.target.active_session", return_value=session):
             for _ in range(3 * AndroidTarget.SHELL_FAILURE_LIMIT):
                 self.assertFalse(target.foreground())
             tasker.stopping = False
@@ -328,7 +328,7 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
                 raise RuntimeError("agent channel closed")
         target = AndroidTarget(INFO, FakeShellController({}))
         session = SimpleNamespace(context=SimpleNamespace(tasker=Tasker()))
-        with patch("android.session.active_session", return_value=session), \
+        with patch("android.target.active_session", return_value=session), \
                 patch.object(self.state, "stop_request", return_value=None):  # no data directory to look in
             target.exists()
             target.exists()
@@ -474,7 +474,7 @@ class StopIsNotAnAdbFaultTests(FreshAndroidState):
                 request.request_stop()  # published while the client answers, which still says "not stopping"
                 return False
         session = SimpleNamespace(context=SimpleNamespace(tasker=Tasker()))
-        with android_run(), patch("android.session.active_session", return_value=session):
+        with android_run(), patch("android.target.active_session", return_value=session):
             self.assertTrue(device.android_user_stop())
             self.state.stop_request().unlink()
             rt = self.monthly_runtime()
