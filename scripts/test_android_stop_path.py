@@ -1,11 +1,12 @@
 """The user-stop answer (android.target.user_stop, reached through android.device.android_user_stop) for every way a
 stop reaches a task: the stop request on disk or the client's stop pipe line, the running task's tasker stopping, not
 stopping or failing to answer, no session registered, a session registered by android.session.android_session and
-then cleared, a nested callback on another thread, a second run in the same process, a registration that failed.
+then cleared, a cached session entered again, a nested callback on another thread, a second run in the same process,
+a registration that failed.
 The answer table is pinned (the refactor that moved the registration into android.task_context must not change one
-cell), the question never touches the controller or the tasker beyond ``stopping``, and three structural mutations of
-user_stop (the registration read from nowhere, a failed query counted as a stop, the disk request ignored) each change
-the table."""
+cell), the question never touches the controller or the tasker beyond ``stopping``, and four structural mutations of
+user_stop (the registration read from nowhere, a failed query counted as a stop, either disk check ignored) each change
+the table, as does one of android_session (a reused session left without its new context)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -133,6 +134,21 @@ class StopPathCase(FreshAndroidState):
         out["failed registration"] = (stop(), tasker.queries)
         return out
 
+    def reentry(self, module):
+        """The same tasker and task id entered twice through ``module``'s android_session (its cache kept between the
+        two, a fresh context the second time, the tasker stopping only then): whether the second entry reuses the
+        first session, and the tasker-only stop answer inside it."""
+        module._SESSIONS.clear()
+        self.addCleanup(module._SESSIONS.clear)
+        tasker = Tasker(False)
+        with module.android_session(SimpleNamespace(tasker=tasker), 7) as first:
+            pass
+        tasker.answer = True
+        with module.android_session(SimpleNamespace(tasker=tasker), 7) as second:
+            out = (second is first, target.user_stop(), target.user_stop(ask_tasker=False))
+            tasker.answer = False
+        return out
+
     EXPECTED = {
         "nothing": (False, False),
         "disk, no session": (True, True),
@@ -169,6 +185,9 @@ class StopPathTests(StopPathCase):
         self.assertIsNone(session_module.active_session())
         self.assertFalse(target.user_stop())
 
+    def test_a_reused_session_carries_its_new_context(self):
+        self.assertEqual(self.reentry(session_module), (True, True, False))
+
 
 class StopPathMutationTests(StopPathCase):
     """Each mutation of user_stop changes the answer table (the table can fail)."""
@@ -193,6 +212,12 @@ class StopPathMutationTests(StopPathCase):
         self.addCleanup(sys.modules.pop, name, None)
         source = load("target", name)
         self.assertEqual(self.table(source.user_stop), self.EXPECTED)
+
+    def test_a_reused_session_without_its_new_context_changes_the_answer(self):
+        name = "android_session_stop_mutant"
+        self.addCleanup(sys.modules.pop, name, None)
+        mutant = load("session", name, Mutation("android_session", "session.context = context", None))
+        self.assertEqual(self.reentry(mutant), (True, False, False))
 
 
 if __name__ == "__main__":
