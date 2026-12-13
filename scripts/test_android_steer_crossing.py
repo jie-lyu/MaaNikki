@@ -242,7 +242,8 @@ class Armed(unittest.TestCase):
 
     def test_a_tick_gap_past_the_start_still_enters_the_stretch(self):
         rows, pos = self.run_ticks(self.GAP)
-        named = next(i for i, (_, tick, _) in enumerate(rows) if tick.get("stretch"))
+        named = [i for i, (_, tick, _) in enumerate(rows) if tick.get("stretch")][:1] or [len(rows) - 1]
+        named = named[0]
         self.assertEqual(rows[named][0], 10.95)  # the first tick after the gap: the estimate coasting on the line
         self.assertEqual(rows[named - 1][1]["verdict"], "candidate")  # past the start, taken, not believed
         self.assertEqual(rows[named][1]["track"], COASTING)
@@ -252,13 +253,13 @@ class Armed(unittest.TestCase):
     def test_a_refused_reading_since_the_last_believed_one_disarms(self):
         rows, pos = self.run_ticks(self.GAP, far_at=10.63)
         self.assertEqual(rows[-2][1]["verdict"], "refused")  # a candidate elsewhere: the tracker would not take it
-        self.assertEqual((rows[-1][0], rows[-1][2], rows[-1][1]["lost_why"]), (10.95, "lost", "unnamed"))
+        self.assertEqual((rows[-1][0], rows[-1][2], rows[-1][1].get("lost_why")), (10.95, "lost", "unnamed"))
         self.assertFalse(pos.tracker.stretching)
 
     def test_a_coast_longer_than_stop_to_start_disarms_even_trusted(self):
         short = ((0.0, 1.0), START, END, GOAL)  # 1.0 u from the stop point to the line's start
         rows, pos = self.run_ticks([10.07, 10.14, 10.21, 10.28, 10.6, 10.67], crossing=short, at=(0.0, 2.5))
-        self.assertEqual((rows[-1][0], rows[-1][2], rows[-1][1]["lost_why"]), (10.6, "lost", "unnamed"))
+        self.assertEqual((rows[-1][0], rows[-1][2], rows[-1][1].get("lost_why")), (10.6, "lost", "unnamed"))
         self.assertEqual(pos.estimate(10.6).state, TRUSTED)  # the old rule would have named it here
         self.assertFalse(pos.tracker.stretching)
 
@@ -270,6 +271,29 @@ class Armed(unittest.TestCase):
         judges = steer_tracked.judge_for(pos)
         self.assertEqual(judges.bound(STOP, GOAL, 1.0), 1.0)
         self.assertIsNone(judges(STOP, GOAL, 10.5, None).crossing)
+
+    def test_a_judge_kept_past_its_lift_never_enters(self):  # review round 1
+        pos = position(t=10.0)
+        pos.hold_for(STOP, goal(GOAL), 1.0)
+        judge = steer_tracked.judge_for(pos)(STOP, GOAL, 10.0, None)
+        self.assertIsNotNone(judge.crossing)
+        pos.released(10.3)
+        for k in range(1, 16):  # a later push (say) through the same judge: trusted readings coming onto the line
+            now = 10.3 + 0.07 * k
+            judge.judge(SimpleNamespace(now=lambda: now), {}, Fix(0.0, 4.0 - 6.8 * 0.07 * k, 0.95, 0.0, 1.0, True),
+                        now, 0.0)
+        self.assertLess(pos.estimate(now).position[1], -1.0)
+        self.assertFalse(pos.tracker.stretching)
+
+    def test_the_bookkeeping_an_anchor_clears_an_invalid_reading_refuses(self):
+        pos = position(t=10.0)
+        pos.tick(10.0, RUN, 0.0)
+        self.assertEqual(pos.observe(None, Fix(6.0, 4.0, 0.95, 0.0, 1.0, True), 10.2), "rejected")
+        self.assertTrue(pos.refused)
+        pos.anchor((0.0, 2.0), 10.3)
+        self.assertEqual((pos.believed, pos.refused), ((0.0, 2.0), False))
+        self.assertEqual(pos.observe(None, Fix(0.0, 1.8, 0.95, math.nan, 1.0, True), 10.4), "invalid")
+        self.assertTrue(pos.refused)
 
 
 H = "TrackedPosition.hold_for"
@@ -303,6 +327,15 @@ MUTATIONS = {
     "the believed reading never kept": ("walk_position", Mutation(
         "TrackedPosition.observe", "self.believed, self.refused = where, False", "pass"),
         [("Armed", "test_a_tick_gap_past_the_start_still_enters_the_stretch")]),
+    "a kept judge enters after its lift": ("steer_tracked", Mutation("TrackedJudge._name", "self.pos.lifts != self.lifts",
+                                                                       "False"),
+                                          [("Armed", "test_a_judge_kept_past_its_lift_never_enters")]),
+    "an anchor keeps the refusal": ("walk_position", Mutation("TrackedPosition.anchor", "self.believed, self.refused = "
+                                                              "_point(here), False", "pass"),
+                                    [("Armed", "test_the_bookkeeping_an_anchor_clears_an_invalid_reading_refuses")]),
+    "an invalid reading no refusal": ("walk_position", Mutation(None, '("rejected", "rejected_again", "refused", '
+                                                                '"invalid")', '("rejected", "rejected_again", "refused")'),
+                                      [("Armed", "test_the_bookkeeping_an_anchor_clears_an_invalid_reading_refuses")]),
     "a grant outlives its lift": ("walk_position", Mutation("TrackedPosition.released", "self.granted = None", "pass"),
                                   [("Armed", "test_arming_never_outlives_its_push")]),
     "limit only when longer": ("steer", Mutation("send_push", "params.max_s > PUSH_MAX_S", "True"),
@@ -333,7 +366,8 @@ class Mutations(unittest.TestCase):
                 for case, method in tests:
                     result = unittest.TestResult()
                     globals()[case](method).run(result)
-                    self.assertFalse(result.wasSuccessful(), f"{name}: {case}.{method} passed without the rule")
+                    self.assertTrue(result.failures, f"{name}: {case}.{method} did not fail an assertion without the "
+                                                     f"rule ({len(result.errors)} errors)")  # review round 1 (risk 1009)
                 sys.modules.pop(f"{file}_mutant", None)
         finally:
             gesture, steer, wp, steer_tracked = (saved[k] for k in ("gesture", "steer", "walk_position", "steer_tracked"))

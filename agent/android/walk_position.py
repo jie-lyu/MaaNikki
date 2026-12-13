@@ -256,7 +256,8 @@ class TrackedPosition(LookPosition):
         self.believed, self.refused = None, False  # the last believed reading (or anchor), a refusal since (risk 1009)
         self.granted = None  # (start, goal, Crossing, bound) of the push hold_for granted, until its judge takes it
         self.now = None  # the latest time told (a begin's, a tick's, a lift's, an anchor's or a reading's)
-        self.verdict = (None, None, False)  # (fix, the tracker's verdict, the reading trusted) of the last reading
+        self.verdict = (None, None, False)  # (fix, the tracker's verdict, trusted or in a zone acting then) of the last
+        self.lifts = 0  # lifts told (a judge's arming ends at the next: steer_tracked, risk 1009)
         self._pending = None  # (t, kind, angle, bearing, expect u) of a motion begun, not yet told to the tracker
         self._held = None  # (kind, angle) of the push the tracker holds from ticks
 
@@ -314,6 +315,7 @@ class TrackedPosition(LookPosition):
         self.tracker.lifted(t)
         self._held, self.now, self.verdict = None, t, (None, None, False)
         self.granted = None  # a grant no push took by a lift is void (risk 1009: arming never outlives its push)
+        self.lifts += 1
         super().released(t, walked)
 
     # -- readings --
@@ -341,7 +343,8 @@ class TrackedPosition(LookPosition):
             self.believed, self.refused = where, False
         elif verdict in REFUSED:
             self.refused = True
-        self.now, self.verdict = at, (fix, verdict, trusted)
+        as_trusted = trusted or (where is not None and self.tracker.zoned(where))  # at the reading's leg (review)
+        self.now, self.verdict = at, (fix, verdict, as_trusted)
         if verdict == "invalid":  # a non-finite yaw never joins the yaws (follow-up review)
             self.fixed = (frame, fix)
         else:
@@ -379,7 +382,7 @@ class TrackedPosition(LookPosition):
             return False
         if verdict in BELIEVED:
             return True
-        return verdict == "repeated" and (trusted or self.tracker.zoned((fix.x, fix.y))) \
+        return verdict == "repeated" and trusted \
             and _distance(estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U
 
     def hold_for(self, start, goal, ordinary):

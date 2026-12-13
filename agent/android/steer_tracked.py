@@ -83,6 +83,7 @@ class TrackedJudge:
 
     def __init__(self, position, start, crossing, t0):
         self.pos, self.crossing, self.t0 = position, crossing, t0
+        self.lifts = position.lifts  # armed for this push only: a lift told since ends the arming
         self.named = self.crossed = False
         self.hinted = (float(start[0]), float(start[1]))
 
@@ -93,7 +94,7 @@ class TrackedJudge:
         """The armed crossing's stretch entered once, when the estimate lies on its line before its end and the
         position lets it in (TrackedPosition.may_enter, risk 1009); "unnamed" when the estimate came onto the line
         otherwise (the arming is then spent: the push lifts)."""
-        if self.crossing is None or self.named or self.crossed:
+        if self.crossing is None or self.named or self.crossed or self.pos.lifts != self.lifts:
             return None
         estimate = self.pos.estimate(t)
         along, across = self.crossing.along_across(estimate.position)

@@ -406,6 +406,31 @@ class LegTests(unittest.TestCase):
         self.assertGreater(sum(v == "accepted" for t, v, _ in out if t > t0), 6)
         self.assertEqual(tracker.estimate(out[-1][0]).state, wt.TRUSTED)
 
+    def test_an_arrival_beside_the_new_line_rejects_the_next_leg_a_known_bound(self):  # risk 1012, review round 1
+        b, c = ROUTE[1][3], ROUTE[2][3]
+        zones = wz.Zones()
+        tracker = Tracker(zones)
+        for points, legs in ((b, self.B_LEGS), (c, self.C_LEGS)):
+            tracker.candidate_zone(wz.Zone(points, legs))
+        zones.on_leg(41)
+        tracker.anchor(0.0, P40)
+        tracker.push(0.0, wt.RUN)
+        tracker.lifted(0.8)
+        arrival = (904.60, 934.03)  # 1.32 u from 41, -0.72 u beside B's line, +1.01 u beside C's
+        self.assertEqual(tracker.observe(Observation(1.8, arrival, False, 0.9, None)), "accepted")
+        zones.on_leg(42)
+        tracker.push(1.8, wt.RUN)
+        length = math.dist(P41, P42)
+        u = ((P42[0] - P41[0]) / length, (P42[1] - P41[1]) / length)
+        n = (-u[1], u[0])  # left of travel along 41 -> 42
+        verdicts = []
+        for k in range(6):  # 0.60 u to the right of C's line, 1.3 u apart every 0.2 s: within the readings' range
+            d = 0.65 + 1.3 * k
+            here = (P41[0] + u[0] * d - n[0] * 0.60, P41[1] + u[1] * d - n[1] * 0.60)
+            verdicts.append(tracker.observe(Observation(2.1 + 0.2 * k, here, False, 0.9, None)))
+        self.assertEqual(verdicts, ["rejected"] * 6)  # the last believed fix stays in the one track, beside C's line
+        self.assertEqual((tracker.estimate(3.1).state, tracker.estimate(3.1).why), (wt.LOST, "rejections"))
+
     def test_declaration_order_gives_the_same_verdicts(self):
         self.assertEqual(self.fold(("B", "C"))[0], self.fold(("C", "B"))[0])
         self.assertEqual(self.fold(("B", "C"), legged=False)[0], self.fold(("C", "B"), legged=False)[0])
@@ -486,15 +511,18 @@ class LegTests(unittest.TestCase):
         self.assertFalse(Zone(c).crosses(START, P38))
 
 
+SERVES = "self.legs is None or (leg is not None and leg in self.legs)"
+OFF_TRACK = "any(_spread_over(zone.piece_of(here), [here] + recent) for zone in acting)"
 LEG_MUTATIONS = {
-    "a zone acts on every leg": (Mutation("Zone.serves", "self.legs is None or (leg is not None and leg in self.legs)",
-                                          "True"), ["test_the_leg_change_at_41", "test_a_wrong_leg_or_a_place_outside_the_band_is_as_no_zone"]),
+    "a zone acts on every leg": (Mutation("Zone.serves", SERVES, "True"),
+                                 ["test_the_leg_change_at_41", "test_a_wrong_leg_or_a_place_outside_the_band_is_as_no_zone"]),
     "a zone acts on no leg's band": (Mutation("Zone.acts", "self.covers(p) and self.serves(leg)", "self.serves(leg)"),
                                      ["test_the_leg_change_at_41"]),
-    "no leg serves all": (Mutation("Zone.serves", "leg is not None and leg in self.legs", "leg in self.legs or leg is None"),
+    "no leg serves all": (Mutation("Zone.serves", "leg is not None and leg in self.legs",
+                                   "leg in self.legs or leg is None"),
                           ["test_a_wrong_leg_or_a_place_outside_the_band_is_as_no_zone"]),
-    "the first zone judges alone": (Mutation("Zones.off_track", "any(_spread_over(zone.piece_of(here), [here] + recent) "
-                                             "for zone in acting)", "_spread_over(acting[0].piece_of(here), [here] + recent)"),
+    "the first zone judges alone": (Mutation("Zones.off_track", OFF_TRACK,
+                                             "_spread_over(acting[0].piece_of(here), [here] + recent)"),
                                     ["test_overlapping_zones_on_one_leg_judge_beside_each_line"]),
     "the leg never kept": (Mutation("Zones.on_leg", "self.leg = leg", "pass"),
                            ["test_the_fold_at_41_keeps_one_track_and_refuses_only_the_spikes", "test_the_leg_change_at_41"]),

@@ -29,7 +29,11 @@ reading is zoned when some acting zone holds it, and off its track when it leave
 that holds it (each zone measures beside its own first piece holding the reading). On a change of leg the believed
 fixes of the last ZONE_WINDOW_S are measured beside the new zone's line (route 2 folds back at 41: 41 -> 40 and 41 -> 42
 differ by 16.5 deg, so a fix d u before 41 on the old leg lies 0.28 d u beside the new line). The leg is the goal of the
-walker's last steered push (hold_for); a step the walker takes without steering keeps it.
+walker's last steered push (hold_for); a step the walker takes without steering keeps it. Known bound (risk 1012): the
+last believed fix stays in the one track across a change of leg, measured beside the new zone's line, so at the fold
+an arrival fix on one side of C's line followed by readings 1.6 u across it on the other is rejected into LOST
+(synthetic, review round 1; the recorded walk across the fold, n = 1, passed). No transition rule before device
+evidence (the device plan logs both offsets at the leg change).
 
 Known bounds: two tracks less than ZONE_SPREAD_U apart across the zone's line (the offsets are all measured beside the
 one piece holding the reading) are not told apart, nor is the part of a displacement along the line (I1 bounds that;

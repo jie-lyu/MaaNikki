@@ -408,6 +408,20 @@ class Legs(unittest.TestCase):  # risk 1011: the walker's leg reaches the tracke
         pos.hold_for(P39, toward(P41), 4.0)
         self.assertTrue(pos.tracker.zoned(P41))
 
+    def test_a_repeat_is_judged_on_the_leg_it_was_read_on(self):  # review round 1
+        b_end = (P41[0] + 1.0, P41[1] - 0.7)
+        toward = lambda p: SimpleNamespace(x=p[0], y=p[1])  # noqa: E731
+        for leg, acted in ((P41, True), (P38, False)):
+            with self.subTest(leg=leg):
+                pos = wp.TrackedPosition((), [wp.Zone((P39, P41, b_end), [P41])])
+                pos.anchor(P41, 0.0)
+                pos.hold_for(P41, toward(leg), 4.0)
+                repeat = Fix(P41[0], P41[1], 0.6, None, 0.0, False)  # an untrusted repeat of the believed fix
+                self.assertEqual(pos.observe(None, repeat, 0.3), "repeated")
+                self.assertIs(pos.plausible(repeat, P41, 0.0, P41), acted)
+                pos.hold_for(P41, toward(P38 if acted else P41), 4.0)  # the leg changed after the reading
+                self.assertIs(pos.plausible(repeat, P41, 0.0, P41), acted)
+
 
 class WalkerWithIt(unittest.TestCase):
     def walk(self, position, minimap=None):
@@ -469,6 +483,14 @@ MUTATIONS = {
     "the caller promotes": (Mutation(P + ".observe", "max(reading_kind(fix), kind or TRUSTED_READING, key=order.index)",
                                      "kind or reading_kind(fix)"),
                             [("RoundOne", "test_a_trust_is_never_promoted_by_the_caller")]),
+    "a repeat judged on today's leg": (Mutation(P + ".plausible", 'verdict == "repeated" and trusted and _distance('
+                                                'estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U',
+                                                'verdict == "repeated" and (trusted or self.tracker.zoned((fix.x, fix.y)))'
+                                                ' and _distance(estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U'),
+                                       [("Legs", "test_a_repeat_is_judged_on_the_leg_it_was_read_on")]),
+    "a zoned repeat never acted on": (Mutation(P + ".observe", "trusted or (where is not None and self.tracker.zoned("
+                                               "where))", "trusted"),
+                                      [("Legs", "test_a_repeat_is_judged_on_the_leg_it_was_read_on")]),
     "the leg never told": (Mutation(P + ".hold_for", "self.zones.on_leg(target)", "None"),
                            [("Legs", "test_hold_for_tells_the_leg_also_after_a_refused_stretch")]),
     "zones apart after a refused stretch": (Mutation(P + ".stretch", "self.tracker, self.zones, self._pending, "

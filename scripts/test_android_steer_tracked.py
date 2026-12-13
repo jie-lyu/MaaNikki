@@ -300,6 +300,8 @@ class Entry(unittest.TestCase):
         self.assertIsNone(first.pos.granted)
         kept, _, _ = crystal_walk.tracked(io, None, route, crystal_walk.goals_for(route, 41, 38), 38, 41)
         self.assertEqual(len(kept), 4)
+        legs = [zone.legs for zone in second.pos.zones.zones]  # each leg: its goal's position (risk 1011)
+        self.assertEqual(legs, [{(goals[4].x, goals[4].y)}, {(g.x, g.y) for g in goals[4:7]}])
 
     def test_pos_needs_steer_chain(self):
         from types import SimpleNamespace
