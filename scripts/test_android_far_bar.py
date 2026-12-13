@@ -290,7 +290,7 @@ class UseTests(DataDir):
 
 
 class FlowTests(DataDir):
-    """Through the map flow of android.teleport with the test harness of test_android_teleport."""
+    """Through the map flow of android.teleport with the test harness of the test_android_teleport_*.py files."""
 
     def run_transport(self, game, io):
         rt = tt.scripted_rt(game)

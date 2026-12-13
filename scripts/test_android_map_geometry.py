@@ -1,6 +1,6 @@
 """The big map's geometry (agent/android/map_geometry.py, refactor stage 5: Pose, WorldMap, the match thresholds,
 plan_drag) and its re-exports through android.teleport: python/python.exe -B scripts/test_android_map_geometry.py.
-No device, no frames: synthetic images only. The measuring itself is tested in test_android_teleport."""
+No device, no frames: synthetic images only. The measuring itself is tested in test_android_teleport_map."""
 from __future__ import annotations
 
 import ast

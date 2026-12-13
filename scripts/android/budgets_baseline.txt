@@ -16,8 +16,8 @@ class scripts/test_android_probe.py::GuardedTapTests 1901
 class scripts/test_android_probe.py::ProbeTests 474
 class scripts/test_android_redeem.py::FlowTests 415
 class scripts/test_android_runner.py::RunnerTests 885
-class scripts/test_android_teleport.py::RouteTests 449
-class scripts/test_android_teleport.py::TeleportFlowTests 1030
+class scripts/test_android_teleport_flow.py::TeleportFlowTests 1030
+class scripts/test_android_teleport_route.py::RouteTests 449
 file agent/android/actions.py 715
 file agent/android/crystal_route.py 743
 file agent/android/crystal_scan.py 986
@@ -46,7 +46,6 @@ file scripts/test_android_mailbox.py 1427
 file scripts/test_android_probe.py 2636
 file scripts/test_android_realm.py 1289
 file scripts/test_android_redeem.py 1336
-file scripts/test_android_teleport.py 3078
 file scripts/test_android_weekly.py 2328
 function agent/android/crystal_scan.py::Scan.choose 159
 function agent/android/crystal_scan.py::Scan.window 108
@@ -80,4 +79,4 @@ function scripts/android/runner.py::_run 121
 function scripts/android/teleport_frames.py::judge 83
 function scripts/test_android_replay.py::fake_framework 85
 function scripts/test_android_runner.py::RunnerTests.fake_framework 111
-function scripts/test_android_teleport.py::route_run 81
+function scripts/test_android_teleport_route.py::route_run 81

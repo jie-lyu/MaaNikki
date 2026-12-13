@@ -1,5 +1,5 @@
 """The scripted big-map teleport game (moved verbatim from test_android_teleport.py): box constants, the fake worlds,
-the scripted runtime and its HUD reader, used by test_android_teleport and test_android_far_bar."""
+the scripted runtime and its HUD reader, used by the test_android_teleport_*.py files and test_android_far_bar."""
 from __future__ import annotations
 
 import contextlib
