@@ -3,10 +3,12 @@
 The world map of a navigation map and the masked template match that locates a map frame on it (Pose, WorldMap: score
 surfaces, the edge poses by the world map's no-data area, the view rendered at a pose, the residual against bare
 terrain), the texture of a view, whether a located view agrees with a predicted one, blank terrain at a point, and
-the drag that brings a point toward the target (plan_drag). Measuring and planning only: no input, no clock, no
-recognition node, no task; imports no android module. The caller passes the resource directory (WorldMap). Every
-decision to send a tap or a drag, and the two-frame contract (Teleport.send), stay in android.teleport, which
-re-exports every name here (the same objects)."""
+the drag that brings a point toward the target (plan_drag), the trusted pose of a frame and its view near a
+located one (whole_map_pose, window_pose, view_near: the reading halves of Teleport.located / view_of), where a
+checkpoint's pillar icon should be (pillar_expected, pillar_window). Measuring and planning only: no input, no
+clock, no recognition node, no task; imports no android module. The caller passes the resource directory
+(WorldMap). Every decision to send a tap or a drag, and the two-frame contract (Teleport.send), stay in
+android.teleport, which re-exports every name here (the same objects)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -314,3 +316,52 @@ def plan_drag(residual, current, desired=TARGET_POINT, viewable=None):
         if best is not None:
             return best[1], best[2]
     return None
+
+
+# ---- the located view and the pillar (lifted from android.teleport, lead 123) ----
+POSE_TOLERANCE = 8  # px between the deciding frame's and the confirming frame's located views
+PILLAR_ABOVE_U = 4.7  # world px from a checkpoint up to its icon's centre (survey: 4.6 at max zoom, 4.7 by default)
+PILLAR_WINDOW = (40, 55, 80, 90)  # search window: left/up from the expected icon centre, width, height
+
+
+def whole_map_pose(world, frame, expected=None, scale=MAX_ZOOM_SCALE):
+    """The whole-map match of ``frame`` on ``world`` (a WorldMap) when it is trusted by its margin or, given
+    ``expected`` (the pose the run's own last located view predicts for this frame), agrees with it; else None.
+    ``scale``: the zoom level's (world px per screen px; ``expected``'s when given). The first half of
+    Teleport.located."""
+    pose = world.locate(frame, expected.scale if expected is not None else scale)
+    if pose.trusted or (expected is not None and agrees(pose, expected)):
+        return pose
+    return None
+
+
+def window_pose(world, frame, expected):
+    """The predicted view ``expected`` matched in its window on ``world`` (the whole-map best fell on a look-alike)
+    when it scores at least its prior_min, else None. The second half of Teleport.located."""
+    near = world.locate_near(frame, expected, DRAG_TOLERANCE * expected.scale)
+    if near.score >= expected.prior_min:
+        return near
+    return None
+
+
+def view_near(world, frame, pose):
+    """``frame``'s view on ``world`` when it shows ``pose``'s within POSE_TOLERANCE screen px, else None: the best
+    masked match within DRAG_TOLERANCE of ``pose`` scoring at least its prior_min (Teleport.view_of keeps it per
+    frame)."""
+    near = world.locate_near(frame, pose, DRAG_TOLERANCE * pose.scale)
+    found = near if near.score >= pose.prior_min \
+        and math.hypot(near.x - pose.x, near.y - pose.y) / pose.scale <= POSE_TOLERANCE else None
+    return found
+
+
+def pillar_expected(pose: Pose, x, y):
+    """Where the pillar icon of the checkpoint at world (x, y) should be on a frame at ``pose``."""
+    sx, sy = pose.to_screen(x, y)
+    return sx, sy - PILLAR_ABOVE_U / pose.scale
+
+
+def pillar_window(expected):
+    left, up, w, h = PILLAR_WINDOW
+    x, y = int(round(expected[0])) - left, int(round(expected[1])) - up
+    x, y = max(0, min(1280 - w, x)), max(0, min(720 - h, y))
+    return [x, y, w, h]

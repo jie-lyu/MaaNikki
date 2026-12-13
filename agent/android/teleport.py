@@ -54,7 +54,8 @@ from android.map_geometry import (  # noqa: F401 (re-exported: callers and tests
     BLANK_MAX, BLANK_RADIUS, DRAG_MAX, DRAG_MIN, DRAG_SHRINKS, DRAG_STEP, DRAG_TOLERANCE, DRAG_ZONE, EDGE_COVER,
     EDGE_MARGIN, EDGE_MIN, EDGE_PRIOR_MIN, FIT_ZONE, LOCATE_COVER, LOCATE_MARGIN, LOCATE_MIN, LOCATE_PRIOR_MIN,
     LOCATE_ROI, LOCATE_SUPPRESS, MAX_ZOOM_SCALE, RESIDUAL_BLUR, TARGET_POINT, VIEW_TEXTURE_MIN, VIEW_TEXTURE_SPREAD,
-    VIEW_TEXTURE_WINDOW, Pose, WorldMap, agrees, blank_at, in_zone, plan_drag, texture_share)
+    VIEW_TEXTURE_WINDOW, PILLAR_ABOVE_U, PILLAR_WINDOW, POSE_TOLERANCE, Pose, WorldMap, agrees, blank_at, in_zone,
+    pillar_expected, pillar_window, plan_drag, texture_share, view_near, whole_map_pose, window_pose)
 
 # How old the frame confirming a tap may be (from its screencap's dispatch to submission; the minimap tap alone from its
 # capture call, move.RuntimeIo.confirm_capture, risk 374) for the minimap tap and the map page's inputs
@@ -104,11 +105,8 @@ DRAG_GAIN = 1.0
 # pause before the frame that is located.
 DRAG_SETTLE_S = 1.0
 MAX_DRAGS = 8
-POSE_TOLERANCE = 8  # px between the deciding frame's and the confirming frame's located views
 # ---- the pillar ----
-PILLAR_ABOVE_U = 4.7  # world px from a checkpoint up to its icon's centre (survey: 4.6 at max zoom, 4.7 by default)
 PILLAR_TOLERANCE = 18  # px (the 无界枢纽 checkpoint sits ~5 px off its icon at the default zoom)
-PILLAR_WINDOW = (40, 55, 80, 90)  # search window: left/up from the expected icon centre, width, height
 # ---- the zoom bar ----
 ZOOM_BAND = (60, 664, 290, 11)  # x, y, w, h
 ZOOM_MAX_RIGHT = 320  # the orange segment ends here or further right at the maximum (survey: x 332; default 248)
@@ -179,19 +177,6 @@ def _centre(box):
 def _resource():
     from android.paths import RESOURCE_ROOT
     return RESOURCE_ROOT / "resource"
-
-
-def pillar_expected(pose: Pose, x, y):
-    """Where the pillar icon of the checkpoint at world (x, y) should be on a frame at ``pose``."""
-    sx, sy = pose.to_screen(x, y)
-    return sx, sy - PILLAR_ABOVE_U / pose.scale
-
-
-def pillar_window(expected):
-    left, up, w, h = PILLAR_WINDOW
-    x, y = int(round(expected[0])) - left, int(round(expected[1])) - up
-    x, y = max(0, min(1280 - w, x)), max(0, min(720 - h, y))
-    return [x, y, w, h]
 
 
 # ---- reading the screens ----
@@ -783,12 +768,12 @@ class Teleport:
         """The trusted pose of ``frame``: by the whole-map match's margin, or, given ``expected`` (the pose the run's
         own last located view predicts for this frame), by agreeing with it (agrees); else Stop with the frame.
         ``scale``: the zoom level's (world px per screen px; ``expected``'s when given)."""
-        pose = self.world.locate(frame, expected.scale if expected is not None else scale)
-        if pose.trusted or (expected is not None and agrees(pose, expected)):
+        pose = whole_map_pose(self.world, frame, expected, scale)
+        if pose is not None:
             return pose
         if expected is not None:
-            near = self.world.locate_near(frame, expected, DRAG_TOLERANCE * expected.scale)
-            if near.score >= expected.prior_min:
+            near = window_pose(self.world, frame, expected)
+            if near is not None:
                 return near  # the predicted view, matched in its window (the whole-map best fell on a look-alike)
         raise Stop(f"{what}时认不出大地图显示的是哪里", [frame])
 
@@ -801,9 +786,7 @@ class Teleport:
         key = (id(frame), pose)
         if cache is not None and cache[0] == key:
             return cache[1]
-        near = self.world.locate_near(frame, pose, DRAG_TOLERANCE * pose.scale)
-        found = near if near.score >= pose.prior_min \
-            and math.hypot(near.x - pose.x, near.y - pose.y) / pose.scale <= POSE_TOLERANCE else None
+        found = view_near(self.world, frame, pose)
         self._views = (key, found, frame)  # the frame kept so its id is not reused while cached
         return found
 

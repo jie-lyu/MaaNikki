@@ -3,7 +3,7 @@
 class agent/android/crystal_scan.py::Scan 803
 class agent/android/move.py::Walker 1292
 class agent/android/runtime.py::AndroidRuntime 1005
-class agent/android/teleport.py::Teleport 888
+class agent/android/teleport.py::Teleport 886
 class scripts/test_android_actions.py::RuntimeKeyTests 470
 class scripts/test_android_backend.py::NoKeyboardOrMouseTests 743
 class scripts/test_android_crystal_choice.py::ChooseTests 407
@@ -33,7 +33,7 @@ file agent/android/realm.py 1428
 file agent/android/redeem.py 948
 file agent/android/runtime.py 1124
 file agent/android/shop.py 1583
-file agent/android/teleport.py 1678
+file agent/android/teleport.py 1661
 file scripts/android/probe.py 1088
 file scripts/android/runner.py 885
 file scripts/test_android_actions.py 1961

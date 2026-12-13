@@ -1,5 +1,6 @@
 """The big map's geometry (agent/android/map_geometry.py, refactor stage 5: Pose, WorldMap, the match thresholds,
-plan_drag) and its re-exports through android.teleport: python/python.exe -B scripts/test_android_map_geometry.py.
+plan_drag; since lead 123 the pillar geometry and the reading half of Teleport.located / view_of) and its re-exports
+through android.teleport: python/python.exe -B scripts/test_android_map_geometry.py.
 No device, no frames: synthetic images only. The measuring itself is tested in test_android_teleport_map."""
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ class LayoutTests(unittest.TestCase):
         # The flow, crystal_markers / crystal_scan / crystal_tree (function-level imports from android.teleport),
         # scripts/android/teleport_frames.py and the tests read these through teleport: one definition, not a copy.
         names = defined_names()
-        self.assertEqual(len(names), 32)
+        self.assertEqual(len(names), 40)
         for name in sorted(names):
             with self.subTest(name=name):
                 self.assertIs(getattr(teleport, name), getattr(map_geometry, name))
@@ -48,12 +49,13 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(imported, {"__future__", "dataclasses", "math", "cv2", "numpy", "navigation.models"})
 
     def test_the_flow_keeps_the_send_and_the_drag(self):
-        # Every decision to send stays in teleport: the two-frame send, the drag's deciding closure (Teleport.center)
-        # and the flow's drag constants.
-        for name in ("send", "center", "located", "view_of", "world"):
+        # Every decision to send stays in teleport: the two-frame send, the drag's deciding closure (Teleport.center),
+        # the pillar tap's (Teleport.select, its PILLAR_TOLERANCE), the flow's drag constants and the Stop of an
+        # unlocated frame (Teleport.located; view_of keeps its per-frame cache).
+        for name in ("send", "center", "select", "located", "view_of", "world"):
             self.assertIn(name, vars(teleport.Teleport))
         for name in ("TARGET_ZONE", "DRAG_MS", "DRAG_HOLD_MS", "DRAG_GAIN", "DRAG_SETTLE_S", "MAX_DRAGS",
-                     "POSE_TOLERANCE", "_resource"):
+                     "PILLAR_TOLERANCE", "_resource"):
             self.assertIn(name, vars(teleport))
             self.assertNotIn(name, vars(map_geometry))
 
