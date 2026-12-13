@@ -181,6 +181,8 @@ def routing_failures(mods):
         except Exception as error:  # noqa: BLE001 (past the refusal: the missing deadline)
             if (str(error) == UID_REFUSAL) != shaped(x):
                 failed.add("input_text")
+        else:  # without a deadline nothing may go through, a UID least of all
+            failed.add("input_text")
     if typed != [x for x in TEXTS if not shaped(x)]:
         failed.add("send_text")
     pairs = [(x, i % 2 == 0) for i, x in enumerate(TEXTS)]
@@ -214,6 +216,12 @@ class RoutingTests(unittest.TestCase):
                    for line in path.read_text(encoding="utf-8").splitlines()]
         self.assertEqual([(w["message"], w["display"]) for w in written[-len(texts):]],
                          [(uid_scrub.scrub(t), uid_scrub.scrub(t)) for t in texts])
+        with messages.message_scope("UID 123456789"):  # the action and the report fields too
+            self.assertTrue(messages.write_message("账号：123456789", "D123456789", report="uid_123456789"))
+        last = [line for path in sorted((DATA / "logs").rglob("*.log"))
+                for line in path.read_text(encoding="utf-8").splitlines()][-1]
+        self.assertIn("[[REPORT]]", last)
+        self.assertNotIn("123456789", last)
         evidence = session.AndroidEvidence()
         evidence.observe("k", text="UID 123456789", rows=["D123456789"])
         self.assertNotIn("123456789", json.dumps(list(evidence.observations), ensure_ascii=False))
@@ -222,15 +230,16 @@ class RoutingTests(unittest.TestCase):
         self.assertTrue(saved and all("123456789" not in text for text in saved))
 
     def test_a_reader_that_bypasses_the_scrub_is_caught(self):
-        bypass = {
-            "redact": ("messages", Mutation("redact", "return scrub(value)", "return value")),
-            "runtime.log": ("runtime", Mutation("AndroidRuntime.log", "text, ui_text = redact(text), redact(ui_text)")),
-            "input_text": ("runtime", Mutation("AndroidRuntime.input_text", "uid_shaped(text)", "False")),
-            "send_text": ("pages", Mutation("send_text", "uid_shaped(text)", "False")),
-            "without_uids": ("redeem", Mutation("without_uids", "not uid_shaped(code)", "True")),
-            "redeem.record": ("redeem", Mutation("Record.record", "uid_shaped(clean)")),
-        }
-        for check, (file, mutation) in bypass.items():
+        bypass = [
+            ("redact", "messages", Mutation("redact", "return scrub(value)", "return value")),
+            ("redact", "session", Mutation("_redact", "return scrub(value)", "return value")),
+            ("runtime.log", "runtime", Mutation("AndroidRuntime.log", "text, ui_text = redact(text), redact(ui_text)")),
+            ("input_text", "runtime", Mutation("AndroidRuntime.input_text", "uid_shaped(text)", "False")),
+            ("send_text", "pages", Mutation("send_text", "uid_shaped(text)", "False")),
+            ("without_uids", "redeem", Mutation("without_uids", "not uid_shaped(code)", "True")),
+            ("redeem.record", "redeem", Mutation("Record.record", "uid_shaped(clean)")),
+        ]
+        for check, file, mutation in bypass:
             name = "uid_scrub_mutant_" + file
             try:
                 mods = dict(self.MODS, **{file: load(file, name, mutation)})
@@ -253,8 +262,8 @@ class RuleTests(unittest.TestCase):
             self.assertNotIn("1234", uid_scrub.scrub(text), text)
         for text in self.KEPT:
             self.assertEqual(uid_scrub.scrub(text), text, text)
-        self.assertEqual(uid_scrub.scrub([12345678, 1234567890, 1234567, 12345678901, True, {123456789: ("x",)}]),
-                         ["UID ***", "UID ***", 1234567, 12345678901, True, {"UID ***": ("x",)}])
+        self.assertEqual(uid_scrub.scrub([12345678, 1234567890, -1234567890, 1234567, 12345678901, True, {123456789: ("x",)}]),
+                         ["UID ***", "UID ***", "UID ***", 1234567, 12345678901, True, {"UID ***": ("x",)}])
 
     def test_uid_shaped_bounds(self):
         for text in ["123456789", "12345678", "1234567890", "UID 123", "D 123456789", "１２３４５６７８９", "lid:123"]:
