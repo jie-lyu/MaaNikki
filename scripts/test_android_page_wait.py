@@ -262,7 +262,19 @@ def page_scenarios(page, calls, wait):
                                                                           other(wait, QUIET, screen="page")], None)
     s[f"{page} an unknown frame past the allowance at the timeout"] = (page, calls("before tab"),
                                                                        [frame(1.0, "unsettled"), other(wait)], None)
+    s.update(near_misses(page, calls, wait))
     return s
+
+
+def near_misses(page, calls, wait):
+    """Review round 2 (stage 8): a mixed frame while the page opens (fade and mixed both on), a quiet frame just past
+    the allowance, a source frame just before the deadline followed by the target after it."""
+    return {f"{page} mixed while opening": (page, calls("open"), [frame(.5, "mixed"), frame(1.0, "view", A)], None),
+            f"{page} nothing recognised just past": (page, calls("before tab"), [other(1.54), frame(2.0, "view", A)],
+                                                     None),
+            f"{page} the state left just before the timeout, then the target after it": (
+                page, calls("tab"), [frame(1.0, "view", A), frame(wait - .02, "view", A), frame(wait + .1, "view", B)],
+                None)}
 
 
 def scenarios():
@@ -305,7 +317,7 @@ def counts(log):
             sum(line.startswith("rt._fresh_device_frame") for line in log))
 
 
-RECORDS_SHA256 = "432edeb7a8689a930ff4ca915d1efcce5ed6d1bfdd4daaf0f8ea4c7c4282360c"
+RECORDS_SHA256 = "ead8301e5e71b37f9ba0b74f3ed6e64ddb3c476ffe23ee55acb3ef31d125947e"
 STRANGE = "时出现了不该出现的画面"
 # name -> (outcome, (clock reads, pauses, captures)) for both pages unless the page is named.
 ANSWERS = {
@@ -364,6 +376,11 @@ ANSWERS = {
     "daily a shorter wait": ("Stop 等tab in 3 s超时 frames=['f2@3.0']", (4, 2, 3)),
     "monthly the reward layer while it closes": ("returned View(a) (the frame's own view)", (3, 2, 3)),
     "monthly the reward layer until the timeout": ("Stop 等layer closed超时 frames=['f1@5.0']", (3, 1, 2)),
+    "daily mixed while opening": ("returned View(a) (the frame's own view)", (2, 1, 2)),
+    "monthly mixed while opening": ("Stop 等open" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
+    "nothing recognised just past": ("Stop 等before tab" + STRANGE + " frames=['f0@1.54']", (2, 0, 1)),
+    "the state left just before the timeout, then the target after it": ("returned View(b) (the frame's own view)",
+                                                                          (3, 2, 3)),
     "the duplicate-login reminder within the allowance": (
         f"DuplicateLogin {actions.DUPLICATE_LOGIN_STOP} frame=f1@1.0", (2, 1, 2)),
 }
