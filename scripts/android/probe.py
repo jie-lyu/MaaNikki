@@ -99,6 +99,9 @@ from tool_recognizer import (  # noqa: E402 (re-exported: every name below was d
     Recognizer, judged, _find_error, _jsonable, _score, full_roi_override, _short, agent_recognitions,
     read_frame, frame_controller, NATIVE_DESTROYED, destroy_native, recognition_nodes,
 )
+from probe_geometry import (  # noqa: E402 (re-exported: every name below was defined here before stage 9)
+    _overlap, _point_box, _box_distance, _union, _edges, _same_block, _inside,
+)
 
 
 # ---------------------------------------------------------------- input log
@@ -991,10 +994,6 @@ def exchange_check(screen, image, recognize, label, target) -> tuple[str | None,
     return None, None
 
 
-def _overlap(a, b) -> bool:
-    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
-
-
 def frame_rows(recognize, boxes: bool = False) -> list | None:
     """Every text row read on the whole frame minus the UID corner (ocr_rects, as find_label reads: the generic text
     OCR with no expected of its own), each ``(text without whitespace, box)`` with the larger box of a row read in two
@@ -1201,23 +1200,6 @@ def _ocr_boxes(result) -> list | None:
     return [[int(v) for v in result.box]] if _android().actions._hit(result) else []
 
 
-def _point_box(point) -> list[int]:
-    return [int(point[0]), int(point[1]), 1, 1]
-
-
-def _box_distance(point, box) -> float:
-    """The distance from ``point`` to the nearest pixel of ``box`` (0 inside it)."""
-    x, y, w, h = box
-    dx = max(x - point[0], 0, point[0] - (x + w - 1))
-    dy = max(y - point[1], 0, point[1] - (y + h - 1))
-    return math.hypot(dx, dy)
-
-
-def _union(a, b) -> list[int]:
-    x0, y0 = min(a[0], b[0]), min(a[1], b[1])
-    return [x0, y0, max(a[0] + a[2], b[0] + b[2]) - x0, max(a[1] + a[3], b[1] + b[3]) - y0]
-
-
 def harvest_aim(label) -> tuple[list[int], list[int]]:
     """``(tap box, guard box)`` for the 一键收获 label box: a one-pixel box on the round icon above the label
     (HARVEST_ICON_FROM_LABEL from the label box's bottom-right corner), and the icon's square joined with the label
@@ -1226,11 +1208,6 @@ def harvest_aim(label) -> tuple[list[int], list[int]]:
     px, py = x + w - HARVEST_ICON_FROM_LABEL[0], y + h - HARVEST_ICON_FROM_LABEL[1]
     half = HARVEST_ICON_HALF
     return _point_box((px, py)), _union(label, [px - half, py - half, 2 * half + 1, 2 * half + 1])
-
-
-def _edges(box) -> tuple:
-    x, y, w, h = box
-    return x, y, x + w, y + h
 
 
 def own_row(text: str, box, pattern: str, own) -> bool:
@@ -2046,13 +2023,6 @@ def ocr_rects(roi=None) -> list[list[int]]:
     return rects
 
 
-def _same_block(a, b) -> bool:
-    """Two OCR boxes of one block read in two overlapping regions: their overlap covers half the smaller box."""
-    width = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
-    height = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
-    return width > 0 and height > 0 and width * height >= .5 * min(a[2] * a[3], b[2] * b[3])
-
-
 def paradise_label(recognize):
     """``(box, None)`` for the 乐园构想 entry read alone in the bottom-left corner (PARADISE_READ), else ``(None,
     reason)``: every block OCR reads there, the raw rows below the hit threshold too, must read exactly 乐园构想, all of
@@ -2115,11 +2085,6 @@ def paradise_forbidden_near(recognize, box) -> str | None:
 def in_uid_corner(box) -> bool:
     x, y, _w, h = box
     return x < UID_CORNER_X and y + h > UID_CORNER_Y + 1
-
-
-def _inside(box, roi) -> bool:
-    return roi[0] <= box[0] and roi[1] <= box[1] and box[0] + box[2] <= roi[0] + roi[2] \
-        and box[1] + box[3] <= roi[1] + roi[3]
 
 
 def find_label(recognize, label: str, roi=None):
