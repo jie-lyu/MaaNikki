@@ -1,5 +1,6 @@
 """The probe's tool modules (scripts/android/tool_runtime.py, refactor stage 9) and how probe.py and runner.py reach
-them: python/python.exe -B scripts/test_android_tool_runtime.py. No device, no adb; children print ASCII only."""
+them: python/python.exe -B scripts/test_android_tool_runtime.py. No device, no adb; the one child (probe.py --help, which
+prints Chinese) runs with -X utf8 and its output is compared as bytes."""
 from __future__ import annotations
 
 import ast
@@ -38,8 +39,9 @@ class ToolRuntimeTests(unittest.TestCase):
         self.assertEqual(Path(probe.ROOT), ROOT)  # the same repository root from the module beside it
 
     def test_no_import_cycle_between_the_runner_and_the_probe(self):
-        # runner.py takes native_log_off from tool_runtime; tool_runtime imports neither probe nor runner.
-        self.assertNotIn("probe", imported_modules(TOOLS / "runner.py"))
+        # runner.py takes native_log_off from tool_runtime (and imports neither probe nor replay, which imports probe);
+        # tool_runtime imports neither probe nor runner.
+        self.assertFalse({"probe", "replay"} & imported_modules(TOOLS / "runner.py"))
         self.assertIn("tool_runtime", imported_modules(TOOLS / "runner.py"))
         self.assertFalse({"probe", "runner", "replay"} & imported_modules(TOOLS / "tool_runtime.py"))
 
@@ -47,11 +49,13 @@ class ToolRuntimeTests(unittest.TestCase):
 class ProbeAsScriptTests(unittest.TestCase):
     def test_the_probe_runs_as_an_isolated_script(self):
         # python -I leaves the script's own folder off sys.path; probe.py puts it there before importing its modules.
-        child = subprocess.run([sys.executable, "-X", "utf8", "-I", str(TOOLS / "probe.py"), "--help"],
+        child = subprocess.run([sys.executable, "-B", "-X", "utf8", "-I", str(TOOLS / "probe.py"), "--help"],
                                capture_output=True, cwd=ROOT, timeout=120)
         self.assertEqual(child.returncode, 0, child.stderr.decode("utf-8", "replace")[-2000:])
         self.assertIn(b"usage:", child.stdout)
-        self.assertIn(b"hudtap", child.stdout)
+        # The command line is a contract: every subcommand, in order.
+        self.assertIn(b"{info,capture,tap,swipe,key,text,hudtap,pagetap,layertap,shell,steps,gesture,bgcheck,reco,"
+                      b"screen,fix,reco-all}", child.stdout)
 
 
 if __name__ == "__main__":
