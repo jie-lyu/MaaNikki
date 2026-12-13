@@ -2,14 +2,17 @@
 name-only state (agent/android/name_glyph.py), point names and the place banner (agent/android/map_places.py) and the
 quest distance that exempts a quest name from NARRATION_DENY (walk_text.QUEST_MIN_DISTANCE_M), each defined once,
 re-exported as the same objects, and read below move and teleport: python/python.exe -B
-scripts/test_android_glyph_places.py. No device, no frames, no files written."""
+scripts/test_android_glyph_places.py. No device, no frames; one far-bar record in a temporary directory."""
 from __future__ import annotations
 
 import ast
 from pathlib import Path
+import json
 import sys
+import tempfile
 import types
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
@@ -26,7 +29,8 @@ HOME = {**{n: "name_glyph" for n in GLYPH_NAMES}, **{n: "map_places" for n in PL
 
 def bindings(tree) -> list:
     # Every binding of a name anywhere in the module (def, class, plain/annotated/augmented assignment, attribute
-    # assignment's attribute name, import alias), repeats kept.
+    # assignment's attribute name), repeats kept. Imports are not counted (the re-exports bind these names on
+    # purpose); an import that rebinds one to another object fails the identity test.
     names = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -110,6 +114,22 @@ class QuestDistanceTests(unittest.TestCase):
         self.assertFalse(move.tracker_name_denied(name, 200))
         self.assertFalse(move.tracker_name_denied("X", 0))
 
+    def test_far_bar_recorded_refuses_under_200_and_keeps_200(self):
+        # far_bar.recorded: a stored far reading under the distance is no record ('>=' kept, not '>').
+        now = far_bar._now()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / far_bar.RECORD_NAME
+            rt = types.SimpleNamespace(android_account_key="acct123456789")
+            got = {}
+            with patch.object(far_bar, "_path", lambda _rt: ("acct123456789", path)):
+                for metres in (199, 200):
+                    path.write_text(json.dumps({"schema_version": 1, "scope": "android_game_account",
+                                                "account": "acct123456789", "name": "N", "metres": metres,
+                                                "map": "starsea", "at": now.isoformat(timespec="seconds")}),
+                                    encoding="utf-8")
+                    got[metres] = far_bar.recorded(rt, now)
+        self.assertEqual(got, {199: None, 200: ("N", 200, "starsea")})
+
     def test_narration_deny_is_untouched_beside_it(self):
         self.assertIs(move.NARRATION_DENY, walk_text.NARRATION_DENY)
         self.assertIn("前往", walk_text.NARRATION_DENY)
@@ -135,7 +155,8 @@ class DirectionTests(unittest.TestCase):
             self.assertEqual(set(imported_modules(parse(name), name)) - ok, set(), name)
         # map_places reads android.paths only inside place_names, as teleport did.
         top = [node for node in parse("map_places").body if isinstance(node, (ast.Import, ast.ImportFrom))]
-        self.assertFalse([node for node in top if (getattr(node, "module", "") or "").startswith("android")])
+        self.assertFalse([node for node in top if (getattr(node, "module", "") or "").startswith("android")
+                          or isinstance(node, ast.Import) and any(a.name.startswith("android") for a in node.names)])
 
 
 class NoModuleStateTests(unittest.TestCase):
