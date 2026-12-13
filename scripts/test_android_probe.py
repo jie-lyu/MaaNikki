@@ -616,7 +616,7 @@ class TouchController(FakeController):
         return Job(True, np.zeros((720, 1280, 3), np.uint8))
 
     def post_click(self, x, y, contact, pressure):
-        self.marker_at_click = getattr(self, "marker_at_click", []) + [probe.TOUCH_MARKER.exists()]
+        self.marker_at_click = getattr(self, "marker_at_click", []) + [importlib.import_module("probe_taps").TOUCH_MARKER.exists()]
         return super().post_click(x, y, contact, pressure)
 
 
@@ -748,11 +748,11 @@ class GuardedTapTests(unittest.TestCase):
                               else ([duck[0] + (duck[2] - 1) // 2, duck[1] + (duck[3] - 1) // 2], None)),
             mock.patch.object(m.pages, "forbidden_word_near", side_effect=lambda frame, target: frame.word),
             mock.patch.object(m.pages, "_forbidden_near", side_effect=lambda frame, box, allowed=None: frame.word),
-            mock.patch.object(probe, "RELEASE_PAUSE_S", 0),
+            mock.patch("probe_taps.RELEASE_PAUSE_S", 0),
             # A fixed wall clock: the tool writes the time into frame names and records, and the no-OCR-text checks
             # look for short numbers ("100", "1050") that a real time of day can contain (Windows CI, 10:06 UTC).
-            mock.patch.object(probe, "dt", FROZEN_DT),
-            mock.patch.object(probe, "TOUCH_MARKER", self.marker),
+            mock.patch.object(probe, "dt", FROZEN_DT), mock.patch("probe_taps.dt", FROZEN_DT),
+            mock.patch("probe_taps.TOUCH_MARKER", self.marker),
         ]
         for patch in patches:
             patch.start()
@@ -1105,9 +1105,9 @@ class GuardedTapTests(unittest.TestCase):
             with self.subTest(word=word):
                 self.out = self.root / f"guard-{word}"
                 near = ("乐园构想", [880, 590, 109, 36])  # pretend the label sits by the word, inside the read
-                with mock.patch.object(probe, "PARADISE_READ", [800, 560, 300, 140]), \
-                        mock.patch.object(probe, "PARADISE_PLACE", [800, 560, 300, 140]), \
-                        mock.patch.object(probe, "PARADISE_ICON", [0, 0, 1, 1]):
+                with mock.patch("probe_taps.PARADISE_READ", [800, 560, 300, 140]), \
+                        mock.patch("probe_taps.PARADISE_PLACE", [800, 560, 300, 140]), \
+                        mock.patch("probe_taps.PARADISE_ICON", [0, 0, 1, 1]):
                     status = self.pagetap([self.page(blocks=[near], word=word), self.page(blocks=[near], word=word)],
                                           ["--text", "乐园构想"])
                 self.assertEqual(status == 0, not refused, self.stderr)
@@ -2557,7 +2557,7 @@ class GuardedTapTests(unittest.TestCase):
         self.marker.write_text("{}", encoding="utf-8")
         target = probe._android().target
         with mock.patch.object(probe, "connect", side_effect=probe.ProbeError("connected")) as connect, \
-                mock.patch.object(probe, "adb_touch_reading") as reading, contextlib.redirect_stderr(io.StringIO()):
+                mock.patch("probe_taps.adb_touch_reading") as reading, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(probe.main(["tap", "1", "2", "--purpose", "p"]), 2)
             connect.assert_not_called()  # no flag: refused before connecting
             reading.return_value = target.touch_snapshot(touch_dump(held=True))
@@ -2582,8 +2582,8 @@ class GuardedTapTests(unittest.TestCase):
         recognizer = mock.Mock(release=lambda: order.append("release"))
         args = probe.build_parser().parse_args(["--serial", "s", "hudtap", "menu", "--purpose", "p", "--out", "d"])
         with mock.patch.object(probe, "_runner_module", return_value=runner), \
-                mock.patch.object(probe, "adb_touch_reading",
-                                  side_effect=lambda a: order.append("read") or probe._android().target.touch_snapshot(FREE)), \
+                mock.patch("probe_taps.adb_touch_reading",
+                           side_effect=lambda a: order.append("read") or probe._android().target.touch_snapshot(FREE)), \
                 mock.patch.object(probe, "connect", side_effect=lambda a: order.append("connect") or mock.Mock()), \
                 mock.patch.object(probe, "Recognizer", return_value=recognizer) as make, \
                 mock.patch.object(probe, "guarded_tap", side_effect=lambda *a: order.append("tap") or 0):
@@ -2591,8 +2591,8 @@ class GuardedTapTests(unittest.TestCase):
         self.assertEqual(order, [("lock", "s"), "read", "connect", "tap", "release", "unlock"])
         self.assertTrue(make.call_args.kwargs["android_layer"])
         with mock.patch.object(probe, "_runner_module", return_value=runner), \
-                mock.patch.object(probe, "adb_touch_reading",
-                                  return_value=probe._android().target.touch_snapshot(touch_dump(held=True))), \
+                mock.patch("probe_taps.adb_touch_reading",
+                           return_value=probe._android().target.touch_snapshot(touch_dump(held=True))), \
                 mock.patch.object(probe, "connect") as connect, self.assertRaises(probe.ProbeError):
             probe.cmd_hudtap(args)
         connect.assert_not_called()  # a held contact: no connection, so no sizing screenshot
