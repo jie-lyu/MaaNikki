@@ -423,6 +423,7 @@ class CpuInferenceTests(unittest.TestCase):
                             ("import tool_recognizer\ntool_recognizer.Recognizer(c, cpu=False)", 1),
                             ("import tool_recognizer as t\nt.Recognizer(c)", 1),
                             ("from tool_recognizer import Recognizer\nRecognizer(c)", 1),
+                            ("from tool_recognizer import Recognizer as R\nR(c)", 1),
                             ("from tool_recognizer import Recognizer as R\nR(c, cpu=True)", 0),
                             ("import tool_recognizer\ntool_recognizer.Recognizer(c, cpu=True)", 0)):
             with self.subTest(code=code):
