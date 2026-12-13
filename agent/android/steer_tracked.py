@@ -26,14 +26,17 @@ and the tracker's estimate decides:
   estimate TRUSTED; ``take`` hands it to this push's judge once). Its bound is the crossing's computed one (the walker's
   hold, steer.chain's max_s up to CROSSING_MAX_S; the gesture's limit that + 0.5 s). The stretch is named when the
   TRUSTED estimate comes onto its line (along >= 0, across <= STRETCH_ACROSS_U, before its end); until then the push
-  aims at the stretch's end and is judged as any; not named by PUSH_MAX_S: "time", and coming onto the line without a
-  TRUSTED estimate: "lost" (why "unnamed"), so no push is held past PUSH_MAX_S without its stretch. On the stretch:
+  aims at the stretch's end and is judged as any; a tick requested at PUSH_MAX_S or later with the stretch not named
+  ends it ("time", before any naming), and coming onto the line without a TRUSTED estimate lifts ("lost", why
+  "unnamed"): past PUSH_MAX_S a push holds only with its stretch named (to the tick: steer_push's own checks). On it:
   blind, unjudged (the dead reckoning stops at the end while the character runs on), aimed along the line, from
   END_TURN_U before the end along the end -> goal bearing (the yaw still corrects it every tick); its bounds are the
   tracker's (REANCHOR_WITHIN_S, STALE_S) and the push's. The tracker re-anchors only past the end; from then on the
   push is an ordinary one toward its goal (arrival, passing, stall, convergence, the same bound). The next fix's hint
-  is the estimate (dead reckoning on the stretch: within the caller's 5 u by construction), the search radius the
-  push's usual one.
+  is the estimate (the dead reckoning on the stretch, which stops at its end while the character runs on: no bound on
+  its error past the end), the search radius the push's usual one. Known bound (risk 1006): a coherent parallel track
+  strictly past the end can re-anchor the tracker (walk_track's smoothness is the run's own, not the route's); the
+  push then steers on it. No rule before device evidence: the first crossings log where they re-anchored.
 
 Every safety check of steer_push (the fetch, the frame's age, the HUD landmark, the focus, the text pass, the move's
 limit, PUSH_MAX_S, a stop request, the yaw misses, the reversal) is steer_push's own and untouched by the judge."""
@@ -53,11 +56,23 @@ END_TURN_U = 1.0  # the dead reckoning this close to the stretch's end: aim on t
 
 def judge_for(position):
     """A steer_push ``judge`` factory reading each tick through ``position`` (the walker's TrackedPosition); a push it
-    granted a crossing (TrackedPosition.hold_for) gets that crossing."""
+    granted a crossing (TrackedPosition.hold_for) gets that crossing, and only that push its longer bound (``bound``,
+    read by steer.chain and steer.send_push before the push begins)."""
+    return _Judges(position)
 
-    def make(start, target, t0, params):
-        return TrackedJudge(position, start, position.take(start, target), t0)
-    return make
+
+class _Judges:
+    def __init__(self, position):
+        self.position = position
+
+    def __call__(self, start, target, t0, params):
+        return TrackedJudge(self.position, start, self.position.take(start, target), t0)
+
+    def bound(self, start, target, ordinary):
+        """The bound hold_for granted to the push from ``start`` toward ``target``, else ``ordinary``."""
+        granted = self.position.granted
+        return granted[3] if granted is not None and granted[:2] == (
+            (float(start[0]), float(start[1])), (float(target[0]), float(target[1]))) else ordinary
 
 
 class TrackedJudge:
@@ -103,6 +118,8 @@ class TrackedJudge:
         """steer_push's ``judge``: the reason the push ends ("lost", "time"), or (here or None on a stretch, now,
         sure: the estimate TRUSTED)."""
         self.pos.tick(requested, RUN, angle)
+        if self.crossing is not None and not self.named and requested - self.t0 >= PUSH_MAX_S:
+            return "time"  # a crossing not named by PUSH_MAX_S holds no longer than an ordinary push (before naming)
         unnamed = self._name(requested)
         tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
         tick["yaw"] = None if fix.heading is None else round(fix.heading, 1)
@@ -118,8 +135,6 @@ class TrackedJudge:
             return "lost"
         self.hinted = estimate.position
         tick["estimate"] = [round(estimate.position[0], 2), round(estimate.position[1], 2)]
-        if self.crossing is not None and not self.named and not self.crossed and now - self.t0 >= PUSH_MAX_S:
-            return "time"  # a crossing never named holds no longer than an ordinary push
         if self.named and tick["verdict"] == "reanchored":  # only past the end: an ordinary push from here
             self.crossed, tick["crossed"] = True, True
         if self.pos.tracker.stretching:

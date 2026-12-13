@@ -138,7 +138,11 @@ def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monot
                         limits=limits, position=lambda: TrackedPosition(crossings))
         current[:] = [judge_for(walker.pos)]
         return walker
-    return kept, make, lambda *args: current[0](*args)
+
+    def latest(*args):  # the latest walker's judge factory, its ``bound`` too (steer_tracked._Judges)
+        return current[0](*args)
+    latest.bound = lambda *args: current[0].bound(*args)
+    return kept, make, latest
 
 
 def _run(rt, value, cap=None, steer=None, limits=None, pos=None) -> bool:

@@ -30,9 +30,10 @@ class Minimap(Sim):
     parallel tracks on ``LINE`` (candidates 3 u east every other update) or a reading frozen from ``freeze_at``."""
 
     def __init__(self, *args, update_s=0.2, tracks=False, freeze_at=None, far_from=None, flip_at=None, span=LINE,
-                 blank_from=None, **kw):
+                 blank_from=None, past_off=0.0, **kw):
         super().__init__(*args, **kw)
         self.span, self.blank_from = (span[1][1], span[0][1]), blank_from  # tracks between these y; unread from then
+        self.past_off = past_off  # past the span's end every reading this far east: a coherent parallel track
         self.update_s, self.tracks, self.freeze_at, self.far_from = update_s, tracks, freeze_at, far_from
         self.flip_at = flip_at  # from then the yaw read is 180 degrees off (a camera turned round)
         self.shown, self.shown_at, self.updates = (self.x, self.y), -math.inf, 0
@@ -51,6 +52,8 @@ class Minimap(Sim):
             return Fix(sx + 30.0, sy, yaw)  # somewhere else, trusted and consistent: a teleport, a wrong place
         if self.blank_from is not None and t >= self.blank_from:
             return Fix(sx, sy, yaw, reliable=False, score=0.2)
+        if self.past_off and sy < self.span[0]:
+            return Fix(sx + self.past_off, sy, yaw)
         if self.tracks and self.span[0] <= sy <= self.span[1]:
             off = 3.0 if self.updates % 2 else 0.0
             return Fix(sx + off, sy, yaw, reliable=False, score=0.95, method="outside_camera_cone",
@@ -116,6 +119,24 @@ class Ticks(unittest.TestCase):
                                 or "remaining" not in out.ticks[-1])
 
 
+    def test_the_blind_aim_is_the_last_trusted_ticks_even_without_its_yaw(self):  # follow-up review
+        target = (5.0, -4.0)
+
+        def run(no_yaw=()):
+            sim = Minimap(yaw=0.0, start=(0.0, 0.0), cam_rate=120.0, far_from=100.7)  # rejected from 0.7 s: blind
+            sim.no_yaw = set(no_yaw)
+            return tracked_push(sim, target)[0]
+        sure = [i for i, t in enumerate(run().ticks) if "remaining" in t]
+        k = sure[-1]
+        out = run({k - 1, k})  # the last two trusted ticks read no yaw
+        self.assertIsNone(out.ticks[k]["yaw"])
+        blind = next(t for t in out.ticks[k + 1:] if "want" in t)
+        aim = lambda e: steer.bearing(target[0] - e[0], target[1] - e[1])  # noqa: E731
+        right, stale = aim(out.ticks[k]["estimate"]), aim(out.ticks[sure[-3]]["estimate"])
+        self.assertGreater(abs(steer.signed_diff(right, stale)), 2.0)  # the two aims differ: the test means it
+        self.assertLess(abs(steer.signed_diff(blind["want"], steer.screen_angle(right, blind["yaw"]))), 0.2)
+
+
 class Crossing(unittest.TestCase):
     def run_crossing(self, **kw):
         sim = Minimap(yaw=0.0, start=CROSSING[0], tracks=True, speed=6.8, span=LONG, **kw)
@@ -177,8 +198,29 @@ class Crossing(unittest.TestCase):
         sim = Minimap(yaw=0.0, start=near[0], speed=6.8, blank_from=100.25)
         out, _, _ = tracked_push(sim, near[3], crossings=[near])
         self.assertEqual(out.reason, "lost")
-        self.assertIn(out.ticks[-1]["lost_why"], ("unnamed", "frozen"))
+        self.assertEqual(out.ticks[-1]["lost_why"], "unnamed")
         self.assertFalse(any(t.get("stretch") for t in out.ticks))
+
+    def test_a_crossing_reaching_the_line_at_push_max_s_is_never_named_late(self):  # review round 1
+        far = ((0.0, 4.4), (0.0, -10.0), (0.0, -25.0), (2.5, -37.0))  # the line 14.4 u ahead
+        for speed in (3.3, 3.4, 3.5, 3.6, 3.7, 3.8):  # the estimate onto the line around 4 s
+            with self.subTest(speed=speed):
+                sim = Minimap(yaw=0.0, start=far[0], speed=speed)
+                out, _, bound = tracked_push(sim, far[3], crossings=[far])
+                self.assertGreater(bound, steer.PUSH_MAX_S)
+                named = [t for t in out.ticks if t.get("stretch")]
+                if named:  # named in time: before PUSH_MAX_S
+                    self.assertLess(named[0]["t"], steer.PUSH_MAX_S)
+                else:
+                    self.assertLess(out.ticks[-1]["t"], steer.PUSH_MAX_S + 0.3)
+
+    def test_a_parallel_track_past_the_end_re_anchors_the_push_a_known_bound(self):  # risk 1006, pinned
+        sim, out, position, _ = self.run_crossing(past_off=3.0)
+        crossed = [t for t in out.ticks if t.get("crossed")]
+        self.assertEqual(len(crossed), 1)
+        x, y = crossed[0]["estimate"]
+        on_route = CROSSING[3][0] * (LONG[1][1] - y) / (LONG[1][1] - CROSSING[3][1])  # the end -> goal line at y
+        self.assertAlmostEqual(x - on_route, 3.0, delta=0.8)  # anchored on the parallel track, 3 u beside the route
 
     def test_no_crossing_for_a_push_it_was_not_granted_to(self):
         for start, target in ((CROSSING[0], (0.0, -4.0)),  # another target

@@ -28,12 +28,12 @@ LOST_TEXT = "小地图定位不可信（匹配分数太低或位置跳变），�
 LOST_WHY = {"stale": "太久没有新的可信定位", "frozen": "推着走时读数一直没变", "rejections": "连续多个读数被拒",
             "elsewhere": "连续几个读数一致指向别处", "stretch": "命名段走完后没能重新定位"}
 BELIEVED = ("accepted", "reanchored")  # the tracker's verdicts that let the walker act on the reading (plausible)
-CROSSING_TEXT = "穿过命名段的推动到了时间界，段终点之后还没重新定位（{}），已停止"
+CROSSING_TEXT = "穿过命名段的推动结束时段还开着，段终点之后还没重新定位（{}），已停止"
 
 # ---- a named stretch crossed by one steered push (risk 1005; route data walk_routes.STRETCHES) ----
 # The push begins at the stop point before the stretch (within CROSSING_FROM_U of it, before the line's start, the
 # estimate TRUSTED), aims along the stretch, past its end toward the next goal, and is bounded by
-#   (its start's distance to the line's start + the stretch's length) / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S,
+#   (its start's straight distance to the line's start + the stretch's length) / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S,
 # never above CROSSING_CAP_S: the character's run to the end at the slowest full-ring speed, then the re-anchor
 # (walk_track: the first reading past the end shows up at most FIX_LAG_S + one minimap update after the character
 # passes it; the smooth run then spans REANCHOR_RUN_S). Route 2 from its stop point: (4.4 + 15.4) / 6.5 + 1.55 = 4.6 s.
@@ -60,7 +60,7 @@ class Crossing(NamedTuple):
 
     def bound(self, start) -> float:
         """The push's computed bound from ``start`` (the comment above)."""
-        path = max(0.0, -self.along_across(start)[0]) + _distance(self.start, self.end)
+        path = _distance(start, self.start) + _distance(self.start, self.end)
         return min(CROSSING_CAP_S, path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S)
 
 

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from android import gesture, steer, walk_position as wp, walk_routes  # noqa: E402
+from android import gesture, steer, steer_tracked, walk_position as wp, walk_routes  # noqa: E402
 from android.walk_track import RUN, TRUSTED  # noqa: E402
 from android_test_support.mutation import Mutation, load  # noqa: E402
 
@@ -147,6 +147,11 @@ class Eligibility(unittest.TestCase):
         pos.stretch(START, END, 10.0)  # a stretch open: never a second crossing
         self.assertEqual(pos.hold_for(STOP, goal(GOAL), 4.0), 4.0)
 
+    def test_the_distance_to_the_line_is_straight_not_along(self):  # review round 1
+        start = (1.5, 4.0)  # 1.5 u beside the stop point
+        bound = position(at=start).hold_for(start, goal(GOAL), 4.0)
+        self.assertAlmostEqual(bound, (math.dist(start, START) + 8.0) / wp.RUN_SLOWEST_U_S + wp.REANCHOR_WINDOW_S)
+
     def test_the_bound_is_capped(self):
         far = wp.Crossing((0.0, 60.0), START, END, GOAL)
         self.assertEqual(far.bound((0.0, 60.0)), wp.CROSSING_CAP_S)
@@ -170,7 +175,7 @@ class Passing(unittest.TestCase):
     """steer.send_push asks the gesture for a limit only for a push longer than PUSH_MAX_S; steer.chain lets a push
     be longer only with a judge (pos=tracked), never past CROSSING_MAX_S."""
 
-    def sent(self, max_s, judge=None, walker_max_s=None):
+    def sent(self, max_s, judge=None, walker_max_s=None, target=(0.0, -9.0)):
         seen = []
 
         def steered(drive, **kwargs):
@@ -179,25 +184,35 @@ class Passing(unittest.TestCase):
         rt = SimpleNamespace(steered=steered)
         with patch.object(steer, "ready", lambda *a: object()):
             if walker_max_s is None:
-                steer.send_push(rt, None, (0.0, 0.0), (0.0, -9.0), 1.0, 0.0, 1e9, None,
+                steer.send_push(rt, None, (0.0, 0.0), target, 1.0, 0.0, 1e9, None,
                                 steer.replace(steer.Params(), max_s=max_s))
             else:
                 push = steer.chain(rt, None, lambda *a, **k: None, judge=judge)
-                push(None, (0.0, 0.0), (0.0, -9.0), 1.0, 0.0, walker_max_s, 1e9)
+                push(None, (0.0, 0.0), target, 1.0, 0.0, walker_max_s, 1e9)
         return seen[0]
 
     def test_an_ordinary_push_passes_no_limit(self):
         for max_s in (4.0, 3.2):
             self.assertNotIn("limit", self.sent(max_s))
-        self.assertEqual(self.sent(4.6)["limit"], 4.6 + steer.HOLD_MARGIN_S)
+            self.assertEqual(self.sent(max_s)["fields"]["max_s"], max_s)
 
-    def test_the_chain_without_a_judge_keeps_push_max_s(self):
+    def test_only_the_granted_push_is_longer_and_only_by_its_own_bound(self):
         self.assertNotIn("limit", self.sent(None, walker_max_s=5.0))
         self.assertEqual(self.sent(None, walker_max_s=5.0)["fields"]["max_s"], steer.PUSH_MAX_S)
-        judge = lambda *a: None  # noqa: E731
-        self.assertEqual(self.sent(None, judge=judge, walker_max_s=4.6)["limit"], 4.6 + steer.HOLD_MARGIN_S)
-        self.assertEqual(self.sent(None, judge=judge, walker_max_s=9.0)["limit"], gesture.STEER_STRETCH_MAX_S)
-        self.assertNotIn("limit", self.sent(None, judge=judge, walker_max_s=4.0))
+        self.assertNotIn("limit", self.sent(None, judge=lambda *a: None, walker_max_s=5.0))  # a judge without a grant
+        pos = position(at=(0.0, 0.0), crossings=(((0.0, 0.0), (0.0, -2.0), (0.0, -17.0), (0.0, -20.0)),))
+        judge = steer_tracked.judge_for(pos)
+        self.assertNotIn("limit", self.sent(None, judge=judge, walker_max_s=5.0))  # nothing granted
+        granted = pos.hold_for((0.0, 0.0), goal((0.0, -9.0)), 4.0)  # another target than the push's: not this push
+        self.assertEqual(granted, 4.0)
+        granted = pos.hold_for((0.0, 0.0), goal((0.0, -20.0)), 4.0)
+        self.assertGreater(granted, 4.0)
+        self.assertNotIn("limit", self.sent(None, judge=judge, walker_max_s=9.0))  # granted to the push toward -20 only
+        self.assertEqual(self.sent(None, judge=judge, walker_max_s=9.0, target=(0.0, -20.0))["limit"],
+                         granted + steer.HOLD_MARGIN_S)  # its own bound, not the cap
+        self.assertNotIn("limit", self.sent(None, judge=judge, walker_max_s=4.0, target=(0.0, -20.0)))
+        self.assertNotIn("limit", self.sent(5.0))  # send_push alone, no judge: PUSH_MAX_S
+        self.assertEqual(self.sent(5.0)["fields"]["max_s"], steer.PUSH_MAX_S)
 
 
 # Each rule removed must make its tests fail (android_test_support.mutation: structural).
@@ -221,9 +236,11 @@ MUTATIONS = {
             [("Eligibility", "test_the_bound_is_capped")]),
     "limit only when longer": ("steer", Mutation("send_push", "params.max_s > PUSH_MAX_S", "True"),
                                [("Passing", "test_an_ordinary_push_passes_no_limit")]),
-    "chain without judge": ("steer", Mutation("chain.push", "base.max_s if judge is None else CROSSING_MAX_S",
-                                              "CROSSING_MAX_S"),
-                            [("Passing", "test_the_chain_without_a_judge_keeps_push_max_s")]),
+    "send_push's own bound": ("steer", Mutation("send_push", "params = replace(params, max_s=min(params.max_s, "
+                                                "_bound(judge, start, target, PUSH_MAX_S)))", None),
+                              [("Passing", "test_only_the_granted_push_is_longer_and_only_by_its_own_bound")]),
+    "only a grant": ("steer", Mutation("_bound", "hasattr(judge, 'bound')", "True"),
+                     [("Passing", "test_only_the_granted_push_is_longer_and_only_by_its_own_bound")]),
     "gesture refusal": ("gesture", Mutation("perform_steered", "not STEER_MAX_S <= limit <= STEER_STRETCH_MAX_S",
                                             "False"),
                         [("Limit", "test_a_limit_outside_default_to_ceiling_is_refused_before_the_down")]),
