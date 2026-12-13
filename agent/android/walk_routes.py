@@ -22,15 +22,26 @@ STRETCHES = {"xinghai_crystal_2": (((859.1, 964.8), (863.0, 962.81), 38, (37,)),
 
 # Candidate zones (risk 1007; walk_track.Tracker.candidate_zone, walk_zone): pieces of a route where the minimap reads
 # one smooth track of ridge candidates, judged there as trusted readings are (and smooth besides). Per route: (the
-# first and last route point index the zone lies between, its polyline in map x, y). Route 2 (lead 97's per-frame
-# fixes, perception lead 104): (a) the stop point -> the stretch's start, n = 5: one track, -0.94 .. +0.24 u beside
-# 36 -> 37, steps 1.10-1.39 u, candidates from x 860.8-862.8 (one run trusted throughout); (b) 38 -> 41, n = 2 (the
-# others end before 38): one smooth candidate track from 38 on (x 876.4-876.6), no trusted reading before 41, -1.27 ..
-# +0.71 u beside the line, steps <= 2.10 u, one single-update spike (6.1 u) by 41; it ends one arrival radius (1.35 u)
-# past 41 along 40 -> 41, where the arrival look stands (the readings go on 0.8 u past it, n = 1).
-ZONES = {"xinghai_crystal_2": ((36, 37, ((859.1, 964.8), (863.0, 962.81))),
-                               (38, 41, ((876.6, 955.65), (889.3, 946.1), (899.5, 938.4), (904.1, 935.25),
-                                         (905.21, 934.49))))}
+# first and last route point index the zone lies between, the legs it serves (risk 1011: each named by the index of
+# the point the walker runs toward; the zone acts only on those legs), its polyline in map x, y). Route 2 (lead 97's
+# per-frame fixes, perception lead 104): (a) the stop point -> the stretch's start, n = 5: one track, -0.94 .. +0.24 u
+# beside 36 -> 37, steps 1.10-1.39 u, candidates from x 860.8-862.8 (one run trusted throughout); it serves the leg from
+# the stop point (the crossing toward 39); (b) 38 -> 41, n = 2 (the others end before 38): one smooth candidate track
+# from 38 on (x 876.4-876.6), no trusted reading before 41, -1.27 .. +0.71 u beside the line, steps <= 2.10 u, one
+# single-update spike (6.1 u) by 41; it ends one arrival radius (1.35 u) past 41 along 40 -> 41, where the arrival look
+# stands (the readings go on 0.8 u past it, n = 1), and serves the legs up to 41 (a look standing at 41 is judged by
+# it until the walker's goal is 42); (c) 41 -> 42 -> 6.5 u past 42 along 42 -> 43, serving 41 -> 42 and 42 -> 43
+# (perception lead 105: the route folds back at 41, 41 -> 40 and 41 -> 42 differ by 16.5 deg, so (b)'s band covers
+# the first ~5.8 u of 41 -> 42 and measures against the wrong line; the legs keep it to its own). 41 -> 42 (31.6 u):
+# standing looks n = 10 runs, 61 readings, 0 trusted, -0.47 .. +1.36 u beside the line; per frame n = 1 for its first
+# 11 u (26 readings, two single-update spikes 6.45 and 5.70 u, the rest -0.68 .. +0.29 u, a 1 s spread <= 0.90 u,
+# steps <= 1.50 u); 42 -> +6.5 u: standing looks only (candidates up to <= 1.0 u past 42 in 7/10, trusted from
+# 5.9-7.3 u past it in 9/10). No per-frame evidence from 11 u past 41 to the zone's end (the device plan's log list).
+# No zone for the isolated candidates ~6 u before 43 (3/10) nor past 49 (risk 1010).
+ZONES = {"xinghai_crystal_2": ((36, 37, (39,), ((859.1, 964.8), (863.0, 962.81))),
+                               (38, 41, (39, 40, 41), ((876.6, 955.65), (889.3, 946.1), (899.5, 938.4),
+                                                       (904.1, 935.25), (905.21, 934.49))),
+                               (41, 43, (42, 43), ((904.1, 935.25), (874.0, 945.0), (867.77, 946.84))))}
 
 # Floats whose miss is ground: hand-marked by the profile rule (the comment above move.FLOAT_GROUND_HOLD_S).
 GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
@@ -164,5 +175,7 @@ def stretches_for(route_id, first: int, last: int) -> tuple:
 
 
 def zones_for(route_id, first: int, last: int) -> tuple:
-    """Route ``route_id``'s candidate zones between points of a walk ``first``..``last``: (polyline, ...)."""
-    return tuple(points for low, high, points in ZONES.get(route_id, ()) if first <= low and high <= last)
+    """Route ``route_id``'s candidate zones between points of a walk ``first``..``last`` whose legs all lie in it:
+    ((polyline, the legs' point indices), ...)."""
+    return tuple((points, legs) for low, high, legs, points in ZONES.get(route_id, ())
+                 if first <= low and high <= last and all(first <= leg <= last for leg in legs))

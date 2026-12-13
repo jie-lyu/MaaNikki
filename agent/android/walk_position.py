@@ -20,7 +20,7 @@ from android.walk_model import (MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLAC
                                 _distance, expected_distance, plausible_distance, ridge_gate)
 from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_LAG_S, FIX_NOISE_U, FLOAT, LOST, REANCHOR_RUN_S, RUN,
                                 TRUSTED, WALK, Observation, Tracker)
-from android.walk_zone import Zone
+from android.walk_zone import Zone, Zones
 
 KINDS = (RUN, WALK, FLOAT)  # a push's speed class (walk_track)
 TRUSTED_READING, CANDIDATE_READING, NO_READING = "trusted", "candidate", "none"  # a reading's reliability (observe)
@@ -29,6 +29,7 @@ LOST_TEXT = "小地图定位不可信（匹配分数太低或位置跳变），�
 LOST_WHY = {"stale": "太久没有新的可信定位", "frozen": "推着走时读数一直没变", "rejections": "连续多个读数被拒",
             "elsewhere": "连续几个读数一致指向别处", "stretch": "命名段走完后没能重新定位"}
 BELIEVED = ("accepted", "reanchored")  # the tracker's verdicts that let the walker act on the reading (plausible)
+REFUSED = ("rejected", "rejected_again", "refused", "invalid")  # a reading the tracker would not take (risk 1009)
 CROSSING_TEXT = "穿过命名段的推动结束时段还开着，段终点之后还没重新定位（{}），已停止"
 
 # ---- a named stretch crossed by one steered push (risk 1005; route data walk_routes.STRETCHES) ----
@@ -235,17 +236,24 @@ class TrackedPosition(LookPosition):
     lift. ``plausible`` (what the walker may act on): the very last reading, while the tracker is not LOST, believed as
     a new fix ("accepted", "reanchored"), or a trusted repeat of the believed fix that the estimate still stands on; a
     candidate the tracker took only refines its estimate and is never acted on (review round 1). ``zones``: the route's
-    candidate zones (walk_routes.ZONES), declared on the tracker (walk_zone: there its candidates are judged as trusted
-    readings, their repeats too); one a crossing's stretch line runs through is refused (ValueError)."""
+    candidate zones (walk_routes.ZONES: polylines, or walk_zone.Zone with the legs they serve), declared on the tracker
+    (walk_zone: there its candidates are judged as trusted readings, their repeats too); one a crossing's stretch line
+    runs through is refused (ValueError). The walker's leg (risk 1011) is the goal of its last ``hold_for``, told to the
+    zones: it only narrows where a zone acts (walk_zone's header). A crossing's stretch is entered (``may_enter``, risk
+    1009) only by the push granted it, when no reading was refused since the last believed one and the estimate has
+    coasted from that reading no farther than the crossing's stop point lies from its start."""
 
     def __init__(self, crossings=(), zones=()):
         super().__init__()
-        self.tracker = Tracker()
+        self.zones = Zones()  # the tracker's own (its leg is told here: hold_for)
+        self.tracker = Tracker(self.zones)
         self.crossings = tuple(Crossing(*map(_point, entry)) for entry in crossings)
         for points in zones:
-            if any(Zone(points).crosses(crossing.start, crossing.end) for crossing in self.crossings):
+            zone = points if isinstance(points, Zone) else Zone(points)
+            if any(zone.crosses(crossing.start, crossing.end) for crossing in self.crossings):
                 raise ValueError("a candidate zone may not overlap a crossing's stretch")
-            self.tracker.candidate_zone(points)
+            self.tracker.candidate_zone(zone)
+        self.believed, self.refused = None, False  # the last believed reading (or anchor), a refusal since (risk 1009)
         self.granted = None  # (start, goal, Crossing, bound) of the push hold_for granted, until its judge takes it
         self.now = None  # the latest time told (a begin's, a tick's, a lift's, an anchor's or a reading's)
         self.verdict = (None, None, False)  # (fix, the tracker's verdict, the reading trusted) of the last reading
@@ -305,6 +313,7 @@ class TrackedPosition(LookPosition):
         self._commit()
         self.tracker.lifted(t)
         self._held, self.now, self.verdict = None, t, (None, None, False)
+        self.granted = None  # a grant no push took by a lift is void (risk 1009: arming never outlives its push)
         super().released(t, walked)
 
     # -- readings --
@@ -328,6 +337,10 @@ class TrackedPosition(LookPosition):
                                                    getattr(fix, "heading", None)))
         if verdict != "invalid":
             self._pending = None
+        if verdict in BELIEVED:
+            self.believed, self.refused = where, False
+        elif verdict in REFUSED:
+            self.refused = True
         self.now, self.verdict = at, (fix, verdict, trusted)
         if verdict == "invalid":  # a non-finite yaw never joins the yaws (follow-up review)
             self.fixed = (frame, fix)
@@ -342,6 +355,7 @@ class TrackedPosition(LookPosition):
         self._commit()
         self.tracker.anchor(t, here)
         self.now, self.verdict = t, (None, None, False)
+        self.believed, self.refused = _point(here), False
         super().anchor(here)
 
     # -- what the walker asks --
@@ -374,6 +388,7 @@ class TrackedPosition(LookPosition):
         stretch open), granted to that push only (``take``); else ``ordinary``."""
         self.granted = None
         start, target = _point(start), (float(goal.x), float(goal.y))
+        self.zones.on_leg(target)  # the walker's leg: the zones that name it act (risk 1011)
         if self.now is None or self.tracker.stretching or self.tracker.estimate(self.now).state != TRUSTED:
             return ordinary
         for crossing in self.crossings:
@@ -388,6 +403,14 @@ class TrackedPosition(LookPosition):
         granted, self.granted = self.granted, None
         return granted[2] if granted is not None and granted[:2] == (_point(start), _point(target)) else None
 
+    def may_enter(self, crossing, t=None) -> bool:
+        """A granted crossing's stretch may be entered at ``t`` (risk 1009): the estimate TRUSTED or COASTING, no
+        reading refused since the last believed one, and the estimate no farther from that reading than ``crossing``'s
+        stop point from its start (no dependence on a reading within TRUST_AGE_S)."""
+        estimate = self.tracker.estimate(self._time(t))
+        return estimate.state in (TRUSTED, COASTING) and not self.refused and self.believed is not None \
+            and _distance(estimate.position, self.believed) <= _distance(crossing.stop, crossing.start)
+
     def lost_text(self) -> str:
         """LookPosition's message, the crossing's when a stretch is still open, or the tracker's reason when it is LOST
         (risks 1004, 1005)."""
@@ -400,12 +423,12 @@ class TrackedPosition(LookPosition):
 
     def stretch(self, start, end, t=None):
         t = self._time(t)
-        saved = copy.deepcopy((self.tracker, self._pending, self._held))
+        saved = copy.deepcopy((self.tracker, self.zones, self._pending, self._held))  # one copy: the zones stay shared
         try:  # all or nothing: a refused stretch tells no pending motion (follow-up review)
             self._commit()
             self.tracker.stretch(t, start, end)
         except ValueError:
-            self.tracker, self._pending, self._held = saved
+            self.tracker, self.zones, self._pending, self._held = saved
             raise
         self.now, self.verdict = t, (None, None, False)
 

@@ -17,7 +17,8 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from android import gesture, steer, steer_tracked, walk_position as wp, walk_routes  # noqa: E402
-from android.walk_track import RUN, TRUSTED  # noqa: E402
+from android.minimap import Fix  # noqa: E402
+from android.walk_track import COASTING, RUN, TRUSTED  # noqa: E402
 from android_test_support.mutation import Mutation, load  # noqa: E402
 
 # a synthetic crossing: the stop point 4 u before the line's start, the line 8 u north, the goal beyond it
@@ -217,6 +218,60 @@ class Passing(unittest.TestCase):
 
 
 # Each rule removed must make its tests fail (android_test_support.mutation: structural).
+class Armed(unittest.TestCase):
+    """Risk 1009: the crossing is one planned action, armed with the grant and entered when the estimate passes the
+    line's start after no refused reading and a coast no longer than the stop point -> start (scripted ticks: a run at
+    6.8 u/s north, minimap updates every 0.2 s, readings on the line untrusted, a 0.32 s tick gap as the text check's)."""
+
+    GAP = [10.0 + 0.07 * k for k in range(1, 10)] + [10.95, 11.02]
+
+    def run_ticks(self, ticks, crossing=CROSSING, at=STOP, far_at=None):
+        pos = position(at=at, t=10.0, crossings=(crossing,))
+        pos.hold_for(at, goal(crossing[3]), steer.PUSH_MAX_S)
+        judge = steer_tracked.judge_for(pos)(at, crossing[3], 10.0, None)
+        rows = []
+        for now in ticks:
+            y = at[1] - 6.8 * math.floor((now - 10.0) / 0.2 + 1e-9) * 0.2  # the last minimap update's position
+            x = 6.0 if far_at is not None and abs(now - far_at) < 1e-9 else 0.0  # a trusted reading elsewhere
+            tick = {}
+            ended = judge.judge(SimpleNamespace(now=lambda: now), tick, Fix(x, y, 0.95, 0.0, 1.0, y >= 0.0), now, 0.0)
+            rows.append((now, tick, ended if isinstance(ended, str) else None))
+            if isinstance(ended, str):
+                break
+        return rows, pos
+
+    def test_a_tick_gap_past_the_start_still_enters_the_stretch(self):
+        rows, pos = self.run_ticks(self.GAP)
+        named = next(i for i, (_, tick, _) in enumerate(rows) if tick.get("stretch"))
+        self.assertEqual(rows[named][0], 10.95)  # the first tick after the gap: the estimate coasting on the line
+        self.assertEqual(rows[named - 1][1]["verdict"], "candidate")  # past the start, taken, not believed
+        self.assertEqual(rows[named][1]["track"], COASTING)
+        self.assertTrue(pos.tracker.stretching)
+        self.assertTrue(all(ended is None for _, _, ended in rows))
+
+    def test_a_refused_reading_since_the_last_believed_one_disarms(self):
+        rows, pos = self.run_ticks(self.GAP, far_at=10.63)
+        self.assertEqual(rows[-2][1]["verdict"], "refused")  # a candidate elsewhere: the tracker would not take it
+        self.assertEqual((rows[-1][0], rows[-1][2], rows[-1][1]["lost_why"]), (10.95, "lost", "unnamed"))
+        self.assertFalse(pos.tracker.stretching)
+
+    def test_a_coast_longer_than_stop_to_start_disarms_even_trusted(self):
+        short = ((0.0, 1.0), START, END, GOAL)  # 1.0 u from the stop point to the line's start
+        rows, pos = self.run_ticks([10.07, 10.14, 10.21, 10.28, 10.6, 10.67], crossing=short, at=(0.0, 2.5))
+        self.assertEqual((rows[-1][0], rows[-1][2], rows[-1][1]["lost_why"]), (10.6, "lost", "unnamed"))
+        self.assertEqual(pos.estimate(10.6).state, TRUSTED)  # the old rule would have named it here
+        self.assertFalse(pos.tracker.stretching)
+
+    def test_arming_never_outlives_its_push(self):
+        pos = position()
+        pos.hold_for(STOP, goal(GOAL), 1.0)
+        self.assertIsNotNone(pos.granted)
+        pos.released(10.5)  # a lift before any push took the grant (the push never went out)
+        judges = steer_tracked.judge_for(pos)
+        self.assertEqual(judges.bound(STOP, GOAL, 1.0), 1.0)
+        self.assertIsNone(judges(STOP, GOAL, 10.5, None).crossing)
+
+
 H = "TrackedPosition.hold_for"
 MUTATIONS = {
     "trusted estimate": ("walk_position", Mutation(H, "self.tracker.estimate(self.now).state != TRUSTED", "False"),
@@ -235,6 +290,21 @@ MUTATIONS = {
     "cap": ("walk_position", Mutation("Crossing.bound", "min(CROSSING_CAP_S, path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S)",
                                       "path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S"),
             [("Eligibility", "test_the_bound_is_capped")]),
+    "entered only when trusted (the old rule)": ("steer_tracked", Mutation(
+        "TrackedJudge._name", "not self.pos.may_enter(self.crossing, t)", "estimate.state != TRUSTED"),
+        [("Armed", "test_a_tick_gap_past_the_start_still_enters_the_stretch")]),
+    "refusals ignored": ("walk_position", Mutation("TrackedPosition.may_enter", "not self.refused", "True"),
+                         [("Armed", "test_a_refused_reading_since_the_last_believed_one_disarms")]),
+    "a refusal never kept": ("walk_position", Mutation("TrackedPosition.observe", "self.refused = True", "pass"),
+                             [("Armed", "test_a_refused_reading_since_the_last_believed_one_disarms")]),
+    "any coast": ("walk_position", Mutation("TrackedPosition.may_enter", "_distance(estimate.position, self.believed) "
+                                            "<= _distance(crossing.stop, crossing.start)", "True"),
+                  [("Armed", "test_a_coast_longer_than_stop_to_start_disarms_even_trusted")]),
+    "the believed reading never kept": ("walk_position", Mutation(
+        "TrackedPosition.observe", "self.believed, self.refused = where, False", "pass"),
+        [("Armed", "test_a_tick_gap_past_the_start_still_enters_the_stretch")]),
+    "a grant outlives its lift": ("walk_position", Mutation("TrackedPosition.released", "self.granted = None", "pass"),
+                                  [("Armed", "test_arming_never_outlives_its_push")]),
     "limit only when longer": ("steer", Mutation("send_push", "params.max_s > PUSH_MAX_S", "True"),
                                [("Passing", "test_an_ordinary_push_passes_no_limit")]),
     "send_push's own bound": ("steer", Mutation("send_push", "params = replace(params, max_s=min(_bound(judge, start, "

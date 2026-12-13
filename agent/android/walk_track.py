@@ -276,9 +276,9 @@ class _Stretch:
 
 
 class Tracker:
-    """See the module docstring. Times must not go backwards (ValueError)."""
+    """See the module docstring. Times must not go backwards (ValueError). ``zones``: a walk_zone.Zones to own."""
 
-    def __init__(self):
+    def __init__(self, zones=None):
         self._t = -math.inf
         self._segments = [(0.0, STAND_U_S, 0.0)]  # (from t, speed bound u/s, D at from t), in time order; D(t) is
         # the cumulative reach (the first segment's bound also reaches back before its start)
@@ -297,7 +297,7 @@ class Tracker:
         self._yaw = None  # (t, yaw)
         self._rejected = []  # the current run of rejected fixes
         self._stretch = None  # the named stretch being crossed (_Stretch)
-        self._zones = Zones()  # declared candidate zones (walk_zone, risk 1007)
+        self._zones = Zones() if zones is None else zones  # declared candidate zones (walk_zone, risks 1007, 1011)
         self.state, self.why = NONE, ""
         self.counts = {"accepted": 0, "rejected": 0, "rejected_again": 0, "unread": 0, "candidates": 0,
                        "candidates_refused": 0, "repeated": 0, "duplicate": 0, "invalid": 0, "stretch": 0,

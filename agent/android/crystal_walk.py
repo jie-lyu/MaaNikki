@@ -119,7 +119,10 @@ def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monot
     from android.steer_tracked import judge_for
     from android.walk_position import TrackedPosition
     from android.walk_routes import stretches_for, zones_for
-    stretches, zones = stretches_for(route.id, first, last), zones_for(route.id, first, last)
+    from android.walk_zone import Zone
+    stretches = stretches_for(route.id, first, last)
+    zones = [Zone(points, [(goals[leg - first].x, goals[leg - first].y) for leg in legs])  # a leg: its goal's position
+             for points, legs in zones_for(route.id, first, last)]  # (TrackedPosition.hold_for tells it, risk 1011)
     crossings = [(stop, start, (goals[end - first].x, goals[end - first].y), (goals[end + 1 - first].x,
                                                                          goals[end + 1 - first].y))
                  for stop, start, end, _ in stretches]

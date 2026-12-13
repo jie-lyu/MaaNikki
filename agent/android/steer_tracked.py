@@ -24,11 +24,14 @@ and the tracker's estimate decides:
 - A stretch crossing (risk 1005; walk_position.Crossing, route data walk_routes.STRETCHES): only the push the walker's
   position granted one to (TrackedPosition.hold_for: from the stop point toward the goal after the stretch, the
   estimate TRUSTED; ``take`` hands it to this push's judge once). Its bound is the crossing's computed one (the walker's
-  hold, steer.chain's max_s up to CROSSING_MAX_S; the gesture's limit that + 0.5 s). The stretch is named when the
-  TRUSTED estimate comes onto its line (along >= 0, across <= STRETCH_ACROSS_U, before its end); until then the push
-  aims at the stretch's end and is judged as any; a tick requested at PUSH_MAX_S or later with the stretch not named
-  ends it ("time", before any naming), and coming onto the line without a TRUSTED estimate lifts ("lost", why
-  "unnamed"): past PUSH_MAX_S a push holds only with its stretch named (to the tick: steer_push's own checks). On it:
+  hold, steer.chain's max_s up to CROSSING_MAX_S; the gesture's limit that + 0.5 s). The crossing is one planned
+  action (risk 1009): the grant arms it for this push only, and the stretch is named (entered) when the estimate comes
+  onto its line (along >= 0, across <= STRETCH_ACROSS_U, before its end) with no reading refused since the last
+  believed one and the estimate no farther from that reading than the stop point from the line's start
+  (TrackedPosition.may_enter: a tick gap that ages the estimate past TRUST_AGE_S no longer matters); until then the
+  push aims at the stretch's end and is judged as any; a tick requested at PUSH_MAX_S or later with the stretch not
+  named ends it ("time", before any naming), and coming onto the line otherwise lifts ("lost", why "unnamed"): past
+  PUSH_MAX_S a push holds only with its stretch named (to the tick: steer_push's own checks). On it:
   blind, unjudged (the dead reckoning stops at the end while the character runs on), aimed along the line, from
   END_TURN_U before the end along the end -> goal bearing (the yaw still corrects it every tick); its bounds are the
   tracker's (REANCHOR_WITHIN_S, STALE_S) and the push's. The tracker re-anchors only past the end; from then on the
@@ -87,15 +90,16 @@ class TrackedJudge:
         return self.hinted
 
     def _name(self, t):
-        """The crossing's stretch named once, when the TRUSTED estimate lies on its line before its end; "unnamed"
-        when the estimate came onto the line otherwise."""
+        """The armed crossing's stretch entered once, when the estimate lies on its line before its end and the
+        position lets it in (TrackedPosition.may_enter, risk 1009); "unnamed" when the estimate came onto the line
+        otherwise (the arming is then spent: the push lifts)."""
         if self.crossing is None or self.named or self.crossed:
             return None
         estimate = self.pos.estimate(t)
         along, across = self.crossing.along_across(estimate.position)
         if along < 0.0 or across > STRETCH_ACROSS_U:
             return None
-        if estimate.state != TRUSTED or along >= math.dist(self.crossing.start, self.crossing.end):
+        if along >= math.dist(self.crossing.start, self.crossing.end) or not self.pos.may_enter(self.crossing, t):
             return "unnamed"
         self.pos.stretch(self.crossing.start, self.crossing.end, t)
         self.named = True

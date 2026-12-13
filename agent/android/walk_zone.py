@@ -19,6 +19,18 @@ a trusted reading: no wider gate, no longer reach. Outside every zone nothing ch
 caller passes trust in, and a reading's own trust is never raised outside a declared zone's band. A standing look in
 a zone is judged by the same rule (its repeat counts as a trusted repeat: TrackedPosition).
 
+Legs (risk 1011): a zone may name the route legs it serves (``Zone(points, legs)``, each leg named by the goal the
+walker runs toward; walk_position.TrackedPosition tells ``Zones.leg`` from its hold_for). Such a zone acts on a reading
+only when the reading lies in its band (position bounds first) and the walker's current leg is one it names (the leg
+second): the leg can only narrow where a zone acts, never widen it, so a caller choosing or changing the leg still
+cannot raise a reading's trust outside a declared band, nor loosen I1, I3, I4 or the one track. A zone naming no legs
+serves every leg (as before); one naming legs serves none while no leg is told. Declaration order does not matter: a
+reading is zoned when some acting zone holds it, and off its track when it leaves the track beside any acting zone
+that holds it (each zone measures beside its own first piece holding the reading). On a change of leg the believed
+fixes of the last ZONE_WINDOW_S are measured beside the new zone's line (route 2 folds back at 41: 41 -> 40 and 41 -> 42
+differ by 16.5 deg, so a fix d u before 41 on the old leg lies 0.28 d u beside the new line). The leg is the goal of the
+walker's last steered push (hold_for); a step the walker takes without steering keeps it.
+
 Known bounds: two tracks less than ZONE_SPREAD_U apart across the zone's line (the offsets are all measured beside the
 one piece holding the reading) are not told apart, nor is the part of a displacement along the line (I1 bounds that;
 the ridge's tracks were 2.2-4.2 u apart in y, ~2 u and more across its line); a wrong track
@@ -49,20 +61,32 @@ def _finite(*values):
 class Zone:
     """One declared zone (see the module docstring)."""
 
-    def __init__(self, points):
+    def __init__(self, points, legs=None):
         points = tuple((float(p[0]), float(p[1])) for p in points)
         if len(points) < 2:
             raise ValueError("a zone needs at least two points")
         _finite(*(c for p in points for c in p))
         if any(math.dist(a, b) <= 0.0 for a, b in zip(points, points[1:])):
             raise ValueError("a zone's pieces must be longer than zero")
-        self.points = points
+        if legs is not None:
+            legs = frozenset(legs)
+            if not legs or None in legs:
+                raise ValueError("a zone bound to legs names at least one (None is no leg)")
+        self.points, self.legs = points, legs
 
     def __eq__(self, other):
-        return isinstance(other, Zone) and self.points == other.points
+        return isinstance(other, Zone) and (self.points, self.legs) == (other.points, other.legs)
 
     def __repr__(self):
-        return f"Zone({self.points!r})"
+        return f"Zone({self.points!r}, {self.legs!r})"
+
+    def serves(self, leg) -> bool:
+        """The walker's current ``leg`` is one this zone names (one naming none serves every leg)."""
+        return self.legs is None or (leg is not None and leg in self.legs)
+
+    def acts(self, p, leg) -> bool:
+        """The zone judges ``p`` on ``leg``: ``p`` in its band first, then the leg (the module docstring)."""
+        return self.covers(p) and self.serves(leg)
 
     def _pieces(self):
         for a, b in zip(self.points, self.points[1:]):
@@ -145,23 +169,30 @@ class Zones:
 
     def __init__(self):
         self.zones = []
+        self.leg = None  # the walker's current leg (``on_leg``; walk_position.TrackedPosition.hold_for)
 
     def __eq__(self, other):
-        return isinstance(other, Zones) and self.zones == other.zones
+        return isinstance(other, Zones) and (self.zones, self.leg) == (other.zones, other.leg)
 
     def __repr__(self):
-        return f"Zones({self.zones!r})"
+        return f"Zones({self.zones!r}, leg={self.leg!r})"
 
     def declare(self, points, stretch=None):
-        """A new zone along ``points``; refused (ValueError) when ``stretch`` ((start, end): the open one) crosses
-        it."""
-        zone = Zone(points)
+        """A new zone along ``points`` (a polyline: serving every leg; or a Zone, its legs kept); refused (ValueError)
+        when ``stretch`` ((start, end): the open one) crosses it."""
+        zone = Zone(points.points, points.legs) if isinstance(points, Zone) else Zone(points)
         if stretch is not None and zone.crosses(*stretch):
             raise ValueError("a candidate zone may not overlap a named stretch")
         self.zones.append(zone)
 
+    def on_leg(self, leg):
+        """The walker's current leg (hashable; None: no leg told, only zones naming no legs act)."""
+        hash(leg)
+        self.leg = leg
+
     def covers(self, p) -> bool:
-        return any(zone.covers(p) for zone in self.zones)
+        """``p`` lies in a zone acting on the current leg."""
+        return any(zone.acts(p, self.leg) for zone in self.zones)
 
     def crosses(self, start, end) -> bool:
         return any(zone.crosses(start, end) for zone in self.zones)
@@ -169,15 +200,23 @@ class Zones:
     def off_track(self, fixes, here, t) -> bool:
         """``here`` (at ``t``, in a zone) leaves the one track of the believed ``fixes`` ((t, x, y) in order, the anchor
         first): with the last one and those since ``t`` - ZONE_WINDOW_S its offsets beside the zone span more than
-        ZONE_SPREAD_U."""
-        zone = next(zone for zone in self.zones if zone.covers(here))
-        (ax, ay), (bx, by) = zone.piece_of(here)  # every offset beside this one line (follow-up review: at a bend
-        ax, ay = Fraction(ax), Fraction(ay)  # offsets from different pieces hid a jump), in exact fractions
-        vx, vy = Fraction(bx) - ax, Fraction(by) - ay
-        recent = [f for f in fixes if f[0] >= t - ZONE_WINDOW_S] + [fixes[-1]]
-        crosses = [(Fraction(x) - ax) * vy - (Fraction(y) - ay) * vx for x, y in [here] + [f[1:] for f in recent]]
-        spread = max(crosses) - min(crosses)  # times |v|
-        return spread * spread > _SPREAD_SQUARED * (vx * vx + vy * vy)
+        ZONE_SPREAD_U -- beside any zone acting on the current leg that holds ``here`` (none: ValueError)."""
+        acting = [zone for zone in self.zones if zone.acts(here, self.leg)]
+        if not acting:
+            raise ValueError("not in an acting zone")
+        recent = [f[1:] for f in fixes if f[0] >= t - ZONE_WINDOW_S] + [fixes[-1][1:]]
+        return any(_spread_over(zone.piece_of(here), [here] + recent) for zone in acting)
+
+
+def _spread_over(piece, points) -> bool:
+    """The offsets of ``points`` beside ``piece``'s one line (follow-up review: at a bend offsets from different pieces
+    hid a jump) span more than ZONE_SPREAD_U, in exact fractions."""
+    (ax, ay), (bx, by) = piece
+    ax, ay = Fraction(ax), Fraction(ay)
+    vx, vy = Fraction(bx) - ax, Fraction(by) - ay
+    crosses = [(Fraction(x) - ax) * vy - (Fraction(y) - ay) * vx for x, y in points]
+    spread = max(crosses) - min(crosses)  # times |v|
+    return spread * spread > _SPREAD_SQUARED * (vx * vx + vy * vy)
 
 
 def off_line(points, here, noise, side, turn_deg) -> bool:

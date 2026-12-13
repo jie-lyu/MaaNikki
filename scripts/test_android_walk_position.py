@@ -11,6 +11,7 @@ import copy
 import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -391,6 +392,23 @@ class FollowUp(unittest.TestCase):  # the follow-up review of TrackedPosition: f
         self.assertEqual(pos.now, 100.0)
 
 
+class Legs(unittest.TestCase):  # risk 1011: the walker's leg reaches the tracker's own zones
+    def test_hold_for_tells_the_leg_also_after_a_refused_stretch(self):
+        b_end = (P41[0] + 1.0, P41[1] - 0.7)
+        pos = wp.TrackedPosition((), [wp.Zone((P39, P41, b_end), [P41])])  # serving the leg toward 41
+        pos.anchor(P39, 0.0)
+        toward = lambda p: SimpleNamespace(x=p[0], y=p[1])  # noqa: E731
+        self.assertFalse(pos.tracker.zoned(P41))  # no leg told yet
+        pos.hold_for(P39, toward(P41), 4.0)
+        self.assertTrue(pos.tracker.zoned(P41))
+        with self.assertRaises(ValueError):
+            pos.stretch(S, P38, 0.1)  # the estimate already past its end: refused, the snapshot restored
+        pos.hold_for(P39, toward(P38), 4.0)  # another leg: the restored tracker hears it
+        self.assertFalse(pos.tracker.zoned(P41))
+        pos.hold_for(P39, toward(P41), 4.0)
+        self.assertTrue(pos.tracker.zoned(P41))
+
+
 class WalkerWithIt(unittest.TestCase):
     def walk(self, position, minimap=None):
         world = sim.World((0, 0), yaw=30.0, lag=0.3)
@@ -451,6 +469,12 @@ MUTATIONS = {
     "the caller promotes": (Mutation(P + ".observe", "max(reading_kind(fix), kind or TRUSTED_READING, key=order.index)",
                                      "kind or reading_kind(fix)"),
                             [("RoundOne", "test_a_trust_is_never_promoted_by_the_caller")]),
+    "the leg never told": (Mutation(P + ".hold_for", "self.zones.on_leg(target)", "None"),
+                           [("Legs", "test_hold_for_tells_the_leg_also_after_a_refused_stretch")]),
+    "zones apart after a refused stretch": (Mutation(P + ".stretch", "self.tracker, self.zones, self._pending, "
+                                                     "self._held = saved", "self.tracker, _, self._pending, self._held"
+                                                     " = saved"),
+                                            [("Legs", "test_hold_for_tells_the_leg_also_after_a_refused_stretch")]),
     "the stretch not passed": (Mutation(P + ".stretch", "self.tracker.stretch(t, start, end)", "None"),
                                [("Sequences", "test_the_ridge_named_is_crossed_and_reanchored_past_its_end")]),
 }

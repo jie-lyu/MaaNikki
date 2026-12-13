@@ -15,17 +15,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from android import walk_routes, walk_track as wt  # noqa: E402
+from android import walk_routes, walk_track as wt, walk_zone as wz  # noqa: E402
 from android.walk_position import CANDIDATE_READING, TRUSTED_READING, TrackedPosition  # noqa: E402
 from android.walk_track import Observation, Tracker  # noqa: E402
 from android.walk_zone import ZONE_HALF_WIDTH_U, ZONE_SPREAD_U, Zone, Zones, off_line  # noqa: E402
 from android.minimap import Fix  # noqa: E402
+from android_test_support.mutation import Mutation, load  # noqa: E402
 from android_test_support.track import TICK_S  # noqa: E402
 
 UPDATE_S = 0.2  # the minimap's ~5 Hz (lead 97)
 ROUTE = walk_routes.ZONES["xinghai_crystal_2"]
 (STOP, START, END_I, _), = walk_routes.STRETCHES["xinghai_crystal_2"]
 P38, P39, P40, P41 = (876.6, 955.65), (889.3, 946.1), (899.5, 938.4), (904.1, 935.25)
+P42, P43 = (874.0, 945.0), (841.2, 954.7)
 
 
 def wobble(i: int) -> float:
@@ -101,12 +103,16 @@ class GeometryTests(unittest.TestCase):
         self.assertFalse(Zone(((0.0, 0.0), (3.0, 4.0))).covers((3.0000000000000004, 4.0)))
 
     def test_route_2_zones_touch_the_stretch_at_its_ends_only(self):
-        for _, _, points in ROUTE:
+        for *_, points in ROUTE:
             self.assertFalse(Zone(points).crosses(START, P38))
-        self.assertEqual(ROUTE[0][2][-1], START)
-        self.assertEqual(ROUTE[1][2][0], P38)
-        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 35, 41), tuple(p for _, _, p in ROUTE))
-        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 35, 40), (ROUTE[0][2],))
+        self.assertEqual(ROUTE[0][3][-1], START)
+        self.assertEqual(ROUTE[1][3][0], P38)
+        both = tuple((p, legs) for _, _, legs, p in ROUTE)
+        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 35, 43), both)
+        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 35, 41), both[:2])  # C's legs end at 43
+        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 35, 40), both[:1])
+        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 35, 38), ())  # A serves the leg toward 39
+        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 40, 49), both[2:])
         self.assertEqual(walk_routes.zones_for("xinghai_crystal_1", 0, 49), ())
 
     def test_declarations_are_refused(self):
@@ -128,7 +134,8 @@ class GeometryTests(unittest.TestCase):
             tracker.candidate_zone(((5.0, 0.0), (5.0, 9.0)))
         with self.assertRaises(ValueError):  # a crossing's stretch line through a zone
             TrackedPosition([(STOP, START, P38, P39)], [((860.0, 964.0), (870.0, 960.0))])
-        TrackedPosition([(STOP, START, P38, P39)], walk_routes.zones_for("xinghai_crystal_2", 35, 41))
+        TrackedPosition([(STOP, START, P38, P39)],
+                        [Zone(p, legs) for p, legs in walk_routes.zones_for("xinghai_crystal_2", 35, 43)])
 
     def test_off_line_is_the_stretchs_test(self):
         pts = [(0.0, 0.0), (1.3, 0.0)]
@@ -214,7 +221,7 @@ class RuleTests(unittest.TestCase):
     def test_the_stretch_reanchors_on_zone_candidates_as_on_trusted_readings(self):
         verdicts = {}
         for trusted in (True, False):
-            tracker = anchored(START, zones=[ROUTE[1][2]])
+            tracker = anchored(START, zones=[ROUTE[1][3]])
             tracker.push(0.0, wt.RUN)
             tracker.stretch(0.0, START, P38)
             out, _ = walk(tracker, (START, P38, P39), 0.0, 4.5, trusted=trusted, side=lambda t: 0.0)
@@ -227,7 +234,7 @@ class RecordedPatternTests(unittest.TestCase):
     """Route 2 as read on 12-11 (perception lead 104's evidence step), map coordinates and timings only."""
 
     def test_short_zone_the_estimate_is_trusted_at_the_stretchs_start(self):
-        tracker = anchored(STOP, zones=[ROUTE[0][2]])
+        tracker = anchored(STOP, zones=[ROUTE[0][3]])
         out, t = walk(tracker, (STOP, START, P38), 0.0, 0.65, start_d=0.0)
         self.assertTrue(all(v in ("accepted", "repeated") for _, v, _, _ in out), out)
         self.assertEqual(tracker.estimate(t).state, wt.TRUSTED)
@@ -235,7 +242,7 @@ class RecordedPatternTests(unittest.TestCase):
         self.assertTrue(tracker.stretching)
 
     def test_long_zone_to_41_with_single_update_spikes(self):
-        points = ROUTE[1][2]
+        points = ROUTE[1][3]
         tracker = anchored(P38, zones=[points])
         spikes = (2.1, 4.7)  # s: ~14 u along (the spike lands in the zone), ~2 u before 41 (it lands past the end)
         hit = lambda t: any(a <= t < a + UPDATE_S for a in spikes)  # noqa: E731
@@ -359,6 +366,158 @@ class FollowUpTests(unittest.TestCase):
         for start, end in (((1e-7 + 1e-6, 0.0), (-1.0, 0.0)), ((-1.0, 0.0), (1e-7 + 1e-6, 0.0))):
             self.assertTrue(line.crosses(start, end))  # past END_U
 
+
+class LegTests(unittest.TestCase):
+    """Zones bound to route legs (risk 1011): position bounds first, the leg second; declaration order never matters;
+    route 2's fold at 41 (synthetic, map coordinates and timings only). ``wz`` is swapped for mutants (Mutations)."""
+
+    B_LEGS, C_LEGS = (39, 40, 41), (42, 43)
+
+    def fold(self, order, legged=True, spikes=(0.6, 1.4)):  # on minimap updates
+        """40 -> 41 on leg 41 (candidates), a standing look at 41, then leg 42: 11 u along 41 -> 42 with two
+        single-update spikes (6.45 and 5.70 u ahead, v2117's sizes). Returns ([(t, verdict)], the tracker, the walk
+        off 41's start time)."""
+        zones = wz.Zones()
+        b, c = ROUTE[1][3], ROUTE[2][3]
+        declared = {"B": wz.Zone(b, self.B_LEGS if legged else None), "C": wz.Zone(c, self.C_LEGS if legged else None)}
+        tracker = Tracker(zones)
+        for key in order:
+            tracker.candidate_zone(declared[key])
+        zones.on_leg(41)
+        tracker.anchor(0.0, P40)
+        out, t = walk(tracker, (P40, P41, b[-1]), 0.0, math.dist(P40, P41) / 6.5)
+        tracker.lifted(t)
+        look = out[-1][2]
+        for _ in range(10):  # the arrival look stands at 41 (leg 41: zone B judges it)
+            t += 0.1
+            out.append((t, tracker.observe(Observation(t, look, False, 0.9, None)), look, None))
+        zones.on_leg(42)
+        t0, sizes = t, dict(zip(spikes, (6.45, 5.70)))
+        spike = lambda tt: next((v for a, v in sizes.items() if a <= tt - t0 < a + UPDATE_S), 0.0)  # noqa: E731
+        more, t = walk(tracker, (P41, P42), t, 11.0 / 6.5, ahead=spike)
+        return [(tt, v, spike(tt) > 0.0) for tt, v, _, _ in out + more], tracker, t0
+
+    def test_the_fold_at_41_keeps_one_track_and_refuses_only_the_spikes(self):
+        out, tracker, t0 = self.fold(("B", "C"))
+        spiked = {v for _, v, spiked in out if spiked}
+        self.assertTrue("rejected" in spiked and spiked <= {"rejected", "rejected_again", "repeated"}, spiked)
+        self.assertTrue(all(v in ("accepted", "repeated") for _, v, spiked in out if not spiked),
+                        [(round(t, 2), v) for t, v, spiked in out if not spiked and v not in ("accepted", "repeated")])
+        self.assertGreater(sum(v == "accepted" for t, v, _ in out if t > t0), 6)
+        self.assertEqual(tracker.estimate(out[-1][0]).state, wt.TRUSTED)
+
+    def test_declaration_order_gives_the_same_verdicts(self):
+        self.assertEqual(self.fold(("B", "C"))[0], self.fold(("C", "B"))[0])
+        self.assertEqual(self.fold(("B", "C"), legged=False)[0], self.fold(("C", "B"), legged=False)[0])
+
+    def test_without_legs_the_fold_measures_against_the_wrong_line(self):  # the failure the legs remove
+        out = self.fold(("C", "B"), legged=False)[0]
+        self.assertTrue(any(v == "rejected" for _, v, spiked in out if not spiked))
+
+    def test_the_leg_change_at_41(self):
+        b, c = ROUTE[1][3], ROUTE[2][3]
+        zones = wz.Zones()
+        for points, legs in ((c, self.C_LEGS), (b, self.B_LEGS)):
+            zones.declare(wz.Zone(points, legs))
+        past = b[-1]  # 1.35 u past 41 along 40 -> 41: B's band only
+        back = (P41[0] + (P42[0] - P41[0]) * 0.1, P41[1] + (P42[1] - P41[1]) * 0.1)  # 3.2 u along 41 -> 42: both
+        for leg, at_past, at_back in ((None, False, False), (41, True, True), (42, False, True), (40, True, True),
+                                      (44, False, False)):
+            zones.on_leg(leg)
+            self.assertEqual((zones.covers(past), zones.covers(back)), (at_past, at_back), leg)
+        zones.on_leg(42)  # judged beside C's line only: B's 40 -> 41 offsets would differ by 0.28 u per u
+        fixes = [(0.0, *P41), (0.5, *back)]
+        ahead = (P41[0] + (P42[0] - P41[0]) * 0.2, P41[1] + (P42[1] - P41[1]) * 0.2)
+        self.assertFalse(zones.off_track(fixes, ahead, 0.9))
+        with self.assertRaises(ValueError):
+            zones.off_track(fixes, past, 0.9)  # not in a zone acting on leg 42
+
+    def test_a_wrong_leg_or_a_place_outside_the_band_is_as_no_zone(self):
+        b = ROUTE[1][3]
+        cases = {"wrong leg": (b, 42, 0.0), "outside the band": (b, 41, 2.6), "no legs told": (b, None, 0.0)}
+        for case, (points, leg, side) in cases.items():
+            with self.subTest(case=case):
+                runs = []
+                for zoned in (True, False):
+                    zones = wz.Zones()
+                    tracker = Tracker(zones)
+                    if zoned:
+                        tracker.candidate_zone(wz.Zone(points, self.B_LEGS))
+                        zones.on_leg(leg)
+                    tracker.anchor(0.0, P38)
+                    out, t = walk(tracker, points, 0.0, 3.0, side=lambda t: side)
+                    runs.append(([v for _, v, _, _ in out], tracker.counts, tracker.estimate(t)))
+                self.assertEqual(runs[0], runs[1])
+                self.assertNotIn("accepted", runs[0][0][1:])
+
+    def test_overlapping_zones_on_one_leg_judge_beside_each_line(self):
+        straight = wz.Zone(((0.0, 0.0), (20.0, 0.0)), (1,))
+        slanted = wz.Zone(((0.0, 0.0), (20.0, 10.0)), (1,))
+        for order in ((straight, slanted), (slanted, straight)):
+            zones = wz.Zones()
+            for zone in order:
+                zones.declare(zone)
+            zones.on_leg(1)
+            fixes = [(0.0, 0.5, 0.0), (0.5, 1.0, 0.0)]
+            self.assertTrue(zones.off_track(fixes, (4.0, 1.6), 0.9), order)  # 1.6 u beside y = 0, 0.13 u beside the
+            self.assertFalse(zones.off_track(fixes, (4.0, 1.2), 0.9), order)  # slanted line's fixes: off by one
+
+    def test_a_leg_bound_zone_is_refused_without_legs_and_kept_by_declare(self):
+        for legs in ((), [None], (None, 3)):
+            with self.assertRaises(ValueError):
+                wz.Zone(((0.0, 0.0), (1.0, 0.0)), legs)
+        with self.assertRaises(TypeError):
+            wz.Zones().on_leg([1, 2])
+        zones = wz.Zones()
+        zones.declare(wz.Zone(((0.0, 0.0), (1.0, 0.0)), (7,)))
+        self.assertEqual(zones.zones[0].legs, frozenset({7}))
+        self.assertFalse(zones.covers((0.5, 0.0)))
+        zones.on_leg(7)
+        self.assertTrue(zones.covers((0.5, 0.0)))
+
+    def test_route_2_zone_c(self):
+        (_, _, legs_a, a), (_, _, legs_b, b), (low, high, legs_c, c) = ROUTE
+        self.assertEqual((legs_a, legs_b, legs_c, low, high), ((39,), self.B_LEGS, self.C_LEGS, 41, 43))
+        self.assertEqual(c[:2], (P41, P42))
+        self.assertAlmostEqual(math.dist(P42, c[2]), 6.5, delta=0.01)
+        cross = (c[2][0] - P42[0]) * (P43[1] - P42[1]) - (c[2][1] - P42[1]) * (P43[0] - P42[0])
+        self.assertLess(abs(cross) / math.dist(P42, P43), 0.01)  # on 42 -> 43
+        self.assertEqual(b[-2], P41)
+        self.assertFalse(Zone(c).crosses(START, P38))
+
+
+LEG_MUTATIONS = {
+    "a zone acts on every leg": (Mutation("Zone.serves", "self.legs is None or (leg is not None and leg in self.legs)",
+                                          "True"), ["test_the_leg_change_at_41", "test_a_wrong_leg_or_a_place_outside_the_band_is_as_no_zone"]),
+    "a zone acts on no leg's band": (Mutation("Zone.acts", "self.covers(p) and self.serves(leg)", "self.serves(leg)"),
+                                     ["test_the_leg_change_at_41"]),
+    "no leg serves all": (Mutation("Zone.serves", "leg is not None and leg in self.legs", "leg in self.legs or leg is None"),
+                          ["test_a_wrong_leg_or_a_place_outside_the_band_is_as_no_zone"]),
+    "the first zone judges alone": (Mutation("Zones.off_track", "any(_spread_over(zone.piece_of(here), [here] + recent) "
+                                             "for zone in acting)", "_spread_over(acting[0].piece_of(here), [here] + recent)"),
+                                    ["test_overlapping_zones_on_one_leg_judge_beside_each_line"]),
+    "the leg never kept": (Mutation("Zones.on_leg", "self.leg = leg", "pass"),
+                           ["test_the_fold_at_41_keeps_one_track_and_refuses_only_the_spikes", "test_the_leg_change_at_41"]),
+    "legs dropped on declaring": (Mutation("Zones.declare", "Zone(points.points, points.legs)", "Zone(points.points)"),
+                                  ["test_a_leg_bound_zone_is_refused_without_legs_and_kept_by_declare"]),
+}
+
+
+class LegMutations(unittest.TestCase):
+    def test_each_leg_rule_is_needed(self):
+        global wz
+        original = wz
+        try:
+            for name, (mutation, methods) in LEG_MUTATIONS.items():
+                wz = load("walk_zone", "walk_zone_mutant", mutation)
+                for method in methods:
+                    result = unittest.TestResult()
+                    LegTests(method).run(result)
+                    self.assertTrue(result.failures, f"{name}: {method} did not fail an assertion "
+                                                     f"({len(result.errors)} errors)")
+        finally:
+            wz = original
+            sys.modules.pop("walk_zone_mutant", None)
 
 if __name__ == "__main__":
     unittest.main()
