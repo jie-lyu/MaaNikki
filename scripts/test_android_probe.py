@@ -2260,7 +2260,7 @@ class GuardedTapTests(unittest.TestCase):
         self.assert_refused(status, "confirm")
         self.assertIn("moved", self.record["outcome"])
         # the shared forbidden-word guard near the target (frame.word also reads anywhere: patched here to near only)
-        with mock.patch.object(probe, "foreign_layer", return_value=None):
+        with mock.patch("probe_layers.foreign_layer", return_value=None):
             status = self.layertap([self.choice(word=f"{SECRET}充值"), self.choice()], ["--dig-confirm"], "near")
         self.assert_refused(status, "decide", "充值")
 
