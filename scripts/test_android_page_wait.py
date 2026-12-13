@@ -12,6 +12,7 @@ any attribute it does not define."""
 from __future__ import annotations
 
 from pathlib import Path
+import hashlib
 import sys
 from types import SimpleNamespace
 import unittest
@@ -33,6 +34,7 @@ FADE = {actions.HUD_DUCK: HIT}  # the duck matched, its lit check missing: pages
 LAYER = {monthly.LAYER_TITLE: HIT}  # nothing of a screen, but the reward layer's title read (monthly: not a transition)
 UNRUN = {monthly.LAYER_HINT: None}  # the layer's hint check did not run
 DUCK = {actions.HUD_DUCK: HIT, actions.HUD_DUCK_LIT: HIT}  # a lit duck: neither a transition nor a fade
+BASE = 1000.0  # the fake monotonic clock's value at the start of every wait (frame times are counted from it)
 
 
 def frame(t, kind, view=None, screen="unknown", nodes=None, invalid=False):
@@ -68,10 +70,11 @@ class Runtime:
             self._log.append("rt._fresh_device_frame() -> None")
             return None
         step = self._frames.pop(0)
-        self._clock["now"] = step["t"]
+        self._clock["now"] = BASE + step["t"]
         name = f"f{len(self._clock['seen'])}@{step['t']}"
         self._clock["seen"].append(name)
         self._current = (name, step)
+        self._clock["view"] = step["view"]
         self._log.append(f"rt._fresh_device_frame() -> {name}")
         return name
 
@@ -94,7 +97,7 @@ class Runtime:
 
 def run(page, call, frames, stop_after=None):
     """``(outcome, log)`` of ``call(rt)`` (a wait of ``page``) over ``frames``."""
-    log, clock = [], {"now": 0.0, "seen": []}
+    log, clock = [], {"now": BASE, "seen": []}
     rt = Runtime(frames, log, clock, stop_after)
 
     def monotonic():
@@ -116,11 +119,14 @@ def run(page, call, frames, stop_after=None):
     with patch("time.monotonic", side_effect=monotonic), patch.object(actions, "read_screen", side_effect=read_screen), \
             patch.object(page, "classify", side_effect=classify):
         try:
-            outcome = f"returned {call(rt)!r}"
+            value = call(rt)
+            same = " (the frame's own view)" if value is not None and value is clock.get("view") else ""
+            outcome = f"returned {value!r}{same}"
         except pages.DuplicateLogin as error:
             outcome = f"DuplicateLogin {error} frame={error.frame}"
         except page.Stop as error:
-            outcome = f"Stop {error} frames={error.frames}"
+            kind = type(error)
+            outcome = f"{kind.__module__}.{kind.__qualname__} {error} frames={error.frames}"
     return outcome, log
 
 
@@ -153,6 +159,8 @@ DAILY_CALLS = {
     "before tab": (lambda k, v: k == "view", lambda s, k, v: False, {"mixed": True}),
     "tab": (lambda k, v: k == "view" and v.tab == "b", lambda s, k, v: k == "view" and v.tab == "a", {"mixed": True}),
     "plain": (lambda k, v: k == "view", lambda s, k, v: False, {}),
+    "tab in 3 s": (lambda k, v: k == "view" and v.tab == "b", lambda s, k, v: k == "view" and v.tab == "a",
+                   {"mixed": True, "seconds": 3}),
 }
 MONTHLY_CALLS = {
     "open": (lambda k, v: k == "view", lambda s, k, v: s.kind == "hud"),
@@ -183,73 +191,96 @@ def other(t, nodes=QUIET, screen="unknown"):
 
 
 # Scenarios: (page, call, frames, stop_after) by name. Daily's OPEN_WAIT is 6, monthly's 5, both allowances 1.5.
+def page_scenarios(page, calls, wait):
+    """The scenarios run on both pages (``calls``: call_daily or call_monthly; ``wait``: the page's OPEN_WAIT)."""
+    s = {}
+    tab = "tab"
+    s[f"{page} done at once"] = (page, calls("before tab"), [frame(.5, "view", A)], None)
+    s[f"{page} done on the other tab"] = (page, calls(tab), [frame(.5, "view", B)], None)
+    s[f"{page} done with no view"] = (page, calls("before tab"), [frame(.5, "view")], None)
+    s[f"{page} invalid frames then done"] = (page, calls("before tab"),
+                                             [frame(.5, "other", invalid=True), frame(20.0, "view", invalid=True),
+                                              frame(21.0, "view", A)], None)
+    s[f"{page} nothing recognised within the allowance"] = (page, calls("before tab"),
+                                                            [other(.5), other(1.0), other(1.5), frame(2.0, "view", A)],
+                                                            None)
+    s[f"{page} nothing recognised past the allowance"] = (page, calls("before tab"),
+                                                          [other(1.0), other(1.5), other(1.75)], None)
+    s[f"{page} nothing recognised just inside"] = (page, calls("before tab"), [other(1.4999), frame(1.6, "view", A)],
+                                                   None)
+    s[f"{page} a fading page"] = (page, calls("open"), [other(.5, FADE), other(1.5, FADE), frame(1.6, "view", A)],
+                                  None)
+    s[f"{page} a fading page past the allowance"] = (page, calls("open"), [other(.5, FADE), other(1.6, FADE)], None)
+    s[f"{page} a fading page where no fade is taken"] = (page, calls("before tab"), [other(.5, FADE)], None)
+    s[f"{page} a lit duck"] = (page, calls("open"), [other(.5, DUCK)], None)
+    s[f"{page} a recognised screen"] = (page, calls("before tab"), [other(.5, QUIET, screen="page")], None)
+    s[f"{page} a check that did not run"] = (page, calls("before tab"), [other(.5, {actions.BACK_ARROW: None})],
+                                             None)
+    s[f"{page} the layer's title read"] = (page, calls("before tab"), [other(.5, LAYER), frame(1.0, "view", A)],
+                                           None)
+    s[f"{page} the layer's hint unrun"] = (page, calls("before tab"), [other(.5, UNRUN), frame(1.0, "view", A)],
+                                           None)
+    s[f"{page} the reward layer"] = (page, calls("before tab"), [frame(.5, "layer")], None)
+    s[f"{page} the state left then done"] = (page, calls(tab), [frame(t, "view", A) for t in (.5, 2.0, 4.0)]
+                                             + [frame(4.5, "view", B)], None)
+    s[f"{page} the state left until one frame before the timeout"] = (
+        page, calls(tab), [frame(t, "view", A) for t in (1.0, wait - .5)] + [frame(wait - .0001, "view", B)], None)
+    s[f"{page} the state left until the timeout"] = (page, calls(tab),
+                                                     [frame(t, "view", A) for t in (1.0, wait - .5, wait)], None)
+    s[f"{page} the state left past the timeout"] = (page, calls(tab), [frame(1.0, "view", A),
+                                                                       frame(wait + .5, "view", A)], None)
+    s[f"{page} the target tab reached at the timeout"] = (page, calls(tab), [frame(1.0, "view", A),
+                                                                             frame(wait, "view", B)], None)
+    s[f"{page} unsettled then done"] = (page, calls("before tab"),
+                                        [frame(t, "unsettled") for t in (.5, 2.0, 3.0)] + [frame(3.5, "view", A)],
+                                        None)
+    s[f"{page} unsettled until the timeout"] = (page, calls("before tab"),
+                                                [frame(t, "unsettled") for t in (1.0, wait - .25, wait)], None)
+    s[f"{page} mixed within the allowance"] = (page, calls("before tab"), [frame(.5, "mixed"), frame(1.5, "mixed"),
+                                                                           frame(2.0, "view", A)], None)
+    s[f"{page} mixed past the allowance"] = (page, calls("before tab"), [frame(.5, "mixed"), frame(1.6, "mixed")],
+                                             None)
+    s[f"{page} mixed where it is not taken"] = (page, calls("plain" if page == "daily" else "before tab"),
+                                                [frame(.5, "mixed")], None)
+    s[f"{page} the HUD while opening"] = (page, calls("calendar" if page == "daily" else "open"),
+                                          [other(.5, DUCK, screen="hud"), other(3.0, DUCK, screen="hud"),
+                                           frame(3.5, "calendar" if page == "daily" else "view", A)], None)
+    s[f"{page} the HUD until the timeout"] = (page, calls("calendar" if page == "daily" else "open"),
+                                              [other(t, DUCK, screen="hud") for t in (1.0, wait)], None)
+    s[f"{page} the stop request during the wait"] = (page, calls("before tab"),
+                                                     [frame(.5, "unsettled"), frame(1.0, "unsettled"),
+                                                      frame(1.5, "view", A)], 2)
+    s[f"{page} the stop request before the first look"] = (page, calls("before tab"), [frame(.5, "view", A)], 0)
+    s[f"{page} no frame (the run stopped)"] = (page, calls("before tab"), [frame(.5, "unsettled")], None)
+    s[f"{page} the duplicate-login reminder during the wait"] = (
+        page, calls("before tab"), [frame(.5, "unsettled"),
+                                    frame(1.0, "unsettled", screen=actions.DUPLICATE_LOGIN_KIND),
+                                    frame(1.5, "view", A)], None)
+    s[f"{page} the duplicate-login reminder within the allowance"] = (
+        page, calls("before tab"), [other(.5), frame(1.0, "other", screen=actions.DUPLICATE_LOGIN_KIND)], None)
+    s[f"{page} a recognised screen at the timeout"] = (page, calls(tab), [frame(1.0, "view", A),
+                                                                          other(wait, QUIET, screen="page")], None)
+    s[f"{page} an unknown frame past the allowance at the timeout"] = (page, calls("before tab"),
+                                                                       [frame(1.0, "unsettled"), other(wait)], None)
+    return s
+
+
 def scenarios():
     s = {}
     for page, calls, wait in (("daily", call_daily, 6.0), ("monthly", call_monthly, 5.0)):
-        tab = "tab"
-        s[f"{page} done at once"] = (page, calls("before tab"), [frame(.5, "view", A)], None)
-        s[f"{page} done on the other tab"] = (page, calls(tab), [frame(.5, "view", B)], None)
-        s[f"{page} done with no view"] = (page, calls("before tab"), [frame(.5, "view")], None)
-        s[f"{page} invalid frames then done"] = (page, calls("before tab"),
-                                                 [frame(.5, "other", invalid=True), frame(20.0, "view", invalid=True),
-                                                  frame(21.0, "view", A)], None)
-        s[f"{page} nothing recognised within the allowance"] = (page, calls("before tab"),
-                                                                [other(.5), other(1.0), other(1.5), frame(2.0, "view", A)],
-                                                                None)
-        s[f"{page} nothing recognised past the allowance"] = (page, calls("before tab"),
-                                                              [other(1.0), other(1.5), other(1.75)], None)
-        s[f"{page} nothing recognised just inside"] = (page, calls("before tab"), [other(1.4999), frame(1.6, "view", A)],
-                                                       None)
-        s[f"{page} a fading page"] = (page, calls("open"), [other(.5, FADE), other(1.5, FADE), frame(1.6, "view", A)],
-                                      None)
-        s[f"{page} a fading page past the allowance"] = (page, calls("open"), [other(.5, FADE), other(1.6, FADE)], None)
-        s[f"{page} a fading page where no fade is taken"] = (page, calls("before tab"), [other(.5, FADE)], None)
-        s[f"{page} a lit duck"] = (page, calls("open"), [other(.5, DUCK)], None)
-        s[f"{page} a recognised screen"] = (page, calls("before tab"), [other(.5, QUIET, screen="page")], None)
-        s[f"{page} a check that did not run"] = (page, calls("before tab"), [other(.5, {actions.BACK_ARROW: None})],
-                                                 None)
-        s[f"{page} the layer's title read"] = (page, calls("before tab"), [other(.5, LAYER), frame(1.0, "view", A)],
-                                               None)
-        s[f"{page} the layer's hint unrun"] = (page, calls("before tab"), [other(.5, UNRUN), frame(1.0, "view", A)],
-                                               None)
-        s[f"{page} the reward layer"] = (page, calls("before tab"), [frame(.5, "layer")], None)
-        s[f"{page} the state left then done"] = (page, calls(tab), [frame(t, "view", A) for t in (.5, 2.0, 4.0)]
-                                                 + [frame(4.5, "view", B)], None)
-        s[f"{page} the state left until one frame before the timeout"] = (
-            page, calls(tab), [frame(t, "view", A) for t in (1.0, wait - .5)] + [frame(wait - .0001, "view", B)], None)
-        s[f"{page} the state left until the timeout"] = (page, calls(tab),
-                                                         [frame(t, "view", A) for t in (1.0, wait - .5, wait)], None)
-        s[f"{page} the state left past the timeout"] = (page, calls(tab), [frame(1.0, "view", A),
-                                                                           frame(wait + .5, "view", A)], None)
-        s[f"{page} the target tab reached at the timeout"] = (page, calls(tab), [frame(1.0, "view", A),
-                                                                                 frame(wait, "view", B)], None)
-        s[f"{page} unsettled then done"] = (page, calls("before tab"),
-                                            [frame(t, "unsettled") for t in (.5, 2.0, 3.0)] + [frame(3.5, "view", A)],
-                                            None)
-        s[f"{page} unsettled until the timeout"] = (page, calls("before tab"),
-                                                    [frame(t, "unsettled") for t in (1.0, wait - .25, wait)], None)
-        s[f"{page} mixed within the allowance"] = (page, calls("before tab"), [frame(.5, "mixed"), frame(1.5, "mixed"),
-                                                                               frame(2.0, "view", A)], None)
-        s[f"{page} mixed past the allowance"] = (page, calls("before tab"), [frame(.5, "mixed"), frame(1.6, "mixed")],
-                                                 None)
-        s[f"{page} mixed where it is not taken"] = (page, calls("plain" if page == "daily" else "before tab"),
-                                                    [frame(.5, "mixed")], None)
-        s[f"{page} the HUD while opening"] = (page, calls("calendar" if page == "daily" else "open"),
-                                              [other(.5, DUCK, screen="hud"), other(3.0, DUCK, screen="hud"),
-                                               frame(3.5, "calendar" if page == "daily" else "view", A)], None)
-        s[f"{page} the HUD until the timeout"] = (page, calls("calendar" if page == "daily" else "open"),
-                                                  [other(t, DUCK, screen="hud") for t in (1.0, wait)], None)
-        s[f"{page} the stop request during the wait"] = (page, calls("before tab"),
-                                                         [frame(.5, "unsettled"), frame(1.0, "unsettled"),
-                                                          frame(1.5, "view", A)], 2)
-        s[f"{page} the stop request before the first look"] = (page, calls("before tab"), [frame(.5, "view", A)], 0)
-        s[f"{page} no frame (the run stopped)"] = (page, calls("before tab"), [frame(.5, "unsettled")], None)
-        s[f"{page} the duplicate-login reminder during the wait"] = (
-            page, calls("before tab"), [frame(.5, "unsettled"),
-                                        frame(1.0, "unsettled", screen=actions.DUPLICATE_LOGIN_KIND),
-                                        frame(1.5, "view", A)], None)
-        s[f"{page} the duplicate-login reminder within the allowance"] = (
-            page, calls("before tab"), [other(.5), frame(1.0, "other", screen=actions.DUPLICATE_LOGIN_KIND)], None)
+        s.update(page_scenarios(page, calls, wait))
+    s["daily the calendar reached with no view"] = ("daily", call_daily("calendar"),
+                                                    [other(.5, DUCK, screen="hud"), frame(1.0, "calendar")], None)
+    s["daily the calendar waited through, then a fade past the allowance"] = ("daily", call_daily("open"),
+                                                            [frame(.5, "calendar"), frame(2.5, "calendar"),
+                                                             other(3.0, FADE), frame(3.5, "view", A)], None)
+    s["daily a shorter wait"] = ("daily", call_daily("tab in 3 s"), [frame(1.0, "view", A), frame(2.9, "view", A),
+                                                                      frame(3.0, "view", A)], None)
+    s["monthly the reward layer while it closes"] = ("monthly", call_monthly("layer closed"),
+                                                     [frame(.5, "layer"), frame(2.0, "layer"), frame(2.5, "view", A)],
+                                                     None)
+    s["monthly the reward layer until the timeout"] = ("monthly", call_monthly("layer closed"),
+                                                       [frame(.5, "layer"), frame(5.0, "layer")], None)
     return s
 
 
@@ -274,18 +305,19 @@ def counts(log):
             sum(line.startswith("rt._fresh_device_frame") for line in log))
 
 
+RECORDS_SHA256 = "432edeb7a8689a930ff4ca915d1efcce5ed6d1bfdd4daaf0f8ea4c7c4282360c"
 STRANGE = "时出现了不该出现的画面"
 # name -> (outcome, (clock reads, pauses, captures)) for both pages unless the page is named.
 ANSWERS = {
-    "done at once": ("returned View(a)", (1, 0, 1)),
-    "done on the other tab": ("returned View(b)", (1, 0, 1)),
+    "done at once": ("returned View(a) (the frame's own view)", (1, 0, 1)),
+    "done on the other tab": ("returned View(b) (the frame's own view)", (1, 0, 1)),
     "daily done with no view": ("returned True", (1, 0, 1)),
     "monthly done with no view": ("returned None", (1, 0, 1)),
-    "invalid frames then done": ("returned View(a)", (1, 2, 3)),
-    "nothing recognised within the allowance": ("returned View(a)", (4, 3, 4)),
+    "invalid frames then done": ("returned View(a) (the frame's own view)", (1, 2, 3)),
+    "nothing recognised within the allowance": ("returned View(a) (the frame's own view)", (4, 3, 4)),
     "nothing recognised past the allowance": ("Stop 等before tab" + STRANGE + " frames=['f2@1.75']", (4, 2, 3)),
-    "nothing recognised just inside": ("returned View(a)", (2, 1, 2)),
-    "daily a fading page": ("returned View(a)", (3, 2, 3)),
+    "nothing recognised just inside": ("returned View(a) (the frame's own view)", (2, 1, 2)),
+    "daily a fading page": ("returned View(a) (the frame's own view)", (3, 2, 3)),
     "monthly a fading page": ("Stop 等open" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
     "daily a fading page past the allowance": ("Stop 等open" + STRANGE + " frames=['f1@1.6']", (3, 1, 2)),
     "monthly a fading page past the allowance": ("Stop 等open" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
@@ -293,29 +325,29 @@ ANSWERS = {
     "a lit duck": ("Stop 等open" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
     "a recognised screen": ("Stop 等before tab" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
     "a check that did not run": ("Stop 等before tab" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
-    "daily the layer's title read": ("returned View(a)", (2, 1, 2)),
+    "daily the layer's title read": ("returned View(a) (the frame's own view)", (2, 1, 2)),
     "monthly the layer's title read": ("Stop 等before tab" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
-    "daily the layer's hint unrun": ("returned View(a)", (2, 1, 2)),
+    "daily the layer's hint unrun": ("returned View(a) (the frame's own view)", (2, 1, 2)),
     "monthly the layer's hint unrun": ("Stop 等before tab" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
     "the reward layer": ("Stop 等before tab" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
-    "the state left then done": ("returned View(b)", (4, 3, 4)),
-    "daily the state left until one frame before the timeout": ("returned View(b)", (3, 2, 3)),
-    "monthly the state left until one frame before the timeout": ("returned View(b)", (3, 2, 3)),
+    "the state left then done": ("returned View(b) (the frame's own view)", (4, 3, 4)),
+    "daily the state left until one frame before the timeout": ("returned View(b) (the frame's own view)", (3, 2, 3)),
+    "monthly the state left until one frame before the timeout": ("returned View(b) (the frame's own view)", (3, 2, 3)),
     "daily the state left until the timeout": ("Stop 等tab超时 frames=['f2@6.0']", (4, 2, 3)),
     "monthly the state left until the timeout": ("Stop 等tab超时 frames=['f2@5.0']", (4, 2, 3)),
     "daily the state left past the timeout": ("Stop 等tab超时 frames=['f1@6.5']", (3, 1, 2)),
     "monthly the state left past the timeout": ("Stop 等tab超时 frames=['f1@5.5']", (3, 1, 2)),
-    "the target tab reached at the timeout": ("returned View(b)", (2, 1, 2)),
-    "unsettled then done": ("returned View(a)", (4, 3, 4)),
+    "the target tab reached at the timeout": ("returned View(b) (the frame's own view)", (2, 1, 2)),
+    "unsettled then done": ("returned View(a) (the frame's own view)", (4, 3, 4)),
     "daily unsettled until the timeout": ("Stop 等before tab超时 frames=['f2@6.0']", (4, 2, 3)),
     "monthly unsettled until the timeout": ("Stop 等before tab超时 frames=['f2@5.0']", (4, 2, 3)),
-    "daily mixed within the allowance": ("returned View(a)", (3, 2, 3)),
+    "daily mixed within the allowance": ("returned View(a) (the frame's own view)", (3, 2, 3)),
     "monthly mixed within the allowance": ("Stop 等before tab" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
     "daily mixed past the allowance": ("Stop 等before tab" + STRANGE + " frames=['f1@1.6']", (3, 1, 2)),
     "monthly mixed past the allowance": ("Stop 等before tab" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
     "daily mixed where it is not taken": ("Stop 等plain" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
     "monthly mixed where it is not taken": ("Stop 等before tab" + STRANGE + " frames=['f0@0.5']", (2, 0, 1)),
-    "the HUD while opening": ("returned View(a)", (3, 2, 3)),
+    "the HUD while opening": ("returned View(a) (the frame's own view)", (3, 2, 3)),
     "daily the HUD until the timeout": ("Stop 等calendar超时 frames=['f1@6.0']", (3, 1, 2)),
     "monthly the HUD until the timeout": ("Stop 等open超时 frames=['f1@5.0']", (3, 1, 2)),
     "the stop request during the wait": ("returned None", (3, 2, 2)),
@@ -323,6 +355,15 @@ ANSWERS = {
     "no frame (the run stopped)": ("returned None", (2, 1, 2)),
     "the duplicate-login reminder during the wait": (
         f"DuplicateLogin {actions.DUPLICATE_LOGIN_STOP} frame=f1@1.0", (2, 1, 2)),
+    "a recognised screen at the timeout": ("Stop 等tab" + STRANGE + " frames=['f1@{wait}']", (3, 1, 2)),
+    "an unknown frame past the allowance at the timeout": ("Stop 等before tab" + STRANGE + " frames=['f1@{wait}']",
+                                                           (3, 1, 2)),
+    "daily the calendar reached with no view": ("returned True", (2, 1, 2)),
+    "daily the calendar waited through, then a fade past the allowance": ("Stop 等open" + STRANGE + " frames=['f2@3.0']",
+                                                                          (4, 2, 3)),
+    "daily a shorter wait": ("Stop 等tab in 3 s超时 frames=['f2@3.0']", (4, 2, 3)),
+    "monthly the reward layer while it closes": ("returned View(a) (the frame's own view)", (3, 2, 3)),
+    "monthly the reward layer until the timeout": ("Stop 等layer closed超时 frames=['f1@5.0']", (3, 1, 2)),
     "the duplicate-login reminder within the allowance": (
         f"DuplicateLogin {actions.DUPLICATE_LOGIN_STOP} frame=f1@1.0", (2, 1, 2)),
 }
@@ -338,6 +379,9 @@ class PageWaitTests(unittest.TestCase):
             with self.subTest(name):
                 outcome, log = record(name)
                 want, want_counts = answer(name)
+                page = name.partition(" ")[0]
+                want = want.replace("{wait}", "6.0" if page == "daily" else "5.0")
+                outcome = outcome.replace(f"android.{page}.Stop ", "Stop ")  # the page's own Stop, nothing else
                 self.assertEqual(outcome, want)
                 self.assertEqual(counts(log), want_counts)
                 self.assertNotIn("REFUSED", "\n".join(log))  # nothing but the reads the wait makes; no input
@@ -365,6 +409,10 @@ class PageWaitTests(unittest.TestCase):
 
     def test_records_are_deterministic(self):
         self.assertEqual(records(), records())
+
+    def test_the_full_records_are_pinned(self):
+        # Every call, clock read and outcome of every scenario, as recorded on e0070f48 (before stage 8).
+        self.assertEqual(hashlib.sha256(records().encode()).hexdigest(), RECORDS_SHA256)
 
 
 if __name__ == "__main__":
