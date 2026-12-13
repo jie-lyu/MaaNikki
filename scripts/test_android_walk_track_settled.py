@@ -83,6 +83,11 @@ class Threshold(unittest.TestCase):
                 self.assertEqual((verdict, est.age_s), ("repeated", 0.0))
         tracker = held_in_place(held_s=2.0)  # review 1's case: 2.0 + 0.325 + 0.35 + 0.2 > 2.875 in floating point
         self.assertEqual(look(tracker, 2.875)[1].age_s, 0.0)
+        tracker = Tracker()  # review 2: a large clock origin (the sum of the durations first)
+        tracker.anchor(999999999.0, L)
+        tracker.push(999999999.0, wt.RUN, 90.0)
+        tracker.lifted(1000000000.0)
+        self.assertEqual(look(tracker, 1000000000.875)[1].age_s, 0.0)
 
     def test_a_confirmation_at_time_zero_counts(self):  # review 1: a zero time is a time
         tracker = Tracker()
@@ -165,6 +170,18 @@ class Bookkeeping(unittest.TestCase):
         tracker.push(1.8, wt.RUN, 90.0)  # e.g. a granted crossing: its first tick must not see the candidate
         self.assertLess(math.dist(tracker.estimate(1.88).position, (1.2, 0.0)), 0.01)
 
+    def test_review2_the_velocity_before_a_confirmation_never_returns_in_the_next_push(self):
+        tracker = Tracker()  # one line along x: a run, the lift, two fixes in the run-on, the last one confirmed
+        tracker.anchor(1.5, (-3.0, 0.0))
+        tracker.push(1.5, wt.RUN, 90.0)
+        tracker.lifted(2.0)
+        for t, x in ((2.30, -2.6), (2.50, 1.3)):
+            self.assertEqual(look(tracker, t, (x, 0.0))[0], "accepted")
+        self.assertEqual(look(tracker, 2.875, (1.3, 0.0))[1].state, wt.TRUSTED)
+        self.assertEqual(tracker.velocity(), (0.0, 0.0))
+        tracker.push(2.95, wt.RUN, 90.0)  # e.g. a granted crossing: its first tick
+        self.assertLess(math.dist(tracker.estimate(3.33).position, (1.3, 0.0)), 0.01)
+
     def test_the_confirmed_place_is_the_fix_not_the_models_end_point(self):
         tracker = held_in_place(held_s=1.0, model=(90.0, 6.0))
         before = tracker.estimate(1.5).position
@@ -196,7 +213,7 @@ MUTATIONS = {  # planted faults: each must fail a named test (risk 1014)
     "renewed while held": (Mutation("Tracker._repeat", "self._push is None", "True"), [
         ("Threshold", "test_never_while_a_push_is_held_however_long")]),
     "renewed in the run-on": (Mutation(
-        "Tracker._repeat", "t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS", "True"), [
+        "Tracker._repeat", "t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS", "True"), [
         ("DevicePattern", "test_a_look_in_the_run_on_stays_coasting"),
         ("Threshold", "test_the_threshold_per_kind_and_its_boundary")]),
     "renewed from an untrusted reading": (Mutation("Tracker._repeat", "trusted", None), [
@@ -214,9 +231,12 @@ MUTATIONS = {  # planted faults: each must fail a named test (risk 1014)
         "Tracker._repeat", "self._confirmed, self._refined = t, None", "self._confirmed = t"), [
         ("Bookkeeping", "test_review1_a_candidate_taken_before_a_confirmation_never_returns_in_the_next_push")]),
     "the threshold without its epsilon": (Mutation(
-        "Tracker._repeat", "t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS",
+        "Tracker._repeat", "t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS",
         "t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S"), [
         ("Threshold", "test_the_threshold_per_kind_and_its_boundary")]),
+    "the velocity before a confirmation kept": (Mutation(
+        "Tracker.velocity", "len(self._fixes) < 2 or self._confirmed is not None", "len(self._fixes) < 2"), [
+        ("Bookkeeping", "test_review2_the_velocity_before_a_confirmation_never_returns_in_the_next_push")]),
     "a zero confirmation time ignored": (Mutation(
         "Tracker.estimate", "last_t if self._confirmed is None else max(last_t, self._confirmed)",
         "max(last_t, self._confirmed or last_t)"), [("Threshold", "test_a_confirmation_at_time_zero_counts")]),

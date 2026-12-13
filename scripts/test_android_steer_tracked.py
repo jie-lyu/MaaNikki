@@ -324,8 +324,8 @@ class Entry(unittest.TestCase):
         self.assertEqual(kept, goals[:3] + [Goal(stop[0], stop[1], radius=b.radius)] + goals[3:])
         legs = [zone.legs for zone in make().pos.zones.zones]  # zone C serves 42 -> stop and stop -> 43 (risk 1011)
         self.assertEqual(legs, [{(a.x, a.y), stop, (b.x, b.y)}])
-        from android.move import route_goals  # LookPosition's goals: the route's own, no stop point (review 1)
-        self.assertEqual([(g.x, g.y) for g in goals], [(g.x, g.y) for g in route_goals(route)[40:45]])
+        # LookPosition's goals: the route's own points, no stop point (reviews 1-2: not through a shared helper)
+        self.assertEqual([(g.x, g.y) for g in goals], [(p.x, p.y) for p in route.points[40:45]])
 
     def test_pos_needs_steer_chain(self):
         from types import SimpleNamespace

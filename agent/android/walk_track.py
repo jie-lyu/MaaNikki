@@ -35,9 +35,9 @@ Invariants (the tests check each over generated sequences; the code obeys them):
       last believed fix, taken while no push is held and at or after the last lift + its run-on + FIX_LAG_S +
       MINIMAP_UPDATE_S (it shows the character after the run-on and one more minimap update), confirms the present
       place: the estimate's age counts from it and the estimate stands at that fix (no run-on or model end point
-      carried, a candidate taken before it dropped). It adds no believed fix, never moves A, never raises a reading's
-      reliability; while a push is held, in the run-on, on a stretch or before any lift a repeat stays no new
-      information.
+      carried, a candidate taken before it dropped, no velocity until the next believed fix). It adds no believed
+      fix, never moves A, never raises a reading's reliability; while a push is held, in the run-on, on a stretch or
+      before any lift a repeat stays no new information.
       A named stretch judges its readings by its own rules (below), a reading rejected before it included.
   I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new trusted fix (">="),
       whatever arrives meanwhile (a settled repeat included: it renews the age, not this deadline); sooner by
@@ -426,7 +426,7 @@ class Tracker:
         self.counts["repeated"] += 1
         self._seen = (t, *self._fixes[-1][1:])
         lift = self._lift  # I3's settled repeat (risk 1014): nothing held, past the run-on, the lag and one update
-        settled = lift and t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS
+        settled = lift and t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS
         if trusted and self._push is None and settled:
             self._confirmed, self._refined = t, None  # the confirmed place supersedes a candidate taken before it
         if self._push is not None and t - max(self._fixes[-1][0], self._held_since) >= FROZEN_S - _EPS:
@@ -477,8 +477,9 @@ class Tracker:
     # ---- outputs (read-only: they change nothing, not even the clock) ----
     def velocity(self) -> tuple:
         """The believed fixes' displacement over VELOCITY_WINDOW_S up to the last one as last seen (repeats of a
-        standing place slow it down), clamped to the largest speed bound."""
-        if len(self._fixes) < 2:
+        standing place slow it down; none since a settled repeat confirmed the place, I3), clamped to the largest speed
+        bound."""
+        if len(self._fixes) < 2 or self._confirmed is not None:
             return (0.0, 0.0)
         t1, x1, y1 = self._seen
         t0, x0, y0 = next((f for f in self._fixes if t1 - f[0] <= VELOCITY_WINDOW_S), self._fixes[-1])
