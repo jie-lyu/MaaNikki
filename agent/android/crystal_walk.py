@@ -50,6 +50,7 @@ def goals_for(route, last, first=0, limits=None):
     """The route's goals ``first``..``last``; ValueError when the route has no point ``last`` or point ``first`` is
     a jump or float point; the float plan's refusal (NavigationError, under the walk's ``limits``) when a float point
     of the cut does not fit."""
+    from dataclasses import replace
     from navigation.models import NavigationError
     from android.move import float_plan, route_goals
     goals = route_goals(route)
@@ -57,7 +58,7 @@ def goals_for(route, last, first=0, limits=None):
         raise ValueError(f"walk 的最后一个点 {last} 超出路线（共 {len(goals)} 个点，从 0 数）")
     if goals[first].jump:
         raise ValueError(f"walk 的第一个点 {first} 是跳跃或漂浮的点，不能从那里开始")
-    goals = goals[first:last + 1]
+    goals = [replace(goal, number=index) for index, goal in enumerate(goals[first:last + 1], first)]  # route numbers
     refusal = float_plan(goals, limits)
     if refusal:
         raise NavigationError(refusal)
@@ -111,7 +112,8 @@ def run(rt, value, float_cap=None, steer=None, pos=None) -> bool:
 
 
 def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monotonic):
-    """pos=tracked's pieces for goals ``first``..``last`` of ``route``: (the goals with each named stretch's stop point in
+    """pos=tracked's pieces for goals ``first``..``last`` of ``route``: (the goals, each with its route number
+    (Goal.number; a stop point after the point before it, Goal.after), with each named stretch's stop point in
     place of its passed points and without its end point, each route stop point before its point (risk 1010), a
     walker factory for route_resume.walk building Walkers on a TrackedPosition that knows the crossings, the steered chain's judge reading through the latest walker's position)."""
     from dataclasses import replace
@@ -132,12 +134,13 @@ def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monot
     left_out = {index for _, _, end, passed in stretches for index in (*passed, end)}
     kept = []
     for index, goal in enumerate(goals, first):
-        if index in before:  # a route stop point (risk 1010): a plain waypoint with its point's radius
-            kept.append(Goal(float(before[index][0]), float(before[index][1]), radius=goal.radius))
-        if index in stops:  # the stop point: a plain waypoint with the first passed point's radius
-            kept.append(replace(goal, x=float(stops[index][0]), y=float(stops[index][1])))
+        if index in before:  # a route stop point (risk 1010): a plain waypoint with its point's radius, after index - 1
+            kept.append(Goal(float(before[index][0]), float(before[index][1]), radius=goal.radius, number=index - 1,
+                             after=True))
+        if index in stops:  # the stop point: a plain waypoint with the first passed point's radius, after index - 1
+            kept.append(replace(goal, x=float(stops[index][0]), y=float(stops[index][1]), number=index - 1, after=True))
         if index not in left_out:
-            kept.append(goal)
+            kept.append(replace(goal, number=index))
     current = []
 
     def make():

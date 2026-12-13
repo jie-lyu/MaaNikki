@@ -157,8 +157,12 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
     """Walk ``goals`` from ``hint`` within ``timeout`` seconds, resuming after transient stops (the module's
     docstring). ``numbered_from``: the route's number of ``goals[0]`` (a cut route), for the logs and the report. The walkers are ``move.Walker(io, reader, allow_jump=True,
     allow_float=allow_float, map_id=map_id, limits=limits)`` (every resume's too) unless ``walker_factory`` builds
-    them. ``before``: the route point before ``goals[0]`` (a cut route), the arrival segment of a take-off point at goals[0] (move.STUCK_STALLS)."""
+    them. ``before``: the route point before ``goals[0]`` (a cut route), the arrival segment of a take-off point at goals[0] (move.STUCK_STALLS).
+    Every point reported (the resumes, a stuck stop, the floats' classes) is the goal's route number (Goal.number; an
+    unnumbered goal is ``numbered_from`` + its index), a stop point "after N" (Goal.after: ``"after": True``)."""
     from android import gesture, move
+    goals = [goal if goal.number is not None else replace(goal, number=numbered_from + index)
+             for index, goal in enumerate(goals)]
     log = log or (lambda text: io.log(text))
     deadline = clock() + timeout
     seen = len(gesture.LATE_REASSERTS)
@@ -166,9 +170,12 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
     def done(result, resumes, refusal=""):
         stuck = None
         if str(result.message).startswith((move.STUCK_STOP, move.STUCK_TURN_STOP)) and result.goal is not None:
-            stuck = {"point": numbered_from + offset + result.goal - 1, "position": result.position}
+            stuck = {**numbered(offset + result.goal - 1), "position": result.position}
         return RouteWalk(result, resumes, refusal, [dict(entry) for entry in gesture.LATE_REASSERTS[seen:]], stuck,
                          classes)
+
+    def numbered(index):  # goal ``index``'s route point (one before the walk's first: numbered_from - 1, ``before``)
+        return _point(goals[index]) if 0 <= index < len(goals) else {"point": numbered_from + index}
 
     def walker(start_index):
         made = make()
@@ -180,7 +187,7 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
             return made.walk(*args, **kwargs)
         finally:  # the floats it landed, whatever ended it (route numbering)
             entries = getattr(made, "float_classes", None)
-            classes.extend({**entry, "point": numbered_from + start_index + int(entry["point"])}
+            classes.extend({**entry, **numbered(start_index + int(entry["point"]))}
                            for entry in (entries if isinstance(entries, list) else ()))
     make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
                                                   map_id=map_id, limits=limits))
@@ -220,15 +227,26 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         if remaining <= 0:
             return done(result, resumes, "路线的时间用完了")
         resumes.append({"class": result.transient, "reason": reason, "message": result.message,
-                        "position": [round(here[0], 2), round(here[1], 2)], "point": numbered_from + index,
+                        "position": [round(here[0], 2), round(here[1], 2)], **numbered(index),
                         "fix": _logged(fix), **({"stale_ridge": _logged(decided)} if by_ridge else {})})
-        log(f"第 {len(resumes)} 次接着走（{reason}）：从第 {numbered_from + index} 个点继续。")
+        log(f"第 {len(resumes)} 次接着走（{reason}）：从{_text(resumes[-1])}继续。")
         io.log(f"resume {len(resumes)} fix {_logged(fix)}"
                + (f" (risk 546: ridge reading agreed with the stale stop's last decision fix {_logged(decided)})"
                   if by_ridge else ""), detail=True)
         offset = index
         radius = math.dist(here, (rest[0].x, rest[0].y)) + RESUME_START_SLACK_U
         result = walked(index, walker(index), rest, here, remaining, start_radius=radius)  # flown floats: plain in ``rest``
+
+
+def _point(goal) -> dict:
+    """A goal's route point for the records: {"point": N}, a stop point after N {"point": N, "after": True}."""
+    return {"point": goal.number, "after": True} if goal.after else {"point": goal.number}
+
+
+def _text(entry) -> str:
+    """An entry's route point for the user (walk_routes.point_text)."""
+    from android.walk_routes import point_text
+    return point_text(entry["point"], entry.get("after", False))
 
 
 def _logged(fix):
@@ -290,7 +308,7 @@ def report(route_walk) -> str:
     """The floats' classes, the resumes and a stuck stop's place for the user (Chinese), "" when none."""
     text = class_summary(getattr(route_walk, "float_classes", None))
     if route_walk.resumes:
-        reasons = "；".join(f"{entry['reason']}（第 {entry['point']} 个点）" for entry in route_walk.resumes)
+        reasons = "；".join(f"{entry['reason']}（{_text(entry)}）" for entry in route_walk.resumes)
         stale, other = resume_counts(route_walk.resumes)
         text += (f"途中自动接着走了 {len(route_walk.resumes)} 次：{reasons}。其中判断用时太长的 {stale} 次"
                  f"（上限 {STALE_RESUMES_MAX} 次），其他的 {other} 次（上限 {RESUMES_MAX} 次）。")
@@ -298,5 +316,5 @@ def report(route_walk) -> str:
     if stuck:
         where = stuck["position"]
         place = f"，坐标 ({where[0]:.1f}, {where[1]:.1f})" if where else ""
-        text += f"卡住的地方：第 {stuck['point']} 个点（漂浮的起跳点）附近{place}。"
+        text += f"卡住的地方：{_text(stuck)}（漂浮的起跳点）附近{place}。"
     return text

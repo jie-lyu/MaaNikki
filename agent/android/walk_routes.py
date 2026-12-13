@@ -135,6 +135,20 @@ class Goal:
     # edge_hop_steps of them
     edge_hop_u: float = 0.0
     edge_hop_steps: int = 0
+    # the route's number of this goal (crystal_walk.goals_for, route_resume.walk; None: unnumbered, its list index then);
+    # ``after``: a stop point the tracked walker puts after route point ``number`` (crystal_walk.tracked, risks 1005/1010)
+    number: int | None = field(default=None, compare=False, repr=False)
+    after: bool = field(default=False, compare=False, repr=False)
+
+
+def point_no(goal, index: int) -> int:
+    """The route's number of ``goal`` (Goal.number), else ``index``."""
+    return index if goal.number is None else goal.number
+
+
+def point_text(number, after=False) -> str:
+    """A route point for the user (Chinese): 第 N 个点, or the stop point after it."""
+    return f"第 {number} 个点之后的停靠点" if after else f"第 {number} 个点"
 
 
 def float_jumps(goals) -> int:

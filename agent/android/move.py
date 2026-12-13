@@ -80,7 +80,7 @@ from android.gesture import (BELL_PRESS_MAX_S, DEFAULT_LAYOUT, FLOAT_AT_S, FLOAT
 from navigation.geometry import segment_distance
 from android.walk_routes import (ARRIVAL_U, EDGE_HOPS, GROUND_FLOATS, GROUND_SHORT_FROM_U, HOP_LEADS,  # noqa: F401
                                  SHORT_GROUND_MIN_U, TAKEOFF_OVERRIDES, WATER_FLOATS, Goal, float_jumps,
-                                 route_goals)  # compatibility exports (stage 2): the same objects
+                                 point_no, route_goals)  # compatibility exports (stage 2): the same objects
 from android.walk_text import (  # noqa: F401 (re-exported: callers and tests read these through move)
     AMBIENT_SPEAKERS, ASCII_SCORE, BAR_DISTANCE_FORM, BAR_DISTANCE_RIGHT_MAX, BAR_DISTANCE_X0, BAR_LINE_GAP,
     BAR_LINE_H, BAR_NAME_X0, BAR_NAME_Y0, BAR_WRAP_RIGHT, BAR_WRAP_X0, CAP_FORM, CAP_RIGHT, COUNT_CHANGE_FORM,
@@ -615,7 +615,7 @@ def float_plan(goals, limits=None) -> str | None:
         length = _distance((before.x, before.y), (goal.x, goal.y))
         _hold, _magnitude, _predicted, why = float_push(length, goal.radius, longest_hold(goal, limits))
         if why and not advance_fits(length, before.radius, longest_hold(goal, limits)):
-            return f"路线上第 {index} 个点（从 0 数）是漂浮点：{why}，没有开始移动。"
+            return f"路线上第 {point_no(goal, index)} 个点（从 0 数）是漂浮点：{why}，没有开始移动。"
     return None
 
 
@@ -1096,12 +1096,12 @@ class Walker:
         from android import walk_hud
         hold, magnitude, predicted, why = float_push(remaining, goal.radius, longest_hold(goal, self.limits))
         if why:
-            self._fail("refused", f"第 {index} 个点是漂浮点：{why}，没有起跳，已停止", obs,
+            self._fail("refused", f"第 {point_no(goal, index)} 个点是漂浮点：{why}，没有起跳，已停止", obs,
                        details={"fix": fix.log(), "remaining": round(remaining, 2)})
         world = bearing(goal.x - fix.x, goal.y - fix.y)
         angle = screen_angle(world, heading)
         if hold > FLOAT_ANY_DIRECTION_HOLD_S and camera_off(world, heading) > FLOAT_CONE_DEG:
-            self._fail("refused", f"第 {index} 个点是漂浮点：要按住 {hold:.2f} 秒，超过 {FLOAT_ANY_DIRECTION_HOLD_S} 秒的漂浮只朝屏幕"
+            self._fail("refused", f"第 {point_no(goal, index)} 个点是漂浮点：要按住 {hold:.2f} 秒，超过 {FLOAT_ANY_DIRECTION_HOLD_S} 秒的漂浮只朝屏幕"
                                   f"正上方（{FLOAT_CONE_DEG:.0f} 度以内）飞，这张图上偏了 {camera_off(world, heading):.0f} 度，"
                                   "没有起跳，已停止", obs, details={"fix": fix.log(), "remaining": round(remaining, 2)})
         if not self._gestured:
@@ -1183,7 +1183,7 @@ class Walker:
             if self._short_on_ground(index, goal, obs, fix, along, side):
                 record["short_ground"] = True
                 self._pending.append(("short_landing", {"step": record["step"], "goal": index, **numbers}, None))
-                self.io.log(f"第 {index} 个点的漂浮跳{SHORT_GROUND_TEXT}（约 {along:.1f} 单位，按模型应约 {predicted:.1f} 单位），"
+                self.io.log(f"第 {point_no(goal, index)} 个点的漂浮跳{SHORT_GROUND_TEXT}（约 {along:.1f} 单位，按模型应约 {predicted:.1f} 单位），"
                             "按普通步接着走向这个点")
                 return obs, fix
             self._fail("blocked", f"漂浮跳只飞了约 {along:.1f} 单位，按模型应约 {predicted:.1f} 单位（可能被挡住或掉下去了），已停止",

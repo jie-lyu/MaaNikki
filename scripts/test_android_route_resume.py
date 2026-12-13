@@ -369,6 +369,90 @@ class StuckReportTests(unittest.TestCase):
         self.assertEqual(walkers.arrivals, [None])
 
 
+class RoutePointTests(unittest.TestCase):
+    """The resume log's route point numbers (perception handover item 1): a resume at the same place through
+    TrackedPosition's goals (crystal_walk.tracked: the ridge stretch's stop point in place of 37-38, a stop point before
+    43) and through LookPosition's (the route's own points) names and starts from the same route point; a stop point
+    is named "after N"."""
+
+    @classmethod
+    def setUpClass(cls):
+        from navigation.models import load_route
+        from android import crystal_walk
+        from android.paths import RESOURCE_ROOT
+        route = load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_2")
+        cls.look = crystal_walk.goals_for(route, 49, 0)
+        cls.tracked = crystal_walk.tracked(SimpleNamespace(), None, route, cls.look, 0, 49)[0]
+
+    def resumed(self, goals, here, heading, classes=()):
+        """One transient stop at ``here`` heading for goal ``heading`` of ``goals``, then the resumed walk arrives
+        (landing ``classes``: its float_classes entries, walk-relative)."""
+        walkers = Walkers([stop(goal=heading, position=here), ARRIVED])
+        walkers.float_classes = []
+        results = walkers.results
+
+        def walk(goals_, hint, timeout, *, start_radius=None):
+            walkers.float_classes = [dict(entry) for entry in classes] if len(walkers.calls) else []
+            walkers.calls.append((goals_[0].x, goals_[0].y))
+            return results.pop(0)
+        walkers.walk = walk
+        io = Io()
+        clock.t = 0.0
+        walked = route_resume.walk(io, Reader([here]), goals, (goals[0].x, goals[0].y), 900, start_radius=3.0,
+                                   map_id="starsea", clock=clock, walker_factory=walkers)
+        return walked, walkers.calls[1], [line for line in io.logs if "接着走" in line]
+
+    def index(self, goals, number, after=False):
+        return next(i for i, goal in enumerate(goals) if goal.number == number and goal.after == after)
+
+    def test_tracked_and_look_goals_name_and_start_from_the_same_route_point(self):
+        between = lambda a, b, t: (a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))  # noqa: E731
+        look, tracked = self.look, self.tracked
+        for number, t, shifted in ((40, 0.5, True), (42, 0.3, True), (43, 0.8, False)):
+            here = between(tracked[self.index(tracked, 42, True)], look[43], t) if number == 43 else between(
+                look[number - 1], look[number], t)
+            heading = self.index(tracked, number)
+            self.assertEqual(heading != number, shifted)  # past the ridge stretch the goal index is not the point
+            seen = [self.resumed(goals, here, at, classes=[{"point": 1, "class": "normal"}])
+                    for goals, at in ((look, number), (tracked, heading))]
+            (by_look, start_look, said_look), (by_tracked, start_tracked, said_tracked) = seen
+            self.assertEqual(by_look.resumes[0]["point"], number)
+            self.assertEqual(by_tracked.resumes[0]["point"], number)
+            self.assertNotIn("after", by_tracked.resumes[0])
+            self.assertEqual(start_tracked, start_look)  # the same route point walked to first
+            self.assertEqual(said_tracked, said_look)
+            self.assertIn(f"从第 {number} 个点继续", said_look[0])
+            if number != 42:  # the goal after 42 differs (the stop point), the floats' entries are fake
+                self.assertEqual(by_tracked.float_classes, by_look.float_classes)
+                self.assertEqual(by_tracked.float_classes[0]["point"], number + 1)
+            self.assertEqual(route_resume.report(by_tracked), route_resume.report(by_look))
+
+    def test_a_stop_point_is_named_after_its_point(self):
+        tracked = self.tracked
+        stop = self.index(tracked, 42, True)
+        here = ((tracked[stop - 1].x + tracked[stop].x) / 2, (tracked[stop - 1].y + tracked[stop].y) / 2)
+        walked, start, said = self.resumed(tracked, here, stop)
+        self.assertEqual({k: walked.resumes[0][k] for k in ("point", "after")}, {"point": 42, "after": True})
+        self.assertEqual(start, (tracked[stop].x, tracked[stop].y))
+        self.assertIn("从第 42 个点之后的停靠点继续", said[0])
+        self.assertIn("（第 42 个点之后的停靠点）", route_resume.report(walked))
+        ridge = self.index(tracked, 36, True)  # the ridge stretch's stop point, then 39
+        self.assertEqual([(g.number, g.after) for g in tracked[ridge - 1:ridge + 2]], [(36, False), (36, True),
+                                                                                       (39, False)])
+
+    def test_unnumbered_goals_are_numbered_from_the_cut(self):
+        walked, _, said = self.resumed([replace(goal, number=None) for goal in self.look[30:46]],
+                                       ((self.look[40].x + self.look[39].x) / 2, (self.look[40].y + self.look[39].y) / 2),
+                                       10)
+        self.assertEqual(walked.resumes[0]["point"], 10)  # numbered_from 0: the cut's own index
+        walked = route_resume.walk(Io(), Reader([(self.look[40].x, self.look[40].y)]),
+                                   [replace(goal, number=None) for goal in self.look[30:46]],
+                                   (self.look[30].x, self.look[30].y), 900, start_radius=3.0, clock=clock,
+                                   numbered_from=30, walker_factory=Walkers([stop(goal=10, position=(
+                                       self.look[40].x, self.look[40].y)), ARRIVED]))
+        self.assertEqual(walked.resumes[0]["point"], 40)
+
+
 class FixReader:
     """Returns the given readings (minimap.Fix or None) in order."""
 
