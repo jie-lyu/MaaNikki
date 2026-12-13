@@ -30,6 +30,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 
+from android.map_places import STARSEA_MAP
+from android.name_glyph import GLYPH_MIN_PX, BarGlyph
+from android.walk_text import QUEST_MIN_DISTANCE_M, tracker_name
+
 RECORD_NAME = "far_quest_bar.json"
 EXPIRY_DAYS = 7
 FUTURE_SLACK_S = 600
@@ -124,7 +128,6 @@ def unwritten_note(rt):
 def recorded(rt, now=None):
     """``(name, metres, map_id)`` of the account's record when it is valid, not expired and not future-dated; None
     otherwise (no account identified, no file, anything unreadable)."""
-    from android.move import QUEST_MIN_DISTANCE_M
     from android.paths import RESOURCE_ROOT
     from navigation.models import maps
     key, path = _path(rt)
@@ -151,7 +154,6 @@ def recorded(rt, now=None):
 def unknown_map_bar(rt):
     """``(name, metres)`` for move.first_frame_rule's ``recorded`` on the one tap that opens the map while the map is
     not known: the record, unless it names 星海 (the opened map must then show the 星海 card: Teleport.open_map)."""
-    from android.teleport import STARSEA_MAP
     record = recorded(rt)
     if record is None or record[2] == STARSEA_MAP:
         return None
@@ -234,7 +236,6 @@ def stored_glyph(rt, now=None):
     if image is None:
         return None
     mask = ~np.all(image == np.array((0, 255, 0), np.uint8), axis=2)
-    from android.move import GLYPH_MIN_PX, BarGlyph
     if int(mask.sum()) < GLYPH_MIN_PX:
         return None
     return BarGlyph(name, tuple(map(str, lines)), (int(origin[0]), int(origin[1])), image, mask,
@@ -294,7 +295,6 @@ def name_only_glyph(rt, now=None):
     except (OSError, ValueError, KeyError, TypeError):
         return None
     now = now or _now()
-    from android.move import GLYPH_MIN_PX, BarGlyph, tracker_name
     if not (data.get("schema_version") == GLYPH_SCHEMA and data.get("account") == key and isinstance(name, str) and name
             and isinstance(display, str) and tracker_name(display) == name
             and isinstance(lines, list) and lines and "".join(map(str, lines)) == name

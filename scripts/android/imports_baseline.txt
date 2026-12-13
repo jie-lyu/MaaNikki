@@ -20,8 +20,6 @@ cycle daily wish_scan
 cycle device paths
 cycle device target
 cycle dig realm
-cycle far_bar move
-cycle far_bar teleport
 cycle jihua daily
 cycle jihua realm
 cycle lookbook daily
@@ -33,10 +31,6 @@ cycle mailbox redeem
 cycle messages account
 cycle monster daily
 cycle monster realm
-cycle move far_bar
-cycle move name_only_note
-cycle move teleport
-cycle name_only_note move
 cycle pages account
 cycle pages runtime
 cycle pages session
@@ -60,8 +54,6 @@ cycle shop pages
 cycle shop redeem
 cycle shop session
 cycle target device
-cycle teleport far_bar
-cycle teleport move
 cycle teleport_look crystal_route
 cycle wish_scan daily
 library pages shop

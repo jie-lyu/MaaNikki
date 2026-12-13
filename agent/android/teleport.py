@@ -48,6 +48,8 @@ import numpy as np
 
 from android import actions, pages
 from android.far_bar import CICIA_REGIONS
+from android.map_places import (  # noqa: F401 (re-exported: callers and tests read these through teleport)
+    ARRIVAL_BANNER_ZONE, DOTS, STARSEA_MAP, banner_row, place_names, point_name, squash)
 from android.map_geometry import (  # noqa: F401 (re-exported: callers and tests read these through teleport)
     BLANK_MAX, BLANK_RADIUS, DRAG_MAX, DRAG_MIN, DRAG_SHRINKS, DRAG_STEP, DRAG_TOLERANCE, DRAG_ZONE, EDGE_COVER,
     EDGE_MARGIN, EDGE_MIN, EDGE_PRIOR_MIN, FIT_ZONE, LOCATE_COVER, LOCATE_MARGIN, LOCATE_MIN, LOCATE_PRIOR_MIN,
@@ -67,7 +69,6 @@ MAP_INPUT_AGE_S = actions.CONFIRM_DEADLINE_S
 
 MAP_TITLE = "地图"
 STARSEA = "星海"
-STARSEA_MAP = "starsea"  # the navigation map id of 星海 (move.NAME_ONLY_MAPS)
 REGION_NAME = "MaaNikki_Android_MapRegionName"
 CARD_TEXT = "MaaNikki_Android_MapCardText"
 REGION_MENU = "MaaNikki_Android_MapRegionMenu"
@@ -115,7 +116,6 @@ ZOOM_MAX_RIGHT = 320  # the orange segment ends here or further right at the max
 PANEL_ZONE = (100, 466, 1100, 240)
 PANEL_BUTTON_NAMES = ("传送", "详情")
 TELEPORT_AGREE_PX = 8  # the two 传送 readings' centres agree within this on each axis (actions.CONFIRM_TOLERANCE)
-DOTS = "·•・‧∙⋅."
 # ---- the card ----
 NOT_RUNG_MESSAGE = ("今日尚未进行召唤摇铃", "快前往流转之枢吧")  # survey 03-06: the card's two rows, top to bottom
 # region cards seen on the device whose region checkpoints.json does not list: 纪念山地 (11-26), and 3.0's 西西亚
@@ -156,15 +156,6 @@ class Stop(Exception):
     def __init__(self, reason, frames=()):
         super().__init__(reason)
         self.frames = [frame for frame in frames if frame is not None]
-
-
-def squash(text) -> str:
-    return re.sub(r"\s", "", str(text or ""))
-
-
-def point_name(text) -> str:
-    """A point name as compared: whitespace aside, every middle dot as 「·」."""
-    return "".join("·" if ch in DOTS else ch for ch in squash(text))
 
 
 def _cjk(text) -> int:
@@ -1606,25 +1597,6 @@ LOADING_PERCENT = re.compile(r"\d{1,3}\s*[%％]")
 LOADING_GLYPH_ZONE = (1150, 520, 1275, 625)
 LOADING_UID = re.compile(r"(?:UID|LID|D)[\x21-\x2f\x3a-\x7e]\d{3,9}")  # UID_PREFIX, one stray ASCII non-digit
 LOADING_GLYPH = re.compile(r"\S|[0-9A-Za-z]{2}")  # one character of any kind, or two letters or digits (12-06: 「2」, 「8」)
-
-
-# Game 3.0's place-name banner on arriving by 传送 (12-06 00:02, 星梦群屿·主岛: 「星梦群屿·主岛」 [556,141,168,28] over the
-# HUD, with 大喵's bell remark under it; gone a few seconds later).
-ARRIVAL_BANNER_ZONE = (440, 110, 840, 200)  # x0, y0, x1, y1: the banner row inside, its centre within 40 px of x 640
-
-
-def place_names() -> frozenset:
-    """Every point name of resource/navigation/checkpoints.json (point_name), the names a place-name banner shows."""
-    from android.paths import RESOURCE_ROOT
-    data = json.loads((RESOURCE_ROOT / "resource" / "navigation" / "checkpoints.json").read_text(encoding="utf-8"))
-    return frozenset(point_name(record["name"]) for points in data["maps"].values() for record in points)
-
-
-def banner_row(box) -> bool:
-    """``box`` lies inside ARRIVAL_BANNER_ZONE, centred on the screen (within 40 px of x 640)."""
-    x0, y0, x1, y1 = ARRIVAL_BANNER_ZONE
-    x, y, w, h = box
-    return x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1 and abs(x + w / 2 - 640) <= 40
 
 
 # 3.0's fade from the loading screen into the world (12-11 16:48, the arrival on 星梦群屿·主岛 after the day's first bell,

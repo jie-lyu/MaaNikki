@@ -87,10 +87,14 @@ from android.walk_text import (  # noqa: F401 (re-exported: callers and tests re
     COUNT_CHANGE_H, COUNT_CHANGE_RIGHT, HEARTS_FORM, HUD_REGIONS, LABEL_CENTRES, LABEL_EDGE_PX, LABEL_HALF_CHAR_PX,
     LABEL_ZONE, LINE_GAP_PX, LINE_MAX_CHARS, LINE_MERGE_PX, LINE_Y, MIN_LABELS, NAME_ONLY_X0, NARRATION_DENY,
     OVERLAY_GLYPHS, PICKUP_COLUMN_PX, PICKUP_FORM, PICKUP_LEFT, PICKUP_MAX, PICKUP_NAME, PICKUP_PITCH_PX,
-    PICKUP_SLOTS_Y, PICKUP_SLOT_PX, PICKUP_ZONE, SCREEN_TEXT, SUBTITLE_BAND, TEXT_SCORE, TRACKER_AREA,
-    TRACKER_DISTANCE, TRACKER_DISTANCE_FORM, UID_FORM, WORLD_LABEL, WORLD_LABELS_MAX, WORLD_LABEL_MAX,
+    PICKUP_SLOTS_Y, PICKUP_SLOT_PX, PICKUP_ZONE, QUEST_MIN_DISTANCE_M, SCREEN_TEXT, SUBTITLE_BAND, TEXT_SCORE,
+    TRACKER_AREA, TRACKER_DISTANCE, TRACKER_DISTANCE_FORM, UID_FORM, WORLD_LABEL, WORLD_LABELS_MAX, WORLD_LABEL_MAX,
     WORLD_LABEL_READINGS, _alnum, _cjk, _glyph, _stack_slot, counts_as_text, label_span, merge_fragments,
     pickup_notice, tracker_name, world_label)
+from android.name_glyph import (  # noqa: F401 (re-exported: callers and tests read these through move)
+    GLYPH_MIN_PX, STICKY_CLEAN_FRAMES, STICKY_DISTANCE, STICKY_EDGE_MAX, BarGlyph, _sticky, established_on_clean,
+    note_clean, sticky_established)
+from android.map_places import banner_row, place_names, point_name
 from android.walk_contacts import (  # noqa: F401 (re-exported: callers and tests read these through move)
     BELL_RADIUS_PX, BLOCK_PX, BLOCK_REGIONS, CONTROL_CLEAR_PX, HUD_ICONS, HUD_SLOTS, ICON_LATIN, ICON_LATIN_ONLY,
     ICON_NOISE_MAX_CJK, JOYSTICK_REACH, JUMP_RADIUS_PX, PING_FORM, PING_PLACE, PROMPT_COLUMN, PROMPT_ICON_AREA,
@@ -2013,19 +2017,6 @@ TRANSIENT_STOPS = {
 # ---- what may move: the screen classes ----
 
 
-# Move review round 1, item 1 (text in the tracker region that is no quest name stops) is narrowed deliberately, and
-# only here (the fourth and final form, orchestrator 2026-12-05 21:45; it replaces the 「前往」-only exception): the
-# name of a quest bar recognised by its own structure exactly as fitted (quest_bar: the name line or lines at the
-# bar's place, directly under them the distance line in the bar's format, every line bounded on all four sides by
-# the walk_text BAR_* places, and no other OCR row at any score over the bar's box) whose distance is at least
-# QUEST_MIN_DISTANCE_M is quest text, not prompt text: its words are not judged at all (tracker_name_denied). NARRATION_DENY
-# holds single characters (找, 去, 请), so most quest names hold one; the guard exists for narration or an instruction
-# appearing where the bar is, and such text breaks the structure. The guard's purpose, never walking into a quest's
-# trigger, is kept by the distance: for a name with such a word it is read on the deciding frame of every step, never
-# under QUEST_MIN_DISTANCE_M, and never changing by more than a step explains (QUEST_DISTANCE_STEP_M; bar_ledger). A
-# nearer bar, a bar not of this structure, text at the bar's place outside a recognised bar and anything outside the
-# bar are judged by the words as before.
-QUEST_MIN_DISTANCE_M = 200
 # The most the distance may change between two readings of one run: at most one step lies between them, so the
 # walker's own bound for a step's displacement (plausible_distance(MAX_STEP_S), ~11.1 u) at the top of the measured
 # metres-per-unit band (12-05, 22 settled fixes over 7 u: 0.68 m/u, 0.48-0.93 across the 1 m rounding), plus that
@@ -3334,7 +3325,6 @@ GLYPH_BRIGHT = 200
 GLYPH_STABLE = 20
 GLYPH_SEARCH = (16, 4)  # dx, dy
 GLYPH_MAX = 25.0
-GLYPH_MIN_PX = 40
 # The glyph must also stand out at the matched place: its pixels' mean brightness (max channel) at least GLYPH_CONTRAST
 # above the ring around them (the mask dilated by GLYPH_RING_PX, less the mask). The score alone only asks the glyph
 # pixels to be bright: a uniform white panel over the bar matched 9 of 13 references (lead 29's pass, 12-07); the real
@@ -3355,20 +3345,6 @@ GLYPH_MISMATCH = "≠"  # the name entry of a frame whose name pixels do not mat
 GLYPH_START_MISMATCH = "任务栏的名字和这一轮开始时读对的任务名字形对不上（可能换了任务，或被挡住了）"
 START_NOT_EXACT = (f"开始时连续 {START_FRAMES} 张图里任务栏的名字读对的不到 {START_EXACT} 张，"
                    "也没有这个账号存下的任务名字形可以核对，没有开始移动")
-
-
-@dataclass(frozen=True)
-class BarGlyph:
-    name: str  # the quest name (tracker_name form; a wrapped name joined)
-    lines: tuple  # the name's rows as the tracker shows them (one, or two for a wrapped name)
-    origin: tuple  # (x0, y0) of the window on the frames it was built from
-    median: object  # HxWx3 uint8
-    mask: object  # HxW bool
-    last: tuple  # the last name row's box relative to origin (x, y, w, h): where its distance row is (distance_area)
-    # "run": this run's exact reads; "record": the account's stored glyph (android.far_bar); "note": the restart note
-    # (android.name_only_note); "name_only": the account's 星海 reference (android.far_bar.name_only_glyph, risk 557)
-    source: str = "run"
-    display: str = ""  # the name as OCR read it whole with its punctuation (risk 557's whole parts); "" when unknown
 
 
 def name_rows(obs):
@@ -3454,56 +3430,6 @@ def glyph_match(frame, ref):
         return False, value, dx, dy, None
     contrast = glyph_contrast(frame, ref, dx, dy)
     return contrast >= GLYPH_CONTRAST, value, dx, dy, contrast
-
-
-# The sticky name-only rule (orchestrator 2026-12-10, decision 1; replaces lead 50's one-night 0.17 of risk 508). Fresh
-# evidence of a name-only bar keeps DISTANCE_EDGE_MAX (0.14). Within one run, once name-only has been established on
-# this map on clean evidence (STICKY_CLEAN_FRAMES frames whose name pixels matched the run's glyph reference with no
-# OCR row at the distance place and the edge ratio at most DISTANCE_EDGE_MAX), a later frame of the same run, the same
-# map (rt.android_walk_map, set by Walker.walk) and the same reference counts as name-only with the edge ratio up to
-# STICKY_EDGE_MAX, everything else unchanged: the glyph must match, no OCR row in the distance area, no distance row read,
-# no further tracker row, no overlay glyph over the tracker. A distance row read on such a run stops at once
-# (STICKY_DISTANCE, not a text-class reason); a glyph mismatch (TRACKER_CHANGED), a ratio above STICKY_EDGE_MAX or a
-# broken bar structure (NAME_ONLY_LOST) stop as before. A restart within NOTE_VALID_S on the same map starts on the
-# account's note (android.name_only_note, settle_start) when START_EXACT of the start frames match its glyph by this
-# same rule. The state (rt.android_name_only_sticky): {"map", "ref" (the BarGlyph object), "clean" (count), "source"
-# ("clean" or "note")}.
-STICKY_EDGE_MAX = 0.20
-STICKY_CLEAN_FRAMES = 3
-STICKY_DISTANCE = "只显示名字的任务栏下面读到了距离（追踪的任务可能就在这张地图上），已停止所有输入"
-
-
-def _sticky(rt, ref):
-    """The run's sticky state when it belongs to the walk's map and to ``ref`` (the run's current reference)."""
-    state = getattr(rt, "android_name_only_sticky", None)
-    walk_map = getattr(rt, "android_walk_map", None)
-    if not isinstance(state, dict) or walk_map is None or state.get("map") != walk_map or state.get("ref") is not ref:
-        return None
-    return state
-
-
-def sticky_established(rt, ref) -> bool:
-    """Name-only established for this run, map and reference: STICKY_CLEAN_FRAMES clean frames, or the restart note."""
-    state = _sticky(rt, ref)
-    return state is not None and (state["clean"] >= STICKY_CLEAN_FRAMES or state["source"] == "note")
-
-
-def established_on_clean(rt, ref) -> bool:
-    """Established on this run's own clean frames (what the restart note may record; a note never re-notes itself)."""
-    state = _sticky(rt, ref)
-    return state is not None and state["clean"] >= STICKY_CLEAN_FRAMES
-
-
-def note_clean(rt, ref) -> None:
-    """One clean name-only frame on the walk's map against ``ref``: counted (a new map or reference starts again)."""
-    walk_map = getattr(rt, "android_walk_map", None)
-    if walk_map is None:
-        return
-    state = _sticky(rt, ref)
-    if state is None:
-        state = {"map": walk_map, "ref": ref, "clean": 0, "source": "clean"}
-        rt.android_name_only_sticky = state
-    state["clean"] += 1
 
 
 def bar_evidence(obs, ref):
@@ -3738,7 +3664,6 @@ def without_place_banner(outside):
     checkpoints.json, inside the arrival banner's zone and centred (teleport.banner_row). Game 3.0 shows it on arriving
     by 传送 and also when the character walks into a place's area (12-06 18:09, 「无界枢纽」 on the tree walk's second
     step); the walk pauses while it shows, as for an ambient remark (classify). Two such rows: none is taken away."""
-    from android.teleport import banner_row, place_names, point_name
     banners = [row for row in outside if banner_row(row[1]) and point_name(row[0]) in place_names()]
     return [row for row in outside if row is not banners[0]] if len(banners) == 1 else list(outside)
 

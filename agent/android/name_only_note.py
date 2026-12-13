@@ -17,6 +17,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 
+from android.name_glyph import GLYPH_MIN_PX, BarGlyph, established_on_clean
+
 NOTE_NAME = "name_only_note.json"
 NOTE_IMAGE = "name_only_note_glyph.png"
 NOTE_SCHEMA = 1
@@ -44,11 +46,10 @@ def _path(rt):
 def write(rt, now=None) -> bool:
     """The note of the run's established name-only state (its glyph reference, the walk's map), when established on
     the run's own clean frames and the account is known. True when written."""
-    from android import move
     ref = getattr(rt, "android_bar_glyph", None)
     state = getattr(rt, "android_name_only_sticky", None)
     walk_map = getattr(rt, "android_walk_map", None)
-    if ref is None or walk_map is None or not move.established_on_clean(rt, ref):
+    if ref is None or walk_map is None or not established_on_clean(rt, ref):
         return False
     key, path = _path(rt)
     if path is None:
@@ -108,7 +109,6 @@ def read(rt, map_id, now=None):
     if image is None:
         return None
     mask = ~np.all(image == np.array(MASK_COLOUR, np.uint8), axis=2)
-    from android.move import GLYPH_MIN_PX, BarGlyph
     if int(mask.sum()) < GLYPH_MIN_PX:
         return None
     try:

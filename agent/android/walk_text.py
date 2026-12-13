@@ -100,6 +100,20 @@ NARRATION_DENY = ("点击", "点按", "继续", "跳过", "任务", "对话", "�
                   "触摸", "提交", "传送", "进入", "打开", "失败", "胜利", "击败", "教程", "提示", "去", "找", "跟上",
                   "跟着", "过来", "快来", "帮我", "帮忙", "请", "交谈")
 
+# Move review round 1, item 1 (text in the tracker region that is no quest name stops) is narrowed deliberately, and
+# only here (the fourth and final form, orchestrator 2026-12-05 21:45; it replaces the 「前往」-only exception): the
+# name of a quest bar recognised by its own structure exactly as fitted (quest_bar: the name line or lines at the
+# bar's place, directly under them the distance line in the bar's format, every line bounded on all four sides by
+# the walk_text BAR_* places, and no other OCR row at any score over the bar's box) whose distance is at least
+# QUEST_MIN_DISTANCE_M is quest text, not prompt text: its words are not judged at all (tracker_name_denied). NARRATION_DENY
+# holds single characters (找, 去, 请), so most quest names hold one; the guard exists for narration or an instruction
+# appearing where the bar is, and such text breaks the structure. The guard's purpose, never walking into a quest's
+# trigger, is kept by the distance: for a name with such a word it is read on the deciding frame of every step, never
+# under QUEST_MIN_DISTANCE_M, and never changing by more than a step explains (QUEST_DISTANCE_STEP_M; bar_ledger). A
+# nearer bar, a bar not of this structure, text at the bar's place outside a recognised bar and anything outside the
+# bar are judged by the words as before.
+QUEST_MIN_DISTANCE_M = 200
+
 
 # A world label (a deliberate exception to "text outside the HUD stops", orchestrator 2026-12-06 00:45, fitted on that
 # night's frames only): game 3.0 draws a small 「点亮」 over something in the scene on 星海, what it labels not
