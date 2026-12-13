@@ -91,7 +91,10 @@ def check_looks(tc, run):
         tc.assertIsNotNone(e["before"]["reach_u"])
     tc.assertTrue(any(e["renewed"] for e in looks))  # risk 1014's settled repeats happen on this walk
     tc.assertTrue(all(e["repeat"] == (e["verdict"] == "repeated") for e in looks[1:]))
-    tc.assertTrue(all("before" not in e for e in entries if e["kind"] == "read" and e["held"]))
+    held = [e for e in entries if e["kind"] == "read" and e["held"]]
+    tc.assertGreater(len(held), 100)  # the ticks' readings are there, with no look fields
+    tc.assertTrue(all("before" not in e for e in held))
+    tc.assertEqual(sum(1 for e in entries if e["kind"] == "anchor"), 1)  # the walker's first trusted fix
 
 
 def check_zones(tc, run):
@@ -118,7 +121,8 @@ def check_grant(tc, run):
 def check_parts(tc, run):
     io, _, tracks = run
     tc.assertEqual(io.result.outcome, "arrived")
-    tc.assertGreaterEqual(len(tracks), len(io.pushes) + len(io.steps))  # one part per lift at least
+    lifts = len(io.pushes) + len(io.steps) + len(io.floats)
+    tc.assertIn(len(tracks), (lifts, lifts + 1))  # one part per lift (each lift has readings before it), the end's
     tc.assertEqual([t["part"] for t in tracks], list(range(1, len(tracks) + 1)))
     tc.assertTrue(all(t["dropped"] == 0 for t in tracks))
 
@@ -159,10 +163,16 @@ class RecordsTests(unittest.TestCase):
             else:
                 yield value
         words = {v for e in entries for v in leaves(e) if isinstance(v, str)}
+        self.assertGreater(len(words), 5)
         self.assertLessEqual(words, {"read", "anchor", "grant", "granted", "trusted", "coasting", "lost", "none",
                                      "accepted", "repeated", "candidate", "rejected", "rejected_again", "refused",
                                      "unread", "duplicate", "invalid", "reanchored", "stretch", "pending",
                                      "no_time", "stretch_open", "not_trusted", "far_from_stop", "past_line_start"})
+
+
+def walk_diagnostics_zone():
+    from android.walk_zone import Zone
+    return Zone(((0.0, 0.0), (10.0, 0.0)))
 
 
 def _position(sink, crossing=None):
@@ -181,10 +191,31 @@ class SinkTests(unittest.TestCase):
                 pos.observe(None, Fix(0.0, 0.0, 0.95, 0.0, 1.0, True), 1.1 + 0.1 * i)
             pos.released(2.0)
         self.assertEqual(written, [(3, 3)])  # the anchor and two readings kept; three dropped, said so
+        with patch.object(module, "RECORDS_MAX", 3):
+            pos.observe(None, Fix(0.0, 0.0, 0.95, 0.0, 1.0, True), 2.1)
+            pos.released(3.0)
+            pos.flush()  # nothing left: nothing written
+        self.assertEqual(written, [(3, 3), (1, 0)])  # the count is per write (review round 1)
         pos = _position(lambda entries, dropped: 1 / 0)
         pos.observe(None, Fix(0.0, 0.0, 0.95, 0.0, 1.0, True), 1.1)
         pos.released(2.0)  # never raised
         self.assertEqual((pos.record_errors, pos.records), (1, []))
+
+    def test_a_resume_writes_the_walker_before_and_the_end_the_last(self):
+        io = SimpleNamespace(records=[], record=lambda kind, record, frame: io.records.append((kind, record)))
+        _, make, _ = crystal_walk.tracked(io, None, ROUTE, crystal_walk.goals_for(ROUTE, LAST, FIRST), FIRST, LAST)
+        first = make().pos
+        first.anchor((1.0, 2.0), 1.0)
+        second = make().pos  # a resume's walker
+        self.assertEqual([r["entries"][0]["kind"] for k, r in io.records if k == "track"], ["anchor"])
+        second.anchor((3.0, 4.0), 5.0)
+        make.flush()
+        self.assertEqual([r["entries"][0]["at"] for k, r in io.records if k == "track"], [[1.0, 2.0], [3.0, 4.0]])
+
+    def test_a_non_finite_reading_is_written_without_zones(self):
+        log = walk_diagnostics.TrackLog(SimpleNamespace(record=lambda *a: None), [walk_diagnostics_zone()])
+        line = log._line(("read", 1.0, (float("nan"), 1.0), True, "invalid", False, None, None, None, None))
+        self.assertEqual((line["verdict"], "zones" in line, line["fix"]), ("invalid", False, [None, 1.0]))
 
     def test_without_a_sink_nothing_is_kept(self):
         pos = _position(None)

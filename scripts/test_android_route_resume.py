@@ -440,6 +440,29 @@ class RoutePointTests(unittest.TestCase):
         self.assertEqual([(g.number, g.after) for g in tracked[ridge - 1:ridge + 2]], [(36, False), (36, True),
                                                                                        (39, False)])
 
+    def test_the_walkers_get_the_goals_as_given_and_a_cut_is_numbered(self):  # review round 1
+        given = []
+        walkers = Walkers([stop(goal=10, position=(self.look[40].x, self.look[40].y)), ARRIVED])
+        own = walkers.walk
+        walkers.walk = lambda goals_, *a, **k: (given.append(list(goals_)), own(goals_, *a, **k))[1]
+        plain = [replace(goal, number=None) for goal in self.look[30:46]]  # route_goals' (the product's): unnumbered
+        route_resume.walk(Io(), Reader([(self.look[40].x, self.look[40].y)]), plain, (plain[0].x, plain[0].y), 900,
+                          start_radius=3.0, clock=clock, numbered_from=30, walker_factory=walkers)
+        self.assertEqual([[g.number for g in goals] for goals in given], [[None] * 16, [None] * 6])  # texts as before
+        from navigation.models import load_route
+        from android import crystal_walk
+        from android.paths import RESOURCE_ROOT
+        cut = crystal_walk.goals_for(load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_2"), 44, 40)
+        self.assertEqual([g.number for g in cut], [40, 41, 42, 43, 44])
+
+    def test_a_stuck_stop_names_the_route_point_past_the_stretch(self):
+        heading = self.index(self.tracked, 40)
+        walked = route_resume.walk(Io(), Reader([]), self.tracked, (0, 0), 900, start_radius=3.0, clock=clock,
+                                   walker_factory=Walkers([WalkResult("blocked", move.STUCK_STOP + "，已停止",
+                                                                      position=(1.0, 2.0), goal=heading)]))
+        self.assertEqual(walked.stuck, {"point": 39, "position": (1.0, 2.0)})  # the take-off: 39, not the index 38
+        self.assertIn("第 39 个点（漂浮的起跳点）", route_resume.report(walked))
+
     def test_unnumbered_goals_are_numbered_from_the_cut(self):
         walked, _, said = self.resumed([replace(goal, number=None) for goal in self.look[30:46]],
                                        ((self.look[40].x + self.look[39].x) / 2, (self.look[40].y + self.look[39].y) / 2),

@@ -350,9 +350,9 @@ class TrackedPosition(LookPosition):
         """The records so far to ``sink`` (with the dropped count; a sink that raises is counted, never passed on)."""
         if self.sink is None or not (self.records or self.dropped):
             return
-        entries, self.records = self.records, []
+        entries, dropped, self.records, self.dropped = self.records, self.dropped, [], 0  # dropped since the last write
         try:
-            self.sink(entries, self.dropped)
+            self.sink(entries, dropped)
         except Exception:  # noqa: BLE001 (a log is never a reason to stop or change a walk)
             self.record_errors += 1
 

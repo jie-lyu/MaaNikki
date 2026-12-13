@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import math
 
 from android.move import RuntimeIo
 
@@ -69,14 +70,13 @@ class TrackLog:
         _, t, here, trusted, verdict, held, leg, lifted, before, after = entry
         line = {"kind": "read", "t": _r(t, 3), "fix": _xy(here), "trusted": trusted, "verdict": verdict,
                 "held": held, "leg": _xy(leg)}
-        if here is not None:
+        if here is not None and all(math.isfinite(v) for v in here):  # a non-finite reading: no zone arithmetic
             line.update(self._zoned(t, here, leg))
         if verdict == "reanchored":
             self.believed.clear()
         if verdict in ("accepted", "reanchored"):
             self.believed.append((t, *here))
         if before is not None or after is not None:  # a standing look
-            import math
             line["since_lift"] = None if lifted is None else _r(t - lifted, 3)
             line["before"], line["after"] = _seen(before), _seen(after)
             if here is not None and before is not None and before[1] is not None:
@@ -104,7 +104,6 @@ class TrackLog:
 
 
 def _r(value, digits):
-    import math
     return None if value is None or not math.isfinite(value) else round(float(value), digits)
 
 

@@ -200,7 +200,10 @@ def _run(rt, value, cap=None, steer=None, limits=None, pos=None) -> bool:
     steer_log = factory = judge = None
     if pos == "tracked":
         goals, factory, judge = tracked(io, reader, route, goals, first_index, last, limits)
-        io.record("goals", {"goals": [[g.number, g.after, round(g.x, 2), round(g.y, 2)] for g in goals]}, None)
+        try:  # the tracked goals with their route numbers (the analysis page); a diagnostic line never stops the walk
+            io.record("goals", {"goals": [[g.number, g.after, round(g.x, 2), round(g.y, 2)] for g in goals]}, None)
+        except Exception:  # noqa: BLE001
+            pass
     if steer == "chain":
         from android.walk_probe import chain_steer
         steer_log = chain_steer(rt, io, reader, judge)
