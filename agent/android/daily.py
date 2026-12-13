@@ -540,14 +540,14 @@ class Stop(Exception):
 
 
 def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False, mixed=False):
-    """Poll fresh frames until ``done(kind, view)`` holds; returns that view (or True when it has none). Frames for
-    which ``source(screen, kind, view)`` holds are waited through up to ``seconds``, and so are frames of 每日灵感 not
-    settled ("unsettled": the page titled exactly so with some of its reading not read yet, e.g. OCR flicker on the
-    score or a tab label); a frame on which nothing is recognised yet only within TRANSITION_ALLOWANCE; with ``fade``,
-    so is a page fading in (pages.fading), and with ``mixed`` a "mixed" frame (classify: waits for a page opening or a
-    tab switch); any other frame, or the time running out, saves that frame and stops. None when the run stopped."""
-    return page_wait.wait_state(rt, what, done, source, seconds, fade, mixed, look=look, Stop=Stop,
-                                TRANSITION_ALLOWANCE=TRANSITION_ALLOWANCE)
+    """page_wait.wait_state on 每日灵感 (True for a state without a view). "unsettled" (classify): the page with some of
+    its reading not read yet (OCR flicker on the score or a tab label); in transition, within TRANSITION_ALLOWANCE: no
+    screen recognised, with ``fade`` a page fading in (pages.fading), with ``mixed`` a "mixed" frame (classify)."""
+    def transition(kind, screen, recognize):
+        return (mixed and kind == "mixed") or (kind == "other" and (
+            pages.nothing_recognised(screen, recognize) or (fade and pages.fading(screen, recognize))))
+    return page_wait.wait_state(rt, what, done, source, look=look, stop=Stop, transition=transition, seconds=seconds,
+                                allowance=TRANSITION_ALLOWANCE, found=True)
 
 
 def bound(rt, pending, what, frame=None):

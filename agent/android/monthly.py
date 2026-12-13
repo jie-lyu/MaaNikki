@@ -51,7 +51,7 @@ import time
 
 import cv2
 
-from android import actions, claim_records, pages, pixels
+from android import actions, claim_records, page_wait, pages, pixels
 from android.claim_records import RecordError
 
 TITLE = "奇迹之旅"
@@ -298,23 +298,10 @@ def wait_state(rt, what, done, source):
     yet (pages.nothing_recognised) only within TRANSITION_ALLOWANCE; any other frame (another page, the quit title, an
     unknown popup's close mark, a reward layer's text, ...), or the time running out, saves that frame and stops. None
     when the run stopped."""
-    start = time.monotonic()
-    while not rt.stopped:
-        kind, view, frame, screen, recognize = look(rt)
-        if kind is None:
-            return None
-        if kind != "invalid":
-            if done(kind, view):
-                return view
-            elapsed = time.monotonic() - start
-            transition = kind == "other" and pages.nothing_recognised(screen, recognize) and not layer_text(recognize)
-            if not (source(screen, kind, view) or kind == "unsettled"
-                    or (transition and elapsed <= TRANSITION_ALLOWANCE)):
-                raise Stop(f"{what}时出现了不该出现的画面", [frame])
-            if elapsed >= OPEN_WAIT:
-                raise Stop(f"{what}超时", [frame])
-        rt.pause(.4)
-    return None
+    def transition(kind, screen, recognize):
+        return kind == "other" and pages.nothing_recognised(screen, recognize) and not layer_text(recognize)
+    return page_wait.wait_state(rt, what, done, source, look=look, stop=Stop, transition=transition, seconds=OPEN_WAIT,
+                                allowance=TRANSITION_ALLOWANCE, found=None)
 
 
 def open_tab(rt, tab) -> bool:
