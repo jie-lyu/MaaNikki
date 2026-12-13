@@ -87,6 +87,9 @@ import threading
 import time
 from pathlib import Path
 
+if str(Path(__file__).resolve().parent) not in sys.path:  # the tool modules beside it (tool_runtime), also under -I
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 ROOT = Path(__file__).resolve().parents[2]
 AGENT = ROOT / "agent"
 RESOURCE = ROOT / "resource"
