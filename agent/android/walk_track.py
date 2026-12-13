@@ -35,8 +35,9 @@ Invariants (the tests check each over generated sequences; the code obeys them):
       last believed fix, taken while no push is held and at or after the last lift + its run-on + FIX_LAG_S +
       MINIMAP_UPDATE_S (it shows the character after the run-on and one more minimap update), confirms the present
       place: the estimate's age counts from it and the estimate stands at that fix (no run-on or model end point
-      carried). It adds no believed fix, never moves A, never raises a reading's reliability; while a push is held,
-      in the run-on, on a stretch or before any lift a repeat stays no new information.
+      carried, a candidate taken before it dropped). It adds no believed fix, never moves A, never raises a reading's
+      reliability; while a push is held, in the run-on, on a stretch or before any lift a repeat stays no new
+      information.
       A named stretch judges its readings by its own rules (below), a reading rejected before it included.
   I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new trusted fix (">="),
       whatever arrives meanwhile (a settled repeat included: it renews the age, not this deadline); sooner by
@@ -425,8 +426,9 @@ class Tracker:
         self.counts["repeated"] += 1
         self._seen = (t, *self._fixes[-1][1:])
         lift = self._lift  # I3's settled repeat (risk 1014): nothing held, past the run-on, the lag and one update
-        if trusted and self._push is None and lift and t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S:
-            self._confirmed = t
+        settled = lift and t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS
+        if trusted and self._push is None and settled:
+            self._confirmed, self._refined = t, None  # the confirmed place supersedes a candidate taken before it
         if self._push is not None and t - max(self._fixes[-1][0], self._held_since) >= FROZEN_S - _EPS:
             self.state, self.why = LOST, "frozen"
         return "repeated"
@@ -528,7 +530,7 @@ class Tracker:
         if self._anchor is None:
             return Estimate(NONE, None, (0.0, 0.0), math.inf, None)
         last_t, lx, ly = self._fixes[-1]
-        radius, age = self._radius(t), t - max(last_t, self._confirmed or last_t)
+        radius, age = self._radius(t), t - (last_t if self._confirmed is None else max(last_t, self._confirmed))
         why = self.why if self.state == LOST else self._stale_why(t)
         if why:
             return Estimate(LOST, (lx, ly), (0.0, 0.0), radius, age, why)

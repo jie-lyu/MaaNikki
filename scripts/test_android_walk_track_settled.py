@@ -79,8 +79,18 @@ class Threshold(unittest.TestCase):
                 tracker = held_in_place(kind, held_s=0.5)
                 verdict, est = look(tracker, 0.5 + after - 0.01)
                 self.assertEqual((verdict, round(est.age_s, 6)), ("repeated", round(0.5 + after - 0.01, 6)))
-                verdict, est = look(tracker, 0.5 + after + 1e-6)
+                verdict, est = look(tracker, 0.5 + after)  # exactly at it (review 1: floating point)
                 self.assertEqual((verdict, est.age_s), ("repeated", 0.0))
+        tracker = held_in_place(held_s=2.0)  # review 1's case: 2.0 + 0.325 + 0.35 + 0.2 > 2.875 in floating point
+        self.assertEqual(look(tracker, 2.875)[1].age_s, 0.0)
+
+    def test_a_confirmation_at_time_zero_counts(self):  # review 1: a zero time is a time
+        tracker = Tracker()
+        tracker.anchor(-2.0, L)
+        tracker.push(-2.0, wt.RUN, 90.0)
+        tracker.lifted(-1.0)
+        verdict, est = look(tracker, 0.0)
+        self.assertEqual((verdict, est.state, est.age_s), ("repeated", wt.TRUSTED, 0.0))
 
     def test_never_while_a_push_is_held_however_long(self):
         tracker = held_in_place(held_s=0.5)
@@ -143,6 +153,18 @@ class Reliability(unittest.TestCase):
 
 
 class Bookkeeping(unittest.TestCase):
+    def test_review1_a_candidate_taken_before_a_confirmation_never_returns_in_the_next_push(self):
+        tracker = Tracker()  # one line along x: a fix, a candidate ahead of it in the run-on, the fix confirmed
+        tracker.anchor(0.0, (-3.2, 0.0))
+        tracker.push(0.0, wt.RUN, 90.0)
+        for t, x in ((0.2, -3.0), (0.4, -2.8), (0.6, 1.2)):
+            self.assertEqual(look(tracker, t, (x, 0.0))[0], "accepted")
+        tracker.lifted(0.65)
+        self.assertEqual(look(tracker, 0.86, (4.5, 0.0), trusted=False)[0], "candidate")
+        self.assertEqual(look(tracker, 1.65, (1.2, 0.0))[1].state, wt.TRUSTED)
+        tracker.push(1.8, wt.RUN, 90.0)  # e.g. a granted crossing: its first tick must not see the candidate
+        self.assertLess(math.dist(tracker.estimate(1.88).position, (1.2, 0.0)), 0.01)
+
     def test_the_confirmed_place_is_the_fix_not_the_models_end_point(self):
         tracker = held_in_place(held_s=1.0, model=(90.0, 6.0))
         before = tracker.estimate(1.5).position
@@ -174,7 +196,7 @@ MUTATIONS = {  # planted faults: each must fail a named test (risk 1014)
     "renewed while held": (Mutation("Tracker._repeat", "self._push is None", "True"), [
         ("Threshold", "test_never_while_a_push_is_held_however_long")]),
     "renewed in the run-on": (Mutation(
-        "Tracker._repeat", "t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S", "True"), [
+        "Tracker._repeat", "t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS", "True"), [
         ("DevicePattern", "test_a_look_in_the_run_on_stays_coasting"),
         ("Threshold", "test_the_threshold_per_kind_and_its_boundary")]),
     "renewed from an untrusted reading": (Mutation("Tracker._repeat", "trusted", None), [
@@ -182,11 +204,22 @@ MUTATIONS = {  # planted faults: each must fail a named test (risk 1014)
     "a zone's reading not judged as trusted": (Mutation(
         "Tracker.observe", "obs.trusted or self._zones.covers(here)", "obs.trusted"), [
         ("Reliability", "test_an_untrusted_repeat_in_a_declared_zone_is_judged_as_trusted")]),
-    "the age not renewed": (Mutation("Tracker.estimate", "max(last_t, self._confirmed or last_t)", "last_t"), [
+    "the age not renewed": (Mutation(
+        "Tracker.estimate", "last_t if self._confirmed is None else max(last_t, self._confirmed)", "last_t"), [
         ("DevicePattern", "test_a_settled_look_after_a_push_that_did_not_move_is_trusted_at_the_fix")]),
     "the place not confirmed": (Mutation(
         "Tracker._predicted", "self._confirmed is not None and self._push is None and self._confirmed >= self._lift[0]",
         "False"), [("Bookkeeping", "test_the_confirmed_place_is_the_fix_not_the_models_end_point")]),
+    "a candidate kept after a confirmation": (Mutation(
+        "Tracker._repeat", "self._confirmed, self._refined = t, None", "self._confirmed = t"), [
+        ("Bookkeeping", "test_review1_a_candidate_taken_before_a_confirmation_never_returns_in_the_next_push")]),
+    "the threshold without its epsilon": (Mutation(
+        "Tracker._repeat", "t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS",
+        "t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S"), [
+        ("Threshold", "test_the_threshold_per_kind_and_its_boundary")]),
+    "a zero confirmation time ignored": (Mutation(
+        "Tracker.estimate", "last_t if self._confirmed is None else max(last_t, self._confirmed)",
+        "max(last_t, self._confirmed or last_t)"), [("Threshold", "test_a_confirmation_at_time_zero_counts")]),
     "the stale deadline renewed": (Mutation("Tracker._stale_why", "t - self._fixes[-1][0]",
                                             "t - max(self._fixes[-1][0], self._confirmed or 0.0)"), [
         ("Bookkeeping", "test_the_anchor_and_the_believed_fixes_never_move_and_stale_still_comes")]),
