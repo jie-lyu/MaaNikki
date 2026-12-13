@@ -733,7 +733,7 @@ class CardDropdownTemplateTests(unittest.TestCase):
 
 class FrameworkTests(unittest.TestCase):
     """The real nodes and OCR, both layers loaded, on frames composed from UID-free crops of the survey frames (in a
-    fresh interpreter, as in test_android_daily.py)."""
+    fresh interpreter, as in test_android_daily_framework.py)."""
 
     def test_the_map_screens_targets_and_guards(self):
         if not (ROOT / "resource_android").is_dir():
