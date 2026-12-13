@@ -106,16 +106,18 @@ class AccountReadsTheLeavesTests(unittest.TestCase):
             with self.subTest(file=path.name):
                 found = sorted(name for name in top_level_names(path) if name in moved)
                 self.assertEqual(found, sorted(moved) if path.name == "walk_contacts.py" else [])
+        self.assertEqual(top_level_names(PACKAGE / "walk_contacts.py").count("_inside"), 1)
         for name in ("move.py", "account.py"):
             self.assertNotIn("_inside", top_level_names(PACKAGE / name), name)
 
     def test_account_imports_nothing_of_move(self):
         tree = ast.parse((PACKAGE / "account.py").read_text(encoding="utf-8"))
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
-        imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-        imported |= {f"{node.module}.{alias.name}" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-                     for alias in node.names}
-        # import android.move, from android.move import ..., from android import move (at any level)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):  # a relative import (from . / from .move) is within android
+                module = ".".join(part for part in ("android" if node.level else "", node.module or "") if part)
+                imported |= {module} | {f"{module}.{alias.name}" for alias in node.names}
+        # import android.move, from android.move import ..., from android import move, from .move / from . import move
         self.assertNotIn("android.move", imported, sorted(imported))
 
 
