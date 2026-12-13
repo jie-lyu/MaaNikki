@@ -19,7 +19,9 @@ a trusted reading: no wider gate, no longer reach. Outside every zone nothing ch
 caller passes trust in, and a reading's own trust is never raised outside a declared zone's band. A standing look in
 a zone is judged by the same rule (its repeat counts as a trusted repeat: TrackedPosition).
 
-Known bounds: two tracks closer than ZONE_SPREAD_U are not told apart (the ridge's were 2.3-4.2 u apart); a wrong track
+Known bounds: two tracks less than ZONE_SPREAD_U apart across the zone's line (the offsets are all measured beside the
+one piece holding the reading) are not told apart, nor is the part of a displacement along the line (I1 bounds that;
+the ridge's tracks were 2.2-4.2 u apart in y, ~2 u and more across its line); a wrong track
 the last believed fixes already stand on (a stretch re-anchored on it, risk 1006) is followed, and the right one is then
 rejected until lost; a lateral move of more than ZONE_SPREAD_U within ZONE_WINDOW_S inside a zone is refused (route 2
 turns 0.1 deg at 39 and 2.6 deg at 40). Evidence and the zones themselves: walk_routes.ZONES, the perception handover.
@@ -36,6 +38,7 @@ END_U = 1e-6  # a stretch's end shared with a zone's: equal to this along the st
 ZONE_WINDOW_S = 1.0  # one track: the offsets of the believed fixes this recent and the reading's ...
 ZONE_SPREAD_U = 1.5  # ... span at most this (replayed through the tracker, 12-11, 38 -> 41 n = 2: at most 1.21 u in
 # 1 s, zone A n = 5: 0.77 u; after the arrival at 41, walking off toward 42, 2.31 u: that is outside the pieces' use)
+_SPREAD_SQUARED = Fraction(ZONE_SPREAD_U) ** 2
 
 
 def _finite(*values):
@@ -79,6 +82,17 @@ class Zone:
                 return True
         return False
 
+    def piece_of(self, p):
+        """The first piece (a, b) whose band holds ``p`` (``covers``)."""
+        px, py = Fraction(p[0]), Fraction(p[1])
+        for a, b in zip(self.points, self.points[1:]):
+            vx, vy = Fraction(b[0]) - Fraction(a[0]), Fraction(b[1]) - Fraction(a[1])
+            dx, dy = px - Fraction(a[0]), py - Fraction(a[1])
+            square, cross = vx * vx + vy * vy, dx * vy - dy * vx
+            if 0 <= dx * vx + dy * vy <= square and cross * cross <= _HALF_WIDTH_SQUARED * square:
+                return a, b
+        raise ValueError("not in the zone")
+
     def side(self, p) -> float:
         """``p``'s signed offset beside the piece nearest to it (left of travel positive)."""
         best = None
@@ -95,26 +109,35 @@ class Zone:
         on each piece's rectangle): a zone may touch a stretch at the stretch's start or end only (review round 1),
         "at" meaning within END_U of it along the stretch (floating-point rounding of a shared end point)."""
         _finite(*start, *end)
-        sx, sy, ex, ey = float(start[0]), float(start[1]), float(end[0]), float(end[1])
-        total = math.dist((sx, sy), (ex, ey))
+        sx, sy, ex, ey = (Fraction(c) for c in (*start, *end))  # exact clipping (follow-up review)
+        total = math.dist(start, end)
         if total <= 2 * END_U:
             raise ValueError("a stretch too short to judge")
-        margin = END_U / total
-        for (ax, ay), (ux, uy), length in self._pieces():
-            # the segment in the piece's frame: along = a0 + s * da, across = c0 + s * dc, s in [0, 1]
-            a0, da = (sx - ax) * ux + (sy - ay) * uy, (ex - sx) * ux + (ey - sy) * uy
-            c0, dc = (sx - ax) * uy - (sy - ay) * ux, (ex - sx) * uy - (ey - sy) * ux
-            lo, hi = 0.0, 1.0
-            for p0, dp, low, high in ((a0, da, 0.0, length), (c0, dc, -ZONE_HALF_WIDTH_U, ZONE_HALF_WIDTH_U)):
-                if dp == 0.0:
-                    if not low <= p0 <= high:
-                        lo, hi = 1.0, 0.0
-                    continue
-                s1, s2 = (low - p0) / dp, (high - p0) / dp
+        margin = Fraction(END_U) / Fraction(total)
+        for (ax, ay), (bx, by) in zip(self.points, self.points[1:]):
+            ax, ay, vx, vy = Fraction(ax), Fraction(ay), Fraction(bx) - Fraction(ax), Fraction(by) - Fraction(ay)
+            square = vx * vx + vy * vy
+            limit = _HALF_WIDTH_SQUARED * square  # across^2 * square <= limit: the band (across in square units)
+            # along (times |v|^2) and across (times |v|) of the segment's points, linear in s in [0, 1]
+            a0, da = (sx - ax) * vx + (sy - ay) * vy, (ex - sx) * vx + (ey - sy) * vy
+            c0, dc = (sx - ax) * vy - (sy - ay) * vx, (ex - sx) * vy - (ey - sy) * vx
+            lo, hi = margin, 1 - margin  # along: 0 <= a0 + s da <= square
+            if da == 0:
+                lo, hi = (lo, hi) if 0 <= a0 <= square else (1, 0)
+            else:
+                s1, s2 = (0 - a0) / da, (square - a0) / da
                 lo, hi = max(lo, min(s1, s2)), min(hi, max(s1, s2))
-            if max(lo, margin) <= min(hi, 1.0 - margin):
+            # across: (c0 + s dc)^2 <= limit somewhere on [lo, hi] (no square root)
+            if lo <= hi and _across_meets(c0, dc, limit, lo, hi):
                 return True
         return False
+
+
+def _across_meets(c0, dc, limit, lo, hi) -> bool:
+    """Some s in [lo, hi] has (c0 + s dc)^2 <= limit (exact: the minimum of a convex quadratic on an interval)."""
+    s = lo if dc == 0 else min(max(-c0 / dc, lo), hi)
+    value = c0 + s * dc
+    return value * value <= limit
 
 
 class Zones:
@@ -148,9 +171,13 @@ class Zones:
         first): with the last one and those since ``t`` - ZONE_WINDOW_S its offsets beside the zone span more than
         ZONE_SPREAD_U."""
         zone = next(zone for zone in self.zones if zone.covers(here))
+        (ax, ay), (bx, by) = zone.piece_of(here)  # every offset beside this one line (follow-up review: at a bend
+        ax, ay = Fraction(ax), Fraction(ay)  # offsets from different pieces hid a jump), in exact fractions
+        vx, vy = Fraction(bx) - ax, Fraction(by) - ay
         recent = [f for f in fixes if f[0] >= t - ZONE_WINDOW_S] + [fixes[-1]]
-        offsets = [zone.side(here)] + [zone.side(f[1:]) for f in recent]
-        return max(offsets) - min(offsets) > ZONE_SPREAD_U
+        crosses = [(Fraction(x) - ax) * vy - (Fraction(y) - ay) * vx for x, y in [here] + [f[1:] for f in recent]]
+        spread = max(crosses) - min(crosses)  # times |v|
+        return spread * spread > _SPREAD_SQUARED * (vx * vx + vy * vy)
 
 
 def off_line(points, here, noise, side, turn_deg) -> bool:

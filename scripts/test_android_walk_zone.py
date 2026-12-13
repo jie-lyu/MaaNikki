@@ -140,11 +140,11 @@ class GeometryTests(unittest.TestCase):
     def test_one_track_is_the_spread_of_offsets_in_the_window(self):
         zones = Zones()
         zones.declare(((0.0, 0.0), (40.0, 0.0)))
-        fixes = [(0.0, 0.0, -1.0), (0.5, 3.0, -0.6), (1.4, 9.0, 0.2)]
-        self.assertFalse(zones.off_track(fixes, (10.0, 0.2 - ZONE_SPREAD_U), 1.6))  # with the last fix only
-        self.assertTrue(zones.off_track(fixes, (10.0, 0.2 - ZONE_SPREAD_U - 0.01), 1.6))
-        self.assertTrue(zones.off_track(fixes, (10.0, 1.0), 1.45))  # the 0.5 s fix in the window: -0.6 .. 1.0
-        self.assertFalse(zones.off_track(fixes, (10.0, 1.0), 1.55))  # out of it: 0.2 .. 1.0
+        fixes = [(0.0, 0.0, -1.0), (0.5, 3.0, -0.625), (1.4, 9.0, 0.25)]  # binary-exact
+        self.assertFalse(zones.off_track(fixes, (10.0, 0.25 - ZONE_SPREAD_U), 1.6))  # with the last fix only
+        self.assertTrue(zones.off_track(fixes, (10.0, 0.25 - ZONE_SPREAD_U - 0.01), 1.6))
+        self.assertTrue(zones.off_track(fixes, (10.0, 1.0), 1.45))  # the 0.5 s fix in the window: -0.625 .. 1.0
+        self.assertFalse(zones.off_track(fixes, (10.0, 1.0), 1.55))  # out of it: 0.25 .. 1.0
 
 
 class RuleTests(unittest.TestCase):
@@ -319,6 +319,45 @@ class TwoTrackKnownBoundTests(unittest.TestCase):
                     for k in range(10)]
         self.assertNotIn("accepted", verdicts)
         self.assertEqual(tracker.estimate(2.0).state, wt.LOST)
+
+
+class FollowUpTests(unittest.TestCase):
+    """The follow-up review's sequences, literally (fixed with these tests, not re-sent)."""
+
+    def tracker(self, points, at, t=0.0):
+        tracker = Tracker()
+        tracker.candidate_zone(points)
+        tracker.anchor(t, at)
+        tracker.push(t, wt.RUN)
+        return tracker
+
+    def test_a_bend_does_not_hide_a_jump(self):
+        tracker = self.tracker(((0.0, 0.0), (9.1, 0.0), (9.1, 1.15)), (0.0, -1.15), 0.2)
+        for k in range(1, 7):
+            self.assertEqual(tracker.observe(Observation(0.2 + 0.2 * k, (1.3 * k, -1.15), False, 0.95, None)),
+                             "accepted")
+        self.assertNotEqual(tracker.observe(Observation(1.6, (8.9, 1.15), False, 0.95, None)), "accepted")
+
+    def test_the_spread_bound_is_exact(self):
+        tracker = self.tracker(((0.0, 0.0), (15.0, 20.0)), (0.0, 2.5))  # the anchor exactly 1.5 u beside the line
+        self.assertEqual(tracker.observe(Observation(0.4, (1.5, 2.0), False, 0.95, None)), "accepted")
+        zones = Zones()
+        zones.declare(((0.0, 0.0), (10.0, 0.0)))
+        self.assertFalse(zones.off_track([(0.0, 0.0, -0.75)], (1.0, ZONE_SPREAD_U - 0.75), 0.5))
+        self.assertTrue(zones.off_track([(0.0, 0.0, -0.75)], (1.0, ZONE_SPREAD_U - 0.75 + 1e-9), 0.5))
+        fixes = [(0.0, 0.0, -0.75), (1.0, 2.0, 0.0)]  # the first exactly ZONE_WINDOW_S old: still in the window
+        self.assertTrue(zones.off_track(fixes, (3.0, 0.76), 1.0))
+        self.assertFalse(zones.off_track(fixes, (3.0, 0.76), 1.0 + 1e-9))
+
+    def test_crossing_is_exact_and_symmetric(self):
+        zone = Zone(((0.0, 0.0), (3.0, 4.0)))
+        self.assertTrue(zone.crosses((-3.0, -3.0), (-1.0, 3.0)))  # touches the band's corner mid-stretch
+        self.assertTrue(zone.crosses((-3.0, -3.0), (-1.0, 2.9999999999999996)))
+        line = Zone(((0.0, 0.0), (10.0, 0.0)))
+        for start, end in (((1e-6, 0.0), (-1.0, 0.0)), ((-1.0, 0.0), (1e-6, 0.0))):
+            self.assertFalse(line.crosses(start, end))
+        for start, end in (((1e-7 + 1e-6, 0.0), (-1.0, 0.0)), ((-1.0, 0.0), (1e-7 + 1e-6, 0.0))):
+            self.assertTrue(line.crosses(start, end))  # past END_U
 
 
 if __name__ == "__main__":
