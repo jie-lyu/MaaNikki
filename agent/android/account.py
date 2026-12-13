@@ -54,6 +54,8 @@ import re
 
 from android.hud_layout import (  # noqa: F401 (re-exported: callers and tests read these through account)
     UID_BOX_H, UID_BOX_X0, UID_BOX_X1, UID_BOX_Y0, UID_DIGITS, UID_PREFIX, UID_TEXT, in_slot)
+from android.walk_contacts import PING_FORM, PING_PLACE, _inside
+from android.walk_text import HUD_REGIONS, SCREEN_TEXT, counts_as_text
 
 # The UID's own read (read_slot): its slot cut from the frame (x0, y0, x1, y1: the UID row lies at y 703-714 and ends
 # by x 96 on the saved frames; the ping starts at x >= 118), enlarged at each of SCALES and OCR'd on its own; every
@@ -146,7 +148,6 @@ def slot_read(result, scale):
     full-width digits included) and it is a filtered row with score >= SLOT_SCORE that passes move.counts_as_text,
     fullmatches UID_TEXT with UID_DIGITS digits and ends more than EDGE_PX (slot pixels) before the slot's right edge
     (a longer UID cut by the crop reads short there); else (None, a fixed reason)."""
-    from android.move import counts_as_text
     import unicodedata
     raw = getattr(result, "all_results", None) if result is not None else None
     filtered = getattr(result, "filtered_results", None) if result is not None else None
@@ -186,7 +187,6 @@ def full_frame_veto(result):
     and starts at most ADJACENT_PX right of it (a longer UID, or its tail read apart). The ping at its place
     (move.PING_FORM at PING_PLACE) is allowed. Every raw row counts (all_results, under the node's threshold too);
     without a complete raw list (non-empty, holding every filtered row) the pass cannot show this: refused too."""
-    from android.move import HUD_REGIONS, PING_FORM, PING_PLACE, _inside
     import unicodedata
     region, edge = dict(HUD_REGIONS)["uid"], SLOT[2]
     raw, filtered = getattr(result, "all_results", None), getattr(result, "filtered_results", None)
@@ -224,7 +224,6 @@ def slot_image(frame, scale):
 def read_slot(frame, recognize, scale):
     """``(digits, reason)``: slot_read of the walker's OCR node (move.SCREEN_TEXT, its ROI the whole crop, normal
     detection) on slot_image(frame, scale), through ``recognize(node, override, image=...)``."""
-    from android.move import SCREEN_TEXT
     image = slot_image(frame, scale)
     if image is None:
         return None, "截图大小不对，读不了左下角的 UID"
@@ -254,7 +253,6 @@ def read_uid(screen, recognize, frame):
     UID read from its slot on ``frame`` at every scale in SCALES (read_slot), each clean and all equal. Else (None, a
     fixed reason). ``recognize(node, override=None, image=None)`` runs a node on ``frame``, or on ``image`` when one is
     given (runtime._recognizer_on, probe.Recognizer.on_one_frame)."""
-    from android.move import SCREEN_TEXT
     if screen is None or screen.kind != "hud":
         return None, "画面不是大世界"
     if hud_hidden(frame):

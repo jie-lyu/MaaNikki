@@ -92,14 +92,14 @@ from android.walk_text import (  # noqa: F401 (re-exported: callers and tests re
     WORLD_LABEL_READINGS, _alnum, _cjk, _glyph, _stack_slot, counts_as_text, label_span, merge_fragments,
     pickup_notice, tracker_name, world_label)
 from android.walk_contacts import (  # noqa: F401 (re-exported: callers and tests read these through move)
-    BELL_RADIUS_PX, BLOCK_PX, CONTROL_CLEAR_PX, HUD_ICONS, HUD_SLOTS, ICON_LATIN, ICON_LATIN_ONLY, ICON_NOISE_MAX_CJK,
-    JOYSTICK_REACH, JUMP_RADIUS_PX, PROMPT_COLUMN, PROMPT_ICON_AREA, PROMPT_ICON_FILL, PROMPT_ICON_H,
-    PROMPT_ICON_PIXELS, PROMPT_ICON_SOLIDITY, PROMPT_ICON_VERTICES, PROMPT_ICON_W, PROMPT_ICON_X0, PROMPT_ICON_Y0,
-    PROMPT_LINE_CONTRAST, PROMPT_LINE_GAP, PROMPT_LINE_MAX_ROWS, PROMPT_LINE_RED, PROMPT_LINE_ROWS, PROMPT_LINE_SPAN,
-    PROMPT_LINE_WARMTH, PROMPT_LINE_X, PROMPT_TEXT_CY, PROMPT_TEXT_X0_MAX, UID_LINE_BOX, UID_LINE_CHARS,
-    UID_LINE_STRAYS, _hexagon, _rect_disk_distance, _slots, _usable, _within, clear_of, contacts_clear, controls_clear,
-    fragments_clear, icon_reading, in_hearts_slot, joystick_travel_px, line_thin, prompt_icon, prompt_line,
-    prompt_verdict, uid_line_piece)
+    BELL_RADIUS_PX, BLOCK_PX, BLOCK_REGIONS, CONTROL_CLEAR_PX, HUD_ICONS, HUD_SLOTS, ICON_LATIN, ICON_LATIN_ONLY,
+    ICON_NOISE_MAX_CJK, JOYSTICK_REACH, JUMP_RADIUS_PX, PING_FORM, PING_PLACE, PROMPT_COLUMN, PROMPT_ICON_AREA,
+    PROMPT_ICON_FILL, PROMPT_ICON_H, PROMPT_ICON_PIXELS, PROMPT_ICON_SOLIDITY, PROMPT_ICON_VERTICES, PROMPT_ICON_W,
+    PROMPT_ICON_X0, PROMPT_ICON_Y0, PROMPT_LINE_CONTRAST, PROMPT_LINE_GAP, PROMPT_LINE_MAX_ROWS, PROMPT_LINE_RED,
+    PROMPT_LINE_ROWS, PROMPT_LINE_SPAN, PROMPT_LINE_WARMTH, PROMPT_LINE_X, PROMPT_TEXT_CY, PROMPT_TEXT_X0_MAX,
+    UID_LINE_BOX, UID_LINE_CHARS, UID_LINE_STRAYS, _hexagon, _inside, _rect_disk_distance, _slots, _usable, _within,
+    clear_of, contacts_clear, controls_clear, fragments_clear, icon_reading, in_hearts_slot, joystick_travel_px,
+    line_thin, prompt_icon, prompt_line, prompt_verdict, uid_line_piece)
 
 from android.walk_position import FLOAT, RUN, LookPosition
 from android.walk_model import (  # noqa: F401 (re-exported: callers and tests read these through move)
@@ -2214,23 +2214,6 @@ class Verdict:
     raw: tuple = ()  # Rows.raw: every OCR row with a box, at any score (bar_glyph's distance-row evidence)
 
 
-def _inside(box, region) -> bool:
-    x, y, w, h = box
-    cx, cy = x + w / 2, y + h / 2
-    return region[0] <= cx < region[2] and region[1] <= cy < region[3]
-
-
-# Every frame's permanent-HUD text blocks must lie where the walk's first frame had a block, or in that region's own
-# fixed slot (HUD_SLOTS: each label's place, the 心誓 bar, the UID text): each overlaps one of those in the same region
-# (x ranges sharing at least a pixel, centres within BLOCK_PX vertically). The ping in the UID corner, read on only
-# some frames, may appear at its place (PING_PLACE) in its observed forms only (46ms, 47m, 45mm). Any other block
-# stops the walk. Why the slots and not the first frame's blocks alone: one frame reads the permanent text
-# incompletely (a label, the 心誓 bar's ×1, the ping missing), and on the saved sequences (397 frames after their
-# run's first clean one) the first frame's blocks alone stopped 23 clean frames, with the label and 心誓 slots 10
-# (all pings read as 47m or 45mm), with the observed ping forms too 0.
-PING_FORM = re.compile(r"\d{1,4}m{1,2}s?")
-PING_PLACE = (110, 192, 700, 716)  # its box's left edge >= 110, right edge <= 192, centre y 700-716 (saved: 118-184)
-BLOCK_REGIONS = ("labels", "hearts", "uid")  # the regions whose block layout a misread frame must keep
 # Game 3.0 HUD text read by full-frame OCR, accepted only at its own place and in its seen form (87 open-world frames
 # of 12-01 and 12-05 on 3.0.1, account 2): the 「2ND」 badge on the 商城 icon's lower right (2ND, ZND, —2ND, NTA; boxes
 # x 641-690, y 34-66; after the first step on 12-05 16:25, with the scene behind the icon changed, 「—2ND」 boxes

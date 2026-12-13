@@ -1,6 +1,7 @@
 """The HUD's fixed text places and the UID row's shape (agent/android/hud_layout.py, a refactor leaf) and their
-re-exports through android.actions, android.account and android.move: python/python.exe -B
-scripts/test_android_hud_layout.py. No device, no frames; the UID placeholder is 123456789."""
+re-exports through android.actions, android.account and android.move; the walker's names android.account reads from
+the leaves walk_text and walk_contacts: python/python.exe -B scripts/test_android_hud_layout.py. No device, no frames;
+the UID placeholder is 123456789."""
 from __future__ import annotations
 
 import ast
@@ -12,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
-from android import account, actions, hud_layout, move, walk_text  # noqa: E402
+from android import account, actions, hud_layout, move, walk_contacts, walk_text  # noqa: E402
 
 PACKAGE = ROOT / "agent" / "android"
 FROM_ACTIONS = ("HUD_LABEL_ROW",)
@@ -84,6 +85,38 @@ class CompatibilityTests(unittest.TestCase):
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
         self.assertEqual(imported, {"__future__", "re"})
+
+
+class AccountReadsTheLeavesTests(unittest.TestCase):
+    # The account reader's ping exception, UID region and OCR node come from the leaves (cut account -> move), the
+    # same objects move re-exports: a copy would let the walker and the account reader disagree on a frame.
+    FROM_CONTACTS = ("PING_FORM", "PING_PLACE", "_inside")
+    FROM_TEXT = ("HUD_REGIONS", "SCREEN_TEXT", "counts_as_text")
+
+    def test_the_same_objects(self):
+        for leaf, names in ((walk_contacts, self.FROM_CONTACTS), (walk_text, self.FROM_TEXT)):
+            for name in names:
+                self.assertIs(getattr(account, name), getattr(leaf, name), name)
+                self.assertIs(getattr(move, name), getattr(leaf, name), name)
+        self.assertIs(move.BLOCK_REGIONS, walk_contacts.BLOCK_REGIONS)
+
+    def test_ping_block_defined_once(self):
+        moved = ("PING_FORM", "PING_PLACE", "BLOCK_REGIONS")
+        for path in sorted(PACKAGE.glob("*.py")):
+            with self.subTest(file=path.name):
+                found = sorted(name for name in top_level_names(path) if name in moved)
+                self.assertEqual(found, sorted(moved) if path.name == "walk_contacts.py" else [])
+        for name in ("move.py", "account.py"):
+            self.assertNotIn("_inside", top_level_names(PACKAGE / name), name)
+
+    def test_account_imports_nothing_of_move(self):
+        tree = ast.parse((PACKAGE / "account.py").read_text(encoding="utf-8"))
+        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+        imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+        imported |= {f"{node.module}.{alias.name}" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                     for alias in node.names}
+        # import android.move, from android.move import ..., from android import move (at any level)
+        self.assertNotIn("android.move", imported, sorted(imported))
 
 
 if __name__ == "__main__":

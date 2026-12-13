@@ -5,9 +5,9 @@ controls' discs and the clearance around them (clear_of, controls_clear, the joy
 readings that a contact may lie on (the control icons' noise, a piece of the UID line). Recognition and geometry only:
 no walker state, no input, no clock; imports only the leaf modules screen_size and walk_text, never move or a task.
 Also the decision over a frame's fragments (fragments_clear, contacts_clear) with the permanent text's fixed slots
-(HUD_SLOTS, BLOCK_PX; their long comment, which also covers move's PING_FORM and PING_PLACE, stays in move above
-PING_FORM). android.move re-exports every name (the same objects); the joystick's reach per direction (joystick_reach,
-which keeps clear of android.minimap's disc) stays in move."""
+(HUD_SLOTS, BLOCK_PX, under their long comment above PING_FORM with the ping's form and place, PING_FORM, PING_PLACE,
+BLOCK_REGIONS, and _inside, which android.account reads too). android.move re-exports every name (the same objects);
+the joystick's reach per direction (joystick_reach, which keeps clear of android.minimap's disc) stays in move."""
 from __future__ import annotations
 
 import math
@@ -314,7 +314,24 @@ def contacts_clear(obs, *, jump=False, bell=None, layout=DEFAULT_LAYOUT) -> bool
         and fragments_clear(getattr(obs, "fragments", ()), controls)
 
 
-# The permanent-HUD block tolerance: see android.move's block-layout comment above PING_FORM.
+def _inside(box, region) -> bool:
+    x, y, w, h = box
+    cx, cy = x + w / 2, y + h / 2
+    return region[0] <= cx < region[2] and region[1] <= cy < region[3]
+
+
+# Every frame's permanent-HUD text blocks must lie where the walk's first frame had a block, or in that region's own
+# fixed slot (HUD_SLOTS: each label's place, the 心誓 bar, the UID text): each overlaps one of those in the same region
+# (x ranges sharing at least a pixel, centres within BLOCK_PX vertically). The ping in the UID corner, read on only
+# some frames, may appear at its place (PING_PLACE) in its observed forms only (46ms, 47m, 45mm). Any other block
+# stops the walk. Why the slots and not the first frame's blocks alone: one frame reads the permanent text
+# incompletely (a label, the 心誓 bar's ×1, the ping missing), and on the saved sequences (397 frames after their
+# run's first clean one) the first frame's blocks alone stopped 23 clean frames, with the label and 心誓 slots 10
+# (all pings read as 47m or 45mm), with the observed ping forms too 0.
+PING_FORM = re.compile(r"\d{1,4}m{1,2}s?")
+PING_PLACE = (110, 192, 700, 716)  # its box's left edge >= 110, right edge <= 192, centre y 700-716 (saved: 118-184)
+BLOCK_REGIONS = ("labels", "hearts", "uid")  # the regions whose block layout a misread frame must keep
+# The permanent-HUD block tolerance: see the block-layout comment above PING_FORM.
 BLOCK_PX = 12
 
 
