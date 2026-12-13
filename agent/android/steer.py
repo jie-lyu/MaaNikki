@@ -221,7 +221,8 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
             return _end(out, tick, judged)
         here, now, sure, *leg = judged  # sure: steer, judge arrival from here; else blind (aim held)
         if leg:  # the judge passed the target on to the next goal (pass=on, steer_tracked.Passes, risk 1015): steer on
-            (start, target, radius, number), history, best = leg[0], [], math.inf  # a new leg: its own progress
+            (start, target, radius, number), best = leg[0], math.inf  # a new leg: its own nearest approach
+            history = [(t, xy, math.hypot(target[0] - xy[0], target[1] - xy[1])) for t, xy, _ in history]  # window kept
             out.passes.append(number)
         if sure:
             out.final = here
@@ -273,8 +274,8 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
                 result = knob.reassert()
         tick["stick"] = round(knob.angle, 1)
         if result is not True:
-            out.reason, out.clean = ("move_failed" if result is False else "move_overrun"), False
-            return _end(out, tick)
+            out.clean = False
+            return _end(out, tick, "move_failed" if result is False else "move_overrun")
         if io.now() - last_text >= p.text_every_s:  # after the move: its cost never ages the frame a move is decided on
             began = io.now()
             ok, kind = io.text_ok(frame)

@@ -71,7 +71,7 @@ function agent/android/runtime.py::AndroidRuntime._touch_key 97
 function agent/android/runtime.py::AndroidRuntime.input_text 96
 function agent/android/shop.py::claim_gift 89
 function agent/android/shop.py::scan 92
-function agent/android/steer.py::steer_push 118
+function agent/android/steer.py::steer_push 119
 function agent/android/walk_probe.py::Params.__init__ 106
 function scripts/android/move_frames.py::screens 83
 function scripts/android/probe.py::build_parser 159

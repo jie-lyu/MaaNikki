@@ -1000,13 +1000,13 @@ class Walker:
                     sent = self.io.step(obs.frame, angle, seconds, jump_at,
                                         not_after=self._not_after(obs, seconds, (RUN, angle, world)), **extra)
                 else:
-                    sent = pushed["sent"]
+                    sent, self._goal = pushed["sent"], index + len(pushed.get("passes", ()))  # the goal it ended toward
                     seconds = pushed["held_s"] if pushed["held_s"] is not None else hold  # the push's own hold
                     record.update(seconds=round(seconds, 3), expected=round(expected_distance(seconds), 2),
                                   steered={key: pushed[key] for key in ("reason", "held_s", "final", "clean",
                                                                          "ticks", "rate")})
                     if pushed["reason"] not in STEER_KEEP_REASONS:  # the rest of the way: the step walker's
-                        self._unsteered.add(index + len(pushed.get("passes", ())))  # the goal it ended toward
+                        self._unsteered.add(self._goal)
             except DecisionExpired:
                 stale = self._stale(stale, self.clock() - obs.at, obs)
                 obs, fix = self._refix(self._look(), fix)

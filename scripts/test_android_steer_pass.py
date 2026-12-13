@@ -66,6 +66,28 @@ def push(goals, index, *, passes=True, sim_=None, max_s=steer.PUSH_MAX_S, crossi
     return out, position, s
 
 
+class Scripted:
+    """A judge whose TRUSTED estimate creeps 0.02 u per tick from (0, -4.7) toward point 1 (0, -6), radius 1;
+    ``advance``: on the tick it comes within the radius the goal advances to (0, -12)."""
+
+    def __init__(self, advance):
+        self.advance, self.k, self.passing = advance, 0, True
+
+    def hint(self):
+        return (0.0, -4.7)
+
+    def aim(self, aim, here, sure, target):
+        return steer.bearing(target[0] - here[0], target[1] - here[1])
+
+    def judge(self, io, tick, fix, requested, angle):
+        self.k += 1
+        here = (0.0, -4.7 - 0.02 * self.k)
+        if self.advance and here[1] <= -5.0:
+            self.advance, self.passing = False, False
+            return here, io.now(), True, ((0.0, -6.0), (0.0, -12.0), 1.0, 1)
+        return here, io.now(), True
+
+
 class FakePosition:
     """A TrackedPosition's face to the judge: every reading a repeat (evidence), the estimate on point 1 in ``state``."""
 
@@ -206,6 +228,26 @@ class Pushes(unittest.TestCase):
         self.assertNotIn("passed", tick)
         self.assertEqual(judge._pass_on(tick, (0.99, -6.0), 1.0)[1], (0.0, -12.0))
 
+    def test_a_failed_move_after_the_ramp_ends_unclean_either_way(self):
+        for passes in (True, False):
+            s = Sim(yaw=0.0, start=(0.0, 0.3))
+            s.fail["move_failed"] = {steer.Params().ramp_moves + 1}  # past the ramp's moves: a turn or a reassert
+            out, _, _ = push(STRAIGHT, 1, passes=passes, sim_=s, max_s=6.0)
+            with self.subTest(passes=passes):
+                self.assertEqual((out.reason, out.clean), ("move_failed", False))
+
+    def test_a_pass_keeps_the_stall_window(self):
+        ends = []
+        for advance in (True, False):  # the same creeping estimate, the goal advanced at 0.9 s or never
+            s = Sim(yaw=0.0, start=(0.0, -4.7))
+            judge = Scripted(advance)
+            out = steer.steer_push(s, (0.0, -4.7), (0.0, -6.0), 1.0, 0.0, steer.Params(max_s=6.0, runon_u=1.2),
+                                   judge=lambda *args: judge)
+            ends.append((out.reason, len(out.ticks), out.passes))
+        self.assertEqual(ends[0][:2], ends[1][:2])
+        self.assertEqual(ends[0][0], "blocked")
+        self.assertEqual((ends[0][2], ends[1][2]), ([1], []))
+
     def test_a_crossing_push_never_passes_and_a_pass_never_grants(self):
         crossing = ((0.0, 0.5), (0.0, -1.0), (0.0, -6.0), (0.0, -12.0))
         goals = table((0.0, 2.0), (0.0, -12.0), (0.0, -18.0), (0.0, -24.0))
@@ -218,12 +260,14 @@ class Pushes(unittest.TestCase):
         judge = judges((0.0, 0.5), (0.0, -12.0), 100.0, steer.Params())
         self.assertIsNotNone(judge.crossing)
         self.assertFalse(judge.passing)
-        out, position, _ = push(STRAIGHT, 1, max_s=6.0, crossings=[((0.0, 30.0), (0.0, 29.0), (0.0, 25.0), (0.0, 20.0))])
-        self.assertEqual(out.passes, [1, 2, 3])
+        line = ((0.0, -12.5), (0.0, -13.0), (0.0, -17.0), (0.0, -24.0))  # a crossing whose goal is STRAIGHT's 3
+        out, position, _ = push(STRAIGHT, 1, max_s=6.0, crossings=[line])
+        self.assertEqual(out.passes, [1, 2, 3])  # passed on into the crossing's goal: an ordinary push, no grant
+        self.assertFalse(any(tick.get("entered") or tick.get("stretch") for tick in out.ticks))
         self.assertIsNone(position.granted)
 
 
-def walk(passing, first=35, last=44, seed=3):
+def walk(passing, goal_after=None, first=35, last=44, seed=3):
     """Route 2's first..last on the tracked chain in the calibrated simulator; (io, walker records' details, track
     entries, the kept goals)."""
     random.seed(seed)
@@ -234,42 +278,105 @@ def walk(passing, first=35, last=44, seed=3):
                                               first, last, clock=clock, **({"passing": True} if passing else {}))
     io.judge = judge
     walker = make()
+    if goal_after is not None:  # the walker's reported goal at its first look after a passing push: its last target
+        steer_, observe_, due = io.steer, io.observe, []
+
+        def steered(frame, start, target, *args):
+            info = steer_(frame, start, target, *args)
+            if info.get("passes"):
+                due.append(next(i for i, g in enumerate(goals) if (g.x, g.y) == tuple(target)) + len(info["passes"]))
+            return info
+
+        def observe(*args, **kwargs):
+            if due:
+                goal_after.append((walker._goal, due.pop()))
+            return observe_(*args, **kwargs)
+        io.steer, io.observe = steered, observe
     io.result = walker.walk(goals, P(first), 900.0, start_radius=9.0)
     make.flush()
     entries = [entry for kind, record in io.records if kind == "track" for entry in record["entries"]]
     return io, entries, goals
 
 
+def check_passing_walk(tc, run, goal_after, track=True):
+    """The pass=on walk's properties: arrived; every pass on a TRUSTED estimate within the radius; the walker went on
+    (no later step or push toward a point passed); its reported goal after a passing push is the push's last target;
+    no push past its bound. ``track``: route 2's own (which points, the track lines, the crossing)."""
+    io, entries, goals = run
+    tc.assertEqual(io.result.outcome, "arrived")
+    passed = [tick["passed"] for log in io.tick_logs for tick in log if "passed" in tick]
+    tc.assertTrue(passed)
+    tc.assertTrue(all(p["track"] == "trusted" and p["from_point_u"] <= 1.35 for p in passed))
+    steps = [(kind, record) for kind, record in io.records if kind == "step"]
+    steered = [i for i, (_, record) in enumerate(steps) if "steered" in record]
+    tc.assertEqual(len(steered), len(io.tick_logs))
+    for k, log in enumerate(io.tick_logs):
+        for tick in log:
+            if "passed" in tick:
+                at = next(i for i, g in enumerate(goals) if g.number == tick["passed"]["point"] and not g.after)
+                tc.assertTrue(all(record["goal"] > at for _, record in steps[steered[k] + 1:]))
+    tc.assertTrue(goal_after and all(seen == expected for seen, expected in goal_after))
+    tc.assertTrue(all(p[1] <= (steer.CROSSING_MAX_S if p[4] else steer.PUSH_MAX_S) + 0.1 for p in io.pushes))
+    if track:
+        numbers = [p["point"] for p in passed]
+        tc.assertIn(36, numbers)
+        tc.assertTrue(set(numbers) <= {36, 39, 40})
+        lines = [e for e in entries if e["kind"] == "pass"]
+        tc.assertEqual([e["point"] for e in lines], numbers)
+        tc.assertTrue(all(e["state"] == "trusted" for e in lines))
+        tc.assertTrue(any(p[4] for p in io.pushes))  # the crossing
+
+
+ARC = table((800.0, 1000.0), (800.0, 992.0), (802.6, 984.44), (807.53, 978.14), (807.53, 970.0), (807.53, 964.0),
+            radius=1.0)  # 19 deg turns at 1 and 2: a push from 0 to 3 passes 1 and 2 at 2.6 u from its chord; 90 at 3
+
+
+def walk_arc(passing, goal_after, seed=1):
+    """ARC walked by a Walker on a TrackedPosition with the steered chain in the calibrated simulator."""
+    random.seed(seed)
+    world, clock = sim.World((800.0, 1000.0), yaw=0.0), sim.Clock()
+    io = ws.SteeredIo(world, clock, minimap=sim.Minimap(update_s=0.2, phase=0.06), calibration=ws.CALIBRATED, seed=seed)
+    walker = sys.modules["android.move"].Walker(io, sim.FakeReader(world), clock=clock, map_id=ROUTE.map_id,
+                                                 position=TrackedPosition)
+    io.judge = steer_tracked.judge_for(walker.pos, steer_tracked.Passes(ARC, "arc", 3.0) if passing else None)
+    steer_, observe_, due = io.steer, io.observe, []
+
+    def steered(frame, start, target, *args):
+        info = steer_(frame, start, target, *args)
+        if info.get("passes"):
+            due.append(next(i for i, g in enumerate(ARC) if (g.x, g.y) == tuple(target)) + len(info["passes"]))
+        return info
+
+    def observe(*args, **kwargs):
+        if due:
+            goal_after.append((walker._goal, due.pop()))
+        return observe_(*args, **kwargs)
+    io.steer, io.observe = steered, observe
+    io.result = walker.walk(list(ARC), (800.0, 1000.0), 300.0, start_radius=2.0)
+    return io, [], list(ARC)
+
+
 class Walk(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.on, cls.off = walk(True), walk(False)
+        cls.goal_after = []
+        cls.on, cls.off = walk(True, cls.goal_after), walk(False)
 
     def test_route_2s_walk_passes_points_and_the_walker_goes_on(self):
-        io, entries, goals = self.on
-        self.assertEqual(io.result.outcome, "arrived")
-        passed = [tick["passed"] for log in io.tick_logs for tick in log if "passed" in tick]
-        numbers = [p["point"] for p in passed]
-        self.assertIn(36, numbers)
-        self.assertTrue(set(numbers) <= {36, 39, 40})
-        self.assertTrue(all(p["track"] == "trusted" and p["from_point_u"] <= 1.35 for p in passed))
-        lines = [e for e in entries if e["kind"] == "pass"]
-        self.assertEqual([e["point"] for e in lines], numbers)
-        self.assertTrue(all(e["state"] == "trusted" for e in lines))
-        details = " ".join(text for kind, text in getattr(io, "logs", [])) + str(io.records)
-        self.assertIn("passed point", details)
-        crossing = [p for p in io.pushes if p[4]]
-        self.assertTrue(crossing)
-        pushes = len(io.pushes)
-        self.assertLess(pushes, len(self.off[0].pushes))
-        self.assertTrue(all(p[1] <= (steer.CROSSING_MAX_S if p[4] else steer.PUSH_MAX_S) + 0.1 for p in io.pushes))
+        check_passing_walk(self, self.on, self.goal_after)
+        self.assertLess(len(self.on[0].pushes), len(self.off[0].pushes))
+
+    def test_a_curve_passed_at_a_distance_from_the_chord(self):
+        goal_after = []
+        run = walk_arc(True, goal_after)
+        check_passing_walk(self, run, goal_after, track=False)
+        self.assertEqual([t["passed"]["point"] for log in run[0].tick_logs for t in log if "passed" in t], [1, 2])
 
     def test_without_the_switch_nothing_of_it(self):
         io, entries, _ = self.off
         self.assertEqual(io.result.outcome, "arrived")
         self.assertFalse(any("passed" in tick for log in io.tick_logs for tick in log))
         self.assertFalse(any(e["kind"] == "pass" for e in entries))
-        self.assertFalse(any("passes" in record.get("steered", {}) for kind, record in io.records if kind == "step"))
 
 
 class Option(unittest.TestCase):
@@ -333,14 +440,38 @@ MUTATIONS = {
     "no lift short": ("steer", Mutation("steer_push", "sure and remaining <= radius + p.runon_u and not judge.passing",
                                         "sure and remaining <= radius + p.runon_u"),
                       [("Pushes", "test_a_push_passes_straight_points_on_and_ends_at_the_turn")]),
-    "new leg's progress": ("steer", Mutation("steer_push", "(start, target, radius, number), history, best = "
-                                                           "leg[0], [], math.inf",
+    "new leg's approach": ("steer", Mutation("steer_push", "(start, target, radius, number), best = leg[0], math.inf",
                                              "(start, target, radius, number) = leg[0]"),
                            [("Pushes", "test_never_longer_than_the_bound")]),
+    "stall window kept": ("steer", Mutation("steer_push", "history = [(t, xy, math.hypot(target[0] - xy[0], target[1] - "
+                                                          "xy[1])) for t, xy, _ in history]", "history = []"),
+                          [("Pushes", "test_a_pass_keeps_the_stall_window")]),
+    "move failed": ("steer", Mutation("steer_push", '_end(out, tick, "move_failed" if result is False else "move_overrun")',
+                                      "_end(out, tick, 'ticks')"),
+                    [("Pushes", "test_a_failed_move_after_the_ramp_ends_unclean_either_way")]),
+}
+
+
+WALKER_MUTATIONS = {  # move.Walker._walk's two lines: each removed, the pass=on walk's properties fail
+    "loop head": Mutation("Walker._walk", "self.pos.passed(goal)", None),
+    "reported goal": Mutation("Walker._walk", 'sent, self._goal = pushed["sent"], index + len(pushed.get("passes", ()))',
+                              'sent = pushed["sent"]'),
 }
 
 
 class Mutations(unittest.TestCase):
+    def test_the_walkers_lines_are_needed(self):
+        original = sys.modules["android.move"]
+        try:
+            for name, mutation in WALKER_MUTATIONS.items():
+                with self.subTest(name):
+                    sys.modules["android.move"] = load("move", "android.move", mutation)  # crystal_walk imports it
+                    goal_after = []
+                    with self.assertRaises(AssertionError):
+                        check_passing_walk(self, walk_arc(True, goal_after), goal_after, track=False)
+        finally:
+            sys.modules["android.move"] = original
+
     def test_each_rule_is_needed(self):
         global steer_tracked, steer
         originals = steer_tracked, steer
