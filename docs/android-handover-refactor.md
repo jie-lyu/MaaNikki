@@ -6,6 +6,8 @@
 
 维护者 12-12：「以后中频让 gpt 6.3 astra review 代码架构方面能优化也优化吧 别搞成屎山代码」。依据是 12-12 对 `4dfaf918` 的一次 GPT-6.3-Astra 架构审查（诊断、十个阶段、不能动的安全件、约定、十项小改）。审查原文不在仓库里。各阶段的审查结论和逐任经过在提交说明里（`git log --grep "review round"`）。
 
+**第一百一十二任（12-13 晚）**：第 9 阶段（探针拆分）第 1 部分推了：设备管道 → `scripts/android/tool_runtime.py`，runner/probe 环消失（见「第 9 阶段」）；第 2–4 部分整块交接，下一任从第 2 部分（`tool_recognizer.py`，去掉 replay/probe 环）开始。
+
 ## 规则（每一阶段都一样）
 
 - **只搬不改**：同一个提交里不顺手修行为；看到的怪处记在下面「没动的怪处」，交给协调者。
@@ -33,7 +35,7 @@
 | 7 | 每次走路的漂浮上限 `WalkLimits`（`walk_limits.py`，LIBRARY 叶子；`crystal_walk` → `goals_for`/`float_plan` 和 `route_resume.walk` → 每个 `Walker`（续走的也是）→ `longest_hold(goal, limits)`；不设上限时按读取时刻的 `move.FLOAT_MAX_HOLD_S`，设了取 `min(上限, 产品值)`；全局再也不写） | `308b1e13`、审查记下项 `7bbe83a2`（第九十四任） | `pin7.py`：真 `Walker` 在模拟器上经 `crystal_walk.run` 走 1–8 号路线全部 64 段漂浮（无上限、2.85/2.5/2.0、上限后再走一次、首次漂浮时抛异常、续走、非法上限、补丁全局）347 个场景 11,637 行旧新逐字节相同；旧代码每条路径都复原全局（没有泄漏）；唯一差别：有上限的漂浮期间全局读到 3.0；66 个文件 2,742 条 id、五条轨迹、golden4 相同；新 `test_android_walk_limits.py` 8 条，10 个植入故障都咬 |
 | 变异 | 测试变异机制：`scripts/android_test_support/mutation.py`（`Mutation(函数限定名, 旧表达式/语句, 新的或 None=删掉)`，按 `ast.dump` 匹配，只搜该定义自己的函数体；0 个、多个或不改模块就 `MutationTargetError`，测试报错） | `2aae3629`，修复 `081a3dc1`、`a6c07db7`（第九十四任） | 37 个变异（UID 6、steer_chain 19、steer 12）的突变 AST 与原文替换逐个相同（37/37）；对两种形式跑目标测试，44 个失败结果相同；改名目标时三个套件都报错；换行+注释不再误伤；测试 id 不变，新 `test_android_mutation.py` 9 条 |
 | 8 | 页面等待 `page_wait.wait_state()`（只 daily、monthly） | 未开始 | 脚本化无效帧、淡入、超时边界 |
-| 9 | 探针拆分（`tool_runtime.py`、`probe_survey.py`，去掉 runner/probe 循环） | 未开始 | 参数默认值、拒绝类别、控制器调用轨迹 |
+| 9 | 探针拆分（`tool_runtime.py`、`probe_survey.py`，去掉 runner/probe 循环） | 第 1 部分 `ebd627b9`、`8066b3b6`、审查记下项 `13b2eab9`（第一百一十二任）；第 2–4 部分未开始 | `pin9.py`：参数树（17 个子命令的帮助原文、默认值）、162 个 `main()` 用例的拒绝类别和控制器调用顺序（假 maa 包、假锁、假时钟）旧新相同；`test_android_probe`/`test_android_replay` 假控制器调用轨迹逐字节相同；全部测试文件 id 相同；新 `test_android_tool_runtime.py` 3 条 |
 | 10 | 走路规划 `walk_model.py`、`walk_plan.py` | 未开始 | 完整模拟走路（卡住、弱偏航、缩短的期限、边缘跳） |
 
 审查建议做完第 5 阶段停下来评估一次可维护性。维护者 12-12 定了：第 5 阶段之后在干净的底子上重做走路的感知（快帧上的连续定位、起跳前的对准）；所以 4、5 阶段把感知和地图几何放进单向依赖、没有走路状态的模块。
@@ -51,6 +53,23 @@
 - 留在 teleport：`TARGET_ZONE`、`DRAG_MS`、`DRAG_HOLD_MS`、`DRAG_GAIN`、`DRAG_SETTLE_S`、`MAX_DRAGS`、`POSE_TOLERANCE`（流程和发送用的）、`_resource`、柱子的 `pillar_expected`/`pillar_window`（不在审查范围）、整个 `Teleport`（`send`、`located`、`view_of`、`center` 和它决定拖动的闭包）。
 - 补丁：`EDGE_COVER`、`LOCATE_MIN` 只有搬走的代码读，测试改打 `android.map_geometry.*`；`test_android_tree` 打的 `android.teleport.blank_at`/`in_zone` 拦的是 `crystal_tree` 函数内从 teleport 的导入（那几条测试用假地图，不经过 `plan_drag`），照旧打 teleport。
 
+## 第 9 阶段：探针拆分（第一百一十二任起）
+
+`scripts/android/probe.py` 是开发工具，产品不依赖它，但它的命令行是契约：每个子命令、选项、默认值、帮助文字、拒绝（消息和退出码）以及对控制器的调用顺序都不能变。
+
+**同一性工具**（`android-speed` 工作树 `.build/refactor/l112/tools/`，不在仓库里）：
+- `pin9.py 检出 输出`（`python -I -B`）：在 `sys.modules` 里放假的 `maa` 包（`AdbController` 记录每次调用、`Tasker` 的静态设置）、假 `runner`（设备锁永远是假的，`lock: busy` 时抛 `RunnerError`）、假时钟（`time.monotonic/perf_counter/time/sleep`），`subprocess` 一律拒绝（绝不调真 adb）；不打 probe 内部的任何补丁，所以搬到哪个模块都照样拦得到。(a) 整棵参数树：主解析器和 17 个子命令的 `--help` 原文、每个 action 的默认值/类型/choices/required/help、互斥组、`func` 名；(b)(c) 162 个 `main()` 用例连同控制器调用顺序：info/capture/tap/swipe/key/text/shell/steps/gesture 真跑到假控制器；拒绝类别：连接失败、首帧失败、分辨率（0×0、竖屏、4:3）、焦点不在游戏、shell 读不到、`--purpose` 空/8 位数字、时长越界（hold、after-ms、swipe duration、步骤 wait）、步骤文件（不是列表、一步两个动作、抬没按下的触点、未知步骤）、触摸标记；三个守卫命令每个动作的 `--raw`、`--after-ms` 越界、锁被占、adb 触摸读数读不到，以及 `--title/--text/--node/--roi/--point/--jihua-*` 的参数拒绝。比对时 `--log` 默认值里的检出路径要抹掉（同一个检出不用抹），输入日志的 `time` 已抹。
+- `tracetests.py 检出 测试名 输出`：把测试模块里 `Fake*`、`*Controller`、`*Recognizer` 类的每个方法包一层，按测试 id 记下收到的每次调用；`test_android_probe`（124 条）、`test_android_replay`（52 条）。
+- `verbatim.py 旧文件 新文件…`：旧文件每个顶层节点（带缩进的源码原文）恰好出现在某个新文件里，列出新增的节点（胶水）。`freenames.py 文件`：模块里读了却没定义的名字。
+- 离线跑不了、只靠 (a) + 逐字搬 + 现有测试的：守卫命令过了 adb 读数之后的帧判断（`GuardedTapTests` 用假帧覆盖）、`bgcheck`（读真窗口列表）、`reco`/`screen`/`fix`/`reco-all`（要真 MaaFW 识别；`test_android_replay` 用替身 maa 模块覆盖 Recognizer 本身）。
+
+**第 1 部分（已推）**：先一个非逐字提交 `ebd627b9`（probe.py 顶部把自己的目录放进 `sys.path`，`python -I` 下脚本目录不在 `sys.path`；守卫写法同 `_replay_module`；单看这个提交 probe.py 3,737 行超基线 3 行，同第 5 阶段第一个提交的情形），再搬移 `8066b3b6`：常量 `ROOT…SCREENCAP_METHODS`、`ProbeError`/`DeadlineExpired`/`JudgeFailed`、`native_log_off`、`focused_package`、`MAX_DURATION_MS`/`DIAGNOSTICS`/`INPUT_STEP`、`check_duration`、`Device`（21 个名字）逐字进 `scripts/android/tool_runtime.py`（301 行，只导入 re/sys/time/pathlib），probe 再导出同一批对象。`runner.py` 改 `from tool_runtime import native_log_off`：runner→probe 这条边没了，runner/probe 环消失，只剩 probe→runner 单向（`_runner_module`/`device_lock`）。`InputLog`、`connect` 留在 probe：`InputLog` 读 probe 的 `dt`，`GuardedTapTests` 用 `patch.object(probe, "dt", FROZEN_DT)` 冻结它（真时间的毫秒可能含测试查的 "100"），搬走就得在 `test_android_probe.py` 加补丁，而这个文件（2,636 行）和 `GuardedTapTests`（1,901 行）都在基线里，一行也不能加。新测试文件 `test_android_tool_runtime.py`（3 条：21 个名字经 probe 是同一对象；runner 不导入 probe、tool_runtime 不导入 probe/runner/replay——改回旧导入时失败；`python -X utf8 -I probe.py --help` 子进程退出 0——去掉 sys.path 那步时失败）。同一性：pin9 旧新相同（只差检出路径）、两份测试轨迹逐字节相同、全部测试文件 id 和结果相同。大小基线 `probe.py` 3,734 → 3,453；导入基线不变（`check_imports` 只看 `agent/android/`）。
+
+**剩下的部分**（行号是 `6fea0b1c` 上的旧行号；现在的行号 = 旧行号 − 281，前 90 行内不变）：
+2. `tool_recognizer.py`（约 440 行）：`Recognizer`（435–598）、`judged`、`_find_error`、`_jsonable`、`_score`、`full_roi_override`、`_short`、`agent_recognitions`、`read_frame`、`frame_controller`、`NATIVE_DESTROYED`、`destroy_native`、`recognition_nodes`（到 871；`_replay_module` 是 probe 自己的钩子，留下）。放不进 tool_runtime（合起来超 700 行）。要让 replay/probe 环消失，`replay.py` 得改从新模块导入（它读 `probe.ProbeError/Recognizer/frame_controller/destroy_native/read_frame`，`class ReplayLimit(probe.ProbeError)`；`replay_compare`、`fresh_check` 也读 probe 的名字）。**补丁要改目标**：`test_android_replay.py` 81–84、186（`agent_recognitions`，拦的是 Recognizer 里的调用）、484、552、605、656、740、769；`test_android_move.py` 1009–1011；`test_android_check_tools.py` 434 是 `patch.object(probe.Recognizer, "_build")`（打在类上，再导出同一个类就照常）。`check_cpu_inference.py` 的 `DEVICE_TOOLS`、`CONSTRUCTORS = {"Recognizer": ("probe",)…}` 和第 64 行的模块表都写死了 probe：要加新模块，并加一条测试证明 `tool_recognizer.Recognizer(c)` 不带 `cpu=True` 会被抓到（检查器不能因为搬家变瞎）。`test_android_probe` 里 `patch.object(probe, "Recognizer"/"frame_controller")` 拦的是 probe 自己命令里的调用，留在 probe 的调用方不用改。
+3. 守卫词表和各页/层检查（旧 1284–2522，约 1,240 行，要分两个 ≤700 行的文件）：建议 `probe_survey.py` = 词表常量 1284–1545 + `TapRefused`…`back_check`（1548–1885），`probe_layers.py` = 1890–2522（`survey_recognize`…`reward_blank`）。被测试打补丁的：`PARADISE_ICON/PLACE/READ`（`paradise_label` 读，在第 4 部分）、`foreign_layer`（调用方是 `LayerTap`/`guarded_attempt`）、`CONFIRM_DEADLINE_S`、`RELEASE_PAUSE_S`、`TOUCH_MARKER`：调用方留在 probe 就照旧拦得到，调用方跟着搬就得改目标（改目标要在 `test_android_probe.py` 原地替换，不能加行）。`_android()` 有缓存，`GuardedTapTests.setUp` 经 `probe._android()` 拿模块打补丁。
+4. `probe_taps.py`（`HudTap`/`PageTap`/`LayerTap`、触摸读数和标记 2525–2714、`parse_roi`/`ocr_rects`/`paradise_label`…`find_label`）和 `probe_window.py`（`hud_state`、窗口列表、`background_sample`…`_sample_input`，956–1201）。`guarded_attempt`（146 行）、`build_parser`（159 行）留在 probe：搬进新文件就是新的基线条目，不许。目标：probe.py 只剩命令行接线、`cmd_*`、`guarded_attempt`。
+
 ## 第 5 阶段后的评估（第九十三任，12-12）
 
 - 行数（轨道起点 `a8f77714` → 现在）：`move.py` 4,646 → 4,026；`teleport.py` 2,000 → 1,706；`realm.py` 1,519 → 1,428；`dig.py` 1,423 → 1,407；`scripts/android/probe.py` 3,734 → 3,734（没动）；`agent/android/` 55 → 64 个模块、33,851 → 34,093 行（总量没少，是分开了）。
@@ -64,6 +83,10 @@
 ## 如果协调者说继续
 
 第 7 阶段、变异机制已做（第九十四任）。下一件：**`walk_diagnostics.py`**（第 6 阶段只做这一块）——`walk_probe.py` 152–175 行的 `DiagnosticIo`（25 行，依赖 `datetime`、`json`、`move.RuntimeIo`，函数内 `session.masked_frame`、`diagnostics.save_image`）逐字搬进新的 LIBRARY 模块；`walk_probe` 自己的 `ArmIo`/`FloatIo`/`CameraIo`/`run` 改从新模块导入；产品路径 `crystal_route.Run.walk`（约 562 行）、`crystal_tree`（约 374 行）、`crystal_walk._run`（约 133 行）改导入新模块（`chain_steer` 留在 walk_probe，只有开发用的 crystal_walk 用）；**测试补丁要改目标**：`test_android_crystal_choice.py` 约 862 行、`test_android_walk_limits.py` 的 `dev_walk` 都打 `android.walk_probe.DiagnosticIo`——搬完不改就拦不到 crystal_walk 的导入（改回旧目标时各自测试要失败，作为证明）；同一性：类节点 `ast.dump` 旧新相同、走路轨迹、全部 id；导入基线不增。之后可以开始重做感知；本线其余阶段（8、9、`crystal_dev`/`run_product`、拆核心环）都可以等。
+
+**第一百一十二任之后的下一件**：第 9 阶段第 2 部分（见「第 9 阶段」的「剩下的部分」，先用 `pin9.py`/`tracetests.py` 在旧树上录好），然后 3、4。之后两件独立的单元：
+- **第 8 阶段 `page_wait.wait_state()`**（只 daily、monthly）：这一任没碰。从第 9 阶段学到的：同一性最好在模块边界之外造假件（这里是 `sys.modules` 里的假 `maa`/`runner`），不打被搬代码内部的补丁，搬到哪里都拦得到；`patch.object(模块, 名字)` 只拦从这个模块全局读名字的调用方，调用方跟着搬就得改目标并证明改回旧目标会失败；基线里的测试文件一行不能加，改目标只能原地替换。
+- **拆核心环 `target → session`**（剩 14 个模块、49 条环边；数字见「第 5 阶段后的评估」）：这一任没碰；`tools/cycles.py` 可以先列出 target 从 session 读的名字。
 
 ## 没动的怪处（交给协调者，不在搬代码时修）
 
@@ -98,6 +121,8 @@
 27. `float_plan`/`longest_hold` 的 docstring 为了 move.py 行数不涨改写成两行（说的是新机制）；`route_resume.walk` 的 docstring 有一行超过 120 字符（以前就有一行 173 字符）。
 28. `test_android_walk_limits` 的模拟走路靠 `route_resume.walk` 的 `clock=` 参数用假时钟（crystal_walk 自己不传 clock，产品用 `time.monotonic`）；`DiagnosticIo.record` 写真实时间（逐字没动）。
 
+29. 第 9 阶段第 1 部分审查记下（0 条必须修）：`tool_runtime.Device.__init__` 的注解 `log: InputLog` 指向留在 probe 的 `InputLog`（`from __future__ import annotations` 下是字符串，构造不受影响；`typing.get_type_hints` 会 `NameError`，没有地方这样用）；`runner.py` 模块说明第 30 行仍写 `probe.native_log_off`，`probe._runner_module` 的说明仍说和 runner 共享模块；`_replay_module` 在 `test_android_probe` 的 importlib 加载方式（模块名 `android_probe` 没登记进 `sys.modules`）下直接调用会 `KeyError`（搬之前就这样）；`patch.object(probe, "focused_package"/"native_log_off")` 现在拦不到 `Device`/runner 里的调用（今天没有这样的补丁）。
+
 ## 检查（CI 里两个工作流都跑，在 UID 检查之后）
 
 - `scripts/android/check_budgets.py`：`agent/android/`、`scripts/android/`、`scripts/android_test_support/`、`scripts/test_android_*.py` 的大小预算（产品文件 700 行、测试文件 1200、函数 80、类 400；嵌套函数和方法各自算，`def` 行到最后一行，不算装饰器）。基线 `scripts/android/budgets_baseline.txt` 只能变小：新违规失败、变大失败、变小但没降基线失败、已经不违规但没删失败。
@@ -108,6 +133,8 @@
 - 12-12 的基线（第九十四任之后：大小 82 条，`test_android_move.py` 6,118 → 6,116；导入 132 条；`walk_limits` 归 LIBRARY。第九十三任之后）：大小 82 条（第 5 阶段 `teleport.py` 1,999 → 1,706；`move.py` 4,519 → 4,354（4a）→ 4,101（4b）；`gesture.py` 882 → 870），导入 133 条（第八十九任 156 → 134，叶子那步去掉 `cycle gesture __init__`；B2 后 132 条，去掉 `cycle move account`，`move.py` 4,101 → 4,026，`actions.py` 719 → 715；剩环上的边、`pages → shop`、`private exchange shop._overlaps`；第 5 阶段不变，`map_geometry` 归 LIBRARY）。
 
 ## 工具（不在仓库里）
+
+第一百一十二任：`android-speed` 工作树 `.build/refactor/l112/`：`tools/pin9.py`、`tools/tracetests.py`、`tools/verbatim.py`、`tools/freenames.py`（见「第 9 阶段」）、`tools/pmap.py 文件`（顶层节点行段 + 函数内导入，探针的地图在 `probe_map.txt`，旧行号）、`tools/users.py 根`（全仓谁用 probe 的哪个名字、哪种补丁，结果 `users.txt`）、`hjob.sh`（owner 写 lead 112）、`runall.sh 检出 输出目录`（逐个文件在锁下跑）、旧树录好的 `pin9.old1.txt`、`tt.*.old.txt`；`/tmp/l112-old` 是 `6fea0b1c` 的分离检出（链上 `.venv`、`maafw`）。
 
 `android-speed` 工作树 `.build/refactor/l94/`（第九十四任，含前几任的；`tools/pin7.py`（第 7 阶段定性：`PIN_ROOT=检出`，真 Walker + 模拟器经 crystal_walk.run）、`plant7.sh`（10 个植入故障）、`p2/`（`tables.py` 结构变异表、`old_tables.json` 旧原文表、`equiv2.py` 37 个突变 AST 比对、`compare.py` 两种形式跑目标测试）、`char7.sh`（旧新两边 `before.sh`）；`/tmp/l94-old` 是 38d9961f 的分离检出；`tools/goldenC.py`（第 5 阶段黄金，只经 `android.teleport`；`S4ROOT=检出`，比对时检出路径那一行不同）、`tools/cycles.py ROOT`（用检查自己的图列环、单边拆分、贪心拆边）、`tools/largest.py DIR…`、`plant5.sh`；`before.sh TREE TAG OUT` 在另一个检出（`git worktree add --detach /tmp/…`，链上 `maafw`、`.venv`）上做全套定性，改代码不碍事；`tools/goldenB2.py`）：`hjob.sh`（负载高于 9 先等，再拿 mkdir 锁；拿不到不跑；`owner` 里改成自己的编号）、`runset.sh LIST OUTDIR`（逐个文件在锁下跑 `-v`）、`checks.sh BASE`（工作流的七项静态检查）、`walktrace.sh TAG`、`trace_both.sh TAG`（走路、传送、far_bar 轨迹）、`tools/gtrace.py OUT`（手势测试的 ScriptedController 调用轨迹；比对时把 5 位以上的小数抹掉，那是主机单调时钟）、`tools/golden4.py OUT`（第 4 阶段黄金脚本，只经 `android.move`；`PYTHONHASHSEED=0`，比对时抹掉 ` at 0x…`）、`tools/mv.py SRC DEST NAME… --dry`（报告行段、需要的导入、要导回的名字；**zsh 不拆分变量，名字表用 `$(cat 文件)`**）、`tools/cut.py SRC DEST MVLOG`（按行段剪切，不重打字）、`tools/deps.py FILE LO HI`、`tools/ids.py LOG OUT`（测试 id 与结果）、`stageA/`、`stageB/`（两步的搬移脚本、证明脚本）、`oldlayout.sh`、`sentinel.sh`、`review-prompt*.md`、`review-*-r1.md`。
 
