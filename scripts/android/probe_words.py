@@ -1,7 +1,7 @@
 """The guarded taps' words and limits as pure data (refactor stage 9, moved verbatim from scripts/android/probe.py,
 which re-exports every name as the same object): what hudtap/pagetap/layertap may tap and on which pages, the guard
 words and patterns around each target, the places, tolerances, OCR regions and status names they use. Constants only:
-no function, no class, and no import but re. TOUCH_MARKER stays in probe.py (it is a path under the repository root)."""
+no function, no class, and no import but re. TOUCH_MARKER is in probe_taps.py (it is a path under the repository root)."""
 import re
 
 

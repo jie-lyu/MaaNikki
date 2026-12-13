@@ -1,10 +1,12 @@
 """The guarded taps' parts (refactor stage 9 part 4, moved verbatim from scripts/android/probe.py, which re-exports
-every name): the device's touch readings (through MaaFramework and through adb before connecting) and the lift
-confirmation after a tap, the touch marker's lifecycle (TOUCH_MARKER: reserved before a tap, removed only after a
-confirmed lift, refusing every later input command while it exists), SIGTERM as an interrupt deferred around a
-contact, and the three tap specifications hudtap, pagetap and layertap decide and confirm with (HudTap, PageTap,
-LayerTap, with the 乐园构想 label, the label search and the --roi parser). Sends nothing itself except the explicit UP
-and reads of settle_contact on the Device it is given; guarded_attempt, which sends the tap, stays in the probe.
+every name): the device's touch readings (through MaaFramework, and through an `adb shell` subprocess before
+connecting) and the lift confirmation after a tap, the touch marker's lifecycle (TOUCH_MARKER: reserved before a tap;
+removed after a confirmed lift, or by guarded_attempt when nothing was sent, or by --clear-touch-marker on a free
+reading; refusing every later input command while it exists), SIGTERM as an interrupt deferred during the recovery
+after a contact, and the three tap specifications hudtap, pagetap and layertap decide and confirm with (HudTap,
+PageTap, LayerTap, with the 乐园构想 label, the label search and the --roi parser). The tap itself is sent by
+guarded_attempt, which stays in the probe; settle_contact's recovery sends, on the Device it is given, only the
+release of held contacts (release_all) and one explicit UP, with touch readings between them.
 Imports probe_survey, probe_layers, probe_words, probe_geometry and tool_runtime of the probe's modules, never the
 probe (scripts/test_android_probe_split.py pins the direction)."""
 from __future__ import annotations

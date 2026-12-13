@@ -5,8 +5,8 @@ label and back, box close, materials, final) and the crown list's close.
 
 Where a new check belongs: a check of one page or feature goes here, its own layers included; what every page shares
 (reading a frame's rows, the layer and guard helpers, the UID corner) is in probe_layers.py. This module may import
-probe_layers, probe_words, probe_geometry and tool_runtime of the probe's modules, and nothing imports it but probe.py
-(scripts/test_android_probe_split.py pins the direction)."""
+probe_layers, probe_words, probe_geometry and tool_runtime of the probe's modules; only probe.py and probe_taps.py
+import it (scripts/test_android_probe_split.py pins the direction)."""
 from __future__ import annotations
 
 from tool_runtime import ROOT, ProbeError
