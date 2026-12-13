@@ -20,6 +20,18 @@ ARRIVAL_U = 1.8  # the default arrival radius for a single point (the route poin
 # 15.4 u (walk_track.STRETCH_MAX_U 16); 4.4 u from the stop point to its start. Point 37 lies on it.
 STRETCHES = {"xinghai_crystal_2": (((859.1, 964.8), (863.0, 962.81), 38, (37,)),)}
 
+# Candidate zones (risk 1007; walk_track.Tracker.candidate_zone, walk_zone): pieces of a route where the minimap reads
+# one smooth track of ridge candidates, judged there as trusted readings are (and smooth besides). Per route: (the
+# first and last route point index the zone lies between, its polyline in map x, y). Route 2 (lead 97's per-frame
+# fixes, perception lead 104): (a) the stop point -> the stretch's start, n = 5: one track, -0.94 .. +0.24 u beside
+# 36 -> 37, steps 1.10-1.39 u, candidates from x 860.8-862.8 (one run trusted throughout); (b) 38 -> 41, n = 2 (the
+# others end before 38): one smooth candidate track from 38 on (x 876.4-876.6), no trusted reading before 41, -1.27 ..
+# +0.71 u beside the line, steps <= 2.10 u, one single-update spike (6.1 u) by 41; it ends one arrival radius (1.35 u)
+# past 41 along 40 -> 41, where the arrival look stands (the readings go on 0.8 u past it, n = 1).
+ZONES = {"xinghai_crystal_2": ((36, 37, ((859.1, 964.8), (863.0, 962.81))),
+                               (38, 41, ((876.6, 955.65), (889.3, 946.1), (899.5, 938.4), (904.1, 935.25),
+                                         (905.21, 934.49))))}
+
 # Floats whose miss is ground: hand-marked by the profile rule (the comment above move.FLOAT_GROUND_HOLD_S).
 GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
 # The least distance is per point (the orchestrator 14:2x): the larger of SHORT_GROUND_MIN_U and the end of the last
@@ -149,3 +161,8 @@ def stretches_for(route_id, first: int, last: int) -> tuple:
     (the crossing's goal; a walk's last point is never steered): ((stop, start, end point index, passed indices), ...)."""
     return tuple(entry for entry in STRETCHES.get(route_id, ())
                  if first < min(entry[3], default=entry[2]) and entry[2] + 1 < last)
+
+
+def zones_for(route_id, first: int, last: int) -> tuple:
+    """Route ``route_id``'s candidate zones between points of a walk ``first``..``last``: (polyline, ...)."""
+    return tuple(points for low, high, points in ZONES.get(route_id, ()) if first <= low and high <= last)

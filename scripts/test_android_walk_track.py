@@ -1072,18 +1072,21 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(once(), once())
 
     def test_the_module_is_pure(self):
-        """No android import, no clock, no randomness, no I/O: only the standard library's math, dataclasses,
-        collections and __future__."""
-        tree = ast.parse((ROOT / "agent" / "android" / "walk_track.py").read_text(encoding="utf-8"))
-        imported = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported |= {alias.name.split(".")[0] for alias in node.names}
-            elif isinstance(node, ast.ImportFrom):
-                imported.add((node.module or "").split(".")[0])
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                self.assertNotIn(node.func.id, {"open", "print", "input", "exec", "eval", "__import__"})
-        self.assertEqual(imported, {"__future__", "collections", "dataclasses", "math"})
+        """No clock, no randomness, no I/O: only the standard library's math, dataclasses, collections and __future__,
+        and of android only its own leaf android.walk_zone (risk 1007), itself importing only math, fractions and
+        __future__."""
+        for name, allowed in (("walk_track", {"__future__", "collections", "dataclasses", "math", "android.walk_zone"}),
+                              ("walk_zone", {"__future__", "fractions", "math"})):
+            tree = ast.parse((ROOT / "agent" / "android" / f"{name}.py").read_text(encoding="utf-8"))
+            imported = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    imported |= {alias.name for alias in node.names}
+                elif isinstance(node, ast.ImportFrom):
+                    imported.add(node.module or "")
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    self.assertNotIn(node.func.id, {"open", "print", "input", "exec", "eval", "__import__"})
+            self.assertEqual(imported, allowed, name)
 
 
 if __name__ == "__main__":

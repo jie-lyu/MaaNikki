@@ -22,7 +22,8 @@ Invariants (the tests check each over generated sequences; the code obeys them):
   I2  Only a new trusted fix that passes I1 is believed or resets the age; only ``anchor()`` moves A. A candidate (a
       reading the locator does not trust, e.g. on a ridge) must pass I1 too and lie within CANDIDATE_GATE_U of a
       trusted estimate; it refines the position inside the reach, never extends it, and at most CANDIDATE_RUN in
-      a row are taken.
+      a row are taken. In a declared candidate zone (``candidate_zone``, risk 1007) a candidate is judged as a trusted
+      reading is and must keep to one track besides (walk_zone's header restates I2 there); nowhere else.
   I3  Freshness is new information. A reading identical to the last believed fix is "repeated": it neither renews
       the age nor clears the rejection run (it still constrains: the next fix must be consistent with it as seen at
       its own time), whatever the locator's trust. The same reading for FROZEN_S of one continuously held push:
@@ -69,6 +70,8 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 import math
+
+from android.walk_zone import Zones, off_line
 
 # ---- motion bounds (map units u, seconds s); the evidence is route 2's hub, 12-11 22:17-22:33 (speed handover) ----
 RUN_MAX_U_S = 8.0  # full ring 6.5-7.2 u/s, partial ring (0.52-1.0) 5.3-6.7 u/s: the largest measured +10 %
@@ -248,22 +251,9 @@ class _Stretch:
         return points
 
     def off_line(self, here) -> bool:
-        """``here`` is not smooth after the run. The run's direction is the chord to its last position from the
-        latest one at least FIX_NOISE_U before it (a step under the noise never sets the direction): ``here`` more
-        than REANCHOR_SIDE_U beside that line, or (its own step at least FIX_NOISE_U) turning more than
-        REANCHOR_TURN_DEG from it."""
-        points = self.points()
-        if not points or here == points[-1]:
-            return False
-        x1, y1 = points[-1]
-        ref = next((p for p in reversed(points[:-1]) if _dist(p, (x1, y1)) >= FIX_NOISE_U), None)
-        if ref is None:
-            return False
-        dx, dy = x1 - ref[0], y1 - ref[1]
-        if abs((here[0] - ref[0]) * dy - (here[1] - ref[1]) * dx) / math.hypot(dx, dy) > REANCHOR_SIDE_U:
-            return True
-        return _dist((x1, y1), here) >= FIX_NOISE_U and _turn(_bearing(dx, dy),
-                                                               _bearing(here[0] - x1, here[1] - y1)) > REANCHOR_TURN_DEG
+        """``here`` is not smooth after the run (walk_zone.off_line: the chord from the latest position at least
+        FIX_NOISE_U before the run's last, REANCHOR_SIDE_U beside it, REANCHOR_TURN_DEG)."""
+        return off_line(self.points(), here, FIX_NOISE_U, REANCHOR_SIDE_U, REANCHOR_TURN_DEG)
 
     def room(self) -> float:
         return max(0.0, -self.beyond(self.origin))
@@ -307,6 +297,7 @@ class Tracker:
         self._yaw = None  # (t, yaw)
         self._rejected = []  # the current run of rejected fixes
         self._stretch = None  # the named stretch being crossed (_Stretch)
+        self._zones = Zones()  # declared candidate zones (walk_zone, risk 1007)
         self.state, self.why = NONE, ""
         self.counts = {"accepted": 0, "rejected": 0, "rejected_again": 0, "unread": 0, "candidates": 0,
                        "candidates_refused": 0, "repeated": 0, "duplicate": 0, "invalid": 0, "stretch": 0,
@@ -391,14 +382,19 @@ class Tracker:
         start, end = (float(start[0]), float(start[1])), (float(end[0]), float(end[1]))
         if not 0.0 < _dist(start, end) <= STRETCH_MAX_U:
             raise ValueError(f"a stretch of {_dist(start, end):.2f} u (at most {STRETCH_MAX_U})")
-        if self._stretch is not None or self.estimate(t).state not in (TRUSTED, COASTING):
-            raise ValueError("a stretch needs a tracking estimate and no other stretch open")
+        if self._stretch is not None or self.estimate(t).state not in (TRUSTED, COASTING) or self._zones.crosses(
+                start, end):
+            raise ValueError("a stretch needs a tracking estimate, no other stretch open and no candidate zone on it")
         speed = STRETCH_SPEED_U_S[self._push[0]] if self._push is not None else 0.0
         stretch = _Stretch(t, start, end, self.estimate(t).position, speed)
         if stretch.room() <= 0.0:
             raise ValueError("the estimate is already at or past the stretch's end")
         self._clock(t)
         self._stretch = stretch
+
+    def candidate_zone(self, points):
+        """Declares a candidate zone along ``points`` (walk_zone: its I2, its refusals, ValueError)."""
+        self._zones.declare(points, None if self._stretch is None else (self._stretch.start, self._stretch.end))
 
     # ---- the reach ----
     def _d(self, t: float) -> float:
@@ -475,12 +471,13 @@ class Tracker:
         if here in self._rejected:  # I3: not new information, whatever the time since (risk 1003)
             self.counts["rejected_again"] += 1
             return "rejected_again"
-        if not obs.trusted:
+        zoned = not obs.trusted and self._zones.covers(here)  # judged as trusted, on one track (walk_zone's I2)
+        if not obs.trusted and not zoned:
             return self._candidate(obs.t, here)
         if obs.t == last[0]:
             self.counts["duplicate"] += 1
             return "duplicate"
-        if self._consistent(here, obs.t):
+        if self._consistent(here, obs.t) and not (zoned and self._zones.off_track(self._fixes, here, obs.t)):
             self._believe(obs.t, here)
             self.counts["accepted"] += 1
             return "accepted"
@@ -613,6 +610,10 @@ class Tracker:
         else:
             ahead, vx, vy = 0.0, 0.0, 0.0
         return (x + vx * ahead, y + vy * ahead), (vx, vy)
+
+    def zoned(self, p) -> bool:
+        """``p`` lies in a declared candidate zone (walk_zone)."""
+        return self._zones.covers(p)
 
     @property
     def stretching(self) -> bool:

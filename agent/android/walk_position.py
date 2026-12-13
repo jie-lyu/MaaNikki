@@ -20,6 +20,7 @@ from android.walk_model import (MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLAC
                                 _distance, expected_distance, plausible_distance, ridge_gate)
 from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_LAG_S, FIX_NOISE_U, FLOAT, LOST, REANCHOR_RUN_S, RUN,
                                 TRUSTED, WALK, Observation, Tracker)
+from android.walk_zone import Zone
 
 KINDS = (RUN, WALK, FLOAT)  # a push's speed class (walk_track)
 TRUSTED_READING, CANDIDATE_READING, NO_READING = "trusted", "candidate", "none"  # a reading's reliability (observe)
@@ -233,12 +234,18 @@ class TrackedPosition(LookPosition):
     went out (move.DecisionExpired): the motion is dropped. A gesture without motion (a bell) ends any held push at its
     lift. ``plausible`` (what the walker may act on): the very last reading, while the tracker is not LOST, believed as
     a new fix ("accepted", "reanchored"), or a trusted repeat of the believed fix that the estimate still stands on; a
-    candidate the tracker took only refines its estimate and is never acted on (review round 1)."""
+    candidate the tracker took only refines its estimate and is never acted on (review round 1). ``zones``: the route's
+    candidate zones (walk_routes.ZONES), declared on the tracker (walk_zone: there its candidates are judged as trusted
+    readings, their repeats too); one a crossing's stretch line runs through is refused (ValueError)."""
 
-    def __init__(self, crossings=()):
+    def __init__(self, crossings=(), zones=()):
         super().__init__()
         self.tracker = Tracker()
         self.crossings = tuple(Crossing(*map(_point, entry)) for entry in crossings)
+        for points in zones:
+            if any(Zone(points).crosses(crossing.start, crossing.end) for crossing in self.crossings):
+                raise ValueError("a candidate zone may not overlap a crossing's stretch")
+            self.tracker.candidate_zone(points)
         self.granted = None  # (start, goal, Crossing, bound) of the push hold_for granted, until its judge takes it
         self.now = None  # the latest time told (a begin's, a tick's, a lift's, an anchor's or a reading's)
         self.verdict = (None, None, False)  # (fix, the tracker's verdict, the reading trusted) of the last reading
@@ -358,7 +365,8 @@ class TrackedPosition(LookPosition):
             return False
         if verdict in BELIEVED:
             return True
-        return verdict == "repeated" and trusted and _distance(estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U
+        return verdict == "repeated" and (trusted or self.tracker.zoned((fix.x, fix.y))) \
+            and _distance(estimate.position, (fix.x, fix.y)) <= FIX_NOISE_U
 
     def hold_for(self, start, goal, ordinary):
         """A crossing's computed bound when the push from ``start`` toward ``goal`` is one (its goal; ``start`` within

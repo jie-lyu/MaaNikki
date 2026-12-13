@@ -1,0 +1,325 @@
+"""Candidate zones (agent/android/walk_zone.py, walk_track.Tracker.candidate_zone, risk 1007): the zone's geometry and
+its refusals, the tracker's rule inside a zone (a candidate judged as a trusted reading, smooth besides), nothing
+changed outside, route 2's recorded patterns as literal synthetic data, the two-track pattern pinned as a known bound.
+Synthetic tracks on fake time only. python/python.exe -B scripts/test_android_walk_zone.py. No device, no frames."""
+from __future__ import annotations
+
+import copy
+import math
+from pathlib import Path
+import random
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from android import walk_routes, walk_track as wt  # noqa: E402
+from android.walk_position import CANDIDATE_READING, TRUSTED_READING, TrackedPosition  # noqa: E402
+from android.walk_track import Observation, Tracker  # noqa: E402
+from android.walk_zone import ZONE_HALF_WIDTH_U, ZONE_SPREAD_U, Zone, Zones, off_line  # noqa: E402
+from android.minimap import Fix  # noqa: E402
+from android_test_support.track import TICK_S  # noqa: E402
+
+UPDATE_S = 0.2  # the minimap's ~5 Hz (lead 97)
+ROUTE = walk_routes.ZONES["xinghai_crystal_2"]
+(STOP, START, END_I, _), = walk_routes.STRETCHES["xinghai_crystal_2"]
+P38, P39, P40, P41 = (876.6, 955.65), (889.3, 946.1), (899.5, 938.4), (904.1, 935.25)
+
+
+def wobble(i: int) -> float:
+    """Deterministic sideways noise within +-0.3 u."""
+    return 0.3 * math.sin(i * 1.7)
+
+
+def along(points, d):
+    """The position ``d`` u along the polyline ``points`` (on past its end along the last piece) and the piece's unit
+    vector."""
+    for i, (a, b) in enumerate(zip(points, points[1:])):
+        length = math.dist(a, b)
+        u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+        if d <= length or i == len(points) - 2:
+            return (a[0] + u[0] * max(d, 0.0), a[1] + u[1] * max(d, 0.0)), u
+        d -= length
+
+
+def walk(tracker, points, t0, seconds, speed=6.5, trusted=False, side=None, start_d=0.0, ahead=None):
+    """Run along ``points`` from ``start_d`` for ``seconds``: a reading every tick, new every UPDATE_S (the character's
+    position at the update, ``side(t)`` u to its left besides the wobble, ``ahead(t)`` u on), repeated between. Returns
+    [(t, verdict, reading, true position)], the end time."""
+    out, t, shown, update = [], t0, None, None
+    tracker.push(t0, wt.RUN)
+    while t + TICK_S <= t0 + seconds + 1e-9:
+        t += TICK_S
+        k = math.floor((t - t0) / UPDATE_S + 1e-9)
+        true, u = along(points, start_d + speed * (t - t0))
+        if k != update:
+            update = k
+            if ahead and ahead(t):
+                true_shown, u = along(points, start_d + speed * (t - t0) + ahead(t))
+                shown = (round(true_shown[0], 2), round(true_shown[1], 2))
+                out.append((t, tracker.observe(Observation(t, shown, trusted, 0.95, None)), shown, true))
+                continue
+            offset = wobble(k) + (side(t) if side else 0.0)
+            shown = (round(true[0] - u[1] * offset, 2), round(true[1] + u[0] * offset, 2))
+        out.append((t, tracker.observe(Observation(t, shown, trusted, 0.95, None)), shown, true))
+    return out, t
+
+
+def anchored(at, t=0.0, zones=()):
+    tracker = Tracker()
+    for points in zones:
+        tracker.candidate_zone(points)
+    tracker.anchor(t, at)
+    return tracker
+
+
+class GeometryTests(unittest.TestCase):
+    zone = Zone(((0.0, 0.0), (10.0, 0.0), (10.0, 10.0)))
+
+    def test_the_band_ends_exactly_at_the_declared_ends(self):
+        for p, inside in (((0.0, 0.0), True), ((-0.01, 0.0), False), ((5.0, ZONE_HALF_WIDTH_U), True),
+                          ((5.0, -ZONE_HALF_WIDTH_U - 0.01), False), ((10.0, 10.0), True), ((10.0, 10.01), False),
+                          ((11.5, 5.0), True), ((12.01, 5.0), False), ((5.0, 1.99), True)):
+            self.assertEqual(self.zone.covers(p), inside, p)
+
+    def test_a_line_crosses_only_over_a_length(self):
+        for start, end, crosses in (
+                ((-5.0, 0.0), (0.0, 0.0), False),  # ends exactly where the zone begins
+                ((10.0, 10.0), (10.0, 20.0), False),  # begins exactly where it ends
+                ((-5.0, 0.0), (0.5, 0.0), True), ((5.0, -5.0), (5.0, 5.0), True),  # into it; through it
+                ((0.0, -5.0), (0.0, -ZONE_HALF_WIDTH_U), False),  # touches the band's corner only
+                ((-3.0, 1.0), (3.0, 1.0), True), ((20.0, 0.0), (30.0, 0.0), False),
+                ((5.0, 3.0), (5.0, 9.0), False),  # the inner wedge of the bend is outside both pieces' bands
+                ((-1.0, 1.0), (1.0, 3.0), True),  # touches the band at one point in its middle (review round 1)
+                ((-1.0, 0.0), (5e-10, 0.0), False), ((-1.0, 0.0), (2e-6, 0.0), True)):  # END_U at its own end
+            self.assertEqual(self.zone.crosses(start, end), crosses, (start, end))
+
+    def test_the_ends_are_exact_in_floating_point(self):  # review round 1
+        self.assertTrue(Zone(((0.0, 0.0), (3.0, 2.0))).covers((3.0, 2.0)))
+        self.assertFalse(Zone(((0.0, 0.0), (3.0, 4.0))).covers((3.0000000000000004, 4.0)))
+
+    def test_route_2_zones_touch_the_stretch_at_its_ends_only(self):
+        for _, _, points in ROUTE:
+            self.assertFalse(Zone(points).crosses(START, P38))
+        self.assertEqual(ROUTE[0][2][-1], START)
+        self.assertEqual(ROUTE[1][2][0], P38)
+        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 35, 41), tuple(p for _, _, p in ROUTE))
+        self.assertEqual(walk_routes.zones_for("xinghai_crystal_2", 35, 40), (ROUTE[0][2],))
+        self.assertEqual(walk_routes.zones_for("xinghai_crystal_1", 0, 49), ())
+
+    def test_declarations_are_refused(self):
+        for points in ((), ((1.0, 1.0),), ((1.0, 1.0), (1.0, 1.0)), ((0.0, 0.0), (math.nan, 1.0)),
+                       ((0.0, 0.0), (math.inf, 1.0))):
+            with self.assertRaises(ValueError):
+                Zone(points)
+        tracker = anchored((0.0, 0.0), zones=[((5.0, 0.0), (10.0, 0.0))])
+        before = (tracker.estimate(0.0), tracker.stretching, dict(tracker.counts), len(tracker._zones.zones))
+        with self.assertRaises(ValueError):  # a stretch over a declared zone
+            tracker.stretch(0.0, (0.0, 0.0), (8.0, 0.0))
+        self.assertEqual((tracker.estimate(0.0), tracker.stretching, dict(tracker.counts), len(tracker._zones.zones)),
+                         before)
+        tracker.stretch(0.0, (0.0, 0.0), (5.0, 0.0))  # ending exactly where the zone begins
+        with self.assertRaises(ValueError):  # a zone over the open stretch
+            tracker.candidate_zone(((2.0, 0.0), (4.0, 0.0)))
+        tracker.candidate_zone(((5.0, 0.0), (9.0, 3.0)))  # beginning at its end
+        with self.assertRaises(ValueError):  # at its end, but its band's starting edge runs along the stretch
+            tracker.candidate_zone(((5.0, 0.0), (5.0, 9.0)))
+        with self.assertRaises(ValueError):  # a crossing's stretch line through a zone
+            TrackedPosition([(STOP, START, P38, P39)], [((860.0, 964.0), (870.0, 960.0))])
+        TrackedPosition([(STOP, START, P38, P39)], walk_routes.zones_for("xinghai_crystal_2", 35, 41))
+
+    def test_off_line_is_the_stretchs_test(self):
+        pts = [(0.0, 0.0), (1.3, 0.0)]
+        self.assertFalse(off_line(pts, (2.6, 1.4), 1.2, 1.5, 60.0))
+        self.assertTrue(off_line(pts, (2.6, 1.6), 1.2, 1.5, 60.0))
+        self.assertTrue(off_line(pts, (0.0, 0.0), 1.2, 1.5, 60.0))  # a reversal turns 180 deg
+        self.assertFalse(off_line([(0.0, 0.0)], (0.0, 5.0), 1.2, 1.5, 60.0))  # no direction yet
+
+    def test_one_track_is_the_spread_of_offsets_in_the_window(self):
+        zones = Zones()
+        zones.declare(((0.0, 0.0), (40.0, 0.0)))
+        fixes = [(0.0, 0.0, -1.0), (0.5, 3.0, -0.6), (1.4, 9.0, 0.2)]
+        self.assertFalse(zones.off_track(fixes, (10.0, 0.2 - ZONE_SPREAD_U), 1.6))  # with the last fix only
+        self.assertTrue(zones.off_track(fixes, (10.0, 0.2 - ZONE_SPREAD_U - 0.01), 1.6))
+        self.assertTrue(zones.off_track(fixes, (10.0, 1.0), 1.45))  # the 0.5 s fix in the window: -0.6 .. 1.0
+        self.assertFalse(zones.off_track(fixes, (10.0, 1.0), 1.55))  # out of it: 0.2 .. 1.0
+
+
+class RuleTests(unittest.TestCase):
+    LINE = ((0.0, 0.0), (40.0, 0.0))
+
+    def test_in_a_zone_a_candidate_is_believed_and_keeps_the_estimate_fresh(self):
+        tracker = anchored((0.0, 0.0), zones=[self.LINE])
+        out, t = walk(tracker, self.LINE, 0.0, 3.0)
+        self.assertEqual({v for _, v, _, _ in out}, {"accepted", "repeated"})
+        est = tracker.estimate(t)
+        self.assertEqual(est.state, wt.TRUSTED)
+        self.assertLess(math.dist(est.position, out[-1][3]), 1.6)
+        plain = anchored((0.0, 0.0))  # no zone: candidates only refine, the estimate goes stale
+        out, t = walk(plain, self.LINE, 0.0, 3.0)
+        self.assertNotIn("accepted", {v for _, v, _, _ in out})
+        self.assertNotEqual(plain.estimate(t).state, wt.TRUSTED)
+
+    def test_outside_the_zone_nothing_changes(self):
+        rng = random.Random(5)
+        for case in range(60):
+            zones = [((rng.uniform(50, 60), rng.uniform(-5, 5)), (rng.uniform(70, 80), rng.uniform(-5, 5)))]
+            a, b = anchored((0.0, 0.0), zones=zones), anchored((0.0, 0.0))
+            trusted = [rng.random() < 0.5 for _ in range(40)]
+            for i, ok in enumerate(trusted):  # everything stays before x 45: outside the zone
+                t, p = 0.1 * (i + 1), (min(44.0, 0.6 * i + rng.uniform(-1, 1)), rng.uniform(-3, 3))
+                if i % 9 == 0:
+                    a.push(t, wt.RUN), b.push(t, wt.RUN)
+                self.assertEqual(a.observe(Observation(t, p, ok, 0.9, None)),
+                                 b.observe(Observation(t, p, ok, 0.9, None)), (case, i))
+                self.assertEqual(a.estimate(t), b.estimate(t))
+            self.assertEqual(a.counts, b.counts)
+
+    def test_no_acceptance_outside_the_bounds_nor_against_I1(self):
+        rng = random.Random(11)
+        line = ((0.0, 0.0), (20.0, 0.0))
+        for case in range(80):
+            tracker, t = anchored((0.0, 0.0), zones=[line]), 0.0
+            tracker.push(0.0, wt.RUN)
+            x = 0.0
+            for i in range(60):
+                t += TICK_S * rng.choice((1, 1, 3, 8))
+                x += rng.uniform(-0.5, 2.0)
+                p = (x + rng.uniform(-6, 6) * (rng.random() < 0.2), rng.uniform(-3.5, 3.5))
+                before = copy.deepcopy(tracker)
+                verdict = tracker.observe(Observation(t, p, False, 0.95, None))
+                if verdict == "accepted":
+                    self.assertTrue(Zone(line).covers(p), (case, i, p))
+                    self.assertTrue(before._consistent(p, t), (case, i, p))
+                    self.assertFalse(before._zones.off_track(before._fixes, p, t), (case, i, p))
+                if tracker.estimate(t).state == wt.LOST:
+                    break
+
+    def test_a_caller_cannot_raise_a_readings_trust(self):
+        pos = TrackedPosition()
+        pos.anchor((0.0, 0.0), 0.0)
+        fix = Fix(1.0, 0.0, 0.95, None, 0.0, False, "outside_camera_cone")
+        self.assertIn(pos.observe(None, fix, 0.2, kind=TRUSTED_READING), ("candidate", "refused"))
+        self.assertFalse(pos.plausible(fix, (0.0, 0.0), 0.0, None))
+        zoned = TrackedPosition(zones=[self.LINE])
+        zoned.anchor((0.0, 0.0), 0.0)
+        self.assertEqual(zoned.observe(None, fix, 0.2, kind=CANDIDATE_READING), "accepted")
+        self.assertTrue(zoned.plausible(fix, (0.0, 0.0), 0.0, None))
+        self.assertEqual(zoned.observe(None, fix, 0.4), "repeated")  # a standing look: the zone's repeat counts
+        self.assertTrue(zoned.plausible(fix, (0.0, 0.0), 0.0, None))
+        self.assertFalse(hasattr(Observation(0.0, None), "zone"))
+
+    def test_the_stretch_reanchors_on_zone_candidates_as_on_trusted_readings(self):
+        verdicts = {}
+        for trusted in (True, False):
+            tracker = anchored(START, zones=[ROUTE[1][2]])
+            tracker.push(0.0, wt.RUN)
+            tracker.stretch(0.0, START, P38)
+            out, _ = walk(tracker, (START, P38, P39), 0.0, 4.5, trusted=trusted, side=lambda t: 0.0)
+            verdicts[trusted] = [v for _, v, _, _ in out]
+            self.assertIn("reanchored", verdicts[trusted])
+        self.assertEqual(verdicts[True].index("reanchored"), verdicts[False].index("reanchored"))
+
+
+class RecordedPatternTests(unittest.TestCase):
+    """Route 2 as read on 12-11 (perception lead 104's evidence step), map coordinates and timings only."""
+
+    def test_short_zone_the_estimate_is_trusted_at_the_stretchs_start(self):
+        tracker = anchored(STOP, zones=[ROUTE[0][2]])
+        out, t = walk(tracker, (STOP, START, P38), 0.0, 0.65, start_d=0.0)
+        self.assertTrue(all(v in ("accepted", "repeated") for _, v, _, _ in out), out)
+        self.assertEqual(tracker.estimate(t).state, wt.TRUSTED)
+        tracker.stretch(t, START, P38)  # the naming rule unchanged: a TRUSTED estimate
+        self.assertTrue(tracker.stretching)
+
+    def test_long_zone_to_41_with_single_update_spikes(self):
+        points = ROUTE[1][2]
+        tracker = anchored(P38, zones=[points])
+        spikes = (2.1, 4.7)  # s: ~14 u along (the spike lands in the zone), ~2 u before 41 (it lands past the end)
+        hit = lambda t: any(a <= t < a + UPDATE_S for a in spikes)  # noqa: E731
+        out, t = walk(tracker, points, 0.0, 5.0, ahead=lambda t: 6.1 if hit(t) else 0.0)
+        spiked = [v for tt, v, _, _ in out if hit(tt)]
+        self.assertTrue(spiked and set(spiked) <= {"rejected", "rejected_again", "refused", "repeated"}, spiked)
+        self.assertIn("rejected", spiked)
+        self.assertIn("refused", spiked)
+        after = [v for tt, v, _, _ in out if spikes[0] + UPDATE_S + 1e-6 <= tt < spikes[1]]
+        self.assertIn("accepted", after)
+        self.assertNotEqual(tracker.estimate(t).state, wt.LOST)
+        tracker.lifted(t)
+        last = out[-1][2]  # the arrival look: the same reading, standing
+        self.assertEqual(tracker.observe(Observation(t + 0.6, last, False, 0.95, None)), "repeated")
+        self.assertLess(math.dist(tracker.estimate(t + 0.6).position, P41), 1.35 + 1.2)
+
+
+class TwoTrackKnownBoundTests(unittest.TestCase):
+    """Pinned (risk 1007's known bound): two parallel tracks 2.3-4.2 u apart inside a zone, both inside its band where
+    they can be (the right one at -gap/2 beside the line, the wrong one at +gap/2), end in refusals or lost: a reading
+    on the wrong track is never believed -- with history, just after an anchor, just after a stretch's re-anchor."""
+    LINE = ((0.0, 0.0), (60.0, 0.0))
+
+    def flips(self, seed):
+        rng = random.Random(seed)
+        gap, runs, t, far = rng.uniform(2.3, 4.2), [], 0.0, rng.random() < 0.5
+        while t < 8.0:
+            length = rng.uniform(0.2, 2.0)
+            runs.append((t, t + length, far))
+            t, far = t + length, not far
+        return gap, lambda now: next((gap if f else 0.0) for a, b, f in runs if a <= now < b)
+
+    def readings(self, tracker, gap, side, t0, start_x, seconds=4.0):
+        """5 Hz readings at 6.5 u/s along y = -gap/2 (+ side(t)), each read at three 13 Hz ticks; wrong ones counted."""
+        wrong_accepted, t = [], t0
+        for k in range(int(seconds / UPDATE_S)):
+            x = start_x + 6.5 * UPDATE_S * (k + 1)
+            far = side(t - t0)
+            shown = (round(x, 2), round(-gap / 2 + far + wobble(k) / 3, 2))
+            for tick in range(3):
+                t = t0 + UPDATE_S * (k + 1) + tick * TICK_S
+                verdict = tracker.observe(Observation(t, shown, False, 0.95, None))
+                if far and verdict in ("accepted", "reanchored"):
+                    wrong_accepted.append((round(t, 2), shown))
+        return wrong_accepted, t
+
+    def test_with_history_just_after_an_anchor_and_after_a_reanchor(self):
+        for seed in range(60):
+            gap, side = self.flips(seed)
+            for entry in ("history", "anchor", "reanchor"):
+                tracker = Tracker()
+                tracker.candidate_zone(self.LINE)
+                tracker.anchor(0.0, (-1.3 if entry == "reanchor" else 0.0, -gap / 2))
+                tracker.push(0.0, wt.RUN)
+                t0, x0 = 0.0, 0.0
+                if entry == "history":
+                    _, t0 = self.readings(tracker, gap, lambda t: 0.0, 0.0, 0.0, seconds=1.0)
+                    x0 = 6.5
+                elif entry == "reanchor":  # a stretch ending where the zone begins, re-anchored on the right track
+                    tracker.stretch(0.0, (-1.3, -gap / 2), (0.0, -gap / 2))
+                    _, t0 = self.readings(tracker, gap, lambda t: 0.0, 0.0, -1.3, seconds=2.0)
+                    self.assertFalse(tracker.stretching, seed)
+                    x0 = 11.7
+                wrong, t = self.readings(tracker, gap, side, t0, x0)
+                self.assertEqual(wrong, [], (seed, entry, round(gap, 2)))
+
+    def test_the_review_sequences_are_refused(self):  # review round 1's counterexamples, literally
+        tracker = Tracker()
+        tracker.candidate_zone(((0.0, 0.0), (40.0, 0.0)))
+        tracker.anchor(0.0, (0.0, -1.15))
+        tracker.push(0.0, wt.RUN)
+        lateral = (-1.45, -0.85, 0.85, 1.45, 0.85, -0.85)
+        verdicts = [tracker.observe(Observation(0.2 * (k + 1), (1.3 * (k + 1), lateral[k % 6]), False, 0.95, None))
+                    for k in range(12)]
+        self.assertTrue(all(v != "accepted" for k, v in enumerate(verdicts) if lateral[k % 6] > 0), verdicts)
+        tracker = Tracker()
+        tracker.candidate_zone(((0.0, 0.0), (40.0, 0.0)))
+        tracker.anchor(0.0, (0.0, -1.15))
+        tracker.push(0.0, wt.RUN)
+        verdicts = [tracker.observe(Observation(0.2 * (k + 1), (1.4 * (k + 1), 1.15), False, 0.95, None))
+                    for k in range(10)]
+        self.assertNotIn("accepted", verdicts)
+        self.assertEqual(tracker.estimate(2.0).state, wt.LOST)
+
+
+if __name__ == "__main__":
+    unittest.main()

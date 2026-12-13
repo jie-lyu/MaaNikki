@@ -118,8 +118,8 @@ def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monot
     from android.move import Walker
     from android.steer_tracked import judge_for
     from android.walk_position import TrackedPosition
-    from android.walk_routes import stretches_for
-    stretches = stretches_for(route.id, first, last)
+    from android.walk_routes import stretches_for, zones_for
+    stretches, zones = stretches_for(route.id, first, last), zones_for(route.id, first, last)
     crossings = [(stop, start, (goals[end - first].x, goals[end - first].y), (goals[end + 1 - first].x,
                                                                          goals[end + 1 - first].y))
                  for stop, start, end, _ in stretches]
@@ -135,7 +135,7 @@ def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monot
 
     def make():
         walker = Walker(io, reader, clock=clock, allow_jump=True, allow_float=True, map_id=route.map_id,
-                        limits=limits, position=lambda: TrackedPosition(crossings))
+                        limits=limits, position=lambda: TrackedPosition(crossings, zones))
         current[:] = [judge_for(walker.pos)]
         return walker
 
