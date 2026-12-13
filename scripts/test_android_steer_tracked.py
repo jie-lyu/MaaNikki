@@ -214,6 +214,23 @@ class Crossing(unittest.TestCase):
                 else:
                     self.assertLess(out.ticks[-1]["t"], steer.PUSH_MAX_S + 0.3)
 
+    def test_the_unnamed_cutoff_comes_before_naming_at_exactly_push_max_s(self):  # follow-up review
+        from android_test_support.steer_sim import Fix
+        for requested, named in ((steer.PUSH_MAX_S - 0.01, True), (steer.PUSH_MAX_S, False),
+                                 (steer.PUSH_MAX_S + 0.01, False)):
+            with self.subTest(requested=requested):
+                pos = TrackedPosition([CROSSING])
+                pos.anchor(CROSSING[0], 0.0)
+                pos.hold_for(CROSSING[0], SimpleNamespace(x=CROSSING[3][0], y=CROSSING[3][1]), steer.PUSH_MAX_S)
+                judge = steer_tracked.judge_for(pos)(CROSSING[0], CROSSING[3], 0.0, steer.Params())
+                pos.tick(0.01, RUN, 0.0)  # the push held from the start
+                pos.observe(None, Fix(0.0, -0.5, 0.0), requested - 0.05)  # a trusted fix on the line just before
+                io = SimpleNamespace(now=lambda: requested + 0.03)
+                verdict = judge.judge(io, {}, Fix(0.0, -0.7, 0.0), requested, 0.0)
+                self.assertEqual(pos.tracker.stretching, named)
+                if not named:
+                    self.assertEqual(verdict, "time")
+
     def test_a_parallel_track_past_the_end_re_anchors_the_push_a_known_bound(self):  # risk 1006, pinned
         sim, out, position, _ = self.run_crossing(past_off=3.0)
         crossed = [t for t in out.ticks if t.get("crossed")]

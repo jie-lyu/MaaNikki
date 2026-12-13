@@ -610,7 +610,7 @@ class AndroidRuntime:
         value = [None]
 
         def send():
-            result, value[0] = perform_steered(self.controller, drive, abort, keep_queue, not_after, limit=limit)
+            result, value[0] = perform_steered(self.controller, drive, abort, keep_queue, not_after, limit=limit)  # 1005: untested here; dropped -> 4.5 s default, wrong -> refused
             return result
         sent = self._dispatch_touch(self.GESTURE_ACTION, fields, None, source_frame, send=send, not_after=not_after)
         return sent, value[0]

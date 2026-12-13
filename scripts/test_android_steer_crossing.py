@@ -211,6 +211,7 @@ class Passing(unittest.TestCase):
         self.assertEqual(self.sent(None, judge=judge, walker_max_s=9.0, target=(0.0, -20.0))["limit"],
                          granted + steer.HOLD_MARGIN_S)  # its own bound, not the cap
         self.assertNotIn("limit", self.sent(None, judge=judge, walker_max_s=4.0, target=(0.0, -20.0)))
+        self.assertEqual(self.sent(math.nan)["fields"]["max_s"], steer.PUSH_MAX_S)  # follow-up review: a NaN is bounded
         self.assertNotIn("limit", self.sent(5.0))  # send_push alone, no judge: PUSH_MAX_S
         self.assertEqual(self.sent(5.0)["fields"]["max_s"], steer.PUSH_MAX_S)
 
@@ -236,11 +237,12 @@ MUTATIONS = {
             [("Eligibility", "test_the_bound_is_capped")]),
     "limit only when longer": ("steer", Mutation("send_push", "params.max_s > PUSH_MAX_S", "True"),
                                [("Passing", "test_an_ordinary_push_passes_no_limit")]),
-    "send_push's own bound": ("steer", Mutation("send_push", "params = replace(params, max_s=min(params.max_s, "
-                                                "_bound(judge, start, target, PUSH_MAX_S)))", None),
+    "send_push's own bound": ("steer", Mutation("send_push", "params = replace(params, max_s=min(_bound(judge, start, "
+                                                "target, PUSH_MAX_S), params.max_s))", None),
                               [("Passing", "test_only_the_granted_push_is_longer_and_only_by_its_own_bound")]),
-    "only a grant": ("steer", Mutation("_bound", "hasattr(judge, 'bound')", "True"),
-                     [("Passing", "test_only_the_granted_push_is_longer_and_only_by_its_own_bound")]),
+    "this push's grant": ("steer_tracked", Mutation("_Judges.bound", "granted is not None and granted[:2] == ((float("
+                          "start[0]), float(start[1])), (float(target[0]), float(target[1])))", "granted is not None"),
+                          [("Passing", "test_only_the_granted_push_is_longer_and_only_by_its_own_bound")]),
     "gesture refusal": ("gesture", Mutation("perform_steered", "not STEER_MAX_S <= limit <= STEER_STRETCH_MAX_S",
                                             "False"),
                         [("Limit", "test_a_limit_outside_default_to_ceiling_is_refused_before_the_down")]),
@@ -251,20 +253,20 @@ MUTATIONS = {
 
 class Mutations(unittest.TestCase):
     def test_each_rule_is_needed(self):
-        global gesture, steer, wp
-        saved = {"gesture": gesture, "steer": steer, "walk_position": wp}
+        global gesture, steer, wp, steer_tracked
+        saved = {"gesture": gesture, "steer": steer, "walk_position": wp, "steer_tracked": steer_tracked}
         try:
             for name, (file, mutation, tests) in MUTATIONS.items():
                 mutant = load(file, f"{file}_mutant", mutation)
-                gesture, steer, wp = (mutant if file == key else saved[key] for key in ("gesture", "steer",
-                                                                                         "walk_position"))
+                gesture, steer, wp, steer_tracked = (mutant if file == key else saved[key] for key in (
+                    "gesture", "steer", "walk_position", "steer_tracked"))
                 for case, method in tests:
                     result = unittest.TestResult()
                     globals()[case](method).run(result)
                     self.assertFalse(result.wasSuccessful(), f"{name}: {case}.{method} passed without the rule")
                 sys.modules.pop(f"{file}_mutant", None)
         finally:
-            gesture, steer, wp = saved["gesture"], saved["steer"], saved["walk_position"]
+            gesture, steer, wp, steer_tracked = (saved[k] for k in ("gesture", "steer", "walk_position", "steer_tracked"))
 
 
 if __name__ == "__main__":

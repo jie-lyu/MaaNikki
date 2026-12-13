@@ -459,7 +459,7 @@ def ready(rt, obs_frame, params=Params()):
 
 def send_push(rt, obs_frame, start, target, radius, initial_angle, not_after, reader, params=Params(), judge=None):
     """One steered push decided on controller frame ``obs_frame`` (fix ``start``) via rt.steered: (sent, Outcome or None)."""
-    params = replace(params, max_s=min(params.max_s, _bound(judge, start, target, PUSH_MAX_S)))
+    params = replace(params, max_s=min(_bound(judge, start, target, PUSH_MAX_S), params.max_s))  # a NaN: the bound
     from android.move import joystick_reach
     source = ready(rt, obs_frame, params)
     fields = {"gesture": "steer", "target": [round(target[0], 2), round(target[1], 2)], "radius": radius,
