@@ -230,11 +230,12 @@ class Pushes(unittest.TestCase):
 
     def test_a_failed_move_after_the_ramp_ends_unclean_either_way(self):
         for passes in (True, False):
-            s = Sim(yaw=0.0, start=(0.0, 0.3))
-            s.fail["move_failed"] = {steer.Params().ramp_moves + 1}  # past the ramp's moves: a turn or a reassert
-            out, _, _ = push(STRAIGHT, 1, passes=passes, sim_=s, max_s=6.0)
-            with self.subTest(passes=passes):
-                self.assertEqual((out.reason, out.clean), ("move_failed", False))
+            for kind in ("move_failed", "move_overrun"):
+                s = Sim(yaw=0.0, start=(0.0, 0.3))
+                s.fail[kind] = {steer.Params().ramp_moves + 1}  # past the ramp's moves: a turn or a reassert
+                out, _, _ = push(STRAIGHT, 1, passes=passes, sim_=s, max_s=6.0)
+                with self.subTest(passes=passes, kind=kind):
+                    self.assertEqual((out.reason, out.clean), (kind, False))
 
     def test_a_pass_keeps_the_stall_window(self):
         ends = []
