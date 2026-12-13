@@ -43,6 +43,7 @@ CROSSING_TEXT = "穿过命名段的推动结束时段还开着，段终点之后
 CROSSING_FROM_U = 2.0  # the stop point's arrival radius (1.35 u) and the look's noise
 RUN_SLOWEST_U_S = 6.5  # full ring 6.5-7.2 u/s (route 2's hub, 12-11): the input the first device crossings check
 REANCHOR_WINDOW_S = FIX_LAG_S + MINIMAP_UPDATE_S + REANCHOR_RUN_S
+RECORDS_MAX = 4000  # a TrackedPosition's unwritten records (a sink): past this each is dropped and counted (a lift writes)
 CROSSING_CAP_S = 5.5  # steer.CROSSING_MAX_S: gesture.STEER_STRETCH_MAX_S (6.0) less the 0.5 s margin (a test holds it)
 
 
@@ -241,10 +242,19 @@ class TrackedPosition(LookPosition):
     runs through is refused (ValueError). The walker's leg (risk 1011) is the goal of its last ``hold_for``, told to the
     zones: it only narrows where a zone acts (walk_zone's header). A crossing's stretch is entered (``may_enter``, risk
     1009) only by the push granted it, when no reading was refused since the last believed one and the estimate has
-    coasted from that reading no farther than the crossing's stop point lies from its start."""
+    coasted from that reading no farther than the crossing's stop point lies from its start.
 
-    def __init__(self, crossings=(), zones=()):
+    ``sink`` (dev: crystal_walk.tracked's walk_diagnostics.TrackLog): what the position saw, for the device runs' logs
+    (nothing decided on it): every reading (time, position, trusted, the tracker's verdict, held or standing, the leg;
+    a standing look also the estimate before and after it), every anchor and every grant asked for a crossing's goal
+    (``hold_for``: the estimate, granted or why not), appended to memory only (at most RECORDS_MAX, the rest counted in
+    ``dropped``) and handed to ``sink`` at each lift (``released``) and on ``flush``; a sink that raises is counted
+    (``record_errors``), never passed on."""
+
+    def __init__(self, crossings=(), zones=(), sink=None):
         super().__init__()
+        self.sink, self.records, self.dropped, self.record_errors = sink, [], 0, 0
+        self.lifted_at = None  # the last lift's time (the records' "since the lift")
         self.zones = Zones()  # the tracker's own (its leg is told here: hold_for)
         self.tracker = Tracker(self.zones)
         self.crossings = tuple(Crossing(*map(_point, entry)) for entry in crossings)
@@ -317,6 +327,34 @@ class TrackedPosition(LookPosition):
         self.granted = None  # a grant no push took by a lift is void (risk 1009: arming never outlives its push)
         self.lifts += 1
         super().released(t, walked)
+        self.lifted_at = t
+        self.flush()
+
+    # -- records (``sink``: nothing here is read back) --
+
+    def _note(self, entry):
+        if len(self.records) < RECORDS_MAX:
+            self.records.append(entry)
+        else:
+            self.dropped += 1
+
+    def _seen_now(self, t):
+        """(state, position, radius, age) of the estimate at ``t`` for a record; None when it cannot be told."""
+        try:
+            e = self.tracker.estimate(t)
+        except Exception:  # noqa: BLE001 (read-only; a record never stops a walk)
+            return None
+        return e.state, e.position, e.radius_u, e.age_s
+
+    def flush(self):
+        """The records so far to ``sink`` (with the dropped count; a sink that raises is counted, never passed on)."""
+        if self.sink is None or not (self.records or self.dropped):
+            return
+        entries, self.records = self.records, []
+        try:
+            self.sink(entries, self.dropped)
+        except Exception:  # noqa: BLE001 (a log is never a reason to stop or change a walk)
+            self.record_errors += 1
 
     # -- readings --
 
@@ -335,6 +373,8 @@ class TrackedPosition(LookPosition):
             raise ValueError(f"unknown reading kind {kind!r}")
         kind = max(reading_kind(fix), kind or TRUSTED_READING, key=order.index)
         where, trusted = (None if kind == NO_READING else (fix.x, fix.y)), kind == TRUSTED_READING
+        standing = self.sink is not None and self._held is None  # a standing look: the estimate before it, recorded
+        before = self._seen_now(at) if standing else None
         verdict = self.tracker.observe(Observation(at, where, trusted, getattr(fix, "score", None),
                                                    getattr(fix, "heading", None)))
         if verdict != "invalid":
@@ -345,6 +385,9 @@ class TrackedPosition(LookPosition):
             self.refused = True
         as_trusted = trusted or (verdict == "repeated" and self.tracker.zoned(where))  # its leg (reviews 1, 2)
         self.now, self.verdict = at, (fix, verdict, as_trusted)
+        if self.sink is not None:  # memory only; a standing look's estimate after it too
+            self._note(("read", at, where, trusted, verdict, self._held is not None, self.zones.leg, self.lifted_at,
+                        before, self._seen_now(at) if standing else None))
         if verdict == "invalid":  # a non-finite yaw never joins the yaws (follow-up review)
             self.fixed = (frame, fix)
         else:
@@ -360,6 +403,8 @@ class TrackedPosition(LookPosition):
         self.now, self.verdict = t, (None, None, False)
         self.believed, self.refused = _point(here), False
         super().anchor(here)
+        if self.sink is not None:
+            self._note(("anchor", t, _point(here)))
 
     # -- what the walker asks --
 
@@ -392,14 +437,33 @@ class TrackedPosition(LookPosition):
         self.granted = None
         start, target = _point(start), (float(goal.x), float(goal.y))
         self.zones.on_leg(target)  # the walker's leg: the zones that name it act (risk 1011)
-        if self.now is None or self.tracker.stretching or self.tracker.estimate(self.now).state != TRUSTED:
+        try:
+            if self.now is None or self.tracker.stretching or self.tracker.estimate(self.now).state != TRUSTED:
+                return ordinary
+            for crossing in self.crossings:
+                if target == crossing.goal and _distance(start, crossing.stop) <= CROSSING_FROM_U \
+                        and crossing.along_across(start)[0] < 0.0:
+                    self.granted = (start, target, crossing, crossing.bound(start))
+                    return self.granted[3]
             return ordinary
-        for crossing in self.crossings:
-            if target == crossing.goal and _distance(start, crossing.stop) <= CROSSING_FROM_U \
-                    and crossing.along_across(start)[0] < 0.0:
-                self.granted = (start, target, crossing, crossing.bound(start))
-                return self.granted[3]
-        return ordinary
+        finally:
+            if self.sink is not None:  # the record of a grant asked for a crossing's goal (read-only)
+                self._grant_note(start, target, ordinary)
+
+    def _grant_note(self, start, target, ordinary):
+        """A grant asked for a crossing's goal, recorded: the estimate, the bound, granted or the first reason not."""
+        crossing = next((c for c in self.crossings if c.goal == target), None)
+        if crossing is None:
+            return
+        try:
+            seen = None if self.now is None else self._seen_now(self.now)
+            why = "granted" if self.granted is not None else "no_time" if seen is None else \
+                "stretch_open" if self.tracker.stretching else "not_trusted" if seen[0] != TRUSTED else \
+                "far_from_stop" if _distance(start, crossing.stop) > CROSSING_FROM_U else "past_line_start"
+            self._note(("grant", self.now, start, target, seen,
+                        self.granted[3] if self.granted is not None else ordinary, why))
+        except Exception:  # noqa: BLE001 (a record never changes the grant)
+            self.record_errors += 1
 
     def take(self, start, target):
         """The Crossing granted to the push from ``start`` toward ``target`` (once), else None."""
@@ -413,6 +477,16 @@ class TrackedPosition(LookPosition):
         estimate = self.tracker.estimate(self._time(t))
         return estimate.state in (TRUSTED, COASTING) and not self.refused and self.believed is not None \
             and _distance(estimate.position, self.believed) <= _distance(crossing.stop, crossing.start)
+
+    def enter_why(self, crossing, t=None) -> str:
+        """For a record: the first reason ``may_enter`` refuses at ``t`` ("" when it would not)."""
+        estimate = self.tracker.estimate(self._time(t))
+        if estimate.state not in (TRUSTED, COASTING):
+            return f"state {estimate.state}"
+        if self.refused or self.believed is None:
+            return "refused since the last believed reading" if self.refused else "nothing believed"
+        far = _distance(estimate.position, self.believed)
+        return f"coasted {far:.2f} u" if far > _distance(crossing.stop, crossing.start) else ""
 
     def lost_text(self) -> str:
         """LookPosition's message, the crossing's when a stretch is still open, or the tracker's reason when it is LOST

@@ -84,7 +84,8 @@ class TrackedJudge:
     def __init__(self, position, start, crossing, t0):
         self.pos, self.crossing, self.t0 = position, crossing, t0
         self.lifts = position.lifts  # armed for this push only: a lift told since ends the arming
-        self.named = self.crossed = False
+        self.named = self.crossed = self.entered = False
+        self.why = ""  # why the armed stretch was not entered (the tick's record)
         self.hinted = (float(start[0]), float(start[1]))
 
     def hint(self):
@@ -101,9 +102,14 @@ class TrackedJudge:
         if along < 0.0 or across > STRETCH_ACROSS_U:
             return None
         if along >= math.dist(self.crossing.start, self.crossing.end) or not self.pos.may_enter(self.crossing, t):
+            try:  # for the tick's record only (read-only; never a reason of its own)
+                self.why = "past the line's end" if along >= math.dist(self.crossing.start, self.crossing.end) \
+                    else self.pos.enter_why(self.crossing, t)
+            except Exception:  # noqa: BLE001
+                self.why = "?"
             return "unnamed"
         self.pos.stretch(self.crossing.start, self.crossing.end, t)
-        self.named = True
+        self.named = self.entered = True
         return None
 
     def aim(self, aim, here, sure, target):
@@ -126,17 +132,25 @@ class TrackedJudge:
         if self.crossing is not None and not self.named and requested - self.t0 >= PUSH_MAX_S:
             return "time"  # a crossing not named by PUSH_MAX_S holds no longer than an ordinary push (before naming)
         unnamed = self._name(requested)
+        if self.entered:  # the tick the armed stretch was entered on (the record)
+            tick["entered"], self.entered = True, False
         tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
         tick["yaw"] = None if fix.heading is None else round(fix.heading, 1)
         tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, bool(fix.reliable)
+        if getattr(fix, "candidate", None) is not None:  # the record's: the match's other place, as FixJudge's
+            tick["candidate"] = [round(float(v), 2) for v in fix.candidate]
         if getattr(fix, "ridge", None) is not None:
             tick["ridge"] = True
         tick["verdict"] = self.pos.observe(None, fix, requested)
         now = io.now()
         estimate = self.pos.estimate(now)
         tick["track"] = estimate.state
+        tick["age"] = None if estimate.age_s is None or not math.isfinite(estimate.age_s) else round(estimate.age_s, 3)
+        tick["reach"] = round(estimate.radius_u, 2) if math.isfinite(estimate.radius_u) else None
         if estimate.state not in (TRUSTED, COASTING) or unnamed:
             tick["lost_why"] = unnamed or estimate.why or estimate.state
+            if unnamed:
+                tick["unnamed_why"] = self.why
             return "lost"
         self.hinted = estimate.position
         tick["estimate"] = [round(estimate.position[0], 2), round(estimate.position[1], 2)]

@@ -158,11 +158,9 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
     docstring). ``numbered_from``: the route's number of ``goals[0]`` (a cut route), for the logs and the report. The walkers are ``move.Walker(io, reader, allow_jump=True,
     allow_float=allow_float, map_id=map_id, limits=limits)`` (every resume's too) unless ``walker_factory`` builds
     them. ``before``: the route point before ``goals[0]`` (a cut route), the arrival segment of a take-off point at goals[0] (move.STUCK_STALLS).
-    Every point reported (the resumes, a stuck stop, the floats' classes) is the goal's route number (Goal.number; an
-    unnumbered goal is ``numbered_from`` + its index), a stop point "after N" (Goal.after: ``"after": True``)."""
+    Every point reported is the goal's route number (_point_at), a stop point "after N" (``"after": True``)."""
     from android import gesture, move
-    goals = [goal if goal.number is not None else replace(goal, number=numbered_from + index)
-             for index, goal in enumerate(goals)]
+    goals = [replace(goal, number=numbered_from + i) if goal.number is None else goal for i, goal in enumerate(goals)]
     log = log or (lambda text: io.log(text))
     deadline = clock() + timeout
     seen = len(gesture.LATE_REASSERTS)
@@ -170,12 +168,9 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
     def done(result, resumes, refusal=""):
         stuck = None
         if str(result.message).startswith((move.STUCK_STOP, move.STUCK_TURN_STOP)) and result.goal is not None:
-            stuck = {**numbered(offset + result.goal - 1), "position": result.position}
+            stuck = {**_point_at(goals, offset + result.goal - 1, numbered_from), "position": result.position}
         return RouteWalk(result, resumes, refusal, [dict(entry) for entry in gesture.LATE_REASSERTS[seen:]], stuck,
                          classes)
-
-    def numbered(index):  # goal ``index``'s route point (one before the walk's first: numbered_from - 1, ``before``)
-        return _point(goals[index]) if 0 <= index < len(goals) else {"point": numbered_from + index}
 
     def walker(start_index):
         made = make()
@@ -187,7 +182,7 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
             return made.walk(*args, **kwargs)
         finally:  # the floats it landed, whatever ended it (route numbering)
             entries = getattr(made, "float_classes", None)
-            classes.extend({**entry, **numbered(start_index + int(entry["point"]))}
+            classes.extend({**entry, **_point_at(goals, start_index + int(entry["point"]), numbered_from)}
                            for entry in (entries if isinstance(entries, list) else ()))
     make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
                                                   map_id=map_id, limits=limits))
@@ -227,7 +222,7 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         if remaining <= 0:
             return done(result, resumes, "路线的时间用完了")
         resumes.append({"class": result.transient, "reason": reason, "message": result.message,
-                        "position": [round(here[0], 2), round(here[1], 2)], **numbered(index),
+                        "position": [round(here[0], 2), round(here[1], 2)], **_point_at(goals, index, numbered_from),
                         "fix": _logged(fix), **({"stale_ridge": _logged(decided)} if by_ridge else {})})
         log(f"第 {len(resumes)} 次接着走（{reason}）：从{_text(resumes[-1])}继续。")
         io.log(f"resume {len(resumes)} fix {_logged(fix)}"
@@ -238,8 +233,12 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         result = walked(index, walker(index), rest, here, remaining, start_radius=radius)  # flown floats: plain in ``rest``
 
 
-def _point(goal) -> dict:
-    """A goal's route point for the records: {"point": N}, a stop point after N {"point": N, "after": True}."""
+def _point_at(goals, index, first) -> dict:
+    """Goal ``index``'s route point for the records (Goal.number, the walk's goals numbered from ``first``):
+    {"point": N}, a stop point after N {"point": N, "after": True}; one before the first goal (``before``): first - 1."""
+    if not 0 <= index < len(goals):
+        return {"point": first + index}
+    goal = goals[index]
     return {"point": goal.number, "after": True} if goal.after else {"point": goal.number}
 
 

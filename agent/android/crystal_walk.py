@@ -119,6 +119,7 @@ def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monot
     from dataclasses import replace
     from android.move import Walker
     from android.steer_tracked import judge_for
+    from android.walk_diagnostics import TrackLog
     from android.walk_position import TrackedPosition
     from android.walk_routes import Goal, stops_for, stretches_for, zones_for
     from android.walk_zone import Zone
@@ -141,13 +142,20 @@ def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monot
             kept.append(replace(goal, x=float(stops[index][0]), y=float(stops[index][1]), number=index - 1, after=True))
         if index not in left_out:
             kept.append(replace(goal, number=index))
-    current = []
+    current, positions, log = [], [], TrackLog(io, zones)  # what each position saw: walk.jsonl "track" lines
+
+    def made_position():
+        if positions:  # the walker before (a resume): its last records written first
+            positions[-1].flush()
+        positions[:] = [TrackedPosition(crossings, zones, sink=log)]
+        return positions[0]
 
     def make():
         walker = Walker(io, reader, clock=clock, allow_jump=True, allow_float=True, map_id=route.map_id,
-                        limits=limits, position=lambda: TrackedPosition(crossings, zones))
+                        limits=limits, position=made_position)
         current[:] = [judge_for(walker.pos)]
         return walker
+    make.flush = lambda: positions[-1].flush() if positions else None  # the walk's end (crystal_walk._run)
 
     def latest(*args):  # the latest walker's judge factory, its ``bound`` too (steer_tracked._Judges)
         return current[0](*args)
@@ -192,6 +200,7 @@ def _run(rt, value, cap=None, steer=None, limits=None, pos=None) -> bool:
     steer_log = factory = judge = None
     if pos == "tracked":
         goals, factory, judge = tracked(io, reader, route, goals, first_index, last, limits)
+        io.record("goals", {"goals": [[g.number, g.after, round(g.x, 2), round(g.y, 2)] for g in goals]}, None)
     if steer == "chain":
         from android.walk_probe import chain_steer
         steer_log = chain_steer(rt, io, reader, judge)
@@ -206,6 +215,8 @@ def _run(rt, value, cap=None, steer=None, limits=None, pos=None) -> bool:
                                    before=route_goals(route)[first_index - 1] if first_index else None, limits=limits,
                                    walker_factory=factory)
     finally:
+        if factory is not None:
+            factory.flush()
         if steer_log is not None:
             steer_log.close()
     result = walked.result

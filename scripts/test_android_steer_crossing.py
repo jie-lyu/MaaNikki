@@ -255,12 +255,14 @@ class Armed(unittest.TestCase):
         self.assertEqual(rows[-2][1]["verdict"], "refused")  # a candidate elsewhere: the tracker would not take it
         self.assertEqual((rows[-1][0], rows[-1][2], rows[-1][1].get("lost_why")), (10.95, "lost", "unnamed"))
         self.assertFalse(pos.tracker.stretching)
+        self.assertEqual(rows[-1][1].get("unnamed_why", ""), "refused since the last believed reading")  # the record's
 
     def test_a_coast_longer_than_stop_to_start_disarms_even_trusted(self):
         short = ((0.0, 1.0), START, END, GOAL)  # 1.0 u from the stop point to the line's start
         rows, pos = self.run_ticks([10.07, 10.14, 10.21, 10.28, 10.6, 10.67], crossing=short, at=(0.0, 2.5))
         self.assertEqual((rows[-1][0], rows[-1][2], rows[-1][1].get("lost_why")), (10.6, "lost", "unnamed"))
         self.assertEqual(pos.estimate(10.6).state, TRUSTED)  # the old rule would have named it here
+        self.assertRegex(rows[-1][1].get("unnamed_why", ""), r"^coasted \d+\.\d\d u$")
         self.assertFalse(pos.tracker.stretching)
 
     def test_arming_never_outlives_its_push(self):
@@ -346,6 +348,8 @@ MUTATIONS = {
     "this push's grant": ("steer_tracked", Mutation("_Judges.bound", "granted is not None and granted[:2] == ((float("
                           "start[0]), float(start[1])), (float(target[0]), float(target[1])))", "granted is not None"),
                           [("Passing", "test_only_the_granted_push_is_longer_and_only_by_its_own_bound")]),
+    "the unnamed reason recorded": ("steer_tracked", Mutation("TrackedJudge.judge", 'tick["unnamed_why"] = self.why', None),
+                                    [("Armed", "test_a_refused_reading_since_the_last_believed_one_disarms")]),
     "gesture refusal": ("gesture", Mutation("perform_steered", "not STEER_MAX_S <= limit <= STEER_STRETCH_MAX_S",
                                             "False"),
                         [("Limit", "test_a_limit_outside_default_to_ceiling_is_refused_before_the_down")]),

@@ -113,6 +113,7 @@ class SteeredIo(sim.FakeIo):
         speed = calibration.run_u_s if calibration is not None else UNCALIBRATED_RUN_U_S
         self.ts = TickSim(minimap, start=world.position, yaw=world.yaw, seed=seed, speed=speed)
         self.pushes, self.coasts, self.looks, self.state_at = [], [], [], None
+        self.tick_logs = []  # each push's steer_push ticks (the chain's steer.jsonl tick_log)
         self.coast, self._lift = None, None  # [(t, x, y)] of the last calibrated coast; (lift, last reading, lifts)
         if not stop_and_look:
             self.steer = self._steer
@@ -150,6 +151,7 @@ class SteeredIo(sim.FakeIo):
             self.looks.append((self.state_at(self.clock.t), round(math.dist(look.position, self._lift[1]), 2),
                                round(self.started[look.number] - self._lift[0], 2)))
         out = steer.steer_push(ts, start, target, radius, angle, p, **({"judge": self.judge} if self.judge else {}))
+        self.tick_logs.append(out.ticks)
         lifted, ts.down_at, ts.point = ts.t, None, CENTRE
         at_lift, shown = (ts.x, ts.y), ts.last_read or (ts.x, ts.y)
         if self.calibration is None:
