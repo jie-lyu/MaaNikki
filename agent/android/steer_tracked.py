@@ -47,7 +47,8 @@ from __future__ import annotations
 
 import math
 
-from android.steer import PUSH_MAX_S, bearing
+from android.steer import PUSH_MAX_S, bearing, cross_track
+from android.walk_routes import NO_PASS, PASS_TURN_MAX_DEG, chain_leg
 from android.walk_track import COASTING, RUN, TRUSTED
 
 # the tracker's verdicts that are evidence of where the character is (a repeat is: it stands or the minimap has not
@@ -57,19 +58,48 @@ STRETCH_ACROSS_U = 4.0  # the estimate this close to a stretch's line when it is
 END_TURN_U = 1.0  # the dead reckoning this close to the stretch's end: aim on toward the goal (route 2: a 12 deg turn)
 
 
-def judge_for(position):
+def judge_for(position, passes=None):
     """A steer_push ``judge`` factory reading each tick through ``position`` (the walker's TrackedPosition); a push it
     granted a crossing (TrackedPosition.hold_for) gets that crossing, and only that push its longer bound (``bound``,
-    read by steer.chain and steer.send_push before the push begins)."""
-    return _Judges(position)
+    read by steer.chain and steer.send_push before the push begins). ``passes``: pass=on's Passes (risk 1015)."""
+    return _Judges(position, passes)
+
+
+class Passes:
+    """pass=on (risk 1015; dev only, crystal_walk.tracked): the walk's goals (the walker's table, route numbers kept) a
+    push toward them passes on to the next one. Goal i is passed on when it is a plain waypoint the push may aim at
+    (walk_routes.chain_leg), no stop point, not in walk_routes.NO_PASS, the next goal one too and at least ``min_leg``
+    away (the walker's own STEER_MIN_U), and the route turns there by at most PASS_TURN_MAX_DEG; so a push always ends
+    at a jump, a float's or a hop's approach, a stop point, the walk's end and every larger turn. A push is found by
+    its target's position (one goal there, else none is passed)."""
+
+    def __init__(self, goals, route_id, min_leg):
+        self.goals, never = list(goals), NO_PASS.get(route_id, ())
+        self.passable = {index for index in range(1, len(self.goals) - 1)
+                         if self._passable(index, never, min_leg)}
+
+    def _passable(self, index, never, min_leg):
+        before, goal, after = self.goals[index - 1:index + 2]
+        if not (chain_leg(self.goals, index) and chain_leg(self.goals, index + 1)) or goal.after \
+                or goal.number in never or math.dist((goal.x, goal.y), (after.x, after.y)) < min_leg:
+            return False
+        turn = bearing(after.x - goal.x, after.y - goal.y) - bearing(goal.x - before.x, goal.y - before.y)
+        return abs((turn + 180.0) % 360.0 - 180.0) <= PASS_TURN_MAX_DEG
+
+    def onward(self, target):
+        """The index of the goal at ``target`` when a push toward ``target`` passes it on, else None."""
+        found = [index for index, goal in enumerate(self.goals) if (goal.x, goal.y) == tuple(map(float, target))]
+        return found[0] if len(found) == 1 and found[0] in self.passable else None
 
 
 class _Judges:
-    def __init__(self, position):
-        self.position = position
+    def __init__(self, position, passes=None):
+        self.position, self.passes = position, passes
 
     def __call__(self, start, target, t0, params):
-        return TrackedJudge(self.position, start, self.position.take(start, target), t0)
+        crossing = self.position.take(start, target)
+        onward = None if crossing is not None or self.passes is None else self.passes  # a crossing never passes on
+        return TrackedJudge(self.position, start, crossing, t0, onward, target)
 
     def bound(self, start, target, ordinary):
         """The bound hold_for granted to the push from ``start`` toward ``target``, else ``ordinary``."""
@@ -81,8 +111,10 @@ class _Judges:
 class TrackedJudge:
     """steer.FixJudge's interface on a TrackedPosition (module docstring)."""
 
-    def __init__(self, position, start, crossing, t0):
+    def __init__(self, position, start, crossing, t0, passes=None, target=None):
         self.pos, self.crossing, self.t0 = position, crossing, t0
+        self.passes = passes  # pass=on's Passes (risk 1015), None for a crossing's push
+        self.onward = None if passes is None or target is None else passes.onward(target)  # the target's index
         self.lifts = position.lifts  # armed for this push only: a lift told since ends the arming
         self.named = self.crossed = self.entered = False
         self.why = ""  # why the armed stretch was not entered (the tick's record)
@@ -90,6 +122,26 @@ class TrackedJudge:
 
     def hint(self):
         return self.hinted
+
+    @property
+    def passing(self):
+        """The push's target is one to pass on (Passes): steer_push does not lift short of it (risk 1015)."""
+        return self.onward is not None
+
+    def _pass_on(self, tick, here, t):
+        """The leg after the target when the TRUSTED estimate ``here`` lies within the target's radius (its arrival
+        radius: the walker's own for a waypoint) and the push passes it on: the walker's leg becomes the next goal's
+        (TrackedPosition.pass_on: its zones, the record; no grant), (start, target, radius, number) for steer_push;
+        else None (a target missed outside its radius ends the push as steer_push's "passed" does today)."""
+        before, goal, after = self.passes.goals[self.onward - 1:self.onward + 2]
+        if math.dist(here, (goal.x, goal.y)) > goal.radius:
+            return None
+        side = cross_track((before.x, before.y), (goal.x, goal.y), here)
+        self.pos.pass_on(goal, after, t, here, side)
+        tick["passed"] = {"point": goal.number, "from_point_u": round(math.dist(here, (goal.x, goal.y)), 2),
+                          "side_u": round(side, 2), "track": tick["track"]}
+        self.onward = self.passes.onward((after.x, after.y))
+        return (goal.x, goal.y), (after.x, after.y), after.radius, goal.number
 
     def _name(self, t):
         """The armed crossing's stretch entered once, when the estimate lies on its line before its end and the
@@ -161,4 +213,5 @@ class TrackedJudge:
             return None, now, False
         if tick["verdict"] not in EVIDENCE:  # a rejected, refused or unread reading tells nothing: blind, unjudged
             return None, now, False
-        return estimate.position, now, estimate.state == TRUSTED
+        leg = self._pass_on(tick, estimate.position, now) if self.passing and estimate.state == TRUSTED else None
+        return (estimate.position, now, estimate.state == TRUSTED, *([leg] if leg else []))

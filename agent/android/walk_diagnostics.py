@@ -67,6 +67,10 @@ class TrackLog:
             _, t, start, target, seen, bound, why = entry
             return {"kind": "grant", "t": _r(t, 3), "start": _xy(start), "goal": _xy(target), **_seen(seen),
                     "bound": _r(bound, 3), "why": why}
+        if kind == "pass":  # a push passed a route point on (pass=on, risk 1015)
+            _, t, point, target, number, onto, here, side, seen = entry
+            return {"kind": "pass", "t": _r(t, 3), "point": number, "at": _xy(point), "onto": onto, "goal": _xy(target),
+                    "from_point_u": _r(math.dist(here, point), 2), "side_u": _r(side, 2), **_seen(seen)}
         _, t, here, trusted, verdict, held, leg, lifted, before, after = entry
         line = {"kind": "read", "t": _r(t, 3), "fix": _xy(here), "trusted": trusted, "verdict": verdict,
                 "held": held, "leg": _xy(leg)}

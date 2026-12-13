@@ -815,7 +815,7 @@ class Walker:
             last = index == len(goals) - 1
             precise = last or bool(goal.action)
             # An intermediate point is passed when this fix, or the way from the previous one, comes within its radius.
-            if not precise and (_distance(here, (goal.x, goal.y)) <= goal.radius or (
+            if not precise and (_distance(here, (goal.x, goal.y)) <= goal.radius or self.pos.passed(goal) or (
                     previous is not None and segment_distance(_P((goal.x, goal.y)), _P(previous), _P(here))
                     <= goal.radius)):
                 self._detail(f"passed point {index}")
@@ -1006,7 +1006,7 @@ class Walker:
                                   steered={key: pushed[key] for key in ("reason", "held_s", "final", "clean",
                                                                          "ticks", "rate")})
                     if pushed["reason"] not in STEER_KEEP_REASONS:  # the rest of the way: the step walker's
-                        self._unsteered.add(index)
+                        self._unsteered.add(index + len(pushed.get("passes", ())))  # the goal it ended toward
             except DecisionExpired:
                 stale = self._stale(stale, self.clock() - obs.at, obs)
                 obs, fix = self._refix(self._look(), fix)

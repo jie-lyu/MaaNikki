@@ -52,6 +52,18 @@ ZONES = {"xinghai_crystal_2": ((36, 37, (39,), ((859.1, 964.8), (863.0, 962.81))
 # 20.8 u, stop -> 43 13.5 u (2.1 s at the slowest run speed 6.5 u/s, the bound 4 s).
 STOP_POINTS = {"xinghai_crystal_2": (((854.52, 952.27), 43),)}
 
+# Passing route points inside a push (risk 1015; dev only: crystal_walk's pass=on with steer=chain pos=tracked,
+# android.steer_tracked.Passes): a steered push toward a plain waypoint goes on toward the next one when the turn there
+# is at most PASS_TURN_MAX_DEG. The device's only evidence of a turn without a lift (the 12-11 steered pushes, n = 164,
+# 7 runs): the motion turned within one held push by at most 24 deg (n = 121 with two moving windows; median 7, 95 %
+# 19.5); the commanded direction changed by 15-20 deg within 1 s and was held >= 0.8 s after it 3 times, the motion
+# then within 5 deg of it. Larger turns are the device plan's to measure. NO_PASS: route points never passed (route
+# data, by route number). Route 2's 42: the push reaching it is the second of 41 -> 42 (31.6 u) and would end by its
+# 4 s bound 7-19 u past 42 toward the stop point, where no reading was ever taken (standing looks trusted 5.9-7.3 u
+# past 42 and 19.7-21.2 u past it, at the stop point).
+PASS_TURN_MAX_DEG = 20.0
+NO_PASS = {"xinghai_crystal_2": (42,)}
+
 # Floats whose miss is ground: hand-marked by the profile rule (the comment above move.FLOAT_GROUND_HOLD_S).
 GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
 # The least distance is per point (the orchestrator 14:2x): the larger of SHORT_GROUND_MIN_U and the end of the last
@@ -208,3 +220,15 @@ def stops_for(route_id, first: int, last: int) -> tuple:
     """Route ``route_id``'s stop points on the legs of a walk ``first``..``last``: ((stop, the index of the point it
     precedes), ...)."""
     return tuple(entry for entry in STOP_POINTS.get(route_id, ()) if first < entry[1] <= last)
+
+
+def chain_leg(goals, index: int) -> bool:
+    """The route's part of move.Walker._steerable: ``goals[index]`` may be a steered push's goal (not the walk's last
+    point, no jump, action or edge hop there; the next point neither a jump nor an edge hop, the one after it no float:
+    move.STEER_APPROACH). test_android_steer_pass compares the two on generated tables."""
+    if index < 0 or index >= len(goals) - 1:
+        return False
+    goal, following = goals[index], goals[index + 1]
+    if goal.jump or goal.action or goal.edge_hop_u > 0 or following.jump or following.edge_hop_u > 0:
+        return False
+    return not (index + 2 < len(goals) and goals[index + 2].jump and goals[index + 2].jump_mode == "float")

@@ -102,6 +102,10 @@ class LookPosition:
         """A steered push's bound from ``start`` toward ``goal``: ``ordinary`` (the stop-and-look walker crosses nothing)."""
         return ordinary
 
+    def passed(self, goal) -> bool:
+        """The last push went on past ``goal`` (pass=on, risk 1015): never here (nothing passes a point on)."""
+        return False
+
     def released(self, t, walked=None):
         """A gesture returned at ``t`` (its lift confirmed): the next accepted fix becomes the anchor. ``walked``: a
         walking step's (yaw, usable), kept for a nudge (push_yaw); any other gesture carries no lag."""
@@ -265,6 +269,7 @@ class TrackedPosition(LookPosition):
             self.tracker.candidate_zone(zone)
         self.believed, self.refused = None, False  # the last believed reading (or anchor), a refusal since (risk 1009)
         self.granted = None  # (start, goal, Crossing, bound) of the push hold_for granted, until its judge takes it
+        self._passed = set()  # the points the last push passed on (pass_on), until the next hold_for
         self.now = None  # the latest time told (a begin's, a tick's, a lift's, an anchor's or a reading's)
         self.verdict = (None, None, False)  # (fix, the tracker's verdict, trusted or in a zone acting then) of the last
         self.lifts = 0  # lifts told (a judge's arming ends at the next: steer_tracked, risk 1009)
@@ -434,7 +439,7 @@ class TrackedPosition(LookPosition):
         """A crossing's computed bound when the push from ``start`` toward ``goal`` is one (its goal; ``start`` within
         CROSSING_FROM_U of its stop point and before its line's start; the estimate TRUSTED at the last time told; no
         stretch open), granted to that push only (``take``); else ``ordinary``."""
-        self.granted = None
+        self.granted, self._passed = None, set()
         start, target = _point(start), (float(goal.x), float(goal.y))
         self.zones.on_leg(target)  # the walker's leg: the zones that name it act (risk 1011)
         try:
@@ -464,6 +469,20 @@ class TrackedPosition(LookPosition):
                         self.granted[3] if self.granted is not None else ordinary, why))
         except Exception:  # noqa: BLE001 (a record never changes the grant)
             self.record_errors += 1
+
+    def pass_on(self, goal, after, t, here, side):
+        """A held push passed ``goal`` on toward ``after`` at ``t`` (steer_tracked.TrackedJudge, pass=on, risk 1015;
+        the estimate ``here``, ``side`` u beside the leg it came along): the walker's leg is ``after``'s from now (the
+        zones as hold_for tells them; no grant: only hold_for grants), and ``goal`` counts as passed for the walker
+        (``passed``) until the next hold_for. Recorded ("pass") with the estimate."""
+        point, target = (float(goal.x), float(goal.y)), (float(after.x), float(after.y))
+        self.zones.on_leg(target)
+        self._passed.add(point)
+        if self.sink is not None:
+            self._note(("pass", t, point, target, goal.number, after.number, here, side, self._seen_now(t)))
+
+    def passed(self, goal) -> bool:
+        return (float(goal.x), float(goal.y)) in self._passed
 
     def take(self, start, target):
         """The Crossing granted to the push from ``start`` toward ``target`` (once), else None."""

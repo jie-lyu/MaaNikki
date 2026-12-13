@@ -174,4 +174,5 @@ class SteeredIo(sim.FakeIo):
                             any(t.get("stretch") for t in out.ticks)))
         return {"sent": True, "reason": out.reason, "held_s": round(held, 3),
                 "final": [round(v, 2) for v in out.final] if out.final else None, "clean": out.clean,
-                "ticks": len(out.ticks), "rate": round(len(out.ticks) / held, 1) if held else None}
+                "ticks": len(out.ticks), "rate": round(len(out.ticks) / held, 1) if held else None,
+                **({"passes": list(out.passes)} if out.passes else {})}  # as steer.chain_summary (pass=on, risk 1015)
