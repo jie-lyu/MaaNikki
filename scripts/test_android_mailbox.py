@@ -1077,8 +1077,8 @@ class MailboxTests(unittest.TestCase):
 
 
 def priced(text="100", box=(170, 86, 40, 20)):
-    """The weekly test's counterexample (test_android_weekly, Codex sync review round 2, finding 2): a bare 「100」 at
-    [170,86,40,20] read as a price: its card's band covers the back arrow at (56,41); the danger words allow it."""
+    """The weekly test's counterexample (test_android_weekly_flow, Codex sync review round 2, finding 2): a bare 「100」
+    at [170,86,40,20] read as a price: its card's band covers the back arrow at (56,41); the danger words allow it."""
     row = SimpleNamespace(text=text, box=list(box))
     return SimpleNamespace(hit=True, box=list(box), best_result=row, filtered_results=[row])
 

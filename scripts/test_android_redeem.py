@@ -1237,7 +1237,7 @@ print(json.dumps(results, ensure_ascii=False))
 @unittest.skipUnless((ROOT / "maafw").exists(), "needs the MaaFramework runtime in ./maafw")
 class FrameworkTests(unittest.TestCase):
     """The real nodes and OCR, both layers loaded, on frames composed from UID-free crops of the saved 设置 and 兑换奖励
-    frames (in a fresh interpreter, as in test_android_weekly.py)."""
+    frames (in a fresh interpreter, as in test_android_weekly_framework_2.py)."""
 
     # Each group is one child (scripts/android/framework_state.py), under the per-test limit on a slow CI runner.
     GROUPS = {"settings": ["menu", "settings image", "other faded", "other scrolled", "reset under the row"],

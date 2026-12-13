@@ -1,5 +1,6 @@
 """The scripted weekly-gift shop (moved verbatim from test_android_weekly.py): the gift list frames, the shortcut
-plans, ``Game`` reacting to the taps and ``play``, used by test_android_weekly and test_android_exchange."""
+plans, ``Game`` reacting to the taps and ``play``, used by the test_android_weekly_*.py files and
+test_android_exchange."""
 from __future__ import annotations
 
 import itertools

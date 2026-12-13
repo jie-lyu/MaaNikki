@@ -250,7 +250,7 @@ class FlowTests(RecordsMixin, unittest.TestCase):
                              pause=Mock(return_value=True),
                              diagnostic=Mock(), TOUCH_KEY_ATTEMPTS=3, action=game.click)
         rt.log = rt.logs.append
-        # The 奇迹之旅 shortcut: the strict HUD tap, scripted here (its own frames are tested in test_android_weekly.py
+        # The 奇迹之旅 shortcut: the strict HUD tap, scripted here (its own frames are tested in test_android_weekly_flow.py
         # and below); the game answers as to a tap on the shortcut.
         with patch.object(pages, "screen_now", side_effect=game.screen_now), \
                 patch.object(pages, "tap_shortcut", side_effect=lambda rt_, action: game.key(action)), \

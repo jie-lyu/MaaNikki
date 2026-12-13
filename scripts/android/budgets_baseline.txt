@@ -44,7 +44,6 @@ file scripts/test_android_mailbox.py 1427
 file scripts/test_android_probe.py 2636
 file scripts/test_android_realm.py 1289
 file scripts/test_android_redeem.py 1336
-file scripts/test_android_weekly.py 2328
 function agent/android/crystal_scan.py::Scan.choose 159
 function agent/android/crystal_scan.py::Scan.window 108
 function agent/android/daily.py::claim 137
