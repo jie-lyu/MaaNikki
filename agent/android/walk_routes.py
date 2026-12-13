@@ -43,6 +43,15 @@ ZONES = {"xinghai_crystal_2": ((36, 37, (39,), ((859.1, 964.8), (863.0, 962.81))
                                                        (904.1, 935.25), (905.21, 934.49))),
                                (41, 43, (42, 43), ((904.1, 935.25), (874.0, 945.0), (867.77, 946.84))))}
 
+# Stop points (risk 1010; pos=tracked only, crystal_walk.tracked): plain waypoints the tracked walker arrives at and
+# looks from before a route point, so that a push of the leg ends by arriving, not by its 4 s bound inside a band of
+# isolated ridge candidates that no zone covers. Per route: (the stop point (map x, y), the index of the point it is
+# put before). Route 2's 42 -> 43 (34.2 u; perception lead 105's ten runner logs, standing looks): every run that
+# looked 19.7-21.2 u past 42 read trusted (n = 9 runs, 9 readings, within 1.10 u of the stop point, 1.2-2.4 u beside
+# the line); isolated candidates at 26.9-28.2 u (3 of 10 runs), the nearest 6.16 u past the stop point. 42 -> stop
+# 20.8 u, stop -> 43 13.5 u (2.1 s at the slowest run speed 6.5 u/s, the bound 4 s).
+STOP_POINTS = {"xinghai_crystal_2": (((854.52, 952.27), 43),)}
+
 # Floats whose miss is ground: hand-marked by the profile rule (the comment above move.FLOAT_GROUND_HOLD_S).
 GROUND_FLOATS = {"xinghai_crystal_1": (37,)}
 # The least distance is per point (the orchestrator 14:2x): the larger of SHORT_GROUND_MIN_U and the end of the last
@@ -179,3 +188,9 @@ def zones_for(route_id, first: int, last: int) -> tuple:
     ((polyline, the legs' point indices), ...)."""
     return tuple((points, legs) for low, high, legs, points in ZONES.get(route_id, ())
                  if first <= low and high <= last and all(first <= leg <= last for leg in legs))
+
+
+def stops_for(route_id, first: int, last: int) -> tuple:
+    """Route ``route_id``'s stop points on the legs of a walk ``first``..``last``: ((stop, the index of the point it
+    precedes), ...)."""
+    return tuple(entry for entry in STOP_POINTS.get(route_id, ()) if first < entry[1] <= last)

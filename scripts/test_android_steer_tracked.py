@@ -303,6 +303,29 @@ class Entry(unittest.TestCase):
         legs = [zone.legs for zone in second.pos.zones.zones]  # each leg: its goal's position (risk 1011)
         self.assertEqual(legs, [{(goals[4].x, goals[4].y)}, {(g.x, g.y) for g in goals[4:7]}])
 
+    def test_route_stop_point_before_43_splits_its_leg_for_the_tracked_walker_only(self):  # risk 1010
+        from navigation.models import load_route
+        from android import crystal_walk
+        from android.paths import RESOURCE_ROOT
+        from android.walk_routes import Goal
+        route = load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_2")
+        (stop, index), = walk_routes.STOP_POINTS["xinghai_crystal_2"]
+        self.assertEqual((stop, index), ((854.52, 952.27), 43))
+        self.assertEqual(walk_routes.stops_for("xinghai_crystal_2", 42, 43), ((stop, 43),))
+        for first, last in ((43, 49), (35, 42), (0, 41)):
+            self.assertEqual(walk_routes.stops_for("xinghai_crystal_2", first, last), ())
+        self.assertEqual(walk_routes.stops_for("xinghai_crystal_3", 0, 40), ())
+        goals = crystal_walk.goals_for(route, 44, 40)
+        a, b = goals[2], goals[3]  # 42, 43
+        along = ((stop[0] - a.x) * (b.x - a.x) + (stop[1] - a.y) * (b.y - a.y)) / math.dist((a.x, a.y), (b.x, b.y))
+        self.assertTrue(19.0 < along < 22.0)
+        self.assertLess(math.dist(stop, (b.x, b.y)), 0.6 * 4.0 * 6.5)  # the last push ends by arriving at 43
+        kept, make, _ = crystal_walk.tracked(SimpleNamespace(), None, route, goals, 40, 44)
+        self.assertEqual(kept, goals[:3] + [Goal(stop[0], stop[1], radius=b.radius)] + goals[3:])
+        legs = [zone.legs for zone in make().pos.zones.zones]  # zone C serves 42 -> stop and stop -> 43 (risk 1011)
+        self.assertEqual(legs, [{(a.x, a.y), stop, (b.x, b.y)}])
+        self.assertEqual(crystal_walk.goals_for(route, 44, 40), goals)  # LookPosition's goals unchanged
+
     def test_pos_needs_steer_chain(self):
         from types import SimpleNamespace
         from android import crystal_walk

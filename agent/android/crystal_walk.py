@@ -112,17 +112,19 @@ def run(rt, value, float_cap=None, steer=None, pos=None) -> bool:
 
 def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monotonic):
     """pos=tracked's pieces for goals ``first``..``last`` of ``route``: (the goals with each named stretch's stop point in
-    place of its passed points and without its end point, a walker factory for route_resume.walk building Walkers on a
-    TrackedPosition that knows the crossings, the steered chain's judge reading through the latest walker's position)."""
+    place of its passed points and without its end point, each route stop point before its point (risk 1010), a
+    walker factory for route_resume.walk building Walkers on a TrackedPosition that knows the crossings, the steered chain's judge reading through the latest walker's position)."""
     from dataclasses import replace
     from android.move import Walker
     from android.steer_tracked import judge_for
     from android.walk_position import TrackedPosition
-    from android.walk_routes import stretches_for, zones_for
+    from android.walk_routes import Goal, stops_for, stretches_for, zones_for
     from android.walk_zone import Zone
     stretches = stretches_for(route.id, first, last)
-    zones = [Zone(points, [(goals[leg - first].x, goals[leg - first].y) for leg in legs])  # a leg: its goal's position
-             for points, legs in zones_for(route.id, first, last)]  # (TrackedPosition.hold_for tells it, risk 1011)
+    before = {index: stop for stop, index in stops_for(route.id, first, last)}  # a stop point splits its leg in two
+    legs_at = {index: [(goals[index - first].x, goals[index - first].y), *([before[index]] if index in before else [])]
+               for index in range(first, last + 1)}  # a leg: its goal's position (TrackedPosition.hold_for, risk 1011)
+    zones = [Zone(points, [p for leg in legs for p in legs_at[leg]]) for points, legs in zones_for(route.id, first, last)]
     crossings = [(stop, start, (goals[end - first].x, goals[end - first].y), (goals[end + 1 - first].x,
                                                                          goals[end + 1 - first].y))
                  for stop, start, end, _ in stretches]
@@ -130,6 +132,8 @@ def tracked(io, reader, route, goals, first, last, limits=None, clock=time.monot
     left_out = {index for _, _, end, passed in stretches for index in (*passed, end)}
     kept = []
     for index, goal in enumerate(goals, first):
+        if index in before:  # a route stop point (risk 1010): a plain waypoint with its point's radius
+            kept.append(Goal(float(before[index][0]), float(before[index][1]), radius=goal.radius))
         if index in stops:  # the stop point: a plain waypoint with the first passed point's radius
             kept.append(replace(goal, x=float(stops[index][0]), y=float(stops[index][1])))
         if index not in left_out:
