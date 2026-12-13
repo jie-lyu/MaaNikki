@@ -44,7 +44,7 @@ TASKS = frozenset({
 ENTRIES = frozenset({"__init__", "agent_main", "check_action", "dev_actions", "registration", "task_actions"})
 LIBRARY = frozenset({
     "account", "actions", "claim_records", "crystal_markers", "device", "far_bar", "fast_frames", "gesture",
-    "isolation", "messages", "minimap", "move", "name_only_note", "options", "pages", "paths", "pixels",
+    "isolation", "messages", "minimap", "move", "name_only_note", "options", "page_wait", "pages", "paths", "pixels",
     "redeem_source", "reward_layer",
     "route_resume", "screen_rows", "runtime", "session", "shell_pipe", "steer", "steer_tracked", "target", "task_context", "teleport", "walk_hud", "walk_routes",
     "account_paths", "hud_layout", "map_geometry", "map_places", "name_glyph", "screen_size", "uid_scrub", "walk_contacts", "walk_diagnostics", "walk_limits", "walk_model", "walk_position", "walk_stretch", "walk_text", "walk_track", "walk_zone",

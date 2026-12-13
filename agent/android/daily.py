@@ -86,7 +86,7 @@ import time
 import cv2
 import numpy as np
 
-from android import actions, claim_records, lookbook, pages, photo, pixels
+from android import actions, claim_records, lookbook, page_wait, pages, photo, pixels
 from android.claim_records import RecordError
 
 TITLE, CALENDAR = "每日灵感", "奇想日历"
@@ -546,24 +546,8 @@ def wait_state(rt, what, done, source, seconds=OPEN_WAIT, fade=False, mixed=Fals
     score or a tab label); a frame on which nothing is recognised yet only within TRANSITION_ALLOWANCE; with ``fade``,
     so is a page fading in (pages.fading), and with ``mixed`` a "mixed" frame (classify: waits for a page opening or a
     tab switch); any other frame, or the time running out, saves that frame and stops. None when the run stopped."""
-    start = time.monotonic()
-    while not rt.stopped:
-        kind, view, frame, screen, recognize = look(rt)
-        if kind is None:
-            return None
-        if kind != "invalid":
-            if done(kind, view):
-                return view if view is not None else True
-            elapsed = time.monotonic() - start
-            transition = (mixed and kind == "mixed") or (kind == "other" and (
-                pages.nothing_recognised(screen, recognize) or (fade and pages.fading(screen, recognize))))
-            if not (source(screen, kind, view) or kind == "unsettled"
-                    or (transition and elapsed <= TRANSITION_ALLOWANCE)):
-                raise Stop(f"{what}时出现了不该出现的画面", [frame])
-            if elapsed >= seconds:
-                raise Stop(f"{what}超时", [frame])
-        rt.pause(.4)
-    return None
+    return page_wait.wait_state(rt, what, done, source, seconds, fade, mixed, look=look, Stop=Stop,
+                                TRANSITION_ALLOWANCE=TRANSITION_ALLOWANCE)
 
 
 def bound(rt, pending, what, frame=None):
