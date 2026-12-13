@@ -47,6 +47,7 @@ from pathlib import Path
 import time
 
 from android import actions, pages
+from android.account_paths import record_path
 from android.move import BELL_RADIUS_PX, END_UNCONFIRMED
 from android.teleport import HUD_BELL, STARSEA, STARSEA_MAP, Stop, Teleport, announce, guard, say, stopping
 
@@ -140,7 +141,6 @@ class BellRecord:
     docstring)."""
 
     def __init__(self, root, key):
-        from android.account import record_path
         self.key = key
         try:
             self.path = record_path(root, key, RECORD_NAME)

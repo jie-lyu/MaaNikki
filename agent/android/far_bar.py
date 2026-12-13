@@ -30,6 +30,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 
+from android.account_paths import record_path
 from android.map_places import STARSEA_MAP
 from android.name_glyph import GLYPH_MIN_PX, BarGlyph
 from android.walk_text import QUEST_MIN_DISTANCE_M, tracker_name
@@ -75,7 +76,6 @@ def forget_map(rt) -> None:
 
 
 def _path(rt):
-    from android.account import record_path
     from android.paths import DATA_ROOT
     key = getattr(rt, "android_account_key", None)
     if key is None:

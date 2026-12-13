@@ -47,6 +47,7 @@ import re
 import numpy as np
 
 from android import actions, claim_records, pages, reward_layer, screen_rows
+from android.account_paths import record_path
 
 # The glyph's box on the 1280x720 frame (32 x 30, the template lookbook_like.png's own pixels, '#' the glyph), its
 # top-left at (463, 134) on the first card on both frames; the empty rows and columns hold the ring around it.
@@ -491,7 +492,6 @@ def same_card(a: str, b: str) -> bool:
 
 
 def card_path(root, binding):
-    from android.account import record_path
     return record_path(root, binding.key, CARD_NAME)
 
 

@@ -26,6 +26,7 @@ from android.messages import write_message
 from android.session import ForegroundChanged, active_session, android_time as time, message_override
 from android.gesture import DecisionExpired
 from android.target import UnsupportedInput, connect_target
+from android.uid_scrub import scrub as redact, uid_shaped  # no UID in what is written or shown
 
 
 # The running action's performance profile (android.registration sets it around each action, from upstream's
@@ -234,7 +235,6 @@ class AndroidRuntime:
         return state["image"]
 
     def log(self, text, *, detail=False, ui_text=None, live=False):
-        from android.account import scrub as redact  # no UID in what is written or shown
         text, ui_text = redact(text), redact(ui_text)
         stopped = self.stopped
         display = None if detail or stopped else (text if ui_text is None else ui_text)
@@ -665,7 +665,6 @@ class AndroidRuntime:
         confirm (it is a paste key, no contact): the reservation is removed once the framework reports it done. A
         failure or an exception halts all input and leaves the reservation (as an unconfirmed touch does): what reached
         the field is unknown. The caller refuses UID-shaped text before this (pages.send_text)."""
-        from android.account import uid_shaped
         # Text that is or holds a UID is refused first: never reserved, journalled or typed (whoever calls this).
         if uid_shaped(text):
             raise UnsupportedInput("要输入的文字像游戏 UID，没有输入，也没有写进输入记录。")

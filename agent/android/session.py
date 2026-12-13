@@ -37,6 +37,7 @@ from performance import count
 
 from android.messages import write_message
 from android.task_context import ACTIVE as _ACTIVE, active_session
+from android.uid_scrub import scrub
 
 
 def message_override(focus):
@@ -72,7 +73,6 @@ def _epoch_details():
 
 
 def _redact(value):
-    from android.account import scrub
     return scrub(value)
 
 

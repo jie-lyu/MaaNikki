@@ -47,6 +47,8 @@ import time
 import cv2
 
 from android import actions, pages, pixels
+from android.account_paths import record_path
+from android.uid_scrub import uid_shaped
 
 MENU, SETTINGS, MODAL = "美鸭梨", "设置", "兑换奖励"
 MENU_SETTINGS = "MaaNikki_Android_MenuSettings"
@@ -105,7 +107,6 @@ class Record:
     skipped, expired ones unless entered manually; a cooldown is kept as evidence only and tried again next run."""
 
     def __init__(self, root, key):
-        from android.account import record_path
         self.key = key
         self.path = record_path(root, key, RECORD_NAME)
 
@@ -129,7 +130,6 @@ class Record:
         one: android.account.uid_shaped)."""
         from android.device import exclusive_file_lock
         from file_io import write_json
-        from android.account import uid_shaped
         clean = str(code or "").strip()
         if not clean or len(clean) > 40 or any(ch.isspace() for ch in clean) or outcome not in RECORD_OUTCOMES \
                 or uid_shaped(clean):
@@ -144,7 +144,6 @@ def without_uids(candidates):
     """``(kept, dropped)``: the ``(code, is_manual)`` candidates that are no UID, and how many were (a UID pasted as
     a manual code, android.account.uid_shaped): those are never typed, journalled, recorded or named (account
     review round 2, finding 6)."""
-    from android.account import uid_shaped
     kept = [(code, is_manual) for code, is_manual in candidates if not uid_shaped(code)]
     return kept, len(candidates) - len(kept)
 

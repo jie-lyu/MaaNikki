@@ -16,6 +16,8 @@ import json
 import os
 from threading import Lock
 
+from android.uid_scrub import scrub
+
 _ACTION = ContextVar("android_message_action", default=None)
 _LOCK = Lock()
 
@@ -23,7 +25,6 @@ _LOCK = Lock()
 def redact(value):
     """``value`` with every UID-like text masked (android.account.scrub; the old stack's message_log.redact on the
     Android target)."""
-    from android.account import scrub
     return scrub(value)
 
 

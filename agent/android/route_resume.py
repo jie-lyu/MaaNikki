@@ -32,6 +32,8 @@ from dataclasses import dataclass, field, replace
 import math
 import time
 
+from android.account_paths import record_path
+
 RESUMES_MAX = 5
 STALE_CLASS = "stale"
 STALE_RESUMES_MAX = 8
@@ -279,7 +281,6 @@ def record_classes(root, key, route_id, classes, *, now=None) -> int:
     written. Nothing is decided on it; a record that cannot be read is started again."""
     import json
     from datetime import datetime
-    from android.account import record_path
     if not classes:
         return 0
     path = record_path(root, key, CLASS_RECORD)

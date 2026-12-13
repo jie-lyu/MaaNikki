@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 
+from android.account_paths import record_path
 from android.name_glyph import GLYPH_MIN_PX, BarGlyph, established_on_clean
 
 NOTE_NAME = "name_only_note.json"
@@ -35,7 +36,6 @@ def _path(rt):
     key = getattr(rt, "android_account_key", None) if rt is not None else None
     if not isinstance(key, str):
         return None, None
-    from android.account import record_path
     from android.paths import DATA_ROOT
     try:
         return key, record_path(DATA_ROOT, key, NOTE_NAME)

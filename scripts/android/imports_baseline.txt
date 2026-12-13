@@ -1,8 +1,6 @@
 # Import rule instances allowed to remain (scripts/android/check_imports.py): cycle A B | library A B | private A B._x.
 # Entries may only be removed; remove them with check_imports.py --update.
 cycle account pages
-cycle account session
-cycle claim_records account
 cycle crystal_route crystal_scan
 cycle crystal_route crystal_tree
 cycle crystal_route crystal_walk
@@ -25,15 +23,11 @@ cycle jihua realm
 cycle lookbook daily
 cycle lookbook realm
 cycle mailbox account
-cycle mailbox claim_records
 cycle mailbox pages
 cycle mailbox redeem
-cycle messages account
 cycle monster daily
 cycle monster realm
-cycle pages account
 cycle pages runtime
-cycle pages session
 cycle pages shop
 cycle paths device
 cycle photo daily
@@ -41,18 +35,11 @@ cycle photo realm
 cycle realm daily
 cycle redeem account
 cycle redeem pages
-cycle runtime account
-cycle runtime messages
 cycle runtime pages
-cycle runtime session
-cycle session account
-cycle session messages
 cycle shop account
-cycle shop claim_records
 cycle shop mailbox
 cycle shop pages
 cycle shop redeem
-cycle shop session
 cycle target device
 cycle teleport_look crystal_route
 cycle wish_scan daily

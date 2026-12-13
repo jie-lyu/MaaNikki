@@ -1,8 +1,8 @@
 # Size budget violations allowed to remain (scripts/android/check_budgets.py): kind path[::name] measure.
 # Entries may only shrink; lower or remove them with check_budgets.py --update.
-class agent/android/crystal_scan.py::Scan 804
+class agent/android/crystal_scan.py::Scan 803
 class agent/android/move.py::Walker 1292
-class agent/android/runtime.py::AndroidRuntime 1007
+class agent/android/runtime.py::AndroidRuntime 1005
 class agent/android/teleport.py::Teleport 888
 class scripts/test_android_actions.py::RuntimeKeyTests 470
 class scripts/test_android_backend.py::NoKeyboardOrMouseTests 743
@@ -30,8 +30,8 @@ file agent/android/lookbook.py 701
 file agent/android/move.py 3835
 file agent/android/pages.py 1186
 file agent/android/realm.py 1428
-file agent/android/redeem.py 949
-file agent/android/runtime.py 1125
+file agent/android/redeem.py 948
+file agent/android/runtime.py 1124
 file agent/android/shop.py 1583
 file agent/android/teleport.py 1678
 file scripts/android/probe.py 1088
@@ -68,7 +68,7 @@ function agent/android/pages.py::tap_on_page 101
 function agent/android/runtime.py::AndroidRuntime._capture 111
 function agent/android/runtime.py::AndroidRuntime._dispatch_touch 192
 function agent/android/runtime.py::AndroidRuntime._touch_key 97
-function agent/android/runtime.py::AndroidRuntime.input_text 96
+function agent/android/runtime.py::AndroidRuntime.input_text 95
 function agent/android/shop.py::claim_gift 89
 function agent/android/shop.py::scan 92
 function agent/android/steer.py::steer_push 119

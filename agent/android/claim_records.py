@@ -12,6 +12,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 
+from android.account_paths import record_path
+
 
 class RecordError(Exception):
     """A record of a task cannot be read or written: the tap it guards is not sent."""
@@ -76,7 +78,6 @@ class PendingRecord:
     was told) whenever the record decides or changes anything; the task checks that."""
 
     def __init__(self, root, binding, name, keys, broken):
-        from android.account import record_path
         self.binding, self.name, self.valid_keys, self.broken = binding, name, frozenset(keys), broken
         try:
             self.path = record_path(root, binding.key, name)

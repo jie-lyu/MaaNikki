@@ -88,6 +88,7 @@ from datetime import datetime
 import json
 import math
 import time
+from android.account_paths import record_path
 
 SCAN_S = 20.0
 SCAN_INTERVAL_S = 0.6
@@ -923,7 +924,6 @@ class Scan:
         if key is None:
             return
         from account_state import game_day
-        from android.account import record_path
         from android.crystal_route import now_utc
         from android.paths import DATA_ROOT
         now = now_utc()

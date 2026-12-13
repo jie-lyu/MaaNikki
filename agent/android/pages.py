@@ -13,6 +13,7 @@ import time
 
 from android import actions
 from android.device import decision_deadline, frame_dispatched
+from android.uid_scrub import uid_shaped
 
 FORBIDDEN = "MaaNikki_Android_Forbidden"
 FORBIDDEN_MARGIN = 40  # pixels around the tap point that may not hold a forbidden word
@@ -1179,7 +1180,6 @@ def send_text(rt, text: str, source_frame, *, not_after) -> bool:
     UID (android.account.uid_shaped) is refused first, never typed and never journalled; everything else (the last
     checks in the order of a touch, the reservation, the input log, the deadline, the dispatch and its outcome) is
     AndroidRuntime.input_text, the only place text is sent to the device."""
-    from android.account import uid_shaped
     from android.target import UnsupportedInput
     if uid_shaped(text):  # account review round 2, finding 6: its raw text would land in the input journal
         raise UnsupportedInput("要输入的文字像游戏 UID，没有输入，也没有写进输入记录。")
