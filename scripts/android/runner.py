@@ -52,7 +52,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "scripts" / "android"))  # probe (native_log_off), also under python -I
+sys.path.insert(0, str(ROOT / "scripts" / "android"))  # tool_runtime (native_log_off), also under python -I
 
 DEFAULT_ADB = "/opt/homebrew/bin/adb"
 DEFAULT_SERIAL = "127.0.0.1:5555"
@@ -398,7 +398,7 @@ def _run(args) -> int:
     record["marker_recovery"] = check_unconfirmed(data_root, args.clear_unconfirmed,
                                                   lambda: device_reading(args.adb, args.serial), args.serial)
     clear_stop_request(data_root)
-    from probe import native_log_off
+    from tool_runtime import native_log_off
     native_log_off(Tasker)  # never set_log_dir: the native log would keep OCR text (a UID) on disk
     agent_binary = ROOT / ".venv" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / \
         "site-packages" / "MaaAgentBinary"
