@@ -23,7 +23,10 @@ Invariants (the tests check each over generated sequences; the code obeys them):
       reading the locator does not trust, e.g. on a ridge) must pass I1 too and lie within CANDIDATE_GATE_U of a
       trusted estimate; it refines the position inside the reach, never extends it, and at most CANDIDATE_RUN in
       a row are taken. In a declared candidate zone (``candidate_zone``, risk 1007) a candidate is judged as a trusted
-      reading is and must keep to one track besides (walk_zone's header restates I2 there); nowhere else.
+      reading is and must keep to one track besides (walk_zone's header restates I2 there). One more exception, a
+      standing candidate (risk 1016): a resolved ridge reading, settled after a lift, agreeing with the look before
+      it, against a COASTING estimate dead-reckoned from a real fix (walk_settle's header) is believed ("settled"),
+      with SETTLED_ALONG_U kept on it (its radius, I1's pair allowance, never TRUSTED by its age); nowhere else.
   I3  Freshness is new information. A reading identical to the last believed fix is "repeated": it neither renews
       the age nor clears the rejection run (it still constrains: the next fix must be consistent with it as seen at
       its own time), whatever the locator's trust. The same reading for FROZEN_S of one continuously held push:
@@ -61,6 +64,7 @@ from collections import deque
 from dataclasses import dataclass
 import math
 
+from android.walk_settle import SETTLED_ALONG_U, StandingLooks
 from android.walk_stretch import REANCHOR_WITHIN_S, STRETCH_MAX_U, Stretch
 from android.walk_zone import Zones
 
@@ -131,6 +135,7 @@ class Observation:
     trusted: bool = True
     score: float | None = None
     yaw: float | None = None
+    ridge: bool = False  # a ridge reading resolved to its outside-cone candidate (untrusted; walk_settle, risk 1016)
 
 
 @dataclass(frozen=True)
@@ -185,6 +190,34 @@ def _need_finite(*values):
         raise ValueError(f"non-finite input: {values}")
 
 
+def _chord_bearing(fixes) -> float | None:
+    """Tracker.motion_bearing over ``fixes`` (t, x, y) in time order."""
+    if len(fixes) < 2:
+        return None
+    (_, x0, y0), (_, x1, y1) = fixes[0], fixes[-1]
+    chord = math.hypot(x1 - x0, y1 - y0)
+    if chord < HEADING_SPAN_U:
+        return None
+    for _, x, y in fixes[1:-1]:
+        if abs((x - x0) * (y1 - y0) - (y - y0) * (x1 - x0)) / chord > HEADING_DEVIATION_U:
+            return None
+    return _bearing(x1 - x0, y1 - y0)
+
+
+def _settle_at(lift) -> float:
+    """When the character has settled after ``lift`` (t, kind): its run-on, FIX_LAG_S and one minimap update later."""
+    return lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S
+
+
+_LOOKS = ("candidates", "candidates_refused", "unread", "invalid", "settled")  # readings that leave walk_settle's key
+
+
+def _settled(push, lift, t) -> bool:
+    """Nothing held and at or after the last lift + its run-on + FIX_LAG_S + MINIMAP_UPDATE_S (I3's settled repeat,
+    risk 1014; walk_settle's standing candidate, risk 1016)."""
+    return push is None and lift is not None and t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS
+
+
 class Tracker:
     """See the module docstring. Times must not go backwards (ValueError). ``zones``: a walk_zone.Zones to own."""
 
@@ -212,7 +245,8 @@ class Tracker:
         self.state, self.why = NONE, ""
         self.counts = {"accepted": 0, "rejected": 0, "rejected_again": 0, "unread": 0, "candidates": 0,
                        "candidates_refused": 0, "repeated": 0, "duplicate": 0, "invalid": 0, "stretch": 0,
-                       "pending": 0, "reanchored": 0}
+                       "pending": 0, "reanchored": 0, "settled": 0}
+        self._standing, self._loose = StandingLooks(), None  # the standing candidate, its last fix (walk_settle)
 
     # ---- inputs ----
     def _clock(self, t: float):
@@ -325,7 +359,11 @@ class Tracker:
         return max(0.0, self._d(t) - self._anchor_d)
 
     def _radius(self, t: float) -> float:
-        return FIX_NOISE_U + self.reach(self._fixes[-1][0] - FIX_LAG_S, t)
+        return self._slack(self._fixes[-1]) + self.reach(self._fixes[-1][0] - FIX_LAG_S, t)
+
+    def _slack(self, fix) -> float:
+        """A believed fix's own uncertainty: FIX_NOISE_U, a standing candidate's also along its ridge (walk_settle)."""
+        return FIX_NOISE_U + (SETTLED_ALONG_U if self._loose is not None and fix[1:] == self._loose[1:] else 0.0)
 
     def _prune(self):
         """Segments are kept from the oldest kept fix's time minus FIX_LAG_S (without an anchor or when lost: the
@@ -341,7 +379,7 @@ class Tracker:
         if _dist(here, self._anchor[1:]) > self._anchor_reach(t) + FIX_NOISE_U:
             return False
         for ft, fx, fy in (*self._fixes, self._seen):
-            if _dist(here, (fx, fy)) > self.reach(ft - FIX_LAG_S, t) + FIX_NOISE_U:
+            if _dist(here, (fx, fy)) > self.reach(ft - FIX_LAG_S, t) + self._slack((ft, fx, fy)):
                 return False
         return self._in_corridor(here)
 
@@ -384,7 +422,7 @@ class Tracker:
             return "rejected_again"
         zoned = not obs.trusted and self._zones.covers(here)  # judged as trusted, on one track (walk_zone's I2)
         if not obs.trusted and not zoned:
-            return self._candidate(obs.t, here)
+            return self._candidate(obs.t, here, obs.ridge)
         if obs.t == last[0]:
             self.counts["duplicate"] += 1
             return "duplicate"
@@ -410,8 +448,16 @@ class Tracker:
         self.counts["candidates_refused" if verdict == "refused" else verdict] += 1
         return verdict
 
-    def _candidate(self, t: float, here) -> str:
-        est = self.estimate(t)
+    def _candidate(self, t: float, here, ridge: bool = False) -> str:
+        est, lift, last = self.estimate(t), self._lift, self._fixes[-1]  # walk_settle's clauses (risk 1016)
+        settled = _settled(self._push, lift, t) and lift[0] > last[0] and last != self._loose
+        radius = self._radius(_settle_at(lift)) if settled else math.inf  # as of the settling (clause 5)
+        if self._standing.vouch(here, ridge, (lift, last, sum(v for k, v in self.counts.items() if k not in _LOOKS)),
+                                settled, est.state == COASTING, _dist(here, est.position), radius, CANDIDATE_GATE_U,
+                                self._consistent(here, t)):
+            self._believe(t, here)
+            self._loose, self.counts["settled"] = self._fixes[-1], self.counts["settled"] + 1
+            return "settled"
         if (est.state == TRUSTED and self._candidate_run < CANDIDATE_RUN
                 and _dist(here, est.position) <= CANDIDATE_GATE_U and self._consistent(here, t)):
             self._refined = (t, here[0], here[1])
@@ -425,9 +471,7 @@ class Tracker:
         self._repeats += 1
         self.counts["repeated"] += 1
         self._seen = (t, *self._fixes[-1][1:])
-        lift = self._lift  # I3's settled repeat (risk 1014): nothing held, past the run-on, the lag and one update
-        settled = lift and t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS
-        if trusted and self._push is None and settled:
+        if trusted and _settled(self._push, self._lift, t):  # I3's settled repeat (risk 1014)
             self._confirmed, self._refined = t, None  # the confirmed place supersedes a candidate taken before it
         if self._push is not None and t - max(self._fixes[-1][0], self._held_since) >= FROZEN_S - _EPS:
             self.state, self.why = LOST, "frozen"
@@ -539,7 +583,8 @@ class Tracker:
         room, off = self.reach(last_t, t), math.hypot(px - lx, py - ly)
         if off > room:  # I1: never past the reach since the last believed fix
             px, py = lx + (px - lx) * room / off, ly + (py - ly) * room / off
-        state = TRUSTED if age <= TRUST_AGE_S or radius <= TRUST_RADIUS_U else COASTING
+        state = TRUSTED if (age <= TRUST_AGE_S and self._fixes[-1] != self._loose) or radius <= TRUST_RADIUS_U \
+            else COASTING
         return Estimate(state, (px, py), velocity, radius, age)
 
     def motion_bearing(self, t: float, since: float = -math.inf) -> float | None:
@@ -549,17 +594,7 @@ class Tracker:
         _need_finite(t)
         if math.isnan(since):
             raise ValueError("since is NaN")
-        fixes = [f for f in self._fixes if 0 <= t - f[0] <= HEADING_WINDOW_S and f[0] >= since]
-        if len(fixes) < 2:
-            return None
-        (_, x0, y0), (_, x1, y1) = fixes[0], fixes[-1]
-        chord = math.hypot(x1 - x0, y1 - y0)
-        if chord < HEADING_SPAN_U:
-            return None
-        for _, x, y in fixes[1:-1]:
-            if abs((x - x0) * (y1 - y0) - (y - y0) * (x1 - x0)) / chord > HEADING_DEVIATION_U:
-                return None
-        return _bearing(x1 - x0, y1 - y0)
+        return _chord_bearing([f for f in self._fixes if 0 <= t - f[0] <= HEADING_WINDOW_S and f[0] >= since])
 
     def heading(self, t: float) -> Heading:
         _need_finite(t)

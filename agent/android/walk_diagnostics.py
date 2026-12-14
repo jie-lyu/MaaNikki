@@ -78,7 +78,7 @@ class TrackLog:
             line.update(self._zoned(t, here, leg))
         if verdict == "reanchored":
             self.believed.clear()
-        if verdict in ("accepted", "reanchored"):
+        if verdict in ("accepted", "reanchored", "settled"):
             self.believed.append((t, *here))
         if before is not None or after is not None:  # a standing look
             line["since_lift"] = None if lifted is None else _r(t - lifted, 3)

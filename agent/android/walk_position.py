@@ -29,7 +29,8 @@ LOST_TEXT = "小地图定位不可信（匹配分数太低或位置跳变），�
 # the tracker's LOST reasons (walk_track.Estimate.why) in TrackedPosition's stop message (risk 1004)
 LOST_WHY = {"stale": "太久没有新的可信定位", "frozen": "推着走时读数一直没变", "rejections": "连续多个读数被拒",
             "elsewhere": "连续几个读数一致指向别处", "stretch": "命名段走完后没能重新定位"}
-BELIEVED = ("accepted", "reanchored")  # the tracker's verdicts that let the walker act on the reading (plausible)
+# the tracker's verdicts that let the walker act on the reading (plausible; "settled": walk_settle, risk 1016)
+BELIEVED = ("accepted", "reanchored", "settled")
 REFUSED = ("rejected", "rejected_again", "refused", "invalid")  # a reading the tracker would not take (risk 1009)
 CROSSING_TEXT = "穿过命名段的推动结束时段还开着，段终点之后还没重新定位（{}），已停止"
 
@@ -239,8 +240,8 @@ class TrackedPosition(LookPosition):
     push's first ``tick``, or before an ``anchor``/``stretch``; a reading before any of those means the gesture never
     went out (move.DecisionExpired): the motion is dropped. A gesture without motion (a bell) ends any held push at its
     lift. ``plausible`` (what the walker may act on): the very last reading, while the tracker is not LOST, believed as
-    a new fix ("accepted", "reanchored"), or a trusted repeat of the believed fix that the estimate still stands on; a
-    candidate the tracker took only refines its estimate and is never acted on (review round 1). ``zones``: the route's
+    a new fix ("accepted", "reanchored", "settled"), or a trusted repeat of the believed fix that the estimate still
+    stands on; a candidate the tracker took only refines its estimate and is never acted on (review round 1). ``zones``: the route's
     candidate zones (walk_routes.ZONES: polylines, or walk_zone.Zone with the legs they serve), declared on the tracker
     (walk_zone: there its candidates are judged as trusted readings, their repeats too); one a crossing's stretch line
     runs through is refused (ValueError). The walker's leg (risk 1011) is the goal of its last ``hold_for``, told to the
@@ -380,8 +381,9 @@ class TrackedPosition(LookPosition):
         where, trusted = (None if kind == NO_READING else (fix.x, fix.y)), kind == TRUSTED_READING
         standing = self.sink is not None and self._held is None  # a standing look: the estimate before it, recorded
         before = self._seen_now(at) if standing else None
+        ridge = kind == CANDIDATE_READING and getattr(fix, "ridge", None) is not None and fix.reliable  # resolved
         verdict = self.tracker.observe(Observation(at, where, trusted, getattr(fix, "score", None),
-                                                   getattr(fix, "heading", None)))
+                                                   getattr(fix, "heading", None), ridge))
         if verdict != "invalid":
             self._pending = None
         if verdict in BELIEVED:

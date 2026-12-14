@@ -1082,9 +1082,11 @@ class ContractTests(unittest.TestCase):
     def test_the_module_is_pure(self):
         """No clock, no randomness, no I/O: only the standard library's math, dataclasses, collections and __future__,
         and of android only its own leaves android.walk_zone (risk 1007), itself importing only math, fractions and
-        __future__, and android.walk_stretch (risk 1001), importing only math, __future__ and walk_zone."""
+        __future__, android.walk_stretch (risk 1001), importing only math, __future__ and walk_zone, and
+        android.walk_settle (risk 1016), importing only math and __future__."""
         for name, allowed in (("walk_track", {"__future__", "collections", "dataclasses", "math", "android.walk_stretch",
-                                              "android.walk_zone"}),
+                                              "android.walk_zone", "android.walk_settle"}),
+                              ("walk_settle", {"__future__", "math"}),
                               ("walk_stretch", {"__future__", "math", "android.walk_zone"}),
                               ("walk_zone", {"__future__", "fractions", "math"})):
             tree = ast.parse((ROOT / "agent" / "android" / f"{name}.py").read_text(encoding="utf-8"))

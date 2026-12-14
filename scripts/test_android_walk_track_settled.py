@@ -210,10 +210,10 @@ class Bookkeeping(unittest.TestCase):
 
 
 MUTATIONS = {  # planted faults: each must fail a named test (risk 1014)
-    "renewed while held": (Mutation("Tracker._repeat", "self._push is None", "True"), [
+    "renewed while held": (Mutation("_settled", "push is None", "True"), [
         ("Threshold", "test_never_while_a_push_is_held_however_long")]),
     "renewed in the run-on": (Mutation(
-        "Tracker._repeat", "t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS", "True"), [
+        "_settled", "t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS", "True"), [
         ("DevicePattern", "test_a_look_in_the_run_on_stays_coasting"),
         ("Threshold", "test_the_threshold_per_kind_and_its_boundary")]),
     "renewed from an untrusted reading": (Mutation("Tracker._repeat", "trusted", None), [
@@ -231,7 +231,7 @@ MUTATIONS = {  # planted faults: each must fail a named test (risk 1014)
         "Tracker._repeat", "self._confirmed, self._refined = t, None", "self._confirmed = t"), [
         ("Bookkeeping", "test_review1_a_candidate_taken_before_a_confirmation_never_returns_in_the_next_push")]),
     "the threshold without its epsilon": (Mutation(
-        "Tracker._repeat", "t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS",
+        "_settled", "t - lift[0] >= _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S - _EPS",
         "t >= lift[0] + _RUNON[lift[1]] + FIX_LAG_S + MINIMAP_UPDATE_S"), [
         ("Threshold", "test_the_threshold_per_kind_and_its_boundary")]),
     "the velocity before a confirmation kept": (Mutation(
