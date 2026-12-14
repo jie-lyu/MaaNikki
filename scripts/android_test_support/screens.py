@@ -1,8 +1,10 @@
 """The scripted recogniser of the Android screen tests (moved verbatim from test_android_actions.py): ``Scripted``
-answers read_screen's nodes for a HUD, a page, banners and dialogs; ``duplicate`` is the 重复登录提醒 over a screen."""
+answers read_screen's nodes for a HUD, a page, banners and dialogs; ``duplicate`` is the 重复登录提醒 over a screen;
+``FrameRt``/``StopRt`` (moved verbatim from there too) serve such frames to the page taps and record the taps."""
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from android import actions, pages
 
@@ -182,3 +184,41 @@ def duplicate(**options):
     """The game's 「重复登录提醒」 over a screen (device session 3f: over the dimmed 商城 page), with its ✕ where the modal
     close mark matched on that frame."""
     return Scripted(duplicate=True, **options)
+
+
+class FrameRt:
+    """A runtime whose frames are Scripted recognisers (the last one repeats); taps are recorded."""
+    TOUCH_KEY_ATTEMPTS = 3
+
+    def __init__(self, frames):
+        self.frames, self.clicks, self.served = list(frames), [], []
+
+    def _fresh_device_frame(self):
+        frame = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+        self.served.append(frame)
+        return frame
+
+    def _recognizer_on(self, frame):
+        return frame
+
+    def _frame_still_valid(self, frame):
+        return True
+
+    def action(self, name, target, source_frame, **_fields):
+        self.clicks.append((name, target))
+        return True
+
+    def pause(self, seconds):
+        return True
+
+
+class StopRt(FrameRt):
+    """FrameRt with what the waits and the stop reports read (a run that is not stopping; saved scenes and logs)."""
+    stopped = False
+
+    def __init__(self, frames):
+        super().__init__(frames)
+        self.diagnostic, self.logs = Mock(), []
+
+    def log(self, text, **_kwargs):
+        self.logs.append(text)

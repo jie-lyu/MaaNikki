@@ -4,6 +4,7 @@ orchestrator's narrow exception to the 共鸣 danger word (pages.resonance_shop_
 Offline, scripted frames only (no recognition)."""
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 import itertools
 import json
@@ -589,6 +590,39 @@ class QuietPageTests(unittest.TestCase):
                 self.assertIn("max", game.touches)
                 self.assertNotIn("confirm", game.touches)
                 self.assertEqual(rt.left, set())
+
+    def test_the_flows_own_count_and_total_check_stops_before_the_record(self):
+        """Defence in depth (lead 126's audit): the (count, total) check after the detail settles is unreachable with
+        the real reader (wait_detail waits for the count left, detail_text refuses a total other than count x price;
+        the cases above stop there), so the settled detail is patched to carry a total 40 too high while the tap
+        frames read the true one. The check stops with its own reason; no record, no 确认."""
+        real = exchange.wait_detail
+
+        def off_by_one_price(*args, **kwargs):
+            detail = real(*args, **kwargs)
+            return detail and dataclasses.replace(detail, total=detail.total + 40)
+        game = ResonanceGame()
+        with patch.object(exchange, "wait_detail", side_effect=off_by_one_price):
+            ok, rt = play(game, spend=True)
+        self.assertFalse(ok)
+        self.assertNotIn("confirm", game.touches)
+        self.assertEqual(rt.left, set())
+        self.assertTrue(any("「共鸣水晶」的数量或合计不对，没有确认" in line for line in rt.logs), rt.logs)
+
+    def test_no_confirm_within_the_margin_before_the_month_changes(self):
+        """SPEND_MARGIN_MINUTES (lead 126's audit: no test reached it): five minutes before the game month changes
+        (04:00 at UTC+8 on the 1st) the detail is read and left, nothing confirmed, nothing recorded; an hour earlier
+        the same game confirms."""
+        for moment, confirms in (("2026-12-31T19:55:00+00:00", False), ("2026-12-31T18:55:00+00:00", True)):
+            with self.subTest(moment=moment):
+                game = ResonanceGame()
+                with patch.object(exchange, "now", return_value=datetime.fromisoformat(moment)):
+                    ok, rt = play(game, spend=True)
+                self.assertEqual("confirm" in game.touches, confirms)
+                if not confirms:
+                    self.assertFalse(ok)
+                    self.assertEqual(rt.left, set())
+                    self.assertTrue(any("离这个月的限购刷新不到十分钟" in line for line in rt.logs), rt.logs)
 
     def test_no_max_mark_in_place_sends_nothing_on_the_dialog(self):
         game = ResonanceGame(max_mark=False)

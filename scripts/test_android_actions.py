@@ -26,8 +26,8 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # as importing 
 from android_test_support.data_root import use_temporary_data_root  # noqa: E402
 use_temporary_data_root()  # explicit since stage 1 (importing test_android_backend used to do it)
 from android_test_support.backend import LATER, FreshAndroidState, advancing_snapshots, android_run  # noqa: E402
-from android_test_support.screens import (BANNER_TEXT, FORBIDDEN, LABELS, MISS, Scripted, duplicate, hit,  # noqa: E402
-                                         tap_region)
+from android_test_support.screens import (BANNER_TEXT, FORBIDDEN, LABELS, MISS, FrameRt, Scripted, StopRt,  # noqa: E402
+                                         duplicate, hit, tap_region)
 
 
 # read_screen's first vetoes (the 重复登录提醒 header, the quit dialog, its 取消, a modal's close mark), which a shortcut's
@@ -813,44 +813,6 @@ class ShortcutConfirmTests(unittest.TestCase):
                          [actions.DUPLICATE_LOGIN, actions.QUIT_TITLE, actions.QUIT_CANCEL])
         with self.assertRaises(pages.LayerMismatch):  # the strict duck tap: unchanged, a quit frame stops it
             pages.tap_duck(FrameRt([Scripted(duck=True), Scripted(duck=True), quit]))
-
-
-class FrameRt:
-    """A runtime whose frames are Scripted recognisers (the last one repeats); taps are recorded."""
-    TOUCH_KEY_ATTEMPTS = 3
-
-    def __init__(self, frames):
-        self.frames, self.clicks, self.served = list(frames), [], []
-
-    def _fresh_device_frame(self):
-        frame = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
-        self.served.append(frame)
-        return frame
-
-    def _recognizer_on(self, frame):
-        return frame
-
-    def _frame_still_valid(self, frame):
-        return True
-
-    def action(self, name, target, source_frame, **_fields):
-        self.clicks.append((name, target))
-        return True
-
-    def pause(self, seconds):
-        return True
-
-
-class StopRt(FrameRt):
-    """FrameRt with what the waits and the stop reports read (a run that is not stopping; saved scenes and logs)."""
-    stopped = False
-
-    def __init__(self, frames):
-        super().__init__(frames)
-        self.diagnostic, self.logs = Mock(), []
-
-    def log(self, text, **_kwargs):
-        self.logs.append(text)
 
 
 class AimTests(unittest.TestCase):

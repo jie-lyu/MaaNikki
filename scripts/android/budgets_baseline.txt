@@ -35,12 +35,12 @@ file agent/android/shop.py 1583
 file agent/android/teleport.py 1661
 file scripts/android/probe.py 1088
 file scripts/android/runner.py 885
-file scripts/test_android_actions.py 1961
+file scripts/test_android_actions.py 1923
 file scripts/test_android_backend.py 1855
 file scripts/test_android_core.py 1285
 file scripts/test_android_gesture.py 1844
 file scripts/test_android_mailbox.py 1427
-file scripts/test_android_realm.py 1289
+file scripts/test_android_realm.py 1263
 file scripts/test_android_redeem.py 1336
 function agent/android/crystal_scan.py::Scan.choose 159
 function agent/android/crystal_scan.py::Scan.window 108

@@ -250,8 +250,9 @@ class OptionalStepTests(unittest.TestCase):
     back from, noted and the task goes on; every other stop stays final."""
     L, C, N = daily.LIT, daily.CLAIMED, daily.LOCKED
 
-    def collect(self, *, photo_step=True, like_step=True, back=True, mode=daily.XINGHAI, monster_step=True):
+    def collect(self, *, photo_step=True, like_step=True, back=True, mode=daily.XINGHAI, monster_step=True, off=()):
         from android import options, wish_scan
+        off = {options.ZHAOXI_JIHUA, *off}  # the switches read as off
         frame = np.zeros((720, 1280, 3), np.uint8)
         self.frame = frame
         rt = SimpleNamespace(stopped=False, logs=[], diagnostic=Mock())
@@ -282,7 +283,7 @@ class OptionalStepTests(unittest.TestCase):
                 patch.object(daily, "open_record", return_value=records), \
                 patch("android.wish_scan.scan", side_effect=empty_scan), \
                 patch.object(wish_scan, "wanted", return_value=(True, "要做")), \
-                patch.object(options, "switch_on", side_effect=lambda rt, node: node != options.ZHAOXI_JIHUA), \
+                patch.object(options, "switch_on", side_effect=lambda rt, node: node not in off), \
                 patch.object(daily, "photo_first", side_effect=step("photo", photo_step)), \
                 patch.object(daily, "like_first", side_effect=step("like", like_step)), \
                 patch.object(daily, "monster_first", side_effect=step("monster", monster_step)), \
@@ -306,6 +307,18 @@ class OptionalStepTests(unittest.TestCase):
         self.assertIn("拍照做完了；魔物试炼没有做完（弹窗不对）", rt.logs[-1])
         self.assertTrue(all(daily.monster_page(title, "f", "r") for title in ("魔物试炼幻境", "幻境挑战", "奇想日历")))
         self.assertFalse(any(daily.monster_page(title, "f", "r") for title in ("祝福闪光幻境", "星绘图册", "美鸭梨")))
+
+    def test_the_like_switch_off_never_reaches_the_like_step_on_xinghai(self):
+        """collect's own read of options.XINGHAI_LIKE (lead 126's audit: like_first reads the switch again, so only
+        this test sees the first read): with the like switch off and every wish asking (wish_scan.wanted answers
+        yes), the like step is never called; the photo step still runs, and with the switch on both run."""
+        from android import options
+        result, rt = self.collect(off=(options.XINGHAI_LIKE,))
+        self.assertTrue(result)
+        self.assertEqual(self.calls, ["photo"])
+        self.assertEqual(rt.logs.count("要做"), 1)  # only the photo's wish line
+        result, _rt = self.collect()
+        self.assertEqual(self.calls, ["photo", "like"])
 
     def test_no_stop_is_as_before(self):
         result, rt = self.collect()

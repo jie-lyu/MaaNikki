@@ -305,6 +305,48 @@ class AwardsTests(unittest.TestCase):
             self.run_awards([lit] * (crown.MAX_CLAIMS + 1))
 
 
+class ClaimRowVerifyTests(unittest.TestCase):
+    """claim_row's ``verify``, the one check of where the lit row is (its ``locate`` returns the fixed point on every
+    frame, so tap_on_layer's two-frame agreement says nothing there; lead 126's audit). Nothing is tapped here:
+    tap_on_layer is replaced by a recorder of its ``verify``."""
+    POINT = (900, 242)
+
+    def verify(self):
+        from unittest.mock import patch
+        seen = {}
+
+        def tap_on_layer(rt, what, accept, point, **kwargs):
+            seen.update(kwargs, point=point)
+            return False
+        rt = SimpleNamespace(stopped=False, logs=[], log=lambda text, **_k: rt.logs.append(text))
+        with patch.object(crown, "_claim", side_effect=lambda rt_, told, key, what, tap: tap()), \
+                patch.object(pages, "tap_on_layer", side_effect=tap_on_layer):
+            self.assertIsNone(crown.claim_row(rt, SimpleNamespace(valid=lambda rt_: True), list(self.POINT)))
+        self.assertEqual(seen["point"], self.POINT)
+        return seen["verify"]
+
+    def states(self, *rows):
+        from unittest.mock import patch
+        return patch.object(crown, "row_states", return_value=list(rows))
+
+    def test_the_lit_row_must_lie_at_the_point_on_the_tap_frame(self):
+        verify = self.verify()
+        x, y = self.POINT
+        for rows, holds in ((("ticked", ("lit", (x + 6, y - 6)), "ticked"), True),
+                            ((("lit", (x, y + 7)), "ticked", "ticked"), False),  # 7 px off: the evidence's 6 + 1
+                            ((("lit", (x - 7, y)),), False),
+                            (("ticked", "ticked", "ticked"), False),
+                            ((None, None, None), False)):
+            with self.subTest(rows=rows), self.states(*rows):
+                self.assertEqual(verify("frame"), holds)
+
+    def test_the_slack_never_reaches_a_neighbouring_row(self):
+        """An invariant from the product's own constants: twice GIFT_SLACK stays below the pitch of ROW_BANDS, so a
+        lit row next to the one decided on can never pass verify in its place."""
+        pitch = min(b[0] - a[0] for a, b in zip(crown.ROW_BANDS, crown.ROW_BANDS[1:]))
+        self.assertLess(2 * crown.GIFT_SLACK, pitch)
+
+
 class ClaimRecordTests(unittest.TestCase):
     def claim(self, root, sent_counts, tap):
         from unittest.mock import patch

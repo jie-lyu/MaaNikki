@@ -5,7 +5,6 @@ dialog); the realm nodes answer from them through their own ROI and pattern in r
 """
 from __future__ import annotations
 
-import itertools
 import json
 import os
 import subprocess
@@ -13,7 +12,6 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from contextlib import ExitStack
 from datetime import datetime
 from types import SimpleNamespace
 import unittest
@@ -30,33 +28,9 @@ from android import account, actions, options, pages, realm, reward_layer, scree
 from android.actions import Screen  # noqa: E402
 from android_test_support.realm import (BACK, BLESS_CARD, CANCEL, CARD, COMMIT, END_LIST, HARD, HEADER_BGR,  # noqa: E402
                                        KEY, LAST_NAME, NODES, QUICK, ROW_BGR, SELECTED_BGR, Game, inside, result, row,
-                                       runtime, setUpModule, shifted, tearDownModule)
+                                       play, record_file, runtime, setUpModule, shifted, tearDownModule)
 
 PAGE_ENERGY = ("227/350+", [1119, 27, 113, 26])
-
-
-def play(game, spend=False):
-    rt = runtime(game, spend)
-    with ExitStack() as stack:
-        for patcher in (patch.object(pages, "screen_now", side_effect=game.screen_now),
-                        patch.object(pages, "tap_shortcut", side_effect=game.shortcut),
-                        patch("android.device.android_user_stop", lambda **_kwargs: False),
-                        patch("android.device.post_stop_unless_lift_queued", game.post_stop),
-                        patch.object(realm, "halt_inputs", game.device.halt),
-                        patch("time.monotonic", side_effect=itertools.count(0, .25).__next__),
-                        patch.object(account, "identify", game.identify),
-                        patch.object(realm, "data_root", return_value=game.root),
-                        patch.object(realm, "sent_inputs", side_effect=lambda: game.sent),
-                        patch.object(realm, "now", side_effect=lambda: game.now),
-                        patch("android.claim_records.now_text", return_value=game.now.isoformat())):
-            stack.enter_context(patcher)
-        outcome = realm.run(rt)
-    return outcome, rt
-
-
-def record_file(game):
-    from android.account import record_path
-    return record_path(game.root, KEY, realm.PENDING_NAME)
 
 
 def stops(rt):

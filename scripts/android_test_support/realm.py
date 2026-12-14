@@ -3,14 +3,16 @@ checkout's resource_android/ module check and the temporary folders' cleanup; us
 test_android_monster."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import datetime
+import itertools
 import json
 from pathlib import Path
 import re
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -373,3 +375,27 @@ def runtime(game, spend=False):
     rt.log = lambda text, **kwargs: rt.logs.append(text)
     game.rt = rt
     return rt
+
+
+def play(game, spend=False):
+    rt = runtime(game, spend)
+    with ExitStack() as stack:
+        for patcher in (patch.object(pages, "screen_now", side_effect=game.screen_now),
+                        patch.object(pages, "tap_shortcut", side_effect=game.shortcut),
+                        patch("android.device.android_user_stop", lambda **_kwargs: False),
+                        patch("android.device.post_stop_unless_lift_queued", game.post_stop),
+                        patch.object(realm, "halt_inputs", game.device.halt),
+                        patch("time.monotonic", side_effect=itertools.count(0, .25).__next__),
+                        patch.object(account, "identify", game.identify),
+                        patch.object(realm, "data_root", return_value=game.root),
+                        patch.object(realm, "sent_inputs", side_effect=lambda: game.sent),
+                        patch.object(realm, "now", side_effect=lambda: game.now),
+                        patch("android.claim_records.now_text", return_value=game.now.isoformat())):
+            stack.enter_context(patcher)
+        outcome = realm.run(rt)
+    return outcome, rt
+
+
+def record_file(game):
+    from android.account import record_path
+    return record_path(game.root, KEY, realm.PENDING_NAME)

@@ -639,6 +639,17 @@ class LikeTests(unittest.TestCase):
         self.assertFalse(run(lookbook.View(52, 131, lookbook.UNLIKED), node=SimpleNamespace(hit=False, box=None)))
         self.assertFalse(run(lookbook.View(52, 131, lookbook.UNLIKED), box=(None, "x")))
 
+    def test_the_tap_frame_refuses_a_liked_view_even_when_it_is_the_expected_one(self):
+        """Defence in depth (lead 126's audit): like() builds like_accept only from a settled view whose thumb is
+        UNLIKED (the red-thumb tests above), so ``view == expected`` already implies UNLIKED there; the thumb's own
+        check is pinned with an expected view that is LIKED, the node on the glyph and the glyph judged as before."""
+        liked = lookbook.View(52, 131, lookbook.LIKED)
+        with patch.object(lookbook, "page_view", return_value=liked), \
+                patch.object(lookbook, "thumb_unliked", return_value=([463, 134, 32, 30], None)), \
+                patch.object(actions, "read_screen", return_value=PAGE):
+            hit = SimpleNamespace(hit=True, box=[464, 135, 32, 30])
+            self.assertFalse(lookbook.like_accept(liked)(page_frame(), lambda name: hit))
+
     def test_an_already_liked_first_card_is_reported_and_never_tapped(self):
         rt = self.rt()
         self.assertTrue(self.like(rt, views=[(lookbook.View(52, 117, lookbook.LIKED), F0)]))

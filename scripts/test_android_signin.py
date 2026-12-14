@@ -147,6 +147,20 @@ class SigninTests(unittest.TestCase):
                 self.assertEqual((game.clicks, len(game.served)), ([], 1))
                 game.diagnostic.assert_not_called()
 
+    def test_the_prompt_with_any_other_chinese_text_is_not_the_sign_in_screen(self):
+        """read's last check (lead 126's audit: no case had the prompt in place with other text): the closed and
+        opened screens with one more line of Chinese text that names no danger word are refused by that check's own
+        reason, and the task sends nothing."""
+        extra = ("活动公告", [600, 300, 120, 30])
+        for name, first in (("closed", frame(rows=[PROMPT, GRAPHIC, extra])), ("opened", frame(rows=[*OPENED, extra]))):
+            with self.subTest(case=name):
+                recognize = recognizer(first.spec)
+                self.assertEqual(signin.read(Screen("unknown"), recognize),
+                                 (None, None, "other text is read on the frame"))
+                game = Game({0: [first, hud()]})
+                self.assertTrue(signin.take(game))
+                self.assertEqual(game.clicks, [])
+
     def test_the_duplicate_login_dialog_on_the_first_look_stops_the_task(self):
         # Codex p8-unit7-r1, finding 2: never passed on to a task that might then see it gone
         game = Game({0: [frame(kind=actions.DUPLICATE_LOGIN_KIND, nodes={actions.DUPLICATE_LOGIN: [555, 179, 168, 32]}),
