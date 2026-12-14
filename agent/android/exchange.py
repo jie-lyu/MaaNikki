@@ -39,8 +39,7 @@ follows the 确认 (device 04:12:53): the 「恭喜获得」 layer, closed by on
 the weekly gifts close it), then the list with the card 已售罄 0/5: the record cleared, the scan goes on and the way back
 follows. Anything else after the 确认 keeps the record and stops, its frames saved, no later task starting. Upstream
 does not scroll for the crystals (MAX_GRID_SWIPES 0): a card not seen on the first screen is reported as not seen on
-this page (never as exchanged). With the switch off nothing is opened.
-"""
+this page (never as exchanged). With the switch off nothing is opened."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -833,7 +832,9 @@ def exchange(rt, told, card):
                         f"数量 {detail.count}，合计 {detail.total}，应为 {expected}")
     if month_of(now()) != month_of(now() + timedelta(minutes=SPEND_MARGIN_MINUTES)):
         raise shop.Stop("离这个月的限购刷新不到十分钟，为免记录算错月份，没有确认", [shop.frame_now(rt)])
-    check = DetailCheck(rt, told, card, lambda d: (d.count, d.total) == expected, lambda d: centre(d.confirm))
+    month = month_of(now())  # each tap frame of the 确认 too must lie SPEND_MARGIN_MINUTES before its end (risk 727)
+    check = DetailCheck(rt, told, card, lambda d: (d.count, d.total) == expected and month_of(
+        now() + timedelta(minutes=SPEND_MARGIN_MINUTES)) == month, lambda d: centre(d.confirm))
     record.mark(card.name)  # before the tap: a record that cannot be written sends nothing
     before = claim_records.sent_inputs()
     try:
@@ -942,8 +943,7 @@ def leave(rt) -> bool:
     """The back arrow from the 共鸣商店 page (both tap frames on it, the arrow clear of every price zone), then the HUD."""
     try:
         if not pages.tap_on_page(rt, shop.TITLE, actions.BACK_ARROW, accept=lambda frame, recognize: (
-                resonance_selected(frame, recognize) and shop.arrow_clear(frame, recognize)),
-                retry=False, exact=True):
+                resonance_selected(frame, recognize) and shop.arrow_clear(frame, recognize)), retry=False, exact=True):
             return False
     except pages.PageMismatch as error:
         raise shop.Stop(f"离开商城时：{error}", [shop.frame_now(rt)]) from error

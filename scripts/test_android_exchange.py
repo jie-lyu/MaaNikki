@@ -624,6 +624,19 @@ class QuietPageTests(unittest.TestCase):
                     self.assertEqual(rt.left, set())
                     self.assertTrue(any("离这个月的限购刷新不到十分钟" in line for line in rt.logs), rt.logs)
 
+    def test_no_confirm_when_the_margin_is_reached_between_the_record_and_the_tap_frames(self):
+        """Risk 727 (lead 128, review claim 31): the margin holds at the check before the record (19:49 UTC, eleven
+        minutes before 04:00 at UTC+8 on the 1st) and is reached once the record is written (19:55: a stall before the
+        tap frames). Each tap frame checks it again, as realm's commit does: nothing confirmed, the record taken back."""
+        game = ResonanceGame()
+        before, stalled = (datetime.fromisoformat(f"2026-12-31T19:{m}:00+00:00") for m in ("49", "55"))
+        with patch.object(exchange, "now", side_effect=lambda: stalled if pending(game.root) else before):
+            ok, rt = play(game, spend=True)
+        self.assertFalse(ok)
+        self.assertIn("max", game.touches)  # the stepper is no spend: still tapped before the record
+        self.assertNotIn("confirm", game.touches)
+        self.assertEqual(rt.left, set())
+
     def test_no_max_mark_in_place_sends_nothing_on_the_dialog(self):
         game = ResonanceGame(max_mark=False)
         ok, rt = play(game, spend=True)
