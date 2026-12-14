@@ -90,7 +90,8 @@ from android.walk_text import (  # noqa: F401 (re-exported: callers and tests re
     PICKUP_SLOTS_Y, PICKUP_SLOT_PX, PICKUP_ZONE, QUEST_MIN_DISTANCE_M, SCREEN_TEXT, SUBTITLE_BAND, TEXT_SCORE,
     TRACKER_AREA, TRACKER_DISTANCE, TRACKER_DISTANCE_FORM, UID_FORM, WORLD_LABEL, WORLD_LABELS_MAX, WORLD_LABEL_MAX,
     WORLD_LABEL_READINGS, _alnum, _cjk, _glyph, _stack_slot, counts_as_text, label_span, merge_fragments,
-    pickup_notice, tracker_name, world_label)
+    pickup_notice, tracker_name, world_label, TOP_NOTICE_DOTS, TOP_NOTICE_TEXT, TOP_NOTICE_ZONE, top_notice,
+    without_top_notice)
 from android.name_glyph import (  # noqa: F401 (re-exported: callers and tests read these through move)
     GLYPH_MIN_PX, STICKY_CLEAN_FRAMES, STICKY_DISTANCE, STICKY_EDGE_MAX, BarGlyph, _sticky, established_on_clean,
     note_clean, sticky_established)
@@ -3666,28 +3667,6 @@ def without_place_banner(outside):
     step); the walk pauses while it shows, as for an ambient remark (classify). Two such rows: none is taken away."""
     banners = [row for row in outside if banner_row(row[1]) and point_name(row[0]) in place_names()]
     return [row for row in outside if row is not banners[0]] if len(banners) == 1 else list(outside)
-
-
-# The top-notification place (orchestrator 12-06 18:4x, B): one example seen, 12-06 18:36 on landing at 无界枢纽 with
-# nothing to collect: 「星忆晶树暂无可凝结的星光结晶……」 [444,111,356,30] (the dots not read), centred under the
-# shortcut bar. Exactly that notice there is waited through (a pause, never decided on); anything else there stops.
-TOP_NOTICE_TEXT = "星忆晶树暂无可凝结的星光结晶"
-TOP_NOTICE_ZONE = (400, 95, 880, 155)  # x0, y0, x1, y1; centred within 40 px of x 640
-TOP_NOTICE_DOTS = "…．.。·"
-
-
-def top_notice(text, box) -> bool:
-    x, y, w, h = box
-    x0, y0, x1, y1 = TOP_NOTICE_ZONE
-    return re.sub(r"\s", "", str(text)).rstrip(TOP_NOTICE_DOTS) == TOP_NOTICE_TEXT and x0 <= x and y0 <= y \
-        and x + w <= x1 and y + h <= y1 and abs(x + w / 2 - 640) <= 40
-
-
-def without_top_notice(outside):
-    """``outside`` less its first top notice (top_notice); any further row, a second notice included, stays (and stops
-    the frame: classify)."""
-    notice = next((row for row in outside if top_notice(*row)), None)
-    return [row for row in outside if row is not notice]
 
 
 def observation_of(frame, at, verdict, captured=None) -> Observation:

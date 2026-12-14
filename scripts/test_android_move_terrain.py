@@ -29,7 +29,7 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 from android import move  # noqa: E402
 from android.minimap import Fix  # noqa: E402
 from android.move import Goal, Walker  # noqa: E402
-from android import walk_hud  # noqa: E402
+from android import walk_hud, walk_text  # noqa: E402
 from android_test_support.walk import FakeReader, Frame, World, walker  # noqa: E402 (the simulator)
 from android_test_support.move_hud import (  # noqa: E402,F401  (setUpModule: the module fixture)
     setUpModule, HUD_WITHOUT_UID, LABEL_ROW, Ocr, Row)
@@ -676,6 +676,57 @@ class TreeNoticeTests(unittest.TestCase):
             with self.subTest(wrong=wrong):
                 verdict = self.exposed((wrong,))
                 self.assertEqual((verdict.kind, verdict.reason), ("other", move.GLYPH_REASON))
+
+    # risk 558: 12-14, the toast's trailing dots split by OCR into their own row on its right (the two frames' rows)
+    SPLIT_LOOK = (("星忆晶树暂无可凝结的星光结晶", [444, 111, 356, 30]), ("………", [801, 121, 29, 15]))
+    SPLIT_STOP = (("星忆晶树暂无可凝结的星光结晶.", [444, 111, 361, 30]), ("………", [796, 121, 34, 15]))
+
+    def assert_glyph_stop(self, rows):
+        verdict = self.exposed(rows)
+        self.assertEqual((verdict.kind, verdict.reason), ("other", move.GLYPH_REASON))
+
+    def test_the_toasts_split_dots_beside_it_are_its_own(self):
+        for rows in (self.SPLIT_LOOK, self.SPLIT_STOP, self.SPLIT_STOP[::-1]):
+            with self.subTest(rows=rows):
+                verdict = self.exposed(rows)
+                self.assertEqual((verdict.kind, verdict.reason), (move.NOTICE, move.NOTICE_REASON))
+        outside = [*self.SPLIT_LOOK, ("无界枢纽", [592, 145, 96, 24])]  # the look arrival's frame, with its banner
+        self.assertEqual(move.without_top_notice(outside), [outside[2]])
+
+    def test_split_dots_without_the_toast_or_away_from_it_stop(self):
+        toast, dots = self.SPLIT_LOOK
+        self.assert_glyph_stop((dots,))  # no toast on the frame
+        self.assert_glyph_stop((("星忆晶树暂无可凝结", [444, 111, 200, 30]), dots))  # a part of the text: no toast
+        for box in ([801, 150, 29, 15],  # below the toast's line
+                    [801, 100, 29, 15],  # above it
+                    [801, 113, 29, 15],  # on the line but off its baseline
+                    [400, 121, 29, 15],  # left of the toast
+                    [830, 121, 29, 15],  # right of it, a gap of more than one glyph
+                    [820, 121, 63, 15],  # past the zone's right edge (gap and width allowed)
+                    [801, 121, 70, 15],  # too wide for dots
+                    [801, 111, 29, 30],  # the toast's whole height: not its dots
+                    [801, 131, 29, 5]):  # too short
+            with self.subTest(box=box):
+                self.assert_glyph_stop((toast, (dots[0], box)))
+
+    def test_split_dots_with_anything_else_stop(self):
+        toast, dots = self.SPLIT_LOOK
+        for text in ("……▼", "……>", "▶", "……点击继续", "……好"):  # a marker, an arrow, other characters
+            with self.subTest(text=text):
+                verdict = self.exposed((toast, (text, dots[1])))
+                self.assertEqual(verdict.kind, "other")
+        self.assert_glyph_stop((toast, dots, ("……", [801, 121, 29, 15])))  # a second dots row: only one is the toast's
+        self.assert_glyph_stop((toast, dots, ("……", [600, 600, 60, 20])))  # dialogue dots elsewhere still stop
+
+    def test_the_dots_rule_bounds(self):
+        notice = [444, 111, 356, 30]  # one glyph 25.43 px
+        self.assertTrue(walk_text.notice_dots("…", [800 + 25, 121, 29, 15], notice))  # one glyph's gap
+        self.assertFalse(walk_text.notice_dots("…", [800 + 26, 121, 29, 15], notice))
+        self.assertTrue(walk_text.notice_dots("…", [800 - 12, 121, 29, 15], notice))  # half a glyph inside
+        self.assertFalse(walk_text.notice_dots("…", [800 - 13, 121, 29, 15], notice))
+        self.assertTrue(walk_text.notice_dots("…", [801, 126, 29, 15], notice))  # bottom on the toast's
+        self.assertFalse(walk_text.notice_dots("…", [801, 127, 29, 15], notice))  # below the toast's box
+        self.assertFalse(walk_text.notice_dots("", [801, 121, 29, 15], notice))
 
     def notice_walk(self, seconds, first=False):
         """A walk whose frames after the first (or from the first) show the toast until ``seconds`` have passed."""

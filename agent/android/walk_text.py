@@ -1,8 +1,8 @@
 """The walker's HUD text (moved from android.move verbatim): the full-frame OCR node and its score floors, what counts
 as text, the quest tracker's name and the quest bar's geometry, the HUD's own text regions, ambient narration, world
-labels and pickup notices, and how adjacent OCR fragments are grouped. Recognition only: no walker state, nothing that
-sends input; from android it imports only the leaf hud_layout (the label row, the UID text's form) (android.move
-re-exports every name it or its callers read)."""
+labels and pickup notices, the top notice (the 星忆晶树 toast) and its split-off dots, and how adjacent OCR fragments
+are grouped. Recognition only: no walker state, nothing that sends input; from android it imports only the leaf
+hud_layout (the label row, the UID text's form) (android.move re-exports every name it or its callers read)."""
 
 from __future__ import annotations
 
@@ -235,3 +235,58 @@ def label_span(text: str, box):
 HEARTS_FORM = re.compile(r"(?:心?誓5?)?[308❤♡やゃ～]*(?:[×x]1?)?")
 UID_FORM = re.compile(rf"{UID_PREFIX}\d{{3,{UID_DIGITS[1]}}}")
 TRACKER_DISTANCE_FORM = re.compile(r"◆?\d{1,5}米?")  # 1049米, ◆1048米, 1046 (without 米)
+
+
+# The top-notification place (orchestrator 12-06 18:4x, B): one example seen, 12-06 18:36 on landing at 无界枢纽 with
+# nothing to collect: 「星忆晶树暂无可凝结的星光结晶……」 [444,111,356,30] (the dots not read), centred under the
+# shortcut bar. Exactly that notice there is waited through (a pause, never decided on); anything else there stops.
+# (Moved from android.move verbatim with risk 558's split dots below.)
+TOP_NOTICE_TEXT = "星忆晶树暂无可凝结的星光结晶"
+TOP_NOTICE_ZONE = (400, 95, 880, 155)  # x0, y0, x1, y1; centred within 40 px of x 640
+TOP_NOTICE_DOTS = "…．.。·"
+# Risk 558 (12-14, 11:3x and 12:03): OCR split the notice's trailing 「……」 into a row of its own on its right, on the
+# notice's line: notice [444,111,356,30] + dots 「………」 [801,121,29,15]; notice [444,111,361,30] + dots [796,121,34,15].
+# One glyph of the notice is its width / 14 (25.4-25.8 px). The dots' left edge was 1 px right of the notice's right
+# edge and 9 px inside it; their bottom 5 px above the notice box's bottom, top 10 px below its top; height 0.5 of it.
+# Tolerances: left edge within [-0.5, +1] glyph of the notice's right edge; width at most 2.5 glyphs; top not above the
+# notice's top, bottom not below it, bottom at most 10 px above it (the dots sit on the notice's baseline); height
+# 0.3-0.8 of the notice's.
+TOP_DOTS_LEFT_GLYPHS = (-0.5, 1.0)
+TOP_DOTS_WIDTH_GLYPHS = 2.5
+TOP_DOTS_BASELINE_PX = 10
+TOP_DOTS_HEIGHT = (0.3, 0.8)
+
+
+def top_notice(text, box) -> bool:
+    x, y, w, h = box
+    x0, y0, x1, y1 = TOP_NOTICE_ZONE
+    return re.sub(r"\s", "", str(text)).rstrip(TOP_NOTICE_DOTS) == TOP_NOTICE_TEXT and x0 <= x and y0 <= y \
+        and x + w <= x1 and y + h <= y1 and abs(x + w / 2 - 640) <= 40
+
+
+def notice_dots(text, box, notice_box) -> bool:
+    """Whether row (``text``, ``box``) is the top notice's own trailing dots split off by OCR (risk 558): only dot
+    characters (TOP_NOTICE_DOTS), inside TOP_NOTICE_ZONE, directly right of the notice at ``notice_box`` on its line
+    (TOP_DOTS_* above). Anything else (another character, elsewhere, below, left, a gap) is not."""
+    chars = re.sub(r"\s", "", str(text))
+    x, y, w, h = box
+    nx, ny, nw, nh = notice_box
+    glyph = nw / len(TOP_NOTICE_TEXT)
+    x0, y0, x1, y1 = TOP_NOTICE_ZONE
+    gap = x - (nx + nw)
+    return bool(chars) and all(ch in TOP_NOTICE_DOTS for ch in chars) \
+        and x0 <= x and y0 <= y and x + w <= x1 and y + h <= y1 \
+        and TOP_DOTS_LEFT_GLYPHS[0] * glyph <= gap <= TOP_DOTS_LEFT_GLYPHS[1] * glyph \
+        and w <= TOP_DOTS_WIDTH_GLYPHS * glyph \
+        and ny <= y and y + h <= ny + nh and ny + nh - (y + h) <= TOP_DOTS_BASELINE_PX \
+        and TOP_DOTS_HEIGHT[0] * nh <= h <= TOP_DOTS_HEIGHT[1] * nh
+
+
+def without_top_notice(outside):
+    """``outside`` less its first top notice (top_notice) and, with it, the first row of its own split-off dots
+    (notice_dots, risk 558); any further row, a second notice or a second dots row included, stays (and stops the
+    frame: classify). Without the notice no dots row is taken away."""
+    notice = next((row for row in outside if top_notice(*row)), None)
+    dots = next((row for row in outside if row is not notice and notice_dots(*row, notice[1])), None) \
+        if notice is not None else None
+    return [row for row in outside if row is not notice and row is not dots]
