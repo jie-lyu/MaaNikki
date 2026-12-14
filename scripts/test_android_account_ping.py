@@ -134,7 +134,7 @@ class PingTests(unittest.TestCase):
         # under the node's threshold too (all_results only)
         result = recognizer((UID_ROW, NIGHT_PING))(SCREEN_TEXT)
         result.all_results.append(Row("7", [180, 701, 8, 15], 0.1))
-        self.assertEqual(account.full_frame_veto(result), LONGER)
+        self.assertEqual(account.full_frame_veto(result, []), LONGER)
 
     def test_the_day_path_is_unchanged(self):
         # without the icon form nothing reaches the new rule's allowance: the same verdicts with it disabled
@@ -164,14 +164,31 @@ class PingTests(unittest.TestCase):
                                                  uids), "")
         self.assertEqual(uids, [])
 
+    def test_an_icon_ping_at_its_place_failing_the_rule_refuses_wherever_it_starts(self):
+        # GPT r2 must-fix: past the old adjacency bound (x0 > 122) a rejected icon ping was not vetoed, so the
+        # full-frame UID row beside it was never compared with the slot's read
+        other = (f"UID {UID_A[::-1]}", UID_ROW[1])
+        result = recognizer((other, ("@46ms", [123, 697, 50, 20])))(SCREEN_TEXT)
+        result.all_results.append(result.all_results[-1])  # the ping object listed twice: the rule rejects it
+        self.assertEqual(account.full_frame_veto(result, []), LONGER)
+        self.assertEqual(self.veto(UID_ROW, ("@46ms", [140, 697, 50, 20]), ("7", [100, 701, 8, 15], 0.3)), LONGER)
+        self.assertEqual(account.full_frame_veto(recognizer((UID_ROW, ("@46ms", [140, 697, 50, 20])))(SCREEN_TEXT)),
+                         LONGER)  # (no list given: never allowed)
+        # GPT r2 should-fix: a malformed box elsewhere no longer raises on the day path
+        result = recognizer((UID_ROW, ("7", [118, 702, 8, 12], 0.5)))(SCREEN_TEXT)
+        result.all_results.append(Row("口", [1, 1]))
+        self.assertEqual(account.full_frame_veto(result, []), LONGER)
+
     def test_malformed_or_repeated_rows_refuse(self):
         # GPT r1 should-fix: a row without a usable box, the ping listed twice (one object), a box of no width
         for name, change in (("a digit without a box", lambda r: r.all_results.append(Row("0", [104, 701, 15, 15]))
                               or setattr(r.all_results[-1], "box", [104, 701, None, 15])),
                              ("the ping object twice", lambda r: r.all_results.append(r.all_results[-1])),
-                             ("the ping with no width", lambda r: [setattr(x, "box", [120, 697, -5, 20])
+                             ("the ping with no width", lambda r: [setattr(x, "box", [120, 697, 0, 20])
                                                                     for x in r.all_results + r.filtered_results
-                                                                    if x.text == "@46ms"])):
+                                                                    if x.text == "@46ms"]),
+                             ("a row with no height", lambda r: r.all_results.append(Row("口", [92, 701, 8, 0]))),
+                             ("a row with a short box", lambda r: r.all_results.append(Row("口", [92, 701])))):
             with self.subTest(name):
                 result = recognizer((UID_ROW, NIGHT_PING))(SCREEN_TEXT)
                 change(result)

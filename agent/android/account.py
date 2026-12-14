@@ -74,6 +74,7 @@ EDGE_PX = 6
 # On the full-frame pass, a digit-bearing row reaching past the slot's right edge and starting at most this far right
 # of it continues the UID row (a longer UID, or its tail read apart); the ping's own form at its place is allowed.
 ADJACENT_PX = 12
+LONGER_ROW = "全画面文字里左下角 UID 那一行越过了截取范围还有数字（UID 可能更长），认不出是哪个账号"
 # The ping's wifi icon read as one leading "@" on dark ground (the beach at night, 2026-12-14: the ping's line read
 # "@" + PING_FORM at x 120-170 on 4 of 5 night captures, "@4lms"-shaped on the fifth; by day the icon is not read,
 # the ping reads plain or not at all). Allowed only at PING_PLACE, as the line's one digit-bearing row besides exactly
@@ -187,10 +188,11 @@ def full_frame_veto(result, icon_uids=None):
     else "": on the UID row (box centre within SLOT's rows) in move's UID region (or starting by the slot's edge), a
     row with a run of more than UID_DIGITS digits, or a row holding a digit that reaches past the slot's right edge
     and starts at most ADJACENT_PX right of it (a longer UID, or its tail read apart). The ping at its place
-    (move.PING_FORM at PING_PLACE) is allowed, and so is its icon form (PING_ICON + PING_FORM) where _icon_ping says,
-    only when ``icon_uids`` (a list) is given: the full-frame UID row's digits beside it are appended there, for the
-    caller to require that they equal the slot's read (read_uid).
-    Every raw row counts (all_results, under the node's threshold too); without a complete raw list (non-empty, holding every filtered row) the pass cannot show this: refused too."""
+    (move.PING_FORM at PING_PLACE) is allowed. Its icon form at that place (_icon_form) is allowed only where
+    _icon_ping says and only when ``icon_uids`` (a list) is given: the full-frame UID row's digits beside it are
+    appended there, for the caller to require that they equal the slot's read (read_uid); else that row refuses,
+    wherever it starts. Every raw row counts (all_results, under the node's threshold too); without a complete raw
+    list (non-empty, holding every filtered row) the pass cannot show this: refused too."""
     import unicodedata
     region, edge = dict(HUD_REGIONS)["uid"], SLOT[2]
     raw, filtered = getattr(result, "all_results", None), getattr(result, "filtered_results", None)
@@ -198,41 +200,50 @@ def full_frame_veto(result, icon_uids=None):
         return "全画面文字识别的结果不完整，看不出左下角 UID 那一行有多长"
     for row in raw:
         text, box, _score = _signature(row)
+        normal = unicodedata.normalize("NFKC", text).strip()
+        if _icon_form(normal, box):
+            beside = _icon_ping(row, raw) if icon_uids is not None else None
+            if beside is None:
+                return LONGER_ROW
+            icon_uids.append(beside)
+            continue
         if box is None or not (_inside(list(box), region) or box[0] <= edge + ADJACENT_PX):
             continue  # (a long row starting by the slot's edge counts wherever its centre lies)
-        normal = unicodedata.normalize("NFKC", text).strip()
         x0, x1, cy = box[0], box[0] + box[2], box[1] + box[3] / 2
         if not SLOT[1] <= cy <= SLOT[3] or not any(ch.isdigit() for ch in normal):
             continue
         if PING_FORM.fullmatch(normal) and x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] \
                 and PING_PLACE[2] <= cy <= PING_PLACE[3]:
             continue
-        beside = _icon_ping(row, normal, raw) if icon_uids is not None else None
-        if beside is not None:
-            icon_uids.append(beside)
-            continue
         if max(len(run) for run in re.findall(r"[0-9]+", normal) or [""]) > UID_DIGITS[1]:
             return "全画面文字里左下角 UID 那一行的数字比 UID 长，认不出是哪个账号"
         if x1 > edge and x0 <= edge + ADJACENT_PX:
-            return "全画面文字里左下角 UID 那一行越过了截取范围还有数字（UID 可能更长），认不出是哪个账号"
+            return LONGER_ROW
     return ""
 
 
-def _icon_ping(row, normal, raw):
-    """The digits of the full-frame UID row beside ``row`` when ``row`` (its NFKC text ``normal``) is the ping read
-    with its icon (PING_ICON then a full PING_FORM) at PING_PLACE, listed once in ``raw``, on a UID line (box centre
-    within SLOT's rows) whose other rows are exactly one UID row read on its own (in_footer, an exact UID text) and
-    rows without a digit, every one starting left of it ending at least PING_GAP_PX before it starts; else None. Any
-    raw row without a box or with a box of no width or height: None (nothing to measure the line by)."""
+def _icon_form(normal, box) -> bool:
+    """Whether a full-frame row (its NFKC text ``normal``, its box) is the ping read with its icon: PING_ICON then a
+    full PING_FORM, its box (x, y, w, h; w and h above 0) at PING_PLACE."""
+    if not normal.startswith(PING_ICON) or not PING_FORM.fullmatch(normal[len(PING_ICON):]) \
+            or box is None or len(box) != 4 or box[2] <= 0 or box[3] <= 0:
+        return False
+    x0, x1, cy = box[0], box[0] + box[2], box[1] + box[3] / 2
+    return x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] and PING_PLACE[2] <= cy <= PING_PLACE[3]
+
+
+def _icon_ping(row, raw):
+    """For an icon-form ping row (_icon_form), the digits of the full-frame UID row beside it when ``row`` is listed
+    once in ``raw`` on a UID line (box centre within SLOT's rows) whose other rows are exactly one UID row read on its
+    own (in_footer, an exact UID text) and rows without a digit, every one starting left of it ending at least
+    PING_GAP_PX before it starts; else None. Any raw row without a box of four values with width and height above 0:
+    None (nothing to measure the line by)."""
     import unicodedata
     signature = _signature(row)
-    box = signature[1]
+    x0 = signature[1][0]
     signatures = [_signature(other) for other in raw]
-    if any(b is None or b[2] <= 0 or b[3] <= 0 for _t, b, _s in signatures) or signatures.count(signature) != 1:
-        return None
-    x0, x1, cy = box[0], box[0] + box[2], box[1] + box[3] / 2
-    if not normal.startswith(PING_ICON) or not PING_FORM.fullmatch(normal[len(PING_ICON):]) \
-            or not (x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] and PING_PLACE[2] <= cy <= PING_PLACE[3]):
+    if any(b is None or len(b) != 4 or b[2] <= 0 or b[3] <= 0 for _t, b, _s in signatures) \
+            or signatures.count(signature) != 1:
         return None
     uids = []
     for text, obox, _score in signatures:
