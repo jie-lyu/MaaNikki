@@ -4,10 +4,10 @@ python/python.exe -B scripts/test_android_walk_end.py.
 Runs on any OS: no emulator, adb or controller; no frames. The walk loop runs against the scripted world (android_test_
 support.walk) with each look after the final step read as recorded on route 2's last point (map numbers only, from the
 device runs of 12-14: control 2 of lead 135 "L2", lead 137's runs A, B, D, lead 136's arrived runs 5 and 7). At the
-route's last point, while nothing was sent since the final step's lift, every reading since that lift is judged
-against the step's modelled end by the ordinary rule of its own class (walk_position.LookPosition.confirm_end); the
-latest reading so accepted decides: it confirms the end when it lies within the point's radius, and an earlier
-reading inside the radius never overrules it. Everything else unchanged.
+route's last point, while nothing was sent since the final step's lift, every look since that lift is judged against
+the step's modelled end by the ordinary rule of its own class (walk_position.LookPosition.confirm_end); when accepted
+looks disagree, a reliable one (a plain match) outranks a ridge reading's candidate, and within a class the latest
+decides; the deciding look inside the point's radius confirms the end. Everything else unchanged.
 """
 from __future__ import annotations
 
@@ -54,6 +54,8 @@ ENDS = {
                              4: ridge(830.83, 936.08, (830.52, 936.52, 0.765), (9.6, 1.5, 58.7))}),
     "D": ((828.825, 938.925), {2: FALSE, 3: FALSE}),
     "5": ((828.17, 941.08), {2: plain(830.83, 936.67), 3: plain(830.83, 936.67)}),
+    "N1": ((828.17, 940.67), {2: plain(831.12, 936.73), 3: ridge(831.52, 935.83, (*PHANTOM, 0.77), (9.0, 2.7, 32.8)),
+                              4: ridge(831.52, 935.83, (*PHANTOM, 0.77), (9.0, 2.7, 32.8))}),  # 12-14 20:40, lead 138
     "7": ((829.27, 939.52), {2: ridge(830.9, 936.2, (830.58, 936.48, 0.77)), 3: plain(830.6, 936.5)}),
 }
 
@@ -71,8 +73,9 @@ def run(origin, readings, goal=None, position=None, goals=None):
 
 
 class RecordedEnds(unittest.TestCase):
-    def test_l2_a_and_b_are_confirmed_by_their_true_look(self):
-        for name, at in (("L2", (830.12, 936.83)), ("A", (830.83, 936.08)), ("B", (830.52, 936.52))):
+    def test_the_recorded_ends_are_confirmed_by_their_true_look(self):
+        for name, at in (("L2", (830.12, 936.83)), ("A", (830.83, 936.08)), ("B", (830.52, 936.52)),
+                         ("N1", (831.12, 936.73))):
             with self.subTest(run=name):
                 walker, io, reader, result = run(*ENDS[name])
                 self.assertEqual(result.outcome, "arrived", result.message)
@@ -183,6 +186,18 @@ class ConfirmEnd(unittest.TestCase):
         pos = self.stand(plain(0.0, -3.0), plain(0.0, 1.5))  # the later one 4.5 u from the point, plausible
         self.assertIsNone(pos.confirm_end(self.GOAL))
 
+    def test_a_plain_match_outranks_a_later_ridge_candidate(self):
+        inside, away = plain(0.3, -3.0), ridge(4.0, -1.0, (3.5, -1.0, 0.8))  # the candidate 4.03 u off, in its gate
+        self.assertIs(self.stand(inside, away).confirm_end(self.GOAL), inside)
+        self.assertIsNone(self.stand(plain(0.0, 1.5), ridge(1.0, -3.0, (0.2, -2.8, 0.8))).confirm_end(self.GOAL))
+
+    def test_only_ridge_candidates_the_latest_decides(self):
+        inside, away = ridge(1.0, -3.0, (0.2, -2.8, 0.8)), ridge(4.0, -1.0, (3.5, -1.0, 0.8))
+        self.assertIsNone(self.stand(inside, away).confirm_end(self.GOAL))
+        found = self.stand(away, inside).confirm_end(self.GOAL)
+        self.assertIsNotNone(found)
+        self.assertEqual(found.x, 0.2)
+
     def test_a_plain_match_the_step_cannot_have_walked_to(self):
         pos = wp.LookPosition()
         pos.released(1.0, (0.0, True))
@@ -214,14 +229,21 @@ class ConfirmEnd(unittest.TestCase):
 
 LP = "LookPosition.confirm_end"
 POSITION_FAULTS = {
-    "no radius": (Mutation(LP, "_distance((fix.x, fix.y), (goal.x, goal.y)) > goal.radius", "False"),
-                  [("Refusals", "test_a_plain_match_outside_the_radius_does_not_confirm")]),
-    "an earlier reading inside overrules": (Mutation(LP, "if _distance((fix.x, fix.y), (goal.x, goal.y)) > goal.radius:\n    return None",
-                                                     "if _distance((fix.x, fix.y), (goal.x, goal.y)) > goal.radius:\n"
-                                                     "    continue"),
-                                            [("Refusals", "test_a_false_lift_look_overruled_by_later_trusted_readings_"
-                                                          "off_the_point"),
-                                             ("ConfirmEnd", "test_a_later_accepted_reading_outside_the_radius_decides")]),
+    "no radius": (Mutation(LP, "_distance((decided.x, decided.y), (goal.x, goal.y)) > goal.radius", "False"),
+                  [("Refusals", "test_a_plain_match_outside_the_radius_does_not_confirm"),
+                   ("Refusals", "test_a_false_lift_look_overruled_by_later_trusted_readings_off_the_point"),
+                   ("ConfirmEnd", "test_a_later_accepted_reading_outside_the_radius_decides")]),
+    "class order swapped": (Mutation(LP, "latest.get(True, latest.get(False))", "latest.get(False, latest.get(True))"),
+                            [("RecordedEnds", "test_the_recorded_ends_are_confirmed_by_their_true_look"),
+                             ("ConfirmEnd", "test_a_plain_match_outranks_a_later_ridge_candidate")]),
+    "earliest instead of latest": (Mutation(LP, "latest.setdefault(reliable, fix)",
+                                            "latest.__setitem__(reliable, fix)"),
+                                   [("Refusals", "test_a_false_lift_look_overruled_by_later_trusted_readings_"
+                                                 "off_the_point"),
+                                    ("ConfirmEnd", "test_a_later_accepted_reading_outside_the_radius_decides"),
+                                    ("ConfirmEnd", "test_only_ridge_candidates_the_latest_decides")]),
+    "plain matches only": (Mutation(LP, "latest.get(True, latest.get(False))", "latest.get(True)"),
+                           [("RecordedEnds", "test_the_recorded_ends_are_confirmed_by_their_true_look")]),
     "no ridge gate": (Mutation(LP, "resolve_ridge(fix, (predicted, gate))", "resolve_ridge(fix, (predicted, math.inf))"),
                       [("ConfirmEnd", "test_a_ridge_candidate_judged_against_the_modelled_end")]),
     "no plausibility": (Mutation(LP, "LookPosition.plausible(self, fix, step.origin, step.seconds, None, step.reach, "
@@ -231,10 +253,10 @@ POSITION_FAULTS = {
     "any method": (Mutation(LP, "fix is None or fix.method not in END_METHODS", "fix is None"),
                    [("Refusals", "test_a_reading_its_class_refuses_does_not_confirm_inside_the_radius")]),
     "a ridge reading taken as read": (Mutation(LP, "fix = resolve_ridge(fix, (predicted, gate))[0]", None),
-                                      [("RecordedEnds", "test_l2_a_and_b_are_confirmed_by_their_true_look"),
+                                      [("RecordedEnds", "test_the_recorded_ends_are_confirmed_by_their_true_look"),
                                        ("ConfirmEnd", "test_a_ridge_candidate_judged_against_the_modelled_end")]),
     "a ridge reading never taken": (Mutation(LP, "fix = resolve_ridge(fix, (predicted, gate))[0]", "continue"),
-                                    [("RecordedEnds", "test_l2_a_and_b_are_confirmed_by_their_true_look")]),
+                                    [("RecordedEnds", "test_the_recorded_ends_are_confirmed_by_their_true_look")]),
     "looks kept over a lift": (Mutation("LookPosition.released", "(self.lift_at, self._stepped, self.looks) = "
                                                                  "(t, False, [])",
                                         "(self.lift_at, self._stepped) = (t, False)"),
@@ -245,16 +267,14 @@ POSITION_FAULTS = {
     "before the step": (Mutation(LP, "goal.action or step is None or not self._stepped", "goal.action or step is None"),
                         [("ConfirmEnd", "test_before_the_step_is_told")]),
     "the false anchor kept": (Mutation(LP, "self._anchor = None", None),
-                              [("RecordedEnds", "test_l2_a_and_b_are_confirmed_by_their_true_look")]),
-    "the first reading, not the latest": (Mutation(LP, "reversed(self.looks)", "self.looks"),
-                                          [("ConfirmEnd", "test_the_latest_accepted_reading_inside_the_radius")]),
+                              [("RecordedEnds", "test_the_recorded_ends_are_confirmed_by_their_true_look")]),
     "the tracked position confirms": (Mutation("TrackedPosition.confirm_end", "None", "super().confirm_end(goal)"),
                                       [("ConfirmEnd", "test_the_tracked_position_never_confirms")]),
 }
 MOVE_FAULTS = {
     "the rule never asked": (Mutation("Walker._track", "self._end_step and (end := self.pos.confirm_end("
                                                        "self._end_step)) is not None", "False"),
-                             [("RecordedEnds", "test_l2_a_and_b_are_confirmed_by_their_true_look")]),
+                             [("RecordedEnds", "test_the_recorded_ends_are_confirmed_by_their_true_look")]),
     "the end at any point": (Mutation("Walker._walk", "index == len(goals) - 1 and expected_distance(seconds) >= "
                                                       "remaining - goal.radius and goal",
                                       "expected_distance(seconds) >= remaining - goal.radius and goal"),

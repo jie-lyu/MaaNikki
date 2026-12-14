@@ -207,28 +207,32 @@ class LookPosition:
                                and _distance(here, self.position) <= REFIX_SHIFT_U))
 
     def confirm_end(self, goal):
-        """Risk 564 (the orchestrator 12-14 20:02): after the route's final step to ``goal`` (a point without an action),
-        with nothing sent since its lift, the latest reading since that lift that the first look after a step would
-        accept against the step's modelled end -- a plain match (END_METHODS) by the step's plausibility; a ridge
-        reading by its candidate within the ridge gate of the modelled end (resolve_ridge), then the same plausibility
-        -- not judged against a fix an earlier reading of this stand made the anchor; it confirms the end when it lies
-        within ``goal``'s radius (a later accepted reading outside it is not overruled by an earlier one inside), and
-        becomes the anchor and the position (Walker._accept). None otherwise."""
+        """Risk 564 (the orchestrator 12-14 20:02, 20:44): nothing was sent since the final step's lift, so the looks of
+        this stand describe one position; when accepted looks disagree, a reliable reading (a plain match) outranks an
+        unreliable one (a ridge reading's candidate: its place along the ridge is not read), and within the same class
+        the latest decides. A look is accepted as the first look after a step would be, against the step's modelled
+        end -- a plain match (END_METHODS) by the step's plausibility; a ridge reading by its candidate within the ridge
+        gate of the modelled end (resolve_ridge), then the same plausibility -- never against a fix an earlier look of
+        this stand made the anchor. The deciding look within ``goal``'s radius (a point without an action) confirms the
+        end and becomes the anchor and the position (Walker._accept); None otherwise (END_UNCONFIRMED)."""
         step = self.last_step
         if goal.action or step is None or not self._stepped:
             return None
         predicted, gate = modelled_end(*step)
+        latest = {}  # reliable (True: a plain match) or not (False: a ridge candidate) -> the latest look accepted
         for fix in reversed(self.looks):
-            if getattr(fix, "ridge", None) is not None:
+            reliable = getattr(fix, "ridge", None) is None
+            if not reliable:
                 fix = resolve_ridge(fix, (predicted, gate))[0]
             elif fix is None or fix.method not in END_METHODS:
                 continue
             if LookPosition.plausible(self, fix, step.origin, step.seconds, None, step.reach, step.carry):
-                if _distance((fix.x, fix.y), (goal.x, goal.y)) > goal.radius:
-                    return None
-                self._anchor = None
-                return fix
-        return None
+                latest.setdefault(reliable, fix)
+        decided = latest.get(True, latest.get(False))
+        if decided is None or _distance((decided.x, decided.y), (goal.x, goal.y)) > goal.radius:
+            return None
+        self._anchor = None
+        return decided
 
     def read_on(self, frame, fix) -> bool:
         """The last reading was made on ``frame`` and returned this ``fix`` (a step's yaw is that frame's own)."""
