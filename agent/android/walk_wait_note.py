@@ -9,9 +9,11 @@ says where the blocking group lies and what kind of characters it holds, so the 
 
 Per blocking group: its kind (a dropped text group, an interaction prompt, a world label), its box, its glyph count and
 counts by class (ASCII digits, ASCII letters, CJK, other), whether the box overlaps the UID corner (UID_CORNER) and the
-latency indicator's place (LATENCY_PLACE); per frame the mean luminance of the UID corner (dark ground or not). For the
-jump key: its match score and tint against walk_hud's thresholds. The text itself, any digit sequence or a name never
-reaches the record: only counts leave this module. Leaf: imports only walk_contacts, walk_hud and the stdlib/numpy."""
+latency indicator's place (LATENCY_PLACE), for a text group whether it has the night ping's icon form (ping_icon_form,
+risk 562: walk_contacts.ping_icon_piece, a boolean); per frame the mean luminance of the UID corner (dark ground or
+not). For the jump key: its match score and tint against walk_hud's thresholds. The text itself, any digit sequence or
+a name never reaches the record: only counts and booleans leave this module. Leaf: imports only walk_contacts, walk_hud
+and the stdlib/numpy."""
 from __future__ import annotations
 
 import numpy as np
@@ -43,12 +45,15 @@ def _group(kind, box, text=None) -> dict:
              "latency": _overlaps(box, LATENCY_PLACE)}
     if text is not None:
         entry.update(_classes(text))
+        entry["ping_icon_form"] = walk_contacts.ping_icon_piece(box, text)  # risk 562: a boolean, never the text
     return entry
 
 
 def blocking(obs) -> list:
     """The groups that fail the joystick's clearance on ``obs`` (walk_contacts.contacts_clear's rule, jump and bell
-    not asked), as records without their text."""
+    not asked), as records without their text. Each group is judged alone, without the frame's icon-form ping
+    allowance (risk 562): such a group is listed with ``ping_icon_form`` true, a candidate, not necessarily what held
+    the frame (the walker exempts it when it is the frame's only one)."""
     stick = [(walk_contacts.DEFAULT_LAYOUT.joystick, walk_contacts.joystick_travel_px())]
     found = [_group("prompt", extent) for extent in getattr(obs, "prompts", ()) or ()
              if not walk_contacts.controls_clear(extent)]

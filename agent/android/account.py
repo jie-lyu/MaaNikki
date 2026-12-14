@@ -58,7 +58,7 @@ from android.account_paths import ACCOUNTS_DIR, KEY_FORM, KEY_HEX, record_path  
 from android.hud_layout import (  # noqa: F401 (re-exported: callers and tests read these through account)
     UID_BOX_H, UID_BOX_X0, UID_BOX_X1, UID_BOX_Y0, UID_DIGITS, UID_PREFIX, UID_TEXT, in_slot)
 from android.uid_scrub import UID_CODE, UID_LIKE, UID_MASK, scrub, uid_shaped  # noqa: F401 (re-exported)
-from android.walk_contacts import PING_FORM, PING_PLACE, _inside
+from android.walk_contacts import PING_FORM, PING_ICON, PING_PLACE, _inside  # noqa: F401 (PING_ICON re-exported)
 from android.walk_text import HUD_REGIONS, SCREEN_TEXT, counts_as_text
 
 # The UID's own read (read_slot): its slot cut from the frame (x0, y0, x1, y1: the UID row lies at y 703-714 and ends
@@ -81,7 +81,7 @@ LONGER_ROW = "全画面文字里左下角 UID 那一行越过了截取范围还�
 # one UID row read on its own (in_footer, an exact UID text), at least PING_GAP_PX right of every row starting left of
 # it (measured gaps 31-50; two digits span about 17). Any other leading glyph, or a letter among its digits ("@4lms"),
 # refuses as before (that frame is skipped; identify still collects two clean reads from the others).
-PING_ICON = "@"
+# PING_ICON: walk_contacts (shared with the walker's joystick clearance, risk 562).
 PING_GAP_PX = 20
 READS = 2  # clean reads on separate frames that must agree
 CAPTURES = 6  # separate frames at most for them (a frame that refuses is skipped); also confirm's

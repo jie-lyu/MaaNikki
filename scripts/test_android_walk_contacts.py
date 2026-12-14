@@ -51,7 +51,8 @@ class CompatibilityTests(unittest.TestCase):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
-        self.assertEqual(imported, {"__future__", "math", "re", "cv2", "numpy", "android.screen_size", "android.walk_text"})
+        self.assertEqual(imported, {"__future__", "math", "re", "unicodedata", "cv2", "numpy", "android.screen_size",
+                                    "android.walk_text"})
 
 
 if __name__ == "__main__":

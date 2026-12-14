@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 
 from android.screen_size import DEFAULT_LAYOUT
 from android.walk_text import LABEL_CENTRES, LABEL_HALF_CHAR_PX, _cjk
@@ -120,6 +121,15 @@ ICON_LATIN = re.compile(r"[0-9A-Za-z:：]+")
 UID_LINE_BOX = (0, 678, 210, 720)
 UID_LINE_CHARS = "UID:："
 UID_LINE_STRAYS = 1
+# Risk 562 (the orchestrator 12-14 18:33; walking lead 136's wait records): on dark ground at night the ping's line
+# reads with its wifi icon as one leading "@" (PING_ICON; page risk 733 saw the same at x 120-170), which neither the
+# corner's Latin-only rule nor the UID line's (550) takes, so the walker waited on every such frame (13 of 13 recorded
+# joystick text frames on 12-14: that one group, [120,697,170,717], corner luminance 46-51). For the joystick's
+# clearance only (fragments_clear's ``ping_icon``, which contacts_clear sets for the joystick's disc and nothing else:
+# a tap target's guard never takes it) one such group per frame is the HUD's own: its box wholly at PING_PLACE (the
+# block layout's test) and its NFKC text, whitespace removed, exactly PING_ICON then a full PING_FORM. Two of them on
+# a frame, any other leading glyph, a letter among the digits, or a box reaching out of the place: judged as before.
+PING_ICON = "@"
 
 # ---- the joystick's reach ----
 # Over-travel (the orchestrator's decision of 2026-12-07 21:1x after walking lead 39's experiment O): the S ramp ends
@@ -287,12 +297,26 @@ def in_hearts_slot(extent) -> bool:
     return x0 <= extent[0] and extent[2] <= x1 and abs((extent[1] + extent[3]) / 2 - cy) <= BLOCK_PX
 
 
-def fragments_clear(fragments, controls) -> bool:
+def ping_icon_piece(extent, text) -> bool:
+    """Risk 562: a dropped group (x0, y0, x1, y1) wholly at PING_PLACE reading exactly PING_ICON + PING_FORM."""
+    normal = "".join(unicodedata.normalize("NFKC", str(text or "")).split())
+    if not normal.isascii() or not normal.startswith(PING_ICON) or not PING_FORM.fullmatch(normal[len(PING_ICON):]):
+        return False  # ASCII after NFKC: \d alone would take Arabic-Indic digits
+    return extent[0] < extent[2] and extent[1] < extent[3] and extent[0] >= PING_PLACE[0] \
+        and extent[2] <= PING_PLACE[1] and PING_PLACE[2] <= (extent[1] + extent[3]) / 2 <= PING_PLACE[3]
+
+
+def fragments_clear(fragments, controls, *, ping_icon=False) -> bool:
     """Whether no dropped text group (Observation.fragments: (extent, text)) lies within CONTROL_CLEAR_PX of a
     control in ``controls`` ((centre, radius)), except the 心誓 bar's own pieces (in_hearts_slot) and the HUD icons'
-    own readings (icon_reading) and a piece of the UID line wholly inside its box (uid_line_piece, risk 550)."""
-    for extent, text in fragments:
+    own readings (icon_reading) and a piece of the UID line wholly inside its box (uid_line_piece, risk 550); with
+    ``ping_icon`` (the joystick's disc only) also the frame's one icon-form ping (ping_icon_piece, risk 562)."""
+    fragments = list(fragments)
+    pings = [i for i, (extent, text) in enumerate(fragments) if ping_icon and ping_icon_piece(extent, text)]
+    for i, (extent, text) in enumerate(fragments):
         if in_hearts_slot(extent) or icon_reading(extent, text) or uid_line_piece(extent, text):  # risk 550
+            continue
+        if pings == [i]:  # risk 562: exactly one on the frame
             continue
         if not all(clear_of(extent, centre, radius) for centre, radius in controls):
             return False
@@ -304,14 +328,16 @@ def contacts_clear(obs, *, jump=False, bell=None, layout=DEFAULT_LAYOUT) -> bool
     prompt (Observation.prompts), and no text the noise filters dropped (Observation.fragments: single characters
     and low-score rows, adjacent ones judged together; route review round 3, finding 2: 「确」「认」 over the jump
     button were dropped one by one) beyond the HUD's own readings there (fragments_clear)."""
-    controls = [(layout.joystick, joystick_travel_px(layout))]
+    controls = []
     if jump:
         controls.append((layout.jump, JUMP_RADIUS_PX))
     if bell is not None:
         controls.append((tuple(bell), BELL_RADIUS_PX))
+    fragments = tuple(getattr(obs, "fragments", ()) or ())  # judged twice: never a one-shot iterator
     return all(controls_clear(extent, jump=jump, bell=bell, layout=layout)
                for extent in (*obs.prompts, *getattr(obs, "world_labels", ()))) \
-        and fragments_clear(getattr(obs, "fragments", ()), controls)
+        and fragments_clear(fragments, [(layout.joystick, joystick_travel_px(layout))], ping_icon=True) \
+        and fragments_clear(fragments, controls)  # risk 562: the icon-form ping only for the joystick's disc
 
 
 def _inside(box, region) -> bool:

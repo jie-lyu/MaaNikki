@@ -104,7 +104,7 @@ from android.walk_contacts import (  # noqa: F401 (re-exported: callers and test
     PROMPT_LINE_ROWS, PROMPT_LINE_SPAN, PROMPT_LINE_WARMTH, PROMPT_LINE_X, PROMPT_TEXT_CY, PROMPT_TEXT_X0_MAX,
     UID_LINE_BOX, UID_LINE_CHARS, UID_LINE_STRAYS, _hexagon, _inside, _rect_disk_distance, _slots, _usable, _within,
     clear_of, contacts_clear, controls_clear, fragments_clear, icon_reading, in_hearts_slot, joystick_travel_px,
-    line_thin, prompt_icon, prompt_line, prompt_verdict, uid_line_piece)
+    line_thin, ping_icon_piece, prompt_icon, prompt_line, prompt_verdict, uid_line_piece, PING_ICON)
 
 from android.walk_position import FLOAT, RUN, LookPosition
 from android.walk_model import (  # noqa: F401 (re-exported: callers and tests read these through move)
