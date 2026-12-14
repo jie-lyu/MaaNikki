@@ -119,3 +119,16 @@ class PendingRecord:
         """Remove ``key``; with ``when``, only if ``when()`` still holds under the record's lock (e.g. no stop and the
         account still bound: checked right before the removal, not before taking the lock)."""
         self._change(lambda pending: (when is None or bool(when())) and pending.pop(key, None) is not None)
+
+    def replace(self, key, entry):
+        """Set ``key`` to ``entry``: the entry it replaced (None: none), for put_back."""
+        previous = []
+        self._change(lambda pending: previous.append(pending.get(key)) or pending.__setitem__(key, entry) or True)
+        return previous[0] if previous else None
+
+    def put_back(self, key, previous):
+        """Undo replace: ``key`` back to ``previous``, removed only when there was none (risk 730: a refused tap of the
+        like's dev override must not lose the day's own entry)."""
+        if previous is None:
+            return self.clear(key)
+        self._change(lambda pending: pending.__setitem__(key, previous) or True)

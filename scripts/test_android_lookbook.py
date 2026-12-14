@@ -860,6 +860,22 @@ class LikeBindingTests(unittest.TestCase):
     """lookbook.like's tap with LikeTests' helpers (that class is at its size limit)."""
     setUp, record_file, record, rt, like = LikeTests.setUp, LikeTests.record_file, LikeTests.record, LikeTests.rt, \
         LikeTests.like
+    set_record, tap = LikeTests.set_record, LikeTests.tap
+
+    def test_a_refused_dev_override_tap_puts_todays_entry_back(self):
+        """Risk 730 (lead 128, review claim 32): the dev override (DEV_AGAIN_ENV) lets a run past today's like and
+        its mark replaces today's entry; a refused tap proven unsent takes the mark back by putting today's entry
+        back, never by removing it, so a later ordinary run still finds today's like and taps nothing. The day's
+        predicates are pinned (no host clock)."""
+        self.set_record("2026-12-14T01:00:00+00:00", card=1, hash="ab")
+        original = self.record()
+        with patch.object(lookbook, "dev_again", return_value=True), \
+                patch("android.daily.sent_on_earlier_day", return_value=False):
+            self.assertIsNone(self.like(self.rt(), tap=self.tap(False, sends=False)))
+            self.assertEqual(self.record(), original)
+        with patch("android.daily.sent_on_earlier_day", return_value=False):
+            self.assertTrue(self.like(self.rt()))  # an ordinary run afterwards: today's like found
+        self.assertEqual(len(self.taps), 1)  # only the refused dev run's attempt
 
     def test_a_focus_change_before_the_like_tap_voids_the_account_and_sends_nothing(self):
         """Risk 728 (lead 128, review claim 29): the account told at the start is checked before the record; a focus

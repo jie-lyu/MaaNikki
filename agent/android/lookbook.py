@@ -448,7 +448,7 @@ class LikeRecord(claim_records.PendingRecord):
         entry = {"sent_at": claim_records.now_text(), "card": card + 1, "hash": picture}
         if dev:
             entry["dev"] = True
-        self._change(lambda pending: pending.__setitem__(KEY, entry) or True)
+        return self.replace(KEY, entry)  # the entry it replaced: put back if the tap is taken back
 
 
 def dev_again(entry, now=None) -> bool:
@@ -611,7 +611,7 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
     if not binding.valid(rt):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有点赞")
     start = sent_inputs()
-    record.mark_card(before.card, picture, dev)  # RecordError: no tap
+    previous = record.mark_card(before.card, picture, dev)  # RecordError: no tap
     backup = card_backup(root, binding)
     keep_card(root, binding, before_frame, before.card)
     sent, now = False, None
@@ -627,7 +627,7 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
                 end_run(rt)  # the tap may have gone out: no later task starts from what follows it
             elif not sent:
                 claim_records.take_back_if_unsent(
-                    start, now, lambda: (record.clear(KEY), restore_card(root, binding, backup)))
+                    start, now, lambda: (record.put_back(KEY, previous), restore_card(root, binding, backup)))
     except STEP_ERRORS as error:  # risk 709: a refused like, proven unsent and its record taken back
         if not sent and claim_records.not_recorded(start, now, record, KEY):
             raise claim_records.StepNotDone(error) from error
