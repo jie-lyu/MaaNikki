@@ -1,12 +1,13 @@
 """Risk 564 (the orchestrator 12-14 20:02): the route's end confirmed by a reading since the final step's lift.
-python/python.exe -B scripts/test_android_move_end.py.
+python/python.exe -B scripts/test_android_walk_end.py.
 
 Runs on any OS: no emulator, adb or controller; no frames. The walk loop runs against the scripted world (android_test_
 support.walk) with each look after the final step read as recorded on route 2's last point (map numbers only, from the
 device runs of 12-14: control 2 of lead 135 "L2", lead 137's runs A, B, D, lead 136's arrived runs 5 and 7). At the
 route's last point, while nothing was sent since the final step's lift, every reading since that lift is judged
 against the step's modelled end by the ordinary rule of its own class (walk_position.LookPosition.confirm_end); the
-end is confirmed by the latest one so accepted that lies within the point's radius. Everything else unchanged.
+latest reading so accepted decides: it confirms the end when it lies within the point's radius, and an earlier
+reading inside the radius never overrules it. Everything else unchanged.
 """
 from __future__ import annotations
 
@@ -77,6 +78,7 @@ class RecordedEnds(unittest.TestCase):
                 self.assertEqual(result.outcome, "arrived", result.message)
                 self.assertEqual(len(io.steps), 1)  # nothing more sent than the final step
                 self.assertEqual(io.saved, [])
+                self.assertEqual(len(reader.calls), 4)  # first fix, lift look, settled look, wider retry
                 self.assertEqual(tuple(round(v, 2) for v in result.position), at)
                 self.assertLessEqual(math.dist(result.position, P49), RADIUS)
                 self.assertEqual(walker.pos.position, result.position)  # the false point is not left behind
@@ -85,6 +87,7 @@ class RecordedEnds(unittest.TestCase):
     def test_d_stays_unconfirmed(self):
         walker, io, reader, result = run(*ENDS["D"])
         self.assertEqual(result.outcome, move.END_UNCONFIRMED)
+        self.assertEqual(len(reader.calls), 3)  # first fix, lift look, wider retry
         self.assertEqual(len(io.steps), 1)
 
     def test_the_arrived_runs_arrive_as_before_without_the_rule(self):
@@ -117,6 +120,16 @@ class Refusals(unittest.TestCase):
                 walker, io, reader, result = self.a_with(look)
                 self.assertEqual(result.outcome, move.END_UNCONFIRMED)
                 self.assertEqual(len(io.steps), 1)
+
+    def test_a_false_lift_look_overruled_by_later_trusted_readings_off_the_point(self):
+        # the review's case: a false plain match at the point right after the lift, then two trusted readings 4.4 u
+        # away (where a blocked character stands), each refused against that anchor: not confirmed
+        origin, _ = ENDS["A"]
+        away = plain(828.2, 940.6)
+        self.assertGreater(math.dist((away.x, away.y), P49), RADIUS)
+        walker, io, reader, result = run(origin, {2: plain(*P49), 3: away, 4: away})
+        self.assertEqual(result.outcome, move.END_UNCONFIRMED)
+        self.assertEqual(len(reader.calls), 4)
 
     def test_a_last_point_with_an_action_is_not_confirmed_by_the_rule(self):
         goal = move.Goal(*P49, RADIUS, action="wait", params={"seconds": 1})
@@ -162,6 +175,13 @@ class ConfirmEnd(unittest.TestCase):
         pos.step((0.0, 9.0), move.DEAD_S + 3.0 / move.SPEED_U_S, 180.0)  # modelled end (0, 12)
         pos.observe(object(), inside, 1.5)
         self.assertIsNone(pos.confirm_end(self.GOAL))
+        # plausible for the step (2 u from its origin) but 5 u from its modelled end (0, -3), gate 4.4: refused
+        behind = ridge(5.0, 0.0, (0.0, 2.0, 0.8))
+        self.assertIsNone(self.stand(behind).confirm_end(move.Goal(0.0, 2.0, RADIUS)))
+
+    def test_a_later_accepted_reading_outside_the_radius_decides(self):
+        pos = self.stand(plain(0.0, -3.0), plain(0.0, 1.5))  # the later one 4.5 u from the point, plausible
+        self.assertIsNone(pos.confirm_end(self.GOAL))
 
     def test_a_plain_match_the_step_cannot_have_walked_to(self):
         pos = wp.LookPosition()
@@ -194,8 +214,16 @@ class ConfirmEnd(unittest.TestCase):
 
 LP = "LookPosition.confirm_end"
 POSITION_FAULTS = {
-    "no radius": (Mutation(LP, "_distance((fix.x, fix.y), (goal.x, goal.y)) <= goal.radius", "True"),
+    "no radius": (Mutation(LP, "_distance((fix.x, fix.y), (goal.x, goal.y)) > goal.radius", "False"),
                   [("Refusals", "test_a_plain_match_outside_the_radius_does_not_confirm")]),
+    "an earlier reading inside overrules": (Mutation(LP, "if _distance((fix.x, fix.y), (goal.x, goal.y)) > goal.radius:\n    return None",
+                                                     "if _distance((fix.x, fix.y), (goal.x, goal.y)) > goal.radius:\n"
+                                                     "    continue"),
+                                            [("Refusals", "test_a_false_lift_look_overruled_by_later_trusted_readings_"
+                                                          "off_the_point"),
+                                             ("ConfirmEnd", "test_a_later_accepted_reading_outside_the_radius_decides")]),
+    "no ridge gate": (Mutation(LP, "resolve_ridge(fix, (predicted, gate))", "resolve_ridge(fix, (predicted, math.inf))"),
+                      [("ConfirmEnd", "test_a_ridge_candidate_judged_against_the_modelled_end")]),
     "no plausibility": (Mutation(LP, "LookPosition.plausible(self, fix, step.origin, step.seconds, None, step.reach, "
                                      "step.carry)", "True"),
                         [("Refusals", "test_a_reading_its_class_refuses_does_not_confirm_inside_the_radius"),

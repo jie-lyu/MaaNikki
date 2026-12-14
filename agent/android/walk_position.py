@@ -209,10 +209,11 @@ class LookPosition:
     def confirm_end(self, goal):
         """Risk 564 (the orchestrator 12-14 20:02): after the route's final step to ``goal`` (a point without an action),
         with nothing sent since its lift, the latest reading since that lift that the first look after a step would
-        accept against the step's modelled end and that lies within ``goal``'s radius: a plain match (END_METHODS) by
-        the step's plausibility; a ridge reading by its candidate within the ridge gate of the modelled end
-        (resolve_ridge), then the same plausibility -- not judged against a fix an earlier reading of this stand made
-        the anchor. That reading becomes the anchor and the position (Walker._accept); None when there is none."""
+        accept against the step's modelled end -- a plain match (END_METHODS) by the step's plausibility; a ridge
+        reading by its candidate within the ridge gate of the modelled end (resolve_ridge), then the same plausibility
+        -- not judged against a fix an earlier reading of this stand made the anchor; it confirms the end when it lies
+        within ``goal``'s radius (a later accepted reading outside it is not overruled by an earlier one inside), and
+        becomes the anchor and the position (Walker._accept). None otherwise."""
         step = self.last_step
         if goal.action or step is None or not self._stepped:
             return None
@@ -222,8 +223,9 @@ class LookPosition:
                 fix = resolve_ridge(fix, (predicted, gate))[0]
             elif fix is None or fix.method not in END_METHODS:
                 continue
-            if _distance((fix.x, fix.y), (goal.x, goal.y)) <= goal.radius and LookPosition.plausible(
-                    self, fix, step.origin, step.seconds, None, step.reach, step.carry):
+            if LookPosition.plausible(self, fix, step.origin, step.seconds, None, step.reach, step.carry):
+                if _distance((fix.x, fix.y), (goal.x, goal.y)) > goal.radius:
+                    return None
                 self._anchor = None
                 return fix
         return None
