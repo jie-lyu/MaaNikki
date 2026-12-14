@@ -47,7 +47,7 @@ LIBRARY = frozenset({
     "isolation", "messages", "minimap", "move", "name_only_note", "options", "page_wait", "pages", "paths", "pixels",
     "redeem_source", "reward_layer",
     "route_resume", "screen_rows", "runtime", "session", "shell_pipe", "steer", "steer_tracked", "target", "task_context", "teleport", "walk_hud", "walk_routes",
-    "account_paths", "hud_layout", "map_geometry", "map_places", "name_glyph", "screen_size", "steer_lead", "uid_scrub", "walk_contacts", "walk_diagnostics", "walk_limits", "walk_model", "walk_position", "walk_settle", "walk_stretch", "walk_text", "walk_track", "walk_zone",
+    "account_paths", "hud_layout", "map_geometry", "map_places", "name_glyph", "screen_size", "steer_lead", "uid_scrub", "walk_contacts", "walk_diagnostics", "walk_limits", "walk_model", "walk_position", "walk_settle", "walk_stretch", "walk_text", "walk_track", "walk_wait_note", "walk_zone",
     "wish_rules",
 })
 

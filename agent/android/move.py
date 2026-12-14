@@ -1679,7 +1679,7 @@ class Walker:
         TEXT_RECAPTURES times. ``landing`` (after a float gesture): the frames in the air are transitions waited
         through up to FLOAT_LAND_WAIT_S from the lift (not HUD_WAIT_S from the first of them), and a frame counts as
         landed only with the jump key's template back (walk_hud), whatever its class says."""
-        from android import walk_hud
+        from android import walk_hud, walk_wait_note
         transition_since, blanks, retries, distance_missed, notice_since = None, 0, 0, False, None
         wait, stop = (FLOAT_LAND_WAIT_S, FLOAT_LAND_STOP) if landing else (HUD_WAIT_S, HUD_WAIT_STOP)
         pickup_since = other_since = None  # the current run of pickup-notice / other transitions in the row
@@ -1775,9 +1775,9 @@ class Walker:
                     other_since = obs.at if other_since is None else other_since
                 if transition_since is None:
                     transition_since = obs.at  # from the first transition frame's capture (Codex u4-r1 finding 7)
-                    self._detail(f"transition ({obs.reason}): waiting up to "
-                                 f"{PICKUP_WAIT_S if pickup else wait:.0f} s, nothing decided")
+                    self._detail(walk_wait_note.started(obs.reason, PICKUP_WAIT_S if pickup else wait))
                 now = self.clock()
+                walk_wait_note.note(self._detail, obs, JOYSTICK_TEXT, HUD_HIDDEN, landing)  # risk 562, every frame
                 waited = "landing" if landing else "hud_wait"
                 if pickup and now - pickup_since >= PICKUP_WAIT_S:
                     self._fail("screen", PICKUP_STOP, obs, details={"reason": obs.reason}, transient="pickup")
