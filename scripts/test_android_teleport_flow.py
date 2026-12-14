@@ -503,8 +503,8 @@ class TeleportFlowTests(unittest.TestCase):
         fade = np.full((720, 1280, 3), 11, np.uint8)
         fade[::7, ::5] = 16
         self.assertTrue(teleport.dark_frame(fade))
-        self.assertTrue(teleport.dark_frame(np.full((720, 1280), 19, np.uint8)))
-        self.assertFalse(teleport.dark_frame(np.full((720, 1280), 20, np.uint8)))  # the mean bound (strict)
+        self.assertTrue(teleport.dark_frame(np.full((720, 1280), 29, np.uint8)))
+        self.assertFalse(teleport.dark_frame(np.full((720, 1280), 30, np.uint8)))  # the mean bound (strict; 20 to 12-14)
         lit = np.full((720, 1280), 8, np.uint8)
         lit[600:640, 0:360] = 40  # 1.6 % of the frame at 40: the 99th percentile reaches it
         self.assertFalse(teleport.dark_frame(lit))  # the percentile bound (strict)
@@ -1085,6 +1085,39 @@ class TeleportFlowTests(unittest.TestCase):
         with patched(game), self.assertRaises(pages.GuardRefusal):
             teleporter(rt).leave()
         self.assertEqual(game.taps, [])
+
+
+
+class DarkFadeTests(unittest.TestCase):
+    """The arrival's fade frame of 12-14 15:56 (gray mean 20.7, 99th percentile 29, brightest 35), later in the fade
+    than 12-11's (11.3 / 16 / 17): dark by DARK_MEAN 30, DARK_P99 40 and DARK_MAX 64 (the orchestrator 12-14 16:25)."""
+
+    @staticmethod
+    def fade(base=21, top=30):
+        frame = np.full((720, 1280, 3), base, np.uint8)
+        frame[::8, ::6] = top  # about 2 % of the frame at its 99th percentile
+        frame[100, 100] = 35  # its brightest pixel
+        return frame
+
+    def test_the_later_fade_frame_is_dark(self):
+        frame = self.fade()
+        gray = frame[:, :, 0]
+        self.assertEqual((round(float(gray.mean())), float(np.percentile(gray, 99)), int(gray.max())), (21, 30.0, 35))
+        self.assertTrue(teleport.dark_frame(frame))
+
+    def test_one_bright_region_on_a_dark_frame_is_not_dark(self):
+        text = self.fade()
+        text[330:342, 600:680] = 220  # a dialog's line of text on a dimmed screen: 0.1 % of the frame, p99 unmoved
+        self.assertLess(float(np.percentile(text[:, :, 0], 99)), teleport.DARK_P99)
+        self.assertFalse(teleport.dark_frame(text))
+        for brightest, dark in ((teleport.DARK_MAX - 1, True), (teleport.DARK_MAX, False)):  # the max bound (strict)
+            frame = self.fade()
+            frame[200, 200] = brightest
+            self.assertEqual(teleport.dark_frame(frame), dark, brightest)
+
+    def test_a_mean_of_30_is_not_dark(self):
+        self.assertTrue(teleport.dark_frame(self.fade(base=29, top=30)))
+        self.assertFalse(teleport.dark_frame(self.fade(base=30, top=30)))
 
 
 if __name__ == "__main__":

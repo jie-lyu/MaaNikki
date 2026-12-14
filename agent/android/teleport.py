@@ -1582,22 +1582,22 @@ LOADING_UID = re.compile(r"(?:UID|LID|D)[\x21-\x2f\x3a-\x7e]\d{3,9}")  # UID_PRE
 LOADING_GLYPH = re.compile(r"\S|[0-9A-Za-z]{2}")  # one character of any kind, or two letters or digits (12-06: 「2」, 「8」)
 
 
-# 3.0's fade from the loading screen into the world (12-11 16:48, the arrival on 星梦群屿·主岛 after the day's first bell,
-# risk 549): a frame almost black (gray mean 11.3, 99th percentile 16; the HUD 167) on which OCR read one stray
-# character, so map_state called it "other" and the arrival stopped on first sight. Such a frame shows nothing that
-# could be read or tapped: waited through like a loading frame, inside the arrival's own bound, nothing sent, only after
-# 传送 and only until the world first shows (the orchestrator 12-11 16:5x; Teleport.await_hud).
-DARK_MEAN = 20  # below (strictly)
+# 3.0's fade from the loading screen into the world (risk 549: 12-11 16:48, gray mean 11.3, 99th percentile 16, max
+# 17; 12-14 15:56, later in the fade, 20.7 / 29 / 35; the HUD 167): OCR reads a stray character on it, so map_state
+# calls it "other". It shows nothing that could be read or tapped (text, a dialog or an icon has pixels near 255; the 80
+# other stop frames kept by 12-14: mean >= 71, max 255): waited through like a loading frame, inside the arrival's own
+# bound, nothing sent, only after 传送 and only until the world first shows (Teleport.await_hud).
+DARK_MEAN = 30  # below (strictly; 20 until 12-14)
 DARK_P99 = 40  # below (strictly): any bright UI (a dialog, a banner, the HUD's icons) lies above
+DARK_MAX = 64  # below (strictly): the brightest pixel; readable text or an icon anywhere lies above
 
 
 def dark_frame(frame) -> bool:
-    """``frame`` (BGR or gray image) is almost black: gray mean under DARK_MEAN and its 99th percentile under DARK_P99
-    (a dialog, a banner or the HUD's own bright icons over it are above). False for anything not an image."""
+    """``frame`` (BGR or gray) is almost black everywhere (DARK_MEAN, DARK_P99, DARK_MAX); False for a non-image."""
     if not isinstance(frame, np.ndarray) or frame.size == 0:
         return False
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-    return float(gray.mean()) < DARK_MEAN and float(np.percentile(gray, 99)) < DARK_P99
+    return float(gray.mean()) < DARK_MEAN and float(np.percentile(gray, 99)) < DARK_P99 and int(gray.max()) < DARK_MAX
 
 
 def loading_screen(rows) -> bool:
