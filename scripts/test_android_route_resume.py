@@ -3,6 +3,7 @@ scripted walk results, fake frames and fixes (no recognizer), and the walker's t
 from __future__ import annotations
 
 from pathlib import Path
+import math
 import sys
 from dataclasses import replace
 from types import SimpleNamespace
@@ -581,6 +582,93 @@ class StaleRidgeTests(unittest.TestCase):
                                    start_radius=3.0, clock=clock, walker_factory=walkers)
         self.assertEqual(route_resume.resume_counts(walked.resumes), (8, 0))
         self.assertIn(str(route_resume.STALE_RESUMES_MAX), walked.refusal)
+
+
+
+
+class StoodTests(unittest.TestCase):
+    """Walking risk 561: a HUD wait that ran out on the look after a step is resumed against where the character
+    stopped (the step's modelled end, LookPosition.stood), not the fix before the step. The three recorded stops of
+    2026-12-14 (route 2; the last step's origin, bearing and hold, the goal it walked to, the fix read on the frames
+    after the stop): the control run's first step, the dev chain's runs 6 and 7 (run 7's wait found no clean frame on
+    the device: here one is given)."""
+
+    RECORDED = {"control 1": ((834.23, 1018.12), 106.7, 1.3, 1, (840.77, 1019.92)),
+                "chain 6": ((833.17, 1058.42), 30.2, 1.3, 19, (836.27, 1051.88)),
+                "chain 7": ((830.08, 1082.47), 6.0, 3.863, 18, (832.52, 1059.12))}
+
+    @classmethod
+    def setUpClass(cls):
+        from navigation.models import load_route
+        from android import crystal_walk
+        from android.paths import RESOURCE_ROOT
+        cls.goals = crystal_walk.goals_for(load_route(RESOURCE_ROOT / "resource", "xinghai_crystal_2"), 49, 0)
+
+    @staticmethod
+    def stepped(origin, bearing, seconds, position=None):
+        from android.walk_position import LookPosition, TrackedPosition
+        pos = position or LookPosition()
+        pos.anchor(origin, *((0.0,) if isinstance(pos, TrackedPosition) else ()))
+        pos.accept(origin)
+        pos.released(10.0)
+        pos.step(origin, seconds, bearing)
+        return pos
+
+    def resume(self, name, here=None, pos=True):
+        origin, bearing, seconds, goal, after = self.RECORDED[name]
+        walkers = Walkers([stop("hud_wait", goal=goal, position=origin), ARRIVED])
+        if pos:
+            walkers.pos = self.stepped(origin, bearing, seconds)
+        clock.t = 0.0
+        return route_resume.walk(Io(), Reader([here or after]), self.goals, (self.goals[0].x, self.goals[0].y), 900,
+                                 clock=clock, walker_factory=walkers), walkers
+
+    def test_the_three_recorded_stops_resume_from_where_the_character_stopped(self):
+        for name, (_origin, _bearing, _seconds, _goal, after) in self.RECORDED.items():
+            with self.subTest(name):
+                walked, walkers = self.resume(name)
+                self.assertTrue(walked.ok, walked.refusal)
+                self.assertEqual(walked.resumes[0]["position"], [after[0], after[1]])
+                self.assertEqual(walked.resumes[0]["class"], "hud_wait")
+                walked, _walkers = self.resume(name, pos=False)  # compared with the fix before the step: refused
+                self.assertIn("停下以后位置变了", walked.refusal)
+
+    def test_a_real_displacement_during_the_wait_still_refuses(self):
+        origin, bearing, seconds, _goal, _after = self.RECORDED["control 1"]
+        end = self.stepped(origin, bearing, seconds).stood()
+        for here in ((end[0], end[1] + move.REFIX_SHIFT_U + 0.2), origin):  # pushed aside; back where it began
+            with self.subTest(here=here):
+                walked, walkers = self.resume("control 1", here=here)
+                self.assertEqual((len(walkers.calls), walked.ok), (1, False))
+                self.assertIn("停下以后位置变了", walked.refusal)
+        walked, _walkers = self.resume("control 1", here=(end[0], end[1] + move.REFIX_SHIFT_U - 0.2))
+        self.assertTrue(walked.ok)
+
+    def test_stood_is_the_last_fix_unless_a_step_is_unread(self):
+        from android.walk_model import expected_distance
+        from android.walk_position import LookPosition, TrackedPosition
+        self.assertIsNone(LookPosition().stood())
+        for make in (LookPosition, TrackedPosition):
+            with self.subTest(make.__name__):
+                pos = self.stepped((0.0, 0.0), 90.0, 1.3, make())
+                self.assertEqual(pos.position, (0.0, 0.0))
+                self.assertAlmostEqual(pos.stood()[0], expected_distance(1.3))
+                self.assertAlmostEqual(pos.stood()[1], 0.0)
+                pos.accept((6.5, 0.4))  # its look's fix: the fix itself
+                self.assertEqual(pos.stood(), (6.5, 0.4))
+                pos.released(12.0)  # a gesture that is not a step (a nudge, the camera): the last fix
+                self.assertEqual(pos.stood(), (6.5, 0.4))
+                pos.step((6.5, 0.4), 0.0, None)  # the bell's: no motion
+                self.assertEqual(pos.stood(), (6.5, 0.4))
+
+    def test_the_walkers_stood_after_a_hud_wait_on_the_steps_look(self):
+        from android_test_support.walk import World, walker
+        world = World((0, 0), yaw=0.0)
+        walk, _io = walker(world, kinds=["hud"] * 4 + [(move.TRANSITION, move.HUD_HIDDEN)] * 30)
+        result = walk.walk([Goal(0, -30)], (0, 0), 120)
+        self.assertEqual(result.transient, "hud_wait")
+        self.assertGreater(math.dist(result.position, world.position), move.REFIX_SHIFT_U)
+        self.assertLess(math.dist(walk.pos.stood(), world.position), 1.0)
 
 
 if __name__ == "__main__":

@@ -94,6 +94,7 @@ class LookPosition:
         self.push_yaw = None  # (its lift, yaw, usable) of the last walking step: the yaw a nudge may carry
         self._anchor = None  # the first fix after the last input: no-input rechecks stay within REFIX_SHIFT_U of it
         self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
+        self._stepped = None  # lift_at when the last Step was told: the step is the last gesture while it matches
 
     # -- gestures --
 
@@ -131,6 +132,7 @@ class LookPosition:
         """The motion of the gesture just lifted (Step); returns the lag it took over (the next one starts at 0)."""
         carry, self._carry = self._carry, 0.0
         self.last_step = Step(origin, seconds, bearing, reach, carry)
+        self._stepped = self.lift_at
         return carry
 
     def carry_over(self, carry: float):
@@ -161,6 +163,15 @@ class LookPosition:
             self._anchor = here
 
     # -- what the walker asks --
+
+    def stood(self):
+        """Where the character stands once the walk stopped (risk 561, route_resume): the last accepted fix; when the
+        last gesture was a step and no fix was accepted since its lift (a stop on its look, e.g. a HUD wait that ran
+        out), that step's modelled end (LookPosition.expect without an anchor) instead of the fix before the step."""
+        step = self.last_step
+        if self._anchor is not None or step is None or self.lift_at is None or self._stepped != self.lift_at:
+            return self.position
+        return LookPosition.expect(self, step.origin, step.seconds, step.bearing, step.reach, step.carry)[1]
 
     def settled(self, at) -> bool:
         """A frame captured at ``at`` shows the minimap settled after the last lift (SETTLE_S)."""

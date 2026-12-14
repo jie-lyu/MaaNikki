@@ -10,11 +10,13 @@ per run, not counted in RESUMES_MAX (risk 542: two whole route-3 walks of 12-10 
 1. wait up to RESUME_HUD_WAIT_S for a clean open-world frame (move.classify: a move kind; a transition, the tree notice
    or a blank capture waited through; anything else, a dialogue, a scene, a stop screen or an unknown screen: final);
 2. a confident minimap fix on it (reliable, no ridge reading) hinted with where the walk stopped, and no farther than
-   RESUME_SHIFT_U from it (no input went out since the stop); after a landing that was not recognised, instead on the
-   far side of the flight within the walker's landing band (along within the model's tolerance, sideways at most
-   move.FLOAT_SIDE_U). After a stale stop only (risk 546: nothing was sent since its last decision frame, so the
-   character stands where that frame's fix put it), a reading refused solely for its ridge (risk 501) is accepted as
-   its outside-cone candidate when that agrees with the stop's last decision fix (stale_ridge_fix);
+   move.REFIX_SHIFT_U from it (no input went out since the stop; risk 561: after a step whose look stopped, where the
+   character stopped is that step's modelled end, walk_position.LookPosition.stood, not the fix before the step); after
+   a landing that was not recognised, instead on the far side of the flight within the walker's landing band (along
+   within the model's tolerance, sideways at most move.FLOAT_SIDE_U). After a stale stop only (risk 546: nothing was
+   sent since its last decision frame, so the character stands where that frame's fix put it), a reading refused solely
+   for its ridge (risk 501) is accepted as its outside-cone candidate when that agrees with the stop's last decision fix
+   (stale_ridge_fix);
 3. the nearest point ahead (resume_point): the end point of the nearest route segment among the next RESUME_LOOKAHEAD
    from the goal the walk was heading for, the character within RESUME_RADIUS_U of that segment. A float point not yet
    flown is reached from its take-off point (the point before it, which the character must stand within
@@ -182,13 +184,14 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
     def walked(start_index, made, *args, **kwargs):
         try:
             return made.walk(*args, **kwargs)
-        finally:  # the floats it landed, whatever ended it (route numbering)
+        finally:  # the floats it landed, whatever ended it (route numbering); where it stood (risk 561)
+            stood[0] = _stood(made)
             entries = getattr(made, "float_classes", None)
             classes.extend({**entry, **_point_at(numbers, start_index + int(entry["point"]), numbered_from)}
                            for entry in (entries if isinstance(entries, list) else ()))
     make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
                                                   map_id=map_id, limits=limits))
-    offset, floated, resumes, classes = 0, set(), [], []
+    offset, floated, resumes, classes, stood = 0, set(), [], [], [None]
     result = walked(0, walker(0), goals, hint, timeout, start_radius=start_radius)
     while True:
         floated |= {offset + index for index in result.floated}
@@ -203,7 +206,7 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         if result.transient != STALE_CLASS and other >= RESUMES_MAX:
             return done(result, resumes, f"已经接着走了 {RESUMES_MAX} 次（每次运行最多 {RESUMES_MAX} 次，"
                                          f"判断用时太长的另算）")
-        last = result.position or hint
+        last = stood[0] or result.position or hint  # risk 561: a step's modelled end when its look stopped
         decided = result.decided_fix if result.transient == STALE_CLASS else None
         fix, why = clean_fix(io, reader, last, clock=clock, decided=decided)
         if fix is None:
@@ -216,12 +219,12 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
             heading_for = offset + int(result.flight["index"])
             floated.add(heading_for)
         elif math.dist(here, last) > move.REFIX_SHIFT_U:
+            io.log(f"resume refused: fix {_logged(fix)} {math.dist(here, last):.2f} u from {last}", detail=True)
             return done(result, resumes, f"停下以后位置变了 {math.dist(here, last):.1f} 单位")
         index, rest = resume_point(goals, here, heading_for, floated)
         if index is None:
             return done(result, resumes, rest)
-        remaining = deadline - clock()
-        if remaining <= 0:
+        if (remaining := deadline - clock()) <= 0:
             return done(result, resumes, "路线的时间用完了")
         resumes.append({"class": result.transient, "reason": reason, "message": result.message,
                         "position": [round(here[0], 2), round(here[1], 2)], **_point_at(numbers, index, numbered_from),
@@ -233,6 +236,12 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
         offset = index
         radius = math.dist(here, (rest[0].x, rest[0].y)) + RESUME_START_SLACK_U
         result = walked(index, walker(index), rest, here, remaining, start_radius=radius)  # flown floats: plain in ``rest``
+
+
+def _stood(walker):
+    """Where ``walker``'s walk stopped (risk 561: walk_position.LookPosition.stood); None without it (a stand-in)."""
+    stood = getattr(getattr(walker, "pos", None), "stood", None)
+    return stood() if callable(stood) else None
 
 
 def _point_at(numbers, index, first) -> dict:
