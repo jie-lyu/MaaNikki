@@ -61,12 +61,13 @@ clock = Clock()
 
 class Reader:
     def __init__(self, fixes):
-        self.fixes = list(fixes)
+        self.fixes, self.hints = list(fixes), []
 
     def present(self, frame):
         return True
 
     def fix(self, frame, hint, radius):
+        self.hints.append(tuple(hint))
         x, y, *rest = self.fixes.pop(0)
         return SimpleNamespace(x=x, y=y, reliable=rest[0] if rest else True, ridge=None)
 
@@ -593,9 +594,9 @@ class StoodTests(unittest.TestCase):
     after the stop): the control run's first step, the dev chain's runs 6 and 7 (run 7's wait found no clean frame on
     the device: here one is given)."""
 
-    RECORDED = {"control 1": ((834.23, 1018.12), 106.7, 1.3, 1, (840.77, 1019.92)),
-                "chain 6": ((833.17, 1058.42), 30.2, 1.3, 19, (836.27, 1051.88)),
-                "chain 7": ((830.08, 1082.47), 6.0, 3.863, 18, (832.52, 1059.12))}
+    RECORDED = {"control 1": ((834.23, 1018.12), 106.7, 1.3, 1, (840.77, 1019.92), 1),
+                "chain 6": ((833.17, 1058.42), 30.2, 1.3, 19, (836.27, 1051.88), 19),
+                "chain 7": ((830.08, 1082.47), 6.0, 3.863, 18, (832.52, 1059.12), 19)}  # resumed at its last field
 
     @classmethod
     def setUpClass(cls):
@@ -615,26 +616,28 @@ class StoodTests(unittest.TestCase):
         return pos
 
     def resume(self, name, here=None, pos=True):
-        origin, bearing, seconds, goal, after = self.RECORDED[name]
+        origin, bearing, seconds, goal, after, _point = self.RECORDED[name]
         walkers = Walkers([stop("hud_wait", goal=goal, position=origin), ARRIVED])
         if pos:
             walkers.pos = self.stepped(origin, bearing, seconds)
         clock.t = 0.0
-        return route_resume.walk(Io(), Reader([here or after]), self.goals, (self.goals[0].x, self.goals[0].y), 900,
+        walkers.reader = Reader([here or after])
+        return route_resume.walk(Io(), walkers.reader, self.goals, (self.goals[0].x, self.goals[0].y), 900,
                                  clock=clock, walker_factory=walkers), walkers
 
     def test_the_three_recorded_stops_resume_from_where_the_character_stopped(self):
-        for name, (_origin, _bearing, _seconds, _goal, after) in self.RECORDED.items():
+        for name, (origin, bearing, seconds, _goal, after, point) in self.RECORDED.items():
             with self.subTest(name):
                 walked, walkers = self.resume(name)
                 self.assertTrue(walked.ok, walked.refusal)
                 self.assertEqual(walked.resumes[0]["position"], [after[0], after[1]])
-                self.assertEqual(walked.resumes[0]["class"], "hud_wait")
+                self.assertEqual((walked.resumes[0]["class"], walked.resumes[0]["point"]), ("hud_wait", point))
+                self.assertEqual(walkers.reader.hints, [self.stepped(origin, bearing, seconds).stood()])  # its hint
                 walked, _walkers = self.resume(name, pos=False)  # compared with the fix before the step: refused
                 self.assertIn("停下以后位置变了", walked.refusal)
 
     def test_a_real_displacement_during_the_wait_still_refuses(self):
-        origin, bearing, seconds, _goal, _after = self.RECORDED["control 1"]
+        origin, bearing, seconds, _goal, _after, _point = self.RECORDED["control 1"]
         end = self.stepped(origin, bearing, seconds).stood()
         for here in ((end[0], end[1] + move.REFIX_SHIFT_U + 0.2), origin):  # pushed aside; back where it began
             with self.subTest(here=here):
@@ -656,7 +659,7 @@ class StoodTests(unittest.TestCase):
                 self.assertAlmostEqual(pos.stood()[1], 0.0)
                 pos.accept((6.5, 0.4))  # its look's fix: the fix itself
                 self.assertEqual(pos.stood(), (6.5, 0.4))
-                pos.released(12.0)  # a gesture that is not a step (a nudge, the camera): the last fix
+                pos.released(12.0)  # a gesture that is not a step (a camera turn): the last fix
                 self.assertEqual(pos.stood(), (6.5, 0.4))
                 pos.step((6.5, 0.4), 0.0, None)  # the bell's: no motion
                 self.assertEqual(pos.stood(), (6.5, 0.4))
