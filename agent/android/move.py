@@ -110,8 +110,9 @@ from android.walk_position import FLOAT, RUN, LookPosition
 from android.walk_nudge import (TAKEOFF_YAW_STOP, WATER_STEP_HI_U, WEAK_NUDGE_AFTER, WEAK_NUDGES,  # noqa: F401
                                 WEAK_PUSH_DEG, nudge as weak_nudge, nudge_note, unread_note, unread_stop)
 from android.walk_model import (  # noqa: F401 (re-exported: callers and tests read these through move)
-    DEAD_S, LAG_U, MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, RIDGE_MODEL_FRACTION, RIDGE_SLACK_U,
-    SETTLE_S, SPEED_U_S, _distance, expected_distance, flight_offsets, plausible_distance, ridge_gate, turn_angle)
+    DEAD_S, LAG_U, MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, RIDGE_METHOD, RIDGE_MODEL_FRACTION,
+    RIDGE_SLACK_U, SETTLE_S, SPEED_U_S, _distance, expected_distance, flight_offsets, plausible_distance, resolve_ridge,
+    ridge_gate, turn_angle)
 
 # The longest hold stays HOLD_MARGIN_S under the gesture cap (GESTURE_MAX_S, first down to last up): the lift is
 # posted when the poll wakes after its scheduled time, and a lift at the cap itself has only gesture.TIMER_SLACK_S
@@ -162,7 +163,6 @@ WIDE_SEARCH = 75  # the one wider retry, around the last good fix
 # the last widening (risk 278). The map page's inputs, taps, use actions.CONFIRM_DEADLINE_S (android.teleport.MAP_INPUT_AGE_S).
 MAX_DECISION_AGE_S = 1.6
 STALE_DECISIONS = 3  # consecutive decisions that aged out: the walk stops
-RIDGE_METHOD = "ridge_outside_camera_cone"  # a ridge reading resolved by its outside-cone candidate (_on_ridge)
 DEADLINE_MARGIN_S = 0.5  # a step ends at least this long before the deadline (lift confirmation, the next capture)
 # A gesture must start early enough that its hold plus the same dispatch margin ends before the deadline (not_after).
 LIFT_MARGIN_S = HOLD_MARGIN_S
@@ -500,21 +500,6 @@ def stuck_threshold(seconds: float) -> float:
     return max(MINIMAP_JITTER_U, STALL_FRACTION * expected_distance(seconds))
 
 
-def resolve_ridge(fix, prediction):
-    """``(fix, why)``: a ridge reading's outside-cone candidate as a trusted fix when it lies within the gate of the
-    predicted position (``prediction`` = ((x, y), gate)), ``why`` None; otherwise the reading as it came, not
-    reliable, and ``why`` the refusal (numbers only). Walker._on_ridge and the steered tick (android.steer, risk 808)."""
-    candidate = getattr(fix, "ridge_candidate", None)
-    if prediction is None or candidate is None:
-        return replace(fix, reliable=False), f"ridge reading not resolved: {fix.log()}"
-    (px, py), gate = prediction
-    off = _distance(candidate[:2], (px, py))
-    if off > gate:
-        return replace(fix, reliable=False), (f"ridge candidate {off:.2f} u from the prediction ({px:.2f}, {py:.2f}), "
-                                              f"gate {gate:.2f} u")
-    return replace(fix, x=candidate[0], y=candidate[1], score=candidate[2], reliable=True, method=RIDGE_METHOD), None
-
-
 def _weak(fix) -> bool:
     """The fix's yaw came from the cone finder's low-prominence fallback (HEADING_WEAK_STRENGTH)."""
     return (getattr(fix, "heading_strength", None) or 0.0) > HEADING_WEAK_STRENGTH
@@ -719,7 +704,7 @@ class Walker:
         self.steps: list[dict] = []
         self.pos = position()  # where the walker is and how sure (android.walk_position): only through it
         self.deadline = None
-        self._end_step = False  # the last input was the route's final step (END_UNCONFIRMED)
+        self._end_step = False  # the last input was the route's final step: its goal (END_UNCONFIRMED), else False
         self._pending = []  # (kind, record, frame) to write once no decision is waiting for its gesture
         self._gestured = False  # any gesture (step or bell) sent yet
         self._start = (None, None)  # (first goal, start radius) for the guard before the first gesture
@@ -819,7 +804,7 @@ class Walker:
                 index, best, since_best = index + 1, math.inf, 0
                 continue
             remaining = _distance(here, (goal.x, goal.y))
-            if precise and remaining - LAG_U <= REACH_U and not self._settled(obs):
+            if precise and remaining - LAG_U <= REACH_U and not self.pos.settled(obs.at):
                 obs, fix = self._settle(obs, fix)
                 continue
             if precise and remaining <= goal.radius:
@@ -841,7 +826,7 @@ class Walker:
             elif since_best >= GOAL_STALL_STEPS:
                 self._fail("blocked", "连续多步没有靠近目标（可能被挡住了），已停止", obs)
             floating = self.allow_float and goal.jump and goal.jump_mode == "float" and index not in self._floated
-            if floating and not self._settled(obs):  # a float is decided on a settled fix only
+            if floating and not self.pos.settled(obs.at):  # a float is decided on a settled fix only
                 obs, fix = self._settle(obs, fix)
                 continue
             heading = self._step_heading(obs, fix)  # read from this very frame, or None
@@ -1012,7 +997,7 @@ class Walker:
             self.pos.released(self.clock(), (heading, turn_angle(angle, 270.0) <= WEAK_PUSH_DEG
                                          and (aim is not None and aim[0] == "weak" or not _weak(fix))))
             self._gestured = True
-            self._end_step = index == len(goals) - 1 and expected_distance(seconds) >= remaining - goal.radius
+            self._end_step = index == len(goals) - 1 and expected_distance(seconds) >= remaining - goal.radius and goal
             record["confirmed"] = bool(sent)
             self.steps.append(record)
             self._pending.append(("step", record, obs.frame))
@@ -1025,11 +1010,11 @@ class Walker:
             origin = here
             carry = self.pos.step(origin, seconds, world)
             obs, fix = self._track(self._look(), origin, seconds, world, carry=carry)
-            if pushed is not None and not self._settled(obs):  # a steered lift: judged on a settled frame (STEER_MIN_U)
+            if pushed is not None and not self.pos.settled(obs.at):  # a steered lift: judged on a settled frame (STEER_MIN_U)
                 obs, fix = self._settle(obs, fix)
             moved = _distance(origin, (fix.x, fix.y))
             self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2), "after": fix.log(),
-                                            "settled": self._settled(obs)}, None))
+                                            "settled": self.pos.settled(obs.at)}, None))
             record.update(moved=round(moved, 2), after=fix.log())
             left = _distance((fix.x, fix.y), (goal.x, goal.y))  # to the point after the step
             threshold = max(STALL_MIN_U, STALL_FRACTION * expected_distance(seconds))
@@ -1065,12 +1050,12 @@ class Walker:
             if stalls and near_pass(goal, left, last=index == len(goals) - 1):
                 # stalled just outside a plain intermediate point (NEAR_PASS_U): passed; the next point is walked to
                 self._detail(f"passed point {index}: the step stalled {left:.2f} u from it (radius {goal.radius:g})")
-                self.pos.carry_over(0.0 if self._settled(obs)
+                self.pos.carry_over(0.0 if self.pos.settled(obs.at)
                                     else max(0.0, PLAUSIBLE_FACTOR * expected_distance(seconds) - moved))
                 index, best, since_best, stalls, previous = index + 1, math.inf, 0, 0, origin
                 continue
             if stalls >= STALL_STEPS:
-                if not self._settled(obs):  # judge "blocked" on a settled frame only
+                if not self.pos.settled(obs.at):  # judge "blocked" on a settled frame only
                     obs, fix = self._settle(obs, fix)
                     moved = _distance(origin, (fix.x, fix.y))
                     self._pending.append(("moved", {"step": record["step"], "moved": round(moved, 2),
@@ -1080,7 +1065,7 @@ class Walker:
                     self._fail("blocked", f"连续 {STALL_STEPS} 步几乎没有移动（可能被挡住了），已停止", obs)
                 stalls = 0
             # what this step may still show on the next fix (unsettled frames only; the stall path settles first)
-            self.pos.carry_over(0.0 if self._settled(obs)
+            self.pos.carry_over(0.0 if self.pos.settled(obs.at)
                                 else max(0.0, PLAUSIBLE_FACTOR * expected_distance(seconds) - moved))
             previous = origin
 
@@ -1388,7 +1373,7 @@ class Walker:
 
     def _judged(self, obs, fix, origin, record, moved):
         """The last step's displacement judged on a settled frame (as the STALL stop judges it)."""
-        if self._settled(obs):
+        if self.pos.settled(obs.at):
             return obs, fix, moved
         obs, fix = self._settle(obs, fix)
         moved = _distance(origin, (fix.x, fix.y))
@@ -1814,9 +1799,6 @@ class Walker:
         self.pos.released(self.clock())
         self._end_step, self._gestured = False, True
 
-    def _settled(self, obs) -> bool:
-        return self.pos.settled(obs.at)
-
     def _settle(self, obs, fix):
         """Wait until SETTLE_S after the last lift and fix on a fresh frame."""
         self._check_deadline(obs)
@@ -1876,6 +1858,8 @@ class Walker:
         fix = self._fix_on(obs, anchor or origin, WIDE_SEARCH, (predicted, gate))
         if self.pos.plausible(fix, origin, seconds, anchor, reach, carry):
             return self._accept(obs, fix)
+        if self._end_step and (end := self.pos.confirm_end(self._end_step)) is not None:  # risk 564
+            return self._accept(obs, end)
         self._end_unconfirmed(obs, fix)
         self._fail("lost", self.pos.lost_text(), obs,
                    details={"origin": list(origin), "anchor": list(anchor) if anchor else None,
@@ -1965,9 +1949,9 @@ class Walker:
         self.io.log(text, detail=True)
 
     def _end_unconfirmed(self, obs, fix):
-        """An untrusted fix with no input since the route's final step (the step to the last point whose plan reached
-        it): not a stop of the task but the end point not confirmed (the orchestrator 12-10 08:4x). The walk ends with
-        END_UNCONFIRMED and no further step; the task reads the card, which decides. Anywhere else: nothing here."""
+        """No input since the route's final step (to the last point, whose plan reached it) and no reading since its
+        lift confirms the end (LookPosition.confirm_end, risk 564): END_UNCONFIRMED, not a stop of the task (the
+        orchestrator 12-10 08:4x); the task reads the card, which decides. Anywhere else: nothing here."""
         if not self._end_step:
             return
         saved = self.io.save(f"android_move_{END_UNCONFIRMED}", END_UNCONFIRMED_TEXT,

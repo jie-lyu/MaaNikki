@@ -17,13 +17,14 @@ import math
 from typing import NamedTuple
 
 from android.walk_model import (MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, SETTLE_S,
-                                _distance, expected_distance, plausible_distance, ridge_gate)
+                                _distance, expected_distance, plausible_distance, resolve_ridge, ridge_gate)
 from android.walk_stretch import REANCHOR_RUN_S
 from android.walk_track import (CANDIDATE_GATE_U, COASTING, FIX_LAG_S, FIX_NOISE_U, FLOAT, LOST, MINIMAP_UPDATE_S, RUN,
                                 TRUSTED, WALK, Observation, Tracker)
 from android.walk_zone import Zone, Zones
 
 KINDS = (RUN, WALK, FLOAT)  # a push's speed class (walk_track)
+END_METHODS = ("luma", "outside_camera_cone")  # plain matches that may confirm the route's end (confirm_end, risk 564)
 TRUSTED_READING, CANDIDATE_READING, NO_READING = "trusted", "candidate", "none"  # a reading's reliability (observe)
 LOST_TEXT = "小地图定位不可信（匹配分数太低或位置跳变），已停止"
 # the tracker's LOST reasons (walk_track.Estimate.why) in TrackedPosition's stop message (risk 1004)
@@ -95,6 +96,7 @@ class LookPosition:
         self._anchor = None  # the first fix after the last input: no-input rechecks stay within REFIX_SHIFT_U of it
         self._carry = 0.0  # the last walking step's unshown travel when its fix was unsettled (MATCH_SPREAD_U)
         self._stepped = False  # the last gesture's Step was told (step() after its released())
+        self.looks = []  # every reading since the last lift, in order, as the walker resolved it (confirm_end)
 
     # -- gestures --
 
@@ -121,7 +123,7 @@ class LookPosition:
     def released(self, t, walked=None):
         """A gesture returned at ``t`` (its lift confirmed): the next accepted fix becomes the anchor. ``walked``: a
         walking step's (yaw, usable), kept for a nudge (push_yaw); any other gesture carries no lag."""
-        self.lift_at, self._stepped = t, False
+        self.lift_at, self._stepped, self.looks = t, False, []
         if walked is None:
             self._carry = 0.0  # not a walking step: nothing carried (MATCH_SPREAD_U)
         else:
@@ -149,6 +151,7 @@ class LookPosition:
         """The minimap reading ``fix`` of ``frame`` (believed or not): its yaw joins the last two since a gesture.
         ``at`` (the frame's capture request) and ``kind`` (reading_kind) are the tracked implementation's."""
         self.fixed = (frame, fix)
+        self.looks.append(fix)
         if getattr(fix, "heading", None) is not None:  # the last two yaws read since a gesture (CAMERA_STEADY_DEG)
             self.yaws = (self.yaws + [(self.lift_at, frame, fix.heading)])[-2:]
 
@@ -188,16 +191,9 @@ class LookPosition:
         float's: its ``reach``), its modelled end and the ridge gate around it; without input since the anchor, the
         anchor and REFIX_SHIFT_U."""
         anchor = self._anchor
-        if world is None:
-            predicted, ahead = origin, 0.0
-        else:
-            ahead = expected_distance(seconds) if reach is None else reach  # a float: the model's landing distance
-            predicted = (origin[0] + ahead * math.sin(math.radians(world)),
-                         origin[1] - ahead * math.cos(math.radians(world)))
-        gate = ridge_gate(ahead, carry)
         if anchor is not None:
-            predicted, gate = anchor, REFIX_SHIFT_U
-        return anchor, predicted, gate
+            return anchor, anchor, REFIX_SHIFT_U
+        return (None, *modelled_end(origin, seconds, world, reach, carry))
 
     def plausible(self, fix, origin, seconds, anchor, reach=None, carry=0.0) -> bool:
         """Trusted, plausible for the last step (a float's: within PLAUSIBLE_FACTOR x its predicted ``reach`` plus the
@@ -209,6 +205,28 @@ class LookPosition:
         return fix.reliable and _distance(here, origin) <= limit and (
             anchor is None or (_distance(here, anchor) <= REFIX_SHIFT_U
                                and _distance(here, self.position) <= REFIX_SHIFT_U))
+
+    def confirm_end(self, goal):
+        """Risk 564 (the orchestrator 12-14 20:02): after the route's final step to ``goal`` (a point without an action),
+        with nothing sent since its lift, the latest reading since that lift that the first look after a step would
+        accept against the step's modelled end and that lies within ``goal``'s radius: a plain match (END_METHODS) by
+        the step's plausibility; a ridge reading by its candidate within the ridge gate of the modelled end
+        (resolve_ridge), then the same plausibility -- not judged against a fix an earlier reading of this stand made
+        the anchor. That reading becomes the anchor and the position (Walker._accept); None when there is none."""
+        step = self.last_step
+        if goal.action or step is None or not self._stepped:
+            return None
+        predicted, gate = modelled_end(*step)
+        for fix in reversed(self.looks):
+            if getattr(fix, "ridge", None) is not None:
+                fix = resolve_ridge(fix, (predicted, gate))[0]
+            elif fix is None or fix.method not in END_METHODS:
+                continue
+            if _distance((fix.x, fix.y), (goal.x, goal.y)) <= goal.radius and LookPosition.plausible(
+                    self, fix, step.origin, step.seconds, None, step.reach, step.carry):
+                self._anchor = None
+                return fix
+        return None
 
     def read_on(self, frame, fix) -> bool:
         """The last reading was made on ``frame`` and returned this ``fix`` (a step's yaw is that frame's own)."""
@@ -236,6 +254,16 @@ class LookPosition:
         """The yaw the last gesture, a walking step, was steered by when it is usable (push_yaw); else None."""
         last = self.push_yaw
         return None if last is None or last[0] != self.lift_at or not last[2] else last[1]
+
+
+def modelled_end(origin, seconds, world, reach=None, carry=0.0):
+    """(predicted, gate): a step's modelled end -- ``seconds`` along ``world`` from ``origin`` (a float's: its
+    ``reach``) -- and the ridge gate around it (ridge_gate); without a bearing, ``origin`` itself."""
+    if world is None:
+        return origin, ridge_gate(0.0, carry)
+    ahead = expected_distance(seconds) if reach is None else reach  # a float: the model's landing distance
+    return (origin[0] + ahead * math.sin(math.radians(world)),
+            origin[1] - ahead * math.cos(math.radians(world))), ridge_gate(ahead, carry)
 
 
 def reading_kind(fix) -> str:
@@ -437,6 +465,10 @@ class TrackedPosition(LookPosition):
             self._note(("anchor", t, _point(here)))
 
     # -- what the walker asks --
+
+    def confirm_end(self, goal):
+        """Not applicable: the tracker decides what is believed, at the end as anywhere (risk 564 is LookPosition's)."""
+        return None
 
     def expect(self, origin, seconds, world, reach=None, carry=0.0, at=None):
         """LookPosition's anchor; the tracker's estimate at ``at`` (the last time told) and CANDIDATE_GATE_U as the

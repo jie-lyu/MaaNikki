@@ -283,7 +283,9 @@ class RidgeTicks(unittest.TestCase):  # risk 808: a ridge reading resolved as th
         import inspect
         from android import move, walk_position
         self.assertIn("resolve_ridge(fix, prediction)", inspect.getsource(move.Walker._on_ridge))
-        self.assertIn("ridge_gate(ahead, carry)", inspect.getsource(walk_position.LookPosition.expect))
+        self.assertIn("modelled_end(origin, seconds, world, reach, carry)",
+                      inspect.getsource(walk_position.LookPosition.expect))
+        self.assertIn("ridge_gate(ahead, carry)", inspect.getsource(walk_position.modelled_end))
 
 
 class TornFrame(unittest.TestCase):  # risk 809: a fast frame black from row 708 down (and its right edge) raised through the hold

@@ -1,9 +1,11 @@
 """The walk's motion model on the minimap (units u): how far a held push goes, how far a fix may lie from it, how long
-the walker waits after a lift before a fix counts as settled, and the plane geometry of bearings. A leaf (math only):
-move and walk_position read it; move re-exports every name (callers and tests read them through move)."""
+the walker waits after a lift before a fix counts as settled, the plane geometry of bearings, and how a ridge reading's
+candidate is taken (resolve_ridge). A leaf: move and walk_position read it; move re-exports every name (callers and
+tests read them through move)."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 # ---- the measured model ----
 # Displacement at full deflection (m2-fb10, m2-rl10b): 0.5 s -> ~1.2 u, 1.0 s -> 4.2-4.8 u, 1.5 s -> 6.6-7.9 u. A
@@ -38,6 +40,7 @@ MATCH_SPREAD_U = 0.5
 # floor or outside the gate, and the reading gets the walker's one wider retry, then the walk stops.
 RIDGE_MODEL_FRACTION = PLAUSIBLE_FACTOR - 1.0
 RIDGE_SLACK_U = LAG_U + MATCH_SPREAD_U
+RIDGE_METHOD = "ridge_outside_camera_cone"  # a ridge reading resolved by its outside-cone candidate (resolve_ridge)
 
 
 def expected_distance(seconds: float) -> float:
@@ -53,6 +56,22 @@ def ridge_gate(ahead: float, carry: float = 0.0) -> float:
     """The gate around a predicted position within which a ridge reading's candidate is taken (RIDGE_GATE's note):
     ``ahead``, the modelled displacement since the predicting fix; ``carry``, the lag carried."""
     return RIDGE_SLACK_U + RIDGE_MODEL_FRACTION * ahead + carry
+
+
+def resolve_ridge(fix, prediction):
+    """``(fix, why)``: a ridge reading's outside-cone candidate as a trusted fix when it lies within the gate of the
+    predicted position (``prediction`` = ((x, y), gate)), ``why`` None; otherwise the reading as it came, not
+    reliable, and ``why`` the refusal (numbers only). move.Walker._on_ridge, the steered tick (android.steer, risk
+    808) and the route's end (walk_position.LookPosition.confirm_end, risk 564)."""
+    candidate = getattr(fix, "ridge_candidate", None)
+    if prediction is None or candidate is None:
+        return replace(fix, reliable=False), f"ridge reading not resolved: {fix.log()}"
+    (px, py), gate = prediction
+    off = _distance(candidate[:2], (px, py))
+    if off > gate:
+        return replace(fix, reliable=False), (f"ridge candidate {off:.2f} u from the prediction ({px:.2f}, {py:.2f}), "
+                                              f"gate {gate:.2f} u")
+    return replace(fix, x=candidate[0], y=candidate[1], score=candidate[2], reliable=True, method=RIDGE_METHOD), None
 
 
 def _distance(a, b) -> float:
