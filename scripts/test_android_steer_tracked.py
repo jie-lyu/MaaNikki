@@ -10,12 +10,13 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from android import steer, steer_tracked, walk_routes  # noqa: E402
+from android import steer, steer_lead, steer_tracked, walk_routes  # noqa: E402
 from android.walk_position import Crossing as Crossing_, LOST_TEXT, LOST_WHY, RUN, LookPosition, TrackedPosition  # noqa: E402
 from android.walk_track import FROZEN_S  # noqa: E402
 from android_test_support.steer_sim import Fix, Sim  # noqa: E402
@@ -119,6 +120,7 @@ class Ticks(unittest.TestCase):
                                 or "remaining" not in out.ticks[-1])
 
 
+    @patch.object(steer_lead, "LEAD_MAX_DEG", 0.0)  # the aim alone (the lead moves the path: steer_lead's tests)
     def test_the_blind_aim_is_the_last_trusted_ticks_even_without_its_yaw(self):  # follow-up review
         target = (5.0, -4.0)
 
@@ -170,8 +172,9 @@ class Crossing(unittest.TestCase):
         for t in out.ticks:
             if t.get("stretch") and "want" in t:
                 along = -t["estimate"][1]
-                aims.append(abs(steer.signed_diff(t["want"], steer.screen_angle(
-                    on if along >= 15.4 - steer_tracked.END_TURN_U else line, t["yaw"]))))
+                self.assertNotIn("yaw_step", t)
+                aims.append(abs(steer.signed_diff(t["want"], steer.screen_angle(  # the yaw led (steer_lead, 1025)
+                    on if along >= 15.4 - steer_tracked.END_TURN_U else line, t["yaw"] + t.get("lead", 0.0)))))
         self.assertTrue(aims)
         self.assertLess(max(aims), 0.2)
         self.assertTrue(any(-t["estimate"][1] >= 15.4 - steer_tracked.END_TURN_U for t in out.ticks if t.get("stretch")))

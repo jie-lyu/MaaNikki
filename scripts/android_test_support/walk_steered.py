@@ -43,9 +43,14 @@ class Calibration:
     coast_u: tuple = (1.2, 2.4)
     spike_u: tuple = (6.1, 8.3)
     spike_chance: float = 0.03
+    cam_rate: float = 19.0  # steer_sim.Sim's camera auto-rotation, deg/s x sin(the stick's angle off forward)
+    yaw_lag_s: float = 0.0  # a frame's yaw is the camera's this long before the frame (risk 1025)
 
 
 CALIBRATED = Calibration()
+CAMERA = Calibration(cam_rate=15.0, yaw_lag_s=0.15)  # + the device's camera (12-14 steered pushes: rate = K sin(stick -
+# 270), K 15.0, n 680, R^2 0.58; 18.6 on route 2's stretch) and the stick's late effect (the readings' travel fits
+# yaw + stick - 270 best 0.28-0.30 s late; the tick model's own velocity lag is 0.15 s, so the frames' yaw 0.15 s more)
 UNCALIBRATED_RUN_U_S = 6.2  # steer_sim.Sim's default speed (lead 81's tick model)
 RUNON_S = 0.5  # the uncalibrated run-on after a lift
 
@@ -72,6 +77,7 @@ class TickSim(Sim):
         self.minimap, self.down_at, self.limit = minimap, None, gesture.STEER_MAX_S
         self.coast_lag, self.draw = self.lag, random.Random(kwargs.get("seed", 0) + 2000)
         self.last_read = None
+        self.yaw_lag, self.yaws = 0.0, []  # (t, yaw) since the push began: the frames' lagged yaw
 
     def advance(self, dt):
         ramp = self.lag
@@ -81,6 +87,14 @@ class TickSim(Sim):
             super().advance(dt)
         finally:
             self.lag = ramp
+            self.yaws.append((self.t, self.yaw))
+
+    def grab(self):
+        frame = super().grab()
+        if frame is None or not self.yaw_lag:
+            return frame
+        then = self.t - self.yaw_lag
+        return frame[:4] + (next((y for t, y in reversed(self.yaws) if t <= then), self.yaws[0][1]),)
 
     def fix(self, frame, hint):
         self._call("fix")
@@ -111,7 +125,9 @@ class SteeredIo(sim.FakeIo):
         if calibration is not None:
             self.CAPTURE_S = calibration.look_stop_s if stop_and_look else calibration.look_s
         speed = calibration.run_u_s if calibration is not None else UNCALIBRATED_RUN_U_S
-        self.ts = TickSim(minimap, start=world.position, yaw=world.yaw, seed=seed, speed=speed)
+        self.ts = TickSim(minimap, start=world.position, yaw=world.yaw, seed=seed, speed=speed,
+                          cam_rate=calibration.cam_rate if calibration is not None else 19.0)
+        self.ts.yaw_lag = calibration.yaw_lag_s if calibration is not None else 0.0
         self.pushes, self.coasts, self.looks, self.state_at = [], [], [], None
         self.tick_logs = []  # each push's steer_push ticks (the chain's steer.jsonl tick_log)
         self.coast, self._lift = None, None  # [(t, x, y)] of the last calibrated coast; (lift, last reading, lifts)
@@ -143,6 +159,7 @@ class SteeredIo(sim.FakeIo):
         p = steer.replace(p, max_s=min(steer._bound(self.judge, start, target, steer.PUSH_MAX_S), p.max_s))
         ts = self.ts
         ts.t, (ts.x, ts.y), ts.yaw, ts.vx, ts.vy, ts.point = self.clock.t, self.world.position, self.world.yaw, 0.0, 0.0, CENTRE
+        ts.yaws = [(ts.t, ts.yaw)]  # standing before the push: the camera still
         ts.limit = p.max_s + steer.HOLD_MARGIN_S if p.max_s > steer.PUSH_MAX_S else gesture.STEER_MAX_S
         ts.down_at = began = ts.t
         lifts = len(self.steps) + len(self.floats)

@@ -253,7 +253,7 @@ def steer_push(io, start, target, radius, initial_angle, params: Params = Params
             result = True
         else:
             misses = 0
-            wanted = screen_angle(aim, fix.heading)
+            wanted = screen_angle(aim, judge.heading(requested, fix.heading, tick))  # the yaw steered on (1025, 1017)
             diff = signed_diff(wanted, knob.angle)
             tick["want"] = round(wanted, 1)
             age = io.now() - requested
@@ -307,6 +307,9 @@ class FixJudge:
 
     def aim(self, aim, here, sure, target):
         return bearing(target[0] - here[0], target[1] - here[1]) if sure else aim
+
+    def heading(self, t, yaw, tick):  # the reading as is (steer_tracked.TrackedJudge leads and filters it)
+        return yaw
 
     def judge(self, io, tick, fix, requested, angle):
         tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]

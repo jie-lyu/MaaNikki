@@ -76,6 +76,9 @@ class Scripted:
     def hint(self):
         return (0.0, -4.7)
 
+    def heading(self, t, yaw, tick):
+        return yaw
+
     def aim(self, aim, here, sure, target):
         return steer.bearing(target[0] - here[0], target[1] - here[1])
 

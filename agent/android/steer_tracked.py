@@ -47,7 +47,8 @@ from __future__ import annotations
 
 import math
 
-from android.steer import PUSH_MAX_S, bearing, cross_track
+from android.steer import DEAD_BAND_DEG, PUSH_MAX_S, bearing, cross_track
+from android.steer_lead import YAW_REJECTED_MAX, YawLead
 from android.walk_routes import NO_PASS, PASS_TURN_MAX_DEG, chain_leg
 from android.walk_track import COASTING, RUN, TRUSTED
 
@@ -119,6 +120,7 @@ class TrackedJudge:
         self.named = self.crossed = self.entered = False
         self.why = ""  # why the armed stretch was not entered (the tick's record)
         self.hinted = (float(start[0]), float(start[1]))
+        self.yaws = YawLead(DEAD_BAND_DEG)  # this push's yaw readings: the lead (1025) and the step filter (1017)
 
     def hint(self):
         return self.hinted
@@ -164,6 +166,10 @@ class TrackedJudge:
         self.named = self.entered = True
         return None
 
+    def heading(self, t, yaw, tick):
+        """steer_push's yaw to set the knob from: the last used reading, led (android.steer_lead, risks 1025, 1017)."""
+        return self.yaws.steer_yaw(t, tick)
+
     def aim(self, aim, here, sure, target):
         """steer_push's world aim: toward ``target`` from a sure ``here``, else held; a crossing's own until it is over."""
         crossing = self.crossing
@@ -188,6 +194,10 @@ class TrackedJudge:
             tick["entered"], self.entered = True, False
         tick["fix"] = [round(fix.x, 2), round(fix.y, 2)]
         tick["yaw"] = None if fix.heading is None else round(fix.heading, 1)
+        if fix.heading is not None and self.yaws.read(requested, fix.heading) != "used":
+            tick["yaw_step"] = "jump" if self.yaws.rejected == 0 else self.yaws.rejected  # steer_lead (1017)
+            if self.yaws.rejected > YAW_REJECTED_MAX:
+                return "yaw"  # never steered on a stale yaw longer: the lift, then the walker's standing look
         tick["score"], tick["method"], tick["ok"] = round(float(fix.score), 3), fix.method, bool(fix.reliable)
         if getattr(fix, "candidate", None) is not None:  # the record's: the match's other place, as FixJudge's
             tick["candidate"] = [round(float(v), 2) for v in fix.candidate]
