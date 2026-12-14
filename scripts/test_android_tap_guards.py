@@ -141,6 +141,38 @@ class LastValidityTests(unittest.TestCase):
         self.assertTrue(pages.tap_on_layer(rt, "任何画面", lambda s, r: True, POINT))
         self.assertEqual(len(rt.clicks), 2)
 
+class DuplicateUncheckedTests(unittest.TestCase):
+    """Risk 726 (lead 128, review claim 30): a frame whose 「重复登录提醒」 check could not run (the recognition
+    returned None) reads as an ordinary unknown screen, which a layer's reader (exchange.detail_text,
+    shop.detail_confirm, a reward layer) may accept. Every classified frame of a task stops instead: screen_now refuses
+    it with that frame, so no reader before a tap ever sees it."""
+
+    def test_screen_now_refuses_a_frame_whose_duplicate_login_check_could_not_run(self):
+        frame = Scripted(arrow=True, errors={actions.DUPLICATE_LOGIN})
+        with self.assertRaises(pages.GuardRefusal) as caught:
+            pages.screen_now(StopRt([frame]))
+        self.assertNotIsInstance(caught.exception, pages.DuplicateLogin)  # not seen: the stop message is not claimed
+        self.assertIs(caught.exception.frame, frame)
+        self.assertEqual(str(caught.exception), actions.DUPLICATE_UNCHECKED_STOP)
+        screen, shown, _recognize = pages.screen_now(StopRt([Scripted(arrow=True)]))  # control: the check ran
+        self.assertEqual(screen.kind, "page")
+
+    def test_a_layer_tap_accepting_any_unknown_screen_sends_nothing_on_either_frame(self):
+        """The deciding or only the confirming frame unchecked; the accept takes any screen (as the detail readers
+        take an unknown one). Nothing sent; the clean pair is tapped."""
+        for unchecked in (0, 1):
+            with self.subTest(unchecked=("deciding", "confirming")[unchecked]):
+                frames = [Scripted(), Scripted()]
+                frames[unchecked] = Scripted(errors={actions.DUPLICATE_LOGIN})
+                rt = StopRt(frames)
+                with self.assertRaises(pages.GuardRefusal) as caught:
+                    pages.tap_on_layer(rt, "任何画面", lambda s, r: True, POINT)
+                self.assertIs(caught.exception.frame, frames[unchecked])
+                self.assertEqual(rt.clicks, [])
+        rt = StopRt([Scripted()])
+        self.assertTrue(pages.tap_on_layer(rt, "任何画面", lambda s, r: s.kind == "unknown", POINT))
+        self.assertEqual(rt.clicks, [("Click", POINT)])
+
 
 if __name__ == "__main__":
     unittest.main()

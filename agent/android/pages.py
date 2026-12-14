@@ -3,8 +3,7 @@
 decided on one focus-confirmed frame, refused unless that frame is positively the expected page and the target is
 recognised on it, refused when the point lies on or next to text that spends, deletes or commits (删除, 购买, ...),
 confirmed on a fresh frame (same page, same title, target within a few pixels) and sent with that fresh frame as its
-source. A screen that is not the expected one sends nothing.
-"""
+source. A screen that is not the expected one sends nothing."""
 from __future__ import annotations
 
 import json
@@ -77,9 +76,12 @@ class DuplicateLogin(GuardRefusal):
 
 
 def refuse_duplicate_login(screen, frame) -> None:
-    """DuplicateLogin with ``frame`` when ``screen`` (read_screen on it) is the 「重复登录提醒」."""
+    """DuplicateLogin with ``frame`` when ``screen`` (read_screen on it) is the 「重复登录提醒」; GuardRefusal with it when
+    that check could not run, so no reader of a task ever takes such a frame (risk 726)."""
     if screen is not None and screen.kind == actions.DUPLICATE_LOGIN_KIND:
         raise DuplicateLogin(frame)
+    if screen is not None and screen.reason == actions.DUPLICATE_UNCHECKED_STOP:
+        raise GuardRefusal(screen.reason, frame)
 
 
 GUARD_TAP = "要点的地方旁边有危险按钮，没有点，任务停止"
@@ -723,8 +725,7 @@ def swipe_on_page(rt, title: str, begin, end, *, duration: int, accept, delay: f
             if word:
                 raise GuardRefusal(GUARD_SWIPE, confirming, word)
         if not accept(confirming, recognize_b):
-            raise SwipeMismatch(f"确认滑动时「{title}」页面的状态变了，没有滑动", fresh, confirming,
-                                recognize_b)
+            raise SwipeMismatch(f"确认滑动时「{title}」页面的状态变了，没有滑动", fresh, confirming, recognize_b)
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         confirmed = time.perf_counter() - started  # recorded after the dispatch call, as confirm.shortcut
@@ -1145,8 +1146,7 @@ def input_text_on_screen(rt, text: str, what: str, accept) -> bool:
     confirming capture's screencap dispatch, as a tap's does: past it at the dispatch's last check, nothing is sent
     and this decides again on new frames. False when the run stopped or the input was not sent; FrameMismatch (nothing sent,
     no second attempt) with the first frame that ``accept`` refuses. Only a frame voided by a focus change or a
-    confirmation that expired is decided again. Whether the field then holds ``text`` is for the caller to read
-    back."""
+    confirmation that expired is decided again. Whether the field then holds ``text`` is the caller's to read back."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
     expiries = Expiries(actions.CONFIRM_DEADLINE_S)

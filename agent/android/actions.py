@@ -215,7 +215,7 @@ NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, DUPLICATE_LOGIN, HU
 
 
 # The 「重复登录提醒」 stop (pages.DuplicateLogin): what the user is told. A fixed text, no OCR, no digits.
-DUPLICATE_LOGIN_KIND = "duplicate_login"
+DUPLICATE_LOGIN_KIND, DUPLICATE_UNCHECKED_STOP = "duplicate_login", "重复登录提醒的检查没能完成，什么都没点，任务停止"
 DUPLICATE_LOGIN_STOP = ("游戏账号在别处登录，模拟器上的连接已断开，本次没有再操作；"
                         "请先确认是否本人操作，再在游戏里处理这个提示")
 
@@ -279,7 +279,7 @@ def read_screen(recognize) -> Screen:
     unknown). The 「重复登录提醒」 comes first (duplicate_login): it wins over everything else on the frame."""
     seen = duplicate_login(recognize)
     if seen is None:
-        return Screen("unknown", reason="重复登录提醒的检查没能完成")
+        return Screen("unknown", reason=DUPLICATE_UNCHECKED_STOP)  # pages.refuse_duplicate_login stops on it
     if seen:
         return Screen(DUPLICATE_LOGIN_KIND, reason=DUPLICATE_LOGIN_STOP, title="重复登录提醒")
     title, cancel = recognize(QUIT_TITLE), recognize(QUIT_CANCEL)

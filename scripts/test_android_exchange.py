@@ -748,6 +748,45 @@ class ExceptionTests(unittest.TestCase):
                 pages.tap_on_page(rt, "商城", shop.RESONANCE_TAB, exact=True, aim=lambda f, r, b: b[:2],
                                   allowed_row=pages.resonance_shop_row)
 
+class DuplicateUncheckedTests(unittest.TestCase):
+    """Risk 726 (lead 128, review claim 30): the 商品详情's 确认 decided by the real screen_now and tap_on_layer on
+    frames that read the whole detail, the deciding or the confirming one (or both) with its 「重复登录提醒」 check
+    not run: nothing is sent, the refusal carries that frame."""
+
+    def confirm(self, checks):
+        game, clicks, served = ResonanceGame(), [], []
+        frames = [game.detail_frame() for _ in checks]
+        self.clicks, self.frames = clicks, frames
+
+        def recognizer(check):
+            return lambda node, override=None: check if node == actions.DUPLICATE_LOGIN else \
+                game.detail_recognize(node, override)
+        recognizers = [recognizer(check) for check in checks]
+
+        def capture():
+            served.append(frames[min(len(served), len(frames) - 1)])
+            return served[-1]
+        rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=3, _fresh_device_frame=capture,
+                             _recognizer_on=lambda f: recognizers[next(i for i, x in enumerate(frames) if x is f)],
+                             _frame_still_valid=lambda f: True, pause=lambda s: True,
+                             action=lambda name, **fields: clicks.append(list(fields["target"])) or True)
+        check = exchange.DetailCheck(rt, None, DetailTextTests.card, lambda d: (d.count, d.total) == (1, 40),
+                                     lambda d: exchange.centre(d.confirm))
+        with patch.object(shop, "bound", return_value=True):
+            pages.tap_on_layer(rt, "商品详情（确认）", check.accept, exchange.centre(exchange.CONFIRM_PLACE),
+                               guard=exchange.confirm_guard, locate=check.locate, verify=check.verify)
+        return clicks, frames
+
+    def test_a_detail_frame_whose_duplicate_login_check_could_not_run_is_never_confirmed(self):
+        for checks, refused in (((None, MISS), 0), ((MISS, None), 1), ((None, None), 0)):
+            with self.subTest(checks=checks):
+                with self.assertRaises(pages.GuardRefusal) as caught:
+                    self.confirm(checks)
+                self.assertEqual(str(caught.exception), actions.DUPLICATE_UNCHECKED_STOP)
+                self.assertIs(caught.exception.frame, self.frames[refused])
+                self.assertEqual(self.clicks, [])
+        clicks, _frames = self.confirm((MISS, MISS))  # control: both checks ran (a miss) and 确认 is tapped once
+        self.assertEqual(clicks, [[824, 566]])
 
 if __name__ == "__main__":
     unittest.main()

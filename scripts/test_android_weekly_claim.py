@@ -781,6 +781,48 @@ def game_at(game, column):
             game.where, game.column = saved
     return recognize
 
+class DuplicateUncheckedTests(unittest.TestCase):
+    """Risk 726 (lead 128, review claim 30): a free gift's 商品详情 read whole by shop.detail_confirm, the deciding or
+    the confirming frame (or both) with its 「重复登录提醒」 check not run: the real screen_now and tap_on_layer send
+    no 确认, the refusal carries that frame."""
+
+    def confirm(self, checks):
+        clicks, served, rows = [], [], detail_rows("芳馨赠礼")
+        frames = [LAYER_FRAME.copy() for _ in checks]
+        self.clicks, self.frames = clicks, frames
+
+        def recognizer(check):
+            def recognize(node, override=None):
+                if node == actions.DUPLICATE_LOGIN:
+                    return check
+                return result(row(text, box) for text, box in rows) if node == shop.DETAIL_TEXT else MISS
+            return recognize
+        recognizers = [recognizer(check) for check in checks]
+
+        def capture():
+            served.append(frames[min(len(served), len(frames) - 1)])
+            return served[-1]
+        rt = SimpleNamespace(TOUCH_KEY_ATTEMPTS=3, _fresh_device_frame=capture,
+                             _recognizer_on=lambda f: recognizers[next(i for i, x in enumerate(frames) if x is f)],
+                             _frame_still_valid=lambda f: True, pause=lambda s: True,
+                             action=lambda name, **fields: clicks.append(list(fields["target"])) or True)
+
+        def locate(screen, recognize_):
+            box = shop.detail_confirm(screen, recognize_, "芳馨赠礼")
+            return touch_point(box) if box is not None else None
+        pages.tap_on_layer(rt, "商品详情", lambda s, r: locate(s, r) is not None, CONFIRM_POINT, locate=locate)
+        return clicks, frames
+
+    def test_a_gift_detail_whose_duplicate_login_check_could_not_run_is_never_confirmed(self):
+        for checks, refused in (((None, MISS), 0), ((MISS, None), 1), ((None, None), 0)):
+            with self.subTest(checks=checks):
+                with self.assertRaises(pages.GuardRefusal) as caught:
+                    self.confirm(checks)
+                self.assertEqual(str(caught.exception), actions.DUPLICATE_UNCHECKED_STOP)
+                self.assertIs(caught.exception.frame, self.frames[refused])
+                self.assertEqual(self.clicks, [])
+        clicks, _frames = self.confirm((MISS, MISS))  # control: both checks ran (a miss) and 确认 is tapped once
+        self.assertEqual(clicks, [CONFIRM_POINT])
 
 if __name__ == "__main__":
     unittest.main()
