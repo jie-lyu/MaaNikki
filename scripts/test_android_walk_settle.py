@@ -204,6 +204,67 @@ class AfterAcceptance(unittest.TestCase):
         self.assertEqual(tracker.estimate(t + wt.STALE_S).state, wt.LOST)
 
 
+
+def east(look1=0.19, look2=1.05, at=(7.65, 0.0)):
+    """Review 12-14: anchored at (0, 0), a run push east from 0.5 held 1.3 s expecting 6.2 u, two looks at ``at``."""
+    tracker = Tracker()
+    tracker.anchor(0.0, (0.0, 0.0))
+    tracker.push(0.5, wt.RUN, 90.0, 90.0, 6.2)
+    tracker.lifted(1.8)
+    return tracker, ridge(tracker, 1.8 + look1, at), ridge(tracker, 1.8 + look2, at)
+
+
+class ReviewCases(unittest.TestCase):
+    def test_the_along_ridge_allowance_covers_the_gate(self):
+        # the character went 2.2 u, not 6.2: both looks 1.45 u past the estimate, which was 4 u off; error 5.45 u
+        self.assertEqual((ws.GATE_U, ws.SETTLED_ALONG_U), (wt.CANDIDATE_GATE_U, ws.ESTIMATE_ERROR_U + ws.GATE_U))
+        tracker, first, second = east()
+        self.assertEqual((first, second), ("refused", "settled"))
+        self.assertGreaterEqual(tracker.estimate(2.85).radius_u, 7.65 - 2.2)
+
+    def test_the_allowance_belongs_to_that_fix_not_its_place(self):
+        tracker, _, second = east(at=(6.2, 0.0))
+        self.assertEqual(second, "settled")
+        verdicts = [tracker.observe(Observation(t, (x, 0.0), True, 0.9, None)) for t, x in ((3.1, 7.3), (3.4, 6.2),
+                                                                                             (3.7, 8.4))]
+        self.assertEqual(verdicts, ["accepted", "accepted", "rejected"])  # 2.2 u from the real fix at 6.2
+
+    def test_a_zoned_reading_is_no_real_fix(self):  # clause 8
+        tracker, _, second = east(at=(6.2, 0.0))
+        self.assertEqual(second, "settled")
+        tracker.candidate_zone([(6.4, 0.0), (7.0, 0.0)])
+        tracker.push(3.6, wt.RUN, 90.0)
+        self.assertEqual(tracker.observe(Observation(3.8, (6.5, 0.0), False, 0.9, None)), "accepted")
+        tracker.lifted(4.2)
+        ridge(tracker, 4.4, (7.5, 0.0))
+        self.assertEqual(ridge(tracker, 5.25, (7.5, 0.0)), "refused")
+
+    def test_one_look_fed_twice_is_not_two(self):  # clause 6
+        tracker, lift = stepped()
+        self.assertEqual([ridge(tracker, lift + LOOK2[0], LOOK2[1]) for _ in range(2)], ["refused", "refused"])
+
+    def test_the_stale_deadline_counts_from_the_standing_candidate(self):  # I4 as now stated
+        tracker, lift, _, _ = device_case()
+        t = lift + LOOK2[0]
+        self.assertEqual(tracker.estimate(t + wt.STALE_S - 0.1).state, wt.COASTING)
+        self.assertEqual(tracker.estimate(t + wt.STALE_S).state, wt.LOST)
+
+    def test_a_trusted_estimate_is_not_this_rules(self):  # clause 3 alone
+        tracker, lift = stepped()
+        self.assertEqual(tracker.observe(Observation(lift + 1.5, P19, True, 0.9, None)), "accepted")
+        tracker.push(lift + 1.6, wt.WALK, 90.0, BEARING, 0.1)  # a nudge: radius under TRUST_RADIUS_U
+        tracker.lifted(lift + 1.65)
+        t1, t2 = lift + 1.65 + 0.9, lift + 1.65 + 1.05
+        here = tracker.estimate(t2).position
+        ridge(tracker, t1, here)
+        self.assertEqual(tracker.estimate(t2).state, wt.TRUSTED)
+        self.assertNotEqual(ridge(tracker, t2, here), "settled")
+
+    def test_i1_alone_refuses(self):  # clause 7: the device case with the tracker's I1 saying no
+        with mock.patch.object(Tracker, "_consistent", return_value=False):
+            self.assertEqual(device_case()[2:], ("refused", "refused"))
+
+
 SETTLE_MUTATIONS = {  # planted faults in walk_settle: each must fail a named test
     "no agreement": (Mutation("StandingLooks.vouch", "math.dist(last[1], here) <= AGREE_U", None), [
         ("Clauses", "test_two_looks_must_agree")]),
@@ -213,10 +274,20 @@ SETTLE_MUTATIONS = {  # planted faults in walk_settle: each must fail a named te
         ("Clauses", "test_beyond_the_gate_refused")]),
     "no key": (Mutation("StandingLooks.vouch", "last[0] == key", None), [
         ("Clauses", "test_a_reading_between_the_looks_breaks_the_agreement")]),
+    "two in a row": (Mutation("StandingLooks.vouch", "not self.owed", None), [
+        ("AfterAcceptance", "test_no_two_in_a_row")]),
+    "one look twice": (Mutation("StandingLooks.vouch", "last[2] < t", None), [
+        ("ReviewCases", "test_one_look_fed_twice_is_not_two")]),
+    "not coasting": (Mutation("StandingLooks.vouch", "coasting", None), [
+        ("ReviewCases", "test_a_trusted_estimate_is_not_this_rules")]),
+    "no I1": (Mutation("StandingLooks.vouch", "consistent", None), [("ReviewCases", "test_i1_alone_refuses")]),
 }
 TRACK_MUTATIONS = {  # planted faults in walk_track
-    "two in a row": (Mutation("Tracker._candidate", "last != self._loose", None), [
-        ("AfterAcceptance", "test_no_two_in_a_row")]),
+    "a zoned fix is real": (Mutation("Tracker.observe", "self._standing.owed and zoned", "False"), [
+        ("ReviewCases", "test_a_zoned_reading_is_no_real_fix")]),
+    "allowance by place": (Mutation("Tracker._slack", "fix == self._loose",
+                                    "self._loose is not None and fix[1:] == self._loose[1:]"), [
+        ("ReviewCases", "test_the_allowance_belongs_to_that_fix_not_its_place")]),
     "not one per lift": (Mutation("Tracker._candidate", "lift[0] > last[0]", None), [
         ("AfterAcceptance", "test_one_per_lift_standing")]),
     "the radius at the look": (Mutation(
@@ -226,8 +297,7 @@ TRACK_MUTATIONS = {  # planted faults in walk_track
     "trusted by its age": (Mutation("Tracker.estimate", "self._fixes[-1] != self._loose", None), [
         ("AfterAcceptance", "test_never_trusted_by_its_age_and_the_along_ridge_allowance_in_i1")]),
     "no along-ridge allowance": (Mutation(
-        "Tracker._slack", "SETTLED_ALONG_U if self._loose is not None and fix[1:] == self._loose[1:] else 0.0",
-        "0.0"), [("DeviceCase", "test_the_second_look_at_19_is_settled_the_first_refused")]),
+        "Tracker._slack", "SETTLED_ALONG_U if fix == self._loose else 0.0", "0.0"), [("DeviceCase", "test_the_second_look_at_19_is_settled_the_first_refused")]),
     "no settled clause": (Mutation("Tracker._candidate", "_settled(self._push, lift, t)", "True"), [
         ("Clauses", "test_never_in_the_run_on_or_while_a_push_is_held")]),
 }

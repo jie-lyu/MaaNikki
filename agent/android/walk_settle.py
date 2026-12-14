@@ -17,13 +17,16 @@ of these hold, and refused as before otherwise (the failure is lost, never a gue
   5. the radius as of the moment the character settled (not the look's: waiting adds STAND_U_S to it, and waiting
      is not what makes the estimate worse) is at most SETTLED_RADIUS_U;
   6. the reading before it since that lift, with nothing believed, rejected or repeated between, was a resolved ridge
-     reading within AGREE_U of it (two looks agree; the first need not be settled);
+     reading within AGREE_U of it, captured earlier (two looks agree; the first need not be settled; one look fed
+     twice is not two);
   7. it passes I1 (the tracker's ``consistent``);
-  8. the last believed fix is not itself a standing candidate: no two in a row, the radius of clause 5 is always
-     measured from a real fix (a trusted reading, a tick's or a standing look's, or an anchor).
+  8. no standing candidate was believed since the last real fix (a locator-trusted reading, a tick's or a standing
+     look's, or an anchor; a reading believed in a declared zone is not one): no two without a real fix between, the
+     radius of clause 5 is always measured from a real fix (``owed``, cleared by the tracker).
 
 Such a fix tells the position across the ridge; along it, it is only as good as the dead-reckoned estimate it was
-resolved against (the walker resolves a ridge by that prediction). So the tracker keeps SETTLED_ALONG_U on it: its
+resolved against (the walker resolves a ridge by that prediction), and the reading may lie up to the gate from that
+estimate on the far side. So the tracker keeps SETTLED_ALONG_U (ESTIMATE_ERROR_U + GATE_U) on that fix alone: its
 radius is FIX_NOISE_U + SETTLED_ALONG_U + the reach since it (never TRUSTED by its age alone: COASTING until a real
 fix, so a push from it starts blind, steer_tracked), and I1's pair allowance for it is widened by the same amount.
 
@@ -38,8 +41,9 @@ from __future__ import annotations
 import math
 
 SETTLED_RADIUS_U = 22.0  # the radius past which a dead-reckoned estimate was off by 8-20 u (two or more blind pushes)
-SETTLED_ALONG_U = 4.0  # the largest error of those estimates under SETTLED_RADIUS_U (n=417): a standing candidate's
-# own uncertainty along its ridge
+ESTIMATE_ERROR_U = 4.0  # the largest error of those estimates under SETTLED_RADIUS_U (n=417; observed, no proof: 1018)
+GATE_U = 1.5  # walk_track.CANDIDATE_GATE_U (a leaf may not import it): how far the reading may lie from the estimate
+SETTLED_ALONG_U = ESTIMATE_ERROR_U + GATE_U  # a standing candidate's own uncertainty along its ridge (review 12-14)
 AGREE_U = 1.2  # two looks of one standing place: FIX_NOISE_U (walk_track; a leaf may not import it)
 
 
@@ -48,20 +52,24 @@ class StandingLooks:
     looks) and judges the module docstring's clauses from what the caller measured."""
 
     def __init__(self):
-        self._last = None  # (key, (x, y)) of the last resolved ridge reading judged
+        self._last = None  # (key, (x, y), t) of the last resolved ridge reading judged
+        self.owed = False  # clause 8: a standing candidate believed and no real fix since (the tracker clears it)
 
     def __eq__(self, other):  # state comparisons (the tests' "nothing changed")
-        return isinstance(other, StandingLooks) and self._last == other._last
+        return isinstance(other, StandingLooks) and (self._last, self.owed) == (other._last, other.owed)
 
     def __repr__(self):
-        return f"StandingLooks({self._last!r})"
+        return f"StandingLooks({self._last!r}, owed={self.owed})"
 
-    def vouch(self, here, ridge, key, settled, coasting, off_u, radius_u, gate_u, consistent) -> bool:
-        """``here`` may be believed by the clauses: ``ridge`` (clause 1), ``key`` (the lift and the tracker's state
-        since the last believed fix, clauses 2 and 6), ``settled`` (clause 2, the caller's), ``coasting`` (3),
-        ``off_u`` from the estimate within ``gate_u`` (4), ``radius_u`` (5), ``consistent`` (7; clause 8 is the
-        caller's, in ``settled``). Every call forgets the previous reading unless this one is a resolved ridge
-        reading."""
-        last, self._last = self._last, ((key, (float(here[0]), float(here[1]))) if ridge else None)
-        return bool(ridge and settled and consistent and coasting and off_u <= gate_u and radius_u <= SETTLED_RADIUS_U
-                    and last is not None and last[0] == key and math.dist(last[1], here) <= AGREE_U)
+    def vouch(self, t, here, ridge, key, settled, coasting, off_u, radius_u, gate_u, consistent) -> bool:
+        """``here`` read at ``t`` may be believed by the clauses: ``ridge`` (clause 1), ``key`` (the lift and the
+        tracker's state since the last believed fix, clauses 2 and 6), ``settled`` (clause 2, the caller's),
+        ``coasting`` (3), ``off_u`` from the estimate within ``gate_u`` (4), ``radius_u`` (5), ``consistent`` (7),
+        ``owed`` (8). Every call forgets the previous reading unless this one is a resolved ridge reading; a True
+        answer sets ``owed``."""
+        last, self._last = self._last, ((key, (float(here[0]), float(here[1])), t) if ridge else None)
+        vouched = bool(ridge and settled and consistent and coasting and off_u <= gate_u
+                       and radius_u <= SETTLED_RADIUS_U and not self.owed and last is not None and last[0] == key
+                       and last[2] < t and math.dist(last[1], here) <= AGREE_U)
+        self.owed = self.owed or vouched
+        return vouched

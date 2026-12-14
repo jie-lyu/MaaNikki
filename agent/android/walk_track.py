@@ -42,8 +42,10 @@ Invariants (the tests check each over generated sequences; the code obeys them):
       fix, never moves A, never raises a reading's reliability; while a push is held, in the run-on, on a stretch or
       before any lift a repeat stays no new information.
       A named stretch judges its readings by its own rules (below), a reading rejected before it included.
-  I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new trusted fix (">="),
-      whatever arrives meanwhile (a settled repeat included: it renews the age, not this deadline); sooner by
+  I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new believed fix (">="):
+      a trusted one, or one standing candidate (I2; at most one before the next real fix, walk_settle clause 8, so at
+      most 2 STALE_S after the last real fix), whatever arrives meanwhile (a settled repeat included: it renews the
+      age, not this deadline); sooner by
       LOST_REJECTIONS rejections in a row or ELSEWHERE_FIXES that agree with each other (a respawn, a teleport, a
       wrong anchor). Lost is sticky until ``anchor()``; the tracker never re-anchors itself to a far place. What
       then happens (look, re-anchor, stop) is the walker's decision.
@@ -318,6 +320,7 @@ class Tracker:
         self._rejected.clear()
         self._corridor, self._refined, self._candidate_run, self._repeats, self._confirmed = None, None, 0, 0, None
         self.state, self.why, self._stretch = _TRACKING, "", None
+        self._loose, self._standing.owed = None, False  # an anchor is a real fix (walk_settle clause 8)
         self._prune()
 
     def stretch(self, t: float, start, end):
@@ -363,7 +366,7 @@ class Tracker:
 
     def _slack(self, fix) -> float:
         """A believed fix's own uncertainty: FIX_NOISE_U, a standing candidate's also along its ridge (walk_settle)."""
-        return FIX_NOISE_U + (SETTLED_ALONG_U if self._loose is not None and fix[1:] == self._loose[1:] else 0.0)
+        return FIX_NOISE_U + (SETTLED_ALONG_U if fix == self._loose else 0.0)  # that fix, not its place (review)
 
     def _prune(self):
         """Segments are kept from the oldest kept fix's time minus FIX_LAG_S (without an anchor or when lost: the
@@ -378,8 +381,8 @@ class Tracker:
         believed fix and of the last one as last seen (I3), and inside a modelled push's corridor."""
         if _dist(here, self._anchor[1:]) > self._anchor_reach(t) + FIX_NOISE_U:
             return False
-        for ft, fx, fy in (*self._fixes, self._seen):
-            if _dist(here, (fx, fy)) > self.reach(ft - FIX_LAG_S, t) + self._slack((ft, fx, fy)):
+        for (ft, fx, fy), fix in (*((f, f) for f in self._fixes), (self._seen, self._fixes[-1])):  # seen: a repeat
+            if _dist(here, (fx, fy)) > self.reach(ft - FIX_LAG_S, t) + self._slack(fix):
                 return False
         return self._in_corridor(here)
 
@@ -428,6 +431,7 @@ class Tracker:
             return "duplicate"
         if self._consistent(here, obs.t) and not (zoned and self._zones.off_track(self._fixes, here, obs.t)):
             self._believe(obs.t, here)
+            self._standing.owed = self._standing.owed and zoned  # a locator-trusted fix is a real one (clause 8)
             self.counts["accepted"] += 1
             return "accepted"
         self.counts["rejected"] += 1
@@ -450,9 +454,9 @@ class Tracker:
 
     def _candidate(self, t: float, here, ridge: bool = False) -> str:
         est, lift, last = self.estimate(t), self._lift, self._fixes[-1]  # walk_settle's clauses (risk 1016)
-        settled = _settled(self._push, lift, t) and lift[0] > last[0] and last != self._loose
+        settled = _settled(self._push, lift, t) and lift[0] > last[0]
         radius = self._radius(_settle_at(lift)) if settled else math.inf  # as of the settling (clause 5)
-        if self._standing.vouch(here, ridge, (lift, last, sum(v for k, v in self.counts.items() if k not in _LOOKS)),
+        if self._standing.vouch(t, here, ridge, (lift, last, sum(v for k, v in self.counts.items() if k not in _LOOKS)),
                                 settled, est.state == COASTING, _dist(here, est.position), radius, CANDIDATE_GATE_U,
                                 self._consistent(here, t)):
             self._believe(t, here)

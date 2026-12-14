@@ -700,6 +700,7 @@ class TreeNoticeTests(unittest.TestCase):
         for box in ([801, 150, 29, 15],  # below the toast's line
                     [801, 100, 29, 15],  # above it
                     [801, 113, 29, 15],  # on the line but off its baseline
+                    [801, 110, 29, 23],  # above the toast's top only (review 12-14)
                     [400, 121, 29, 15],  # left of the toast
                     [830, 121, 29, 15],  # right of it, a gap of more than one glyph
                     [820, 121, 63, 15],  # past the zone's right edge (gap and width allowed)
