@@ -93,7 +93,9 @@
 
 ## 编号
 
-下一个速度线风险 811，下一个走路线风险 558（553 在本地分支，554–557 见计划文档）。
+**811**（第一百二十七任 12-14）：起过 DroidCast 的运行，agent 在解释器退出时 SIGSEGV（`MaaTaskerStopping` ← atexit ← `Py_FinalizeEx`，12-11 21:31 的 macOS 崩溃报告；12-14 没生成新报告），runner 记 `agent_exit` -11；结果和截图都已写完。`runner-runs.jsonl`：steer 运行 41 次里 39 次、look_bench 4/4；没起 DroidCast 的全是 0（两次例外 0 是早早失败的 steer 运行）。快帧进产品之前必须修（客户端会看到失败的退出）；先试在退出前显式停掉/销毁 tasker 和 DroidCast 读取器。另：`probe.py capture`（默认 netcat 截图）12-14 两次挂到 150 s 超时，什么都没发；用 `adb exec-out screencap` + `probe.py screen/fix --frame` 代替。
+
+下一个速度线风险 812，下一个走路线风险 559（553 在本地分支，554–557 见计划文档，558 见走路线交接）。
 
 ## 推送
 
