@@ -313,7 +313,7 @@ class DeviceCrossing(unittest.TestCase):
 
     def crossing(self):
         (stop, start, end, _passed), = walk_routes.STRETCHES["xinghai_crystal_2"]
-        return wp.Crossing(stop, start, (876.55, 955.56), (889.3, 946.1))
+        return wp.Crossing(stop, start, (876.6, 955.65), (889.3, 946.1))  # route 2's points 38 and 39
 
     def replay(self, crossing, origin):
         from android import walk_track as wt
@@ -345,10 +345,10 @@ class DeviceCrossing(unittest.TestCase):
     def test_the_record_of_a_push_ended_on_the_stretch_carries_its_estimate(self):
         out = steer.Outcome("time")
         out.final = (863.13, 962.62)  # the last position judged: before the stretch
-        out.ticks += [{"estimate": [863.13, 962.62]}, {"estimate": [876.55, 955.56], "stretch": True}]
+        out.ticks += [{"estimate": [863.13, 962.62]}, {"estimate": [876.55, 955.56], "stretch": True}, {"t": 4.916}]
         summary = steer.chain_summary(True, out)
         self.assertEqual((summary["final"], summary["stretch_final"]), ([863.13, 962.62], [876.55, 955.56]))
-        out.ticks.append({"estimate": [883.61, 955.01]})  # re-anchored: an ordinary tick last
+        out.ticks.insert(-1, {"estimate": [883.61, 955.01]})  # re-anchored: an ordinary tick last judged
         self.assertNotIn("stretch_final", steer.chain_summary(True, out))
 
 

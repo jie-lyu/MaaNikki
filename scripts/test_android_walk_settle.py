@@ -220,14 +220,15 @@ class AfterAcceptance(unittest.TestCase):
         walker, stops = move.Walker.__new__(move.Walker), []
         walker._fail = lambda outcome, message, obs, **_: stops.append(outcome) or (_ for _ in ()).throw(KeyError)
         obs = SimpleNamespace(prompts=[], fragments=[])
-        for firm, jump, stopped in ((False, True, ["lost"]), (False, False, []), (True, True, [])):
-            walker.pos, stops[:] = SimpleNamespace(firm=lambda f=firm: f), []
+        for firm, jump, takeoff, stopped in ((False, True, None, ["lost"]), (False, False, None, []),
+                                             (True, True, None, []), (False, True, False, []), (False, True, True, ["lost"])):
+            walker.pos, stops[:] = SimpleNamespace(firm=lambda f=firm: f), []  # takeoff False: a stuck probe (review 1)
             with mock.patch.object(move, "contacts_clear", return_value=True):
                 try:
-                    walker._check_controls(obs, jump=jump)
+                    walker._check_controls(obs, jump=jump, takeoff=takeoff)
                 except KeyError:
                     pass
-            self.assertEqual(stops, stopped, (firm, jump))
+            self.assertEqual(stops, stopped, (firm, jump, takeoff))
 
     def test_one_per_lift_standing(self):  # a real fix after the lift: no standing candidate until the next lift
         tracker, lift = stepped()
@@ -387,7 +388,10 @@ TRACK_MUTATIONS = {  # planted faults in walk_track
     "allowance by place": (Mutation("Tracker._slack", "self._loose.get(fix, 0.0)",
                                     "{f[1:]: a for f, a in self._loose.items()}.get(fix[1:], 0.0)"), [
         ("ReviewCases", "test_the_allowance_belongs_to_that_fix_not_its_place")]),
-    "the walker never asks": (Mutation("Walker._check_controls", "jump and (not self.pos.firm())", "False"), [
+    "the walker never asks": (Mutation("Walker._check_controls", "(jump if takeoff is None else takeoff) and (not "
+                                                                 "self.pos.firm())", "False"), [
+        ("AfterAcceptance", "test_the_seam_and_the_walker_ask_it")]),
+    "every jump a take-off": (Mutation("Walker._check_controls", "jump if takeoff is None else takeoff", "jump"), [
         ("AfterAcceptance", "test_the_seam_and_the_walker_ask_it")]),
     "not one per lift": (Mutation("Tracker._candidate", "lift[0] > last[0]", None), [
         ("AfterAcceptance", "test_one_per_lift_standing")]),

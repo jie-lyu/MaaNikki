@@ -961,7 +961,7 @@ class Walker:
                 obs, fix = self._refix(self._look(), fix)
                 continue
             pip_waits = 0
-            self._check_controls(obs, jump=jump_at is not None or stuck is not None)
+            self._check_controls(obs, jump=jump_at is not None or stuck is not None, takeoff=jump_at is not None)
             if self._step_heading(obs, fix) != own:  # the yaw read is still this frame's own reading
                 self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
             self._check_stop()
@@ -1511,11 +1511,11 @@ class Walker:
             self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
         return fix.heading
 
-    def _check_controls(self, obs, *, jump=False, bell=None):
+    def _check_controls(self, obs, *, jump=False, bell=None, takeoff=None):
         """No interaction prompt and no other text on ``obs`` lies on or next to a control the gesture touches (the
         joystick ring, the jump button when the step jumps, the bell point; contacts_clear): else stop, frame saved,
-        nothing sent. A jump (a float's too) also only from a firm position (walk_position.firm, risk 1019)."""
-        if jump and not self.pos.firm():
+        nothing sent. A take-off (``takeoff``, else ``jump``: a float's too) only from a firm position (risk 1019)."""
+        if (jump if takeoff is None else takeoff) and not self.pos.firm():
             self._fail("lost", "起跳前的位置只来自站着看的山脊读数（之后没有可信定位），不起跳，已停止", obs)
         if obs.prompts and not all(controls_clear(extent, jump=jump, bell=bell) for extent in obs.prompts):
             self._fail("screen", "交互提示挨着或盖住了移动要用的按键，已停止所有输入", obs, details={"prompts": [list(e) for e in obs.prompts]})
