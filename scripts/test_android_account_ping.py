@@ -74,7 +74,7 @@ class PingTests(unittest.TestCase):
         return account.read_uid(HUD, recognizer(corner), frame())
 
     def veto(self, *corner):
-        return account.full_frame_veto(recognizer(corner)(SCREEN_TEXT))
+        return account.full_frame_veto(recognizer(corner)(SCREEN_TEXT), [])
 
     def test_the_night_ping_with_its_icon_reads(self):
         self.assertEqual((account.PING_ICON, account.PING_GAP_PX, account.UID_BOX_X1[1]), ("@", 20, 96))
@@ -112,7 +112,7 @@ class PingTests(unittest.TestCase):
 
     def test_another_place_or_no_gap_refuses(self):
         x1 = account.UID_BOX_X1[1]
-        for name, corner in (("starting inside the slot", (UID_ROW, ("@46ms", [105, 700, 50, 16]))),
+        for name, corner in (("starting inside the slot", (UID_ROW, ("@46ms", [109, 700, 50, 16]))),  # gap 21
                              ("past the place's right end", (UID_ROW, ("@46ms", [120, 700, 73, 16]))),
                              ("above the place", (UID_ROW, ("@46ms", [118, 692, 50, 14]))),
                              ("below the place", (UID_ROW, ("@46ms", [118, 710, 50, 14]))),
@@ -127,7 +127,7 @@ class PingTests(unittest.TestCase):
         for name, extra in (("a second icon ping", ("@47ms", [150, 700, 40, 16])),
                             ("the plain ping beside it", ("46ms", [150, 700, 34, 16])),
                             ("a digit right of it", ("7", [180, 701, 8, 15], 0.3)),
-                            ("a digit at the edge", ("0", [104, 701, 8, 15], 0.3))):
+                            ("a digit apart inside the slot", ("5", [60, 720 - 19, 8, 15], 0.3))):
             with self.subTest(name):
                 second = (("@46ms", [110, 700, 30, 16]),) if name == "a second icon ping" else (NIGHT_PING,)
                 self.assertTrue(self.veto(UID_ROW, *second, extra))
@@ -145,8 +145,37 @@ class PingTests(unittest.TestCase):
         for corner in corners:
             with self.subTest(corner=len(corner)):
                 today = self.veto(*corner)
-                with patch.object(account, "_icon_ping", return_value=False):
+                with patch.object(account, "_icon_ping", return_value=None):
                     self.assertEqual(self.veto(*corner), today)
+
+    def test_the_full_frame_uid_beside_it_must_equal_the_slots_read(self):
+        # GPT r1 must-fix: the full-frame UID row's digits were not compared with the slot's read
+        other = UID_A[::-1]
+        self.assertEqual(self.read((f"UID {other}", UID_ROW[1]), NIGHT_PING),
+                         (None, "全画面文字里左下角 UID 那一行和放大读到的不一样，认不出是哪个账号"))
+        self.assertEqual(self.read(UID_ROW, NIGHT_PING), (UID_A, ""))
+        # without a list to report it in, the icon form is not allowed (fail closed)
+        self.assertEqual(account.full_frame_veto(recognizer((UID_ROW, NIGHT_PING))(SCREEN_TEXT)), LONGER)
+        uids = []
+        self.assertEqual(account.full_frame_veto(recognizer((UID_ROW, NIGHT_PING))(SCREEN_TEXT), uids), "")
+        self.assertEqual(uids, [UID_A])
+        uids = []  # the day path reports nothing (the plain ping)
+        self.assertEqual(account.full_frame_veto(recognizer((UID_ROW, ("46ms", [120, 697, 50, 20])))(SCREEN_TEXT),
+                                                 uids), "")
+        self.assertEqual(uids, [])
+
+    def test_malformed_or_repeated_rows_refuse(self):
+        # GPT r1 should-fix: a row without a usable box, the ping listed twice (one object), a box of no width
+        for name, change in (("a digit without a box", lambda r: r.all_results.append(Row("0", [104, 701, 15, 15]))
+                              or setattr(r.all_results[-1], "box", [104, 701, None, 15])),
+                             ("the ping object twice", lambda r: r.all_results.append(r.all_results[-1])),
+                             ("the ping with no width", lambda r: [setattr(x, "box", [120, 697, -5, 20])
+                                                                    for x in r.all_results + r.filtered_results
+                                                                    if x.text == "@46ms"])):
+            with self.subTest(name):
+                result = recognizer((UID_ROW, NIGHT_PING))(SCREEN_TEXT)
+                change(result)
+                self.assertTrue(account.full_frame_veto(result, []), name)
 
     def test_a_frame_with_the_mixed_form_is_skipped_and_two_clean_reads_still_bind(self):
         def identify(corners):

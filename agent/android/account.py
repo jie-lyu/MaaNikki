@@ -10,7 +10,8 @@ the HUD recognised by its pixels, without OCR: hud_hidden, the HUD_ELEMENTS of a
 the minimap's cyan chevron at its pivot), and the full-frame OCR pass (move.SCREEN_TEXT) must not show the UID row longer
 than the slot holds (full_frame_veto: on the UID row, a run of more than UID_DIGITS digits, or a digit-bearing row
 reaching past the slot's right edge and starting at most ADJACENT_PX right of it; the ping at its place is allowed,
-and its night form with the icon read as a leading "@" under the stricter rule of _icon_ping).
+and its night form with the icon read as a leading "@" under the stricter rule of _icon_ping, the full-frame UID row
+beside it then equal to the slot's read).
 The UID itself is read from its slot alone (SLOT: x 0-110, y 692-720 of the 1280x720 frame; the ping starts at x >=
 118), enlarged 3x and 2x (cv2.resize, bicubic, in colour; no threshold, no padding) and OCR'd with the same node on
 each enlarged image, normal detection (the runtime's recognize(node, override, image=...): MaaFramework's
@@ -181,12 +182,14 @@ def slot_read(result, scale):
     return None, "左下角的 UID 读得不完整或不清楚"
 
 
-def full_frame_veto(result):
+def full_frame_veto(result, icon_uids=None):
     """A fixed reason when the full-frame pass (move.SCREEN_TEXT) shows the UID row longer than the slot can hold,
     else "": on the UID row (box centre within SLOT's rows) in move's UID region (or starting by the slot's edge), a
     row with a run of more than UID_DIGITS digits, or a row holding a digit that reaches past the slot's right edge
     and starts at most ADJACENT_PX right of it (a longer UID, or its tail read apart). The ping at its place
-    (move.PING_FORM at PING_PLACE) is allowed, and so is its icon form (PING_ICON + PING_FORM) where _icon_ping says.
+    (move.PING_FORM at PING_PLACE) is allowed, and so is its icon form (PING_ICON + PING_FORM) where _icon_ping says,
+    only when ``icon_uids`` (a list) is given: the full-frame UID row's digits beside it are appended there, for the
+    caller to require that they equal the slot's read (read_uid).
     Every raw row counts (all_results, under the node's threshold too); without a complete raw list (non-empty, holding every filtered row) the pass cannot show this: refused too."""
     import unicodedata
     region, edge = dict(HUD_REGIONS)["uid"], SLOT[2]
@@ -204,7 +207,9 @@ def full_frame_veto(result):
         if PING_FORM.fullmatch(normal) and x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] \
                 and PING_PLACE[2] <= cy <= PING_PLACE[3]:
             continue
-        if _icon_ping(row, normal, raw):
+        beside = _icon_ping(row, normal, raw) if icon_uids is not None else None
+        if beside is not None:
+            icon_uids.append(beside)
             continue
         if max(len(run) for run in re.findall(r"[0-9]+", normal) or [""]) > UID_DIGITS[1]:
             return "全画面文字里左下角 UID 那一行的数字比 UID 长，认不出是哪个账号"
@@ -213,31 +218,33 @@ def full_frame_veto(result):
     return ""
 
 
-def _icon_ping(row, normal, raw) -> bool:
-    """Whether the full-frame row ``row`` (its NFKC text ``normal``) is the ping read with its icon (PING_ICON then a
-    full PING_FORM) at PING_PLACE, on a UID line (box centre within SLOT's rows) whose other rows of ``raw`` are
-    exactly one UID row read on its own (in_footer, an exact UID text) and rows without a digit, every one starting
-    left of it ending at least PING_GAP_PX before it starts."""
+def _icon_ping(row, normal, raw):
+    """The digits of the full-frame UID row beside ``row`` when ``row`` (its NFKC text ``normal``) is the ping read
+    with its icon (PING_ICON then a full PING_FORM) at PING_PLACE, listed once in ``raw``, on a UID line (box centre
+    within SLOT's rows) whose other rows are exactly one UID row read on its own (in_footer, an exact UID text) and
+    rows without a digit, every one starting left of it ending at least PING_GAP_PX before it starts; else None. Any
+    raw row without a box or with a box of no width or height: None (nothing to measure the line by)."""
     import unicodedata
-    _text, box, _score = _signature(row)
+    signature = _signature(row)
+    box = signature[1]
+    signatures = [_signature(other) for other in raw]
+    if any(b is None or b[2] <= 0 or b[3] <= 0 for _t, b, _s in signatures) or signatures.count(signature) != 1:
+        return None
     x0, x1, cy = box[0], box[0] + box[2], box[1] + box[3] / 2
     if not normal.startswith(PING_ICON) or not PING_FORM.fullmatch(normal[len(PING_ICON):]) \
             or not (x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] and PING_PLACE[2] <= cy <= PING_PLACE[3]):
-        return False
-    uid_rows = 0
-    for other in raw:
-        if other is row:
-            continue
-        text, obox, _score = _signature(other)
-        if obox is None or not SLOT[1] <= obox[1] + obox[3] / 2 <= SLOT[3]:
+        return None
+    uids = []
+    for text, obox, _score in signatures:
+        if (text, obox, _score) == signature or not SLOT[1] <= obox[1] + obox[3] / 2 <= SLOT[3]:
             continue
         if obox[0] < x0 and obox[0] + obox[2] > x0 - PING_GAP_PX:
-            return False  # touching or near it on its left
+            return None  # touching or near it on its left
         if in_footer(list(obox)) and _uid_text(text) is not None:
-            uid_rows += 1
+            uids.append(_uid_text(text))
         elif any(ch.isdigit() for ch in unicodedata.normalize("NFKC", text)):
-            return False  # another digit-bearing row on the line (a second ping, digits apart)
-    return uid_rows == 1
+            return None  # another digit-bearing row on the line (a second ping, digits apart)
+    return uids[0] if len(uids) == 1 else None
 
 
 def slot_image(frame, scale):
@@ -291,7 +298,8 @@ def read_uid(screen, recognize, frame):
     result = recognize(SCREEN_TEXT)
     if result is None or not _hit(result):  # the pass ran and read something (as read_rows required before)
         return None, "全画面文字识别没能完成"
-    veto = full_frame_veto(result)
+    icon_uids = []
+    veto = full_frame_veto(result, icon_uids)
     if veto:
         return None, veto
     reads = []
@@ -302,6 +310,8 @@ def read_uid(screen, recognize, frame):
         reads.append(digits)
     if len(set(reads)) != 1:
         return None, "左下角的 UID 放大两倍和三倍读到的不一样"
+    if icon_uids and set(icon_uids) != {reads[0]}:  # the ping's icon form was allowed beside this UID row only
+        return None, "全画面文字里左下角 UID 那一行和放大读到的不一样，认不出是哪个账号"
     return reads[0], ""
 
 
