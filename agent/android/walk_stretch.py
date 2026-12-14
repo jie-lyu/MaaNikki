@@ -111,6 +111,20 @@ class Stretch:
         velocity = (0.0, 0.0) if done >= self.room() else (self.unit[0] * speed, self.unit[1] * speed)
         return (self.origin[0] + d * self.unit[0], self.origin[1] + d * self.unit[1]), velocity
 
+    def run_velocity(self, cap: float) -> tuple:
+        """The re-anchor run's velocity (u/s): its first to its last position over the time between their first
+        readings, clamped to ``cap``. The tracker carries it after the re-anchor until a second believed fix (the
+        lift's run-on included, risk 1024: without it the estimate stood at the last reading, 2.8 u short)."""
+        (t0, x0, y0), t1, last = self.run[0], None, None
+        for t, x, y in self.run:
+            if (x, y) != last:
+                t1, last = t, (x, y)
+        if t1 - t0 <= 0.0:
+            return (0.0, 0.0)
+        vx, vy = (last[0] - x0) / (t1 - t0), (last[1] - y0) / (t1 - t0)
+        scale = min(1.0, cap / math.hypot(vx, vy))  # t1 > t0: a later, different position, so the speed is > 0
+        return (vx * scale, vy * scale)
+
     def reached(self):
         """The time the dead reckoning reaches the end, or None (not yet by the pieces known)."""
         done, need = 0.0, self.room()  # > 0: a stretch is named before its end (Tracker.stretch)

@@ -234,7 +234,7 @@ class Tracker:
         self._lift = None  # (t, kind) of the last lift that ended a push
         self._corridor = None  # ((x, y) start, bearing deg, length u, expected u, push t) of a modelled push
         self._corridor_fixed = False  # a new fix was believed since the modelled push began
-        self._anchor = None  # (t, x, y): I1's reference
+        self._anchor, self._carried = None, None  # (t, x, y): I1's reference; a re-anchor's run velocity (below)
         self._fixes = deque(maxlen=HISTORY)  # believed new trusted fixes (t, x, y), the last anchor() first
         self._refined = None  # (t, x, y): the last candidate taken since the last believed fix
         self._candidate_run = 0
@@ -320,7 +320,7 @@ class Tracker:
         self._seen = self._anchor
         self._rejected.clear()
         self._corridor, self._refined, self._candidate_run, self._repeats, self._confirmed = None, None, 0, 0, None
-        self.state, self.why, self._stretch, self._loose = _TRACKING, "", None, {}
+        self.state, self.why, self._stretch, self._loose, self._carried = _TRACKING, "", None, {}, None
         self._standing.fixed(False)  # an anchor is a real fix (walk_settle clause 8)
         self._prune()
 
@@ -447,9 +447,9 @@ class Tracker:
         bound = lambda rt, now: self.reach(rt - FIX_LAG_S, now) + FIX_NOISE_U  # noqa: E731 (the pair allowance, I1)
         verdict = self._stretch.judge(t, here, self._consistent, bound, self._fixes[-1][1:])
         if verdict == "reanchored":
-            corridor = self._corridor
+            corridor, carried = self._corridor, self._stretch.run_velocity(MAX_SPEED_U_S)  # the run-on too (1024)
             self.anchor(t, here)
-            self._corridor, self._corridor_fixed = corridor, True
+            self._corridor, self._corridor_fixed, self._carried = corridor, True, carried
         self.counts["candidates_refused" if verdict == "refused" else verdict] += 1
         return verdict
 
@@ -528,9 +528,9 @@ class Tracker:
     def velocity(self) -> tuple:
         """The believed fixes' displacement over VELOCITY_WINDOW_S up to the last one as last seen (repeats of a
         standing place slow it down; none since a settled repeat confirmed the place, I3), clamped to the largest speed
-        bound."""
+        bound; with a stretch's re-anchor the only fix, the re-anchor run's (walk_stretch.Stretch.run_velocity)."""
         if len(self._fixes) < 2 or self._confirmed is not None:
-            return (0.0, 0.0)
+            return self._carried if self._carried and len(self._fixes) == 1 and self._confirmed is None else (0.0, 0.0)
         t1, x1, y1 = self._seen
         t0, x0, y0 = next((f for f in self._fixes if t1 - f[0] <= VELOCITY_WINDOW_S), self._fixes[-1])
         if t1 - t0 <= 1e-6:
