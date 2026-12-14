@@ -91,7 +91,7 @@ from android.walk_text import (  # noqa: F401 (re-exported: callers and tests re
     TRACKER_AREA, TRACKER_DISTANCE, TRACKER_DISTANCE_FORM, UID_FORM, WORLD_LABEL, WORLD_LABELS_MAX, WORLD_LABEL_MAX,
     WORLD_LABEL_READINGS, _alnum, _cjk, _glyph, _stack_slot, counts_as_text, label_span, merge_fragments,
     pickup_notice, tracker_name, world_label, TOP_NOTICE_DOTS, TOP_NOTICE_TEXT, TOP_NOTICE_ZONE, top_notice,
-    without_top_notice)
+    without_top_notice, notice_dots, TOP_DOTS_BASELINE_PX, TOP_DOTS_HEIGHT, TOP_DOTS_LEFT_GLYPHS, TOP_DOTS_WIDTH_GLYPHS)
 from android.name_glyph import (  # noqa: F401 (re-exported: callers and tests read these through move)
     GLYPH_MIN_PX, STICKY_CLEAN_FRAMES, STICKY_DISTANCE, STICKY_EDGE_MAX, BarGlyph, _sticky, established_on_clean,
     note_clean, sticky_established)
