@@ -163,7 +163,11 @@ class TakeoffHeadingTests(unittest.TestCase):
         fix = SimpleNamespace(x=0.0, y=-1.0, heading=None, heading_strength=0.0)
         obs = SimpleNamespace(frame=None)
         walk._unread_goal = 0
-        self.assertEqual(walk._unread(obs, fix, 2, self.R2, 1), ("again", "fix"))
+        try:
+            again = walk._unread(obs, fix, 2, self.R2, 1)
+        except move.Halt as halt:  # a fault: the streak counted here (a FAIL, not an error)
+            again = halt
+        self.assertEqual(again, ("again", "fix"))
         self.assertEqual(walk._unread_goal, 1)
         with self.assertRaises(move.Halt):  # the second at the stand: no carried yaw, the stop
             walk._unread(obs, fix, 2, self.R2, 1)
