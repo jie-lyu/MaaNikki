@@ -741,7 +741,8 @@ class Walker:
         self.silent_passes = []  # risk 545: one entry per row of silent passes, {"step", "reads", "resolved"}
         self._silent = 0  # silent passes in the current row (PASS_SILENT_READS)
         self._yaw_waits = {}  # (float goal, last lift) -> frames captured again for a yaw still turning
-        self._nudges = {}  # float goal -> short steps taken off a spot where the yaw reads weak (WEAK_NUDGES)
+        self._nudges = {}  # float goal -> short steps taken off a spot where the yaw reads weak or none (WEAK_NUDGES)
+        self._unread_goal = None  # the goal the last unread frame was decided for (_unread: a streak is one goal's)
         self._stuck = {}  # float goal -> [state, probe bearing] of the way out of the terrain (STUCK_STALLS)
         self._float_stalls = {}  # float goal -> its own steps under the STALL threshold in a row (STUCK_STALLS)
         # the route point before goals[0] (a cut or resumed walk): the segment the take-off point goals[0] was reached
@@ -934,9 +935,6 @@ class Walker:
                 unstuck = edge = False
             if jump_at is not None and jump_at > JUMP_AT_S:  # a hop lead's time, within a step shortened since
                 jump_at = round(max(JUMP_AT_S, min(jump_at, seconds - HOP_TAIL_S)), 3)
-            if jump_at is not None and heading == own and _weak(fix):  # no jump on the weak yaw (risk 563)
-                heading_misses, (obs, fix) = missed, self._unread(obs, fix, missed)
-                continue
             age = self.clock() - obs.at
             if age > MAX_DECISION_AGE_S:
                 stale = self._stale(stale, age, obs)
@@ -953,6 +951,9 @@ class Walker:
                 continue
             pip_waits = 0
             self._check_controls(obs, jump=jump_at is not None or stuck is not None, takeoff=jump_at is not None)
+            if jump_at is not None and heading == own and _weak(fix):  # no jump on the weak yaw (risk 563)
+                heading_misses, (obs, fix) = missed, self._unread(obs, fix, missed)
+                continue
             if self._step_heading(obs, fix) != own:  # the yaw read is still this frame's own reading
                 self._fail("lost", "这一步要用的镜头朝向不是从当前这张图读出的，已停止", obs)
             self._check_stop()
@@ -1009,7 +1010,7 @@ class Walker:
                 continue
             stale = 0
             self.pos.released(self.clock(), (heading, turn_angle(angle, 270.0) <= WEAK_PUSH_DEG
-                                         and (heading != own or not _weak(fix))))
+                                         and (aim is not None and aim[0] == "weak" or not _weak(fix))))
             self._gestured = True
             self._end_step = index == len(goals) - 1 and expected_distance(seconds) >= remaining - goal.radius
             record["confirmed"] = bool(sent)
@@ -1303,6 +1304,8 @@ class Walker:
     def _unread(self, obs, fix, misses, goals=None, index=None, stuck=False):
         """No usable yaw on ``obs`` (risk 563, walk_nudge): nothing sent; one more frame ``(obs, fix)``; after
         HEADING_MISSES in a row at float point ``index`` the short step (_weak_nudge), else the stop."""
+        misses = misses if index is None or self._unread_goal == index else 1  # a streak from the goal before: not here
+        self._unread_goal = index
         if misses < HEADING_MISSES:
             self._detail(unread_note(fix.heading))
             self._pause(POLL_S)

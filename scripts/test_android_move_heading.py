@@ -47,15 +47,18 @@ def unusable(reading, kind, wrong):
     return replace(reading, heading=(reading.heading - wrong) % 360, heading_strength=WEAK_STRENGTH)
 
 
-def walk_spot(goals, kind="weak", size=0.3, wrong=57.0, yaw=0.0, after=None, first=None, stuck=None):
+def walk_spot(goals, kind="weak", size=0.3, wrong=57.0, yaw=0.0, after=None, first=None, stuck=None, text=None):
     """Readings ``kind`` ("weak": the fallback ``wrong`` deg off; "missing": no yaw; or a function of the io giving
     one of them, or "strong") within ``size`` u of where the first such reading was read after the first step (``after``: once it
     returns true), strong elsewhere and after a float. ``first``: instead, the first ``first`` readings of the walk.
-    ``stuck``: the walker's way out of the terrain set before the walk (Walker._stuck)."""
+    ``stuck``: the walker's way out of the terrain set before the walk (Walker._stuck). ``text``: a fragment shown on
+    every frame after the first step."""
     world = World((0, 0), yaw=yaw)
     reader = FakeReader(world)
     walk, io = walker(world, reader=reader, allow_jump=True, allow_float=True)
     walk._stuck.update(stuck or {})
+    if text is not None:
+        io.fragments = lambda number: (text,) if io.steps else ()
     fix, spot, count = reader.fix, [], [0]
 
     def spot_fix(frame, hint, radius):
@@ -94,7 +97,7 @@ class TakeoffHeadingTests(unittest.TestCase):
         # lead 135's control run 3 (point 21): an alignment step decided on the fallback 57 deg off the strong reading
         result, io, records = walk_spot(self.C3)
         self.assertTrue(result.ok, result.message)
-        self.assertEqual([r for r in records if r.get("aim") in ("align", "takeoff", "advance") and "read" in r], [])
+        self.assertEqual([r for r in records if r.get("aim") != "weak" and abs(move.signed_turn(r["heading"], 303.0)) < 1], [])
         at_stand = [r for r in records if r["goal"] == 1]
         self.assertEqual(at_stand[0].get("aim"), "weak")  # the first gesture at the stand: the short step, not the turn
         self.assertAlmostEqual(at_stand[0]["read"], (0.0 - 57.0) % 360, delta=0.5)
@@ -144,6 +147,30 @@ class TakeoffHeadingTests(unittest.TestCase):
         self.assertIsNone(steps[1]["read"])
         self.assertEqual(io.floats, [])
 
+    def test_a_short_step_on_a_weak_reading_equal_to_the_carried_yaw_still_carries(self):
+        # the short step's own push is usable for the next one by what it is (a short step), not by its yaw differing
+        result, io, records = walk_spot(self.WIDE, wrong=0.0, size=0.9)
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(len(nudges(records)), 2)
+        self.assertEqual(len(io.floats), 1)
+
+    def test_an_unread_streak_belongs_to_its_goal(self):
+        # GPT l137 round 1: a frame without a yaw before the take-off point was passed, then the first one at the
+        # stand: one more frame, not the short step (nor the stop) at once
+        from types import SimpleNamespace
+        walk, io = walker(World((0, 0), yaw=0.0), allow_jump=True, allow_float=True)
+        walk._pause, walk._look, walk._refix = (lambda *a: None), (lambda: "again"), (lambda obs, fix: (obs, "fix"))
+        fix = SimpleNamespace(x=0.0, y=-1.0, heading=None, heading_strength=0.0)
+        obs = SimpleNamespace(frame=None)
+        walk._unread_goal = 0
+        self.assertEqual(walk._unread(obs, fix, 2, self.R2, 1), ("again", "fix"))
+        self.assertEqual(walk._unread_goal, 1)
+        with self.assertRaises(move.Halt):  # the second at the stand: no carried yaw, the stop
+            walk._unread(obs, fix, 2, self.R2, 1)
+        walk._unread_goal = 0  # away from a float point: the present rule counts the walk's streak as it is
+        with self.assertRaises(move.Halt):
+            walk._unread(obs, fix, 2, self.R2, None)
+
     def test_no_short_step_after_a_sideways_push(self):
         result, io, records = walk_spot(self.R2, kind="missing", size=50.0, yaw=90.0)
         self.assertEqual((result.outcome, result.message.startswith(walk_nudge.TAKEOFF_YAW_STOP)), ("lost", True))
@@ -180,7 +207,7 @@ class TakeoffHeadingTests(unittest.TestCase):
         result, io, records = walk_spot(goals, first=1)
         self.assertTrue(result.ok, result.message)
         self.assertEqual([r.get("aim") for r in records if not r.get("float")], ["advance", "advance"])
-        self.assertEqual([r for r in records if "read" in r], [])
+        self.assertEqual([r for r in records if abs(move.signed_turn(r["heading"], 303.0)) < 1 or "read" in r], [])
         self.assertEqual(sum(UNREAD_WEAK in text for text in details(io)), 1)
 
     def test_away_from_a_take_off_stand_the_present_rule(self):
@@ -213,6 +240,12 @@ class JumpHeadingTests(unittest.TestCase):
         [record] = [r for r in records if r.get("jump_at") is not None]
         self.assertEqual((record["heading"], "read" in record), (0.0, False))
         self.assertEqual(sum(UNREAD_WEAK in text for text in details(io)), 1)
+
+    def test_text_by_the_jump_key_still_stops_at_once_on_a_weak_frame(self):
+        text = ((900, 600, 960, 625), "确认")
+        result, io, records = walk_spot(self.ROUTE, size=50.0, text=text)
+        self.assertEqual((result.outcome, len(io.steps)), ("screen", 1), result.message)
+        self.assertEqual(sum(UNREAD_WEAK in line for line in details(io)), 0)
 
     def test_weak_twice_stops_with_nothing_sent(self):
         result, io, records = walk_spot(self.ROUTE, size=50.0)

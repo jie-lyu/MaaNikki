@@ -204,6 +204,27 @@ class ResumeTests(unittest.TestCase):
                 self.assertEqual(len(walkers.calls), 1)
                 self.assertIn("落地", walked.refusal)
 
+    def test_the_short_steps_of_a_float_point_carry_over_a_resume(self):
+        # risk 563 (GPT l137 round 1): a walk resumed from the same take-off point goes on with that float point's
+        # budget of short steps (Walker._nudges, by each walker's own goal index), never a new one
+        seen = []
+
+        class Spending(Walkers):
+            def walk(self, goals, hint, timeout, *, start_radius=None):
+                budget = getattr(self, "_nudges", {})
+                at = next(i for i, goal in enumerate(goals) if goal.jump)
+                seen.append((budget.get(at, 0), budget.get(at - 1, 0)))
+                if len(seen) == 1:
+                    budget[at] = 2  # both short steps used before the stop
+                return super().walk(goals, hint, timeout, start_radius=start_radius)
+        walkers = Spending([stop(goal=4, position=(0.5, -9.5)), ARRIVED])
+        clock.t = 0.0
+        walked = route_resume.walk(Io(), Reader([(0.5, -9.5)]), ROUTE, (0, 0), 900, start_radius=3.0,
+                                   map_id="starsea", clock=clock, walker_factory=walkers)
+        self.assertTrue(walked.ok)
+        self.assertEqual(walkers.calls[1][0], (0, -9, False))  # resumed from the take-off point
+        self.assertEqual(seen, [(0, 0), (2, 0)])  # the float point (route point 4) is index 1 of the second walk
+
     def test_a_flown_float_is_never_flown_again_after_a_later_stop(self):
         later = stop(goal=4, position=(0.3, -21.0), floated=(4,))
         walked, walkers, _io = run([later, ARRIVED], [(0.3, -21.0)])

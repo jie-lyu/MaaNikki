@@ -156,12 +156,28 @@ def clean_fix(io, reader, hint, *, clock=time.monotonic, decided=None):
             return None, ""
 
 
+class _RouteNudges:
+    """A walker's short steps per float point (Walker._nudges, by its own goal index) kept in route numbering, so a walk
+    resumed from the same take-off point goes on with that point's budget instead of a new one (risk 563)."""
+
+    def __init__(self, shared, offset):
+        self.shared, self.offset = shared, offset
+
+    def get(self, index, default=None):
+        return self.shared.get(self.offset + index, default)
+
+    def __getitem__(self, index):
+        return self.shared[self.offset + index]
+
+    def __setitem__(self, index, value):
+        self.shared[self.offset + index] = value
+
+
 def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, allow_float=True,
          clock=time.monotonic, walker_factory=None, log=None, numbered_from=0, before=None, limits=None) -> RouteWalk:
     """Walk ``goals`` from ``hint`` within ``timeout`` seconds, resuming after transient stops (the module's
     docstring). ``numbered_from``: the route's number of ``goals[0]`` (a cut route), for the logs and the report. The walkers are ``move.Walker(io, reader, allow_jump=True,
-    allow_float=allow_float, map_id=map_id, limits=limits)`` (every resume's too) unless ``walker_factory`` builds
-    them. ``before``: the route point before ``goals[0]`` (a cut route), the arrival segment of a take-off point at goals[0] (move.STUCK_STALLS).
+    allow_float=allow_float, map_id=map_id, limits=limits)`` (every resume's too) unless ``walker_factory`` builds them. ``before``: the route point before ``goals[0]`` (a cut route), the arrival segment of a take-off point at goals[0] (move.STUCK_STALLS).
     Every point reported is the goal's route number (_point_at), a stop point "after N" (``"after": True``)."""
     from android import gesture, move
     numbers = [(numbered_from + i if g.number is None else g.number, g.after) for i, g in enumerate(goals)]  # reports only
@@ -179,6 +195,7 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
     def walker(start_index):
         made = make()
         made.arrival_from = goals[start_index - 1] if start_index > 0 else before
+        made._nudges = _RouteNudges(nudged, start_index)  # one budget per float point across resumes (risk 563)
         return made
 
     def walked(start_index, made, *args, **kwargs):
@@ -191,7 +208,7 @@ def walk(io, reader, goals, hint, timeout, *, start_radius=None, map_id=None, al
                            for entry in (entries if isinstance(entries, list) else ()))
     make = walker_factory or (lambda: move.Walker(io, reader, clock=clock, allow_jump=True, allow_float=allow_float,
                                                   map_id=map_id, limits=limits))
-    offset, floated, resumes, classes, stood = 0, set(), [], [], [None]
+    offset, floated, resumes, classes, stood, nudged = 0, set(), [], [], [None], {}
     result = walked(0, walker(0), goals, hint, timeout, start_radius=start_radius)
     while True:
         floated |= {offset + index for index in result.floated}
