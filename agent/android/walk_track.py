@@ -44,8 +44,8 @@ Invariants (the tests check each over generated sequences; the code obeys them):
       A named stretch judges its readings by its own rules (below), a reading rejected before it included.
   I4  Lost is reachable from every anchored state in bounded time: STALE_S after the last new believed fix (">="):
       a trusted one, one in a declared zone (walk_zone; zoned fixes renew it like any believed fix), or one standing
-      candidate (I2; only right after a real fix and at most one before the next: walk_settle clause 8, so it adds
-      at most one STALE_S to the last real fix's), whatever arrives meanwhile (a settled repeat included: it renews the
+      candidate (I2; at most two in a row before a real fix: walk_settle clause 8, so they add at most two STALE_S
+      to the last real fix's), whatever arrives meanwhile (a settled repeat included: it renews the
       age, not this deadline); sooner by
       LOST_REJECTIONS rejections in a row or ELSEWHERE_FIXES that agree with each other (a respawn, a teleport, a
       wrong anchor). Lost is sticky until ``anchor()``; the tracker never re-anchors itself to a far place. What
@@ -67,7 +67,7 @@ from collections import deque
 from dataclasses import dataclass
 import math
 
-from android.walk_settle import SETTLED_ALONG_U, StandingLooks
+from android.walk_settle import StandingLooks, allowance
 from android.walk_stretch import REANCHOR_WITHIN_S, STRETCH_MAX_U, Stretch
 from android.walk_zone import Zones
 
@@ -249,7 +249,7 @@ class Tracker:
         self.counts = {"accepted": 0, "rejected": 0, "rejected_again": 0, "unread": 0, "candidates": 0,
                        "candidates_refused": 0, "repeated": 0, "duplicate": 0, "invalid": 0, "stretch": 0,
                        "pending": 0, "reanchored": 0, "settled": 0}
-        self._standing, self._loose = StandingLooks(), set()  # the standing candidate, the fixes it gave (walk_settle)
+        self._standing, self._loose = StandingLooks(), {}  # the standing candidate, its fixes' allowances (walk_settle)
 
     # ---- inputs ----
     def _clock(self, t: float):
@@ -320,8 +320,8 @@ class Tracker:
         self._seen = self._anchor
         self._rejected.clear()
         self._corridor, self._refined, self._candidate_run, self._repeats, self._confirmed = None, None, 0, 0, None
-        self.state, self.why, self._stretch = _TRACKING, "", None
-        self._loose, self._standing.owed = set(), False  # an anchor is a real fix (walk_settle clause 8)
+        self.state, self.why, self._stretch, self._loose = _TRACKING, "", None, {}
+        self._standing.fixed(False)  # an anchor is a real fix (walk_settle clause 8)
         self._prune()
 
     def stretch(self, t: float, start, end):
@@ -367,7 +367,7 @@ class Tracker:
 
     def _slack(self, fix) -> float:
         """A believed fix's own uncertainty: FIX_NOISE_U, a standing candidate's also along its ridge (walk_settle)."""
-        return FIX_NOISE_U + (SETTLED_ALONG_U if fix in self._loose else 0.0)  # those fixes, not their places
+        return FIX_NOISE_U + self._loose.get(fix, 0.0)  # those fixes, not their places
 
     def _prune(self):
         """Segments are kept from the oldest kept fix's time minus FIX_LAG_S (without an anchor or when lost: the
@@ -432,7 +432,7 @@ class Tracker:
             return "duplicate"
         if self._consistent(here, obs.t) and not (zoned and self._zones.off_track(self._fixes, here, obs.t)):
             self._believe(obs.t, here)
-            self._standing.owed = zoned  # a locator-trusted fix is a real one, a zoned one is not (clause 8)
+            self._standing.fixed(zoned)  # a locator-trusted fix is a real one, a zoned one is not (clause 8)
             self.counts["accepted"] += 1
             return "accepted"
         self.counts["rejected"] += 1
@@ -456,12 +456,12 @@ class Tracker:
     def _candidate(self, t: float, here, ridge: bool = False) -> str:
         est, lift, last = self.estimate(t), self._lift, self._fixes[-1]  # walk_settle's clauses (risk 1016)
         settled = _settled(self._push, lift, t) and lift[0] > last[0]
-        radius = self._radius(_settle_at(lift)) if settled else math.inf  # as of the settling (clause 5)
+        radius = FIX_NOISE_U + self.reach(last[0] - FIX_LAG_S, _settle_at(lift)) if settled else math.inf  # clause 5
         if self._standing.vouch(t, here, ridge, (lift, last, sum(v for k, v in self.counts.items() if k not in _LOOKS)),
                                 settled, est.state == COASTING, _dist(here, est.position), radius, CANDIDATE_GATE_U,
                                 self._consistent(here, t)):
             self._believe(t, here)
-            self._loose.add(self._fixes[-1])
+            self._loose[self._fixes[-1]] = allowance(self._loose.get(last, 0.0))
             self.counts["settled"] += 1
             return "settled"
         if (est.state == TRUSTED and self._candidate_run < CANDIDATE_RUN
@@ -567,6 +567,8 @@ class Tracker:
     def zoned(self, p) -> bool:
         """``p`` lies in a declared candidate zone (walk_zone)."""
         return self._zones.covers(p)
+
+    firm = property(lambda self: self._standing.firm)  # no standing candidate since the last real fix (risk 1019)
 
     @property
     def stretching(self) -> bool:

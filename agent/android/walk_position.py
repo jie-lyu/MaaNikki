@@ -113,6 +113,10 @@ class LookPosition:
         """The last push went on past ``goal`` (pass=on, risk 1015): never here (nothing passes a point on)."""
         return False
 
+    def firm(self) -> bool:
+        """The believed position may carry a take-off (a float or a jump; risk 1019): always here."""
+        return True
+
     def released(self, t, walked=None):
         """A gesture returned at ``t`` (its lift confirmed): the next accepted fix becomes the anchor. ``walked``: a
         walking step's (yaw, usable), kept for a nudge (push_yaw); any other gesture carries no lag."""
@@ -491,6 +495,10 @@ class TrackedPosition(LookPosition):
 
     def passed(self, goal) -> bool:
         return (float(goal.x), float(goal.y)) in self._passed
+
+    def firm(self) -> bool:
+        """Not while the position rests on standing candidates, no real fix since (walk_settle, risk 1019)."""
+        return self.tracker.firm
 
     def take(self, start, target):
         """The Crossing granted to the push from ``start`` toward ``target`` (once), else None."""

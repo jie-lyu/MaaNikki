@@ -1514,13 +1514,13 @@ class Walker:
     def _check_controls(self, obs, *, jump=False, bell=None):
         """No interaction prompt and no other text on ``obs`` lies on or next to a control the gesture touches (the
         joystick ring, the jump button when the step jumps, the bell point; contacts_clear): else stop, frame saved,
-        nothing sent."""
+        nothing sent. A jump (a float's too) also only from a firm position (walk_position.firm, risk 1019)."""
+        if jump and not self.pos.firm():
+            self._fail("lost", "起跳前的位置只来自站着看的山脊读数（之后没有可信定位），不起跳，已停止", obs)
         if obs.prompts and not all(controls_clear(extent, jump=jump, bell=bell) for extent in obs.prompts):
-            self._fail("screen", "交互提示挨着或盖住了移动要用的按键，已停止所有输入", obs,
-                       details={"prompts": [list(extent) for extent in obs.prompts]})
+            self._fail("screen", "交互提示挨着或盖住了移动要用的按键，已停止所有输入", obs, details={"prompts": [list(e) for e in obs.prompts]})
         if not contacts_clear(obs, jump=jump, bell=bell):
-            self._fail("screen", "移动要用的按键上或旁边有文字（可能是弹窗或按钮），已停止所有输入", obs,
-                       details={"fragments": [list(extent) for extent, _text in obs.fragments]})
+            self._fail("screen", "移动要用的按键上或旁边有文字（可能是弹窗或按钮），已停止所有输入", obs, details={"fragments": [list(e) for e, _ in obs.fragments]})
 
     def _not_after(self, obs, hold, motion=None) -> float:
         """The latest contact-down for a gesture of ``hold`` s decided on ``obs`` (its age limit from before its capture; the

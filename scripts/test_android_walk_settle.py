@@ -157,14 +157,77 @@ class Clauses(unittest.TestCase):
 
 
 class AfterAcceptance(unittest.TestCase):
-    def test_no_two_in_a_row(self):  # clause 8: the next blind step's ridge looks are refused (lost follows)
+    def second(self, held=2.0):  # risk 1019: the device case, one blind step, its two ridge looks at the estimate
         tracker, lift, _, _ = device_case()
+        t0 = lift + 2.0
+        tracker.push(t0, wt.RUN, 90.0, 90.0, 3.0)
+        tracker.lifted(t0 + held)
+        here = tracker.estimate(t0 + held + 1.0).position
+        ridge(tracker, t0 + held + 0.2, here)
+        return tracker, lift, t0 + held, here, ridge(tracker, t0 + held + 1.05, here)
+
+    def test_a_second_in_a_row_is_settled_with_both_allowances(self):  # run 1's R20a (risk 1019)
+        tracker, _, lift, _, verdict = self.second()
+        self.assertEqual(verdict, "settled")
+        t = lift + 1.1
+        self.assertAlmostEqual(tracker.estimate(t).radius_u, wt.FIX_NOISE_U + 2 * ws.SETTLED_ALONG_U
+                               + tracker.reach(lift + 1.05 - wt.FIX_LAG_S, t))
+        self.assertEqual(tracker.estimate(t).state, wt.COASTING)
+
+    def test_the_second_measures_the_reach_alone(self):  # clause 5: the first's allowance not counted twice
+        for held, verdict in ((2.0, "settled"), (2.4, "refused")):
+            tracker, lift1, lift, _, got = self.second(held)
+            reach = wt.FIX_NOISE_U + tracker.reach(lift1 + LOOK2[0] - wt.FIX_LAG_S, wt._settle_at((lift, wt.RUN)))
+            self.assertEqual((got, reach <= ws.SETTLED_RADIUS_U), (verdict, verdict == "settled"))
+            if held == 2.0:
+                self.assertGreater(reach + ws.SETTLED_ALONG_U, ws.SETTLED_RADIUS_U)  # the allowance counted: refused
+
+    def test_no_third_in_a_row(self):  # clause 8: two without a real fix, then lost follows
+        tracker, _, lift, _, _ = self.second()
         t0 = lift + 2.0
         tracker.push(t0, wt.RUN, 90.0, 90.0, 3.0)
         tracker.lifted(t0 + 0.6)
         here = tracker.estimate(t0 + 1.6).position
         ridge(tracker, t0 + 0.8, here)
         self.assertEqual(ridge(tracker, t0 + 1.7, here), "refused")
+
+    def test_the_allowance_after_two_in_i1(self):
+        allowance = wt.FIX_NOISE_U + 2 * ws.SETTLED_ALONG_U
+        for off, verdict in ((-0.05, "accepted"), (0.05, "rejected")):
+            tracker, _, lift, here, _ = self.second()
+            t = lift + 1.05
+            tracker.push(t + 0.05, wt.RUN, 90.0)  # no model: no corridor
+            reach = tracker.reach(t - wt.FIX_LAG_S, t + 0.1)
+            self.assertEqual(tracker.observe(Observation(t + 0.1, (here[0], here[1] - (allowance + reach + off)),
+                                                         True, 0.9, None)), verdict)
+
+    def test_firm_only_after_a_real_fix(self):  # no take-off on standing candidates alone (risk 1019)
+        tracker, lift, _, _ = device_case()
+        self.assertFalse(tracker.firm)
+        self.assertEqual(tracker.observe(Observation(lift + 1.5, (839.5, 1048.5), True, 0.9, None)), "accepted")
+        self.assertTrue(tracker.firm)
+        self.assertTrue(stepped()[0].firm)  # an anchor is real
+
+    def test_the_seam_and_the_walker_ask_it(self):
+        from android.walk_position import LookPosition
+        self.assertTrue(LookPosition().firm())
+        pos = TrackedPosition()
+        pos.anchor(F, 0.0)
+        self.assertTrue(pos.firm())
+        pos.tracker = device_case()[0]
+        self.assertFalse(pos.firm())
+        move = sys.modules.get("android.move") or __import__("android.move").move
+        walker, stops = move.Walker.__new__(move.Walker), []
+        walker._fail = lambda outcome, message, obs, **_: stops.append(outcome) or (_ for _ in ()).throw(KeyError)
+        obs = SimpleNamespace(prompts=[], fragments=[])
+        for firm, jump, stopped in ((False, True, ["lost"]), (False, False, []), (True, True, [])):
+            walker.pos, stops[:] = SimpleNamespace(firm=lambda f=firm: f), []
+            with mock.patch.object(move, "contacts_clear", return_value=True):
+                try:
+                    walker._check_controls(obs, jump=jump)
+                except KeyError:
+                    pass
+            self.assertEqual(stops, stopped, (firm, jump))
 
     def test_one_per_lift_standing(self):  # a real fix after the lift: no standing candidate until the next lift
         tracker, lift = stepped()
@@ -236,6 +299,7 @@ class ReviewCases(unittest.TestCase):
         tracker.push(3.6, wt.RUN, 90.0)
         self.assertEqual(tracker.observe(Observation(3.8, (6.5, 0.0), False, 0.9, None)), "accepted")
         tracker.lifted(4.2)
+        self.assertFalse(tracker.firm)  # a zoned fix is no real one: still no take-off (risk 1019)
         ridge(tracker, 4.4, (7.5, 0.0))
         self.assertEqual(ridge(tracker, 5.25, (7.5, 0.0)), "refused")
 
@@ -295,8 +359,21 @@ SETTLE_MUTATIONS = {  # planted faults in walk_settle: each must fail a named te
         ("Clauses", "test_beyond_the_gate_refused")]),
     "no key": (Mutation("StandingLooks.vouch", "last[0] == key", None), [
         ("Clauses", "test_a_reading_between_the_looks_breaks_the_agreement")]),
-    "two in a row": (Mutation("StandingLooks.vouch", "not self.owed", None), [
-        ("AfterAcceptance", "test_no_two_in_a_row")]),
+    "three in a row": (Mutation("StandingLooks.vouch", "self.owed < SETTLED_RUN", None), [
+        ("AfterAcceptance", "test_no_third_in_a_row")]),
+    "one in a row": (Mutation("StandingLooks.vouch", "self.owed < SETTLED_RUN", "self.owed < 1"), [
+        ("AfterAcceptance", "test_a_second_in_a_row_is_settled_with_both_allowances")]),
+    "firm after a candidate": (Mutation("StandingLooks.vouch", "self.firm and (not vouched)", "self.firm"), [
+        ("AfterAcceptance", "test_firm_only_after_a_real_fix")]),
+    "never firm again": (Mutation("StandingLooks.fixed", "self.firm or not zoned", "self.firm"), [
+        ("AfterAcceptance", "test_firm_only_after_a_real_fix")]),
+    "a zoned fix makes it firm": (Mutation("StandingLooks.fixed", "self.firm or not zoned", "True"), [
+        ("ReviewCases", "test_a_zoned_reading_is_no_real_fix")]),
+    "a zoned fix is real": (Mutation("StandingLooks.fixed", "SETTLED_RUN if zoned else 0", "0"), [
+        ("ReviewCases", "test_never_measured_from_a_zoned_fix"), ("ReviewCases", "test_a_zoned_reading_is_no_real_fix")]),
+    "the allowance not carried": (Mutation("allowance", "before + SETTLED_ALONG_U", "SETTLED_ALONG_U"), [
+        ("AfterAcceptance", "test_a_second_in_a_row_is_settled_with_both_allowances"),
+        ("AfterAcceptance", "test_the_allowance_after_two_in_i1")]),
     "one look twice": (Mutation("StandingLooks.vouch", "last[2] < t", None), [
         ("ReviewCases", "test_one_look_fed_twice_is_not_two")]),
     "not coasting": (Mutation("StandingLooks.vouch", "coasting", None), [
@@ -304,28 +381,28 @@ SETTLE_MUTATIONS = {  # planted faults in walk_settle: each must fail a named te
     "no I1": (Mutation("StandingLooks.vouch", "consistent", None), [("ReviewCases", "test_i1_alone_refuses")]),
 }
 TRACK_MUTATIONS = {  # planted faults in walk_track
-    "a zoned fix is real": (Mutation("Tracker.observe", "self._standing.owed = zoned",
-                                                "self._standing.owed = self._standing.owed and zoned"), [
-        ("ReviewCases", "test_never_measured_from_a_zoned_fix")]),
-    "a zoned fix clears clause 8": (Mutation("Tracker.observe", "self._standing.owed = zoned",
-                                             "self._standing.owed = False"), [
-        ("ReviewCases", "test_a_zoned_reading_is_no_real_fix")]),
-    "one settled fix remembered": (Mutation("Tracker._slack", "fix in self._loose",
-                                            "fix in sorted(self._loose)[-1:]"), [
+    "one settled fix remembered": (Mutation("Tracker._slack", "self._loose.get(fix, 0.0)",
+                                            "self._loose.get(fix, 0.0) if fix == max(self._loose, default=None) else 0.0"), [
         ("ReviewCases", "test_each_settled_fix_keeps_its_allowance")]),
-    "allowance by place": (Mutation("Tracker._slack", "fix in self._loose",
-                                    "fix[1:] in {f[1:] for f in self._loose}"), [
+    "allowance by place": (Mutation("Tracker._slack", "self._loose.get(fix, 0.0)",
+                                    "{f[1:]: a for f, a in self._loose.items()}.get(fix[1:], 0.0)"), [
         ("ReviewCases", "test_the_allowance_belongs_to_that_fix_not_its_place")]),
+    "the walker never asks": (Mutation("Walker._check_controls", "jump and (not self.pos.firm())", "False"), [
+        ("AfterAcceptance", "test_the_seam_and_the_walker_ask_it")]),
     "not one per lift": (Mutation("Tracker._candidate", "lift[0] > last[0]", None), [
         ("AfterAcceptance", "test_one_per_lift_standing")]),
     "the radius at the look": (Mutation(
-        "Tracker._candidate", "self._radius(_settle_at(lift)) if settled else math.inf",
+        "Tracker._candidate", "FIX_NOISE_U + self.reach(last[0] - FIX_LAG_S, _settle_at(lift)) if settled else math.inf",
         "est.radius_u if settled else math.inf"), [
         ("Clauses", "test_the_radius_bound_is_taken_at_the_settling_not_at_the_look")]),
+    "clause 5 counts the allowance": (Mutation(
+        "Tracker._candidate", "FIX_NOISE_U + self.reach(last[0] - FIX_LAG_S, _settle_at(lift)) if settled else math.inf",
+        "self._radius(_settle_at(lift)) if settled else math.inf"), [
+        ("AfterAcceptance", "test_the_second_measures_the_reach_alone")]),
     "trusted by its age": (Mutation("Tracker.estimate", "self._fixes[-1] not in self._loose", None), [
         ("AfterAcceptance", "test_never_trusted_by_its_age_and_the_along_ridge_allowance_in_i1")]),
     "no along-ridge allowance": (Mutation(
-        "Tracker._slack", "SETTLED_ALONG_U if fix in self._loose else 0.0", "0.0"), [("DeviceCase", "test_the_second_look_at_19_is_settled_the_first_refused")]),
+        "Tracker._slack", "self._loose.get(fix, 0.0)", "0.0"), [("DeviceCase", "test_the_second_look_at_19_is_settled_the_first_refused")]),
     "no settled clause": (Mutation("Tracker._candidate", "_settled(self._push, lift, t)", "True"), [
         ("Clauses", "test_never_in_the_run_on_or_while_a_push_is_held")]),
 }
@@ -345,9 +422,13 @@ class Structural(unittest.TestCase):
         try:
             for name, (mutation, tests) in SETTLE_MUTATIONS.items():
                 mutant = load("walk_settle", "walk_settle_mutant", mutation)
-                with mock.patch.object(wt, "StandingLooks", mutant.StandingLooks):
+                with mock.patch.multiple(wt, StandingLooks=mutant.StandingLooks, allowance=mutant.allowance):
                     self._bites(name, tests)
             for name, (mutation, tests) in TRACK_MUTATIONS.items():
+                if mutation.where.startswith("Walker."):  # the walker's one question (move.py)
+                    with mock.patch.dict(sys.modules, {"android.move": load("move", "move_mutant", mutation)}):
+                        self._bites(name, tests)
+                    continue
                 wt = load("walk_track", "walk_track_mutant", mutation)
                 Tracker = wt.Tracker
                 self._bites(name, tests)
@@ -356,6 +437,7 @@ class Structural(unittest.TestCase):
             wt, Tracker = original
             sys.modules.pop("walk_track_mutant", None)
             sys.modules.pop("walk_settle_mutant", None)
+            sys.modules.pop("move_mutant", None)
 
 
 if __name__ == "__main__":
