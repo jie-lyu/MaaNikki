@@ -980,8 +980,8 @@ def _tap_shortcut_once(rt, action: str, *, delay: float = .35, words: str | None
         recognize_b = rt._recognizer_on(confirming)
         target, reason = actions.confirm_shortcut(plan, recognize_b)
         if target is None:
-            if reason == actions.DUPLICATE_LOGIN_STOP:  # confirm_shortcut read the dialog's header on this frame
-                raise DuplicateLogin(confirming)
+            if reason in (actions.DUPLICATE_LOGIN_STOP, actions.DUPLICATE_UNCHECKED_STOP):  # header read or unread
+                raise DuplicateLogin(confirming, reason)
             # The confirming frame classified only now (nothing is sent after a refusal, so the deadline no longer
             # matters): tap_shortcut reads the HUD again when the shortcut flickered, and stops on anything else.
             raise FrameMismatch(f"确认时{reason}", actions.read_screen(recognize_b), confirming, recognize_b)

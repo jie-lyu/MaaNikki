@@ -634,11 +634,8 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
         raise
     try:
         after, frame = after_like(rt, before)
-    except Stop as error:
-        stop_after_like(rt, str(error), error.frames)
-        raise Stop(f"点了一次赞之后：{error}") from None
-    except pages.PageMismatch as error:
-        stop_after_like(rt, str(error), [getattr(error, "frame", None)])
+    except (Stop, pages.PageMismatch) as error:
+        stop_after_like(rt, str(error), getattr(error, "frames", None) or [getattr(error, "frame", None)], error)
         raise Stop(f"点了一次赞之后：{error}") from None
     except BaseException:
         end_run(rt)
@@ -673,15 +670,15 @@ def after_like(rt, before):
     return after, frame
 
 
-def stop_after_like(rt, reason, frames) -> None:
+def stop_after_like(rt, reason, frames, error=None) -> None:
     """After the tap, the designed stop: its frames saved and the reason logged, then only 星绘图册's own back arrow
-    while the page is still recognised (pages.to_hud, single), and the run ends (end_run)."""
+    while the page is still recognised (pages.to_hud, single; never after the 「重复登录提醒」 or its check not run:
+    ``error`` a pages.DuplicateLogin, risk 726), and the run ends (end_run)."""
     try:
         for index, frame in enumerate(frame for frame in frames if frame is not None):
             rt.diagnostic(f"android_like_after_tap_{index}", reason, image=frame)
         rt.log(f"星绘图册点赞：点了一次赞之后{reason}，没有再点赞；这一轮后面的任务不再开始，请在游戏里看一下。")
-        screen, _frame, _recognize = pages.screen_now(rt)
-        if pages.is_exactly(screen, TITLE):
+        if not isinstance(error, pages.DuplicateLogin) and pages.is_exactly(pages.screen_now(rt)[0], TITLE):
             pages.to_hud(rt, single=True)
     except Exception as error:  # noqa: BLE001 - the stop itself stands; the way back is best effort
         rt.log(f"星绘图册点赞：停下以后没能回到大世界（{type(error).__name__}），请在游戏里看一下。")

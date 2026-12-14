@@ -1001,13 +1001,13 @@ class DuplicateLoginTests(unittest.TestCase):
                 dialog = NoMark(duplicate=True, duck=True) if case == "without it" else duplicate(duck=True)
                 rt = StopRt([Scripted(duck=True), dialog])
                 self.stops(lambda: pages.tap_shortcut(rt, "monthly"), rt, dialog)
-        # The header check that cannot run on the confirming frame refuses: no tap (a frame mismatch, not this stop).
+        # The header check that cannot run on the confirming frame: no tap, the same stop with its own message.
         unread = Scripted(duck=True, errors={actions.DUPLICATE_LOGIN})
         target, reason = actions.confirm_shortcut(plan, unread)
         self.assertIsNone(target)
         self.assertIn("检查没能完成", reason)
         rt = StopRt([Scripted(duck=True), unread])
-        with self.assertRaises(pages.FrameMismatch) as caught:
+        with self.assertRaises(pages.DuplicateLogin) as caught:
             pages.tap_shortcut(rt, "monthly")
         self.assertIs(caught.exception.frame, unread)
         self.assertEqual(rt.clicks, [])

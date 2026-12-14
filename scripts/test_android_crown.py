@@ -311,7 +311,7 @@ class AwardLayerTests(unittest.TestCase):
     the kept record refuses the next run's claim (upstream's claim_awards requires the reward popup after each claim).
     The real awards, claim_row, _claim, _close_reward and CrownRecord; the taps and the frames scripted."""
 
-    def awards(self, root, layer, reads, late=0):
+    def awards(self, root, layer, reads, late=0, answers=None):
         import itertools
         from unittest.mock import patch
         import numpy as np
@@ -333,8 +333,8 @@ class AwardLayerTests(unittest.TestCase):
                 patch.object(pages, "screen_now", return_value=(Screen("unknown"), "list", lambda *a: miss)), \
                 patch.object(crown, "list_in_place", return_value=True), \
                 patch.object(crown, "report_target", return_value=None), \
-                patch.object(mailbox, "is_claim_layer", side_effect=lambda s, r: layer and len(taps) == 1
-                             and next(shown) >= late), \
+                patch.object(mailbox, "is_claim_layer", side_effect=lambda s, r: layer and len(taps) == 1 and (
+                             next(shown) >= late if answers is None else next(answers))), \
                 patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
             try:
                 result = crown.awards(rt, told)
@@ -370,6 +370,20 @@ class AwardLayerTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(taps, ["赛事嘉奖列表（领取一行）", "赛事嘉奖的领取按钮之后的「恭喜获得」奖励层"])
         self.assertNotIn(crown.AWARD_KEY, kept)
+
+    def test_a_reward_layer_read_again_on_its_frame_as_absent_stops_with_the_record_kept(self):
+        """Review r2, 1: the layer found by the wait and its re-read on the same frame disagreeing (a check that did
+        not run the second time). As before nothing is dismissed; now the claim stops there, AWARD_KEY kept, instead
+        of the record being cleared without the layer closed."""
+        import tempfile
+        from android import realm
+        with tempfile.TemporaryDirectory() as tmp:
+            taps, kept, error, _result = self.awards(Path(tmp), True, [[("lit", (850, 245)), "ticked", "ticked"]] * 2,
+                                                     answers=iter([True, False]))
+        self.assertEqual(taps, ["赛事嘉奖列表（领取一行）"])
+        self.assertIsInstance(error, realm.Stop)
+        self.assertEqual(str(error), crown.AWARD_UNSEEN)
+        self.assertIn(crown.AWARD_KEY, kept)
 
     def test_a_reward_layer_after_some_list_frames_is_waited_for_dismissed_once_and_its_record_cleared(self):
         """Review r1, 1: the list still showing on the first frames after the claim, the layer then (within the wait).

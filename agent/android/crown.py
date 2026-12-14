@@ -487,7 +487,9 @@ def _close_reward(rt, told, what, back, bare=True):
         raise realm.Stop(AWARD_UNSEEN, [error.frame]) if not bare and back(error.screen, error.recognize) else error
     if found is None or rt.stopped:
         return None
-    if bare and not mailbox.is_claim_layer(found[0], found[2]):  # not bare: found is the layer (tap_on_layer rechecks)
+    if not mailbox.is_claim_layer(found[0], found[2]):  # a re-read that disagrees: not bare, a stop (the record kept)
+        if not bare:
+            raise realm.Stop(AWARD_UNSEEN, [found[1]])
         return found
 
     def accept(screen, recognize):

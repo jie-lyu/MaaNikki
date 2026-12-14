@@ -215,7 +215,7 @@ NODES = (QUIT_TITLE, QUIT_CANCEL, MODAL_CLOSE, REDEEM_TITLE, DUPLICATE_LOGIN, HU
 
 
 # The 「重复登录提醒」 stop (pages.DuplicateLogin): what the user is told. A fixed text, no OCR, no digits.
-DUPLICATE_LOGIN_KIND, DUPLICATE_UNCHECKED_STOP = "duplicate_login", "重复登录提醒的检查没能完成，什么都没点，任务停止"
+DUPLICATE_LOGIN_KIND, DUPLICATE_UNCHECKED_STOP = "duplicate_login", "重复登录提醒的检查没能完成，没有再点，任务停止"
 DUPLICATE_LOGIN_STOP = ("游戏账号在别处登录，模拟器上的连接已断开，本次没有再操作；"
                         "请先确认是否本人操作，再在游戏里处理这个提示")
 
@@ -670,7 +670,7 @@ def confirm_shortcut(plan: Plan, recognize):
         return None, "要点的快捷入口认不出，没有点"
     seen = duplicate_login(recognize)  # before any target can be returned (Codex p10-dup review round 1, finding 1)
     if seen is None:
-        return None, "重复登录提醒的检查没能完成，没有点"
+        return None, DUPLICATE_UNCHECKED_STOP  # pages: the stop, as the dialog read (risk 726, review r2)
     if seen:
         return None, DUPLICATE_LOGIN_STOP
     for node, seen in ((QUIT_TITLE, "画面上有退出确认框"), (QUIT_CANCEL, "画面上像是有确认框"), (MODAL_CLOSE, "画面上有弹窗")):

@@ -862,6 +862,24 @@ class LikeBindingTests(unittest.TestCase):
         LikeTests.like
     set_record, tap = LikeTests.set_record, LikeTests.tap
 
+    def test_a_stop_screen_after_the_like_ends_the_run_without_a_back_arrow(self):
+        """Review r2, 3: after the tap, the 「重复登录提醒」 (or its check not run) on the way to the after-view: the
+        frame saved, the run ended, and no way back is tapped even though 星绘图册 reads again (other stops after the
+        tap still go back by the page's own arrow)."""
+        from android import actions as android_actions
+        for error, back in ((pages.DuplicateLogin("f"), False),
+                            (pages.DuplicateLogin("f", android_actions.DUPLICATE_UNCHECKED_STOP), False),
+                            (pages.FrameMismatch("x", PAGE, "f", None), True)):
+            with self.subTest(error=str(error)[:12]):
+                self.to_hud.reset_mock()
+                self.ended.reset_mock()
+                self.record_file.unlink(missing_ok=True)
+                lookbook.card_path(self.root, Binding()).unlink(missing_ok=True)
+                with self.assertRaises(lookbook.Stop):
+                    self.like(self.rt(), views=[(BEFORE, F0), error])
+                self.assertEqual(self.to_hud.called, back)
+                self.ended.assert_called()
+
     def test_a_refused_dev_override_tap_puts_todays_entry_back(self):
         """Risk 730 (lead 128, review claim 32): the dev override (DEV_AGAIN_ENV) lets a run past today's like and
         its mark replaces today's entry; a refused tap proven unsent takes the mark back by putting today's entry
