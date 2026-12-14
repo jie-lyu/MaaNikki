@@ -32,6 +32,7 @@ from android_test_support.move_hud import (  # noqa: E402,F401  (setUpModule: th
 
 WEAK_STRENGTH = 5.0e11  # the fallback's strength (HEADING_WEAK_STRENGTH 1e7 lies between it and the 1e3-1e4 others)
 UNREAD_MISSING = "no camera yaw read on this frame"
+PIPS = ((946, 610, 977, 626), "oo")  # the item key's pips beside the jump key (test_android_move_float)
 UNREAD_WEAK = "for a jump or an aim step: no step, captured once more"
 
 
@@ -188,6 +189,22 @@ class TakeoffHeadingTests(unittest.TestCase):
                 self.assertEqual((result.outcome, result.message.startswith(walk_nudge.TAKEOFF_YAW_STOP)),
                                  ("lost", True))
                 self.assertEqual((nudges(records), len(io.steps), io.floats), ([], 1, []))
+
+    def test_text_by_the_controls_still_stops_at_once_under_a_weak_aim_step(self):
+        # GPT l137 round 2: a weak frame under an aim step stops where that step would have (its clearance), before
+        # it is captured again: the way out's jump and probe (the jump key), an alignment step (the joystick)
+        text = ((900, 600, 960, 625), "确认")  # beside the jump key
+        for state in (["jump", 180.0], ["probe1", 180.0]):
+            with self.subTest(state=state[0]):
+                result, io, records = walk_spot(self.R2, size=50.0, stuck={1: state}, text=text)
+                self.assertEqual((result.outcome, len(io.steps)), ("screen", 1), result.message)
+                self.assertEqual(sum(UNREAD_WEAK in line for line in details(io)), 0)
+        result, io, records = walk_spot(self.C3, size=50.0, text=((250, 540, 300, 600), "确认"))  # on the joystick ring
+        self.assertEqual((result.outcome, len(io.steps)), ("screen", 1), result.message)
+        self.assertEqual(sum(UNREAD_WEAK in line for line in details(io)), 0)  # at once: not captured again first
+        # the item key's pips alone under the way out's jump: a recognised wait, never a stop of their own
+        result, io, records = walk_spot(self.R2, size=50.0, stuck={1: ["jump", 180.0]}, text=PIPS)
+        self.assertNotEqual(result.outcome, "screen", result.message)
 
     def test_no_short_step_after_a_camera_drag(self):
         goals = [Goal(0, -3, 0.5), floating(4, -7)]

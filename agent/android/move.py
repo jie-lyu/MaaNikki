@@ -854,7 +854,7 @@ class Walker:
                     self._fail("blocked", aim[1], obs, details={"point": index, "fix": fix.log()})
             if heading is None or (floating and aim is not None and _weak(fix)):  # unread: nothing sent (risk 563)
                 heading_misses, self._advances = missed, kept  # an advance on an unread frame is not taken
-                aim = self._unread(obs, fix, missed, goals, index if floating else None, stuck is not None)
+                aim = self._unread(obs, fix, missed, goals, index if floating else None, stuck)
                 if not isinstance(aim[0], str):  # one more frame
                     obs, fix = aim
                     continue
@@ -1292,8 +1292,7 @@ class Walker:
         return self._refix(self._look(), fix)
 
     def _weak_nudge(self, index, takeoff, goal, fix, stuck=False):
-        """The short step off a take-off stand whose yaw reads weak or none (walk_nudge.nudge; its budget self._nudges
-        per float point, both kinds): ``("weak", bearing, seconds, yaw)`` steered by the carried yaw, or None."""
+        """The short step off a take-off stand whose yaw reads weak or none (walk_nudge.nudge; budget self._nudges per float point): ``("weak", bearing, seconds, yaw)``, or None."""
         yaw, used = self.pos.walked_yaw(), self._nudges.get(index, 0)
         step = weak_nudge((fix.x, fix.y), takeoff, goal, yaw, used, align_seconds(), step_seconds, stuck)
         if step is not None:
@@ -1301,16 +1300,17 @@ class Walker:
             self._detail(nudge_note(fix.heading, step[0], yaw, used + 1))
         return None if step is None else ("weak", *step, yaw)
 
-    def _unread(self, obs, fix, misses, goals=None, index=None, stuck=False):
-        """No usable yaw on ``obs`` (risk 563, walk_nudge): nothing sent; one more frame ``(obs, fix)``; after
-        HEADING_MISSES in a row at float point ``index`` the short step (_weak_nudge), else the stop."""
-        misses = misses if index is None or self._unread_goal == index else 1  # a streak from the goal before: not here
-        self._unread_goal = index
+    def _unread(self, obs, fix, misses, goals=None, index=None, stuck=None):
+        """No usable yaw on ``obs`` (risk 563, walk_nudge): nothing sent; one more frame ``(obs, fix)``; after HEADING_MISSES in a row at float point ``index`` the short
+        step (_weak_nudge), else the stop. A weak frame under an aim step stops first where that step would (its clearance; ``stuck``: the way out's aim)."""
+        misses, self._unread_goal = (misses if index is None or self._unread_goal == index else 1), index  # one goal's streak
+        if fix.heading is not None and index is not None and not (stuck and stuck[0] == "jump" and pips_only(obs)):
+            self._check_controls(obs, jump=stuck is not None, takeoff=bool(stuck) and stuck[0] == "jump")
         if misses < HEADING_MISSES:
             self._detail(unread_note(fix.heading))
             self._pause(POLL_S)
             return self._refix(self._look(), fix)
-        nudge = None if index is None else self._weak_nudge(index, goals[index - 1], goals[index], fix, stuck)
+        nudge = None if index is None else self._weak_nudge(index, goals[index - 1], goals[index], fix, stuck is not None)
         if nudge is None:
             self._fail("lost", unread_stop(index, fix.heading), obs)
         return nudge
