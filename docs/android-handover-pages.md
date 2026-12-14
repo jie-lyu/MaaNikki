@@ -58,6 +58,28 @@
 13. 探针的 `steps`/`gesture` 原始手势不看画面：只给人一步一步用（每推一次先截图读），产品代码不用它。
 14. **722**：`not_seen` 标记由任务自己写的那条路，设备上没走过（今天的标记是手动迁移加的）；审查第 2 轮里可以等的两条：按快门那一下本身出异常时，两张确认帧不会被存下来；有几处测试只测了一个回调。
 15. **720**：等星数那段时间，每一帧读出什么没有记日志；以后再停，就录屏，用 `.build/l86/crown.py` 回放（录屏是有损的，只能作参考）。
+16. **723**：`daily.guarded_accept` 拒绝时 `GuardRefusal` 的消息里带 OCR 读到的词（「要点的地方旁边有「…」」），和 `pages.GuardRefusal` 文档「消息固定、OCR 行只进诊断（`row`）」不符；这条消息进 `rt.diagnostic("android_daily_stop_0", …)`（连同停下帧）和 `fail(rt, mode, …)` 给用户的那句。要修的理由：OCR 行可以是屏幕上任何文字，只该进诊断。拒绝本身照常，什么都不发。
+17. **724**：`crown.claim_row` 的 `locate` 每帧都返回固定点，`tap_on_layer` 两帧位置一致的检查在这里是空的；亮行的位置只靠 `verify`（`GIFT_SLACK` 6 px）。第一百二十六任补了测试钉住 `verify` 和 `GIFT_SLACK`（`ClaimRowVerifyTests`），检查本身没改。
+18. **725**：「投稿」不在任何危险词里。今天护着它的：拍照后的预览只点返回箭头（`photo.preview_back`：箭头在 `ARROW_PLACE`、亮、四个标签在位、整帧没有共享禁词）；这两处各植入一个故障（禁词跳过、位置放宽 20 倍）都被 `test_anything_else_refuses` 抓到。
+
+## 守卫审计（第一百二十六任，12-14，产品代码没动）
+
+问题：每个挡在花费/领取/确认的点前面的守卫，被削弱时有没有测试变红。在分离检出里植入 95 个故障（每个只削弱一处），只跑该主题的测试文件：81 个被抓到，14 个没有，都补了测试（`bbb3b929` + 审查第 1 轮，真树绿、各自故障下红；GPT 一轮 0 必修）。
+- 禁词/区域（W 19 + py/json 成对 2）：`pages.FORBIDDEN_WORDS`(+json)、`FORBIDDEN_MARGIN`、`tap_on_page` 决定帧、`daily.DAILY_WORDS`(+json)/`guarded_accept`、`dig.guarded`/选择框、`realm.REALM_DANGER`/提交行/报价、`shop.arrow_clear`/像商店的标题、`exchange` 详情货币、共鸣商店行、`jihua` 前往。补：`tap_on_layer` 确认帧的禁词（默认和调用方 guard）→ `test_android_tap_guards.py LayerGuardTests`。只删 py 或只删 json 一份时只有对照测试（`test_android_shared_text`）红；两份一起删时由行为测试抓（相机/鸭子点、框架读 立即前往）。
+- 停屏（S 8）：重复登录（`read_screen` 先认、`screen_now`、快捷确认帧、提交前）、暗 HUD、溢出框（别的字样）、焦点丢失记录。补：`realm.overflow_guard` 取消旁的 REALM_DANGER（行盒进 40 px 余量、中心在面板下 y≥555 时只有它拦）→ `test_android_realm_guards.py OverflowCancelGuardTests`。
+- 五个开关（A–E 24、魔物 3、激化 3）：开关读、选项节点 `enabled`/overlay 默认、确切画面、上限、今天/本月记录。补：`realm.spend` 第二次 `spent_today` → `SpendRecordGuardTests`；`daily.collect` 的 like 开关 → `OptionalStepTests.test_the_like_switch_off_never_reaches_the_like_step_on_xinghai`；`lookbook.like_accept` 拇指（纵深防御）→ `LikeTests.test_the_tap_frame_refuses_a_liked_view_even_when_it_is_the_expected_one`；`exchange` (数量,合计)（纵深防御：`wait_detail`+`detail_text` 已保证，补丁结算的 detail）和月末 10 分钟 → `QuietPageTests` 两条。
+- 领取/确认（K 12、共享 P 7、X 4）：补 `tap_on_layer` 两帧 locate 互相一致 → `LayerGuardTests.test_located_points_…`；`signin.read` 其他文字 → `test_the_prompt_with_any_other_chinese_text_is_not_the_sign_in_screen`；`crown.claim_row` 的 `verify`/`GIFT_SLACK`（含不变式 2×SLACK < 行距）→ `test_android_crown.py ClaimRowVerifyTests`。
+- 绑定（U 8）、帧有效（F 4）：补 `PendingRecord` 文件里的账号 → `test_android_claim_records.py`；点前两帧有效（帧在判断途中失效）→ `LastValidityTests`。
+- 每个故障被哪些测试抓：`android-speed/.build/audit/l126/map.txt`；故障表 `faults_{A,B,C,D}.py`、守卫图 `guards-{A,B,C}.md`、工具 `plant.py`/`run2.sh`/`summ.py`/`bite.sh`（`README.txt`）。改了守卫代码，就把它的故障跑一遍。
+- 守卫图外、没审（只列名）：滑动点、价格带/卡区、礼包详情 ¥、邮箱/签到/拍照/巅峰赛面守卫、暗页箭头/未知 ✕/教程条、溢出取消到确认间距、点前写记录、各任务绑定调用点、重置余量、共享 OCR 失败/歧义、`runtime` 派发检查、账号 OCR 细节、记录写失败回滚、各任务读数一致性（审查 r1 第 14–27 条）。「没抓到」只对主题测试文件算。
+- **审查提出、未核实**（GPT r1 读代码的说法，没有风险号，核实了才编号）。下一任页面线按这个顺序先核实：每条在假对象上写一个重现所说路径的测试，红 = 证实（附帧/读数），搭不出来 = 驳回（附挡住它的那一行）：
+  1. (30) `actions.read_screen`/`pages.screen_now`：重复登录识别「失败」（不是读到）时给 `unknown`，`exchange.detail_text`、`shop` 的商品详情读取可能接受这个 `unknown` 帧。
+  2. (31) `exchange` 确认前的月末余量（`SPEND_MARGIN_MINUTES`）只在记录前查一次，两张点帧上不再查（`realm` 两帧都查日界）。
+  3. (29) `lookbook.like` 点赞、`jihua` 材料框「确认」的点前回调不查账号绑定（焦点变化后新一轮决定）；激化最终点会再查。
+  4. (28) `crown.awards`：领取后 `_close_reward` 马上接受仍在的列表并清掉 `AWARD_KEY`，同一行若仍亮可再领（上限 4 次）。
+  5. (32) `lookbook` 开发变量覆盖今天的点赞记录；点被拒且确认没发出时回滚删掉记录而不是恢复原来的，之后普通运行可能再赞。
+- 设计如此（不编号）：断线和标题画面没有专门识别，只因认不出而停；晶石兑换只靠 `REALM_DANGER` 的「兑换」（说明文字离点 49 px，在 40 px 外，注释如此）。
+- 怪处：`test_android_shared_text.py:74` 是同义反复（`SHARED_TEXT` 由 `FORBIDDEN_WORDS` 生成），不改；py/json 成对删除说明真正的对照会咬。
 
 ## 工具（都在 `android-pages` 里跑）
 
@@ -90,4 +112,4 @@
 
 ## 编号
 
-页面线风险用 300–399（已用完）和 700 起；**下一个页面线风险编号：723**（走路线用 ≤299 和 400–699，速度线 800 起）。
+页面线风险用 300–399（已用完）和 700 起；**下一个页面线风险编号：726**（走路线用 ≤299 和 400–699，速度线 800 起）。
