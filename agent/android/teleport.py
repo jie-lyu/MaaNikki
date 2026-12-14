@@ -1589,7 +1589,7 @@ LOADING_GLYPH = re.compile(r"\S|[0-9A-Za-z]{2}")  # one character of any kind, o
 # bound, nothing sent, only after 传送 and only until the world first shows (Teleport.await_hud).
 DARK_MEAN = 30  # below (strictly; 20 until 12-14)
 DARK_P99 = 40  # below (strictly): any bright UI (a dialog, a banner, the HUD's icons) lies above
-DARK_MAX = 64  # below (strictly): the brightest pixel; readable text or an icon anywhere lies above
+DARK_MAX = 64  # below (strictly): the brightest channel value anywhere (a coloured button too: review 12-14)
 
 
 def dark_frame(frame) -> bool:
@@ -1597,7 +1597,7 @@ def dark_frame(frame) -> bool:
     if not isinstance(frame, np.ndarray) or frame.size == 0:
         return False
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-    return float(gray.mean()) < DARK_MEAN and float(np.percentile(gray, 99)) < DARK_P99 and int(gray.max()) < DARK_MAX
+    return float(gray.mean()) < DARK_MEAN and float(np.percentile(gray, 99)) < DARK_P99 and int(frame.max()) < DARK_MAX
 
 
 def loading_screen(rows) -> bool:

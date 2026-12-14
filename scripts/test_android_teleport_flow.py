@@ -27,6 +27,7 @@ os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))  # Windows CI's 
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from android import crystal_route, move, pages, teleport  # noqa: E402
 from android.teleport import Card, Pose, Stop  # noqa: E402
@@ -1110,10 +1111,14 @@ class DarkFadeTests(unittest.TestCase):
         text[330:342, 600:680] = 220  # a dialog's line of text on a dimmed screen: 0.1 % of the frame, p99 unmoved
         self.assertLess(float(np.percentile(text[:, :, 0], 99)), teleport.DARK_P99)
         self.assertFalse(teleport.dark_frame(text))
-        for brightest, dark in ((teleport.DARK_MAX - 1, True), (teleport.DARK_MAX, False)):  # the max bound (strict)
+        for brightest, dark in ((63, True), (64, False)):  # the max bound (strict)
             frame = self.fade()
             frame[200, 200] = brightest
             self.assertEqual(teleport.dark_frame(frame), dark, brightest)
+        button = self.fade(base=22)
+        button[330:360, 600:700] = (255, 0, 0)  # a saturated blue button: gray about 29, its blue channel 255
+        self.assertLess(int(cv2.cvtColor(button, cv2.COLOR_BGR2GRAY).max()), 64)
+        self.assertFalse(teleport.dark_frame(button))
 
     def test_a_mean_of_30_is_not_dark(self):
         self.assertTrue(teleport.dark_frame(self.fade(base=29, top=30)))
