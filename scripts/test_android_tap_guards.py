@@ -36,11 +36,10 @@ class LayerGuardTests(unittest.TestCase):
 
     def test_a_callers_guard_answering_only_on_the_confirming_frame_refuses(self):
         """The same check with the caller's ``guard`` (realm's commit, dig's choice, crown's rows pass one)."""
-        answers = iter([None, "确认"])
         frames = [Scripted(arrow=True), Scripted(arrow=True)]
         rt = StopRt(frames)
         with self.assertRaises(pages.GuardRefusal) as caught:
-            pages.tap_on_layer(rt, "任何画面", lambda s, r: True, POINT, guard=lambda s, r: next(answers))
+            pages.tap_on_layer(rt, "任何画面", lambda s, r: True, POINT, guard=lambda s, r: "确认" if rt.served[-1] is frames[1] else None)
         self.assertIs(caught.exception.frame, frames[1])
         self.assertEqual(caught.exception.row, "确认")
         self.assertEqual(rt.clicks, [])
@@ -107,6 +106,33 @@ class LastValidityTests(unittest.TestCase):
             pages.tap_on_layer(rt, "任何画面", lambda s, r: True, POINT)
         self.assertEqual(rt.clicks, [])
         self.assertGreaterEqual(len(rt.served), 2)
+
+    def test_each_frame_alone_voided_before_the_click_sends_nothing_on_that_pair(self):
+        """Each operand of the last check on its own (review r1, 3): the deciding frame A or the confirming frame B
+        voided after the checks it passed earlier (tap_on_page asks about B once after reading it, tap_on_layer
+        never before the last check); the other stays valid. No Click goes out on the pair A, B; a later attempt
+        decides afresh on later frames (the last frame repeats) and may tap there."""
+        cases = (("page", lambda rt: pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False), (1, 1)),
+                 ("layer", lambda rt: pages.tap_on_layer(rt, "任何画面", lambda s, r: True, POINT), (1, 0)))
+        for path, tap, allowed in cases:
+            for voided in (0, 1):
+                with self.subTest(path=path, voided=("deciding", "confirming")[voided]):
+                    frames = [Scripted(arrow=True), Scripted(arrow=True), Scripted(arrow=True)]
+                    rt, asked, sent_after = StopRt(frames), [], []
+
+                    def valid(frame, target=frames[voided], limit=allowed[voided]):
+                        asked.append(frame)
+                        return frame is not target or sum(seen is frame for seen in asked) - 1 < limit
+
+                    def action(name, target, source_frame, **_fields):
+                        sent_after.append(len(rt.served))
+                        return StopRt.action(rt, name, target, source_frame)
+                    rt._frame_still_valid, rt.action = valid, action
+                    try:
+                        tap(rt)
+                    except pages.PageMismatch:
+                        pass
+                    self.assertTrue(all(count > 2 for count in sent_after), sent_after)
 
     def test_valid_frames_are_tapped(self):
         """Control: the same frames, all valid, are tapped once each way."""
