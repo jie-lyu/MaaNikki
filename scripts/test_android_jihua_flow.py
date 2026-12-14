@@ -300,7 +300,7 @@ class Slot(unittest.TestCase):
                 mock.patch.object(jihua, "open_station", lambda rt, box: object()), \
                 mock.patch.object(jihua, "choose_product", lambda rt: True), \
                 mock.patch.object(jihua, "choose_material", lambda rt: ("纽扣松果", 193, good, "f", CELL)), \
-                mock.patch.object(jihua, "confirm_box", lambda rt, name: True), \
+                mock.patch.object(jihua, "confirm_box", lambda rt, name, binding: True), \
                 mock.patch.object(jihua, "slot_read", lambda rt: ((staged, (168, 350)), "slot")), \
                 mock.patch.object(jihua, "dev_stop", lambda: stop), \
                 mock.patch.object(jihua, "commit", lambda *a: self.committed.append(a[3:7]) or True), \
@@ -342,6 +342,47 @@ class Slot(unittest.TestCase):
                     self.assertRaises(jihua.NotDone):
                 jihua.inside(rt, SimpleNamespace(mark=None), Binding(), (164, 350))
         self.assertEqual(len(closed), 3)
+
+
+class BoxBinding(unittest.TestCase):
+    """Risk 728 (lead 128, review claim 29): inside() checks the account told at the start before the box's 「确认」;
+    a focus change voids the first deciding frame and the binding with it, and tap_on_layer decides again on the next
+    frames. The box's accept wants the binding still held on each tap frame: nothing sent."""
+
+    def go(self, focus_change):
+        box = frame("unknown", [("选择材料", [582, 173, 111, 34], [])])
+        device, binding = Device([box]), SimpleNamespace(held=True)
+        binding.valid = lambda _rt: binding.held
+        clicks, asked = [], []
+
+        def still_valid(f):  # the first frame asked about is voided by the focus change, the binding too
+            asked.append(f)
+            if focus_change and len(asked) == 1:
+                binding.held = False
+                return False
+            return True
+        device._frame_still_valid = still_valid
+        device.action = lambda name, **fields: clicks.append(list(fields["target"])) or True
+        good = jihua.Box("纽扣松果", 1, 100, 10, True)
+        with Run(device), mock.patch.object(jihua, "find_prompt", lambda rt: [790, 330, 183, 29]), \
+                mock.patch.object(jihua, "open_station", lambda rt, box: object()), \
+                mock.patch.object(jihua, "choose_product", lambda rt: True), \
+                mock.patch.object(jihua, "choose_material", lambda rt: ("纽扣松果", 193, good, "f", CELL)), \
+                mock.patch.object(jihua, "box_numbers_fit", lambda box, name: True), \
+                mock.patch.object(jihua, "energy_icon", lambda image: True), \
+                mock.patch.object(pages, "_forbidden_near", lambda recognize, box: None), \
+                mock.patch.object(pages, "decision_deadline", lambda f, s: 1e18), \
+                mock.patch.object(jihua, "slot_read", lambda rt: None), \
+                mock.patch.object(realm, "near_reset", lambda m: False):
+            try:
+                jihua.inside(device, SimpleNamespace(mark=None), binding, (164, 350))
+            except pages.PageMismatch:
+                pass
+        return clicks
+
+    def test_a_focus_change_before_the_box_confirm_sends_nothing(self):
+        self.assertEqual(self.go(True), [])
+        self.assertEqual(self.go(False), [[777, 526]])  # control: no focus change, the box's 确认 tapped once
 
 
 # The filled slot of 2026-12-11 18:06 (after the box's 确认 with 纽扣松果), as numbers.

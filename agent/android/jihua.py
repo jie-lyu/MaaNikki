@@ -635,11 +635,11 @@ def close_box(rt) -> bool:
                       lambda s, f, r: s is None or s.kind == "unknown") is not None
 
 
-def confirm_box(rt, name) -> bool:
+def confirm_box(rt, name, binding) -> bool:
     """The box's 「确认」 (the material into the slot, nothing spent yet): both tap frames read the box fitting
-    (box_numbers_fit by their rows, the energy icon by their pixels)."""
+    (box_numbers_fit by their rows, the energy icon by their pixels), the account told still held (risk 728)."""
     return pages.tap_on_layer(rt, f"「选择材料」框里放入{name}的「确认」",
-                              lambda s, r: box_numbers_fit(read_box(_rows_of(r), None), name),
+                              lambda s, r: binding.valid(rt) and box_numbers_fit(read_box(_rows_of(r), None), name),
                               centre((740, 505, 74, 43)), verify=energy_icon)
 
 
@@ -878,7 +878,7 @@ def inside(rt, record, binding, before):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，停在激化台上（「选择材料」框开着）", [frame])
     rt.log(f"{NAME}：产物「{PRODUCT}」，材料{name}（拥有 {count}），「选择材料」框：数量 {read.count}、预计获得 {read.gain}、"
            f"需消耗 {read.cost} 活跃能量；点框里的「确认」放进去。")
-    if not confirm_box(rt, name) or rt.stopped:
+    if not confirm_box(rt, name, binding) or rt.stopped:
         return None
     slot = slot_read(rt)
     if slot is None or rt.stopped:

@@ -419,12 +419,12 @@ def like_override(card):
     return {"roi": list(at_card(LIKE_ROI, card))} if card else None
 
 
-def like_accept(expected):
+def like_accept(expected, bound=lambda: True):  # bound(): the account told still held (risk 728)
     """tap_on_page's accept for the thumb: the frame's view is ``expected`` (not liked; the top row read as by
     row_refusal, so the same card decides) and the like node's box, in that card's slot, lies on the judged glyph."""
     def accept(frame, recognize):
         view = page_view(actions.read_screen(recognize), frame, recognize)
-        if view != expected or view.thumb != UNLIKED:
+        if view != expected or view.thumb != UNLIKED or not bound():
             return False
         box, _why = thumb_unliked(frame, expected.card)
         override = like_override(expected.card)
@@ -617,8 +617,8 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
     sent, now = False, None
     try:
         try:
-            if not pages.tap_on_page(rt, TITLE, LIKE, override=like_override(before.card), accept=like_accept(before),
-                                     retry=False, exact=True, delay=1.0):
+            if not pages.tap_on_page(rt, TITLE, LIKE, override=like_override(before.card), retry=False, exact=True,
+                                     accept=like_accept(before, lambda: binding.valid(rt)), delay=1.0):
                 return None
             sent = True
         finally:
