@@ -20,13 +20,14 @@ of these hold, and refused as before otherwise (the failure is lost, never a gue
      reading within AGREE_U of it, captured earlier (two looks agree; the first need not be settled; one look fed
      twice is not two);
   7. it passes I1 (the tracker's ``consistent``);
-  8. no standing candidate was believed since the last real fix (a locator-trusted reading, a tick's or a standing
-     look's, or an anchor; a reading believed in a declared zone is not one): no two without a real fix between, the
-     radius of clause 5 is always measured from a real fix (``owed``, cleared by the tracker).
+  8. the last believed fix is a real one (a locator-trusted reading, a tick's or a standing look's, or an anchor; a
+     reading believed in a declared zone is not one, nor is a standing candidate): no two without a real fix between,
+     the radius of clause 5 is always measured from a real fix (``owed``: set here, and by the tracker on a zoned
+     fix; cleared by the tracker on a real one).
 
 Such a fix tells the position across the ridge; along it, it is only as good as the dead-reckoned estimate it was
 resolved against (the walker resolves a ridge by that prediction), and the reading may lie up to the gate from that
-estimate on the far side. So the tracker keeps SETTLED_ALONG_U (ESTIMATE_ERROR_U + GATE_U) on that fix alone: its
+estimate on the far side. So the tracker keeps SETTLED_ALONG_U (ESTIMATE_ERROR_U + GATE_U) on each such fix: its
 radius is FIX_NOISE_U + SETTLED_ALONG_U + the reach since it (never TRUSTED by its age alone: COASTING until a real
 fix, so a push from it starts blind, steer_tracked), and I1's pair allowance for it is widened by the same amount.
 

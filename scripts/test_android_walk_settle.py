@@ -239,6 +239,27 @@ class ReviewCases(unittest.TestCase):
         ridge(tracker, 4.4, (7.5, 0.0))
         self.assertEqual(ridge(tracker, 5.25, (7.5, 0.0)), "refused")
 
+    def test_never_measured_from_a_zoned_fix(self):  # review round 2: clause 5's radius from the real fix
+        tracker = Tracker()
+        tracker.anchor(0.0, (0.0, 0.0))
+        tracker.candidate_zone([(11.0, 0.0), (12.0, 0.0)])
+        tracker.push(0.5, wt.RUN, 90.0)
+        self.assertEqual(tracker.observe(Observation(3.5, (12.0, 0.0), False, 0.9, None)), "accepted")
+        tracker.lifted(4.0)
+        self.assertEqual([ridge(tracker, t, (13.0, 0.0)) for t in (4.2, 5.0)], ["refused", "refused"])
+
+    def test_each_settled_fix_keeps_its_allowance(self):  # review round 2: two settlements, both kept
+        tracker, _, second = east()
+        self.assertEqual(second, "settled")
+        tracker.push(3.6, wt.WALK, 270.0, 270.0, 2.0)
+        self.assertEqual(tracker.observe(Observation(3.7, (2.2, 0.0), True, 0.9, None)), "accepted")
+        tracker.lifted(4.3)
+        self.assertEqual([ridge(tracker, t, (2.3, 0.0)) for t in (4.5, 5.35)], ["refused", "settled"])
+        verdicts = [tracker.observe(Observation(t, (x, 0.0), True, 0.9, None)) for t, x in ((5.45, 2.2),
+                                                                                             (5.55, 2.19),
+                                                                                             (5.65, 2.18))]
+        self.assertEqual(verdicts, ["accepted"] * 3)
+
     def test_one_look_fed_twice_is_not_two(self):  # clause 6
         tracker, lift = stepped()
         self.assertEqual([ridge(tracker, lift + LOOK2[0], LOOK2[1]) for _ in range(2)], ["refused", "refused"])
@@ -283,10 +304,17 @@ SETTLE_MUTATIONS = {  # planted faults in walk_settle: each must fail a named te
     "no I1": (Mutation("StandingLooks.vouch", "consistent", None), [("ReviewCases", "test_i1_alone_refuses")]),
 }
 TRACK_MUTATIONS = {  # planted faults in walk_track
-    "a zoned fix is real": (Mutation("Tracker.observe", "self._standing.owed and zoned", "False"), [
+    "a zoned fix is real": (Mutation("Tracker.observe", "self._standing.owed = zoned",
+                                                "self._standing.owed = self._standing.owed and zoned"), [
+        ("ReviewCases", "test_never_measured_from_a_zoned_fix")]),
+    "a zoned fix clears clause 8": (Mutation("Tracker.observe", "self._standing.owed = zoned",
+                                             "self._standing.owed = False"), [
         ("ReviewCases", "test_a_zoned_reading_is_no_real_fix")]),
-    "allowance by place": (Mutation("Tracker._slack", "fix == self._loose",
-                                    "self._loose is not None and fix[1:] == self._loose[1:]"), [
+    "one settled fix remembered": (Mutation("Tracker._slack", "fix in self._loose",
+                                            "fix in sorted(self._loose)[-1:]"), [
+        ("ReviewCases", "test_each_settled_fix_keeps_its_allowance")]),
+    "allowance by place": (Mutation("Tracker._slack", "fix in self._loose",
+                                    "fix[1:] in {f[1:] for f in self._loose}"), [
         ("ReviewCases", "test_the_allowance_belongs_to_that_fix_not_its_place")]),
     "not one per lift": (Mutation("Tracker._candidate", "lift[0] > last[0]", None), [
         ("AfterAcceptance", "test_one_per_lift_standing")]),
@@ -294,10 +322,10 @@ TRACK_MUTATIONS = {  # planted faults in walk_track
         "Tracker._candidate", "self._radius(_settle_at(lift)) if settled else math.inf",
         "est.radius_u if settled else math.inf"), [
         ("Clauses", "test_the_radius_bound_is_taken_at_the_settling_not_at_the_look")]),
-    "trusted by its age": (Mutation("Tracker.estimate", "self._fixes[-1] != self._loose", None), [
+    "trusted by its age": (Mutation("Tracker.estimate", "self._fixes[-1] not in self._loose", None), [
         ("AfterAcceptance", "test_never_trusted_by_its_age_and_the_along_ridge_allowance_in_i1")]),
     "no along-ridge allowance": (Mutation(
-        "Tracker._slack", "SETTLED_ALONG_U if fix == self._loose else 0.0", "0.0"), [("DeviceCase", "test_the_second_look_at_19_is_settled_the_first_refused")]),
+        "Tracker._slack", "SETTLED_ALONG_U if fix in self._loose else 0.0", "0.0"), [("DeviceCase", "test_the_second_look_at_19_is_settled_the_first_refused")]),
     "no settled clause": (Mutation("Tracker._candidate", "_settled(self._push, lift, t)", "True"), [
         ("Clauses", "test_never_in_the_run_on_or_while_a_push_is_held")]),
 }
