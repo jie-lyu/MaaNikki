@@ -14,7 +14,7 @@ RATE_MAX_DEG_S, the lead to LEAD_MAX_DEG. No usable rate (the first ticks, a gap
 The step filter (1017). A reading whose step from the last used one implies more than STEP_MAX_DEG_S is rejected:
 not used for the rate, and the knob is set from the last used yaw (plus the lead) instead; the next reading that
 agrees with the rejected one (a step within the bound from it) is a real jump (a camera snap): the history starts
-again from the two and steering follows it, one tick late. More than YAW_REJECTED_MAX rejected readings in a row:
+again from the two and steering follows it, one tick late (checked before the last used reading's allowance). More than YAW_REJECTED_MAX rejected readings in a row:
 the push ends (steer_tracked: reason "yaw"; the walker goes on with a standing look) -- the knob is never set from a
 stale yaw for longer. The first reading of a push has nothing to be checked against and is used as is (a bad one is
 found by the next two). Only the angle the knob is set to changes: nothing is sent, timed or shaped differently.
@@ -57,17 +57,18 @@ class YawLead:
         if not self.history:
             self.history.append((t, float(yaw)))
             return "used"
+        if self.held is not None:  # first: a reading agreeing with the rejected one confirms the jump, even when the
+            # last used reading's (longer) allowance would also take it (review: 0, 0, 0, 15, 15 is a jump to 15)
+            again = self.held[1] + _diff(yaw, self.held[1])
+            if abs(again - self.held[1]) <= STEP_MAX_DEG_S * max(t - self.held[0], 0.0):
+                self.history, self.held, self.rejected = [self.held, (t, again)], None, 0
+                return "jump"
         last_t, last = self.history[-1]
         unwrapped = last + _diff(yaw, last)
         if abs(unwrapped - last) <= STEP_MAX_DEG_S * max(t - last_t, 0.0):
             self.history.append((t, unwrapped))
             self.held, self.rejected = None, 0
             return "used"
-        if self.held is not None:
-            again = self.held[1] + _diff(yaw, self.held[1])
-            if abs(again - self.held[1]) <= STEP_MAX_DEG_S * max(t - self.held[0], 0.0):
-                self.history, self.held, self.rejected = [self.held, (t, again)], None, 0
-                return "jump"
         self.held, self.rejected = (t, unwrapped), self.rejected + 1
         return "rejected"
 

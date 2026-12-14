@@ -215,6 +215,14 @@ def _settle_at(lift) -> float:
 _LOOKS = ("candidates", "candidates_refused", "unread", "invalid", "settled")  # readings that leave walk_settle's key
 
 
+def _after_lift(t: float, last_t: float, lifted: float, kind: str) -> float:
+    """How far past ``last_t`` the velocity carries at ``t`` after a lift at ``lifted``: the held part up to the lift (at
+    most PREDICT_MAX_S) and the run-on after it -- from the lift, or from ``last_t`` when that lies in the run-on (a
+    candidate taken then already holds the run-on up to it; review of risk 1024)."""
+    held = min(max(0.0, lifted - last_t), PREDICT_MAX_S)
+    return held + max(0.0, min(t, lifted + RUNON_CARRY_S[kind]) - max(lifted, last_t))
+
+
 def _settled(push, lift, t) -> bool:
     """Nothing held and at or after the last lift + its run-on + FIX_LAG_S + MINIMAP_UPDATE_S (I3's settled repeat,
     risk 1014; walk_settle's standing candidate, risk 1016)."""
@@ -277,8 +285,8 @@ class Tracker:
             self._corridor = (last[1:], float(bearing), float(expect_u) + over, float(expect_u), t)
             self._corridor_fixed = False
         held = self._push
-        if held is None:
-            self._held_since = t
+        if held is None:  # a new push: a re-anchor's carried velocity (1024) is the last one's, not this one's
+            self._held_since, self._carried = t, None
         since = held[2] if held and held[0] == kind and held[1] == screen_angle else t
         self._push = (kind, screen_angle, since)
         self._set_speed(t, _SPEED[kind])
@@ -530,7 +538,7 @@ class Tracker:
         standing place slow it down; none since a settled repeat confirmed the place, I3), clamped to the largest speed
         bound; with a stretch's re-anchor the only fix, the re-anchor run's (walk_stretch.Stretch.run_velocity)."""
         if len(self._fixes) < 2 or self._confirmed is not None:
-            return self._carried if self._carried and len(self._fixes) == 1 and self._confirmed is None else (0.0, 0.0)
+            return self._carried if self._carried and self._confirmed is None else (0.0, 0.0)  # anchor() keeps one fix
         t1, x1, y1 = self._seen
         t0, x0, y0 = next((f for f in self._fixes if t1 - f[0] <= VELOCITY_WINDOW_S), self._fixes[-1])
         if t1 - t0 <= 1e-6:
@@ -559,7 +567,7 @@ class Tracker:
             ahead = min(max(0.0, t - last_t), PREDICT_MAX_S)
         elif self._lift is not None and self._lift[0] >= self._fixes[-1][0]:
             lifted, kind = self._lift  # the run-on: the velocity before the lift, carried RUNON_CARRY_S past it
-            ahead = min(max(0.0, lifted - last_t), PREDICT_MAX_S) + min(max(0.0, t - lifted), RUNON_CARRY_S[kind])
+            ahead = _after_lift(t, last_t, lifted, kind)
         else:
             ahead, vx, vy = 0.0, 0.0, 0.0
         return (x + vx * ahead, y + vy * ahead), (vx, vy)

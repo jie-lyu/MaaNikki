@@ -97,6 +97,17 @@ class StepFilter(unittest.TestCase):
         self.assertEqual(lead.steer_yaw(0.24), 101.0)
         self.assertEqual(lead.history, [(0.16, 100.0), (0.24, 101.0)])
 
+    def test_a_reading_agreeing_with_the_rejected_one_is_a_jump_first(self):  # review round 1: 0, 0, 0, 15, 15
+        lead = sl.YawLead(DB)
+        for i in range(3):
+            lead.read(0.1 * i, 0.0)
+        self.assertEqual(lead.read(0.3, 15.0), "rejected")
+        self.assertEqual(lead.read(0.4, 15.0), "jump")  # the last used one's 0.2 s allowance (24 deg) would take it
+        lead.read(0.5, 15.0)
+        lead.read(0.6, 15.0)
+        self.assertEqual(lead.rate(0.6), 0.0)  # a camera standing at 15, no lead from the step
+        self.assertEqual(lead.lead(0.6), 0.0)
+
     def test_unrelated_misreads_count_up(self):
         lead = sl.YawLead(DB)
         lead.read(0.0, 10.0)
@@ -121,14 +132,14 @@ class Readings(Sim):
     def fix(self, frame, hint):
         n = len(self.calls["fix"])
         self._call("fix")
-        _, _, x, y, _ = frame
-        return Fix(x, y, self.yaws[min(n, len(self.yaws) - 1)])
+        _, t, x, y, _ = frame
+        return Fix(x, y, self.yaws(t) if callable(self.yaws) else self.yaws[min(n, len(self.yaws) - 1)])
 
 
 def push(yaws, tracked=True, target=(-12.0, -3.0)):
     """One steered push from (0, 0) toward ``target`` (world bearing ~256 deg) with the readings ``yaws``."""
     sim = Readings(yaws, yaw=150.0, start=(0.0, 0.0), cam_rate=0.0)
-    angle = steer.screen_angle(steer.bearing(*target), yaws[0])
+    angle = steer.screen_angle(steer.bearing(*target), yaws(sim.t) if callable(yaws) else yaws[0])
     if not tracked:
         return steer.steer_push(sim, (0.0, 0.0), target, 1.0, angle, steer.Params(max_s=2.0))
     position = TrackedPosition(())
@@ -156,6 +167,18 @@ class Device(unittest.TestCase):
         self.assertGreater(abs(steer.signed_diff(bad["stick"], out.ticks[BAD - 1]["stick"])), 20.0)
         self.assertNotIn("yaw_step", bad)
         self.assertFalse(any("lead" in t for t in out.ticks))
+
+    def test_a_turning_camera_is_led_in_the_push(self):  # review round 1: the lead reaches the knob
+        target = (-12.0, -3.0)
+        turning = lambda t: (150.0 + 13.0 * (t - 100.0)) % 360  # noqa: E731 (13 deg/s, the stretch's)
+        out = push(turning, target=target)
+        led = [t for t in out.ticks if t.get("lead") and t.get("track") == "trusted" and "remaining" in t]
+        self.assertGreater(len(led), 3)
+        self.assertGreater(max(t["lead"] for t in led), 5.0)
+        for t in led:
+            aim = steer.bearing(target[0] - t["estimate"][0], target[1] - t["estimate"][1])
+            self.assertLess(abs(steer.signed_diff(t["want"], steer.screen_angle(aim, t["yaw"] + t["lead"]))), 0.3)
+        self.assertFalse(any("lead" in t for t in push(turning, tracked=False, target=target).ticks))
 
     def test_a_real_jump_is_steered_on_one_tick_late(self):
         out = push((150.0,) * 10 + (210.0,) * 20)
@@ -186,13 +209,15 @@ MUTATIONS = {  # (module, mutation, tests that must fail an assertion)
         ("Device", "test_three_unrelated_misreads_in_a_row_end_the_push")]),
     "steer_push ignores the judge's yaw": ("steer", Mutation(
         "steer_push", "judge.heading(requested, fix.heading, tick)", "fix.heading"), [
-        ("Device", "test_the_recorded_misread_no_longer_turns_the_stick")]),
+        ("Device", "test_the_recorded_misread_no_longer_turns_the_stick"),
+        ("Device", "test_a_turning_camera_is_led_in_the_push")]),
     "no step filter": ("steer_lead", Mutation(
         "YawLead.read", "abs(unwrapped - last) <= STEP_MAX_DEG_S * max(t - last_t, 0.0)", "True"), [
         ("StepFilter", "test_a_misread_is_not_used_and_the_knob_keeps_the_last_good_yaw"),
         ("StepFilter", "test_the_bound_separates_the_device_steps")]),
     "a jump never confirmed": ("steer_lead", Mutation("YawLead.read", "self.held is not None", "False"), [
-        ("StepFilter", "test_a_real_jump_is_followed_from_the_reading_that_confirms_it")]),
+        ("StepFilter", "test_a_real_jump_is_followed_from_the_reading_that_confirms_it"),
+        ("StepFilter", "test_a_reading_agreeing_with_the_rejected_one_is_a_jump_first")]),
     "the lead's sign lost": ("steer_lead", Mutation("YawLead.lead", "rate * ahead", "abs(rate) * ahead"), [
         ("Lead", "test_the_other_direction_leads_the_other_way")]),
     "the rate not capped": ("steer_lead", Mutation(

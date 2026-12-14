@@ -90,15 +90,33 @@ class Bookkeeping(unittest.TestCase):
         tracker.anchor(7.0, LOOK[1])
         self.assertEqual(tracker.velocity(), (0.0, 0.0))
 
-    def test_a_second_believed_fix_supersedes_it(self):
+    def test_a_second_believed_fix_supersedes_it(self):  # no push between: only the fix replaces it
         tracker, _ = replay()
-        tracker.push(6.6, wt.RUN)
         anchor = tracker._fixes[0]  # the re-anchor
-        here = (anchor[1] + 1.0, anchor[2])  # 1 u east, 0.6 s later: trusted, believed
+        here = (anchor[1] + 1.0, anchor[2])  # 1 u east, 0.6 s later (standing): trusted, believed
         self.assertEqual(tracker.observe(wt.Observation(anchor[0] + 0.6, here, True)), "accepted")
         vx, vy = tracker.velocity()
         self.assertAlmostEqual(vx, 1.0 / 0.6, places=6)
         self.assertAlmostEqual(vy, 0.0, places=6)
+
+    def test_a_new_push_drops_it(self):  # review round 1: never the last crossing's velocity in the next push
+        tracker, _ = replay()
+        self.assertNotEqual(tracker.velocity(), (0.0, 0.0))
+        tracker.push(7.0, wt.RUN, 90.0)
+        self.assertEqual(tracker.velocity(), (0.0, 0.0))
+        tracker.push(7.2, wt.RUN, 95.0)  # the held push turning: still none
+        self.assertEqual(tracker.velocity(), (0.0, 0.0))
+
+    def test_a_candidate_in_the_run_on_holds_the_run_on_up_to_it(self):  # review round 1: counted once
+        tracker, _ = replay()
+        taken = LIFT + 0.1
+        here = tracker.estimate(taken).position
+        self.assertEqual(tracker.observe(wt.Observation(taken, here, False)), "candidate")
+        vx, vy = tracker.velocity()
+        later = LIFT + 0.5  # past the run-on's end (RUNON_CARRY_S run 0.29 s)
+        rest = wt.RUNON_CARRY_S[wt.RUN] - 0.1
+        expected = (here[0] + vx * rest, here[1] + vy * rest)
+        self.assertLess(math.dist(tracker.estimate(later).position, expected), 1e-6)
 
     def test_no_carried_velocity_without_a_stretch(self):
         tracker = wt.Tracker()
@@ -137,6 +155,12 @@ MUTATIONS = {  # (module, mutation, tests that must fail an assertion)
     "an anchor keeps it": ("walk_track", Mutation(
         "Tracker.anchor", "(_TRACKING, '', None, {}, None)", "(_TRACKING, '', None, {}, self._carried)"), [
         ("Bookkeeping", "test_a_walkers_anchor_drops_the_carried_velocity")]),
+    "kept into a new push": ("walk_track", Mutation(
+        "Tracker.push", "(self._held_since, self._carried) = (t, None)", "self._held_since = t"), [
+        ("Bookkeeping", "test_a_new_push_drops_it")]),
+    "the run-on counted from the lift again": ("walk_track", Mutation(
+        "_after_lift", "max(lifted, last_t)", "lifted"), [
+        ("Bookkeeping", "test_a_candidate_in_the_run_on_holds_the_run_on_up_to_it")]),
     "kept past a second fix": ("walk_track", Mutation(
         "Tracker.velocity", "len(self._fixes) < 2 or self._confirmed is not None",
         "len(self._fixes) < 2 or self._confirmed is not None or self._carried"), [

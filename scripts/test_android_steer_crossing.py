@@ -229,7 +229,7 @@ class Armed(unittest.TestCase):
     def run_ticks(self, ticks, crossing=CROSSING, at=STOP, far_at=None):
         pos = position(at=at, t=10.0, crossings=(crossing,))
         pos.hold_for(at, goal(crossing[3]), steer.PUSH_MAX_S)
-        judge = steer_tracked.judge_for(pos)(at, crossing[3], 10.0, None)
+        judge = steer_tracked.judge_for(pos)(at, crossing[3], 10.0, steer.Params())
         rows = []
         for now in ticks:
             y = at[1] - 6.8 * math.floor((now - 10.0) / 0.2 + 1e-9) * 0.2  # the last minimap update's position
@@ -273,12 +273,12 @@ class Armed(unittest.TestCase):
         pos.released(10.5)  # a lift before any push took the grant (the push never went out)
         judges = steer_tracked.judge_for(pos)
         self.assertEqual(judges.bound(STOP, GOAL, 1.0), 1.0)
-        self.assertIsNone(judges(STOP, GOAL, 10.5, None).crossing)
+        self.assertIsNone(judges(STOP, GOAL, 10.5, steer.Params()).crossing)
 
     def test_a_judge_kept_past_its_lift_never_enters(self):  # review round 1
         pos = position(t=10.0)
         pos.hold_for(STOP, goal(GOAL), 1.0)
-        judge = steer_tracked.judge_for(pos)(STOP, GOAL, 10.0, None)
+        judge = steer_tracked.judge_for(pos)(STOP, GOAL, 10.0, steer.Params())
         self.assertIsNotNone(judge.crossing)
         pos.released(10.3)
         for k in range(1, 16):  # a later push (say) through the same judge: trusted readings coming onto the line

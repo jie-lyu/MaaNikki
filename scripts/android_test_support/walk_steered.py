@@ -93,8 +93,12 @@ class TickSim(Sim):
         frame = super().grab()
         if frame is None or not self.yaw_lag:
             return frame
-        then = self.t - self.yaw_lag
-        return frame[:4] + (next((y for t, y in reversed(self.yaws) if t <= then), self.yaws[0][1]),)
+        then = self.t - self.yaw_lag  # the camera then, interpolated between the logged steps (review: a 0.2 s check)
+        after = next((i for i, (t, _) in enumerate(self.yaws) if t > then), None)
+        if after is None or after == 0:
+            return frame[:4] + (self.yaws[-1 if after is None else 0][1],)
+        (t0, y0), (t1, y1) = self.yaws[after - 1], self.yaws[after]
+        return frame[:4] + ((y0 + steer.signed_diff(y1, y0) * (then - t0) / (t1 - t0)) % 360,)
 
     def fix(self, frame, hint):
         self._call("fix")

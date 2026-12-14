@@ -100,7 +100,7 @@ class _Judges:
     def __call__(self, start, target, t0, params):
         crossing = self.position.take(start, target)
         onward = None if crossing is not None or self.passes is None else self.passes  # a crossing never passes on
-        return TrackedJudge(self.position, start, crossing, t0, onward, target)
+        return TrackedJudge(self.position, start, crossing, t0, onward, target, params.dead_band_deg)
 
     def bound(self, start, target, ordinary):
         """The bound hold_for granted to the push from ``start`` toward ``target``, else ``ordinary``."""
@@ -112,7 +112,7 @@ class _Judges:
 class TrackedJudge:
     """steer.FixJudge's interface on a TrackedPosition (module docstring)."""
 
-    def __init__(self, position, start, crossing, t0, passes=None, target=None):
+    def __init__(self, position, start, crossing, t0, passes=None, target=None, dead_band=DEAD_BAND_DEG):
         self.pos, self.crossing, self.t0 = position, crossing, t0
         self.passes = passes  # pass=on's Passes (risk 1015), None for a crossing's push
         self.onward = None if passes is None or target is None else passes.onward(target)  # the target's index
@@ -120,7 +120,7 @@ class TrackedJudge:
         self.named = self.crossed = self.entered = False
         self.why = ""  # why the armed stretch was not entered (the tick's record)
         self.hinted = (float(start[0]), float(start[1]))
-        self.yaws = YawLead(DEAD_BAND_DEG)  # this push's yaw readings: the lead (1025) and the step filter (1017)
+        self.yaws = YawLead(dead_band)  # this push's yaw readings: the lead (1025) and the step filter (1017)
 
     def hint(self):
         return self.hinted
