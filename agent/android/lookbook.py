@@ -629,7 +629,7 @@ def like(rt, root, binding, sent_inputs) -> bool | None:
                 claim_records.take_back_if_unsent(
                     start, now, lambda: (record.put_back(KEY, previous), restore_card(root, binding, backup)))
     except STEP_ERRORS as error:  # risk 709: a refused like, proven unsent and its record taken back
-        if not sent and claim_records.not_recorded(start, now, record, KEY):
+        if not sent and binding.valid(rt) and claim_records.not_recorded(start, now, record, KEY):  # 728: void: final
             raise claim_records.StepNotDone(error) from error
         raise
     try:

@@ -880,7 +880,8 @@ class LikeBindingTests(unittest.TestCase):
     def test_a_focus_change_before_the_like_tap_voids_the_account_and_sends_nothing(self):
         """Risk 728 (lead 128, review claim 29): the account told at the start is checked before the record; a focus
         change after it voids the binding, and tap_on_page then decides again on new frames. The thumb's accept wants
-        the binding still held on each tap frame: nothing sent, the record taken back."""
+        the binding still held on each tap frame: nothing sent, the record taken back, and the stop final (review r1,
+        2: no StepNotDone, so the wish task does not walk on with the account void)."""
         binding, hit = Binding(), SimpleNamespace(hit=True, box=[464, 135, 32, 30])
 
         def tap_on_page(rt, title, node, **kwargs):  # the new round after the focus change, on a frame that fits
@@ -888,14 +889,14 @@ class LikeBindingTests(unittest.TestCase):
             with patch.object(lookbook, "page_view", return_value=BEFORE), \
                     patch.object(lookbook, "thumb_unliked", return_value=([463, 134, 32, 30], None)), \
                     patch.object(actions, "read_screen", return_value=PAGE):
-                if not kwargs["accept"](F0, lambda *_args: hit):
-                    raise pages.FrameMismatch("x", PAGE, F0, None)
                 binding.valid_ = True
                 self.assertTrue(kwargs["accept"](F0, lambda *_args: hit))  # control: the same frame, the account held
                 binding.valid_ = False
+                if not kwargs["accept"](F0, lambda *_args: hit):
+                    raise pages.FrameMismatch("x", PAGE, F0, None)
             self.sent += 1
             return True
-        with self.assertRaises(claim_records.StepNotDone):
+        with self.assertRaises(pages.FrameMismatch):
             self.like(self.rt(), tap=tap_on_page, binding=binding)
         self.assertEqual(self.sent, 0)
         self.assertEqual(self.record(), {})

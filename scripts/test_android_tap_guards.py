@@ -151,7 +151,7 @@ class DuplicateUncheckedTests(unittest.TestCase):
         frame = Scripted(arrow=True, errors={actions.DUPLICATE_LOGIN})
         with self.assertRaises(pages.GuardRefusal) as caught:
             pages.screen_now(StopRt([frame]))
-        self.assertNotIsInstance(caught.exception, pages.DuplicateLogin)  # not seen: the stop message is not claimed
+        self.assertIsInstance(caught.exception, pages.DuplicateLogin)  # stopped as the dialog is, its own message
         self.assertIs(caught.exception.frame, frame)
         self.assertEqual(str(caught.exception), actions.DUPLICATE_UNCHECKED_STOP)
         screen, shown, _recognize = pages.screen_now(StopRt([Scripted(arrow=True)]))  # control: the check ran
@@ -172,6 +172,43 @@ class DuplicateUncheckedTests(unittest.TestCase):
         rt = StopRt([Scripted()])
         self.assertTrue(pages.tap_on_layer(rt, "任何画面", lambda s, r: s.kind == "unknown", POINT))
         self.assertEqual(rt.clicks, [("Click", POINT)])
+
+    def test_the_sign_in_look_stops_on_it_with_its_own_message(self):
+        """signin.take's first look: the task stops with that frame and the unchecked message (review r1, 4: it was
+        a refusal the first look let the task start past)."""
+        from android import signin
+        frame = Scripted(errors={actions.DUPLICATE_LOGIN})
+        rt = StopRt([frame])
+        self.assertFalse(signin.take(rt))
+        self.assertEqual(rt.logs, [f"{actions.DUPLICATE_UNCHECKED_STOP}，本项未完成。"])
+        self.assertIs(rt.diagnostic.call_args.kwargs["image"], frame)
+        self.assertEqual(rt.clicks, [])
+
+    def test_an_optional_step_stopped_by_it_is_final_with_no_way_back(self):
+        """daily.optional_step (review r1, 3): a step that stopped before its tap on the 「重复登录提醒」 or on its check
+        not run is not walked back from (no back arrow, no next step); any other such stop still is."""
+        from unittest.mock import patch
+        from android import claim_records, daily
+        def refused(screen):
+            try:
+                pages.refuse_duplicate_login(screen, "f")
+            except pages.GuardRefusal as error:
+                return error
+        unchecked = refused(actions.Screen("unknown", reason=actions.DUPLICATE_UNCHECKED_STOP))
+        seen = refused(actions.Screen(actions.DUPLICATE_LOGIN_KIND))
+        for error, final in ((unchecked, True), (seen, True), (pages.GuardRefusal("x", "f"), False)):
+            with self.subTest(error=str(error)[:12]):
+                def step(error=error):
+                    raise claim_records.StepNotDone(error)
+                rt = StopRt([Scripted()])
+                with patch.object(daily, "step_back", return_value=True) as back:
+                    if final:
+                        with self.assertRaises(pages.GuardRefusal) as caught:
+                            daily.optional_step(rt, daily.XINGHAI, "点赞", step, [])
+                        self.assertIs(caught.exception, error)
+                    else:
+                        self.assertTrue(daily.optional_step(rt, daily.XINGHAI, "点赞", step, []))
+                self.assertEqual(back.called, not final)
 
 
 if __name__ == "__main__":

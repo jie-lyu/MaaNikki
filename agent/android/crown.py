@@ -480,15 +480,14 @@ def _close_reward(rt, told, what, back, bare=True):
     reward_popup) it is waited through, and no layer by LAYER_WAIT stops (AWARD_UNSEEN, risk 729). Else: Stop."""
     from android import mailbox, redeem
     try:
-        found = pages.wait_screen(rt, f"点了{what}之后等奖励层",
-                                  lambda s, f, r: mailbox.is_claim_layer(s, r) or (bare and back(s, r)),
-                                  lambda s, f, r: report_target(s, r) is not None or pages.fading(s, r) or back(s, r),
-                                  LAYER_WAIT)
+        found = pages.wait_screen(rt, f"点了{what}之后等奖励层", lambda s, f, r: mailbox.is_claim_layer(s, r) or (
+            bare and back(s, r)), lambda s, f, r: report_target(s, r) is not None or pages.fading(s, r) or (
+            not bare and back(s, r)), LAYER_WAIT)
     except pages.FrameMismatch as error:  # the list still there at the end of the wait: no layer seen
         raise realm.Stop(AWARD_UNSEEN, [error.frame]) if not bare and back(error.screen, error.recognize) else error
     if found is None or rt.stopped:
         return None
-    if not mailbox.is_claim_layer(found[0], found[2]):
+    if bare and not mailbox.is_claim_layer(found[0], found[2]):  # not bare: found is the layer (tap_on_layer rechecks)
         return found
 
     def accept(screen, recognize):

@@ -629,14 +629,22 @@ class QuietPageTests(unittest.TestCase):
         minutes before 04:00 at UTC+8 on the 1st) and is reached once the record is written (19:55: a stall before the
         tap frames). Each tap frame checks it again, as realm's commit does: nothing confirmed, the record taken
         back."""
-        game = ResonanceGame()
         before, stalled = (datetime.fromisoformat(f"2026-12-31T19:{m}:00+00:00") for m in ("49", "55"))
-        with patch.object(exchange, "now", side_effect=lambda: stalled if pending(game.root) else before):
-            ok, rt = play(game, spend=True)
-        self.assertFalse(ok)
-        self.assertIn("max", game.touches)  # the stepper is no spend: still tapped before the record
-        self.assertNotIn("confirm", game.touches)
-        self.assertEqual(rt.left, set())
+        for held in (0, 1):  # reached before the deciding frame, or between the deciding and the confirming frame
+            with self.subTest(held=held):
+                game, asked = ResonanceGame(), []
+
+                def clock(game=game, asked=asked, held=held):
+                    if not pending(game.root):
+                        return before
+                    asked.append(1)
+                    return before if len(asked) <= held else stalled
+                with patch.object(exchange, "now", side_effect=clock):
+                    ok, rt = play(game, spend=True)
+                self.assertFalse(ok)
+                self.assertIn("max", game.touches)  # the stepper is no spend: still tapped before the record
+                self.assertNotIn("confirm", game.touches)
+                self.assertEqual(rt.left, set())
 
     def test_no_max_mark_in_place_sends_nothing_on_the_dialog(self):
         game = ResonanceGame(max_mark=False)

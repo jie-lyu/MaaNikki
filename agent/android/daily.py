@@ -73,8 +73,7 @@ switch is the user's consent); a finished one read, or every wish read and none 
 (android.wish_scan.wanted, one report line either way).
 
 A claim sent and not yet seen to land survives a stop (PENDING_NAME per game account, claim_records): a circle found
-lit while its claim is pending is not tapped again (review p7-daily-r1, 1).
-"""
+lit while its claim is pending is not tapped again (review p7-daily-r1, 1)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -1260,6 +1259,8 @@ def optional_step(rt, mode, name, step, not_done, attempts=STEP_BACK_ATTEMPTS, a
     try:
         return step()
     except claim_records.StepNotDone as stopped:
+        if isinstance(stopped.error, pages.DuplicateLogin):  # the stop screen or its check not run: final (risk 726)
+            raise stopped.error from None
         error = stopped.error
         reason = str(error)
         frames = list(getattr(error, "frames", None) or [])
@@ -1272,8 +1273,7 @@ def optional_step(rt, mode, name, step, not_done, attempts=STEP_BACK_ATTEMPTS, a
         refused = []
         if not step_back(rt, lambda frame, why: refused.append((frame, why)), attempts, accept):
             if refused:
-                raise Stop(f"{name}在按下之前停下了（{reason}），之后没能安全地回到大世界：{refused[0][1]}，没有再点",
-                           [refused[0][0]]) from None
+                raise Stop(f"{name}在按下之前停下了（{reason}），之后没能安全地回到大世界：{refused[0][1]}，没有再点", [refused[0][0]]) from None
             return False
         not_done.append(f"{name}没有做完（{reason}）")
         rt.log(f"{NAMES[mode]}：{name}在按下之前停下了（{reason}），什么都没有按下，今天的记录没有写；"

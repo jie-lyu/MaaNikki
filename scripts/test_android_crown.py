@@ -311,7 +311,7 @@ class AwardLayerTests(unittest.TestCase):
     the kept record refuses the next run's claim (upstream's claim_awards requires the reward popup after each claim).
     The real awards, claim_row, _claim, _close_reward and CrownRecord; the taps and the frames scripted."""
 
-    def awards(self, root, layer, reads):
+    def awards(self, root, layer, reads, late=0):
         import itertools
         from unittest.mock import patch
         import numpy as np
@@ -321,6 +321,7 @@ class AwardLayerTests(unittest.TestCase):
                              _frame_still_valid=lambda f: True, pause=lambda s: True)
         told = account.Binding("0123456789abcdef", np.zeros((1, 1, 3), np.uint8))
         error = result = None
+        shown = itertools.count()  # frames shown since the start: the layer only from frame ``late`` on
         def tap(rt_, what, *_args, **_kwargs):
             taps.append(what)
             return True
@@ -332,7 +333,8 @@ class AwardLayerTests(unittest.TestCase):
                 patch.object(pages, "screen_now", return_value=(Screen("unknown"), "list", lambda *a: miss)), \
                 patch.object(crown, "list_in_place", return_value=True), \
                 patch.object(crown, "report_target", return_value=None), \
-                patch.object(mailbox, "is_claim_layer", side_effect=lambda s, r: layer and len(taps) == 1), \
+                patch.object(mailbox, "is_claim_layer", side_effect=lambda s, r: layer and len(taps) == 1
+                             and next(shown) >= late), \
                 patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
             try:
                 result = crown.awards(rt, told)
@@ -364,6 +366,19 @@ class AwardLayerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             taps, kept, error, result = self.awards(Path(tmp), True, [[("lit", (850, 245)), "ticked", "ticked"],
                                                                         ["ticked"] * 3])
+        self.assertIsNone(error)
+        self.assertEqual(result, 1)
+        self.assertEqual(taps, ["赛事嘉奖列表（领取一行）", "赛事嘉奖的领取按钮之后的「恭喜获得」奖励层"])
+        self.assertNotIn(crown.AWARD_KEY, kept)
+
+    def test_a_reward_layer_after_some_list_frames_is_waited_for_dismissed_once_and_its_record_cleared(self):
+        """Review r1, 1: the list still showing on the first frames after the claim, the layer then (within the wait).
+        Waited through; then the same as the layer at once: one dismissal, the list back, the record cleared, and
+        no second claim (the old code took the first list frame and read the rows again)."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            taps, kept, error, result = self.awards(Path(tmp), True, [[("lit", (850, 245)), "ticked", "ticked"],
+                                                                        ["ticked"] * 3], late=3)
         self.assertIsNone(error)
         self.assertEqual(result, 1)
         self.assertEqual(taps, ["赛事嘉奖列表（领取一行）", "赛事嘉奖的领取按钮之后的「恭喜获得」奖励层"])

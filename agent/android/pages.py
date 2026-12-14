@@ -69,19 +69,19 @@ class DuplicateLogin(GuardRefusal):
     emulator's session is disconnected). Raised wherever a task classifies a frame (screen_now, to_hud's first look,
     a shortcut's confirming frame read by actions.confirm_shortcut), it stops the task at once: nothing sent,
     nothing retried, no way back afterwards (a GuardRefusal, so every task's stop handler saves ``frame`` and reports
-    the fixed message). Its ✕ and its 确认 are never tapped."""
+    the fixed ``reason``; its check not run: DUPLICATE_UNCHECKED_STOP, risk 726). Its ✕ and 确认 are never tapped."""
 
-    def __init__(self, frame=None):
-        super().__init__(actions.DUPLICATE_LOGIN_STOP, frame)
+    def __init__(self, frame=None, reason=actions.DUPLICATE_LOGIN_STOP):
+        super().__init__(reason, frame)
 
 
 def refuse_duplicate_login(screen, frame) -> None:
-    """DuplicateLogin with ``frame`` when ``screen`` (read_screen on it) is the 「重复登录提醒」; GuardRefusal with it when
-    that check could not run, so no reader of a task ever takes such a frame (risk 726)."""
+    """DuplicateLogin with ``frame`` when ``screen`` (read_screen on it) is the 「重复登录提醒」, or when that check could
+    not run (its own message), so no reader of a task ever takes such a frame (risk 726)."""
     if screen is not None and screen.kind == actions.DUPLICATE_LOGIN_KIND:
         raise DuplicateLogin(frame)
     if screen is not None and screen.reason == actions.DUPLICATE_UNCHECKED_STOP:
-        raise GuardRefusal(screen.reason, frame)
+        raise DuplicateLogin(frame, screen.reason)
 
 
 GUARD_TAP = "要点的地方旁边有危险按钮，没有点，任务停止"

@@ -131,9 +131,9 @@ def take(rt) -> bool:
     try:
         screen, frame, recognize = pages.screen_now(rt)
     except pages.DuplicateLogin as error:  # a stop screen: the task stops on it, with that frame (Codex p8-unit7-r1, 2)
-        rt.diagnostic("android_start_duplicate_login", actions.DUPLICATE_LOGIN_STOP, image=error.frame)
+        rt.diagnostic("android_start_duplicate_login", str(error), image=error.frame)
         if not rt.stopped:
-            rt.log(f"{actions.DUPLICATE_LOGIN_STOP}，本项未完成。")
+            rt.log(f"{error}，本项未完成。")
         return False
     except pages.PageMismatch:  # another refusal on the first look: the task's own start judges and reports it
         return True
