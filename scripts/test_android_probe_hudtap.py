@@ -472,6 +472,40 @@ class GuardCommandTests(GuardedTapCase, unittest.TestCase):
         self.assertEqual(device.DEVICE_LOCK_PATH.as_posix(), "/tmp/maanikki-android.lock")
         self.assertFalse(hasattr(runner, "device_lock_path"))
 
+    def test_the_touch_marker_refuses_by_itself_while_the_device_reads_free(self):
+        # The marker of an unconfirmed lift refuses an input command without --clear-touch-marker whatever the device
+        # would read now (a free reading here): its own reason, nothing read through adb, no connection, it stays.
+        self.marker.write_text("{}", encoding="utf-8")
+        free = probe._android().target.touch_snapshot(FREE)
+        stderr = io.StringIO()
+        with mock.patch.object(probe, "connect", side_effect=probe.ProbeError("connected")) as connect, \
+                mock.patch.object(probe, "device_lock") as lock, \
+                mock.patch("probe_taps.adb_touch_reading", return_value=free) as reading, \
+                contextlib.redirect_stderr(stderr):
+            self.assertEqual(probe.main(["tap", "1", "2", "--purpose", "p"]), 2)
+        self.assertIn("an earlier probe tap's lift was never confirmed", stderr.getvalue())
+        reading.assert_not_called()
+        connect.assert_not_called()
+        lock.assert_not_called()
+        self.assertTrue(self.marker.exists())
+
+    def test_the_parser_refuses_a_guarded_command_without_a_purpose(self):
+        # --purpose is required by the parser for every guarded command: the command line is rejected (exit status 2,
+        # naming --purpose) before the marker check, the device lock or any connection.
+        for argv in (["hudtap", "shop", "--out", "d"], ["pagetap", "--title", "奇迹之旅", "--back", "--out", "d"],
+                     ["layertap", "--dig-confirm", "--out", "d"], ["bgcheck", "--out", "d.jsonl"]):
+            stderr = io.StringIO()
+            with self.subTest(argv[0]), mock.patch.object(probe, "connect") as connect, \
+                    mock.patch.object(probe, "device_lock") as lock, \
+                    mock.patch.object(probe, "check_touch_marker") as marker, contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as stop:
+                    probe.main(argv)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertIn("--purpose", stderr.getvalue())
+                connect.assert_not_called()
+                lock.assert_not_called()
+                marker.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

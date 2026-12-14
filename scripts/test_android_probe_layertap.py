@@ -634,6 +634,36 @@ class DigGuardTests(GuardedTapCase, unittest.TestCase):
             status = self.layertap([self.choice(word=f"{SECRET}充值"), self.choice()], ["--dig-confirm"], "near")
         self.assert_refused(status, "decide", "充值")
 
+    def test_dig_confirm_refuses_when_again_lies_within_the_clearance_of_the_tap_point(self):
+        """Unreachable with the real constants (the place check keeps 再次挖掘 farther): the clearance is patched."""
+        # The check is defence in depth, so the clearance is set around the standard frame's own distance to pin the
+        # check and its boundary on both sides: one px more than the distance refuses, the distance itself taps.
+        point = probe._android().touch_point(list(CHOICE_CONFIRM))
+        distance = probe._box_distance(point, CHOICE_AGAIN)  # 206 px on the standard frame
+        with mock.patch("probe_layers.CHOICE_AGAIN_CLEAR", distance + 1):
+            status = self.layertap([self.choice(), self.choice()], ["--dig-confirm"], "again near")
+        self.assert_refused(status, "decide")
+        self.assertIn("the again button lies within", self.record["outcome"])
+        with mock.patch("probe_layers.CHOICE_AGAIN_CLEAR", distance):
+            status = self.layertap([self.choice(), self.choice()], ["--dig-confirm"], "again at the clearance")
+        self.assertEqual(status, 0, self.stderr)
+        self.assertEqual(self.clicks(), [("click", *point, 0)])
+
+    def test_the_place_tolerance_alone_keeps_again_beyond_the_clearance(self):
+        # dig_choice's clearance check is redundant while this holds: over every confirm and again box the place
+        # check (CHOICE_PLACE_TOLERANCE per coordinate) lets through, the nearest 再次挖掘 lies at least
+        # CHOICE_AGAIN_CLEAR from the point to be tapped (146 px against 100 with the constants of 2026-12-14). Widen
+        # the tolerance or move a box until this fails and the clearance check becomes the only one.
+        tolerance, touch = probe.CHOICE_PLACE_TOLERANCE, probe._android().touch_point
+        def span(value): return range(value - tolerance, value + tolerance + 1)
+        cx, cy, cw, ch = probe.CHOICE_CONFIRM_BOX
+        ax, ay, aw, ah = probe.CHOICE_AGAIN_BOX
+        xs = {touch([x, 0, w, 1])[0] for x in span(cx) for w in span(cw)}
+        ys = {touch([0, y, 1, h])[1] for y in span(cy) for h in span(ch)}
+        dx = min(probe._box_distance([p, 0], [x, 0, w, 1]) for p in xs for x in span(ax) for w in span(aw))
+        dy = min(probe._box_distance([0, p], [0, y, 1, h]) for p in ys for y in span(ay) for h in span(ah))
+        self.assertGreaterEqual((dx * dx + dy * dy) ** 0.5, probe.CHOICE_AGAIN_CLEAR)
+
 
 if __name__ == "__main__":
     unittest.main()
