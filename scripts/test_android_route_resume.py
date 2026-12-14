@@ -659,7 +659,7 @@ class StoodTests(unittest.TestCase):
                 self.assertAlmostEqual(pos.stood()[1], 0.0)
                 pos.accept((6.5, 0.4))  # its look's fix: the fix itself
                 self.assertEqual(pos.stood(), (6.5, 0.4))
-                pos.released(12.0)  # a gesture that is not a step (a camera turn): the last fix
+                pos.released(10.0)  # a gesture that is not a step (a camera turn; the same lift time): the last fix
                 self.assertEqual(pos.stood(), (6.5, 0.4))
                 pos.step((6.5, 0.4), 0.0, None)  # the bell's: no motion
                 self.assertEqual(pos.stood(), (6.5, 0.4))
