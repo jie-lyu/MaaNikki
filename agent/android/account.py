@@ -9,7 +9,8 @@ Reading (read_uid, one frame): the frame must be a positively recognised HUD (an
 the HUD recognised by its pixels, without OCR: hud_hidden, the HUD_ELEMENTS of android.walk_hud's masked templates and
 the minimap's cyan chevron at its pivot), and the full-frame OCR pass (move.SCREEN_TEXT) must not show the UID row longer
 than the slot holds (full_frame_veto: on the UID row, a run of more than UID_DIGITS digits, or a digit-bearing row
-reaching past the slot's right edge and starting at most ADJACENT_PX right of it; the ping at its place is allowed).
+reaching past the slot's right edge and starting at most ADJACENT_PX right of it; the ping at its place is allowed,
+and its night form with the icon read as a leading "@" under the stricter rule of _icon_ping).
 The UID itself is read from its slot alone (SLOT: x 0-110, y 692-720 of the 1280x720 frame; the ping starts at x >=
 118), enlarged 3x and 2x (cv2.resize, bicubic, in colour; no threshold, no padding) and OCR'd with the same node on
 each enlarged image, normal detection (the runtime's recognize(node, override, image=...): MaaFramework's
@@ -72,6 +73,14 @@ EDGE_PX = 6
 # On the full-frame pass, a digit-bearing row reaching past the slot's right edge and starting at most this far right
 # of it continues the UID row (a longer UID, or its tail read apart); the ping's own form at its place is allowed.
 ADJACENT_PX = 12
+# The ping's wifi icon read as one leading "@" on dark ground (the beach at night, 2026-12-14: the ping's line read
+# "@" + PING_FORM at x 120-170 on 4 of 5 night captures, "@4lms"-shaped on the fifth; by day the icon is not read,
+# the ping reads plain or not at all). Allowed only at PING_PLACE, as the line's one digit-bearing row besides exactly
+# one UID row read on its own (in_footer, an exact UID text), at least PING_GAP_PX right of every row starting left of
+# it (measured gaps 31-50; two digits span about 17). Any other leading glyph, or a letter among its digits ("@4lms"),
+# refuses as before (that frame is skipped; identify still collects two clean reads from the others).
+PING_ICON = "@"
+PING_GAP_PX = 20
 READS = 2  # clean reads on separate frames that must agree
 CAPTURES = 6  # separate frames at most for them (a frame that refuses is skipped); also confirm's
 READ_GAP_S = 0.8  # between two captures (no input in between): six span about four seconds plus the reads
@@ -177,8 +186,8 @@ def full_frame_veto(result):
     else "": on the UID row (box centre within SLOT's rows) in move's UID region (or starting by the slot's edge), a
     row with a run of more than UID_DIGITS digits, or a row holding a digit that reaches past the slot's right edge
     and starts at most ADJACENT_PX right of it (a longer UID, or its tail read apart). The ping at its place
-    (move.PING_FORM at PING_PLACE) is allowed. Every raw row counts (all_results, under the node's threshold too);
-    without a complete raw list (non-empty, holding every filtered row) the pass cannot show this: refused too."""
+    (move.PING_FORM at PING_PLACE) is allowed, and so is its icon form (PING_ICON + PING_FORM) where _icon_ping says.
+    Every raw row counts (all_results, under the node's threshold too); without a complete raw list (non-empty, holding every filtered row) the pass cannot show this: refused too."""
     import unicodedata
     region, edge = dict(HUD_REGIONS)["uid"], SLOT[2]
     raw, filtered = getattr(result, "all_results", None), getattr(result, "filtered_results", None)
@@ -195,11 +204,40 @@ def full_frame_veto(result):
         if PING_FORM.fullmatch(normal) and x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] \
                 and PING_PLACE[2] <= cy <= PING_PLACE[3]:
             continue
+        if _icon_ping(row, normal, raw):
+            continue
         if max(len(run) for run in re.findall(r"[0-9]+", normal) or [""]) > UID_DIGITS[1]:
             return "全画面文字里左下角 UID 那一行的数字比 UID 长，认不出是哪个账号"
         if x1 > edge and x0 <= edge + ADJACENT_PX:
             return "全画面文字里左下角 UID 那一行越过了截取范围还有数字（UID 可能更长），认不出是哪个账号"
     return ""
+
+
+def _icon_ping(row, normal, raw) -> bool:
+    """Whether the full-frame row ``row`` (its NFKC text ``normal``) is the ping read with its icon (PING_ICON then a
+    full PING_FORM) at PING_PLACE, on a UID line (box centre within SLOT's rows) whose other rows of ``raw`` are
+    exactly one UID row read on its own (in_footer, an exact UID text) and rows without a digit, every one starting
+    left of it ending at least PING_GAP_PX before it starts."""
+    import unicodedata
+    _text, box, _score = _signature(row)
+    x0, x1, cy = box[0], box[0] + box[2], box[1] + box[3] / 2
+    if not normal.startswith(PING_ICON) or not PING_FORM.fullmatch(normal[len(PING_ICON):]) \
+            or not (x0 >= PING_PLACE[0] and x1 <= PING_PLACE[1] and PING_PLACE[2] <= cy <= PING_PLACE[3]):
+        return False
+    uid_rows = 0
+    for other in raw:
+        if other is row:
+            continue
+        text, obox, _score = _signature(other)
+        if obox is None or not SLOT[1] <= obox[1] + obox[3] / 2 <= SLOT[3]:
+            continue
+        if obox[0] < x0 and obox[0] + obox[2] > x0 - PING_GAP_PX:
+            return False  # touching or near it on its left
+        if in_footer(list(obox)) and _uid_text(text) is not None:
+            uid_rows += 1
+        elif any(ch.isdigit() for ch in unicodedata.normalize("NFKC", text)):
+            return False  # another digit-bearing row on the line (a second ping, digits apart)
+    return uid_rows == 1
 
 
 def slot_image(frame, scale):
