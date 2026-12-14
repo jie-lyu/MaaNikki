@@ -47,13 +47,15 @@ def unusable(reading, kind, wrong):
     return replace(reading, heading=(reading.heading - wrong) % 360, heading_strength=WEAK_STRENGTH)
 
 
-def walk_spot(goals, kind="weak", size=0.3, wrong=57.0, yaw=0.0, after=None, first=None):
+def walk_spot(goals, kind="weak", size=0.3, wrong=57.0, yaw=0.0, after=None, first=None, stuck=None):
     """Readings ``kind`` ("weak": the fallback ``wrong`` deg off; "missing": no yaw; or a function of the io giving
     one of them, or "strong") within ``size`` u of where the first such reading was read after the first step (``after``: once it
-    returns true), strong elsewhere and after a float. ``first``: instead, the first ``first`` readings of the walk."""
+    returns true), strong elsewhere and after a float. ``first``: instead, the first ``first`` readings of the walk.
+    ``stuck``: the walker's way out of the terrain set before the walk (Walker._stuck)."""
     world = World((0, 0), yaw=yaw)
     reader = FakeReader(world)
     walk, io = walker(world, reader=reader, allow_jump=True, allow_float=True)
+    walk._stuck.update(stuck or {})
     fix, spot, count = reader.fix, [], [0]
 
     def spot_fix(frame, hint, radius):
@@ -86,6 +88,7 @@ class TakeoffHeadingTests(unittest.TestCase):
 
     C3 = [Goal(0, -2, 1.5), floating(7, -2)]  # north onto the stand, the float east: an alignment step first
     R2 = [Goal(0, -1, 0.9), floating(0, -8)]  # north onto the stand, the float north: no alignment step
+    WIDE = [Goal(0, -1, 3.0), floating(0, -8)]  # a wide stand: every short step goes forward (the budget binds)
 
     def test_control_3_the_alignment_step_is_not_decided_on_the_weak_heading(self):
         # lead 135's control run 3 (point 21): an alignment step decided on the fallback 57 deg off the strong reading
@@ -123,16 +126,17 @@ class TakeoffHeadingTests(unittest.TestCase):
         self.assertEqual(len(io.floats), 1)
 
     def test_run_2_no_yaw_after_two_short_steps_stops(self):
-        result, io, records = walk_spot(self.R2, kind="missing", size=50.0)
+        result, io, records = walk_spot(self.WIDE, kind="missing", size=50.0)
         self.assertEqual((result.outcome, result.message.startswith(walk_nudge.TAKEOFF_YAW_STOP)), ("lost", True))
-        self.assertEqual(len(nudges(records)), walk_nudge.WEAK_NUDGES)
+        self.assertEqual([round(r["bearing"]) for r in nudges(records)], [0] * walk_nudge.WEAK_NUDGES)
         self.assertEqual(sum(UNREAD_MISSING in text for text in details(io)), 3)  # 1 + 1 between, 1 after the last
         self.assertEqual((getattr(io, "cameras", []), io.floats), ([], []))
         self.assertEqual(walk_nudge.WEAK_NUDGES, 2)
 
     def test_one_budget_for_weak_and_missing_readings(self):
         # the first short step off a weak spot (risk 526, _camera_align), then no yaw: one more, not two more
-        result, io, records = walk_spot(self.R2, kind=lambda io: "weak" if not io.steps[1:] else "missing", size=50.0)
+        result, io, records = walk_spot(self.WIDE, kind=lambda io: "weak" if not io.steps[1:] else "missing",
+                                        size=50.0)
         self.assertEqual((result.outcome, result.message.startswith(walk_nudge.TAKEOFF_YAW_STOP)), ("lost", True))
         steps = nudges(records)
         self.assertEqual(len(steps), walk_nudge.WEAK_NUDGES)
@@ -144,6 +148,15 @@ class TakeoffHeadingTests(unittest.TestCase):
         result, io, records = walk_spot(self.R2, kind="missing", size=50.0, yaw=90.0)
         self.assertEqual((result.outcome, result.message.startswith(walk_nudge.TAKEOFF_YAW_STOP)), ("lost", True))
         self.assertEqual((nudges(records), len(io.steps), io.floats), ([], 1, []))
+
+    def test_no_short_step_while_the_way_out_of_the_terrain_is_under_way(self):
+        # a probe of the way out next (risk 529): no short step besides it, and the probe not on an unread frame
+        for kind in ("missing", "weak"):
+            with self.subTest(kind=kind):
+                result, io, records = walk_spot(self.R2, kind=kind, size=50.0, stuck={1: ["probe1", 180.0]})
+                self.assertEqual((result.outcome, result.message.startswith(walk_nudge.TAKEOFF_YAW_STOP)),
+                                 ("lost", True))
+                self.assertEqual((nudges(records), len(io.steps), io.floats), ([], 1, []))
 
     def test_no_short_step_after_a_camera_drag(self):
         goals = [Goal(0, -3, 0.5), floating(4, -7)]
