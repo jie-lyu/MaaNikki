@@ -1,7 +1,7 @@
 # Size budget violations allowed to remain (scripts/android/check_budgets.py): kind path[::name] measure.
 # Entries may only shrink; lower or remove them with check_budgets.py --update.
 class agent/android/crystal_scan.py::Scan 803
-class agent/android/move.py::Walker 1292
+class agent/android/move.py::Walker 1289
 class agent/android/runtime.py::AndroidRuntime 1005
 class agent/android/teleport.py::Teleport 886
 class scripts/test_android_actions.py::RuntimeKeyTests 470
@@ -25,7 +25,7 @@ file agent/android/dig.py 1407
 file agent/android/exchange.py 976
 file agent/android/gesture.py 870
 file agent/android/jihua.py 958
-file agent/android/move.py 3814
+file agent/android/move.py 3802
 file agent/android/pages.py 1186
 file agent/android/realm.py 1428
 file agent/android/redeem.py 948

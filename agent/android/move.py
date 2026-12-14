@@ -107,6 +107,8 @@ from android.walk_contacts import (  # noqa: F401 (re-exported: callers and test
     line_thin, ping_icon_piece, prompt_icon, prompt_line, prompt_verdict, uid_line_piece, PING_ICON)
 
 from android.walk_position import FLOAT, RUN, LookPosition
+from android.walk_nudge import (TAKEOFF_YAW_STOP, WATER_STEP_HI_U, WEAK_NUDGE_AFTER, WEAK_NUDGES,  # noqa: F401
+                                WEAK_PUSH_DEG, nudge as weak_nudge, nudge_note, unread_note, unread_stop)
 from android.walk_model import (  # noqa: F401 (re-exported: callers and tests read these through move)
     DEAD_S, LAG_U, MATCH_SPREAD_U, PLAUSIBLE_FACTOR, PLAUSIBLE_SLACK_U, REFIX_SHIFT_U, RIDGE_MODEL_FRACTION, RIDGE_SLACK_U,
     SETTLE_S, SPEED_U_S, _distance, expected_distance, flight_offsets, plausible_distance, ridge_gate, turn_angle)
@@ -310,7 +312,6 @@ HOP_TAIL_S = 0.2  # the push goes on at least this long after the hop is pressed
 # point: the existing rules from the new position, but the next gesture towards the float point may not turn more than
 # STUCK_TURN_MAX_DEG from the probe's bearing (else a stop). Once per float point.
 # Before a float whose miss is water (walk_routes.WATER_FLOATS, whose comment gives the rule):
-WATER_STEP_HI_U = 1.4
 WATER_STEP_STOP = "这个漂浮落空会掉进水里：起跳前要走的小步按短步实走的上限可能走出起跳半径，没有走，已停止"
 STUCK_STALLS = 2
 STUCK_JUMP_MAGNITUDE = 0.05
@@ -388,18 +389,8 @@ CAMERA_STEADY_DEG = 5.0  # 12-10's walks: 23 of 24 pairs of readings with no inp
 CAMERA_STEADY_FRAMES = 6
 CAMERA_TURNING_STOP = "镜头朝向一直读不稳（镜头可能在自己转，或小地图上的视野看不清），没有转镜头也没有起跳，已停止"
 CAMERA_ALIGN_STOP = ("转了 {n} 次镜头，漂浮的方向在屏幕上仍偏离正上方 {off:.0f} 度（要在 {cone:.0f} 度以内），没有起跳，已停止")
-# The fallback reading is tied to the exact spot, not to time (risk 526; route 2's point 20 on 12-10: weak at
-# (852.73, 1038.92) and (852.88, 1038.92) at 07:05, 07:30 and 10:05, six re-captures alike each time; strong at four
-# other stands 0.3-0.9 u away). So after WEAK_NUDGE_AFTER weak frames since one gesture the walker takes a short step
-# (the alignment step's duration, ~0.62 u) along the float line, or towards the take-off point when that would leave
-# its radius, and reads again: at most WEAK_NUDGES per float point; then the re-captures run out as before (the stop).
-# The step is steered by the yaw the last gesture was decided on, never by the weak one: only when that gesture was a
-# walking step (no camera drag, no float since, nothing else sent: its own lift is the last), decided on a strong
-# reading and pushed within WEAK_PUSH_DEG of straight up on screen (a sideways push turns the camera by itself). No
-# drag and no float ever follow on that carried yaw: both still wait for two steady strong readings after the step.
-WEAK_NUDGE_AFTER = 2
-WEAK_NUDGES = 2
-WEAK_PUSH_DEG = 30.0
+# The weak reading is tied to the spot (risk 526): the short step off it, and (risk 563) at a float point a missing yaw
+# or the weak one under an aim step counted unread, a weak one under a jump elsewhere too: walk_nudge, Walker._unread.
 
 
 class Halt(Exception):
@@ -853,23 +844,20 @@ class Walker:
                 obs, fix = self._settle(obs, fix)
                 continue
             heading = self._step_heading(obs, fix)  # read from this very frame, or None
-            if heading is None:  # no yaw on the deciding frame: nothing sent; one more frame, then stop
-                heading_misses += 1
-                if heading_misses >= HEADING_MISSES:
-                    self._fail("lost", "读不出镜头朝向，已停止", obs)
-                self._detail("no camera yaw read on this frame: no step, captured once more")
-                self._pause(POLL_S)
-                obs, fix = self._refix(self._look(), fix)
-                continue
-            heading_misses = 0
-            aim = None  # before a float: (kind, bearing, seconds) of the normal step it needs first (_float_aim)
+            missed, heading_misses, kept = heading_misses + 1, 0, dict(self._advances)  # should it be unread (_unread)
             stuck = self._stuck_aim(index) if floating else None  # the way out of the terrain (STUCK_STALLS)
-            if stuck is not None:
-                aim = stuck
-            elif floating:
+            aim = stuck if heading is not None else None  # before a float: (kind, bearing, seconds) of a normal step
+            if floating and heading is not None and stuck is None:
                 aim = self._float_aim(goals[index - 1], goal, here, index)
                 if aim is not None and aim[0] == "stop":  # before a float whose miss is water (WATER_FLOATS)
                     self._fail("blocked", aim[1], obs, details={"point": index, "fix": fix.log()})
+            if heading is None or (floating and aim is not None and _weak(fix)):  # unread: nothing sent (risk 563)
+                heading_misses, self._advances = missed, kept  # an advance on an unread frame is not taken
+                aim = self._unread(obs, fix, missed, goals, index if floating else None, stuck is not None)
+                if not isinstance(aim[0], str):  # one more frame
+                    obs, fix = aim
+                    continue
+                heading_misses = 0  # the short step off the stand (walk_nudge)
             if floating and aim is None:
                 turned = self._camera_align(index, goal, obs, fix, heading, goals[index - 1])
                 if turned is not None and isinstance(turned[0], str):  # a step off a weak-yaw spot (WEAK_NUDGES)
@@ -946,6 +934,9 @@ class Walker:
                 unstuck = edge = False
             if jump_at is not None and jump_at > JUMP_AT_S:  # a hop lead's time, within a step shortened since
                 jump_at = round(max(JUMP_AT_S, min(jump_at, seconds - HOP_TAIL_S)), 3)
+            if jump_at is not None and heading == own and _weak(fix):  # no jump on the weak yaw (risk 563)
+                heading_misses, (obs, fix) = missed, self._unread(obs, fix, missed)
+                continue
             age = self.clock() - obs.at
             if age > MAX_DECISION_AGE_S:
                 stale = self._stale(stale, age, obs)
@@ -976,8 +967,8 @@ class Walker:
                 record["aim"] = aim[0]
             if stuck is not None and stuck[0] == "jump":
                 record["magnitude"] = STUCK_JUMP_MAGNITUDE
-            if heading != own:
-                record["read"] = round(own, 1)  # the weak reading the carried yaw stood in for
+            if heading != own:  # the weak reading (or none) the carried yaw stood in for
+                record["read"] = None if own is None else round(own, 1)
             if unstuck:
                 record["unstuck"] = self._unstuck.get(index, 0) + 1
                 self._detail(f"unstuck jump {record['unstuck']} of {UNSTUCK_JUMPS} towards point {index} "
@@ -1299,30 +1290,27 @@ class Walker:
         self._pause(CAMERA_SETTLE_S - (self.clock() - self.pos.lift_at), obs)
         return self._refix(self._look(), fix)
 
-    def _weak_nudge(self, index, takeoff, goal, fix):
-        """The short step off a spot where the yaw reads weak before the float to point ``index`` (WEAK_NUDGES):
-        ``("weak", bearing, seconds, yaw)`` with the carried yaw it is steered by, or None (no such step: the last
-        gesture was no usable walking step, the nudges are used up, or no take-off point is known)."""
-        yaw = self.pos.walked_yaw()
-        if takeoff is None or yaw is None or self._nudges.get(index, 0) >= WEAK_NUDGES:
-            return None
-        here, centre = (fix.x, fix.y), (takeoff.x, takeoff.y)
-        seconds = align_seconds()
-        reach = expected_distance(seconds)
-        world = bearing(goal.x - here[0], goal.y - here[1])
-        end = (here[0] + reach * math.sin(math.radians(world)), here[1] - reach * math.cos(math.radians(world)))
-        if _distance(end, centre) > takeoff.radius:  # along the line the other way: towards the take-off point
-            world = bearing(centre[0] - here[0], centre[1] - here[1])
-            seconds = step_seconds(_distance(here, centre))
-        if goal.water:  # its end at the upper spread inside the take-off radius, else no nudge (WATER_FLOATS)
-            hi = WATER_STEP_HI_U * expected_distance(seconds) / reach
-            if _distance((here[0] + hi * math.sin(math.radians(world)), here[1] - hi * math.cos(math.radians(world))),
-                         centre) > takeoff.radius:
-                return None
-        self._nudges[index] = self._nudges.get(index, 0) + 1
-        self._detail(f"float: the yaw reads weak here ({fix.heading:.1f}): a short step at {world:.1f} first, steered "
-                     f"by the last step's yaw {yaw:.1f} ({self._nudges[index]} of {WEAK_NUDGES})")
-        return "weak", world, seconds, yaw
+    def _weak_nudge(self, index, takeoff, goal, fix, stuck=False):
+        """The short step off a take-off stand whose yaw reads weak or none (walk_nudge.nudge; its budget self._nudges
+        per float point, both kinds): ``("weak", bearing, seconds, yaw)`` steered by the carried yaw, or None."""
+        yaw, used = self.pos.walked_yaw(), self._nudges.get(index, 0)
+        step = weak_nudge((fix.x, fix.y), takeoff, goal, yaw, used, align_seconds(), step_seconds, stuck)
+        if step is not None:
+            self._nudges[index] = used + 1
+            self._detail(nudge_note(fix.heading, step[0], yaw, used + 1))
+        return None if step is None else ("weak", *step, yaw)
+
+    def _unread(self, obs, fix, misses, goals=None, index=None, stuck=False):
+        """No usable yaw on ``obs`` (risk 563, walk_nudge): nothing sent; one more frame ``(obs, fix)``; after
+        HEADING_MISSES in a row at float point ``index`` the short step (_weak_nudge), else the stop."""
+        if misses < HEADING_MISSES:
+            self._detail(unread_note(fix.heading))
+            self._pause(POLL_S)
+            return self._refix(self._look(), fix)
+        nudge = None if index is None else self._weak_nudge(index, goals[index - 1], goals[index], fix, stuck)
+        if nudge is None:
+            self._fail("lost", unread_stop(index, fix.heading), obs)
+        return nudge
 
     def _steerable(self, goals, index, remaining, aim, jump_at, unstuck, edge, stuck, floating):
         """The io's steered push (STEER_MIN_U) when this step may be one, else None."""
