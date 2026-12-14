@@ -14,8 +14,7 @@ reopens the last of these it showed, so each is recognised by itself (2026-12-09
 Fitted on the device on 12-08 19:15-19:21 and 12-09 23:56 (the pages, the icons, the list with every row ticked, the
 star). Each claim is recorded per account before its tap (CrownRecord) as the mail claim is, never sent twice before
 it was seen to land. Every page tap goes through pages.tap_on_page with the realm danger words around the point; a
-速报 row refuses every page tap.
-"""
+速报 row refuses every page tap."""
 from __future__ import annotations
 
 import re
@@ -69,6 +68,8 @@ CLOSE_POINT, CLOSE_BOX, CLOSE_BRIGHT, CLOSE_MIN, CLOSE_CLEAR = (1064, 130), (104
 LAYER_WAIT = 5
 # Per game account: a claim sent and not seen to land (CrownRecord).
 PENDING_NAME, REPORT_KEY, AWARD_KEY = "crown_pending.json", "report", "award"
+AWARD_UNSEEN = (f"点了赛事嘉奖的领取按钮之后 {LAYER_WAIT} 秒内没有出现奖励层，可能领到了也可能没有；请在游戏里打开巅峰赛的"
+                "赛事嘉奖看一下，没领到就手动领取一次。之后的运行读到列表每一行都已领取之前，不会再点赛事嘉奖的领取按钮")
 PENDING_BROKEN = ("巅峰赛的安卓领取记录（数据目录里的 config/android/accounts/<账号>/crown_pending.json）读不出或写不进去；"
                   "确认游戏里速报和赛事嘉奖领到没有之后，删掉这个文件就会重置")
 
@@ -471,14 +472,20 @@ def _claim(rt, told, key, what, tap):
     return sent
 
 
-def _close_reward(rt, told, what, back):
+def _close_reward(rt, told, what, back, bare=True):
     """After a claim: the 「恭喜获得」 layer (mailbox.is_claim_layer) within LAYER_WAIT, closed with one tap at
     redeem.DISMISS_POINT as the mail claim closes it (both tap frames: the layer, nothing read around the point, its
     pixels plain, no input strip, the account still told), then ``back(screen, recognize)`` within LAYER_WAIT. A frame
-    that already reads ``back`` (no layer shown) is taken as it is. Anything else stops with its frame (Stop)."""
+    that already reads ``back`` (no layer shown) is taken as it is when ``bare``; else (a 赛事嘉奖 row, as upstream's
+    reward_popup) it is waited through, and no layer by LAYER_WAIT stops (AWARD_UNSEEN, risk 729). Else: Stop."""
     from android import mailbox, redeem
-    found = pages.wait_screen(rt, f"点了{what}之后等奖励层", lambda s, f, r: mailbox.is_claim_layer(s, r) or back(s, r),
-                              lambda s, f, r: report_target(s, r) is not None or pages.fading(s, r), LAYER_WAIT)
+    try:
+        found = pages.wait_screen(rt, f"点了{what}之后等奖励层",
+                                  lambda s, f, r: mailbox.is_claim_layer(s, r) or (bare and back(s, r)),
+                                  lambda s, f, r: report_target(s, r) is not None or pages.fading(s, r) or back(s, r),
+                                  LAYER_WAIT)
+    except pages.FrameMismatch as error:  # the list still there at the end of the wait: no layer seen
+        raise realm.Stop(AWARD_UNSEEN, [error.frame]) if not bare and back(error.screen, error.recognize) else error
     if found is None or rt.stopped:
         return None
     if not mailbox.is_claim_layer(found[0], found[2]):
@@ -486,8 +493,7 @@ def _close_reward(rt, told, what, back):
 
     def accept(screen, recognize):
         return mailbox.is_claim_layer(screen, recognize) and mailbox.blank_at_point(recognize) and told.valid(rt)
-    if not pages.until_settled(
-            rt, lambda: pages.tap_on_layer(rt, f"{what}之后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
+    if not pages.until_settled(rt, lambda: pages.tap_on_layer(rt, f"{what}之后的「恭喜获得」奖励层", accept, redeem.DISMISS_POINT,
                                            verify=lambda frame: not redeem.strip_open(frame)
                                            and mailbox.point_plain(frame)),
             lambda s, f, r: mailbox.partial_layer(s, r) and told.valid(rt), pages.SETTLE_LOOK) or rt.stopped:
@@ -564,7 +570,7 @@ def claim_row(rt, told, point):
         rt, "赛事嘉奖列表（领取一行）", accept, tuple(point), verify=verify, guard=guard))
     if not sent or rt.stopped:
         return None
-    return _close_reward(rt, told, "赛事嘉奖的领取按钮", list_in_place)
+    return _close_reward(rt, told, "赛事嘉奖的领取按钮", list_in_place, bare=False)
 
 
 def close_list(rt):

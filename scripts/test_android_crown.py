@@ -307,40 +307,67 @@ class AwardsTests(unittest.TestCase):
 
 class AwardLayerTests(unittest.TestCase):
     """Risk 729 (lead 128, review claim 28): a row's claim whose 「恭喜获得」 layer never shows (the list stays, the row
-    still lit: the tap not taken, or not yet). The record (AWARD_KEY) is kept and no row is claimed again (upstream's
-    claim_awards requires the reward popup after each claim); the real claim_row, _claim and _close_reward, the tap
-    and the frames scripted."""
+    still lit: the tap not taken, or not yet) stops with AWARD_UNSEEN after one tap, the record (AWARD_KEY) kept, and
+    the kept record refuses the next run's claim (upstream's claim_awards requires the reward popup after each claim).
+    The real awards, claim_row, _claim, _close_reward and CrownRecord; the taps and the frames scripted."""
 
-    def test_a_claim_without_its_reward_layer_keeps_the_record_and_is_not_repeated(self):
+    def awards(self, root, layer, reads):
         import itertools
-        import tempfile
         from unittest.mock import patch
         import numpy as np
         from android import account, mailbox, realm
-        taps, lit = [], [("lit", (850, 245)), "ticked", "ticked"]
-        miss = SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[])
+        taps, miss = [], SimpleNamespace(hit=False, box=None, best_result=None, filtered_results=[])
         rt = SimpleNamespace(stopped=False, logs=[], log=lambda text, **_k: rt.logs.append(text),
                              _frame_still_valid=lambda f: True, pause=lambda s: True)
         told = account.Binding("0123456789abcdef", np.zeros((1, 1, 3), np.uint8))
-        error = None
-        with tempfile.TemporaryDirectory() as tmp, patch.object(crown, "data_root", return_value=Path(tmp)), \
+        error = result = None
+        def tap(rt_, what, *_args, **_kwargs):
+            taps.append(what)
+            return True
+        with patch.object(crown, "data_root", return_value=root), \
                 patch.object(account.Binding, "valid", return_value=True), \
-                patch.object(crown, "read_rows", return_value=(lit, "list")), \
-                patch.object(pages, "tap_on_layer", side_effect=lambda rt_, what, *a, **k: taps.append(what) or True), \
+                patch.object(crown, "read_rows", side_effect=[(states, "list") for states in reads]), \
+                patch.object(pages, "tap_on_layer", side_effect=tap), \
                 patch.object(crown, "sent_inputs", side_effect=lambda: len(taps)), \
                 patch.object(pages, "screen_now", return_value=(Screen("unknown"), "list", lambda *a: miss)), \
                 patch.object(crown, "list_in_place", return_value=True), \
                 patch.object(crown, "report_target", return_value=None), \
-                patch.object(mailbox, "is_claim_layer", return_value=False), \
+                patch.object(mailbox, "is_claim_layer", side_effect=lambda s, r: layer and len(taps) == 1), \
                 patch("time.monotonic", side_effect=itertools.count(0, .5).__next__):
             try:
-                crown.awards(rt, told)
+                result = crown.awards(rt, told)
             except (pages.PageMismatch, realm.Stop) as caught:
                 error = caught
-            kept = crown.CrownRecord(Path(tmp), told).keys()
-        self.assertEqual(len(taps), 1, taps)  # the real tree tapped the same lit row MAX_CLAIMS times
-        self.assertIn(crown.AWARD_KEY, kept)
-        self.assertIsInstance(error, pages.FrameMismatch)  # the layer's wait ran out on the list: the task stops
+            kept = crown.CrownRecord(root, told).keys()
+        return taps, kept, error, result
+
+    def test_a_claim_without_its_reward_layer_stops_keeps_the_record_and_is_not_repeated(self):
+        import tempfile
+        from android import realm
+        lit = [("lit", (850, 245)), "ticked", "ticked"]
+        with tempfile.TemporaryDirectory() as tmp:
+            taps, kept, error, _result = self.awards(Path(tmp), False, [lit] * (crown.MAX_CLAIMS + 1))
+            self.assertEqual(taps, ["赛事嘉奖列表（领取一行）"])  # the real tree tapped that row MAX_CLAIMS times
+            self.assertIn(crown.AWARD_KEY, kept)
+            self.assertIsInstance(error, realm.Stop)
+            self.assertEqual(str(error), crown.AWARD_UNSEEN)
+            self.assertEqual(error.frames, ["list"])
+            # The next run: the row still lit, the kept record refuses its claim; nothing tapped.
+            taps, kept, error, _result = self.awards(Path(tmp), True, [lit])
+            self.assertEqual(taps, [])
+            self.assertIn("之前点过一次赛事嘉奖的领取按钮", str(error))
+            self.assertIn(crown.AWARD_KEY, kept)
+
+    def test_a_claim_with_its_reward_layer_is_tapped_once_and_its_record_cleared(self):
+        """The ordinary path as before: the layer within the wait, closed, the list back, the record cleared."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            taps, kept, error, result = self.awards(Path(tmp), True, [[("lit", (850, 245)), "ticked", "ticked"],
+                                                                        ["ticked"] * 3])
+        self.assertIsNone(error)
+        self.assertEqual(result, 1)
+        self.assertEqual(taps, ["赛事嘉奖列表（领取一行）", "赛事嘉奖的领取按钮之后的「恭喜获得」奖励层"])
+        self.assertNotIn(crown.AWARD_KEY, kept)
 
 
 class ClaimRowVerifyTests(unittest.TestCase):
