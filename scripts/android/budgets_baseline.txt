@@ -12,8 +12,7 @@ class scripts/test_android_mailbox.py::MailboxTests 863
 class scripts/test_android_monthly.py::FlowTests 547
 class scripts/test_android_move_dev.py::DevEntryTests 541
 class scripts/test_android_move_game30.py::Game30LinkTests 433
-class scripts/test_android_probe.py::GuardedTapTests 1901
-class scripts/test_android_probe.py::ProbeTests 474
+class scripts/test_android_probe_input.py::ProbeTests 474
 class scripts/test_android_redeem.py::FlowTests 415
 class scripts/test_android_runner.py::RunnerTests 885
 class scripts/test_android_teleport_flow.py::TeleportFlowTests 1030
@@ -41,7 +40,6 @@ file scripts/test_android_backend.py 1855
 file scripts/test_android_core.py 1285
 file scripts/test_android_gesture.py 1844
 file scripts/test_android_mailbox.py 1427
-file scripts/test_android_probe.py 2636
 file scripts/test_android_realm.py 1289
 file scripts/test_android_redeem.py 1336
 function agent/android/crystal_scan.py::Scan.choose 159
