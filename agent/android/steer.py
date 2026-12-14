@@ -510,6 +510,7 @@ def chain_summary(sent, out) -> dict:
     held = round(lifted - began, 3) if began is not None and lifted is not None else None
     return {"sent": bool(sent), "reason": out.reason, "held_s": held,
             "final": [round(v, 2) for v in out.final] if out.final else None, "clean": out.clean,
+            **({"stretch_final": out.ticks[-1].get("estimate")} if out.ticks and out.ticks[-1].get("stretch") else {}),
             "ticks": len(out.ticks), "rate": round(len(out.ticks) / held, 1) if held else None,
             **({"passes": list(out.passes)} if out.passes else {})}  # pass=on only (risk 1015)
 

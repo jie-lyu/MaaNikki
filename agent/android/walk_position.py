@@ -40,10 +40,16 @@ CROSSING_TEXT = "穿过命名段的推动结束时段还开着，段终点之后
 #   (its start's straight distance to the line's start + the stretch's length) / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S,
 # never above CROSSING_CAP_S: the character's run to the end at the slowest full-ring speed, then the re-anchor
 # (walk_track: the first reading past the end shows up at most FIX_LAG_S + one minimap update after the character
-# passes it; the smooth run then spans REANCHOR_RUN_S). Route 2 from its stop point: (4.4 + 15.4) / 6.5 + 1.55 = 4.6 s.
+# passes it; the smooth run then spans REANCHOR_RUN_S), plus two of the steered loop's gaps between readings
+# (CROSSING_TICK_GAP_S: the run's first reading and its last each come up to one gap late; risk 1020, device
+# 12-14: the first reading past the end 3.69 s into the push against the model's 3.72, the run 0.91 s long when a
+# 0.23 s text check carried the loop past the bound). Route 2 from its stop point: (4.4 + 15.4) / 6.5 + 1.55 + 0.64
+# = 5.24 s.
 CROSSING_FROM_U = 2.0  # the stop point's arrival radius (1.35 u) and the look's noise
 RUN_SLOWEST_U_S = 6.5  # full ring 6.5-7.2 u/s (route 2's hub, 12-11): the input the first device crossings check
 REANCHOR_WINDOW_S = FIX_LAG_S + MINIMAP_UPDATE_S + REANCHOR_RUN_S
+CROSSING_TICK_GAP_S = 0.32  # the steered loop's gap between two readings: p99 of n = 1,091 (12-11 and 12-14 device
+# pushes; median 0.058, p99.9 0.39, max 0.42); a text check every ~1.2 s costs 0.21-0.33 s
 RECORDS_MAX = 4000  # a TrackedPosition's unwritten records (a sink): past this each is dropped and counted (a lift writes)
 CROSSING_CAP_S = 5.5  # steer.CROSSING_MAX_S: gesture.STEER_STRETCH_MAX_S (6.0) less the 0.5 s margin (a test holds it)
 
@@ -65,7 +71,7 @@ class Crossing(NamedTuple):
     def bound(self, start) -> float:
         """The push's computed bound from ``start`` (the comment above)."""
         path = _distance(start, self.start) + _distance(self.start, self.end)
-        return min(CROSSING_CAP_S, path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S)
+        return min(CROSSING_CAP_S, path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S + 2 * CROSSING_TICK_GAP_S)
 
 
 class Step(NamedTuple):

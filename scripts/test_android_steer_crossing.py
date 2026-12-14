@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from android import gesture, steer, steer_tracked, walk_position as wp, walk_routes  # noqa: E402
 from android.minimap import Fix  # noqa: E402
-from android.walk_track import COASTING, RUN, TRUSTED  # noqa: E402
+from android.walk_track import COASTING, RUN, TRUSTED, Observation  # noqa: E402
 from android_test_support.mutation import Mutation, load  # noqa: E402
 
 # a synthetic crossing: the stop point 4 u before the line's start, the line 8 u north, the goal beyond it
@@ -116,7 +116,7 @@ class Eligibility(unittest.TestCase):
     def test_a_push_from_the_stop_point_toward_the_goal_gets_the_computed_bound_once(self):
         pos = position()
         bound = pos.hold_for(STOP, goal(GOAL), 4.0)
-        self.assertAlmostEqual(bound, (4.0 + 8.0) / wp.RUN_SLOWEST_U_S + wp.REANCHOR_WINDOW_S)
+        self.assertAlmostEqual(bound, (4.0 + 8.0) / wp.RUN_SLOWEST_U_S + wp.REANCHOR_WINDOW_S + 2 * wp.CROSSING_TICK_GAP_S)
         self.assertAlmostEqual(wp.REANCHOR_WINDOW_S, 0.35 + 0.2 + 1.0)
         self.assertIsNone(pos.take(STOP, END))  # another push: nothing (and the grant is gone)
         pos.hold_for(STOP, goal(GOAL), 4.0)
@@ -151,7 +151,8 @@ class Eligibility(unittest.TestCase):
     def test_the_distance_to_the_line_is_straight_not_along(self):  # review round 1
         start = (1.5, 4.0)  # 1.5 u beside the stop point
         bound = position(at=start).hold_for(start, goal(GOAL), 4.0)
-        self.assertAlmostEqual(bound, (math.dist(start, START) + 8.0) / wp.RUN_SLOWEST_U_S + wp.REANCHOR_WINDOW_S)
+        self.assertAlmostEqual(bound, (math.dist(start, START) + 8.0) / wp.RUN_SLOWEST_U_S + wp.REANCHOR_WINDOW_S
+                               + 2 * wp.CROSSING_TICK_GAP_S)
 
     def test_the_bound_is_capped(self):
         far = wp.Crossing((0.0, 60.0), START, END, GOAL)
@@ -166,7 +167,7 @@ class Eligibility(unittest.TestCase):
         self.assertEqual(stop, (859.1, 964.8))
         self.assertAlmostEqual(-crossing.along_across(stop)[0], 4.4, delta=0.1)
         bound = crossing.bound(stop)
-        self.assertAlmostEqual(bound, 4.6, delta=0.05)  # (4.4 + 15.4) / 6.5 + 1.55
+        self.assertAlmostEqual(bound, 5.24, delta=0.05)  # (4.4 + 15.4) / 6.5 + 1.55 + 2 x 0.32 (risk 1020)
         self.assertLess(bound + steer.HOLD_MARGIN_S, gesture.STEER_STRETCH_MAX_S)
         for index in (*passed, end, end + 1):  # plain ground points: crossed by one push, the goal steerable
             self.assertFalse(goals[index].jump or goals[index].action or goals[index].edge_hop_u, index)
@@ -298,6 +299,59 @@ class Armed(unittest.TestCase):
         self.assertTrue(pos.refused)
 
 
+# risk 1020, device 12-14 (run 2): the readings past route 2's stretch end, untrusted, at their push times (s); the
+# loop's next reading came 0.31 s after the last (a text check), after the old bound
+PAST_END = ((3.688, 878.48, 956.42), (3.782, 878.48, 956.42), (3.837, 878.73, 956.62), (3.892, 878.73, 956.62),
+            (3.946, 878.73, 956.62), (3.999, 879.27, 956.17), (4.084, 879.27, 956.17), (4.136, 880.27, 955.58),
+            (4.188, 880.52, 955.92), (4.249, 880.52, 955.92), (4.303, 880.67, 955.67), (4.384, 880.67, 955.67),
+            (4.439, 880.83, 955.58), (4.496, 880.83, 955.58), (4.553, 880.83, 955.58), (4.604, 881.52, 955.48))
+
+
+class DeviceCrossing(unittest.TestCase):
+    """Run 2's call sequence on route 2's crossing (risk 1020): the push from the device's start, the stretch named
+    1.372 s in, the run past the end 0.91 s long at the last reading before a text check's gap."""
+
+    def crossing(self):
+        (stop, start, end, _passed), = walk_routes.STRETCHES["xinghai_crystal_2"]
+        return wp.Crossing(stop, start, (876.55, 955.56), (889.3, 946.1))
+
+    def replay(self, crossing, origin):
+        from android import walk_track as wt
+        tracker = wt.Tracker()
+        tracker.anchor(0.0, origin)
+        tracker.push(0.0, RUN)
+        ux, uy = (crossing.start[0] - origin[0], crossing.start[1] - origin[1])
+        norm = math.hypot(ux, uy)
+        for i in range(1, 14):  # still for 0.45 s, then toward the line's start at 6.5 u/s (the device's readings)
+            t, d = i * 0.1, max(0.0, i * 0.1 - 0.45) * 6.5
+            self.assertIn(tracker.observe(wt.Observation(t, (origin[0] + d * ux / norm, origin[1] + d * uy / norm))),
+                          ("accepted", "repeated"))
+        tracker.stretch(1.372, crossing.start, crossing.end)
+        for t, x, y in PAST_END:
+            self.assertEqual(tracker.observe(wt.Observation(t, (x, y), False)), "pending")
+        return tracker
+
+    def test_the_bound_leaves_room_for_the_reading_after_the_text_check(self):
+        crossing, origin = self.crossing(), (858.38, 965.23)
+        bound = crossing.bound(origin)
+        last, gap = PAST_END[-1][0], 0.31
+        self.assertGreater(last + gap, bound - 2 * wp.CROSSING_TICK_GAP_S)  # the old bound (4.717 s) ended first
+        self.assertLess(last + gap, bound)
+        tracker = self.replay(crossing, origin)
+        self.assertTrue(tracker.stretching)  # the run 0.91 s long: no re-anchor yet (I3 wants 1.0 s)
+        self.assertEqual(tracker.observe(Observation(last + gap, (883.61, 955.01), False)), "reanchored")
+        self.assertFalse(tracker.stretching)
+
+    def test_the_record_of_a_push_ended_on_the_stretch_carries_its_estimate(self):
+        out = steer.Outcome("time")
+        out.final = (863.13, 962.62)  # the last position judged: before the stretch
+        out.ticks += [{"estimate": [863.13, 962.62]}, {"estimate": [876.55, 955.56], "stretch": True}]
+        summary = steer.chain_summary(True, out)
+        self.assertEqual((summary["final"], summary["stretch_final"]), ([863.13, 962.62], [876.55, 955.56]))
+        out.ticks.append({"estimate": [883.61, 955.01]})  # re-anchored: an ordinary tick last
+        self.assertNotIn("stretch_final", steer.chain_summary(True, out))
+
+
 H = "TrackedPosition.hold_for"
 MUTATIONS = {
     "trusted estimate": ("walk_position", Mutation(H, "self.tracker.estimate(self.now).state != TRUSTED", "False"),
@@ -313,8 +367,11 @@ MUTATIONS = {
     "taken once": ("walk_position", Mutation("TrackedPosition.take", "granted, self.granted = self.granted, None",
                                              "granted = self.granted"),
                    [("Eligibility", "test_a_push_from_the_stop_point_toward_the_goal_gets_the_computed_bound_once")]),
-    "cap": ("walk_position", Mutation("Crossing.bound", "min(CROSSING_CAP_S, path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S)",
-                                      "path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S"),
+    "no tick gaps": ("walk_position", Mutation("Crossing.bound", "2 * CROSSING_TICK_GAP_S", "0"),
+                     [("DeviceCrossing", "test_the_bound_leaves_room_for_the_reading_after_the_text_check")]),
+    "cap": ("walk_position", Mutation(
+        "Crossing.bound", "min(CROSSING_CAP_S, path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S + 2 * CROSSING_TICK_GAP_S)",
+        "path / RUN_SLOWEST_U_S + REANCHOR_WINDOW_S + 2 * CROSSING_TICK_GAP_S"),
             [("Eligibility", "test_the_bound_is_capped")]),
     "entered only when trusted (the old rule)": ("steer_tracked", Mutation(
         "TrackedJudge._name", "not self.pos.may_enter(self.crossing, t)", "estimate.state != TRUSTED"),
