@@ -59,7 +59,7 @@ def module_bindings(tree: ast.Module) -> list[tuple[str, ast.AST]]:
 class SplitTests(unittest.TestCase):
     def test_the_split_files_are_there(self):
         self.assertEqual([path.name for path in FILES], [f"test_android_move_{name}.py" for name in (
-            "dev", "float", "float_plan", "frames", "game30", "hud", "terrain", "walk")])
+            "dev", "float", "float_plan", "frames", "game30", "heading", "hud", "terrain", "walk")])
 
     def test_each_file_takes_the_shared_module_fixture_by_name_and_binds_no_other(self):
         for path in FILES:
