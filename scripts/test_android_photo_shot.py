@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "android"))
+# android.dev_actions imports maa: its binaries from the checkout's ./maafw, as every in-process entry test loads them
+# (test_android_move_dev, test_android_core); without it Windows looked in site-packages/maa/bin (12-15 CI).
+os.environ.setdefault("MAAFW_BINARY_PATH", str(ROOT / "maafw"))
 
 from android_test_support.data_root import use_temporary_data_root  # noqa: E402
 use_temporary_data_root()

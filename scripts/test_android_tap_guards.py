@@ -281,25 +281,42 @@ class ShutterBandTests(FreshAndroidState):
     def test_admission_is_closed_through_the_click_and_the_window_opens_when_it_returns(self):
         """``quiet``: no window during the checks; admission closed (close_pending) when the Click is handed to the
         runtime; the timed window opened only once the Click returned, also when the runtime refused it unsent (its
-        frame check fails here), so the next attempt's captures wait it out (AndroidRuntime._capture's wait)."""
+        frame check fails here), so the next attempt's captures wait it out (AndroidRuntime._capture's wait). "Once
+        it returned" is the order of the calls, not two clock readings (Windows CI 12-15 read the same millisecond
+        at the Click and at the window's opening)."""
         import time
         from android import photo
         for refused in (False, True):
             with self.subTest(refused=refused):
                 self.state.quiet_until = self.state.pending_until = 0.0
-                rt = self.rt(time.monotonic())
+                rt, events = self.rt(time.monotonic()), []
                 rt.real.ensure_frame.return_value = not refused
+                click, opened = rt.action, self.state.open_after_click
+
+                def action(*args, **kwargs):
+                    events.append("click")
+                    try:
+                        return click(*args, **kwargs)
+                    finally:
+                        events.append("returned")
+
+                def open_after_click(quiet_s):
+                    events.append(("open", quiet_s, self.state.pending_left() > 30))
+                    opened(quiet_s)
+                rt.action = action
                 windows = []
                 accept = lambda frame, recognize: windows.append(self.state.quiet_left()) or True  # noqa: E731
-                sent = pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, accept=accept,
-                                         quiet=photo.QUIET_AFTER_SHUTTER_S)
+                with patch.object(self.state, "open_after_click", side_effect=open_after_click):
+                    sent = pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, accept=accept,
+                                             quiet=photo.QUIET_AFTER_SHUTTER_S)
                 returned = time.monotonic()
                 self.assertEqual(sent, not refused)
                 self.assertEqual(windows, [0.0, 0.0])  # both frames judged before anything closed
                 self.assertGreater(rt.calls[0][4], 30)  # admission closed during the Click
                 self.assertEqual(rt.real.context.run_action_direct.called, not refused)
                 self.assertEqual(self.state.pending_left(), 0.0)  # reopened ...
-                self.assertGreater(self.state.quiet_until, rt.calls[0][0] + photo.QUIET_AFTER_SHUTTER_S)  # after it
+                self.assertEqual(events, ["click", "returned", ("open", photo.QUIET_AFTER_SHUTTER_S, True)])  # after it
+                self.assertGreaterEqual(self.state.quiet_until, rt.calls[0][0] + photo.QUIET_AFTER_SHUTTER_S)
                 self.assertGreater(self.state.quiet_left(), photo.QUIET_AFTER_SHUTTER_S - 2)
                 self.assertLess(returned - rt.calls[0][0], 2)
                 with self.state.dispatching() as admitted:

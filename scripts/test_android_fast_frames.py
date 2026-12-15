@@ -582,19 +582,31 @@ class QuietWindowStateTests(unittest.TestCase):
             return admitted
 
     def test_the_window_keeps_the_later_deadline_and_refuses_dispatches_inside_it(self):
-        from android.device import DeviceInputState
-        state = DeviceInputState(None)
-        self.assertEqual(state.quiet_left(), 0.0)
-        self.assertTrue(self.admitted(state))
-        state.begin_quiet(5)
-        state.begin_quiet(1)  # never shortened
-        self.assertGreater(state.quiet_left(), 4)
-        noted = state.last_dispatch
-        self.assertFalse(self.admitted(state))
-        self.assertEqual(state.last_dispatch, noted)  # a refused dispatch is not noted
-        state.quiet_until = 0.0
-        self.assertTrue(self.admitted(state))
-        self.assertGreater(state.last_dispatch, noted)
+        """On a fake host clock (a platform's clock granularity cannot make two readings equal or not: Windows CI
+        12-15 read the same millisecond twice), the instants exact: the window refuses up to its end, admits from
+        it, and an admitted request is noted at its own instant."""
+        from android import device
+        state, clock = device.DeviceInputState(None), [1000.0]
+        with patch.object(device.time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(state.quiet_left(), 0.0)
+            self.assertTrue(self.admitted(state))
+            self.assertEqual(state.last_dispatch, 1000.0)
+            state.begin_quiet(5)
+            clock[0] = 1001.0
+            state.begin_quiet(1)  # never shortened
+            self.assertEqual((state.quiet_until, state.quiet_left()), (1005.0, 4.0))
+            self.assertFalse(self.admitted(state))
+            self.assertEqual(state.last_dispatch, 1000.0)  # a refused dispatch is not noted
+            clock[0] = 1004.999
+            self.assertFalse(self.admitted(state))  # refused up to the window's end
+            clock[0] = 1005.0
+            self.assertTrue(self.admitted(state))  # admitted from its end on
+            self.assertEqual(state.last_dispatch, 1005.0)
+            state.begin_quiet(5)
+            state.quiet_until = 0.0
+            clock[0] = 1006.0
+            self.assertTrue(self.admitted(state))
+            self.assertEqual(state.last_dispatch, 1006.0)
 
     def test_waits_sleep_out_the_window_and_the_gap(self):
         from android.device import DeviceInputState
@@ -760,10 +772,11 @@ class QuietFastChannelTests(ChannelTestCase):
 
     def test_every_request_is_gated_and_noted_and_a_refusal_is_no_failure(self):
         self.started_and_calibrated()
-        noted, request, locked = self.state.last_dispatch, self.channel._conn.request, []
+        request, locked = self.channel._conn.request, []
         self.channel._conn.request = lambda *a, **k: locked.append(self.state._dispatch_lock.locked()) or request(*a, **k)
-        self.assertIsNotNone(self.channel.grab())
-        self.assertGreater(self.state.last_dispatch, noted)  # the grab's request noted as the latest dispatch
+        self.state.last_dispatch, before = float("-inf"), real_time.monotonic()  # not "greater than the last note":
+        self.assertIsNotNone(self.channel.grab())  # a coarse clock (Windows) reads the same instant again
+        self.assertGreaterEqual(self.state.last_dispatch, before)  # the grab's request noted as the latest dispatch
         self.assertEqual(locked, [True])  # the GET submitted inside its reservation
         self.assertFalse(self.state._dispatch_lock.locked())  # and released before the answer is read
         requests, stats = self.server.requests, dict(self.channel.stats)
