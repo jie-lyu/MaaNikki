@@ -46,7 +46,7 @@ import unicodedata
 import cv2
 import numpy as np
 
-from android import actions, pages
+from android import actions, map_tap, pages
 from android.far_bar import CICIA_REGIONS
 from android.map_places import (  # noqa: F401 (re-exported: callers and tests read these through teleport)
     ARRIVAL_BANNER_ZONE, DOTS, STARSEA_MAP, banner_row, place_names, point_name, squash)
@@ -850,7 +850,7 @@ class Teleport:
 
         def rule(seen):
             if not bar:  # the minimap tap (the supplement, adopted 12-07): the bar's name gates joystick gestures and the bell only
-                return map_input_rule(seen, self.reader)
+                return map_input_rule(seen, map_tap.MapTapReader(self.reader))
             return first_frame_rule(seen, self.reader, map_id, map_unknown_ok=map_unknown_ok,
                                     linked=linked_bar(self.rt, map_id),
                                     recorded=_recorded(self.rt, map_id, map_unknown_ok))
@@ -932,7 +932,7 @@ class Teleport:
         why = minimap_vetoes(recognize)
         if why:
             raise Stop(f"确认{what}时{why}", [frame])
-        if not self.reader.present(frame):
+        if not map_tap.MapTapReader(self.reader).present(frame):  # risk 566 C
             raise Stop(f"确认{what}时小地图不在默认位置（可能有东西挡住了大世界），没有点", [frame])
         from android import walk_hud
         hidden = walk_hud.missing(frame)

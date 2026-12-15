@@ -2519,7 +2519,7 @@ def bar_ledger(rt, obs):
             return replace(obs, kind="other", bar_refused=obs.kind, reason="画面（任务栏的距离不到 200 米或跳变了）" if obs.kind in MOVE_KINDS else obs.reason)
         return obs
     if last is not None and names and shown_name(obs) != last[0]:  # once one is kept, any other name (round 3, 1)
-        return replace(obs, kind="other", bar_refused=obs.kind, reason=LEDGER_NAME_CHANGED)
+        return replace(obs, kind="other", bar_refused=obs.kind, reason=LEDGER_NAME_CHANGED if obs.kind in MOVE_KINDS else obs.reason)
     if metres is None or len(names) != 1 or not tracker_name_denied(names[0], None):
         return obs
     if metres < QUEST_MIN_DISTANCE_M:

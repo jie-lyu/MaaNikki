@@ -10,6 +10,7 @@ cut from lead 140's frame at the same spot (scripts/fixtures/android/move_talk_p
 from __future__ import annotations
 
 import ast
+import contextlib
 from pathlib import Path
 import sys
 import types
@@ -21,6 +22,7 @@ sys.path.insert(0, str(ROOT / "agent"))
 sys.path.insert(0, str(ROOT / "scripts"))  # android_test_support (the embedded Python has no script dir)
 
 from android import map_tap, move, walk_hud  # noqa: E402
+from android.minimap import MinimapReader  # noqa: E402
 from android_test_support.move_hud import (  # noqa: E402,F401  (setUpModule: the module fixture)
     setUpModule, LABEL_ROW, Ocr, Row)
 
@@ -41,39 +43,44 @@ def frame(prompt=True):
     return image
 
 
-class Reader:
-    @staticmethod
-    def present(_frame):
-        return True
+@contextlib.contextmanager
+def readings(plain=False, opened=True, missing=()):
+    """The frame's HUD template check (walk_hud.missing) and the chevron's plain / opened readings, for classify and
+    for the real minimap reader (MinimapReader.present, map_tap.MapTapReader) alike."""
+    def at_pivot(_frame, center=None, *, opened=False):
+        return opened_reading if opened else plain
+    opened_reading = opened
+    with patch.object(walk_hud, "missing", return_value=missing), \
+            patch("android.minimap.chevron_at_pivot", side_effect=at_pivot), \
+            patch("android.map_tap.chevron_at_pivot", side_effect=at_pivot):
+        yield
 
 
-def classify(rows, image, *, plain=False, opened=True, missing=(), screen_kind="hud"):
+def classify(rows, image, *, screen_kind="hud", **kw):
     from android.actions import Screen
 
     def recognize(node, override=None):
         assert node == move.SCREEN_TEXT
         return Ocr([Row(*row) for row in rows])
-
-    def at_pivot(_frame, center=None, *, opened=False):
-        return opened_reading if opened else plain
-    opened_reading = opened
-    with patch.object(walk_hud, "missing", return_value=missing), \
-            patch("android.minimap.chevron_at_pivot", side_effect=at_pivot):
+    with readings(**kw):
         verdict = move.classify(Screen(screen_kind, {"duck": [30, 18, 54, 54]} if screen_kind == "hud" else {},
                                        reason="" if screen_kind == "hud" else "x"), recognize, image)
     return verdict, move.observation_of(image, 0.0, verdict)
 
 
-def ledger(obs):
-    return move.bar_ledger(types.SimpleNamespace(android_quest_bar=None), obs)
+def ledger(obs, kept=None):
+    return move.bar_ledger(types.SimpleNamespace(android_quest_bar=kept), obs)
 
 
-def tap(obs):  # what Teleport.clean_hud with bar=False decides on
-    return move.map_input_rule(map_tap.map_tap_view(obs), Reader)[0]
+def tap(obs, **kw):  # what Teleport.clean_hud with bar=False decides on, and the confirming frame's minimap check
+    with readings(**kw):
+        return move.map_input_rule(map_tap.map_tap_view(obs), map_tap.MapTapReader(MinimapReader))[0], \
+            map_tap.MapTapReader(MinimapReader).present(obs.frame)
 
 
-def walker(obs):  # a walking step's and the bell's start rule (Teleport.clean_hud with bar=True, the walker)
-    return move.first_frame_rule(obs, Reader, "miraland")[0]
+def walker(obs, **kw):  # a walking step's and the bell's start rule (the plain reader), and the map flow's waits
+    with readings(**kw):
+        return move.first_frame_rule(obs, MinimapReader, "miraland")[0], move.map_input_rule(obs, MinimapReader)[0]
 
 
 class SpotTests(unittest.TestCase):
@@ -84,24 +91,27 @@ class SpotTests(unittest.TestCase):
         self.assertTrue(735 <= verdict.map_tap[0][0] and verdict.map_tap[0][2] <= 1030, verdict.map_tap)
         obs = ledger(obs)
         self.assertEqual((obs.kind, obs.reason), ("other", move.ACTION_REASON))  # A: classify's reason kept
-        self.assertEqual(tap(obs), "ok")
+        self.assertEqual(tap(obs), ("ok", True))
         self.assertEqual(map_tap.map_tap_view(obs).prompts, verdict.map_tap)  # prompt_clear sees the prompt
-        self.assertEqual(walker(obs), "stop")
-        self.assertEqual(move.map_input_rule(obs, Reader)[0], "stop")  # the map flow's waits: no view
+        self.assertEqual(walker(obs), ("stop", "stop"))  # a step, the bell; the map flow's waits (no view)
+        # GPT round 1 should-fix: a ledger already holding another quest keeps classify's reason too
+        _v, other = classify((*LABEL_ROW, ("前往锈舌巷", [110, 235, 120, 25]), ("1049米", [120, 262, 60, 20]), *HEARTS,
+                              TALK), frame())
+        self.assertEqual(ledger(other, ("前去街边的摊位看看", 133)).reason, move.ACTION_REASON)
 
     def test_the_plain_chevron_reading_also_passes_b(self):
         verdict, obs = classify((*SPOT, TALK), frame(), plain=True)
         self.assertEqual((verdict.kind, len(verdict.map_tap)), ("other", 1))
-        self.assertEqual(tap(ledger(obs)), "ok")
-        self.assertEqual(walker(ledger(obs)), "stop")
+        self.assertEqual(tap(ledger(obs), plain=True), ("ok", True))
+        self.assertEqual(walker(ledger(obs), plain=True), ("stop", "stop"))
 
     def test_c_alone_the_opened_chevron_without_a_prompt(self):
         verdict, obs = classify(SPOT, frame(prompt=False))
         self.assertEqual((verdict.kind, verdict.reason, verdict.map_tap), (move.TRANSITION, map_tap.CHEVRON_HIDDEN, ()))
-        self.assertEqual(tap(ledger(obs)), "ok")
+        self.assertEqual(tap(ledger(obs)), ("ok", True))
         self.assertEqual(map_tap.map_tap_view(ledger(obs)).kind, "hud")
-        self.assertEqual(walker(ledger(obs)), "wait")  # the walker and the bell keep the plain reading
-        self.assertEqual(move.map_input_rule(ledger(obs), Reader)[0], "wait")
+        self.assertEqual(walker(ledger(obs)), ("wait", "wait"))  # the walker, the bell and the waits: plain reading
+        self.assertEqual(walker(map_tap.map_tap_view(ledger(obs)))[0], "stop")  # even shown the view, not the reader
 
     def test_a_ledger_keeps_its_own_text_on_a_frame_it_judges(self):
         from dataclasses import replace
@@ -112,7 +122,7 @@ class SpotTests(unittest.TestCase):
         refused = replace(obs, kind="other", reason=move.ACTION_REASON)
         self.assertEqual((ledger(refused).kind, ledger(refused).reason), ("other", move.ACTION_REASON))
         self.assertEqual((ledger(obs).kind, ledger(obs).reason), ("other", "画面（追踪任务的距离不到 200 米）"))
-        self.assertEqual(tap(ledger(obs)), "ok")  # the bar's distance never gated the map tap (12-07)
+        self.assertEqual(tap(ledger(obs), plain=True), ("ok", True))  # the bar's distance never gated it (12-07)
 
 
 class RefusalTests(unittest.TestCase):
@@ -121,8 +131,9 @@ class RefusalTests(unittest.TestCase):
         if any(row[0] == "对话" for row in rows) and kw.get("screen_kind", "hud") == "hud":  # the same verdict as before
             self.assertEqual((verdict.kind, verdict.reason), ("other", move.ACTION_REASON))
         self.assertIsNone(verdict.map_tap, (verdict.kind, verdict.reason))
-        self.assertNotEqual(tap(ledger(obs)), "ok")
-        self.assertNotEqual(walker(ledger(obs)), "ok")
+        kw.pop("screen_kind", None)
+        self.assertNotEqual(tap(ledger(obs), **kw)[0], "ok")
+        self.assertNotIn("ok", walker(ledger(obs), **kw))
 
     def test_neither_chevron_reading(self):
         self.assert_refused((*SPOT, TALK), frame(), opened=False)
@@ -133,6 +144,11 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(missing=missing):
                 self.assert_refused((*SPOT, TALK), frame(), missing=missing)
                 self.assert_refused(SPOT, frame(prompt=False), missing=missing)
+                with readings(missing=missing):  # the confirming frame's reader alone, too
+                    self.assertFalse(map_tap.MapTapReader(MinimapReader).present(frame()))
+        with readings():
+            self.assertTrue(map_tap.MapTapReader(MinimapReader).present(frame()))
+            self.assertFalse(MinimapReader.present(frame()))
 
     def test_two_prompts_another_word_or_another_text(self):
         for extra in ((TALK,), (("确认", [600, 500, 60, 30]),), (("点击继续", [560, 650, 120, 24]),),
@@ -152,7 +168,7 @@ class RefusalTests(unittest.TestCase):
     def test_a_dialogue_or_any_other_screen(self):
         verdict, obs = classify((*SPOT, TALK), frame(), screen_kind="unknown")
         self.assertEqual((verdict.kind, verdict.map_tap), ("other", None))
-        self.assertNotEqual(tap(obs), "ok")
+        self.assertNotEqual(tap(obs)[0], "ok")
 
     def test_a_prompt_near_the_minimap(self):
         _verdict, obs = classify((*SPOT, TALK), frame())
@@ -201,6 +217,10 @@ class PathTests(unittest.TestCase):
         self.assertEqual(calls, ["teleport.py"])
         source = (ROOT / "agent/android/teleport.py").read_text(encoding="utf-8")
         self.assertIn("obs = obs if bar else map_tap_view(obs)", source)
+        # the scoped reader: the bar=False rule and the minimap tap's confirming frame, nowhere else
+        self.assertEqual(source.count("MapTapReader("), 2)
+        self.assertIn("return map_input_rule(seen, map_tap.MapTapReader(self.reader))", source)
+        self.assertIn("if not map_tap.MapTapReader(self.reader).present(frame):", source)
         self.assertEqual(source.count("self.clean_hud("), 2)  # hud_pair (bar=True) and minimap_pair
         self.assertEqual(source.count("minimap_disc(), map_unknown_ok=map_id is None, bar=False)"), 1)
 
@@ -211,7 +231,7 @@ class PathTests(unittest.TestCase):
                 if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == \
                         "chevron_at_pivot" and any(k.arg == "opened" for k in node.keywords):
                     users.append(path.name)
-        self.assertEqual(users, ["account.py", "move.py"])
+        self.assertEqual(users, ["account.py", "map_tap.py", "move.py"])
 
 
 if __name__ == "__main__":

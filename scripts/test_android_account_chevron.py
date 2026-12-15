@@ -268,7 +268,9 @@ class ScopeTests(unittest.TestCase):
         self.assertFalse(minimap.chevron_at_pivot(frame))  # as the walk, the teleport and the tools call it
         self.assertFalse(minimap.MinimapReader.present(frame))
 
-    def test_only_the_account_gate_asks_for_the_opened_reading(self):
+    def test_only_the_account_gate_and_the_map_tap_ask_for_the_opened_reading(self):
+        # risk 566 C (orchestrator 12-15 19:15): move.classify (Verdict.map_tap) and map_tap.MapTapReader, both only for the
+        # map-opening minimap tap (scripts/test_android_map_tap.py pins that path)
         callers = []
         for folder in ("agent", "scripts"):
             for path in sorted((ROOT / folder).rglob("*.py")):
@@ -279,7 +281,7 @@ class ScopeTests(unittest.TestCase):
                     name = getattr(name, "attr", None) or getattr(name, "id", None)
                     if name == "chevron_at_pivot" and any(k.arg == "opened" for k in node.keywords):
                         callers.append(path.relative_to(ROOT).as_posix())
-        self.assertEqual(callers, ["agent/android/account.py"])
+        self.assertEqual(callers, ["agent/android/account.py", "agent/android/map_tap.py", "agent/android/move.py"])
 
 
 if __name__ == "__main__":

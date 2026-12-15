@@ -19,7 +19,8 @@ tap and every wait; only Verdict.map_tap carries what this tap may see. Nothing 
 """
 from dataclasses import replace
 
-from android.minimap import CENTER
+from android import walk_hud
+from android.minimap import CENTER, chevron_at_pivot
 from android.walk_contacts import PROMPT_COLUMN
 from android.walk_text import HUD_REGIONS, _glyph
 
@@ -58,6 +59,19 @@ def _far(extent) -> bool:
     x0, y0, x1, y1 = extent
     dx, dy = max(x0 - CENTER[0], 0, CENTER[0] - x1), max(y0 - CENTER[1], 0, CENTER[1] - y1)
     return (dx * dx + dy * dy) ** 0.5 >= TALK_MINIMAP_MIN_PX
+
+
+class MapTapReader:
+    """The minimap reader as the map-opening tap's rule and its confirming frame use it (C; GPT round 1 must-fix: both
+    asked the plain MinimapReader.present): present on the reader's own reading, else on the opened mask when every
+    other HUD element passes (walk_hud.missing empty, account.hud_hidden's condition). Nothing else uses it."""
+
+    def __init__(self, reader):
+        self.reader = reader
+
+    def present(self, frame) -> bool:
+        return self.reader.present(frame) or (frame is not None and not walk_hud.missing(frame)
+                                              and chevron_at_pivot(frame, opened=True))
 
 
 def map_tap_view(obs):
