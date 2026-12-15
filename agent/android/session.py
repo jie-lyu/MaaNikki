@@ -43,7 +43,11 @@ from android.uid_scrub import scrub
 def message_override(focus):
     """The override that shows ``focus`` messages through MaaNikki_Daily_Message, with the node's recognition, action
     and next pinned as well: an earlier override in the same task could otherwise give the message node an action
-    that reaches the device. (MaaFramework 5.16.1 rejects an "interrupt" field here, even empty.)"""
+    that reaches the device. (MaaFramework 5.16.1 rejects an "interrupt" field here, even empty.) Risk 735: every
+    post of that node (run_task) builds its override here right before it, and whether MaaFramework captures a frame
+    for it is not established, so an open quiet window is waited out first (DeviceInputState.hold_quiet)."""
+    from android.device import device_input
+    device_input().hold_quiet()
     node = {"focus": focus}
     node.update(recognition="DirectHit", action="DoNothing", next=[], on_error=[])
     return {"MaaNikki_Daily_Message": node}

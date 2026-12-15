@@ -605,24 +605,90 @@ class QuietWindowStateTests(unittest.TestCase):
 
 
 class QuietFastChannelTests(ChannelTestCase):
-    def test_no_fast_frame_is_requested_inside_a_window(self):
-        """The channel itself (android.steer's own grab() calls go through it): grab() declines and reference()
-        fetches nothing while a quiet window is open; afterwards both work as before."""
-        from android import device
-        state = device.DeviceInputState(None)
-        with patch.object(device, "_DEVICE_INPUT", state):
-            self.started_and_calibrated()
-            fetched = self.channel.stats["fetched"]
-            state.begin_quiet(30)
-            self.assertIsNone(self.channel.grab())
-            self.channel.referee_due = True
-            self.channel.reference(self.server.frame.copy())
-            self.assertEqual(self.channel.stats["fetched"], fetched)
-            state.quiet_until = 0.0
-            self.channel.reference(self.server.frame.copy())
-            self.assertIsNotNone(self.channel.grab())
-            self.assertGreater(self.channel.stats["fetched"], fetched)
+    """Risk 735 (review round 1, finding 2a): every fast-frame HTTP request passes FastFrames._fetch's gate,
+    DeviceInputState.may_dispatch under the input lock (refused in a quiet window, else noted as last_dispatch):
+    a capture's grab(), reference(), a start's first answers and their retries, android.steer's own grab() calls."""
 
+    def setUp(self):
+        super().setUp()
+        from android import device
+        self.state = device.DeviceInputState(None)
+        patcher = patch.object(device, "_DEVICE_INPUT", self.state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_every_request_is_gated_and_noted_and_a_refusal_is_no_failure(self):
+        self.started_and_calibrated()
+        noted = self.state.last_dispatch
+        self.assertIsNotNone(self.channel.grab())
+        self.assertGreater(self.state.last_dispatch, noted)  # the grab's request noted as the latest dispatch
+        requests, stats = self.server.requests, dict(self.channel.stats)
+        self.state.begin_quiet(30)
+        self.assertIsNone(self.channel.grab())
+        self.channel.referee_due = True
+        self.channel.reference(self.server.frame.copy())
+        self.assertEqual(self.server.requests, requests)  # nothing reached the server
+        self.assertTrue(self.channel.running)
+        self.assertIsNone(self.channel.disabled)
+        self.assertEqual(self.channel.stats["failed"], stats["failed"])
+        self.state.quiet_until = 0.0
+        self.channel.reference(self.server.frame.copy())
+        self.assertIsNotNone(self.channel.grab())
+        self.assertGreater(self.server.requests, requests)
+
+    def test_a_start_inside_a_window_sends_nothing(self):
+        self.state.begin_quiet(30)
+        self.assertFalse(self.channel.prepare())
+        self.assertEqual((self.adb.commands, self.server.requests, self.channel.stats["starts"]), ([], 0, 0))
+        self.state.quiet_until = 0.0
+        self.assertTrue(self.channel.prepare())
+
+    def test_a_window_opening_during_a_start_or_between_its_retries_undoes_it(self):
+        """The window opens right after the forward (before the first answer is fetched), or after a first answer
+        failed (the retry): no further request goes out, the server is stopped again, nothing counted as a failure
+        (no restart spent, nothing disabled, nothing logged); the next prepare() after the window starts it."""
+        for when in ("forward", "retry"):
+            with self.subTest(when=when):
+                if when == "retry":
+                    self.setUp()  # a fresh channel, device and window
+                run, restarts = self.adb.run, self.channel.restarts_left
+
+                def opening_run(*args, timeout=None):
+                    answer = run(*args, timeout=timeout)
+                    if when == "forward" and args[:2] == ("forward", "tcp:0"):
+                        self.state.begin_quiet(30)
+                    return answer
+
+                def opening_sleep(_seconds):
+                    self.server.status = 200
+                    self.state.begin_quiet(30)
+                self.adb.run, self.server.status = opening_run, 200 if when == "forward" else 500
+                with patch.object(ff.time, "sleep", side_effect=opening_sleep):
+                    self.assertFalse(self.channel.prepare())
+                self.assertEqual(self.server.requests, 0 if when == "forward" else 1)
+                self.assertFalse(self.channel.running)
+                self.assertIsNone(self.channel.disabled)
+                self.assertEqual(self.channel.restarts_left, restarts)
+                self.assertEqual(self.logs, [])
+                self.assertEqual([pid for pid, args in self.adb.processes.items() if ff.MARKER in args], [])
+                self.adb.run, self.state.quiet_until = run, 0.0
+                self.assertTrue(self.channel.prepare())
+
+    def test_a_window_opened_while_a_request_waits_for_the_gate_refuses_it(self):
+        """The reservation is atomic: a grab() that reaches the gate while another thread holds the input lock (as
+        the shutter's tap does around its Click) waits; the window opened under that lock refuses it."""
+        import threading
+        self.started_and_calibrated()
+        requests, results = self.server.requests, []
+        with self.state.lock:
+            worker = threading.Thread(target=lambda: results.append(self.channel.grab()))
+            worker.start()
+            worker.join(0.3)
+            self.assertTrue(worker.is_alive())  # waiting at the gate
+            self.state.begin_quiet(30)
+        worker.join(5)
+        self.assertEqual(results, [None])
+        self.assertEqual(self.server.requests, requests)
 
 
 class SwitchTests(unittest.TestCase):

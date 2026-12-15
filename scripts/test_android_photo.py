@@ -897,10 +897,10 @@ class QuietWindowTests(TakeBase):
         outcome, _waited = self.take(self.rt())
         self.assertTrue(outcome)
         kwargs = self.taps[0][2]
-        self.assertEqual(kwargs["min_gap"], photo.PRESS_GAP_S)
+        self.assertEqual((kwargs["min_gap"], kwargs["quiet"]), (photo.PRESS_GAP_S, photo.QUIET_AFTER_SHUTTER_S))
         self.assertEqual((photo.PRESS_GAP_S, photo.QUIET_AFTER_SHUTTER_S), (0.8, 8))
         self.assertEqual(kwargs["delay"], 1.0)  # the tap's own pause: the window counts from after it
-        self.assertEqual(kwargs["quiet_left"], 0.0)  # no window yet while the tap call runs
+        self.assertEqual(kwargs["quiet_left"], 0.0)  # tap_on_page opens it right before its Click (not this fake)
         self.assertGreater(self.state.quiet_left(), photo.QUIET_AFTER_SHUTTER_S - 1)
         self.held.assert_called_once_with()  # after_press's last step (a no-op once after_shutter waited it out)
         self.ended.assert_not_called()
@@ -932,7 +932,7 @@ class QuietWindowTests(TakeBase):
         with self.assertRaises(claim_records.StepNotDone):
             self.take(self.rt(), tap=self.tap(refusal, sends=False))
         self.assertEqual(self.state.quiet_left(), 0.0)
-        self.held.assert_not_called()
+        self.held.assert_called_once_with()  # press waits out what a refused Click left open (none here)
 
     def test_the_preview_wait_starts_after_the_window_with_its_whole_time(self):
         """after_shutter waits the window out first (no capture: pages.wait_screen is the first frame), so the
@@ -952,21 +952,74 @@ class QuietWindowTests(TakeBase):
         with patch.object(pages, "wait_screen", side_effect=AssertionError("captured")):
             self.assertFalse(photo.after_shutter(SimpleNamespace(stopped=True), photo.Shot()))
 
-    def test_after_the_press_a_failure_still_waits_the_window_out(self):
-        """photo.hold_quiet (the real one): after_press does not return inside the window, whatever ended the wait
-        for the preview, unless the parent is gone."""
+    def test_after_the_press_only_a_parent_death_ends_the_wait_early(self):
+        """photo.hold_quiet (the real one, DeviceInputState.hold_quiet; review round 1, finding 1): after_press does
+        not return inside the window, whatever ended the wait for the preview, a client's Stop included
+        (mark_client_stop: parent_exited and client_stopped; the client waits up to 10 s for the tasker first); only a
+        parent death (parent_exited alone) returns at once."""
         import time
         rt = self.rt()
         rt.diagnostic = Mock()
-        for parent_gone in (False, True):
-            with self.subTest(parent_gone=parent_gone):
-                self.state.quiet_until, self.state.parent_exited = 0.0, parent_gone
+        for case, waits in (("running", True), ("client stop", True), ("parent death", False)):
+            with self.subTest(case=case):
+                self.state.quiet_until, self.state.parent_exited, self.state.client_stopped = 0.0, False, False
+                if case == "client stop":
+                    self.state.mark_client_stop()
+                elif case == "parent death":
+                    self.state.mark_parent_exited()
                 self.state.begin_quiet(0.3)
                 with patch.object(photo, "hold_quiet", HOLD), \
                         patch.object(photo, "after_shutter", side_effect=photo.Stop("x")), \
                         self.assertRaises(photo.Stop):
                     photo.after_press(rt, photo.Shot())
-                self.assertEqual(time.monotonic() >= self.state.quiet_until, not parent_gone)
+                self.assertEqual(time.monotonic() >= self.state.quiet_until, waits)
+
+    def test_nothing_is_logged_saved_or_stopped_inside_the_window_after_the_press(self):
+        """Review round 1, finding 5: rt.log may post a pipeline node (AndroidRuntime.log runs a task), so on every
+        path after the press each rt.log, rt.diagnostic and end_run comes after the window, and take returns or
+        raises only then (the real hold_quiet; a 0.2 s window stands for the 8 s one; the fake tap opens it as
+        tap_on_page's ``quiet`` does right before its Click, also when the Click is then refused unsent)."""
+        refusal = pages.FrameMismatch("x", CAMERA, "f", None)
+        cases = (("taken", self.tap(), True), ("stop after", self.tap(), photo.Stop("x")),
+                 ("page error after", self.tap(), pages.PageMismatch("x")),
+                 ("other error after", self.tap(), RuntimeError("x")), ("no frame after", self.tap(), False),
+                 ("error after a send", self.tap(RuntimeError("lost")), True),
+                 ("stop after a send", self.tap(False), True), ("refused unsent", self.tap(refusal, sends=False), True))
+        for name, tap, after in cases:
+            with self.subTest(case=name):
+                self.state.quiet_until, seen, rt = 0.0, [], self.rt()
+                self.record_file.unlink(missing_ok=True)  # each case its first press of the day
+                rt.log = lambda text, **_kwargs: seen.append(("log", self.state.quiet_left()))
+                rt.diagnostic = lambda *_args, **_kwargs: seen.append(("diagnostic", self.state.quiet_left()))
+                self.ended.side_effect = lambda _rt: seen.append(("end", self.state.quiet_left()))
+
+                def opening(rt_, title, node, tap=tap, **kwargs):
+                    self.state.begin_quiet(kwargs["quiet"])
+                    return tap(rt_, title, node, **kwargs)
+                with patch.object(photo, "hold_quiet", HOLD), patch.object(photo, "QUIET_AFTER_SHUTTER_S", 0.2):
+                    try:
+                        self.take(rt, tap=opening, after=after)
+                    except (photo.Stop, pages.PageMismatch, RuntimeError, claim_records.StepNotDone):
+                        pass
+                    left = self.state.quiet_left()
+                self.assertTrue(seen or name == "refused unsent")
+                self.assertEqual([moment for _what, moment in seen], [0.0] * len(seen), seen)
+                self.assertEqual(left, 0.0)
+
+    def test_every_message_post_waits_the_window_out_first(self):
+        """session.message_override, which every run_task of the Android package builds its override with (pinned
+        below), waits an open window out (DeviceInputState.hold_quiet) before the node is posted."""
+        import re
+        import time
+        from android import session
+        self.state.begin_quiet(0.3)
+        end = self.state.quiet_until
+        session.message_override({"Node.Action.Starting": "x"})
+        self.assertGreaterEqual(time.monotonic(), end)
+        posts = [line for path in (ROOT / "agent" / "android").rglob("*.py")
+                 for line in path.read_text(encoding="utf-8").splitlines() if re.search(r"\brun_task\(", line)]
+        self.assertGreaterEqual(len(posts), 5)
+        self.assertTrue(all("message_override(" in line for line in posts), posts)
 
 
 class SwitchTests(unittest.TestCase):

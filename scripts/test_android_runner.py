@@ -932,7 +932,8 @@ class RunnerTests(unittest.TestCase):
 
 class PhotoShotEntryTests(unittest.TestCase):
     """Risk 735's device test series: the dev-only MaaNikki_AndroidPhotoShot (agent/android/photo_shot.py), one guarded
-    shutter press a run, through the runner only, bounded by its count file inside .build/."""
+    shutter press a run, through the runner only, bounded by its *.photo-shot-count file inside .build/ (a temporary
+    stand-in for the checkout's: both sides' BUILD_ROOT patched, nothing of the real .build/ looked at)."""
 
     ENTRY = "MaaNikki_AndroidPhotoShot"
 
@@ -944,11 +945,13 @@ class PhotoShotEntryTests(unittest.TestCase):
         self.top = Path(folder.name).resolve()
         self.build = self.top / ".build"
         self.build.mkdir()
-        self.count = self.build / "photo-shots.txt"
+        self.count = self.build / "series.photo-shot-count"
         self.photo, self.photo_shot = photo, photo_shot
-        patcher = patch.object(photo_shot, "BUILD_ROOT", self.build)  # never the checkout's own .build/
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        import runner_dev
+        for patcher in (patch.object(photo_shot, "BUILD_ROOT", self.build), patch.object(runner_dev, "BUILD_ROOT",
+                                                                                         self.build)):
+            patcher.start()  # never the checkout's own .build/
+            self.addCleanup(patcher.stop)
 
     def rt(self):
         return type("Rt", (), {"stopped": False, "logs": None, "key": Mock(side_effect=AssertionError("sent")),
@@ -965,21 +968,22 @@ class PhotoShotEntryTests(unittest.TestCase):
             outcome = self.photo_shot.run(rt, options)
         return outcome, opened, pressed, after
 
-    def test_one_shot_counts_before_the_press_and_uses_the_products_functions(self):
+    def test_one_shot_counts_before_the_camera_icon_and_uses_the_products_functions(self):
         rt, seen = self.rt(), []
-        with patch.object(self.photo, "open_camera", return_value=("camera", "frame", None)) as opened, \
+        read = lambda *_args: seen.append(self.count.read_text()) or ("camera", "frame", None)  # noqa: E731
+        with patch.object(self.photo, "open_camera", side_effect=read) as opened, \
                 patch.object(self.photo, "press", side_effect=lambda *a: seen.append(self.count.read_text()) or True) \
                 as pressed, patch.object(self.photo, "after_press", return_value=True) as after:
             rt.log = lambda text, **_kwargs: None
             self.assertTrue(self.photo_shot.run(rt, {"kind": self.photo_shot.KIND, "count_file": str(self.count)}))
-        self.assertEqual(seen, ["1\n"])  # no file: 0; count+1 written before the press
+        self.assertEqual(seen, ["1\n", "1\n"])  # no file: 0; count+1 written before the camera icon's tap
         opened.assert_called_once_with(rt)
         shot = pressed.call_args.args[1]
         self.assertIsInstance(shot, self.photo.Shot)
         self.assertEqual((shot.record, shot.binding, shot.written), (None, None, None))  # no record, no binding
         self.assertEqual(pressed.call_args.args[2:], (self.photo_shot.claim_records.sent_inputs,))  # no take-back
         self.assertIs(after.call_args.args[1], shot)
-        self.assertEqual([path.name for path in self.top.rglob("*") if path.is_file()], ["photo-shots.txt"])
+        self.assertEqual(sorted(path.name for path in self.top.rglob("*")), [".build", self.count.name])  # no temp left
 
     def test_the_shared_press_is_the_tasks_own_tap(self):
         """photo.press for the dev entry: the same tap_on_page call as take's (shot.accept, no retry, exact titles,
@@ -992,31 +996,95 @@ class PhotoShotEntryTests(unittest.TestCase):
             self.assertTrue(self.photo.press(Mock(), shot, lambda: 1))
         self.assertEqual(tapped.call_args.args[1:], (self.photo.TITLES, self.photo.SHUTTER))
         self.assertEqual(tapped.call_args.kwargs, {"accept": shot.accept, "retry": False, "exact": True, "delay": 1.0,
-                                                   "min_gap": self.photo.PRESS_GAP_S})
+                                                   "min_gap": self.photo.PRESS_GAP_S,
+                                                   "quiet": self.photo.QUIET_AFTER_SHUTTER_S})
         self.assertGreater(state.quiet_left(), self.photo.QUIET_AFTER_SHUTTER_S - 1)
 
+    def bad_count_files(self):
+        """(case, count_file) pairs both sides refuse (review round 1, finding 3), with the links and the data
+        directory they need set up: the data directory is self.build/"data" (DeviceInputState.root and the runner's
+        data_root)."""
+        outside = self.top / "elsewhere"
+        outside.mkdir(exist_ok=True)
+        (self.build / "linked").unlink(missing_ok=True)
+        (self.build / "linked").symlink_to(outside, target_is_directory=True)
+        (self.build / "link.photo-shot-count").unlink(missing_ok=True)
+        (self.build / "link.photo-shot-count").symlink_to(outside / "target.photo-shot-count")
+        for directory in (("android", "runner-data"), ("data",), ("config", "android", "accounts")):
+            self.build.joinpath(*directory).mkdir(parents=True, exist_ok=True)  # only the namespace refuses them
+        suffix = self.photo_shot.SUFFIX
+        return (("outside .build", str(self.top / f"x{suffix}")), ("/tmp", f"/tmp/x{suffix}"),
+                ("the .build itself", str(self.build)), ("up and out", str(self.build / ".." / f"x{suffix}")),
+                ("another name", str(self.build / "photo-shots.txt")), ("the suffix alone", str(self.build / suffix)),
+                ("relative", f"x{suffix}"), ("runner data", str(self.build / "android" / "runner-data" / f"x{suffix}")),
+                ("this run's data", str(self.build / "data" / f"x{suffix}")),
+                ("accounts", str(self.build / "config" / "android" / "accounts" / f"x{suffix}")),
+                ("a linked directory", str(self.build / "linked" / f"x{suffix}")),
+                ("a linked file", str(self.build / "link.photo-shot-count")))
+
     def test_refusals_send_nothing_and_leave_the_count(self):
-        outside = self.top / "elsewhere.txt"
-        for name, text, options in (
-                ("at the bound", "8\n", None), ("past the bound", "9", None), ("not a number", "x", None),
-                ("outside .build", None, {"kind": self.photo_shot.KIND, "count_file": str(outside)}),
-                ("the .build itself", None, {"kind": self.photo_shot.KIND, "count_file": str(self.build)}),
-                ("relative", None, {"kind": self.photo_shot.KIND, "count_file": "photo-shots.txt"}),
-                ("missing", None, {"kind": self.photo_shot.KIND}),
-                ("extra option", None, {"kind": self.photo_shot.KIND, "count_file": str(self.count), "x": "1"})):
+        from android import device
+        state = device.DeviceInputState(self.build / "data")
+        cases = (("at the bound", "8\n", None), ("past the bound", "9", None), ("not a number", "x", None),
+                 ("missing", None, {"kind": self.photo_shot.KIND}),
+                 ("extra option", None, {"kind": self.photo_shot.KIND, "count_file": str(self.count), "x": "1"}))
+        cases += tuple((name, None, {"kind": self.photo_shot.KIND, "count_file": value})
+                       for name, value in self.bad_count_files())
+        for name, text, options in cases:
             with self.subTest(case=name):
                 if text is None:
                     self.count.unlink(missing_ok=True)
                 else:
                     self.count.write_text(text, encoding="utf-8")
                 rt = self.rt()
-                outcome, opened, pressed, _after = self.shoot(rt, options)
+                with patch.object(device, "device_input", return_value=state):
+                    outcome, opened, pressed, _after = self.shoot(rt, options)
                 self.assertFalse(outcome)
                 opened.assert_not_called()
                 pressed.assert_not_called()
                 self.assertEqual(self.count.read_text(encoding="utf-8") if self.count.exists() else None, text)
-                self.assertFalse(outside.exists())
+                self.assertEqual(list((self.top / "elsewhere").iterdir()), [])  # nothing through a link
+                self.assertEqual(sorted(p.name for p in self.top.iterdir()), [".build", "elsewhere"])
                 self.assertTrue(rt.logs and "什么都没有发送" in rt.logs[-1], rt.logs)
+
+    def test_the_count_is_read_without_following_a_link_and_written_under_an_unpredictable_name(self):
+        """read_count opens with O_NOFOLLOW (a link at the path reads as unreadable, even past count_path);
+        write_count goes through tempfile.mkstemp in the same directory, so a planted link at a predictable
+        temporary name is never written through."""
+        import tempfile
+        victim = self.top / "victim"
+        victim.write_text("7", encoding="utf-8")
+        link = self.build / "l.photo-shot-count"
+        link.symlink_to(victim)
+        self.assertIsNone(self.photo_shot.read_count(link))
+        for planted in (self.count.with_name(self.count.name + ".tmp"), self.count.with_suffix(".tmp")):
+            planted.symlink_to(victim)
+        with patch.object(tempfile, "mkstemp", wraps=tempfile.mkstemp) as made:
+            self.assertTrue(self.photo_shot.write_count(self.count, 5))
+        self.assertEqual(made.call_args.kwargs["dir"], self.count.parent)
+        self.assertEqual(victim.read_text(encoding="utf-8"), "7")
+        self.assertEqual(self.photo_shot.read_count(self.count), 5)
+        self.assertFalse(self.count.is_symlink())
+        self.assertEqual(len(list(self.build.iterdir())), 4)  # the count, the three links: no temporary file left
+
+    def test_a_stop_logs_and_saves_only_after_the_window(self):
+        """photo_shot.run's own stop handling waits an open window out (photo.hold_quiet, the real one) before its
+        diagnostic or log (rt.log may post a pipeline node; review round 1, finding 5)."""
+        from android import device
+        state, seen = device.DeviceInputState(None), []
+
+        def press(*_args):
+            state.begin_quiet(0.2)  # tap_on_page opened it right before a Click that was then refused
+            raise self.photo.Stop("x", ["frame"])
+        rt = self.rt()
+        rt.log = lambda text, **_kwargs: seen.append(state.quiet_left())
+        rt.diagnostic = lambda *_args, **_kwargs: seen.append(state.quiet_left())
+        with patch.object(device, "device_input", return_value=state), \
+                patch.object(self.photo, "open_camera", return_value=("camera", "frame", None)), \
+                patch.object(self.photo, "press", side_effect=press):
+            self.assertFalse(self.photo_shot.run(rt, {"kind": self.photo_shot.KIND, "count_file": str(self.count)}))
+        self.assertEqual(len(seen), 3)  # the count line, the stop's frame, the stop line
+        self.assertEqual(seen[1:], [0.0, 0.0])
 
     def test_a_count_that_cannot_be_written_sends_nothing(self):
         self.count.write_text("3", encoding="utf-8")
@@ -1077,21 +1145,26 @@ class PhotoShotEntryTests(unittest.TestCase):
         self.assertEqual(node[self.ENTRY]["custom_action"], "nikki.android.photo_shot")
 
     def test_the_runner_takes_count_file_only_inside_build(self):
+        """runner_dev.photo_shot_param refuses what the agent refuses (the same cases), and its namespace constants
+        are the agent's; the runner's default data directory is the one it bars."""
         import runner_dev
-        inside = runner_dev.BUILD_ROOT / "android" / "photo-shots.txt"  # a path only: nothing is opened
-        override = runner.dev_override(runner.PHOTO_SHOT, {"count_file": str(inside)})
+        inside = self.build / "android" / "series.photo-shot-count"  # a path only: nothing is opened
+        override = runner.dev_override(runner.PHOTO_SHOT, {"count_file": str(inside)}, self.build / "data")
         self.assertEqual(override, [{self.ENTRY: {"custom_action_param": {
-            "kind": "android_photo_shot", "count_file": str(inside.resolve())}}}])
+            "kind": "android_photo_shot", "count_file": str(inside)}}}])
         self.assertIn(runner.PHOTO_SHOT, runner.RUNNER_DEV_ENTRIES)
-        for bad in ({}, {"count_file": ""}, {"count_file": str(self.top / "x.txt")}, {"count_file": "/tmp/x"},
-                    {"count_file": str(runner_dev.BUILD_ROOT)}, {"count_file": str(runner_dev.BUILD_ROOT / ".." / "x")},
-                    {"count_file": str(inside), "other": "1"}):
-            with self.subTest(options=bad), self.assertRaises(runner.RunnerError):
-                runner.dev_override(runner.PHOTO_SHOT, bad)
+        bad = [{}, {"count_file": ""}, {"count_file": str(inside), "other": "1"}]
+        bad += [{"count_file": value} for _name, value in self.bad_count_files()]
+        for options in bad:
+            with self.subTest(options=options), self.assertRaises(runner.RunnerError):
+                runner.dev_override(runner.PHOTO_SHOT, options, self.build / "data")
+        self.assertEqual(runner.DEFAULT_DATA, runner_dev.ROOT / ".build" / Path(*runner_dev.RUNNER_DATA))
+        self.assertEqual((runner_dev.PHOTO_SHOT_SUFFIX, runner_dev.ACCOUNTS),
+                         (self.photo_shot.SUFFIX, self.photo_shot.ACCOUNTS))
+        self.assertEqual(runner_dev.ROOT, Path(self.photo_shot.__file__).resolve().parents[2])
         controller = {"name": "nikki_android"}
         self.assertEqual(runner.agent_environment(controller, Path("/tmp/d"), self.ENTRY)[runner.DEV_ENTRIES_ENV],
                          self.ENTRY)
-
 
 if __name__ == "__main__":
     unittest.main()

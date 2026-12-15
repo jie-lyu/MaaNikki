@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
@@ -16,6 +17,7 @@ from android import actions, pages  # noqa: E402
 from android_test_support.data_root import use_temporary_data_root  # noqa: E402
 use_temporary_data_root()
 from android_test_support.screens import Scripted, StopRt  # noqa: E402
+from android_test_support.backend import INFO, FreshAndroidState  # noqa: E402
 
 POINT = [640, 483]
 NEAR = ("购买", [630, 478, 40, 20])  # a forbidden word within pages.FORBIDDEN_MARGIN of POINT
@@ -141,57 +143,72 @@ class LastValidityTests(unittest.TestCase):
         self.assertTrue(pages.tap_on_layer(rt, "任何画面", lambda s, r: True, POINT))
         self.assertEqual(len(rt.clicks), 2)
 
-class ShutterBandTests(unittest.TestCase):
-    """Risk 735's band (pages.tap_on_page's ``min_gap``, only the shutter's photo.PRESS_GAP_S): the tap goes no sooner
-    than that after the latest capture's dispatch (DeviceInputState.last_dispatch, host monotonic), through the
-    unchanged rt.action with the unchanged deadline; other callers wait for nothing."""
-
-    def setUp(self):
-        from unittest.mock import patch
-        from android import device
-        self.state = device.DeviceInputState(None)
-        self.clocks = {}
-        self.state.clock_of = lambda frame: self.clocks.get(id(frame))  # each tap frame's FrameClock
-        for patcher in (patch.object(device, "device_input", return_value=self.state),
-                        patch.object(pages, "device_input", return_value=self.state)):
-            patcher.start()
-            self.addCleanup(patcher.stop)
+class ShutterBandTests(FreshAndroidState):
+    """Risk 735's band and quiet window (pages.tap_on_page's ``min_gap`` and ``quiet``, only the shutter's
+    photo.PRESS_GAP_S and photo.QUIET_AFTER_SHUTTER_S, host monotonic): the band is waited right after the confirming
+    frame's capture, before its checks; the window opens right before the Click. The Click goes through the real
+    AndroidRuntime.action and its _dispatch_touch deadline check (review round 1, finding 6), on served frames marked
+    with their FrameClock; other callers wait for nothing and open nothing."""
 
     def rt(self, dispatched):
-        """StopRt whose frames were each dispatched at ``dispatched`` (its FrameClock) and whose action refuses a
-        send past ``_not_after`` as Runtime._dispatch_touch does (DecisionExpired), recording each call's time."""
+        """StopRt whose frames were each dispatched at ``dispatched`` and whose action is the real one (the fixture
+        of test_android_core's tap_runtime: a device that confirms the lift), recording each call's time, deadline
+        and the window then; ``accepted`` records when each accept ran."""
         import time
+        from types import SimpleNamespace
+        from unittest.mock import Mock
         from android.device import FrameClock
-        from android.gesture import DecisionExpired
-        rt, calls = StopRt([Scripted(arrow=True)]), []
+        from android.runtime import AndroidRuntime
+        from android_test_support.backend import advancing_snapshots
+        real = AndroidRuntime.__new__(AndroidRuntime)
+        real.context = SimpleNamespace(tasker=SimpleNamespace(stopping=False, post_stop=Mock()),
+                                       run_action_direct=Mock(return_value=SimpleNamespace(success=True)))
+        real.navigation_halted, real._focus_generation = False, 0
+        real.check_focus, real.ensure_frame, real.invalidate_frame = Mock(), Mock(return_value=True), Mock()
+        real._evidence = SimpleNamespace(observe=Mock(), remember_frame=Mock())
+        real._device_target = SimpleNamespace(foreground=Mock(return_value=True), exists=Mock(return_value=True),
+                                              serial=INFO["adb_serial"],
+                                              touch_snapshot=Mock(side_effect=advancing_snapshots()))
+        rt, calls, served = StopRt([Scripted(arrow=True)]), [], []
         serve = rt._fresh_device_frame
 
         def fresh():
             frame = serve()
-            self.clocks[id(frame)] = FrameClock(dispatched, dispatched)
+            self.state.mark(frame, 0, SimpleNamespace(state="none", boot_id=None, latest=900),
+                            clock=FrameClock(dispatched, dispatched))
+            served.append(frame)
             return frame
 
-        def action(name, target, source_frame, _not_after=None, **_fields):
-            calls.append((time.monotonic(), _not_after))
-            if time.monotonic() > _not_after:
-                raise DecisionExpired("late")
-            rt.clicks.append((name, target))
-            return True
-        rt._fresh_device_frame, rt.action, rt.calls = fresh, action, calls
+        def action(name, target, source_frame, **fields):
+            calls.append((time.monotonic(), fields.get("_not_after"), self.state.quiet_left()))
+            with patch("android.runtime.active_session", return_value=None):
+                sent = real.action(name, target=target, source_frame=source_frame, **fields)
+            if sent:
+                rt.clicks.append((name, target))
+            return sent
+        rt._fresh_device_frame, rt.action, rt.calls, rt.real, rt.accepted = fresh, action, calls, real, []
         return rt
 
-    def test_an_early_shutter_waits_for_the_gap_after_the_last_dispatch(self):
+    def accept(self, rt):
+        import time
+        return lambda frame, recognize: rt.accepted.append(time.monotonic()) or True
+
+    def test_an_early_shutter_waits_for_the_gap_after_the_last_dispatch_before_the_checks(self):
         import time
         from android import photo
         now = time.monotonic()
         self.state.last_dispatch = now  # a capture dispatched just now (the confirming frame's, here)
         rt = self.rt(now)
-        self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, min_gap=photo.PRESS_GAP_S))
+        self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, accept=self.accept(rt),
+                                          min_gap=photo.PRESS_GAP_S))
         self.assertEqual(photo.PRESS_GAP_S, 0.8)
         self.assertEqual(len(rt.clicks), 1)
-        sent_at, not_after = rt.calls[0]
+        rt.real.context.run_action_direct.assert_called_once()
+        sent_at, not_after, _window = rt.calls[0]
         self.assertGreaterEqual(sent_at - now, photo.PRESS_GAP_S)
         self.assertEqual(not_after, now + actions.CONFIRM_DEADLINE_S)  # the deadline is the unchanged one
+        self.assertEqual(len(rt.accepted), 2)  # the deciding frame's check, then the confirming frame's ...
+        self.assertGreaterEqual(rt.accepted[1] - now, photo.PRESS_GAP_S)  # ... only after the band
 
     def test_a_gap_already_past_sends_at_once_and_other_callers_wait_for_nothing(self):
         import time
@@ -203,11 +220,12 @@ class ShutterBandTests(unittest.TestCase):
                 kwargs = {"min_gap": min_gap} if min_gap else {}  # the default: no band
                 self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, **kwargs))
                 self.assertLess(rt.calls[0][0] - started, 0.3)
+                self.assertEqual((rt.calls[0][2], self.state.quiet_left()), (0.0, 0.0))  # no window by default
 
-    def test_a_band_that_runs_past_the_deadline_is_still_refused_by_the_unchanged_path(self):
+    def test_a_band_that_runs_past_the_deadline_is_refused_by_the_real_dispatch(self):
         """The confirming frames were dispatched 1.5 s ago and a capture 0.0 s ago: the band ends after the 1.8 s
-        deadline, so each attempt is DecisionExpired at the send (expiries.note, decided again, the same bounded
-        attempts), and the stop says so; nothing is sent."""
+        deadline, so each attempt is DecisionExpired at AndroidRuntime._dispatch_touch's last check (expiries.note,
+        decided again, the same bounded attempts), and the stop says so; nothing reaches the framework."""
         import time
         now = time.monotonic()
         self.state.last_dispatch = now
@@ -215,9 +233,33 @@ class ShutterBandTests(unittest.TestCase):
         with self.assertRaises(pages.PageMismatch) as caught:
             pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, min_gap=0.8)
         self.assertEqual(rt.clicks, [])
+        rt.real.context.run_action_direct.assert_not_called()
+        self.assertFalse(self.state.halted)
         self.assertEqual(len(rt.calls), rt.TOUCH_KEY_ATTEMPTS)
         self.assertIn("来不及发出", str(caught.exception))
         self.assertIn("什么都没有发出去", str(caught.exception))
+
+    def test_the_window_opens_right_before_the_click_and_stays_open_when_it_is_refused_unsent(self):
+        """``quiet``: no window during the checks, an open one when the Click is handed to the runtime; a Click the
+        runtime refuses unsent (here its frame check fails) leaves it open, so the next attempt's captures wait it
+        out (AndroidRuntime._capture's wait, test_android_fast_frames RuntimeCaptureTests)."""
+        import time
+        from android import photo
+        for refused in (False, True):
+            with self.subTest(refused=refused):
+                self.state.quiet_until = 0.0
+                rt = self.rt(time.monotonic())
+                rt.real.ensure_frame.return_value = not refused
+                windows = []
+                accept = lambda frame, recognize: windows.append(self.state.quiet_left()) or True  # noqa: E731
+                sent = pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, accept=accept,
+                                         quiet=photo.QUIET_AFTER_SHUTTER_S)
+                self.assertEqual(sent, not refused)
+                self.assertEqual(windows, [0.0, 0.0])  # both frames judged before it opened
+                self.assertGreater(rt.calls[0][2], photo.QUIET_AFTER_SHUTTER_S - 1)
+                self.assertEqual(rt.real.context.run_action_direct.called, not refused)
+                self.assertGreater(self.state.quiet_left(), photo.QUIET_AFTER_SHUTTER_S - 2)
+                self.assertFalse(self.state.may_dispatch(time.monotonic()))  # no capture before it ends
 
 
 class DuplicateUncheckedTests(unittest.TestCase):

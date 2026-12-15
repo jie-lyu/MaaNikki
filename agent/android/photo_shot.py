@@ -12,10 +12,14 @@ window QUIET_AFTER_SHUTTER_S), then photo.after_press (the window waited out, th
 back arrow, the HUD; any stop there saves its frames and ends the run). It reads no wish and never touches the photo
 record (photo_record.json), photo.MAX_PRESSES or rule 722 (no account binding, no record).
 
-``count_file`` (required): a file inside the checkout's .build/ directory (the runner checks it, and so does count_path
-here) holding the series' count as an ASCII integer (no file: 0). At PHOTO_SHOT_MAX nothing is sent; otherwise count+1
-is written (and flushed) before the camera icon's tap, so a count that cannot be written means nothing is sent and
-every run that may press is counted (a run that stops before the shutter counts too)."""
+``count_file`` (required; risk 735 review round 1, finding 3): a file of its own namespace, named *.photo-shot-count,
+strictly inside the checkout's .build/ directory but never inside the run's data directory, the runner's default one
+(.build/android/runner-data) or any config/android/accounts path, with no symlink at it or in any directory between
+.build/ and it (the runner checks all of this, and so does count_path here). It holds the series' count as an ASCII
+integer (no file: 0), read without following a symlink (O_NOFOLLOW). At PHOTO_SHOT_MAX nothing is sent; otherwise
+count+1 is written (a new unique temporary file in the same directory, flushed, then renamed over it) before the
+camera icon's tap, so a count that cannot be written means nothing is sent and every run that may press is counted (a
+run that stops before the shutter counts too)."""
 from __future__ import annotations
 
 import os
@@ -26,38 +30,70 @@ from android import actions, claim_records, photo
 KIND = "android_photo_shot"
 PHOTO_SHOT_MAX = 8  # shutter runs in one test series (the orchestrator's bound for risk 735's device tests)
 BUILD_ROOT = Path(__file__).resolve().parents[2] / ".build"  # the checkout's; the runner passes a path inside it
+SUFFIX = ".photo-shot-count"  # the count files' own namespace (scripts/android/runner_dev.py, the same)
+ACCOUNTS = ("config", "android", "accounts")  # no count file under any account's records
 
 
 def count_path(value) -> Path | None:
-    """``value`` as an absolute path strictly inside BUILD_ROOT (both resolved, symlinks followed), else None."""
+    """``value`` as the count file (see the module), else None. The path is taken as given (absolute, normalised, not
+    resolved); a path under BUILD_ROOT as named is read under BUILD_ROOT resolved (.build/ itself may be a link)."""
+    from android.device import device_input
     if not isinstance(value, str) or not value.strip() or not Path(value.strip()).is_absolute():
         return None
-    path, root = Path(value.strip()).resolve(), BUILD_ROOT.resolve()
-    return path if path != root and path.is_relative_to(root) else None
+    path, named, root = Path(os.path.normpath(value.strip())), Path(os.path.normpath(BUILD_ROOT)), BUILD_ROOT.resolve()
+    if path.is_relative_to(named) and not path.is_relative_to(root):
+        path = root / path.relative_to(named)
+    if not path.name.endswith(SUFFIX) or path.name == SUFFIX or path == root or not path.is_relative_to(root):
+        return None
+    data = device_input().root
+    barred = [root / "android" / "runner-data", *([Path(data).resolve()] if data is not None else [])]
+    if any(path.is_relative_to(other) for other in barred) \
+            or any(path.parts[i:i + len(ACCOUNTS)] == ACCOUNTS for i in range(len(path.parts))):
+        return None
+    below = path.relative_to(root).parts
+    if any(os.path.islink(root.joinpath(*below[:depth])) for depth in range(1, len(below) + 1)):
+        return None  # a symlink at the path or in a directory between .build/ and it
+    return path
 
 
 def read_count(path: Path) -> int | None:
-    """The count in ``path`` (0 when there is no file), or None when it cannot be read as a non-negative integer."""
+    """The count in ``path`` (0 when there is no file), read without following a symlink (O_NOFOLLOW), or None when
+    it cannot be read as a non-negative integer."""
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
         return 0
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            text = handle.read(64).decode("ascii").strip()
     except (OSError, UnicodeDecodeError):
         return None
-    return int(text) if text.isascii() and text.isdigit() else None
+    return int(text) if text.isdigit() else None
 
 
 def write_count(path: Path, count: int) -> bool:
-    """``count`` written to ``path`` (a temporary file flushed to disk, then renamed over it); False on any error."""
-    temporary = path.with_name(path.name + ".tmp")
+    """``count`` written to ``path``: a new temporary file of a unique name in the same directory (tempfile.mkstemp,
+    created exclusively), flushed to disk, then renamed over it (os.replace); False on any error (the temporary file
+    removed)."""
+    import tempfile
     try:
-        with temporary.open("w", encoding="utf-8") as handle:
+        fd, temporary = tempfile.mkstemp(prefix=".photo-shot-", suffix=".tmp", dir=path.parent)
+    except OSError:
+        return False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(f"{count}\n")
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
         return True
     except OSError:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
         return False
 
 
@@ -68,7 +104,8 @@ def run(rt, options: dict) -> bool:
         return False
     path = count_path(options.get("count_file"))
     if path is None:
-        rt.log("拍照测试需要 count_file=仓库 .build/ 目录里的文件路径（绝对路径），什么都没有发送。")
+        rt.log(f"拍照测试需要 count_file=仓库 .build/ 目录里、不在数据目录里、不经过链接的 *{SUFFIX} 文件（绝对路径），"
+               "什么都没有发送。")
         return False
     count = read_count(path)
     if count is None:
@@ -89,6 +126,7 @@ def run(rt, options: dict) -> bool:
             return False
         return bool(photo.after_press(rt, shot)) and not rt.stopped
     except (photo.Stop, actions.ScreenUnrecognised) as error:
+        photo.hold_quiet()  # risk 735: nothing saved or logged inside a window (photo.press held it already)
         if not shot.sent:  # after the shutter, photo.after_press saved the frames and ended the run already
             frames = getattr(error, "frames", None) or [getattr(error, "frame", None)]
             for index, frame in enumerate(item for item in frames if item is not None):

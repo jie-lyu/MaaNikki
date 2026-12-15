@@ -1,12 +1,16 @@
 """The headless runner's dev-only entry options (moved out of scripts/android/runner.py, which re-exports them): the
 walk probe's option table (WALK_OPTIONS) and the photo shot's count_file check (photo_shot_param, risk 735). No device,
-no file is opened here."""
+no file is opened here (the count file's directories are only lstat-ed for links)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD_ROOT = ROOT / ".build"  # the photo shot's count file lives under it (android.photo_shot.BUILD_ROOT, the same)
+RUNNER_DATA = ("android", "runner-data")  # runner.DEFAULT_DATA below BUILD_ROOT: never a count file in it
+PHOTO_SHOT_SUFFIX = ".photo-shot-count"  # the count files' own namespace (android.photo_shot.SUFFIX, the same)
+ACCOUNTS = ("config", "android", "accounts")
 
 WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float, "leash": float, "radius": float,
                 "jump": ("single",), "float": int, "float_at": float, "observe": float, "hold": float,
@@ -26,15 +30,27 @@ WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float
 # the joystick lead-in experiment, back and forth between target and back, counted steps taking the arms in turn
 
 
-def photo_shot_param(chosen: dict[str, str], error=ValueError) -> dict:
-    """MaaNikki_AndroidPhotoShot's custom_action_param from its --option values: exactly count_file=<path>, required,
-    resolved (a relative path from the current directory) and strictly inside the checkout's .build/ (BUILD_ROOT, both
-    resolved); ``error`` (the runner's RunnerError) otherwise. The agent checks it again (android.photo_shot.count_path);
-    the file is neither created nor read here."""
+def photo_shot_param(chosen: dict[str, str], error=ValueError, data_root=None) -> dict:
+    """MaaNikki_AndroidPhotoShot's custom_action_param from its --option values: exactly count_file=<path>, required (a
+    relative path from the current directory), normalised but not resolved, named *.photo-shot-count, strictly inside
+    the checkout's .build/ (a path under BUILD_ROOT as named is taken under BUILD_ROOT resolved), never inside the
+    runner's default data directory, ``data_root`` (this run's) or any config/android/accounts path, and no symlink at
+    it or in a directory between .build/ and it; ``error`` (the runner's RunnerError) otherwise. The agent checks it
+    again (android.photo_shot.count_path); the file is neither created nor read here."""
     if set(chosen) != {"count_file"} or not chosen["count_file"].strip():
-        raise error("MaaNikki_AndroidPhotoShot 只有一个选项，而且必须给：count_file=仓库 .build/ 目录里的计数文件路径")
-    path = Path(chosen["count_file"].strip()).expanduser()
-    path, root = (path if path.is_absolute() else Path.cwd() / path).resolve(), BUILD_ROOT.resolve()
-    if path == root or not path.is_relative_to(root):
-        raise error(f"count_file 必须是仓库 .build/ 目录（{root}）里的文件，给的是 {path}")
+        raise error(f"MaaNikki_AndroidPhotoShot 只有一个选项，而且必须给：count_file=仓库 .build/ 目录里的 *{PHOTO_SHOT_SUFFIX} 文件")
+    path, named, root = Path(chosen["count_file"].strip()).expanduser(), Path(os.path.normpath(BUILD_ROOT)), \
+        BUILD_ROOT.resolve()
+    path = Path(os.path.normpath(path if path.is_absolute() else Path.cwd() / path))
+    if path.is_relative_to(named) and not path.is_relative_to(root):
+        path = root / path.relative_to(named)
+    barred = [root.joinpath(*RUNNER_DATA), *([Path(data_root).resolve()] if data_root is not None else [])]
+    below = path.relative_to(root).parts if path.is_relative_to(root) and path != root else ()
+    if not below or not path.name.endswith(PHOTO_SHOT_SUFFIX) or path.name == PHOTO_SHOT_SUFFIX \
+            or any(path.is_relative_to(other) for other in barred) \
+            or any(path.parts[i:i + len(ACCOUNTS)] == ACCOUNTS for i in range(len(path.parts))):
+        raise error(f"count_file 必须是仓库 .build/ 目录（{root}）里、不在数据目录和账号记录里的 *{PHOTO_SHOT_SUFFIX} 文件，"
+                    f"给的是 {path}")
+    if any(os.path.islink(root.joinpath(*below[:depth])) for depth in range(1, len(below) + 1)):
+        raise error(f"count_file 和它所在的目录（.build/ 以下）都不能是链接：{path}")
     return {"kind": "android_photo_shot", "count_file": str(path)}

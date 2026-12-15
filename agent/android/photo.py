@@ -355,17 +355,18 @@ def take(rt, root, binding, sent_inputs, wish_open=False) -> bool | None:
 
 def press(rt, shot, sent_inputs, take_back=None) -> bool | None:
     """The guarded shutter tap, shared by take and the dev entry (android.photo_shot): pages.tap_on_page on the ready
-    camera page (shot.accept on both tap frames, no retry, the whole title) with risk 735's band (PRESS_GAP_S). As
-    soon as the tap may have gone out (sent, or the input count moved or could not be read) the quiet window opens
-    (QUIET_AFTER_SHUTTER_S), before anything after the press can capture; such a tap not known sent also ends the run
-    (end_run) and has the window waited out here (hold_quiet). A tap proven unsent calls ``take_back`` (the record put
+    camera page (shot.accept on both tap frames, no retry, the whole title) with risk 735's band (PRESS_GAP_S) and
+    quiet window (QUIET_AFTER_SHUTTER_S), which tap_on_page opens right before the Click; it is opened (lengthened)
+    again from the tap call's return when the tap may have gone out (sent, or the input count moved or could not be
+    read). Whenever the tap is not known sent, any open window is waited out here (hold_quiet) before anything else:
+    then a tap that may have gone out ends the run (end_run), one proven unsent calls ``take_back`` (the record put
     back). True: sent; None: the run stopped first. ``shot.sent`` and ``shot.inputs`` (the input counts before and
     after) tell the caller's refusal handling. Raises as tap_on_page does."""
     from android.device import device_input
     before, shot.sent, now = sent_inputs(), False, None
     try:
         if not pages.tap_on_page(rt, TITLES, SHUTTER, accept=shot.accept, retry=False, exact=True, delay=1.0,
-                                 min_gap=PRESS_GAP_S):
+                                 min_gap=PRESS_GAP_S, quiet=QUIET_AFTER_SHUTTER_S):
             return None
         shot.sent = True
     finally:
@@ -374,21 +375,22 @@ def press(rt, shot, sent_inputs, take_back=None) -> bool | None:
         uncertain = now is None or before is None or now != before
         if shot.sent or uncertain:
             device_input().begin_quiet(QUIET_AFTER_SHUTTER_S)  # risk 735: from the tap call's return
+        if not shot.sent:
+            hold_quiet()  # risk 735: also a window a Click refused unsent left open, before any log or stop
         if not shot.sent and uncertain:
             end_run(rt)  # the shutter may have gone out: no later task starts from what follows it
-            hold_quiet()
         elif not shot.sent and take_back is not None:
             claim_records.take_back_if_unsent(before, now, take_back)
     return True
 
 
 def hold_quiet() -> None:
-    """Risk 735: an open quiet window waited out (nothing captured or sent) before the step returns after a press, so
-    that no capture after it (the next pipeline node or task, the client's screenshot view once the run ended) lands
-    inside it; a parent exit or the client's stop (DeviceInputState.parent_exited) ends the wait at once."""
+    """Risk 735: an open quiet window waited out (nothing captured, sent, logged or posted) after a press, so that no
+    capture after it (a message node, the next pipeline node or task, the client's screenshot view once the run ended)
+    lands inside it. Only a genuine parent death ends it early; the client's Stop waits it out
+    (DeviceInputState.hold_quiet): the client waits up to 10 s for the tasker to stop before it goes on."""
     from android.device import device_input
-    state = device_input()
-    state.wait_quiet(lambda: state.parent_exited)
+    device_input().hold_quiet()
 
 
 def after_press(rt, shot) -> bool | None:
@@ -403,8 +405,7 @@ def after_press(rt, shot) -> bool | None:
     except BaseException as error:
         stop_after_shutter(rt, f"出错（{type(error).__name__}）", [], shot)
         raise
-    finally:
-        hold_quiet()  # risk 735: a wait that stopped inside the window (stop, error) still waits it out here
+    hold_quiet()  # risk 735: a wait ended by a stop inside the window is waited out before anything is logged
     if back:
         rt.log("拍照：按了一次快门，照片存进了相册（不删除），已回到大世界。")
         return True
@@ -514,7 +515,9 @@ def after_shutter(rt, shot=None) -> bool:
 def stop_after_shutter(rt, reason, frames, shot=None) -> None:
     """After the shutter, something unseen: its frames and the press's (``shot``: the tap frames, then every waited
     frame; each frame once) saved and the reason logged while the run still runs, then the run ends (end_run), so no
-    later task starts from that screen."""
+    later task starts from that screen. Risk 735: an open quiet window is waited out first (hold_quiet), before
+    anything is saved, logged (rt.log may post a pipeline node) or stopped (end_run)."""
+    hold_quiet()
     try:
         before = list(shot.before) if shot is not None else []
         after = (list(shot.after) if shot is not None else []) + list(frames)

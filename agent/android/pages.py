@@ -513,7 +513,7 @@ def _shop_back_clear(node, screen, frame, recognize) -> bool:
 
 def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, verify=None, accept=None,
                 retry: bool = True, exact: bool = False, kind: str = "page", place: str | None = None,
-                aim=None, allowed_row=None, min_gap: float = 0) -> bool:
+                aim=None, allowed_row=None, min_gap: float = 0, quiet: float = 0) -> bool:
     """Tap ``node`` on the page titled ``title`` (decided and confirmed on fresh frames; ``kind="modal"``: on the
     recognised modal named ``title`` instead, e.g. 兑换奖励, with the same rules). ``verify(frame)`` and
     ``accept(frame, recognize)``, when given, must hold on both of them too (e.g. a button that is enabled, the whole
@@ -534,8 +534,10 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     FORBIDDEN_MARGIN of either point (besides the check around the box), and the tap goes to the confirming frame's
     (by default the box's middle pixel). ``allowed_row(screen, text, row_box, target)``, when given (only
     resonance_shop_row), lets that one forbidden row through the check around the target's box on each tap frame
-    (not around an aimed point); it is never given with ``aim``. ``min_gap`` (risk 735, only the shutter): no send
-    sooner than that after the latest capture's dispatch (DeviceInputState.keep_gap), the deadline unchanged."""
+    (not around an aimed point); it is never given with ``aim``. Risk 735, only the shutter: ``min_gap``, the band
+    waited right after the confirming frame's capture, before its checks (DeviceInputState.keep_gap; the deadline
+    unchanged); ``quiet``, the quiet window opened right before the Click (a Click refused unsent leaves it open: the
+    next attempt's captures wait it out)."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
     place = place or f"「{title_name(title)}」{SCREEN_WORDS[kind]}"
@@ -555,10 +557,9 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         if word:
             raise GuardRefusal(GUARD_TAP, decided, word)
         aimed = aim(decided, recognize, target) if aim is not None else None
-        if aimed is not None:  # the forbidden-label check around the point the tap goes to (Codex p8-unit7-r1, 1)
-            word = _forbidden_near(recognize, _point_box(aimed))
-            if word:
-                raise GuardRefusal(GUARD_TAP, decided, word)
+        # the forbidden-label check around the point the tap goes to (Codex p8-unit7-r1, 1)
+        if aimed is not None and (word := _forbidden_near(recognize, _point_box(aimed))):
+            raise GuardRefusal(GUARD_TAP, decided, word)
         if (verify is not None and not verify(decided)) or (accept is not None and not accept(decided, recognize)) \
                 or not _shop_back_clear(node, screen, decided, recognize) or (aim is not None and aimed is None):
             raise FrameMismatch(f"{place}上要点的东西状态不对", screen, decided, recognize)
@@ -567,6 +568,7 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
+        device_input().keep_gap(min_gap)  # risk 735's band (default 0: none), before every check of this frame
         not_after = decision_deadline(confirming, actions.CONFIRM_DEADLINE_S)  # from its screencap's dispatch
         if not rt._frame_still_valid(confirming):
             continue
@@ -586,10 +588,8 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         if word:
             raise GuardRefusal(GUARD_TAP, confirming, word)
         point = aim(confirming, recognize_b, confirmed) if aim is not None else None
-        if point is not None:
-            word = _forbidden_near(recognize_b, _point_box(point))
-            if word:
-                raise GuardRefusal(GUARD_TAP, confirming, word)
+        if point is not None and (word := _forbidden_near(recognize_b, _point_box(point))):
+            raise GuardRefusal(GUARD_TAP, confirming, word)
         if (verify is not None and not verify(confirming)) or \
                 (accept is not None and not accept(confirming, recognize_b)) or \
                 not _shop_back_clear(node, fresh, confirming, recognize_b) or \
@@ -597,10 +597,10 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
             if retry:
                 continue
             raise FrameMismatch(f"确认时{place}上要点的东西状态不对", fresh, confirming, recognize_b)
-        device_input().keep_gap(min_gap)  # risk 735's band (default 0: no wait); a late send is still DecisionExpired
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         try:
+            device_input().begin_quiet(quiet)  # risk 735 (0: changes nothing); then the unchanged send and deadline
             if not rt.action("Click", target=confirmed if aim is None else _point_box(point), source_frame=confirming,
                              _not_after=not_after):
                 return False

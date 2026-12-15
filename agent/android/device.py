@@ -433,6 +433,11 @@ class DeviceInputState:
             time.sleep(min(self.QUIET_SLICE_S, left))
         return True
 
+    def hold_quiet(self) -> bool:
+        """wait_quiet ended early only by a genuine parent death (parent_exited without client_stopped): a client's
+        Stop (mark_client_stop) still waits the window out (risk 735, review round 1, finding 1)."""
+        return self.wait_quiet(lambda: self.parent_exited and not self.client_stopped)
+
     def keep_gap(self, seconds) -> None:
         """Risk 735's band before the shutter: sleep (capturing nothing) until ``seconds`` have passed since the latest
         capture's dispatch (last_dispatch, host time.monotonic); 0 or less: nothing to wait for."""

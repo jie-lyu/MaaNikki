@@ -24,9 +24,11 @@ Health (every failure is logged, never silent; each capture without a fast frame
 - a failure stops the server; the next capture starts it again once (RESTARTS); a failure after that turns the
   channel off for the run (the process's life) with one logged line.
 The frame's clock is unchanged: AndroidRuntime._capture samples ``dispatched`` right before grab() sends its request.
-Risk 735 (the shutter's quiet window, DeviceInputState.begin_quiet): while one is open no frame is requested at all,
-whoever asks (AndroidRuntime._capture checks before grab(); grab(), reference() and a start in prepare() check again,
-which covers android.steer's own grab() calls): grab() returns None, reference() and a start are skipped.
+Risk 735 (the shutter's quiet window, DeviceInputState.begin_quiet): every frame request, whoever asks (a capture's
+grab(), reference(), a start's first answers in prepare(), android.steer's own grab() calls), passes _fetch's gate,
+DeviceInputState.may_dispatch (under the input lock: refused while a window is open, else noted as the latest
+dispatch, last_dispatch, on the host's monotonic clock). A refused request is no failure (QuietWindow): grab() returns
+None, reference() does nothing, a start is undone and left to a later capture; prepare() starts nothing in a window.
 
 Cleanup (close, also at interpreter exit; a start first removes what a killed earlier run left): the server process
 killed, the forward removed, the pushed file removed, each verified by a read-back.
@@ -175,7 +177,11 @@ class FastFrames:
             if quiet():  # risk 735: a start fetches a frame; the next capture starts it
                 return False
             self.stats["starts"] += 1
-            error, permanent = self._start()
+            try:
+                error, permanent = self._start()
+            except QuietWindow:  # risk 735: a window opened during the start: undone, no failure counted
+                self._stop_server()
+                return False
             if error is None:
                 self.running = True
                 if self.stats["starts"] > 1:
@@ -334,6 +340,9 @@ class FastFrames:
             self._conn = None
 
     def _fetch(self, width, height) -> bytes:
+        from android.device import device_input
+        if not device_input().may_dispatch(time.monotonic()):  # risk 735: the one gate of every frame request
+            raise QuietWindow("quiet window")
         if self._conn is None:
             self._conn = http.client.HTTPConnection(self.http_host, self.local_port, timeout=REQUEST_TIMEOUT)
         try:
@@ -353,6 +362,8 @@ class FastFrames:
         started = self.clock()
         try:
             body = self._fetch(*self.size)
+        except QuietWindow:
+            return None  # risk 735: nothing requested; no failure
         except (OSError, http.client.HTTPException, ValueError) as error:
             self._fail(f"取帧失败（{type(error).__name__}: {str(error)[:80]}）")
             return None
@@ -365,7 +376,7 @@ class FastFrames:
         """A fast frame (BGR, the controller's size), or None: the caller takes the controller's screencap and hands
         it to reference(). None while not running or not calibrated, when a referee is due, or on a failure."""
         with self.lock:
-            if not self.running or self.orientation is None or quiet():  # risk 735: no request in a quiet window
+            if not self.running or self.orientation is None:
                 self.stats["fallbacks"] += 1
                 return None
             now = self.clock()
@@ -388,7 +399,7 @@ class FastFrames:
         """A controller frame just taken (for a capture grab() declined): calibrates, or referees, against a fast
         frame fetched now."""
         with self.lock:
-            if not self.running or frame is None or getattr(frame, "ndim", 0) != 3 or quiet():  # risk 735
+            if not self.running or frame is None or getattr(frame, "ndim", 0) != 3:
                 return
             if self.orientation is None:
                 self._calibrate(frame)
@@ -436,6 +447,10 @@ class FastFrames:
         if self.mismatches >= 2:
             self.mismatches = 0
             self._fail("连续两次和控制器截图不一致")
+
+
+class QuietWindow(Exception):
+    """Risk 735: a frame request refused by the quiet window (no OSError/ValueError: no failure handler takes it)."""
 
 
 def quiet() -> bool:

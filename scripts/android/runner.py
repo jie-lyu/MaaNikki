@@ -11,7 +11,7 @@
                                                               # dev-only: 星海 bell + route 3 (always route 3)
     .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidCrystalRoute --option look=星梦群屿·主岛 --purpose "..."
                                                               # dev-only: one teleport and a look (android.teleport_look)
-    .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidPhotoShot --option count_file=.build/X --purpose "..."
+    .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidPhotoShot --option count_file=.build/X.photo-shot-count --purpose "..."
                                                               # dev-only: one shutter press (android.photo_shot)
 
 What it does, the way the client will (docs/android-support-plan.md, B6; docs/android-on-upstream-design.md 2.1, 3.2):
@@ -175,15 +175,15 @@ PHOTO_SHOT = "MaaNikki_AndroidPhotoShot"
 RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE, PHOTO_SHOT)
 
 
-def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
+def dev_override(entry: str, chosen: dict[str, str], data_root=None) -> list[dict]:
     """The pipeline override of a dev-only entry from its --option values (WALK_PROBE: map, hint=X,Y, target=X,Y,
     timeout, leash, radius, jump=single; hint and target required; CRYSTAL_ROUTE: none, look=<星海 point> for the
     teleport-and-look, tree=look|collect|walk for the 星忆晶树 (android.crystal_tree), or scan=card|bell|choose|zoom|view|leave for
     the crystal-marker sessions (android.crystal_scan; choose: the whole route choice, no route walked, walking
-    lead 42)); PHOTO_SHOT: count_file=<path> only, inside .build/ (runner_dev.photo_shot_param). The agent checks the
-    ranges again."""
+    lead 42)); PHOTO_SHOT: count_file=<path> only, a *.photo-shot-count file inside .build/ and outside ``data_root``
+    (runner_dev.photo_shot_param). The agent checks the ranges again."""
     if entry == PHOTO_SHOT:
-        return [{entry: {"custom_action_param": photo_shot_param(chosen, RunnerError)}}]
+        return [{entry: {"custom_action_param": photo_shot_param(chosen, RunnerError, data_root)}}]
     if entry == CRYSTAL_ROUTE:
         cap = chosen.get("float_cap")  # dev only, with walk= only, a lower float bound (android.crystal_walk.parse_cap)
         if cap is not None and ("walk" not in chosen or not re.fullmatch(r"\s*\d(?:\.\d{1,3})?\s*", cap)):
@@ -377,7 +377,7 @@ def _run(args) -> int:
     input_mask, screencap_mask = masks(controller_def)
     chosen = dict(option.split("=", 1) for option in args.option)
     dev_entry = args.entry if args.entry in RUNNER_DEV_ENTRIES else None
-    override = dev_override(args.entry, chosen) if dev_entry else task_override(interface, args.entry, chosen)
+    override = dev_override(args.entry, chosen, args.data_root) if dev_entry else task_override(interface, args.entry, chosen)
     started = dt.datetime.now().astimezone()
     log_dir = LOG_ROOT / started.strftime("%Y%m%d-%H%M%S")
     log_dir.mkdir(parents=True, exist_ok=True)
