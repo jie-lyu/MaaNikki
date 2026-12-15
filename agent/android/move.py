@@ -107,6 +107,8 @@ from android.walk_contacts import (  # noqa: F401 (re-exported: callers and test
     line_thin, ping_icon_piece, prompt_icon, prompt_line, prompt_verdict, uid_line_piece, PING_ICON)
 
 from android.walk_position import FLOAT, RUN, LookPosition
+from android.map_tap import (ACTION_REASON, ACTION_WORDS, HUD_HIDDEN, MOVE_KINDS, TAP_WORDS, TRANSITION,  # noqa: F401
+                             map_input_rule, talk_alone)  # risk 566: the minimap tap's rule, a leaf (re-exported)
 from android.walk_nudge import (TAKEOFF_YAW_STOP, WATER_STEP_HI_U, WEAK_NUDGE_AFTER, WEAK_NUDGES,  # noqa: F401
                                 WEAK_PUSH_DEG, nudge as weak_nudge, nudge_note, unread_note, unread_stop)
 from android.walk_model import (  # noqa: F401 (re-exported: callers and tests read these through move)
@@ -431,6 +433,7 @@ class Observation:
     raw: tuple = ()  # Verdict.raw
     glyph: dict | None = None  # bar_glyph's reading of the quest bar's name pixels (diagnostics)
     bar_refused: str | None = None  # bar_ledger refused it ("other"): the kind before (map inputs ignore the bar)
+    map_tap: tuple | None = None  # Verdict.map_tap (map_tap.map_tap_view)
 
     def __post_init__(self):
         if self.captured is None:
@@ -2000,7 +2003,6 @@ TRANSIENT_STOPS = {
 QUEST_DISTANCE_STEP_M = 13
 
 
-MOVE_KINDS = ("hud", "hud_prompt")  # the classes a step may be decided on
 
 
 REACH_STEP = 0.05
@@ -2179,6 +2181,7 @@ class Verdict:
     world: tuple = ()  # classify only: (text, box) rows beyond the HUD regions, never the UID corner's (logged)
     tracker_rows: tuple = ()  # Rows.tracker_rows: ((entry, box), ...) top to bottom, entry as in regions
     raw: tuple = ()  # Rows.raw: every OCR row with a box, at any score (bar_glyph's distance-row evidence)
+    map_tap: tuple | None = None  # risk 566: on a refused/waited verdict, the prompts the map-opening tap may see
 
 
 # Game 3.0 HUD text read by full-frame OCR, accepted only at its own place and in its seen form (87 open-world frames
@@ -2501,7 +2504,7 @@ def bar_ledger(rt, obs):
     restart or retry loop can lose a reading. Only readings of a recognised bar whose name passes by its distance
     alone (tracker_name_denied without a distance) count. Against the last such reading of this run (kept on ``rt``):
     a distance under QUEST_MIN_DISTANCE_M or a change of more than QUEST_DISTANCE_STEP_M makes the observation
-    "other" with a fixed reason, and the history keeps the last good reading; once a reading is kept, any frame whose
+    "other" with a fixed reason (a frame classify already refused keeps its own reason: 12-15, lead 144), and the history keeps the last good reading; once a reading is kept, any frame whose
     tracker shows another quest name (with or without a distance) is "other" too. Anything else is returned
     unchanged."""
     metres = getattr(obs, "quest_distance", None)
@@ -2513,7 +2516,7 @@ def bar_ledger(rt, obs):
         # distance read on it still answers to the ledger, and nothing is kept from it
         if last is not None and metres is not None and (
                 metres < QUEST_MIN_DISTANCE_M or abs(metres - last[1]) > QUEST_DISTANCE_STEP_M):
-            return replace(obs, kind="other", bar_refused=obs.kind, reason="画面（任务栏的距离不到 200 米或跳变了）")
+            return replace(obs, kind="other", bar_refused=obs.kind, reason="画面（任务栏的距离不到 200 米或跳变了）" if obs.kind in MOVE_KINDS else obs.reason)
         return obs
     if last is not None and names and shown_name(obs) != last[0]:  # once one is kept, any other name (round 3, 1)
         return replace(obs, kind="other", bar_refused=obs.kind, reason=LEDGER_NAME_CHANGED)
@@ -2530,7 +2533,7 @@ def bar_ledger(rt, obs):
         from android import far_bar
         far_bar.note_bar(rt)  # the per-account record, when the run knows its map and account (android.far_bar)
         return obs
-    return replace(obs, kind="other", bar_refused=obs.kind, reason=why)
+    return replace(obs, kind="other", bar_refused=obs.kind, reason=why if obs.kind in MOVE_KINDS else obs.reason)
 
 
 # The same-run linkage for a name-only bar on another map (orchestrator 2026-12-05, a second deliberate narrowing of
@@ -2805,42 +2808,12 @@ def first_frame_rule(obs, reader, map_id, *, map_unknown_ok=False, linked=None, 
     return "wait", "开始时一直没有等到干净的大世界画面（任务栏没有显示任务名和距离，或旁白没有消失），没有开始移动", None
 
 
-def map_input_rule(obs, reader):
-    """The supplement to (ii) (the maintainer 2026-12-07 10:48, "(ii) 加补充"): what the minimap tap and the map flow's
-    waits (Teleport.clean_hud with bar=False, Teleport.hud_verdict with bar=False) need of an open-world frame. The
-    quest bar's name rule exists so that the walk does not carry the character into a quest's trigger; opening the map,
-    the taps on the map page and the teleport do not move the character through the world, so the bar's name evidence
-    (the record, the linkage, the name-only acceptance, the start burst, the far bar's ledger) gates joystick gestures
-    and the bell only. Kept here: the HUD positively recognised and exposed (classify: stop screens and blocking
-    structure "other", a transition waited through), the minimap chevron at its pivot, and nothing in the tracker
-    reading as a tap prompt (TAP_WORDS, an overlay glyph over the tracker). A frame the ledger refused (bar_refused)
-    is judged by its own kind. ``(verdict, reason, None)`` like first_frame_rule."""
-    kind = getattr(obs, "bar_refused", None) or obs.kind
-    if kind == "blank":
-        return "wait", "没有拿到截图", None
-    if kind == TRANSITION:
-        return "wait", obs.reason or HUD_HIDDEN, None
-    if kind not in MOVE_KINDS:
-        return "stop", f"画面不是干净的大世界（{obs.reason or '认不出的画面'}）", None
-    if not reader.present(obs.frame):
-        return "stop", "没有在默认位置认出小地图（界面布局可能改过，或被挡住了）", None
-    tracker = dict(HUD_REGIONS)["tracker"]
-    if any(word in str(entry) for entry, _box in getattr(obs, "tracker_rows", ()) or () for word in TAP_WORDS) \
-            or any(word in str(entry) for entry in obs.regions for word in TAP_WORDS) \
-            or any(_glyph(text) for text, box in getattr(obs, "raw", ()) or () if _overlaps(box, tracker)):
-        return "stop", "任务栏的位置上有要人点的文字或标记", None
-    return "ok", "", None
-
-
 def name_only_free(map_id, map_unknown_ok=False) -> bool:
     """Where a positively recognised name-only bar starts without the record or the deny list ((ii), adopted 12-07): the
     maps of NAME_ONLY_MAPS, and the map-opening tap from a map not known yet (map_unknown_ok)."""
     return map_id in NAME_ONLY_MAPS or (map_id is None and map_unknown_ok)
 
 
-# Tap prompts never part of a quest name: a name-only bar reading one is not accepted by (ii) (lead 31's own narrowing;
-# 对话/交谈 cannot be listed: 「与梅琳和爱斯黛拉对话」 is a real quest shown name-only on 星海, 12-01)
-TAP_WORDS = ("点击", "点按")
 NAME_ONLY_START = ("任务栏追踪的任务是「{name}」，只显示名字、没有距离：它不在星海，所以照常移动；之后每张图都要保持只显示这个名字，"
                    "出现距离、换了任务或被挡住就停下，什么都不点。")
 # Also what a frame shows when OCR misses the bar on bright ground (12-05 23:xx by the 星忆晶树, two frames): the words
@@ -3028,9 +3001,6 @@ def text_verdict(rows, frame=None) -> Verdict:
 #    run's reference once the run has one (bar_glyph, establish_glyph).
 # World text elsewhere (labels such as 点亮, narration, toasts, place banners, pickup notices, interaction prompts)
 # is logged (Verdict.world) and ignored.
-ACTION_WORDS = ("点击", "点按", "继续", "跳过", "领取", "确认", "选择", "对话", "开始", "完成")
-ACTION_REASON = "画面上有要人点的文字（点击、继续、跳过、领取、确认一类）"
-TRANSITION = "transition"
 # A recognised wait (risk 496): the toast 「星忆晶树暂无可凝结的星光结晶……」 that the 星忆晶树 shows to a character passing
 # it, with a purple glow along the screen's edges that dims the HUD (the duck: read_screen does not see the open world).
 # Five or six walks stopped on it in three days (12-08 20:57, 12-10 00:13 and 00:29 among them). A frame read_screen
@@ -3045,7 +3015,6 @@ NOTICE_WAIT_S = 40.0
 NOTICE_REASON = "星忆晶树的通知（暂无可凝结的星光结晶）"
 NOTICE_STOP = f"星忆晶树的通知 {NOTICE_WAIT_S:.0f} 秒还没有过去，已停止所有输入"
 HUD_WAIT_S = 5.0  # a transition is waited through this long (from its first frame in a row), then the walk stops
-HUD_HIDDEN = "大世界的界面没有完整露出"
 # A float's frame in the air that neither the duck nor a back arrow was recognised on (device 12-10 06:55:07, route 3
 # the float from point 21 to 22: gliding, the jump key showing the umbrella and a descend key below it, the duck not
 # matched): within the landing's deadline it is a frame in the air like one without the jump key (nothing sent on it,
@@ -3202,19 +3171,24 @@ def classify(screen, recognize, frame=None) -> Verdict:
         return Verdict("other", GLYPH_REASON, **common)
     tracker = dict(HUD_REGIONS)["tracker"]
     words = merge_fragments([(text, box) for text, box in rows.raw if text.strip() and not _inside(box, tracker)])
-    if any(word in text for _extent, text in words for word in ACTION_WORDS):
-        return Verdict("other", ACTION_REASON, **common)
+    hits = [(extent, text) for extent, text in words if any(word in text for word in ACTION_WORDS)]
+    refused = Verdict("other", ACTION_REASON, **common) if hits else None  # risk 566: only the one 「对话」 prompt goes on
+    if hits and not talk_alone(hits, rows.column):
+        return refused
     if tree_notice(rows.raw):  # risk 541: waited through with the HUD shown too (12-10 17:01, route 2 by the tree)
-        return Verdict(NOTICE, NOTICE_REASON, **common)
-    hidden = walk_hud.missing(frame) if _usable(frame) else ("frame",)
-    if not hidden and not chevron_at_pivot(frame):
-        hidden = ("minimap",)
-    if hidden:
-        return Verdict(TRANSITION, f"{HUD_HIDDEN}（{'、'.join(hidden)}）", **common)
+        return refused or Verdict(NOTICE, NOTICE_REASON, **common)
+    hidden, opened = walk_hud.missing(frame) if _usable(frame) else ("frame",), False
+    if not hidden and not chevron_at_pivot(frame):  # C: the opened mask (risk 734) is read by map_tap alone
+        hidden, opened = ("minimap",), chevron_at_pivot(frame, opened=True)
+    waited = Verdict(TRANSITION, f"{HUD_HIDDEN}（{'、'.join(hidden)}）", **common) if hidden else None
+    if hidden and not opened:
+        return refused or waited
     prompts = ()
     if rows.column:
         why, found = prompt_verdict(rows.column, frame)
         prompts = () if why else found  # another shape: world text, judged by its rows near the contacts only
+    if refused or waited:  # the same verdict for every input; what the map-opening tap may see (map_tap.map_tap_view)
+        return replace(refused or waited, map_tap=prompts if prompts or not refused else None)
     return Verdict("hud_prompt" if prompts else "hud", "", name_only=name_only_tracker(rows, frame),
                    prompts=prompts, **common)
 
@@ -3649,7 +3623,7 @@ def observation_of(frame, at, verdict, captured=None) -> Observation:
     return Observation(frame, verdict.kind, at, verdict.reason, captured, verdict.regions, verdict.blocks,
                        verdict.name_only, verdict.prompts, verdict.fragments, verdict.quest_distance,
                        verdict.world_labels, verdict.text, verdict.misread_rows, verdict.shadow, verdict.world,
-                       verdict.tracker_rows, verdict.raw)
+                       verdict.tracker_rows, verdict.raw, map_tap=verdict.map_tap)
 
 
 class RuntimeIo:

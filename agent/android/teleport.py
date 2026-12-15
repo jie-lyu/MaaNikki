@@ -842,11 +842,10 @@ class Teleport:
         without input up to move.STARTUP_WAIT_S; a frame it refuses, or a prompt near the target, stops with that
         frame. ``map_unknown_ok``: move.first_frame_rule's; ``bar`` False: move.map_input_rule instead of the
         first-frame rule, no start burst (the minimap tap: the bar's name gates joystick gestures and the bell only,
-        the maintainer 2026-12-07); ``contact``: the target is a gesture's
-        control ("bell"): no dropped text near it either beyond its own icon's reading (prompt_clear). None when the run stopped."""
+        the maintainer 2026-12-07; risk 566: seen through map_tap.map_tap_view); ``contact``: a gesture's control ("bell"): no dropped text near it either beyond its own icon's reading (prompt_clear). None when the run stopped."""
         from android.move import (MOVE_KINDS, NO_QUEST_TRACKED, START_FRAMES, STARTUP_WAIT_S, first_frame_rule,
                                   linked_bar, settle_start, start_expected, start_read)
-        from android.move import map_input_rule
+        from android.map_tap import map_input_rule, map_tap_view
         start, burst = time.monotonic(), []
 
         def rule(seen):
@@ -859,6 +858,7 @@ class Teleport:
             obs = self.io.observe()
             if obs is None:
                 return None
+            obs = obs if bar else map_tap_view(obs)  # risk 566 (B, C): the map-opening minimap tap alone
             unconfirmed = None
             if bar:  # a ledger refusal for another name only is an unconfirmed read of the start burst
                 obs, unconfirmed = start_read(self.rt, obs)
