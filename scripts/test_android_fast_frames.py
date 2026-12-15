@@ -410,10 +410,11 @@ class RuntimeCaptureTests(FreshAndroidState):
         from android.runtime import AndroidRuntime
         from android.session import _SESSIONS, android_session
         controller_frame = np.zeros((H, W, 3), np.uint8)
-        screencaps = []
+        screencaps, self.post_locked = [], []
 
         def screencap():
             screencaps.append(real_time.monotonic())
+            self.post_locked.append(device_input()._dispatch_lock.locked())  # risk 735: submitted under the reservation
             return SimpleNamespace(wait=lambda: None, succeeded=True, get=lambda: controller_frame)
         controller = SimpleNamespace(info=INFO, post_screencap=screencap)
         tasker = SimpleNamespace(stopping=False, controller=controller, post_stop=Mock())
@@ -532,7 +533,9 @@ class RuntimeCaptureTests(FreshAndroidState):
                 self.assertEqual(sum(1 for moment in dispatches if moment < end), 0)  # none inside the window
                 self.assertTrue(all(frame is not None for frame in frames))
                 self.assertTrue(all(clock.dispatched >= end for clock in clocks))
-                self.assertEqual(self.state.last_dispatch, clocks[-1].dispatched)
+                if not look:  # (a fake fast source's grab is no _fetch: it notes nothing)
+                    self.assertGreaterEqual(self.state.last_dispatch, clocks[-1].dispatched)  # sampled under the lock
+                self.assertEqual(self.post_locked, [True] * len(screencaps))  # each post inside its reservation
 
     def test_a_window_opened_just_before_the_dispatch_sends_nothing_until_it_ends(self):
         """The re-check under the input lock: a window that opens after the loop's own wait (here during the touch
@@ -570,21 +573,28 @@ class RuntimeCaptureTests(FreshAndroidState):
 
 
 class QuietWindowStateTests(unittest.TestCase):
-    """DeviceInputState's quiet window and band (risk 735), on the host's monotonic clock."""
+    """android.device.QuietDispatch (risk 735): the quiet window, the band and each request's reservation under one
+    plain dispatch lock, on the host's monotonic clock."""
+
+    @staticmethod
+    def admitted(state):
+        with state.dispatching() as admitted:
+            return admitted
 
     def test_the_window_keeps_the_later_deadline_and_refuses_dispatches_inside_it(self):
         from android.device import DeviceInputState
         state = DeviceInputState(None)
         self.assertEqual(state.quiet_left(), 0.0)
-        self.assertTrue(state.may_dispatch(real_time.monotonic()))
+        self.assertTrue(self.admitted(state))
         state.begin_quiet(5)
         state.begin_quiet(1)  # never shortened
         self.assertGreater(state.quiet_left(), 4)
         noted = state.last_dispatch
-        self.assertFalse(state.may_dispatch(real_time.monotonic()))
+        self.assertFalse(self.admitted(state))
         self.assertEqual(state.last_dispatch, noted)  # a refused dispatch is not noted
-        self.assertTrue(state.may_dispatch(state.quiet_until))
-        self.assertEqual(state.last_dispatch, state.quiet_until)
+        state.quiet_until = 0.0
+        self.assertTrue(self.admitted(state))
+        self.assertGreater(state.last_dispatch, noted)
 
     def test_waits_sleep_out_the_window_and_the_gap(self):
         from android.device import DeviceInputState
@@ -596,52 +606,101 @@ class QuietWindowStateTests(unittest.TestCase):
         state.begin_quiet(5)
         self.assertFalse(state.wait_quiet(lambda: True))  # a stop ends the wait at once
         self.assertLess(real_time.monotonic() - started, 1.0)
-        state.last_dispatch = real_time.monotonic()
-        state.keep_gap(0.3)
+        state.last_dispatch, state.quiet_until = real_time.monotonic(), 0.0
+        self.assertTrue(state.keep_gap(0.3, quiet=2))
         self.assertGreaterEqual(real_time.monotonic() - state.last_dispatch, 0.3)
+        self.assertGreater(state.quiet_left(), 1.5)  # opened by the band's end
         before = real_time.monotonic()
-        state.keep_gap(0)  # no band: no wait
+        self.assertFalse(state.keep_gap(0))  # no band: no wait
         self.assertLess(real_time.monotonic() - before, 0.05)
 
-    def test_the_quiet_state_has_its_own_leaf_lock(self):
-        """Review round 2, finding 2: with the input lock held by one thread and a fast channel's lock by another (a
-        capture holds the first around the second; _fetch asks the gate under the second), may_dispatch, begin_quiet,
-        quiet_left and keep_gap complete in a third: they take only DeviceInputState._quiet_lock."""
+    def hold_elsewhere(self, locks):
+        """Each of ``locks`` held by its own thread until the returned release() is called."""
         import threading
-        from android.device import DeviceInputState
-        state, channel_lock = DeviceInputState(None), threading.Lock()
-        held, release, done = threading.Barrier(3), threading.Event(), []
+        held, release = threading.Barrier(len(locks) + 1), threading.Event()
 
         def hold(lock):
             with lock:
                 held.wait()
                 release.wait(5)
-        holders = [threading.Thread(target=hold, args=(lock,)) for lock in (state.lock, channel_lock)]
+        holders = [threading.Thread(target=hold, args=(lock,)) for lock in locks]
         for thread in holders:
             thread.start()
         held.wait()
+        return lambda: (release.set(), [thread.join(5) for thread in holders])
+
+    def test_one_plain_dispatch_lock_taken_inside_every_other(self):
+        """Review round 2/3: with the input lock held by one thread and a fast channel's lock by another (a capture
+        holds the first around the second; _fetch reserves under the second), the reservation, begin_quiet,
+        quiet_left and keep_gap complete in a third: they take only the dispatch lock, a plain (never re-entered) one."""
+        import threading
+        from android.device import DeviceInputState
+        state, done = DeviceInputState(None), []
+        release = self.hold_elsewhere([state.lock, threading.Lock()])
 
         def gate():
-            done.append(state.may_dispatch(real_time.monotonic()))
+            done.append(self.admitted(state))
             state.begin_quiet(0.05)
-            done.append(state.may_dispatch(real_time.monotonic()))
-            done.append(state.quiet_left() > 0)
-            done.append(state.keep_gap(0))
+            done.extend([self.admitted(state), state.quiet_left() > 0, state.keep_gap(0)])
         worker = threading.Thread(target=gate)
         worker.start()
         worker.join(2)
         alive = worker.is_alive()
-        release.set()
-        for thread in holders:
-            thread.join(5)
+        release()
         self.assertFalse(alive)
         self.assertEqual(done, [True, False, True, False])
-        self.assertIsInstance(state._quiet_lock, type(threading.Lock()))  # a plain lock: never re-entered
+        self.assertIsInstance(state._dispatch_lock, type(threading.Lock()))
+        self.assertFalse(hasattr(state, "_quiet_lock"))  # one mechanism
+
+    def test_no_window_opens_between_an_admission_and_its_submission(self):
+        """A submission that blocks inside its reservation (a slow post): begin_quiet from another thread waits until
+        it returns; dispatches after it are refused."""
+        import threading
+        from android.device import DeviceInputState
+        state, submitted, finish, opened = DeviceInputState(None), threading.Event(), threading.Event(), []
+
+        def capture():
+            with state.dispatching() as admitted:
+                submitted.set()
+                finish.wait(5)  # the submission still in progress
+                opened.append(("submitted", admitted, state.quiet_left()))
+        worker = threading.Thread(target=capture)
+        worker.start()
+        submitted.wait(5)
+        opener = threading.Thread(target=lambda: (state.begin_quiet(5), opened.append(("opened",))))
+        opener.start()
+        opener.join(0.3)
+        self.assertTrue(opener.is_alive())  # waiting for the submission
+        finish.set()
+        worker.join(5)
+        opener.join(5)
+        self.assertEqual(opened, [("submitted", True, 0.0), ("opened",)])
+        self.assertFalse(self.admitted(state))
+
+    def test_no_capture_slips_between_the_gap_check_and_the_window(self):
+        """keep_gap's gap holds when it reaches the lock, but a request admitted while it waited for the lock moves
+        last_dispatch: it sleeps the gap again, and only then opens the window, in the same locked step; any request
+        after that is refused."""
+        import threading
+        from android.device import DeviceInputState
+        state, result = DeviceInputState(None), []
+        state.last_dispatch = real_time.monotonic() - 5  # the gap long past
+        with state._dispatch_lock:
+            worker = threading.Thread(target=lambda: result.append(state.keep_gap(0.3, quiet=5)))
+            worker.start()
+            worker.join(0.2)
+            self.assertTrue(worker.is_alive())  # at the lock
+            state.last_dispatch = real_time.monotonic()  # a capture admitted meanwhile (dispatching's write)
+            slipped = state.last_dispatch
+        worker.join(5)
+        self.assertEqual(result, [True])  # it slept the gap again
+        self.assertGreaterEqual(state.quiet_until - 5, slipped + 0.3)  # the window opened only after it
+        self.assertFalse(self.admitted(state))
 
 
 class QuietFastChannelTests(ChannelTestCase):
     """Risk 735 (review round 1, finding 2a): every fast-frame HTTP request passes FastFrames._fetch's gate,
-    DeviceInputState.may_dispatch under the input lock (refused in a quiet window, else noted as last_dispatch):
+    QuietDispatch.dispatching, its GET submitted inside the reservation (refused in a window, else last_dispatch):
     a capture's grab(), reference(), a start's first answers and their retries, android.steer's own grab() calls."""
 
     def setUp(self):
@@ -654,9 +713,12 @@ class QuietFastChannelTests(ChannelTestCase):
 
     def test_every_request_is_gated_and_noted_and_a_refusal_is_no_failure(self):
         self.started_and_calibrated()
-        noted = self.state.last_dispatch
+        noted, request, locked = self.state.last_dispatch, self.channel._conn.request, []
+        self.channel._conn.request = lambda *a, **k: locked.append(self.state._dispatch_lock.locked()) or request(*a, **k)
         self.assertIsNotNone(self.channel.grab())
         self.assertGreater(self.state.last_dispatch, noted)  # the grab's request noted as the latest dispatch
+        self.assertEqual(locked, [True])  # the GET submitted inside its reservation
+        self.assertFalse(self.state._dispatch_lock.locked())  # and released before the answer is read
         requests, stats = self.server.requests, dict(self.channel.stats)
         self.state.begin_quiet(30)
         self.assertIsNone(self.channel.grab())
@@ -716,7 +778,7 @@ class QuietFastChannelTests(ChannelTestCase):
         import threading
         self.started_and_calibrated()
         requests, results = self.server.requests, []
-        with self.state._quiet_lock:
+        with self.state._dispatch_lock:
             worker = threading.Thread(target=lambda: results.append(self.channel.grab()))
             worker.start()
             worker.join(0.3)

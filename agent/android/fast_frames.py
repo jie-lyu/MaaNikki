@@ -26,10 +26,10 @@ Health (every failure is logged, never silent; each capture without a fast frame
 The frame's clock is unchanged: AndroidRuntime._capture samples ``dispatched`` right before grab() sends its request.
 Risk 735 (the shutter's quiet window, DeviceInputState.begin_quiet): every frame request, whoever asks (a capture's
 grab(), reference(), a start's first answers in prepare(), android.steer's own grab() calls), passes _fetch's gate,
-DeviceInputState.may_dispatch (its leaf lock only, never the input lock, which a capture holds around this channel's
-lock: refused while a window is open, else noted as the latest dispatch, last_dispatch, on the host's monotonic
-clock). A refused request is no failure (QuietWindow): grab() returns None, reference() does nothing, a start is
-undone and left to a later capture; prepare() starts nothing in a window.
+DeviceInputState.dispatching (android.device.QuietDispatch: the innermost lock, held from the admission through the
+GET's submission; refused while a window is open, else noted as the latest dispatch, last_dispatch). A refused request
+is no failure (QuietWindow): grab() returns None, reference() does nothing, a start is undone and left to a later
+capture; prepare() starts nothing in a window.
 
 Cleanup (close, also at interpreter exit; a start first removes what a killed earlier run left): the server process
 killed, the forward removed, the pushed file removed, each verified by a read-back.
@@ -342,14 +342,19 @@ class FastFrames:
 
     def _fetch(self, width, height) -> bytes:
         from android.device import device_input
-        if not device_input().may_dispatch(time.monotonic()):  # risk 735: the one gate of every frame request
-            raise QuietWindow("quiet window")
-        if self._conn is None:
-            self._conn = http.client.HTTPConnection(self.http_host, self.local_port, timeout=REQUEST_TIMEOUT)
         try:
-            self._conn.request("GET", f"/screenshot?width={width}&height={height}")
+            # Risk 735: the one gate of every frame request, admitted and submitted under the dispatch lock
+            # (QuietDispatch.dispatching): no quiet window opens between them; the answer is read after it.
+            with device_input().dispatching() as admitted:
+                if not admitted:
+                    raise QuietWindow("quiet window")
+                if self._conn is None:
+                    self._conn = http.client.HTTPConnection(self.http_host, self.local_port, timeout=REQUEST_TIMEOUT)
+                self._conn.request("GET", f"/screenshot?width={width}&height={height}")
             response = self._conn.getresponse()
             body = response.read()
+        except QuietWindow:
+            raise  # nothing sent: the connection stays
         except BaseException:
             self._close_conn()
             raise

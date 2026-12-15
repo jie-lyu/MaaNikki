@@ -535,9 +535,9 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     (by default the box's middle pixel). ``allowed_row(screen, text, row_box, target)``, when given (only
     resonance_shop_row), lets that one forbidden row through the check around the target's box on each tap frame
     (not around an aimed point); it is never given with ``aim``. Risk 735, only the shutter: ``band`` (seconds,
-    still_valid), after every check of the confirming frame, waits until that long after the latest dispatch
-    (DeviceInputState.keep_gap; the deadline unchanged), and when it slept, still_valid() (no frame, no OCR) must hold
-    as accept must; ``quiet`` opens the quiet window right before the Click (a refused Click leaves it open)."""
+    still_valid), after every check of the confirming frame, waits that long after the latest dispatch and opens the
+    ``quiet`` window in the same locked step (keep_gap; the deadline unchanged); if it slept, still_valid() (no frame)
+    must hold as accept must. ``quiet`` is opened again right before the Click and right after it returns."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
     place = place or f"「{title_name(title)}」{SCREEN_WORDS[kind]}"
@@ -593,7 +593,7 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
                 (accept is not None and not accept(confirming, recognize_b)) or \
                 not _shop_back_clear(node, fresh, confirming, recognize_b) or \
                 (aim is not None and (point is None or not actions._near(point, aimed))) or \
-                (band is not None and device_input().keep_gap(band[0]) and not band[1]()):  # risk 735, last
+                (band is not None and device_input().keep_gap(band[0], quiet) and not band[1]()):  # risk 735, last
             if retry:
                 continue
             raise FrameMismatch(f"确认时{place}上要点的东西状态不对", fresh, confirming, recognize_b)
@@ -607,7 +607,7 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         except (ForegroundChanged, DecisionExpired) as error:
             expiries.note(error, confirming)
             continue
-        return rt.pause(delay)
+        return device_input().begin_quiet(quiet) or rt.pause(delay)  # risk 735: the window counted after the lift
     reason = f"在{place}上" + expiries.text(rt.TOUCH_KEY_ATTEMPTS, f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要点的位置")
     if last is not None:
         raise FrameMismatch(reason, *last)

@@ -68,8 +68,12 @@ RECORD_NAME = "photo_record.json"
 # the leading reading is that one landing inside that readback (just after the shutter's lift, before the white flash)
 # deadlocks it. Both bounds below are on the host's time.monotonic (AndroidRuntime._capture's ``dispatched`` sample,
 # DeviceInputState), never on device time.
-# No capture of any kind (DeviceInputState.begin_quiet, enforced in AndroidRuntime._capture) for this long from the
-# shutter's tap call returning (after its lift and the tap's 1 s pause): one fine run, filmed, flashed ~1.16 s and
+# No frame request of any kind (QuietDispatch in android.device: _capture's screencap post, a fast frame's GET) for
+# this long, opened at the band's end, again right before the Click, right after it returns (its lift confirmed) and
+# from the tap call's return (after the tap's 1 s pause). Messages are not deferred further than session's
+# message_override hold: on the device 12-15 evening, 10 messages posted within 10 ms (19:05:31.24) came with only 2
+# screencap connections, both at the task's own ~0.7 s capture cadence (a message's run_task takes no screencap).
+# Evidence for the length: one fine run, filmed, flashed ~1.16 s and
 # showed the preview ~1.9 s after the lift; the frozen runs were the slow ones (camera icon -> shutter >= 5.02 s, the
 # fine ones <= 4.99 s); the 12-10 03:09 run took no capture for 35 s after the shutter and was fine.
 QUIET_AFTER_SHUTTER_S = 8

@@ -170,7 +170,7 @@ class ShutterBandTests(FreshAndroidState):
         real._device_target = SimpleNamespace(foreground=Mock(return_value=True), exists=Mock(return_value=True),
                                               serial=INFO["adb_serial"],
                                               touch_snapshot=Mock(side_effect=advancing_snapshots()))
-        rt, calls, served = StopRt([Scripted(arrow=True)]), [], []
+        rt, calls, served = StopRt([Scripted(arrow=True), Scripted(arrow=True)]), [], []  # two distinct captures
         serve = rt._fresh_device_frame
 
         def fresh():
@@ -181,7 +181,7 @@ class ShutterBandTests(FreshAndroidState):
             return frame
 
         def action(name, target, source_frame, **fields):
-            calls.append((time.monotonic(), fields.get("_not_after"), self.state.quiet_left()))
+            calls.append((time.monotonic(), fields.get("_not_after"), self.state.quiet_left(), self.state.quiet_until))
             with patch("android.runtime.active_session", return_value=None):
                 sent = real.action(name, target=target, source_frame=source_frame, **fields)
             if sent:
@@ -206,18 +206,21 @@ class ShutterBandTests(FreshAndroidState):
         now = time.monotonic()
         self.state.last_dispatch = now  # a capture dispatched just now (the confirming frame's, here)
         rt, (asked, still) = self.rt(now), self.still()
+        opened = lambda: asked.append(self.state.quiet_left()) or True  # noqa: E731
         self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, accept=self.accept(rt),
-                                          band=(photo.PRESS_GAP_S, still)))
+                                          band=(photo.PRESS_GAP_S, lambda: still() and opened()), quiet=5))
         self.assertEqual(photo.PRESS_GAP_S, 0.8)
         self.assertEqual(len(rt.clicks), 1)
         rt.real.context.run_action_direct.assert_called_once()
-        sent_at, not_after, _window = rt.calls[0]
+        sent_at, not_after, *_window = rt.calls[0]
         self.assertGreaterEqual(sent_at - now, photo.PRESS_GAP_S)
         self.assertEqual(not_after, now + actions.CONFIRM_DEADLINE_S)  # the deadline is the unchanged one
         self.assertEqual(len(rt.accepted), 2)  # the deciding frame's check, then the confirming frame's ...
         self.assertLess(rt.accepted[1] - now, 0.5)  # ... before the band (review round 2: the checks keep their time)
-        self.assertEqual(len(asked), 1)
-        self.assertGreaterEqual(asked[0] - now, photo.PRESS_GAP_S)  # the clock checks again, after the band
+        self.assertEqual(len(asked), 2)
+        self.assertGreaterEqual(asked[0] - now, photo.PRESS_GAP_S)  # the clock checks again, after the band ...
+        self.assertGreater(asked[1], 4)  # ... whose end already opened the window (the gap and it in one step)
+        self.assertIsNot(rt.served[0], rt.served[1])  # the two accepts judged two distinct captures
 
     def test_a_gap_already_past_sends_at_once_and_other_callers_wait_for_nothing(self):
         """A band that does not sleep asks nothing more; without a band (the default) nothing waits."""
@@ -235,7 +238,8 @@ class ShutterBandTests(FreshAndroidState):
 
     def test_still_valid_failing_after_the_band_refuses_as_a_failed_accept(self):
         """The game-day reset margin reached while the band slept (photo.Shot.still_valid, realm.near_reset):
-        FrameMismatch on the confirming frame as for a failed accept, no Click, no window opened."""
+        FrameMismatch on the confirming frame as for a failed accept, no Click; the window the band's end opened
+        stays (photo.press waits it out)."""
         import time
         from android import photo
         for written, near in ((None, True), ({"sent_at": "2000-01-01T12:00:00+08:00"}, False)):
@@ -247,7 +251,8 @@ class ShutterBandTests(FreshAndroidState):
                     pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, band=(0.3, shot.still_valid),
                                       quiet=photo.QUIET_AFTER_SHUTTER_S)
                 self.assertIn("状态不对", str(caught.exception))
-                self.assertEqual((rt.calls, rt.clicks, self.state.quiet_left()), ([], [], 0.0))
+                self.assertEqual((rt.calls, rt.clicks), ([], []))
+                self.assertGreater(self.state.quiet_left(), photo.QUIET_AFTER_SHUTTER_S - 1)
                 rt.real.context.run_action_direct.assert_not_called()
 
     def test_a_band_that_runs_past_the_deadline_is_refused_by_the_real_dispatch(self):
@@ -287,7 +292,10 @@ class ShutterBandTests(FreshAndroidState):
                 self.assertGreater(rt.calls[0][2], photo.QUIET_AFTER_SHUTTER_S - 1)
                 self.assertEqual(rt.real.context.run_action_direct.called, not refused)
                 self.assertGreater(self.state.quiet_left(), photo.QUIET_AFTER_SHUTTER_S - 2)
-                self.assertFalse(self.state.may_dispatch(time.monotonic()))  # no capture before it ends
+                # sent: opened again once the Click returned (its lift confirmed), so it counts from after the lift
+                self.assertEqual(self.state.quiet_until > rt.calls[0][3], not refused)
+                with self.state.dispatching() as admitted:
+                    self.assertFalse(admitted)  # no capture before it ends
 
 
 class DuplicateUncheckedTests(unittest.TestCase):

@@ -15,15 +15,17 @@ record (photo_record.json), photo.MAX_PRESSES or rule 722 (no account binding, n
 ``count_file`` (required; risk 735 review round 1, finding 3): a file of its own namespace, named *.photo-shot-count,
 strictly inside the checkout's .build/ directory but never inside the run's data directory, the runner's default one
 (.build/android/runner-data) or any config/android/accounts path, with no symlink at it or in any directory between
-.build/ and it (the runner checks all of this, and so does count_path here). It holds the series' count as an ASCII
-integer (no file: 0), read without following a symlink (O_NOFOLLOW). At PHOTO_SHOT_MAX nothing is sent; otherwise
-count+1 is written (a new unique temporary file in the same directory, flushed, then renamed over it) before the
-camera icon's tap, so a count that cannot be written means nothing is sent and every run that may press is counted (a
-run that stops before the shutter counts too)."""
+.build/ and it (the runner checks all of this, and so does count_path here). It holds the series' count as a plain
+decimal of 1-3 digits (no file: 0; at most COUNT_BYTES), read without following a symlink (O_NOFOLLOW; without it,
+on Windows, nothing is sent). At PHOTO_SHOT_MAX nothing is sent; otherwise count+1 is written (a new unique temporary
+file in the same directory, flushed, then renamed over it) before the camera icon's tap, so a count that cannot be
+written means nothing is sent and every run that may press is counted (a run that stops before the shutter counts
+too)."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 
 from android import actions, claim_records, photo
 
@@ -32,6 +34,8 @@ PHOTO_SHOT_MAX = 8  # shutter runs in one test series (the orchestrator's bound 
 BUILD_ROOT = Path(__file__).resolve().parents[2] / ".build"  # the checkout's; the runner passes a path inside it
 SUFFIX = ".photo-shot-count"  # the count files' own namespace (scripts/android/runner_dev.py, the same)
 ACCOUNTS = ("config", "android", "accounts")  # no count file under any account's records
+NOFOLLOW = getattr(os, "O_NOFOLLOW", None)  # absent on Windows: the entry refuses there, nothing sent (fail closed)
+COUNT_BYTES = 16  # a count file larger than this is refused unread
 
 
 def count_path(value) -> Path | None:
@@ -58,19 +62,24 @@ def count_path(value) -> Path | None:
 
 def read_count(path: Path) -> int | None:
     """The count in ``path`` (0 when there is no file), read without following a symlink (O_NOFOLLOW), or None when
-    it cannot be read as a non-negative integer."""
+    it cannot be read so (no O_NOFOLLOW here), is larger than COUNT_BYTES, or is anything but a plain decimal of 1-3
+    digits with optional whitespace around it."""
+    if NOFOLLOW is None:
+        return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | NOFOLLOW)
     except FileNotFoundError:
         return 0
     except OSError:
         return None
     try:
         with os.fdopen(fd, "rb") as handle:
-            text = handle.read(64).decode("ascii").strip()
-    except (OSError, UnicodeDecodeError):
+            raw = handle.read(COUNT_BYTES + 1)
+    except OSError:
         return None
-    return int(text) if text.isdigit() else None
+    if len(raw) > COUNT_BYTES or not re.fullmatch(rb"\s*\d{1,3}\s*", raw):
+        return None
+    return int(raw.decode("ascii"))
 
 
 def write_count(path: Path, count: int) -> bool:
@@ -101,6 +110,9 @@ def run(rt, options: dict) -> bool:
     """One shot (see the module); True when the shutter went out and the run is back on the HUD."""
     if set(options) - {"kind", "count_file"}:
         rt.log("拍照测试的参数不对，什么都没有发送。")
+        return False
+    if NOFOLLOW is None:
+        rt.log("这台电脑上没法不跟随链接地读计数文件（没有 O_NOFOLLOW），拍照测试什么都没有发送。")
         return False
     path = count_path(options.get("count_file"))
     if path is None:

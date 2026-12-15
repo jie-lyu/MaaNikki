@@ -1049,15 +1049,15 @@ class AndroidRuntime:
                     # right before the screencap command is issued: every decision deadline taken from this frame
                     # (android.device.decision_deadline) counts from this sample (the orchestrator, 2026-12-08).
                     dispatched, result, fast_image = wall_time.monotonic(), None, None
-                    if fast is not None and device_input().may_dispatch(dispatched):  # risk 735: no quiet window
+                    if fast is not None and not device_input().quiet_left():  # risk 735: its GET gated in _fetch
                         with measure("capture.fast"):
                             fast_image = fast.grab()
                     if fast_image is None:
                         dispatched = wall_time.monotonic()  # the screencap's own dispatch
-                        if not device_input().may_dispatch(dispatched):  # risk 735: a quiet window opened since
-                            continue  # nothing dispatched: out of the lock, waited out at the loop's top
-                        with measure("capture.post"):
-                            result = self.controller.post_screencap()
+                        with measure("capture.post"), device_input().dispatching() as admitted:  # risk 735: the post
+                            result = self.controller.post_screencap() if admitted else None  # under the admission
+                        if result is None:
+                            continue  # a quiet window: nothing dispatched; out of the lock, waited out at the top
                         # Drained even on Stop/focus exceptions: no capture left queued for the next task to inherit.
                         with measure("capture.wait"):
                             result.wait()
