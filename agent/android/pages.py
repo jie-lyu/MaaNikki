@@ -513,7 +513,7 @@ def _shop_back_clear(node, screen, frame, recognize) -> bool:
 
 def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, verify=None, accept=None,
                 retry: bool = True, exact: bool = False, kind: str = "page", place: str | None = None,
-                aim=None, allowed_row=None, min_gap: float = 0, quiet: float = 0) -> bool:
+                aim=None, allowed_row=None, band=None, quiet: float = 0) -> bool:
     """Tap ``node`` on the page titled ``title`` (decided and confirmed on fresh frames; ``kind="modal"``: on the
     recognised modal named ``title`` instead, e.g. 兑换奖励, with the same rules). ``verify(frame)`` and
     ``accept(frame, recognize)``, when given, must hold on both of them too (e.g. a button that is enabled, the whole
@@ -534,10 +534,10 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     FORBIDDEN_MARGIN of either point (besides the check around the box), and the tap goes to the confirming frame's
     (by default the box's middle pixel). ``allowed_row(screen, text, row_box, target)``, when given (only
     resonance_shop_row), lets that one forbidden row through the check around the target's box on each tap frame
-    (not around an aimed point); it is never given with ``aim``. Risk 735, only the shutter: ``min_gap``, the band
-    waited right after the confirming frame's capture, before its checks (DeviceInputState.keep_gap; the deadline
-    unchanged); ``quiet``, the quiet window opened right before the Click (a Click refused unsent leaves it open: the
-    next attempt's captures wait it out)."""
+    (not around an aimed point); it is never given with ``aim``. Risk 735, only the shutter: ``band`` (seconds,
+    still_valid), after every check of the confirming frame, waits until that long after the latest dispatch
+    (DeviceInputState.keep_gap; the deadline unchanged), and when it slept, still_valid() (no frame, no OCR) must hold
+    as accept must; ``quiet`` opens the quiet window right before the Click (a refused Click leaves it open)."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
     place = place or f"「{title_name(title)}」{SCREEN_WORDS[kind]}"
@@ -568,7 +568,6 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         fresh, confirming, recognize_b = screen_now(rt)
         if confirming is None:
             return False
-        device_input().keep_gap(min_gap)  # risk 735's band (default 0: none), before every check of this frame
         not_after = decision_deadline(confirming, actions.CONFIRM_DEADLINE_S)  # from its screencap's dispatch
         if not rt._frame_still_valid(confirming):
             continue
@@ -593,7 +592,8 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         if (verify is not None and not verify(confirming)) or \
                 (accept is not None and not accept(confirming, recognize_b)) or \
                 not _shop_back_clear(node, fresh, confirming, recognize_b) or \
-                (aim is not None and (point is None or not actions._near(point, aimed))):
+                (aim is not None and (point is None or not actions._near(point, aimed))) or \
+                (band is not None and device_input().keep_gap(band[0]) and not band[1]()):  # risk 735, last
             if retry:
                 continue
             raise FrameMismatch(f"确认时{place}上要点的东西状态不对", fresh, confirming, recognize_b)

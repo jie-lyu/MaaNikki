@@ -603,6 +603,41 @@ class QuietWindowStateTests(unittest.TestCase):
         state.keep_gap(0)  # no band: no wait
         self.assertLess(real_time.monotonic() - before, 0.05)
 
+    def test_the_quiet_state_has_its_own_leaf_lock(self):
+        """Review round 2, finding 2: with the input lock held by one thread and a fast channel's lock by another (a
+        capture holds the first around the second; _fetch asks the gate under the second), may_dispatch, begin_quiet,
+        quiet_left and keep_gap complete in a third: they take only DeviceInputState._quiet_lock."""
+        import threading
+        from android.device import DeviceInputState
+        state, channel_lock = DeviceInputState(None), threading.Lock()
+        held, release, done = threading.Barrier(3), threading.Event(), []
+
+        def hold(lock):
+            with lock:
+                held.wait()
+                release.wait(5)
+        holders = [threading.Thread(target=hold, args=(lock,)) for lock in (state.lock, channel_lock)]
+        for thread in holders:
+            thread.start()
+        held.wait()
+
+        def gate():
+            done.append(state.may_dispatch(real_time.monotonic()))
+            state.begin_quiet(0.05)
+            done.append(state.may_dispatch(real_time.monotonic()))
+            done.append(state.quiet_left() > 0)
+            done.append(state.keep_gap(0))
+        worker = threading.Thread(target=gate)
+        worker.start()
+        worker.join(2)
+        alive = worker.is_alive()
+        release.set()
+        for thread in holders:
+            thread.join(5)
+        self.assertFalse(alive)
+        self.assertEqual(done, [True, False, True, False])
+        self.assertIsInstance(state._quiet_lock, type(threading.Lock()))  # a plain lock: never re-entered
+
 
 class QuietFastChannelTests(ChannelTestCase):
     """Risk 735 (review round 1, finding 2a): every fast-frame HTTP request passes FastFrames._fetch's gate,
@@ -675,20 +710,30 @@ class QuietFastChannelTests(ChannelTestCase):
                 self.assertTrue(self.channel.prepare())
 
     def test_a_window_opened_while_a_request_waits_for_the_gate_refuses_it(self):
-        """The reservation is atomic: a grab() that reaches the gate while another thread holds the input lock (as
-        the shutter's tap does around its Click) waits; the window opened under that lock refuses it."""
+        """The reservation is atomic: a grab() that reaches the gate while the quiet state's leaf lock is held (here
+        by the test, writing the window as begin_quiet does under it) waits; the window then refuses it. The input
+        lock held meanwhile by another thread does not hold the request up (review round 2, finding 2)."""
         import threading
         self.started_and_calibrated()
         requests, results = self.server.requests, []
-        with self.state.lock:
+        with self.state._quiet_lock:
             worker = threading.Thread(target=lambda: results.append(self.channel.grab()))
             worker.start()
             worker.join(0.3)
             self.assertTrue(worker.is_alive())  # waiting at the gate
-            self.state.begin_quiet(30)
+            self.state.quiet_until = real_time.monotonic() + 30  # begin_quiet's write
         worker.join(5)
         self.assertEqual(results, [None])
         self.assertEqual(self.server.requests, requests)
+        self.state.quiet_until, taken = 0.0, threading.Event()
+        holder = threading.Thread(target=lambda: self.state.lock.acquire() and (taken.set(), real_time.sleep(1),
+                                                                               self.state.lock.release()))
+        holder.start()
+        taken.wait(5)
+        started = real_time.monotonic()
+        self.assertIsNotNone(self.channel.grab())  # served while another thread holds the input lock
+        self.assertLess(real_time.monotonic() - started, 0.8)
+        holder.join(5)
 
 
 class SwitchTests(unittest.TestCase):

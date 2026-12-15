@@ -26,9 +26,10 @@ Health (every failure is logged, never silent; each capture without a fast frame
 The frame's clock is unchanged: AndroidRuntime._capture samples ``dispatched`` right before grab() sends its request.
 Risk 735 (the shutter's quiet window, DeviceInputState.begin_quiet): every frame request, whoever asks (a capture's
 grab(), reference(), a start's first answers in prepare(), android.steer's own grab() calls), passes _fetch's gate,
-DeviceInputState.may_dispatch (under the input lock: refused while a window is open, else noted as the latest
-dispatch, last_dispatch, on the host's monotonic clock). A refused request is no failure (QuietWindow): grab() returns
-None, reference() does nothing, a start is undone and left to a later capture; prepare() starts nothing in a window.
+DeviceInputState.may_dispatch (its leaf lock only, never the input lock, which a capture holds around this channel's
+lock: refused while a window is open, else noted as the latest dispatch, last_dispatch, on the host's monotonic
+clock). A refused request is no failure (QuietWindow): grab() returns None, reference() does nothing, a start is
+undone and left to a later capture; prepare() starts nothing in a window.
 
 Cleanup (close, also at interpreter exit; a start first removes what a killed earlier run left): the server process
 killed, the forward removed, the pushed file removed, each verified by a read-back.

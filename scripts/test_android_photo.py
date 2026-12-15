@@ -897,7 +897,8 @@ class QuietWindowTests(TakeBase):
         outcome, _waited = self.take(self.rt())
         self.assertTrue(outcome)
         kwargs = self.taps[0][2]
-        self.assertEqual((kwargs["min_gap"], kwargs["quiet"]), (photo.PRESS_GAP_S, photo.QUIET_AFTER_SHUTTER_S))
+        self.assertEqual((kwargs["band"][0], kwargs["quiet"]), (photo.PRESS_GAP_S, photo.QUIET_AFTER_SHUTTER_S))
+        self.assertEqual(kwargs["band"][1].__func__, photo.Shot.still_valid)  # the shot's own clock checks
         self.assertEqual((photo.PRESS_GAP_S, photo.QUIET_AFTER_SHUTTER_S), (0.8, 8))
         self.assertEqual(kwargs["delay"], 1.0)  # the tap's own pause: the window counts from after it
         self.assertEqual(kwargs["quiet_left"], 0.0)  # tap_on_page opens it right before its Click (not this fake)
@@ -1005,6 +1006,17 @@ class QuietWindowTests(TakeBase):
                 self.assertTrue(seen or name == "refused unsent")
                 self.assertEqual([moment for _what, moment in seen], [0.0] * len(seen), seen)
                 self.assertEqual(left, 0.0)
+
+    def test_still_valid_is_accepts_clock_and_record_part(self):
+        """Shot.still_valid (risk 735, review round 2, finding 1): the written entry of today's game day and no reset
+        within the margin, nothing else (no frame, no binding); accept asks it too."""
+        earlier = {"sent_at": "2000-01-01T12:00:00+08:00"}
+        for written, near, valid in ((None, False, True), (earlier, False, False), (None, True, False)):
+            with self.subTest(written=written, near=near), patch("android.realm.near_reset", return_value=near):
+                shot = photo.Shot(binding=Binding(valid=False), written=written)  # the binding is not asked
+                self.assertEqual(shot.still_valid(), valid)
+                with patch.object(photo, "accept", return_value=True):
+                    self.assertEqual(photo.Shot(written=written, binding=Binding()).accept("f", None), valid)
 
     def test_every_message_post_waits_the_window_out_first(self):
         """session.message_override, which every run_task of the Android package builds its override with (pinned

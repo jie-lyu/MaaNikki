@@ -996,7 +996,7 @@ class PhotoShotEntryTests(unittest.TestCase):
             self.assertTrue(self.photo.press(Mock(), shot, lambda: 1))
         self.assertEqual(tapped.call_args.args[1:], (self.photo.TITLES, self.photo.SHUTTER))
         self.assertEqual(tapped.call_args.kwargs, {"accept": shot.accept, "retry": False, "exact": True, "delay": 1.0,
-                                                   "min_gap": self.photo.PRESS_GAP_S,
+                                                   "band": (self.photo.PRESS_GAP_S, shot.still_valid),
                                                    "quiet": self.photo.QUIET_AFTER_SHUTTER_S})
         self.assertGreater(state.quiet_left(), self.photo.QUIET_AFTER_SHUTTER_S - 1)
 

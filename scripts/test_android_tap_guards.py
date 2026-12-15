@@ -144,9 +144,10 @@ class LastValidityTests(unittest.TestCase):
         self.assertEqual(len(rt.clicks), 2)
 
 class ShutterBandTests(FreshAndroidState):
-    """Risk 735's band and quiet window (pages.tap_on_page's ``min_gap`` and ``quiet``, only the shutter's
-    photo.PRESS_GAP_S and photo.QUIET_AFTER_SHUTTER_S, host monotonic): the band is waited right after the confirming
-    frame's capture, before its checks; the window opens right before the Click. The Click goes through the real
+    """Risk 735's band and quiet window (pages.tap_on_page's ``band`` and ``quiet``, only the shutter's
+    photo.PRESS_GAP_S with Shot.still_valid and photo.QUIET_AFTER_SHUTTER_S, host monotonic): the band is waited after
+    every check of the confirming frame, then (only when it slept) still_valid is asked; the window opens right before
+    the Click. The Click goes through the real
     AndroidRuntime.action and its _dispatch_touch deadline check (review round 1, finding 6), on served frames marked
     with their FrameClock; other callers wait for nothing and open nothing."""
 
@@ -193,14 +194,20 @@ class ShutterBandTests(FreshAndroidState):
         import time
         return lambda frame, recognize: rt.accepted.append(time.monotonic()) or True
 
-    def test_an_early_shutter_waits_for_the_gap_after_the_last_dispatch_before_the_checks(self):
+    def still(self, answer=True):
+        """A band's still_valid recording when it was asked."""
+        import time
+        asked = []
+        return asked, lambda: asked.append(time.monotonic()) or answer
+
+    def test_an_early_shutter_waits_for_the_gap_after_the_checks_then_asks_still_valid(self):
         import time
         from android import photo
         now = time.monotonic()
         self.state.last_dispatch = now  # a capture dispatched just now (the confirming frame's, here)
-        rt = self.rt(now)
+        rt, (asked, still) = self.rt(now), self.still()
         self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, accept=self.accept(rt),
-                                          min_gap=photo.PRESS_GAP_S))
+                                          band=(photo.PRESS_GAP_S, still)))
         self.assertEqual(photo.PRESS_GAP_S, 0.8)
         self.assertEqual(len(rt.clicks), 1)
         rt.real.context.run_action_direct.assert_called_once()
@@ -208,19 +215,40 @@ class ShutterBandTests(FreshAndroidState):
         self.assertGreaterEqual(sent_at - now, photo.PRESS_GAP_S)
         self.assertEqual(not_after, now + actions.CONFIRM_DEADLINE_S)  # the deadline is the unchanged one
         self.assertEqual(len(rt.accepted), 2)  # the deciding frame's check, then the confirming frame's ...
-        self.assertGreaterEqual(rt.accepted[1] - now, photo.PRESS_GAP_S)  # ... only after the band
+        self.assertLess(rt.accepted[1] - now, 0.5)  # ... before the band (review round 2: the checks keep their time)
+        self.assertEqual(len(asked), 1)
+        self.assertGreaterEqual(asked[0] - now, photo.PRESS_GAP_S)  # the clock checks again, after the band
 
     def test_a_gap_already_past_sends_at_once_and_other_callers_wait_for_nothing(self):
+        """A band that does not sleep asks nothing more; without a band (the default) nothing waits."""
         import time
-        for min_gap, last in ((0.8, time.monotonic() - 1.0), (0, time.monotonic())):
-            with self.subTest(min_gap=min_gap):
+        for band, last in ((0.8, time.monotonic() - 1.0), (None, time.monotonic())):
+            with self.subTest(band=band):
                 self.state.last_dispatch = last
-                rt = self.rt(time.monotonic())
+                rt, (asked, still) = self.rt(time.monotonic()), self.still(False)
                 started = time.monotonic()
-                kwargs = {"min_gap": min_gap} if min_gap else {}  # the default: no band
+                kwargs = {"band": (band, still)} if band else {}
                 self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, **kwargs))
                 self.assertLess(rt.calls[0][0] - started, 0.3)
+                self.assertEqual(asked, [])
                 self.assertEqual((rt.calls[0][2], self.state.quiet_left()), (0.0, 0.0))  # no window by default
+
+    def test_still_valid_failing_after_the_band_refuses_as_a_failed_accept(self):
+        """The game-day reset margin reached while the band slept (photo.Shot.still_valid, realm.near_reset):
+        FrameMismatch on the confirming frame as for a failed accept, no Click, no window opened."""
+        import time
+        from android import photo
+        for written, near in ((None, True), ({"sent_at": "2000-01-01T12:00:00+08:00"}, False)):
+            with self.subTest(near_reset=near):
+                self.state.last_dispatch, self.state.quiet_until = time.monotonic(), 0.0
+                rt, shot = self.rt(time.monotonic()), photo.Shot(written=written)
+                with patch("android.realm.near_reset", return_value=near), \
+                        self.assertRaises(pages.FrameMismatch) as caught:
+                    pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, band=(0.3, shot.still_valid),
+                                      quiet=photo.QUIET_AFTER_SHUTTER_S)
+                self.assertIn("状态不对", str(caught.exception))
+                self.assertEqual((rt.calls, rt.clicks, self.state.quiet_left()), ([], [], 0.0))
+                rt.real.context.run_action_direct.assert_not_called()
 
     def test_a_band_that_runs_past_the_deadline_is_refused_by_the_real_dispatch(self):
         """The confirming frames were dispatched 1.5 s ago and a capture 0.0 s ago: the band ends after the 1.8 s
@@ -231,7 +259,7 @@ class ShutterBandTests(FreshAndroidState):
         self.state.last_dispatch = now
         rt = self.rt(now - 1.5)
         with self.assertRaises(pages.PageMismatch) as caught:
-            pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, min_gap=0.8)
+            pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, band=(0.8, lambda: True))
         self.assertEqual(rt.clicks, [])
         rt.real.context.run_action_direct.assert_not_called()
         self.assertFalse(self.state.halted)

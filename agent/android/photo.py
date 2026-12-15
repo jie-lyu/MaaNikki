@@ -73,7 +73,7 @@ RECORD_NAME = "photo_record.json"
 # showed the preview ~1.9 s after the lift; the frozen runs were the slow ones (camera icon -> shutter >= 5.02 s, the
 # fine ones <= 4.99 s); the 12-10 03:09 run took no capture for 35 s after the shutter and was fine.
 QUIET_AFTER_SHUTTER_S = 8
-# The band before the press (pages.tap_on_page's min_gap): the shutter goes no sooner than this after the latest
+# The band before the press (pages.tap_on_page's band): the shutter goes no sooner than this after the latest
 # capture's dispatch, still within actions.CONFIRM_DEADLINE_S of the confirming frame's: each screencap's GPU
 # connection is gone within 0.7 s (the same connection id was reused by captures 0.7 s apart).
 PRESS_GAP_S = 0.8
@@ -181,13 +181,18 @@ class Shot:
         self.record, self.rt, self.binding, self.written = record, rt, binding, written
 
     def accept(self, frame, recognize) -> bool:
-        from android import realm
-        from android.daily import sent_on_earlier_day
-        ok = accept(frame, recognize) and (self.binding is None or self.binding.valid(self.rt)) \
-            and (self.written is None or not sent_on_earlier_day(self.written)) and not realm.near_reset(realm.now())
+        ok = accept(frame, recognize) and (self.binding is None or self.binding.valid(self.rt)) and self.still_valid()
         if ok:
             self.before = [*self.before[-1:], frame]
         return ok
+
+    def still_valid(self) -> bool:
+        """accept's clock and record conditions alone (no frame, no OCR, no capture): the written entry still of
+        today's game day and no game-day reset within realm's margin. Risk 735: asked again right before the shutter
+        when the band (PRESS_GAP_S) slept after the confirming frame's checks (pages.tap_on_page's ``band``)."""
+        from android import realm
+        from android.daily import sent_on_earlier_day
+        return (self.written is None or not sent_on_earlier_day(self.written)) and not realm.near_reset(realm.now())
 
     def not_seen(self):
         """Mark the entry retakable; a marker that cannot be written leaves it not retakable (the safe side)."""
@@ -366,7 +371,7 @@ def press(rt, shot, sent_inputs, take_back=None) -> bool | None:
     before, shot.sent, now = sent_inputs(), False, None
     try:
         if not pages.tap_on_page(rt, TITLES, SHUTTER, accept=shot.accept, retry=False, exact=True, delay=1.0,
-                                 min_gap=PRESS_GAP_S, quiet=QUIET_AFTER_SHUTTER_S):
+                                 band=(PRESS_GAP_S, shot.still_valid), quiet=QUIET_AFTER_SHUTTER_S):
             return None
         shot.sent = True
     finally:
