@@ -7,8 +7,9 @@ fixed text. Frames handed to diagnostics are masked there (diagnostics.diagnosti
 
 Reading (read_uid, one frame): the frame must be a positively recognised HUD (android.actions.read_screen "hud", and
 the HUD recognised by its pixels, without OCR: hud_hidden, the HUD_ELEMENTS of android.walk_hud's masked templates and
-the minimap's cyan chevron at its pivot), and the full-frame OCR pass (move.SCREEN_TEXT) must not show the UID row longer
-than the slot holds (full_frame_veto: on the UID row, a run of more than UID_DIGITS digits, or a digit-bearing row
+the minimap's cyan chevron at its pivot, also found on the opened mask when every element passes), and the full-frame
+OCR pass (move.SCREEN_TEXT) must not show the UID row longer than the slot holds
+(full_frame_veto: on the UID row, a run of more than UID_DIGITS digits, or a digit-bearing row
 reaching past the slot's right edge and starting at most ADJACENT_PX right of it; the ping at its place is allowed,
 and its night form with the icon read as a leading "@" under the stricter rule of _icon_ping, the full-frame UID row
 beside it then equal to the slot's read).
@@ -285,12 +286,17 @@ def hud_hidden(frame) -> tuple:
     """The HUD_ELEMENTS not positively present and exposed on ``frame`` (android.walk_hud's scores, an element failing
     on either its score or its tint score, as the walk judges them), plus "minimap" when the cyan chevron is not at
     the minimap's pivot (android.minimap.chevron_at_pivot); empty: the open-world HUD is recognised by its pixels. A
-    frame that is not 1280x720 BGR fails every element."""
+    frame that is not 1280x720 BGR fails every element.
+
+    Only when every element passes, the chevron may also be found on the opened cyan mask (chevron_at_pivot(opened=
+    True), risk 734: in a town at night a teal teleport icon over the pivot, joined to the chevron by the camera cone's
+    1-2 px edge, moved the one blob's centroid 8.9 px off on every frame; opened, the chevron alone was 1.1 px off).
+    The plain reading is asked first and decides whenever it passes, so no frame it passes is refused."""
     from android import walk_hud
     from android.minimap import chevron_at_pivot
     hidden = [name for name, (value, tint) in walk_hud.scores(frame, HUD_ELEMENTS).items()
               if not value <= walk_hud.THRESHOLD or (tint is not None and not tint <= walk_hud.TINT_THRESHOLD)]
-    if not chevron_at_pivot(frame):
+    if not chevron_at_pivot(frame) and (hidden or not chevron_at_pivot(frame, opened=True)):
         hidden.append("minimap")
     return tuple(hidden)
 

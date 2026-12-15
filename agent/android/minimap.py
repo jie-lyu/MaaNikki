@@ -48,6 +48,7 @@ SCORE_FLOOR = 0.55  # every map, also those whose catalog entry has no floor (mi
 CHEVRON_SEARCH = 22  # pixels around CENTER searched for the cyan chevron
 CHEVRON_TOLERANCE = 4.0  # its centroid must lie this close to CENTER (rotating it moves the centroid ~1-2 px)
 CHEVRON_MIN_AREA = 30
+CHEVRON_OPENING = 3  # the square kernel of the account gate's opened reading (chevron_at_pivot(opened=True), risk 734)
 # The ridge test (module docstring): the candidates within RIDGE_DELTA of a surface's top, their long axis (4 sigma)
 # at least RIDGE_LONG_U and RIDGE_ASPECT times the short one. On the saved frames: the ridge readings 10.4-31.2 u long,
 # all others (route 2 points 32-36, open ground) at most 4.0 u.
@@ -134,8 +135,12 @@ def to_pc(frame, center=CENTER, radius=RADIUS):
     return cv2.warpAffine(source, matrix, (1280, 720), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
-def chevron_at_pivot(frame, center=CENTER) -> bool:
-    """True when the cyan player chevron's centroid lies within CHEVRON_TOLERANCE px of the minimap pivot."""
+def chevron_at_pivot(frame, center=CENTER, *, opened=False) -> bool:
+    """True when the cyan player chevron's centroid lies within CHEVRON_TOLERANCE px of the minimap pivot.
+
+    ``opened`` (only the account gate, account.hud_hidden, asks for it; risk 734): the cyan mask is first opened with a
+    CHEVRON_OPENING square kernel, which cuts the 1-2 px lines (the camera cone's edge) that can join the chevron to a
+    teal map icon beside it into one blob whose centroid lies off the pivot; the area and centroid rule is the same."""
     if frame is None or getattr(frame, "ndim", 0) != 3:
         return False
     gx, gy = round(center[0]), round(center[1])
@@ -144,6 +149,8 @@ def chevron_at_pivot(frame, center=CENTER) -> bool:
     if crop.size == 0:
         return False
     mask = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV), (75, 60, 100), (105, 255, 255))
+    if opened:
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((CHEVRON_OPENING, CHEVRON_OPENING), np.uint8))
     count, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
     for index in range(1, count):
         if stats[index, cv2.CC_STAT_AREA] < CHEVRON_MIN_AREA:
