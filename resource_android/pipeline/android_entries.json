@@ -1,0 +1,98 @@
+{
+  "MaaNikki_Android_Mailbox": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.mailbox",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_MonthlyPass": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.monthly_pass",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_WeeklyFreeGifts": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.weekly_free_gifts",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_RedeemCodes": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.redeem_codes",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_Zhaoxi": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.zhaoxi",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_Xinghai": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.xinghai",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_Dig": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.dig",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_Realm": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.realm",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_Crown": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.crown",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_MonthlyExchange": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.exchange",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_Crystals": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.crystals",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_Check": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.check",
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  }
+}

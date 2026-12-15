@@ -1,0 +1,206 @@
+{
+  "MaaNikki_Android_QuitDialog": {
+    "recognition": "OCR",
+    "roi": [440, 160, 400, 80],
+    "expected": "退出游戏",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_QuitCancel": {
+    "recognition": "OCR",
+    "roi": [380, 440, 240, 80],
+    "expected": "^取消$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_ModalClose": {
+    "recognition": "TemplateMatch",
+    "template": "android/modal_close.png",
+    "roi": [500, 60, 780, 460],
+    "threshold": 0.9,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_RedeemModal": {
+    "recognition": "OCR",
+    "roi": [540, 160, 200, 70],
+    "expected": "^兑换奖励$",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_DuplicateLogin": {
+    "recognition": "OCR",
+    "roi": [400, 165, 480, 60],
+    "expected": "重复登录",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_HudDuck": {
+    "recognition": "TemplateMatch",
+    "template": ["android/menu_duck.png", "android/hud_duck_exposed.png"],
+    "roi": [0, 0, 160, 120],
+    "threshold": [0.8, 0.9],
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_HudDuckLit": {
+    "recognition": "ColorMatch",
+    "roi": [30, 18, 54, 54],
+    "method": 40,
+    "lower": [15, 120, 200],
+    "upper": [35, 255, 255],
+    "count": 120,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_BackArrow": {
+    "recognition": "TemplateMatch",
+    "template": "android/back_arrow.png",
+    "roi": [0, 0, 160, 120],
+    "threshold": 0.8,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_BackArrowLit": {
+    "recognition": "ColorMatch",
+    "roi": [37, 22, 40, 40],
+    "method": 40,
+    "lower": [0, 0, 200],
+    "upper": [180, 255, 255],
+    "count": 120,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_HudLabel": {
+    "recognition": "OCR",
+    "roi": [600, 55, 680, 40],
+    "expected": "换装",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_PageTitle": {
+    "recognition": "OCR",
+    "roi": [80, 15, 300, 55],
+    "expected": ".+",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_DuckExposed": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_duck_exposed.png",
+    "roi": [24, 12, 66, 66],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_ShopIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_shop.png",
+    "roi": [600, 0, 680, 70],
+    "threshold": 0.93,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_MonthlyIcon": {
+    "recognition": "TemplateMatch",
+    "template": ["android/hud_icon_monthly.png", "android/hud_icon_monthly_2nd.png"],
+    "roi": [600, 0, 680, 70],
+    "threshold": 0.9,
+    "order_by": "Score",
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_CalendarIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_calendar.png",
+    "roi": [600, 0, 680, 70],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_DressIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_dress.png",
+    "roi": [600, 0, 680, 70],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_IconLit": {
+    "recognition": "ColorMatch",
+    "roi": [600, 0, 680, 70],
+    "method": 40,
+    "lower": [0, 0, 200],
+    "upper": [180, 100, 255],
+    "count": 290,
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_ExposedText": {
+    "recognition": "OCR",
+    "roi": [600, 0, 680, 100],
+    "expected": ".+",
+    "action": "DoNothing"
+  },
+  "MaaNikki_Android_CameraIcon": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_icon_camera.png",
+    "roi": [249, 8, 72, 66],
+    "threshold": 0.9,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_CameraTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_camera.png",
+    "roi": [249, 8, 72, 66],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_DuckTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_duck.png",
+    "roi": [24, 12, 66, 66],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_ShopTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_shop.png",
+    "roi": [0, 0, 1280, 100],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_MonthlyTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_monthly.png",
+    "roi": [0, 0, 1280, 100],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_CalendarTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_calendar.png",
+    "roi": [0, 0, 1280, 100],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_DressTap": {
+    "recognition": "TemplateMatch",
+    "template": "android/hud_tap_dress.png",
+    "roi": [0, 0, 1280, 100],
+    "method": 10001,
+    "threshold": 0.995,
+    "action": "DoNothing",
+    "green_mask": true
+  },
+  "MaaNikki_Android_TapTint": {
+    "recognition": "ColorMatch",
+    "roi": [600, 0, 680, 70],
+    "method": 40,
+    "lower": [5, 70, 150],
+    "upper": [30, 255, 255],
+    "count": 40,
+    "action": "DoNothing"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "MaaNikki_Android_DigRepeat": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_RealmSpend": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_RealmLevelFuming": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_ExchangeSpend": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_ZhaoxiPhoto": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_XinghaiPhoto": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_XinghaiLike": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_ZhaoxiMonster": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  },
+  "MaaNikki_Android_ZhaoxiJihua": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "enabled": false,
+    "next": [],
+    "on_error": []
+  }
+}

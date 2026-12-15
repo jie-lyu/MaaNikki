@@ -1,0 +1,168 @@
+source,run,route,points,hold_s,model_pct,class,camera_yaw,bearing,stick_rel_deg,outcome,class_now
+route,000549,2,goal 12 (walk numbering),1.956,,unclassed,175.6,176.0,0.4,screen,unclassed
+route,002737,2,goal 10 (walk numbering),1.929,,unclassed,174.7,180.5,5.8,arrived,unclassed
+route,003258,2,goal 1 (walk numbering),1.598,,unclassed,74.1,71.3,-2.8,arrived,unclassed
+route,003351,2,goal 3 (walk numbering),1.412,,unclassed,35.3,35.0,-0.3,arrived,unclassed
+route,003508,2,goal 5 (walk numbering),2.0,,unclassed,290.3,290.5,0.2,arrived,unclassed
+route,013105,2,goal 12 (walk numbering),1.956,,unclassed,175.6,176.0,0.4,screen,unclassed
+route,013105,2,goal 21 (walk numbering),1.698,,unclassed,72.4,72.0,-0.4,screen,unclassed
+route,013105,2,goal 25 (walk numbering),1.35,,unclassed,30.9,30.5,-0.4,screen,unclassed
+route,013105,2,goal 31 (walk numbering),2.0,,unclassed,290.3,289.8,-0.5,screen,unclassed
+route,015924,2,goal 12 (walk numbering),1.917,,unclassed,204.7,180.5,-24.2,arrived,unclassed
+route,015924,2,goal 21 (walk numbering),1.556,,unclassed,79.4,76.2,-3.2,arrived,unclassed
+route,015924,2,goal 25 (walk numbering),1.462,,unclassed,27.4,27.4,0.0,arrived,unclassed
+route,015924,2,goal 31 (walk numbering),2.0,,unclassed,290.3,290.5,0.2,arrived,unclassed
+route,052316,3,goal 6 (walk numbering),1.823,,unclassed,216.2,213.4,-2.8,arrived,unclassed
+route,053449,3,goal 2 (walk numbering),1.35,,unclassed,219.7,217.6,-2.1,screen,unclassed
+route,053641,3,goal 2 (walk numbering),1.35,,unclassed,67.1,56.4,-10.7,screen,unclassed
+route,054415,3,goal 1 (walk numbering),2.794,,unclassed,171.2,169.4,-1.8,screen,unclassed
+route,054718,3,goal 1 (walk numbering),1.849,,unclassed,185.3,179.5,-5.8,screen,unclassed
+route,064434,2,goal 2 (walk numbering),1.956,,unclassed,176.5,176.0,-0.5,screen,unclassed
+route,064904,2,goal 1 (walk numbering),1.556,,unclassed,73.2,76.2,3.0,arrived,unclassed
+route,064904,2,goal 5 (walk numbering),1.412,,unclassed,34.4,35.0,0.6,arrived,unclassed
+route,064904,2,goal 11 (walk numbering),2.0,,unclassed,291.2,290.5,-0.7,arrived,unclassed
+route,065311,3,goal 13 (walk numbering),1.823,,unclassed,213.5,213.4,-0.1,screen,unclassed
+route,065311,3,goal 22 (walk numbering),2.0,,unclassed,217.9,216.8,-1.1,screen,unclassed
+route,065854,3,goal 13 (walk numbering),1.817,,unclassed,214.4,213.1,-1.3,arrived,unclassed
+route,065854,3,goal 22 (walk numbering),2.0,,unclassed,218.8,216.8,-2.0,arrived,unclassed
+route,065854,3,goal 25 (walk numbering),1.35,,unclassed,67.9,53.8,-14.1,arrived,unclassed
+route,065854,3,goal 33 (walk numbering),2.914,,unclassed,171.2,170.1,-1.1,arrived,unclassed
+route,065854,3,goal 37 (walk numbering),1.57,,unclassed,178.2,184.1,5.9,arrived,unclassed
+route,070434,2,goal 12 (walk numbering),1.832,,unclassed,203.8,175.8,-28.0,refused,unclassed
+route,071222,2,goal 12 (walk numbering),1.94,,unclassed,199.4,180.5,-18.9,no result,unclassed
+route,071419,2,goal 5 (walk numbering),1.686,,unclassed,81.2,77.6,-3.6,no result,unclassed
+route,071419,2,goal 9 (walk numbering),1.412,,unclassed,35.3,35.0,-0.3,no result,unclassed
+route,071419,2,goal 15 (walk numbering),2.0,,unclassed,291.2,289.8,-1.4,no result,unclassed
+route,072844,2,goal 12 (walk numbering),1.832,,unclassed,204.7,175.8,-28.9,refused,unclassed
+route,074329,2,goal 12 (walk numbering),1.956,,unclassed,202.9,176.0,-26.9,arrived,unclassed
+route,074329,2,goal 21 (walk numbering),1.645,,unclassed,81.2,80.8,-0.4,arrived,unclassed
+route,074329,2,goal 25 (walk numbering),1.35,,unclassed,35.3,30.9,-4.4,arrived,unclassed
+route,074329,2,goal 31 (walk numbering),2.0,,unclassed,291.2,289.8,-1.4,arrived,unclassed
+route,081947,2,goal 12 (walk numbering),1.929,,unclassed,203.8,180.5,-23.3,lost,unclassed
+route,081947,2,goal 21 (walk numbering),1.705,,unclassed,79.4,72.5,-6.9,lost,unclassed
+route,081947,2,goal 25 (walk numbering),1.35,,unclassed,39.7,38.6,-1.1,lost,unclassed
+route,081947,2,goal 31 (walk numbering),2.0,,unclassed,292.1,290.5,-1.6,lost,unclassed
+route,091819,3,goal 13 (walk numbering),1.901,,unclassed,218.8,216.6,-2.2,arrived,unclassed
+route,091819,3,goal 22 (walk numbering),2.0,,unclassed,223.2,221.0,-2.2,arrived,unclassed
+route,091819,3,goal 25 (walk numbering),1.35,,unclassed,70.6,51.2,-19.4,arrived,unclassed
+route,091819,3,goal 33 (walk numbering),2.769,,unclassed,173.8,172.6,-1.2,arrived,unclassed
+route,091819,3,goal 37 (walk numbering),1.974,,unclassed,183.5,179.5,-4.0,arrived,unclassed
+route,092904,3,goal 13 (walk numbering),1.645,,unclassed,210.0,211.9,1.9,blocked,unclassed
+route,092904,3,goal 22 (walk numbering),2.0,,unclassed,217.9,220.0,2.1,blocked,unclassed
+route,092904,3,goal 25 (walk numbering),2.0,,unclassed,67.1,51.1,-16.0,blocked,unclassed
+route,092904,3,goal 33 (walk numbering),2.88,,unclassed,173.8,173.1,-0.7,blocked,unclassed
+route,092904,3,goal 37 (walk numbering),1.977,,unclassed,180.0,183.0,3.0,blocked,unclassed
+route,095559,3,goal 13 (walk numbering),1.901,,unclassed,214.4,216.6,2.2,arrived,unclassed
+route,095559,3,goal 22 (walk numbering),1.35,,unclassed,213.5,213.0,-0.5,arrived,unclassed
+route,095559,3,goal 25 (walk numbering),1.35,,unclassed,64.4,53.8,-10.6,arrived,unclassed
+route,095559,3,goal 33 (walk numbering),2.914,,unclassed,171.2,170.1,-1.1,arrived,unclassed
+route,095559,3,goal 37 (walk numbering),1.974,,unclassed,182.6,179.5,-3.1,arrived,unclassed
+route,100438,2,goal 12 (walk numbering),1.929,,unclassed,203.8,180.5,-23.3,refused,unclassed
+route,103606,2,goal 12 (walk numbering),1.929,,unclassed,202.9,180.5,-22.4,arrived,unclassed
+route,103606,2,goal 21 (walk numbering),1.695,,unclassed,79.4,78.0,-1.4,arrived,unclassed
+route,103814,2,goal 3 (walk numbering),1.35,,unclassed,30.0,30.5,0.5,arrived,unclassed
+route,103814,2,goal 9 (walk numbering),2.0,,unclassed,292.1,290.5,-1.6,arrived,unclassed
+route,105108,5,goal 1 (walk numbering),2.231,,unclassed,72.4,51.4,-21.0,arrived,unclassed
+route,112849,3,goal 13 (walk numbering),1.645,,unclassed,210.9,211.9,1.0,arrived,unclassed
+route,112849,3,goal 22 (walk numbering),1.35,,unclassed,213.5,213.0,-0.5,arrived,unclassed
+route,112849,3,goal 25 (walk numbering),1.35,,unclassed,63.5,53.8,-9.7,arrived,unclassed
+route,112849,3,goal 33 (walk numbering),2.794,,unclassed,171.2,169.4,-1.8,arrived,unclassed
+route,112849,3,goal 37 (walk numbering),1.713,,unclassed,179.1,179.5,0.4,arrived,unclassed
+route,113550,3,goal 13 (walk numbering),1.72,,unclassed,215.3,215.5,0.2,arrived,unclassed
+route,113550,3,goal 22 (walk numbering),2.0,,unclassed,215.3,213.6,-1.7,arrived,unclassed
+route,113550,3,goal 25 (walk numbering),1.356,,unclassed,64.4,49.5,-14.9,arrived,unclassed
+route,113911,3,goal 2 (walk numbering),2.758,,unclassed,173.8,172.5,-1.3,arrived,unclassed
+route,114826,3,goal 13 (walk numbering),1.72,,unclassed,213.5,215.5,2.0,arrived,unclassed
+route,114826,3,goal 22 (walk numbering),1.35,,unclassed,217.9,216.8,-1.1,arrived,unclassed
+route,114826,3,goal 25 (walk numbering),1.35,,unclassed,63.5,57.1,-6.4,arrived,unclassed
+route,115152,3,goal 1 (walk numbering),2.769,,unclassed,173.8,172.6,-1.2,arrived,unclassed
+route,115432,5,goal 15 (walk numbering),2.447,,unclassed,74.1,51.0,-23.1,arrived,unclassed
+route,115602,5,goal 1 (walk numbering),2.989,,unclassed,65.3,61.2,-4.1,screen,unclassed
+route,153735,1,goal 1 (walk numbering),2.648,,unclassed,120.9,93.5,-27.4,arrived,unclassed
+route,154954,3,12->13,1.948,100.0,normal,210.0,211.1,1.1,screen,normal
+route,154954,3,21->22,2.0,93.3,normal,222.4,221.0,-1.4,screen,normal
+route,154954,3,24->25,1.35,107.5,normal,69.7,53.8,-15.9,screen,normal
+route,155524,2,11->12,1.969,106.5,normal,200.3,172.5,-27.8,arrived,normal
+route,155524,2,20->21,1.686,104.6,normal,77.6,77.6,0.0,arrived,normal
+route,155524,2,24->25,1.35,110.5,normal,30.0,30.5,0.5,arrived,normal
+route,155524,2,30->31,2.0,97.0,normal,291.2,290.5,-0.7,arrived,normal
+route,162541,3,12->13,1.705,103.1,normal,209.1,215.5,6.4,arrived,normal
+route,162828,3,12->13,1.803,103.0,normal,212.6,218.9,6.3,arrived,normal
+route,163752,3,12->13,1.948,108.4,normal,216.2,211.1,-5.1,arrived,normal
+route,164020,3,12->13,1.948,102.7,normal,215.3,211.1,-4.2,arrived,normal
+route,164230,3,12->13,1.817,105.3,normal,210.0,213.1,3.1,arrived,normal
+route,164741,3,12->13,1.817,102.9,normal,216.2,213.1,-3.1,arrived,normal
+route,164741,3,21->22,2.0,104.7,normal,218.8,216.8,-2.0,arrived,normal
+route,164741,3,24->25,2.0,100.3,normal,67.9,52.2,-15.7,arrived,normal
+route,164741,3,32->33,2.914,92.6,long,171.2,170.1,-1.1,arrived,long
+route,164741,3,36->37,1.853,99.8,normal,178.2,183.5,5.3,arrived,normal
+route,165358,3,12->13,1.817,102.9,normal,214.4,213.1,-1.3,arrived,normal
+route,165358,3,21->22,2.0,83.8,short,215.3,213.6,-1.7,arrived,short
+route,165358,3,24->25,2.0,108.2,normal,66.2,45.8,-20.4,arrived,normal
+route,165358,3,32->33,2.769,92.7,normal,173.8,172.6,-1.2,arrived,normal
+route,165358,3,36->37,1.951,106.4,normal,181.8,179.5,-2.3,arrived,normal
+route,170037,2,11->12,1.956,99.6,normal,203.8,176.0,-27.8,screen,normal
+route,172342,2,11->12,1.929,99.1,normal,206.5,180.5,-26.0,screen,normal
+route,172342,2,20->21,1.686,99.6,normal,82.9,77.6,-5.3,screen,normal
+route,173216,2,24->25,1.412,110.1,normal,34.4,35.0,0.6,arrived,normal
+route,173512,3,12->13,1.942,102.7,normal,213.5,210.8,-2.7,arrived,normal
+route,173512,3,21->22,1.35,101.6,normal,217.9,217.6,-0.3,arrived,normal
+route,173512,3,24->25,1.35,115.8,normal,66.2,51.2,-15.0,arrived,normal
+route,173512,3,32->33,2.914,92.6,long,171.2,170.1,-1.1,arrived,long
+route,173512,3,36->37,1.838,99.7,normal,181.8,179.5,-2.3,arrived,normal
+route,174047,3,12->13,1.942,106.2,normal,217.1,210.8,-6.3,stopped,normal
+route,174047,3,21->22,2.0,104.7,normal,217.9,216.8,-1.1,stopped,normal
+route,174047,3,24->25,1.35,115.3,normal,67.9,51.2,-16.7,stopped,normal
+route,174047,3,32->33,2.769,100.9,normal,174.7,172.6,-2.1,stopped,normal
+route,174047,3,36->37,1.566,90.7,short,180.9,179.4,-1.5,stopped,short
+route,175601,2,11->12,1.945,99.6,normal,204.7,176.0,-28.7,arrived,normal
+route,175601,2,20->21,1.846,110.4,normal,81.2,73.8,-7.4,arrived,normal
+route,175601,2,24->25,1.412,110.1,normal,35.3,35.0,-0.3,arrived,normal
+route,175601,2,30->31,2.0,98.7,normal,290.3,289.8,-0.5,arrived,normal
+route,180930,3,12->13,1.645,99.0,normal,212.6,211.9,-0.7,blocked,normal
+route,180930,3,21->22,2.0,92.5,normal,216.2,213.6,-2.6,blocked,normal
+route,180930,3,24->25,1.35,116.4,normal,65.3,50.8,-14.5,blocked,normal
+route,180930,3,32->33,2.914,49.9,short,172.1,170.1,-2.0,blocked,very_short
+route,182022,3,12->13,1.823,102.9,normal,212.6,213.4,0.8,screen,normal
+route,182022,3,21->22,1.35,112.9,normal,218.8,217.6,-1.2,screen,normal
+route,182022,3,24->25,1.35,116.4,normal,65.3,53.8,-11.5,screen,normal
+route,182022,3,32->33,2.792,93.1,normal,170.3,169.7,-0.6,screen,normal
+route,182022,3,36->37,1.566,99.0,normal,179.1,179.4,0.3,screen,normal
+route,184540,3,12->13,2.021,108.0,normal,213.5,214.2,0.7,arrived,normal
+route,184540,3,21->22,2.0,104.7,normal,218.8,216.8,-2.0,arrived,normal
+route,184540,3,24->25,1.35,107.5,normal,68.8,53.8,-15.0,arrived,normal
+route,184540,3,32->33,2.88,96.0,normal,174.7,173.1,-1.6,arrived,normal
+route,184540,3,36->37,1.566,90.7,short,181.8,179.4,-2.4,arrived,short
+route,190712,2,11->12,1.941,106.6,normal,200.3,178.6,-21.7,screen,normal
+route,190712,2,20->21,1.706,100.1,normal,76.8,78.1,1.3,screen,normal
+route,190712,2,24->25,1.422,102.2,normal,35.3,34.8,-0.5,screen,normal
+route,190712,2,30->31,2.0,97.1,normal,290.3,289.8,-0.5,screen,normal
+route,191853,2,11->12,1.956,106.8,normal,202.9,176.0,-26.9,arrived,normal
+route,191853,2,20->21,1.831,108.3,normal,80.3,78.6,-1.7,arrived,normal
+route,191853,2,24->25,1.412,109.7,normal,35.3,35.0,-0.3,arrived,normal
+route,191853,2,30->31,2.0,98.7,normal,290.3,289.8,-0.5,arrived,normal
+measured,f01,,,3.0,97.1,normal (from model_pct),210.0,210.4,0.4,,normal
+measured,f02,,,3.0,96.3,normal (from model_pct),210.0,209.7,-0.3,,normal
+measured,f03,,,3.0,100.2,normal (from model_pct),210.0,209.7,-0.3,,normal
+measured,f04,,,3.0,99.0,normal (from model_pct),210.0,208.6,-1.4,,normal
+measured,f05,,,3.0,84.9,short (from model_pct),210.0,208.7,-1.3,,short
+measured,g01,,,3.3,106.9,normal (from model_pct),210.0,209.9,-0.1,,normal
+measured,g02,,,3.3,101.2,normal (from model_pct),210.0,209.7,-0.3,,normal
+measured,g03,,,3.3,97.0,normal (from model_pct),210.0,209.7,-0.3,,normal
+measured,g04,,,3.3,95.4,normal (from model_pct),210.0,208.6,-1.4,,normal
+measured,g05,,,3.3,100.7,normal (from model_pct),210.0,208.6,-1.4,,normal
+measured,h01,,,3.5,98.3,normal (from model_pct),209.1,209.7,0.6,,normal
+measured,h02,,,3.5,99.2,normal (from model_pct),209.1,208.7,-0.4,,normal
+measured,h03,,,3.5,98.6,normal (from model_pct),209.1,209.6,0.5,,normal
+measured,h04,,,3.5,81.8,short (from model_pct),209.1,211.4,2.3,,short
+measured,h05,,,3.5,109.1,normal (from model_pct),209.1,209.6,0.5,,normal
+measured,i01,,,3.7,94.8,normal (from model_pct),209.1,209.6,0.5,,normal
+measured,i02,,,3.7,97.9,normal (from model_pct),209.1,208.7,-0.4,,normal
+measured,i03,,,3.7,98.6,normal (from model_pct),209.1,209.6,0.5,,normal
+measured,i04,,,3.7,98.1,normal (from model_pct),209.1,208.7,-0.4,,normal
+measured,i05,,,3.7,96.6,normal (from model_pct),209.1,208.7,-0.4,,normal
+measured,j01,,,3.9,97.4,normal (from model_pct),209.1,209.6,0.5,,normal
+measured,j02,,,3.9,89.2,short (from model_pct),209.1,208.7,-0.4,,short
+measured,j03,,,3.9,113.8,normal (from model_pct),209.1,211.2,2.1,,normal
+measured,j04,,,3.9,96.6,normal (from model_pct),209.1,208.7,-0.4,,normal
+measured,j05,,,3.9,96.6,normal (from model_pct),209.1,208.7,-0.4,,normal
