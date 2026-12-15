@@ -240,7 +240,8 @@ def run_shell(started, data_dir=None, mode=""):
 REGISTERED = [["custom_action", f"nikki.android.{name}"] for name in (
     "check", "mailbox", "monthly_pass", "weekly_free_gifts", "redeem_codes", "dig", "realm", "crown", "exchange", "zhaoxi", "xinghai", "crystals",
     "walk_probe",
-    "crystal_route")]
+    "crystal_route",
+    "photo_shot")]
 
 
 class AndroidMainTests(unittest.TestCase):

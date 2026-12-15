@@ -930,5 +930,168 @@ class RunnerTests(unittest.TestCase):
             runner.build_parser().parse_args(["run", "X"])  # a purpose is required
 
 
+class PhotoShotEntryTests(unittest.TestCase):
+    """Risk 735's device test series: the dev-only MaaNikki_AndroidPhotoShot (agent/android/photo_shot.py), one guarded
+    shutter press a run, through the runner only, bounded by its count file inside .build/."""
+
+    ENTRY = "MaaNikki_AndroidPhotoShot"
+
+    def setUp(self):
+        import tempfile
+        from android import photo, photo_shot
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = Path(folder.name).resolve()
+        self.build = self.top / ".build"
+        self.build.mkdir()
+        self.count = self.build / "photo-shots.txt"
+        self.photo, self.photo_shot = photo, photo_shot
+        patcher = patch.object(photo_shot, "BUILD_ROOT", self.build)  # never the checkout's own .build/
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def rt(self):
+        return type("Rt", (), {"stopped": False, "logs": None, "key": Mock(side_effect=AssertionError("sent")),
+                               "action": Mock(side_effect=AssertionError("sent")), "diagnostic": Mock()})()
+
+    def shoot(self, rt, options=None, *, press=True):
+        rt.logs = []
+        rt.log = lambda text, **_kwargs: rt.logs.append(text)
+        options = {"kind": self.photo_shot.KIND, "count_file": str(self.count)} if options is None else options
+        with patch.object(self.photo, "open_camera", return_value=("camera", "frame", None)) as opened, \
+                patch.object(self.photo, "press", return_value=press) as pressed, \
+                patch.object(self.photo, "after_press", return_value=True) as after, \
+                patch.object(self.photo, "PhotoRecord", side_effect=AssertionError("the photo record")):
+            outcome = self.photo_shot.run(rt, options)
+        return outcome, opened, pressed, after
+
+    def test_one_shot_counts_before_the_press_and_uses_the_products_functions(self):
+        rt, seen = self.rt(), []
+        with patch.object(self.photo, "open_camera", return_value=("camera", "frame", None)) as opened, \
+                patch.object(self.photo, "press", side_effect=lambda *a: seen.append(self.count.read_text()) or True) \
+                as pressed, patch.object(self.photo, "after_press", return_value=True) as after:
+            rt.log = lambda text, **_kwargs: None
+            self.assertTrue(self.photo_shot.run(rt, {"kind": self.photo_shot.KIND, "count_file": str(self.count)}))
+        self.assertEqual(seen, ["1\n"])  # no file: 0; count+1 written before the press
+        opened.assert_called_once_with(rt)
+        shot = pressed.call_args.args[1]
+        self.assertIsInstance(shot, self.photo.Shot)
+        self.assertEqual((shot.record, shot.binding, shot.written), (None, None, None))  # no record, no binding
+        self.assertEqual(pressed.call_args.args[2:], (self.photo_shot.claim_records.sent_inputs,))  # no take-back
+        self.assertIs(after.call_args.args[1], shot)
+        self.assertEqual([path.name for path in self.top.rglob("*") if path.is_file()], ["photo-shots.txt"])
+
+    def test_the_shared_press_is_the_tasks_own_tap(self):
+        """photo.press for the dev entry: the same tap_on_page call as take's (shot.accept, no retry, exact titles,
+        the band), and the window opened after it."""
+        from android import device, pages
+        state = device.DeviceInputState(None)
+        with patch.object(device, "device_input", return_value=state), \
+                patch.object(pages, "tap_on_page", return_value=True) as tapped:
+            shot = self.photo.Shot()
+            self.assertTrue(self.photo.press(Mock(), shot, lambda: 1))
+        self.assertEqual(tapped.call_args.args[1:], (self.photo.TITLES, self.photo.SHUTTER))
+        self.assertEqual(tapped.call_args.kwargs, {"accept": shot.accept, "retry": False, "exact": True, "delay": 1.0,
+                                                   "min_gap": self.photo.PRESS_GAP_S})
+        self.assertGreater(state.quiet_left(), self.photo.QUIET_AFTER_SHUTTER_S - 1)
+
+    def test_refusals_send_nothing_and_leave_the_count(self):
+        outside = self.top / "elsewhere.txt"
+        for name, text, options in (
+                ("at the bound", "8\n", None), ("past the bound", "9", None), ("not a number", "x", None),
+                ("outside .build", None, {"kind": self.photo_shot.KIND, "count_file": str(outside)}),
+                ("the .build itself", None, {"kind": self.photo_shot.KIND, "count_file": str(self.build)}),
+                ("relative", None, {"kind": self.photo_shot.KIND, "count_file": "photo-shots.txt"}),
+                ("missing", None, {"kind": self.photo_shot.KIND}),
+                ("extra option", None, {"kind": self.photo_shot.KIND, "count_file": str(self.count), "x": "1"})):
+            with self.subTest(case=name):
+                if text is None:
+                    self.count.unlink(missing_ok=True)
+                else:
+                    self.count.write_text(text, encoding="utf-8")
+                rt = self.rt()
+                outcome, opened, pressed, _after = self.shoot(rt, options)
+                self.assertFalse(outcome)
+                opened.assert_not_called()
+                pressed.assert_not_called()
+                self.assertEqual(self.count.read_text(encoding="utf-8") if self.count.exists() else None, text)
+                self.assertFalse(outside.exists())
+                self.assertTrue(rt.logs and "什么都没有发送" in rt.logs[-1], rt.logs)
+
+    def test_a_count_that_cannot_be_written_sends_nothing(self):
+        self.count.write_text("3", encoding="utf-8")
+        with patch.object(self.photo_shot, "write_count", return_value=False):
+            outcome, opened, pressed, _after = self.shoot(self.rt())
+        self.assertFalse(outcome)
+        opened.assert_not_called()
+        pressed.assert_not_called()
+        self.assertEqual(self.count.read_text(encoding="utf-8"), "3")
+        self.assertTrue(self.photo_shot.write_count(self.count, 4))
+        self.assertEqual(self.photo_shot.read_count(self.count), 4)
+
+    def test_the_action_runs_only_when_the_runner_names_it(self):
+        """nikki.android.photo_shot: in DEV_ENTRIES; without MAANIKKI_ANDROID_DEV_ENTRIES naming it (or with
+        another entry or kind) it refuses before its flow: no key, no tap, no count written."""
+        from types import SimpleNamespace
+        from android import dev_actions
+        self.assertIn(self.ENTRY, dev_actions.DEV_ENTRIES)
+        rt = self.rt()
+        rt.log = Mock()
+        param = json.dumps({"kind": "android_photo_shot", "count_file": str(self.count)})
+
+        def run(entry, raw, enabled):
+            argv = SimpleNamespace(custom_action_param=raw, task_detail=SimpleNamespace(entry=entry))
+            env = {k: v for k, v in os.environ.items() if k != dev_actions.DEV_ENTRIES_ENV}
+            if enabled is not None:
+                env[dev_actions.DEV_ENTRIES_ENV] = enabled
+            with patch("android.runtime.AndroidRuntime", return_value=rt), patch.dict(os.environ, env, clear=True), \
+                    patch.object(self.photo_shot, "run", return_value=True) as flow:
+                return dev_actions.PhotoShotAction.run.__wrapped__(None, None, argv), flow
+        result, flow = run(self.ENTRY, param, self.ENTRY)
+        self.assertTrue(result)
+        self.assertIs(flow.call_args.args[0], rt)
+        for entry, raw, enabled in ((self.ENTRY, param, None), (self.ENTRY, param, ""),
+                                    (self.ENTRY, param, "MaaNikki_AndroidCrystalRoute"),
+                                    (self.ENTRY, json.dumps({"kind": "android_walk_probe"}), self.ENTRY),
+                                    ("MaaNikki_Android_Zhaoxi", param, self.ENTRY)):
+            with self.subTest(entry=entry, raw=raw, enabled=enabled):
+                result, flow = run(entry, raw, enabled)
+                self.assertFalse(result)
+                flow.assert_not_called()
+        rt.key.assert_not_called()
+        rt.action.assert_not_called()
+        self.assertFalse(self.count.exists())
+
+    def test_no_interface_overlay_preset_or_client_list_offers_it(self):
+        interface = runner.android_interface()  # as the runner (and the dev home) load it
+        overlay = (ROOT / "build/android/interface-overlay.json").read_text(encoding="utf-8")
+        presets = json.dumps(interface.get("preset", []), ensure_ascii=False)
+        for name, text in (("interface", json.dumps(interface, ensure_ascii=False)), ("overlay", overlay),
+                           ("presets", presets), ("interface.json", (ROOT / "interface.json").read_text("utf-8")),
+                           ("client", (ROOT / "client/src-tauri/src/commands/android_run.rs").read_text("utf-8"))):
+            with self.subTest(source=name):
+                self.assertNotIn(self.ENTRY, text)
+                self.assertNotIn("photo_shot", text)
+        self.assertNotIn(self.ENTRY, runner.PUBLIC_ENTRIES)
+        node = json.loads((ROOT / "resource_android/pipeline/android_photo_shot.json").read_text(encoding="utf-8"))
+        self.assertEqual(node[self.ENTRY]["custom_action"], "nikki.android.photo_shot")
+
+    def test_the_runner_takes_count_file_only_inside_build(self):
+        import runner_dev
+        inside = runner_dev.BUILD_ROOT / "android" / "photo-shots.txt"  # a path only: nothing is opened
+        override = runner.dev_override(runner.PHOTO_SHOT, {"count_file": str(inside)})
+        self.assertEqual(override, [{self.ENTRY: {"custom_action_param": {
+            "kind": "android_photo_shot", "count_file": str(inside.resolve())}}}])
+        self.assertIn(runner.PHOTO_SHOT, runner.RUNNER_DEV_ENTRIES)
+        for bad in ({}, {"count_file": ""}, {"count_file": str(self.top / "x.txt")}, {"count_file": "/tmp/x"},
+                    {"count_file": str(runner_dev.BUILD_ROOT)}, {"count_file": str(runner_dev.BUILD_ROOT / ".." / "x")},
+                    {"count_file": str(inside), "other": "1"}):
+            with self.subTest(options=bad), self.assertRaises(runner.RunnerError):
+                runner.dev_override(runner.PHOTO_SHOT, bad)
+        controller = {"name": "nikki_android"}
+        self.assertEqual(runner.agent_environment(controller, Path("/tmp/d"), self.ENTRY)[runner.DEV_ENTRIES_ENV],
+                         self.ENTRY)
+
+
 if __name__ == "__main__":
     unittest.main()

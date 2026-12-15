@@ -1025,6 +1025,8 @@ class AndroidRuntime:
         from android.fast_frames import mark_fast, source_for
         fast = source_for(self.controller) if look else None  # only look_frame() may take a fast frame
         while not self.stopped:
+            if not device_input().wait_quiet(lambda: self.stopped):  # risk 735: the shutter's quiet window
+                return None
             if fast is not None:
                 fast.prepare(log=lambda text: self.log(text, detail=True))
             self.check_focus(reuse=True)
@@ -1046,19 +1048,17 @@ class AndroidRuntime:
                     # The frame's age starts here, after the pre-capture reads (focus, touch, the input lock) and
                     # right before the screencap command is issued: every decision deadline taken from this frame
                     # (android.device.decision_deadline) counts from this sample (the orchestrator, 2026-12-08).
-                    dispatched = wall_time.monotonic()
-                    result = None
-                    if fast is not None:
+                    dispatched, result, fast_image = wall_time.monotonic(), None, None
+                    if fast is not None and device_input().may_dispatch(dispatched):  # risk 735: no quiet window
                         with measure("capture.fast"):
                             fast_image = fast.grab()
-                    else:
-                        fast_image = None
                     if fast_image is None:
                         dispatched = wall_time.monotonic()  # the screencap's own dispatch
+                        if not device_input().may_dispatch(dispatched):  # risk 735: a quiet window opened since
+                            continue  # nothing dispatched: out of the lock, waited out at the loop's top
                         with measure("capture.post"):
                             result = self.controller.post_screencap()
-                        # Drain the one native job even on Stop/focus exceptions;
-                        # never leave a capture queued for the next task to inherit.
+                        # Drained even on Stop/focus exceptions: no capture left queued for the next task to inherit.
                         with measure("capture.wait"):
                             result.wait()
                     # This screencap's number, counted as it completes (DeviceInputState.captures)

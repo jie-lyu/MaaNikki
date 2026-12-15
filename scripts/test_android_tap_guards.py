@@ -141,6 +141,85 @@ class LastValidityTests(unittest.TestCase):
         self.assertTrue(pages.tap_on_layer(rt, "任何画面", lambda s, r: True, POINT))
         self.assertEqual(len(rt.clicks), 2)
 
+class ShutterBandTests(unittest.TestCase):
+    """Risk 735's band (pages.tap_on_page's ``min_gap``, only the shutter's photo.PRESS_GAP_S): the tap goes no sooner
+    than that after the latest capture's dispatch (DeviceInputState.last_dispatch, host monotonic), through the
+    unchanged rt.action with the unchanged deadline; other callers wait for nothing."""
+
+    def setUp(self):
+        from unittest.mock import patch
+        from android import device
+        self.state = device.DeviceInputState(None)
+        self.clocks = {}
+        self.state.clock_of = lambda frame: self.clocks.get(id(frame))  # each tap frame's FrameClock
+        for patcher in (patch.object(device, "device_input", return_value=self.state),
+                        patch.object(pages, "device_input", return_value=self.state)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def rt(self, dispatched):
+        """StopRt whose frames were each dispatched at ``dispatched`` (its FrameClock) and whose action refuses a
+        send past ``_not_after`` as Runtime._dispatch_touch does (DecisionExpired), recording each call's time."""
+        import time
+        from android.device import FrameClock
+        from android.gesture import DecisionExpired
+        rt, calls = StopRt([Scripted(arrow=True)]), []
+        serve = rt._fresh_device_frame
+
+        def fresh():
+            frame = serve()
+            self.clocks[id(frame)] = FrameClock(dispatched, dispatched)
+            return frame
+
+        def action(name, target, source_frame, _not_after=None, **_fields):
+            calls.append((time.monotonic(), _not_after))
+            if time.monotonic() > _not_after:
+                raise DecisionExpired("late")
+            rt.clicks.append((name, target))
+            return True
+        rt._fresh_device_frame, rt.action, rt.calls = fresh, action, calls
+        return rt
+
+    def test_an_early_shutter_waits_for_the_gap_after_the_last_dispatch(self):
+        import time
+        from android import photo
+        now = time.monotonic()
+        self.state.last_dispatch = now  # a capture dispatched just now (the confirming frame's, here)
+        rt = self.rt(now)
+        self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, min_gap=photo.PRESS_GAP_S))
+        self.assertEqual(photo.PRESS_GAP_S, 0.8)
+        self.assertEqual(len(rt.clicks), 1)
+        sent_at, not_after = rt.calls[0]
+        self.assertGreaterEqual(sent_at - now, photo.PRESS_GAP_S)
+        self.assertEqual(not_after, now + actions.CONFIRM_DEADLINE_S)  # the deadline is the unchanged one
+
+    def test_a_gap_already_past_sends_at_once_and_other_callers_wait_for_nothing(self):
+        import time
+        for min_gap, last in ((0.8, time.monotonic() - 1.0), (0, time.monotonic())):
+            with self.subTest(min_gap=min_gap):
+                self.state.last_dispatch = last
+                rt = self.rt(time.monotonic())
+                started = time.monotonic()
+                kwargs = {"min_gap": min_gap} if min_gap else {}  # the default: no band
+                self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, **kwargs))
+                self.assertLess(rt.calls[0][0] - started, 0.3)
+
+    def test_a_band_that_runs_past_the_deadline_is_still_refused_by_the_unchanged_path(self):
+        """The confirming frames were dispatched 1.5 s ago and a capture 0.0 s ago: the band ends after the 1.8 s
+        deadline, so each attempt is DecisionExpired at the send (expiries.note, decided again, the same bounded
+        attempts), and the stop says so; nothing is sent."""
+        import time
+        now = time.monotonic()
+        self.state.last_dispatch = now
+        rt = self.rt(now - 1.5)
+        with self.assertRaises(pages.PageMismatch) as caught:
+            pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, min_gap=0.8)
+        self.assertEqual(rt.clicks, [])
+        self.assertEqual(len(rt.calls), rt.TOUCH_KEY_ATTEMPTS)
+        self.assertIn("来不及发出", str(caught.exception))
+        self.assertIn("什么都没有发出去", str(caught.exception))
+
+
 class DuplicateUncheckedTests(unittest.TestCase):
     """Risk 726 (lead 128, review claim 30): a frame whose 「重复登录提醒」 check could not run (the recognition
     returned None) reads as an ordinary unknown screen, which a layer's reader (exchange.detail_text,

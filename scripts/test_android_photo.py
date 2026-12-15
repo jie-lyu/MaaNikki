@@ -22,6 +22,8 @@ from android import actions, claim_records, daily, options, pages, photo, reward
 from android.actions import Screen  # noqa: E402
 from android.claim_records import RecordError  # noqa: E402
 
+HOLD = photo.hold_quiet  # the real one (TakeBase replaces it with a Mock)
+
 NOW = datetime(2026, 12, 12, 6, 0, tzinfo=timezone.utc)  # 14:00 at UTC+8: the fake clock of the take tests
 TODAY = "2026-12-12T04:12:27+00:00"  # 12:12 at UTC+8, the same game day as NOW
 KEY = "0123456789abcdef"  # a made-up account key (never derived from a UID here)
@@ -185,8 +187,12 @@ class TakeBase(unittest.TestCase):
         self.sent = 0
         self.taps = []
         self.ended = Mock()
+        from android import device
+        self.state, self.held = device.DeviceInputState(None), Mock()  # risk 735: the quiet window's own state
         for patcher in (patch.object(photo, "end_run", self.ended),
-                        patch("android.realm.now", return_value=NOW)):  # mid game day: no reset margin
+                        patch("android.realm.now", return_value=NOW),  # mid game day: no reset margin
+                        patch.object(device, "device_input", return_value=self.state),
+                        patch.object(photo, "hold_quiet", self.held)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -212,7 +218,7 @@ class TakeBase(unittest.TestCase):
 
     def tap(self, outcome=True, sends=True):
         def tap_on_page(rt, title, node, **kwargs):
-            self.taps.append((title, node, kwargs))
+            self.taps.append((title, node, {**kwargs, "quiet_left": self.state.quiet_left()}))
             if sends:
                 self.sent += 1
             if isinstance(outcome, Exception):
@@ -881,6 +887,86 @@ class AfterShutterTests(unittest.TestCase):
         backed.assert_not_called()
         self.assertFalse(self.run_after(back=False)[0])
         self.assertFalse(self.run_after(left=(None, None, None))[0])
+
+
+class QuietWindowTests(TakeBase):
+    """Risk 735: the shutter's band (PRESS_GAP_S, before the press) and quiet window (QUIET_AFTER_SHUTTER_S, from the
+    tap call's return), opened by photo.press as soon as the tap may have gone out."""
+
+    def test_the_shutter_is_pressed_with_the_band_and_opens_the_window_after_its_call(self):
+        outcome, _waited = self.take(self.rt())
+        self.assertTrue(outcome)
+        kwargs = self.taps[0][2]
+        self.assertEqual(kwargs["min_gap"], photo.PRESS_GAP_S)
+        self.assertEqual((photo.PRESS_GAP_S, photo.QUIET_AFTER_SHUTTER_S), (0.8, 8))
+        self.assertEqual(kwargs["delay"], 1.0)  # the tap's own pause: the window counts from after it
+        self.assertEqual(kwargs["quiet_left"], 0.0)  # no window yet while the tap call runs
+        self.assertGreater(self.state.quiet_left(), photo.QUIET_AFTER_SHUTTER_S - 1)
+        self.held.assert_called_once_with()  # after_press's last step (a no-op once after_shutter waited it out)
+        self.ended.assert_not_called()
+
+    def test_an_uncertain_send_opens_the_window_ends_the_run_and_waits_it_out(self):
+        for name, tap, counts in (("error after a send", self.tap(RuntimeError("lost")), None),
+                                  ("stop after a send", self.tap(False), None),
+                                  ("unreadable count", self.tap(RuntimeError("lost"), sends=False), lambda: None)):
+            with self.subTest(case=name):
+                self.state.quiet_until, self.taps[:] = 0.0, []
+                self.record_file.unlink(missing_ok=True)  # each case its first press of the day
+                self.ended.reset_mock()
+                self.held.reset_mock()
+                rt = self.rt()
+                with patch.object(pages, "wait_screen", return_value=(CAMERA, "f", None)), \
+                        patch.object(pages, "tap_on_page", side_effect=tap):
+                    try:
+                        photo.take(rt, self.root, Binding(), counts or (lambda: self.sent))
+                    except RuntimeError:
+                        pass
+                self.assertGreater(self.state.quiet_left(), photo.QUIET_AFTER_SHUTTER_S - 1)
+                self.ended.assert_called_once()
+                self.held.assert_called_once_with()
+                self.assertEqual(len(self.taps), 1)
+                self.assertEqual(self.record()[photo.KEY]["presses"], 1)  # kept: the shutter may have gone out
+
+    def test_a_tap_proven_unsent_opens_no_window(self):
+        refusal = pages.FrameMismatch("x", CAMERA, "f", None)
+        with self.assertRaises(claim_records.StepNotDone):
+            self.take(self.rt(), tap=self.tap(refusal, sends=False))
+        self.assertEqual(self.state.quiet_left(), 0.0)
+        self.held.assert_not_called()
+
+    def test_the_preview_wait_starts_after_the_window_with_its_whole_time(self):
+        """after_shutter waits the window out first (no capture: pages.wait_screen is the first frame), so the
+        preview's AFTER_WAIT counts from the window's end; a stop inside the window captures nothing."""
+        import time
+        self.state.begin_quiet(0.3)
+        end, called = self.state.quiet_until, []
+
+        def wait_screen(_rt, what, _done, _source, seconds, **_kwargs):
+            called.append((time.monotonic(), what, seconds))
+            raise pages.FrameMismatch("stop here", UNTITLED, "f", None)
+        with patch.object(pages, "wait_screen", side_effect=wait_screen), self.assertRaises(pages.FrameMismatch):
+            photo.after_shutter(SimpleNamespace(stopped=False), photo.Shot())
+        self.assertGreaterEqual(called[0][0], end)
+        self.assertEqual(called[0][2], photo.AFTER_WAIT)
+        self.state.begin_quiet(5)
+        with patch.object(pages, "wait_screen", side_effect=AssertionError("captured")):
+            self.assertFalse(photo.after_shutter(SimpleNamespace(stopped=True), photo.Shot()))
+
+    def test_after_the_press_a_failure_still_waits_the_window_out(self):
+        """photo.hold_quiet (the real one): after_press does not return inside the window, whatever ended the wait
+        for the preview, unless the parent is gone."""
+        import time
+        rt = self.rt()
+        rt.diagnostic = Mock()
+        for parent_gone in (False, True):
+            with self.subTest(parent_gone=parent_gone):
+                self.state.quiet_until, self.state.parent_exited = 0.0, parent_gone
+                self.state.begin_quiet(0.3)
+                with patch.object(photo, "hold_quiet", HOLD), \
+                        patch.object(photo, "after_shutter", side_effect=photo.Stop("x")), \
+                        self.assertRaises(photo.Stop):
+                    photo.after_press(rt, photo.Shot())
+                self.assertEqual(time.monotonic() >= self.state.quiet_until, not parent_gone)
 
 
 class SwitchTests(unittest.TestCase):

@@ -1,6 +1,7 @@
-"""The runner-only Android actions: nikki.android.walk_probe and nikki.android.crystal_route (registered by
-android.agent_main; their entries are resource_android/pipeline/android_walk_probe.json and android_crystal_route.json,
-in no interface, overlay or client list).
+"""The runner-only Android actions: nikki.android.walk_probe, nikki.android.crystal_route and nikki.android.photo_shot
+(registered by android.agent_main; their entries are resource_android/pipeline/android_walk_probe.json,
+android_crystal_route.json and android_photo_shot.json, in no interface, overlay, preset or client list). photo_shot
+(risk 735, the shutter's device test series) is new on this stack, behind the same two gates.
 
 The old stack ran them through the desktop ``nikki.gameplay`` with ``kind`` android_walk_probe / android_crystal_route,
 behind two gates kept here as they were:
@@ -31,9 +32,11 @@ WALK_PROBE_ACTION = "nikki.android.walk_probe"
 CRYSTAL_ROUTE_ACTION = "nikki.android.crystal_route"
 WALK_PROBE_ENTRY = "MaaNikki_AndroidWalkProbe"
 CRYSTAL_ROUTE_ENTRY = "MaaNikki_AndroidCrystalRoute"
+PHOTO_SHOT_ACTION = "nikki.android.photo_shot"
+PHOTO_SHOT_ENTRY = "MaaNikki_AndroidPhotoShot"
 # Moved from the old stack's agent/host/android/__init__.py (DEV_ENTRIES_ENV, DEV_ENTRIES, dev_entries).
 DEV_ENTRIES_ENV = "MAANIKKI_ANDROID_DEV_ENTRIES"
-DEV_ENTRIES = frozenset({WALK_PROBE_ENTRY, CRYSTAL_ROUTE_ENTRY})
+DEV_ENTRIES = frozenset({WALK_PROBE_ENTRY, CRYSTAL_ROUTE_ENTRY, PHOTO_SHOT_ENTRY})
 NOT_OPEN = "安卓模拟器暂不开放这个任务，已跳过。"  # the old refusal_reason for an entry in no list
 
 
@@ -79,3 +82,9 @@ class WalkProbeAction(CustomAction):
 class CrystalRouteAction(CustomAction):
     def run(self, context, argv):
         return _run_dev(context, argv, CRYSTAL_ROUTE_ENTRY, "android_crystal_route", "星海结晶路线", "crystal_route")
+
+
+@android_action(PHOTO_SHOT_ACTION)
+class PhotoShotAction(CustomAction):
+    def run(self, context, argv):
+        return _run_dev(context, argv, PHOTO_SHOT_ENTRY, "android_photo_shot", "拍照测试", "photo_shot")

@@ -19,7 +19,7 @@ import time
 ACTION_MODULES: tuple[str, ...] = (
     "android.check_action",  # nikki.android.check: the read-only check (step P2)
     "android.task_actions",  # the game tasks' nikki.android.* actions (step P4; the realm task since unit 2)
-    "android.dev_actions",  # runner-only walk_probe and crystal_route, behind MAANIKKI_ANDROID_DEV_ENTRIES (step P4)
+    "android.dev_actions",  # runner-only walk_probe, crystal_route, photo_shot, behind MAANIKKI_ANDROID_DEV_ENTRIES (P4)
 )
 
 

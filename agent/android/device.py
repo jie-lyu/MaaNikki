@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from typing import NamedTuple
 
 from android.target import UnsupportedInput
@@ -110,6 +111,10 @@ class DeviceInputState:
       client_stop; P5 review round 2, finding 6). A user stop like stop.request (android_user_stop answers True,
       stop_requested too), carried without the data directory; it also sets parent_exited, whose checks are the ones
       every running action honours (a gesture lifts early), while a real parent exit leaves client_stopped False.
+    - quiet_until, last_dispatch (risk 735, the photo freeze on BlueStacks): no capture of any kind is dispatched
+      before quiet_until (begin_quiet; AndroidRuntime._capture asks may_dispatch right before each of its two dispatch
+      paths, under the lock), and last_dispatch is the latest such dispatch (the shutter's band, keep_gap). Both on
+      the host's time.monotonic (the ``dispatched`` sample of _capture), never on device time.
     """
 
     def __init__(self, root=None):
@@ -132,6 +137,8 @@ class DeviceInputState:
         self.game_instance = None  # the game process instance last read (android.target.game_instance)
         self.focus_reads = 0  # focus readings taken through AndroidTarget._read_focus
         self.instance_read = None  # the process instance that latest reading gave (None: unreadable)
+        self.quiet_until = 0.0  # risk 735: no capture dispatched before this (time.monotonic; begin_quiet)
+        self.last_dispatch = float("-inf")  # risk 735: the latest capture's dispatch (time.monotonic; may_dispatch)
         self._marks = {}
         self._owner = None
 
@@ -394,6 +401,43 @@ class DeviceInputState:
         """The device's touch reading taken right before ``frame`` was captured, or None."""
         entry = self._marks.get(id(frame)) if frame is not None else None
         return entry[2] if entry is not None and entry[0]() is frame else None
+
+    QUIET_SLICE_S = .1  # how long wait_quiet sleeps between its stop checks
+
+    def begin_quiet(self, seconds) -> None:
+        """Risk 735: this process dispatches no capture, neither the controller's screencap nor a fast frame, for
+        ``seconds`` from now (host time.monotonic); a window already open is only ever lengthened."""
+        with self.lock:
+            self.quiet_until = max(self.quiet_until, time.monotonic() + seconds)
+
+    def quiet_left(self, now=None) -> float:
+        """Seconds of the quiet window still to run at ``now`` (default: now; 0.0 when none is open)."""
+        return max(0.0, self.quiet_until - (time.monotonic() if now is None else now))
+
+    def may_dispatch(self, now) -> bool:
+        """Right before a capture's dispatch, under the lock (AndroidRuntime._capture, both paths; ``now``: its
+        ``dispatched`` sample): False while a quiet window is open (nothing may be dispatched), else ``now`` noted as
+        the latest dispatch (last_dispatch) and True."""
+        with self.lock:
+            if self.quiet_left(now) > 0:
+                return False
+            self.last_dispatch = max(self.last_dispatch, now)
+            return True
+
+    def wait_quiet(self, stopped) -> bool:
+        """Sleep out an open quiet window in QUIET_SLICE_S slices, capturing and sending nothing; False as soon as
+        ``stopped()`` holds while it is open, True once none is."""
+        while (left := self.quiet_left()) > 0:
+            if stopped():
+                return False
+            time.sleep(min(self.QUIET_SLICE_S, left))
+        return True
+
+    def keep_gap(self, seconds) -> None:
+        """Risk 735's band before the shutter: sleep (capturing nothing) until ``seconds`` have passed since the latest
+        capture's dispatch (last_dispatch, host time.monotonic); 0 or less: nothing to wait for."""
+        while seconds > 0 and (left := self.last_dispatch + seconds - time.monotonic()) > 0:
+            time.sleep(left)
 
 
 def take_owner_lock(path):

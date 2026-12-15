@@ -24,6 +24,9 @@ Health (every failure is logged, never silent; each capture without a fast frame
 - a failure stops the server; the next capture starts it again once (RESTARTS); a failure after that turns the
   channel off for the run (the process's life) with one logged line.
 The frame's clock is unchanged: AndroidRuntime._capture samples ``dispatched`` right before grab() sends its request.
+Risk 735 (the shutter's quiet window, DeviceInputState.begin_quiet): while one is open no frame is requested at all,
+whoever asks (AndroidRuntime._capture checks before grab(); grab(), reference() and a start in prepare() check again,
+which covers android.steer's own grab() calls): grab() returns None, reference() and a start are skipped.
 
 Cleanup (close, also at interpreter exit; a start first removes what a killed earlier run left): the server process
 killed, the forward removed, the pushed file removed, each verified by a read-back.
@@ -169,6 +172,8 @@ class FastFrames:
                 return False
             if self.running:
                 return True
+            if quiet():  # risk 735: a start fetches a frame; the next capture starts it
+                return False
             self.stats["starts"] += 1
             error, permanent = self._start()
             if error is None:
@@ -360,7 +365,7 @@ class FastFrames:
         """A fast frame (BGR, the controller's size), or None: the caller takes the controller's screencap and hands
         it to reference(). None while not running or not calibrated, when a referee is due, or on a failure."""
         with self.lock:
-            if not self.running or self.orientation is None:
+            if not self.running or self.orientation is None or quiet():  # risk 735: no request in a quiet window
                 self.stats["fallbacks"] += 1
                 return None
             now = self.clock()
@@ -383,7 +388,7 @@ class FastFrames:
         """A controller frame just taken (for a capture grab() declined): calibrates, or referees, against a fast
         frame fetched now."""
         with self.lock:
-            if not self.running or frame is None or getattr(frame, "ndim", 0) != 3:
+            if not self.running or frame is None or getattr(frame, "ndim", 0) != 3 or quiet():  # risk 735
                 return
             if self.orientation is None:
                 self._calibrate(frame)
@@ -431,6 +436,12 @@ class FastFrames:
         if self.mismatches >= 2:
             self.mismatches = 0
             self._fail("连续两次和控制器截图不一致")
+
+
+def quiet() -> bool:
+    """Risk 735: a quiet window is open (DeviceInputState.quiet_left): no fast frame may be requested now."""
+    from android.device import device_input
+    return device_input().quiet_left() > 0
 
 
 _FAST_FRAMES: dict = {}  # id(frame) -> weakref: the frames this process took from a fast source

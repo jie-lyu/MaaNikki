@@ -11,6 +11,8 @@
                                                               # dev-only: 星海 bell + route 3 (always route 3)
     .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidCrystalRoute --option look=星梦群屿·主岛 --purpose "..."
                                                               # dev-only: one teleport and a look (android.teleport_look)
+    .venv/bin/python scripts/android/runner.py run MaaNikki_AndroidPhotoShot --option count_file=.build/X --purpose "..."
+                                                              # dev-only: one shutter press (android.photo_shot)
 
 What it does, the way the client will (docs/android-support-plan.md, B6; docs/android-on-upstream-design.md 2.1, 3.2):
 - runs only the exact entry list: the twelve public MaaNikki_Android_* entries (PUBLIC_ENTRIES) and, behind the dev
@@ -53,6 +55,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "android"))  # tool_runtime (native_log_off), also under python -I
+from runner_dev import WALK_OPTIONS, photo_shot_param  # noqa: E402 - the dev entries' option checks
 
 DEFAULT_ADB = "/opt/homebrew/bin/adb"
 DEFAULT_SERIAL = "127.0.0.1:5555"
@@ -165,25 +168,11 @@ PUBLIC_ENTRIES = ("MaaNikki_Android_Check", "MaaNikki_Android_Mailbox", "MaaNikk
 # switch; the Android agent accepts only names in its own fixed list, step P4).
 DEV_ENTRIES_ENV = "MAANIKKI_ANDROID_DEV_ENTRIES"
 WALK_PROBE = "MaaNikki_AndroidWalkProbe"
-WALK_OPTIONS = {"map": str, "hint": "point", "target": "point", "timeout": float, "leash": float, "radius": float,
-                "jump": ("single",), "float": int, "float_at": float, "observe": float, "hold": float,
-                "magnitude": float, "reach": float, "via": "point", "arms": "arms", "back": "point", "legs": int, "far": "point", "pause": float,
-                "camera": float, "cancel": float, "look_bench": int, "look_pairs": int, "look_path": ("capture", "look"),
-                "steer": ("noise", "leg"), "count": int, "start_off": float, "runon": float,
-                "tail": float}
-# steer=noise (count=N) | steer=leg (target, back, legs, radius, start_off, runon, tail): the speed track's steered pushes
-# (android.steer, lead 81): needs --fast-frames; noise sends no input; leg sends only the joystick (contact 0)
-# look_bench=N | look_pairs=N (look_path=capture|look): the speed track's capture-only look bench (android.look_bench,
-# lead 77): no input at all; target is required by the entry but not used
-# camera=DEG: one camera drag of DEG degrees, then frames with their minimap yaw (walking lead 41); cancel=S: with
-# float=3, the cancel press S s after the joystick's down (the hold follows from it)
-# jump: the target is a single-hop point; float=2|3 (float_at, observe, hold, magnitude, reach): the float measurements' one
-# float gesture, then frames only; via=X,Y: a route-style float from via to target by the walker's float step
-# (android.walk_probe); arms=D/M/G,D/M/G (dwell ms / ramp moves / ms between moves, up to three), back=X,Y, legs=N:
-# the joystick lead-in experiment, back and forth between target and back, counted steps taking the arms in turn
 # The 星海 crystal route (android.crystal_route): no options; it always walks xinghai_crystal_3.
 CRYSTAL_ROUTE = "MaaNikki_AndroidCrystalRoute"
-RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE)
+# The shutter's device test series (risk 735, android.photo_shot): one shot a run; count_file=<a file in .build/>.
+PHOTO_SHOT = "MaaNikki_AndroidPhotoShot"
+RUNNER_DEV_ENTRIES = (WALK_PROBE, CRYSTAL_ROUTE, PHOTO_SHOT)
 
 
 def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
@@ -191,7 +180,10 @@ def dev_override(entry: str, chosen: dict[str, str]) -> list[dict]:
     timeout, leash, radius, jump=single; hint and target required; CRYSTAL_ROUTE: none, look=<星海 point> for the
     teleport-and-look, tree=look|collect|walk for the 星忆晶树 (android.crystal_tree), or scan=card|bell|choose|zoom|view|leave for
     the crystal-marker sessions (android.crystal_scan; choose: the whole route choice, no route walked, walking
-    lead 42)). The agent checks the ranges again."""
+    lead 42)); PHOTO_SHOT: count_file=<path> only, inside .build/ (runner_dev.photo_shot_param). The agent checks the
+    ranges again."""
+    if entry == PHOTO_SHOT:
+        return [{entry: {"custom_action_param": photo_shot_param(chosen, RunnerError)}}]
     if entry == CRYSTAL_ROUTE:
         cap = chosen.get("float_cap")  # dev only, with walk= only, a lower float bound (android.crystal_walk.parse_cap)
         if cap is not None and ("walk" not in chosen or not re.fullmatch(r"\s*\d(?:\.\d{1,3})?\s*", cap)):

@@ -38,8 +38,8 @@ PACKAGE = "android"
 
 TASKS = frozenset({
     "check", "crown", "crystal_route", "crystal_scan", "crystal_tree", "crystal_walk", "daily", "dig", "exchange",
-    "jihua", "look_bench", "lookbook", "mailbox", "monster", "monthly", "photo", "realm", "redeem", "shop", "signin",
-    "teleport_look", "walk_probe", "wish_scan",
+    "jihua", "look_bench", "lookbook", "mailbox", "monster", "monthly", "photo", "photo_shot", "realm", "redeem", "shop",
+    "signin", "teleport_look", "walk_probe", "wish_scan",
 })
 ENTRIES = frozenset({"__init__", "agent_main", "check_action", "dev_actions", "registration", "task_actions"})
 LIBRARY = frozenset({
@@ -83,7 +83,7 @@ DYNAMIC_STRING = re.compile(rf"^{PACKAGE}\.([A-Za-z_]\w*)$")  # "android.x" as a
 # source.
 DYNAMIC_EDGES = {
     "agent_main": ("check_action", "task_actions", "dev_actions"),
-    "dev_actions": ("walk_probe", "crystal_route"),
+    "dev_actions": ("walk_probe", "crystal_route", "photo_shot"),
 }
 DYNAMIC_CALLS = frozenset({"import_module", "__import__"})
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)

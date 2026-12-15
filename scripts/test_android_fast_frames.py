@@ -405,7 +405,7 @@ from android_test_support.backend import FreshAndroidState, INFO  # noqa: E402
 class RuntimeCaptureTests(FreshAndroidState):
     """AndroidRuntime._capture with a fake source: only the screencap is replaced."""
 
-    def capture_twice(self, source, look=True, check=None):
+    def capture_twice(self, source, look=True, check=None, touch=None):
         from android.device import device_input
         from android.runtime import AndroidRuntime
         from android.session import _SESSIONS, android_session
@@ -421,7 +421,7 @@ class RuntimeCaptureTests(FreshAndroidState):
         foreground = Mock(return_value=True)
         gate = SimpleNamespace(foreground=foreground, check=Mock(), stopped=lambda: False, release=Mock(),
                                target=SimpleNamespace(exists=lambda: True, minimized=lambda: False))
-        touch = Mock(return_value=SimpleNamespace(state="none", boot_id=None, latest=1))
+        touch = touch or Mock(return_value=SimpleNamespace(state="none", boot_id=None, latest=1))
         frames = []
         _SESSIONS.clear()
         try:
@@ -507,6 +507,121 @@ class RuntimeCaptureTests(FreshAndroidState):
         controller_frame, frames, clocks, screencaps, *_ = self.capture_twice(None)
         self.assertEqual(len(screencaps), 2)
         self.assertIs(frames[1], controller_frame)
+
+    @staticmethod
+    def counting_source(grabs, fast_frame):
+        """A fast source recording each grab's time: the first grab declines (the controller captures), later ones
+        return ``fast_frame``."""
+        return SimpleNamespace(prepare=lambda log=None: True, reference=lambda frame: None,
+                               grab=lambda: grabs.append(real_time.monotonic()) or (None if len(grabs) == 1 else fast_frame))
+
+    def test_no_capture_is_dispatched_inside_the_shutters_quiet_window(self):
+        """Risk 735, at the frame source: captures requested inside the quiet window (DeviceInputState.begin_quiet)
+        dispatch neither a controller screencap nor a fast grab before it ends, then capture as before; each frame's
+        clock starts after the window and the latest dispatch is noted (last_dispatch, the shutter's band)."""
+        fast_frame = np.full((H, W, 3), 7, np.uint8)
+        for look in (False, True):
+            with self.subTest(look=look):
+                grabs = []
+                self.state.begin_quiet(0.4)
+                end = self.state.quiet_until
+                _c, frames, clocks, screencaps, *_ = self.capture_twice(self.counting_source(grabs, fast_frame), look)
+                dispatches = screencaps + grabs
+                self.assertEqual(len(screencaps), 2 if not look else 1)
+                self.assertEqual(len(grabs), 0 if not look else 2)
+                self.assertEqual(sum(1 for moment in dispatches if moment < end), 0)  # none inside the window
+                self.assertTrue(all(frame is not None for frame in frames))
+                self.assertTrue(all(clock.dispatched >= end for clock in clocks))
+                self.assertEqual(self.state.last_dispatch, clocks[-1].dispatched)
+
+    def test_a_window_opened_just_before_the_dispatch_sends_nothing_until_it_ends(self):
+        """The re-check under the input lock: a window that opens after the loop's own wait (here during the touch
+        reading, the last read before the dispatch) stops both paths; the capture leaves the lock, waits it out at
+        the loop's top and captures after it."""
+        fast_frame = np.full((H, W, 3), 7, np.uint8)
+        for look in (False, True):
+            with self.subTest(look=look):
+                grabs, opened = [], []
+                snapshot = SimpleNamespace(state="none", boot_id=None, latest=1)
+
+                def touch(timeout_s=None):
+                    if not opened:
+                        self.state.begin_quiet(0.3)
+                        opened.append(self.state.quiet_until)
+                    return snapshot
+                _c, frames, clocks, screencaps, *_ = self.capture_twice(
+                    self.counting_source(grabs, fast_frame), look, touch=Mock(side_effect=touch))
+                self.assertTrue(opened)
+                self.assertEqual(sum(1 for moment in screencaps + grabs if moment < opened[0]), 0)
+                self.assertTrue(all(frame is not None for frame in frames))
+
+    def test_a_stop_inside_the_window_captures_nothing(self):
+        from android.runtime import AndroidRuntime
+        self.state.begin_quiet(5)
+        controller = SimpleNamespace(info=INFO, post_screencap=Mock(side_effect=AssertionError("captured")))
+        rt = AndroidRuntime(SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=controller)))
+        rt.check_focus = Mock(return_value=False)
+        stops = iter([False, False, True])  # _capture's first check, the loop's, then the window's wait
+        with patch.object(AndroidRuntime, "stopped", property(lambda _self: next(stops, True))):
+            started = real_time.monotonic()
+            self.assertIsNone(rt.capture())
+        self.assertLess(real_time.monotonic() - started, 1.0)
+        controller.post_screencap.assert_not_called()
+
+
+class QuietWindowStateTests(unittest.TestCase):
+    """DeviceInputState's quiet window and band (risk 735), on the host's monotonic clock."""
+
+    def test_the_window_keeps_the_later_deadline_and_refuses_dispatches_inside_it(self):
+        from android.device import DeviceInputState
+        state = DeviceInputState(None)
+        self.assertEqual(state.quiet_left(), 0.0)
+        self.assertTrue(state.may_dispatch(real_time.monotonic()))
+        state.begin_quiet(5)
+        state.begin_quiet(1)  # never shortened
+        self.assertGreater(state.quiet_left(), 4)
+        noted = state.last_dispatch
+        self.assertFalse(state.may_dispatch(real_time.monotonic()))
+        self.assertEqual(state.last_dispatch, noted)  # a refused dispatch is not noted
+        self.assertTrue(state.may_dispatch(state.quiet_until))
+        self.assertEqual(state.last_dispatch, state.quiet_until)
+
+    def test_waits_sleep_out_the_window_and_the_gap(self):
+        from android.device import DeviceInputState
+        state = DeviceInputState(None)
+        state.begin_quiet(0.25)
+        started = real_time.monotonic()
+        self.assertTrue(state.wait_quiet(lambda: False))
+        self.assertGreaterEqual(real_time.monotonic(), state.quiet_until)
+        state.begin_quiet(5)
+        self.assertFalse(state.wait_quiet(lambda: True))  # a stop ends the wait at once
+        self.assertLess(real_time.monotonic() - started, 1.0)
+        state.last_dispatch = real_time.monotonic()
+        state.keep_gap(0.3)
+        self.assertGreaterEqual(real_time.monotonic() - state.last_dispatch, 0.3)
+        before = real_time.monotonic()
+        state.keep_gap(0)  # no band: no wait
+        self.assertLess(real_time.monotonic() - before, 0.05)
+
+
+class QuietFastChannelTests(ChannelTestCase):
+    def test_no_fast_frame_is_requested_inside_a_window(self):
+        """The channel itself (android.steer's own grab() calls go through it): grab() declines and reference()
+        fetches nothing while a quiet window is open; afterwards both work as before."""
+        from android import device
+        state = device.DeviceInputState(None)
+        with patch.object(device, "_DEVICE_INPUT", state):
+            self.started_and_calibrated()
+            fetched = self.channel.stats["fetched"]
+            state.begin_quiet(30)
+            self.assertIsNone(self.channel.grab())
+            self.channel.referee_due = True
+            self.channel.reference(self.server.frame.copy())
+            self.assertEqual(self.channel.stats["fetched"], fetched)
+            state.quiet_until = 0.0
+            self.channel.reference(self.server.frame.copy())
+            self.assertIsNotNone(self.channel.grab())
+            self.assertGreater(self.channel.stats["fetched"], fetched)
 
 
 

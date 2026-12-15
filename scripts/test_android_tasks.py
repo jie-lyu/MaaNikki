@@ -131,11 +131,12 @@ class ActionMapTests(unittest.TestCase):
         names = {name for _cls, name, _module, _extra in TASKS}
         self.assertEqual({node["custom_action"] for node in public.values()}, names | {CHECK_ACTION})
         dev = {}
-        for name in ("android_walk_probe", "android_crystal_route"):
+        for name in ("android_walk_probe", "android_crystal_route", "android_photo_shot"):
             dev.update(json.loads((ROOT / f"resource_android/pipeline/{name}.json").read_text(encoding="utf-8")))
         self.assertEqual({entry: node["custom_action"] for entry, node in dev.items()},
                          {dev_actions.WALK_PROBE_ENTRY: dev_actions.WALK_PROBE_ACTION,
-                          dev_actions.CRYSTAL_ROUTE_ENTRY: dev_actions.CRYSTAL_ROUTE_ACTION})
+                          dev_actions.CRYSTAL_ROUTE_ENTRY: dev_actions.CRYSTAL_ROUTE_ACTION,
+                          dev_actions.PHOTO_SHOT_ENTRY: dev_actions.PHOTO_SHOT_ACTION})
         self.assertEqual(dev_actions.DEV_ENTRIES, frozenset(dev))
         registered = []
         with patch("maa.agent.agent_server.AgentServer.register_custom_action",
@@ -144,7 +145,8 @@ class ActionMapTests(unittest.TestCase):
             for module in agent_main.ACTION_MODULES:
                 importlib.reload(importlib.import_module(module))
         self.assertEqual(sorted(registered), sorted(names | {CHECK_ACTION, dev_actions.WALK_PROBE_ACTION,
-                                                             dev_actions.CRYSTAL_ROUTE_ACTION}))
+                                                             dev_actions.CRYSTAL_ROUTE_ACTION,
+                                                             dev_actions.PHOTO_SHOT_ACTION}))
 
 
 class DevGateTests(unittest.TestCase):
@@ -166,7 +168,8 @@ class DevGateTests(unittest.TestCase):
     def test_refused_without_the_switch_with_the_old_admission_line(self):
         for cls_name, entry, kind, module in (
                 ("WalkProbeAction", "MaaNikki_AndroidWalkProbe", "android_walk_probe", "walk_probe"),
-                ("CrystalRouteAction", "MaaNikki_AndroidCrystalRoute", "android_crystal_route", "crystal_route")):
+                ("CrystalRouteAction", "MaaNikki_AndroidCrystalRoute", "android_crystal_route", "crystal_route"),
+                ("PhotoShotAction", "MaaNikki_AndroidPhotoShot", "android_photo_shot", "photo_shot")):
             with self.subTest(action=cls_name):
                 result, run, runtime = self.run_dev(cls_name, entry, kind, "", module)
                 self.assertFalse(result)

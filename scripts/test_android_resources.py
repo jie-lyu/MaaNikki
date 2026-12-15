@@ -36,6 +36,7 @@ PUBLIC_ENTRIES = {
 DEV_ENTRIES = {
     "MaaNikki_AndroidWalkProbe": "nikki.android.walk_probe",
     "MaaNikki_AndroidCrystalRoute": "nikki.android.crystal_route",
+    "MaaNikki_AndroidPhotoShot": "nikki.android.photo_shot",  # risk 735's shutter test series
 }
 # Custom recognitions the Android agent registers (none: android.registration has android_action only). A name added
 # here must be registered by agent/android code, which test_android_isolation.py keeps away from desktop modules.
@@ -98,7 +99,7 @@ class ResourceLayerTests(unittest.TestCase):
     def test_the_public_entries_are_exactly_the_twelve_in_their_own_file(self):
         entries = json.loads((LAYER / "pipeline" / "android_entries.json").read_text(encoding="utf-8"))
         self.assertEqual(list(entries), list(PUBLIC_ENTRIES))
-        self.assertEqual(len(set(PUBLIC_ENTRIES.values()) | set(DEV_ENTRIES.values())), 14)  # one action each
+        self.assertEqual(len(set(PUBLIC_ENTRIES.values()) | set(DEV_ENTRIES.values())), 15)  # one action each
         for name, action in {**PUBLIC_ENTRIES, **DEV_ENTRIES}.items():
             self.assertTrue(action.startswith("nikki.android."), name)
 

@@ -63,6 +63,20 @@ MAX_PRESSES = 2
 # 变化」 (risk 721; 12-12: every capture from the stop frame on identical, one frame per ~1.2 s).
 STILL_FRAMES = 3
 RECORD_NAME = "photo_record.json"
+# Risk 735: the shutter froze the game on BlueStacks 3 times out of 7 (its RenderThread blocked for good during the
+# game's own photo readback). Every screencap is a new process opening a fresh connection to BlueStacks' GPU channel;
+# the leading reading is that one landing inside that readback (just after the shutter's lift, before the white flash)
+# deadlocks it. Both bounds below are on the host's time.monotonic (AndroidRuntime._capture's ``dispatched`` sample,
+# DeviceInputState), never on device time.
+# No capture of any kind (DeviceInputState.begin_quiet, enforced in AndroidRuntime._capture) for this long from the
+# shutter's tap call returning (after its lift and the tap's 1 s pause): one fine run, filmed, flashed ~1.16 s and
+# showed the preview ~1.9 s after the lift; the frozen runs were the slow ones (camera icon -> shutter >= 5.02 s, the
+# fine ones <= 4.99 s); the 12-10 03:09 run took no capture for 35 s after the shutter and was fine.
+QUIET_AFTER_SHUTTER_S = 8
+# The band before the press (pages.tap_on_page's min_gap): the shutter goes no sooner than this after the latest
+# capture's dispatch, still within actions.CONFIRM_DEADLINE_S of the confirming frame's: each screencap's GPU
+# connection is gone within 0.7 s (the same connection id was reused by captures 0.7 s apart).
+PRESS_GAP_S = 0.8
 KEY = "photo"
 RECORD_BROKEN = ("拍照的安卓记录（数据目录里的 config/android/accounts/<账号>/photo_record.json）读不出或写不进，"
                  "为免多拍，没有按快门")
@@ -163,6 +177,7 @@ class Shot:
 
     def __init__(self, record=None, rt=None, binding=None, written=None):
         self.before, self.after, self.camera_only = [], [], True
+        self.sent, self.inputs = False, (None, None)  # press: whether the tap went out; the input counts around it
         self.record, self.rt, self.binding, self.written = record, rt, binding, written
 
     def accept(self, frame, recognize) -> bool:
@@ -326,25 +341,54 @@ def take(rt, root, binding, sent_inputs, wish_open=False) -> bool | None:
     if not binding.valid(rt):
         raise Stop("开始时认出游戏账号之后焦点变过，没法确认还是同一个账号，没有按快门")
     written = {"sent_at": claim_records.now_text(), "presses": count}
-    before, shot = sent_inputs(), Shot(record, rt, binding, written)
+    shot = Shot(record, rt, binding, written)
     record.put(written)  # RecordError: no tap
-    sent, now = False, None
     try:
-        try:
-            if not pages.tap_on_page(rt, TITLES, SHUTTER, accept=shot.accept, retry=False, exact=True, delay=1.0):
-                return None
-            sent = True
-        finally:
-            now = sent_inputs()
-            if not sent and (now is None or before is None or now != before):
-                end_run(rt)  # the shutter may have gone out: no later task starts from what follows it
-            elif not sent:
-                claim_records.take_back_if_unsent(before, now, lambda: record.put(entry))
+        if not press(rt, shot, sent_inputs, lambda: record.put(entry)):
+            return None
     except STEP_ERRORS as error:  # risk 709: a refused shutter, proven unsent and its record taken back
-        if not sent and claim_records.not_recorded(before, now, record, KEY):
+        if not shot.sent and claim_records.not_recorded(*shot.inputs, record, KEY):
             raise claim_records.StepNotDone(error) from error
         raise
     return after_press(rt, shot)
+
+
+def press(rt, shot, sent_inputs, take_back=None) -> bool | None:
+    """The guarded shutter tap, shared by take and the dev entry (android.photo_shot): pages.tap_on_page on the ready
+    camera page (shot.accept on both tap frames, no retry, the whole title) with risk 735's band (PRESS_GAP_S). As
+    soon as the tap may have gone out (sent, or the input count moved or could not be read) the quiet window opens
+    (QUIET_AFTER_SHUTTER_S), before anything after the press can capture; such a tap not known sent also ends the run
+    (end_run) and has the window waited out here (hold_quiet). A tap proven unsent calls ``take_back`` (the record put
+    back). True: sent; None: the run stopped first. ``shot.sent`` and ``shot.inputs`` (the input counts before and
+    after) tell the caller's refusal handling. Raises as tap_on_page does."""
+    from android.device import device_input
+    before, shot.sent, now = sent_inputs(), False, None
+    try:
+        if not pages.tap_on_page(rt, TITLES, SHUTTER, accept=shot.accept, retry=False, exact=True, delay=1.0,
+                                 min_gap=PRESS_GAP_S):
+            return None
+        shot.sent = True
+    finally:
+        now = sent_inputs()
+        shot.inputs = (before, now)
+        uncertain = now is None or before is None or now != before
+        if shot.sent or uncertain:
+            device_input().begin_quiet(QUIET_AFTER_SHUTTER_S)  # risk 735: from the tap call's return
+        if not shot.sent and uncertain:
+            end_run(rt)  # the shutter may have gone out: no later task starts from what follows it
+            hold_quiet()
+        elif not shot.sent and take_back is not None:
+            claim_records.take_back_if_unsent(before, now, take_back)
+    return True
+
+
+def hold_quiet() -> None:
+    """Risk 735: an open quiet window waited out (nothing captured or sent) before the step returns after a press, so
+    that no capture after it (the next pipeline node or task, the client's screenshot view once the run ended) lands
+    inside it; a parent exit or the client's stop (DeviceInputState.parent_exited) ends the wait at once."""
+    from android.device import device_input
+    state = device_input()
+    state.wait_quiet(lambda: state.parent_exited)
 
 
 def after_press(rt, shot) -> bool | None:
@@ -359,6 +403,8 @@ def after_press(rt, shot) -> bool | None:
     except BaseException as error:
         stop_after_shutter(rt, f"出错（{type(error).__name__}）", [], shot)
         raise
+    finally:
+        hold_quiet()  # risk 735: a wait that stopped inside the window (stop, error) still waits it out here
     if back:
         rt.log("拍照：按了一次快门，照片存进了相册（不删除），已回到大世界。")
         return True
@@ -413,9 +459,13 @@ def after_shutter(rt, shot=None) -> bool:
     with the frame on anything else. Upstream's PC flow does the same: it confirms the photo taken and leaves by Esc;
     no save, upload or edit step (the shutter alone takes the photo). ``shot`` (Shot) keeps each waited frame; a wait
     that ends with no preview on a frame it waits through marks the entry not seen (shot.not_seen; risk 722), and one
-    ending on STILL_FRAMES identical frames stops with 「画面没有变化」 and the wait's own reason (risk 721)."""
+    ending on STILL_FRAMES identical frames stops with 「画面没有变化」 and the wait's own reason (risk 721). Risk 735:
+    the shutter's quiet window is waited out first (no capture; False on a stop), so AFTER_WAIT counts from its end."""
     import time
+    from android.device import device_input
     start, shot = time.monotonic(), shot or Shot()
+    if not device_input().wait_quiet(lambda: rt.stopped):
+        return False
 
     def seen(screen, frame, recognize):
         shot.after.append(frame)

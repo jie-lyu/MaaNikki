@@ -122,6 +122,16 @@ class InterfaceTests(unittest.TestCase):
                       "不收", "角色停在无界枢纽", "还没有在设备上连着跑完过", "logs/android/on_error/", "不要用「导出日志」"):
             self.assertIn(words, task["description"])
 
+    def test_both_photo_switches_warn_about_the_freeze(self):
+        # Risk 735: the shutter sometimes freezes the game on BlueStacks; both switches say so, word for word, in the
+        # synthesised interface the client and the runner load.
+        warning = "注意：在 BlueStacks 模拟器上，按快门后游戏画面有时会卡住不动，只能重启游戏；建议只在你能看着的时候打开。"
+        options = android_interface.android_interface()["option"]
+        for name in ("AndroidZhaoxiPhoto", "AndroidXinghaiPhoto"):
+            with self.subTest(option=name):
+                self.assertTrue(options[name]["description"].endswith(warning))
+                self.assertEqual(options[name]["description"].count(warning), 1)
+
     def test_the_android_preset_lists_only_android_tasks(self):
         result = android_interface.android_interface()
         upstream = android_interface.expand_imports(json.loads((ROOT / "interface.json").read_text(encoding="utf-8")))
