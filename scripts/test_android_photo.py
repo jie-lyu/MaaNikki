@@ -1007,6 +1007,27 @@ class QuietWindowTests(TakeBase):
                 self.assertEqual([moment for _what, moment in seen], [0.0] * len(seen), seen)
                 self.assertEqual(left, 0.0)
 
+    def test_press_reopens_admission_whatever_the_tap_did(self):
+        """photo.press's finally (review round 3, finding 2): admission closed by tap_on_page's Click is reopened even
+        when the tap call raised (here a refusal proven unsent, after it closed), with no window then; a sent tap
+        reopens it with the whole window."""
+        refusal = pages.FrameMismatch("x", CAMERA, "f", None)
+        for name, outcome, sends, window in (("refused unsent", refusal, False, False), ("sent", True, True, True)):
+            with self.subTest(case=name):
+                self.state.quiet_until, self.state.pending_until = 0.0, 0.0
+                self.record_file.unlink(missing_ok=True)
+                tap = self.tap(outcome, sends=sends)
+
+                def closing(rt_, title, node, tap=tap, **kwargs):
+                    self.state.close_pending()  # as tap_on_page's Click does
+                    return tap(rt_, title, node, **kwargs)
+                try:
+                    self.take(self.rt(), tap=closing)
+                except claim_records.StepNotDone:
+                    pass
+                self.assertEqual(self.state.pending_left(), 0.0)
+                self.assertEqual(self.state.quiet_left() > photo.QUIET_AFTER_SHUTTER_S - 1, window)
+
     def test_still_valid_is_accepts_clock_and_record_part(self):
         """Shot.still_valid (risk 735, review round 2, finding 1): the written entry of today's game day and no reset
         within the margin, nothing else (no frame, no binding); accept asks it too."""

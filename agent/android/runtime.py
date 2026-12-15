@@ -1025,7 +1025,7 @@ class AndroidRuntime:
         from android.fast_frames import mark_fast, source_for
         fast = source_for(self.controller) if look else None  # only look_frame() may take a fast frame
         while not self.stopped:
-            if not device_input().wait_quiet(lambda: self.stopped):  # risk 735: the shutter's quiet window
+            if not device_input().wait_quiet(lambda: self.stopped, pending=True):  # risk 735: window, Click
                 return None
             if fast is not None:
                 fast.prepare(log=lambda text: self.log(text, detail=True))

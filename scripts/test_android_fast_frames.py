@@ -636,7 +636,8 @@ class QuietWindowStateTests(unittest.TestCase):
         import threading
         from android.device import DeviceInputState
         state, done = DeviceInputState(None), []
-        release = self.hold_elsewhere([state.lock, threading.Lock()])
+        channel = ff.FastFrames(SimpleNamespace(serial="x"), Path("x.apk"))  # a real channel's own lock
+        release = self.hold_elsewhere([state.lock, channel.lock])
 
         def gate():
             done.append(self.admitted(state))
@@ -678,23 +679,69 @@ class QuietWindowStateTests(unittest.TestCase):
         self.assertFalse(self.admitted(state))
 
     def test_no_capture_slips_between_the_gap_check_and_the_window(self):
-        """keep_gap's gap holds when it reaches the lock, but a request admitted while it waited for the lock moves
-        last_dispatch: it sleeps the gap again, and only then opens the window, in the same locked step; any request
-        after that is refused."""
+        """A real submission (dispatching, from another thread) in progress when keep_gap reaches the lock with its gap
+        long past: keep_gap waits for it, finds the gap counted again from the submission's end, sleeps it, and only
+        then opens the window, in the same locked step; any request after that is refused."""
         import threading
         from android.device import DeviceInputState
-        state, result = DeviceInputState(None), []
+        state, result, submitting, ended = DeviceInputState(None), [], threading.Event(), []
         state.last_dispatch = real_time.monotonic() - 5  # the gap long past
-        with state._dispatch_lock:
-            worker = threading.Thread(target=lambda: result.append(state.keep_gap(0.3, quiet=5)))
-            worker.start()
-            worker.join(0.2)
-            self.assertTrue(worker.is_alive())  # at the lock
-            state.last_dispatch = real_time.monotonic()  # a capture admitted meanwhile (dispatching's write)
-            slipped = state.last_dispatch
+
+        def submission():
+            with state.dispatching() as admitted:
+                submitting.set()
+                real_time.sleep(0.3)  # the post or GET being submitted
+                ended.append((admitted, real_time.monotonic()))
+        worker = threading.Thread(target=submission)
+        worker.start()
+        submitting.wait(5)
+        gap = threading.Thread(target=lambda: result.append(state.keep_gap(0.3, quiet=5)))
+        gap.start()
         worker.join(5)
+        gap.join(5)
         self.assertEqual(result, [True])  # it slept the gap again
-        self.assertGreaterEqual(state.quiet_until - 5, slipped + 0.3)  # the window opened only after it
+        self.assertTrue(ended[0][0])
+        self.assertGreaterEqual(state.quiet_until - 5, ended[0][1] + 0.3)  # the window opened only after it
+        self.assertFalse(self.admitted(state))
+
+    def test_the_band_counts_from_the_end_of_a_slow_submission(self):
+        """Review round 3, finding 1: a submission admitted at t=0 and done at t=0.6: keep_gap(0.8) lets the press go
+        no sooner than 0.8 s after it ended (not after its admission), also when it ended by an exception."""
+        from android.device import DeviceInputState
+        for raises in (False, True):
+            with self.subTest(raises=raises):
+                state = DeviceInputState(None)
+                try:
+                    with state.dispatching() as admitted:
+                        self.assertTrue(admitted)
+                        real_time.sleep(0.6)
+                        ended = real_time.monotonic()
+                        if raises:
+                            raise OSError("the GET failed")
+                except OSError:
+                    pass
+                self.assertGreaterEqual(state.last_dispatch, ended)
+                state.keep_gap(0.8)
+                self.assertGreaterEqual(real_time.monotonic(), ended + 0.8)
+
+    def test_closed_admission_ends_at_its_bound_or_when_reopened(self):
+        """close_pending: nothing admitted, _capture's wait (pending=True) waits, hold_quiet does not; the bound
+        ends it on its own; open_after_click ends it and opens the window in one step."""
+        from android.device import DeviceInputState
+        state = DeviceInputState(None)
+        self.assertEqual(DeviceInputState.PENDING_BOUND_S, 60)
+        state.close_pending(0.3)
+        self.assertFalse(self.admitted(state))
+        started = real_time.monotonic()
+        self.assertTrue(state.hold_quiet())
+        self.assertLess(real_time.monotonic() - started, 0.1)  # the timed window only
+        self.assertTrue(state.wait_quiet(lambda: False, pending=True))
+        self.assertGreaterEqual(real_time.monotonic() - started, 0.25)  # the bound ran out
+        self.assertTrue(self.admitted(state))
+        state.close_pending()
+        state.open_after_click(2)
+        self.assertEqual(state.pending_left(), 0.0)
+        self.assertGreater(state.quiet_left(), 1.5)
         self.assertFalse(self.admitted(state))
 
 

@@ -69,10 +69,11 @@ RECORD_NAME = "photo_record.json"
 # deadlocks it. Both bounds below are on the host's time.monotonic (AndroidRuntime._capture's ``dispatched`` sample,
 # DeviceInputState), never on device time.
 # No frame request of any kind (QuietDispatch in android.device: _capture's screencap post, a fast frame's GET) for
-# this long, opened at the band's end, again right before the Click, right after it returns (its lift confirmed) and
-# from the tap call's return (after the tap's 1 s pause). Messages are not deferred further than session's
-# message_override hold: on the device 12-15 evening, 10 messages posted within 10 ms (19:05:31.24) came with only 2
-# screencap connections, both at the task's own ~0.7 s capture cadence (a message's run_task takes no screencap).
+# this long, opened at the band's end, with admission closed (no timed limit, QuietDispatch.close_pending) through
+# the Click, reopened right after it returns (its lift confirmed) and from the tap call's return (after the tap's 1 s
+# pause). Messages wait only for the timed window (session's message_override hold), never for the closed admission:
+# on the device 12-15 evening, 10 messages posted within 10 ms (19:05:31.24) came with only 2 screencap connections,
+# both at the task's own ~0.7 s capture cadence (a message's run_task takes no screencap).
 # Evidence for the length: one fine run, filmed, flashed ~1.16 s and
 # showed the preview ~1.9 s after the lift; the frozen runs were the slow ones (camera icon -> shutter >= 5.02 s, the
 # fine ones <= 4.99 s); the 12-10 03:09 run took no capture for 35 s after the shutter and was fine.
@@ -365,9 +366,9 @@ def take(rt, root, binding, sent_inputs, wish_open=False) -> bool | None:
 def press(rt, shot, sent_inputs, take_back=None) -> bool | None:
     """The guarded shutter tap, shared by take and the dev entry (android.photo_shot): pages.tap_on_page on the ready
     camera page (shot.accept on both tap frames, no retry, the whole title) with risk 735's band (PRESS_GAP_S) and
-    quiet window (QUIET_AFTER_SHUTTER_S), which tap_on_page opens right before the Click; it is opened (lengthened)
-    again from the tap call's return when the tap may have gone out (sent, or the input count moved or could not be
-    read). Whenever the tap is not known sent, any open window is waited out here (hold_quiet) before anything else:
+    quiet window (QUIET_AFTER_SHUTTER_S), admission closed through the Click and the window opened when it returns
+    (tap_on_page); here admission is reopened in any case and the window lengthened from the tap call's return when
+    the tap may have gone out (sent, or the input count moved or could not be read). Whenever the tap is not known sent, any open window is waited out here (hold_quiet) before anything else:
     then a tap that may have gone out ends the run (end_run), one proven unsent calls ``take_back`` (the record put
     back). True: sent; None: the run stopped first. ``shot.sent`` and ``shot.inputs`` (the input counts before and
     after) tell the caller's refusal handling. Raises as tap_on_page does."""
@@ -382,8 +383,8 @@ def press(rt, shot, sent_inputs, take_back=None) -> bool | None:
         now = sent_inputs()
         shot.inputs = (before, now)
         uncertain = now is None or before is None or now != before
-        if shot.sent or uncertain:
-            device_input().begin_quiet(QUIET_AFTER_SHUTTER_S)  # risk 735: from the tap call's return
+        # risk 735: admission reopened in any case (a Click refused unsent too), the window from the tap call's return
+        device_input().open_after_click(QUIET_AFTER_SHUTTER_S if shot.sent or uncertain else 0)
         if not shot.sent:
             hold_quiet()  # risk 735: also a window a Click refused unsent left open, before any log or stop
         if not shot.sent and uncertain:

@@ -173,26 +173,31 @@ class ShutterBandTests(FreshAndroidState):
         rt, calls, served = StopRt([Scripted(arrow=True), Scripted(arrow=True)]), [], []  # two distinct captures
         serve = rt._fresh_device_frame
 
-        def fresh():
+        def fresh():  # each capture its own clock: ``dispatched`` + 1 ms per capture served before it
             frame = serve()
+            at = dispatched + len(served) / 1000
             self.state.mark(frame, 0, SimpleNamespace(state="none", boot_id=None, latest=900),
-                            clock=FrameClock(dispatched, dispatched))
+                            clock=FrameClock(at, at))
             served.append(frame)
             return frame
 
         def action(name, target, source_frame, **fields):
-            calls.append((time.monotonic(), fields.get("_not_after"), self.state.quiet_left(), self.state.quiet_until))
+            calls.append((time.monotonic(), fields.get("_not_after"), self.state.quiet_left(), self.state.quiet_until,
+                          self.state.pending_left()))
+            rt.during_click()
             with patch("android.runtime.active_session", return_value=None):
                 sent = real.action(name, target=target, source_frame=source_frame, **fields)
             if sent:
                 rt.clicks.append((name, target))
             return sent
         rt._fresh_device_frame, rt.action, rt.calls, rt.real, rt.accepted = fresh, action, calls, real, []
+        rt.during_click = lambda: None  # what a test runs inside the Click, before the real runtime's
         return rt
 
     def accept(self, rt):
+        """accept recording which frame it judged and when."""
         import time
-        return lambda frame, recognize: rt.accepted.append(time.monotonic()) or True
+        return lambda frame, recognize: rt.accepted.append((frame, time.monotonic())) or True
 
     def still(self, answer=True):
         """A band's still_valid recording when it was asked."""
@@ -214,13 +219,14 @@ class ShutterBandTests(FreshAndroidState):
         rt.real.context.run_action_direct.assert_called_once()
         sent_at, not_after, *_window = rt.calls[0]
         self.assertGreaterEqual(sent_at - now, photo.PRESS_GAP_S)
-        self.assertEqual(not_after, now + actions.CONFIRM_DEADLINE_S)  # the deadline is the unchanged one
-        self.assertEqual(len(rt.accepted), 2)  # the deciding frame's check, then the confirming frame's ...
-        self.assertLess(rt.accepted[1] - now, 0.5)  # ... before the band (review round 2: the checks keep their time)
+        self.assertEqual(not_after, now + 0.001 + actions.CONFIRM_DEADLINE_S)  # the confirming capture's, unchanged
+        self.assertEqual([frame for frame, _at in rt.accepted], rt.served[:2])  # deciding, then confirming capture ...
+        self.assertLess(rt.accepted[1][1] - now, 0.5)  # ... before the band (review round 2: the checks keep their time)
         self.assertEqual(len(asked), 2)
         self.assertGreaterEqual(asked[0] - now, photo.PRESS_GAP_S)  # the clock checks again, after the band ...
         self.assertGreater(asked[1], 4)  # ... whose end already opened the window (the gap and it in one step)
-        self.assertIsNot(rt.served[0], rt.served[1])  # the two accepts judged two distinct captures
+        self.assertIsNot(rt.served[0], rt.served[1])  # two distinct captures, with their own clocks
+        self.assertLess(self.state.clock_of(rt.served[0]).dispatched, self.state.clock_of(rt.served[1]).dispatched)
 
     def test_a_gap_already_past_sends_at_once_and_other_callers_wait_for_nothing(self):
         """A band that does not sleep asks nothing more; without a band (the default) nothing waits."""
@@ -272,30 +278,78 @@ class ShutterBandTests(FreshAndroidState):
         self.assertIn("来不及发出", str(caught.exception))
         self.assertIn("什么都没有发出去", str(caught.exception))
 
-    def test_the_window_opens_right_before_the_click_and_stays_open_when_it_is_refused_unsent(self):
-        """``quiet``: no window during the checks, an open one when the Click is handed to the runtime; a Click the
-        runtime refuses unsent (here its frame check fails) leaves it open, so the next attempt's captures wait it
-        out (AndroidRuntime._capture's wait, test_android_fast_frames RuntimeCaptureTests)."""
+    def test_admission_is_closed_through_the_click_and_the_window_opens_when_it_returns(self):
+        """``quiet``: no window during the checks; admission closed (close_pending) when the Click is handed to the
+        runtime; the timed window opened only once the Click returned, also when the runtime refused it unsent (its
+        frame check fails here), so the next attempt's captures wait it out (AndroidRuntime._capture's wait)."""
         import time
         from android import photo
         for refused in (False, True):
             with self.subTest(refused=refused):
-                self.state.quiet_until = 0.0
+                self.state.quiet_until = self.state.pending_until = 0.0
                 rt = self.rt(time.monotonic())
                 rt.real.ensure_frame.return_value = not refused
                 windows = []
                 accept = lambda frame, recognize: windows.append(self.state.quiet_left()) or True  # noqa: E731
                 sent = pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, accept=accept,
                                          quiet=photo.QUIET_AFTER_SHUTTER_S)
+                returned = time.monotonic()
                 self.assertEqual(sent, not refused)
-                self.assertEqual(windows, [0.0, 0.0])  # both frames judged before it opened
-                self.assertGreater(rt.calls[0][2], photo.QUIET_AFTER_SHUTTER_S - 1)
+                self.assertEqual(windows, [0.0, 0.0])  # both frames judged before anything closed
+                self.assertGreater(rt.calls[0][4], 30)  # admission closed during the Click
                 self.assertEqual(rt.real.context.run_action_direct.called, not refused)
+                self.assertEqual(self.state.pending_left(), 0.0)  # reopened ...
+                self.assertGreater(self.state.quiet_until, rt.calls[0][0] + photo.QUIET_AFTER_SHUTTER_S)  # after it
                 self.assertGreater(self.state.quiet_left(), photo.QUIET_AFTER_SHUTTER_S - 2)
-                # sent: opened again once the Click returned (its lift confirmed), so it counts from after the lift
-                self.assertEqual(self.state.quiet_until > rt.calls[0][3], not refused)
+                self.assertLess(returned - rt.calls[0][0], 2)
                 with self.state.dispatching() as admitted:
                     self.assertFalse(admitted)  # no capture before it ends
+
+    def test_a_click_slower_than_the_window_admits_no_capture_until_the_window_after_it(self):
+        """Review round 3, finding 2: a Click that takes longer than the window (0.6 s against 0.3 s here, the 8 s
+        against up to 30 s of lift reads on the device): a capture attempted from another thread during it, waiting
+        as AndroidRuntime._capture does, is admitted only a whole window after the Click returned."""
+        import threading
+        import time
+        rt, admitted_at = self.rt(time.monotonic()), []
+
+        def capture():
+            while True:
+                self.state.wait_quiet(lambda: False, pending=True)
+                with self.state.dispatching() as admitted:
+                    if admitted:
+                        admitted_at.append(time.monotonic())
+                        return
+
+        def slow_click():
+            threading.Thread(target=capture, daemon=True).start()
+            time.sleep(0.6)
+        rt.during_click = slow_click
+        self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, quiet=0.3, delay=0))
+        returned = time.monotonic()
+        deadline = returned + 3
+        while not admitted_at and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len(admitted_at), 1)
+        self.assertGreaterEqual(admitted_at[0], rt.calls[0][0] + 0.6 + 0.3)
+
+    def test_a_message_posted_inside_the_click_does_not_wait_for_it(self):
+        """hold_quiet and session.message_override's hold wait for the timed window only, never for the closed
+        admission: a notification fired from inside the Click returns at once (no self-deadlock)."""
+        import time
+        from android import session
+        rt, inside = self.rt(time.monotonic()), []
+        self.state.PENDING_BOUND_S = 3  # a hold that waited for it would show as 3 s, not hang the suite
+
+        def notify():
+            started = time.monotonic()
+            session.message_override({"Node.Action.Starting": "x"})
+            self.state.hold_quiet()
+            inside.append((self.state.pending_left(), time.monotonic() - started))
+        rt.during_click = notify
+        self.assertTrue(pages.tap_on_page(rt, "设置", actions.BACK_ARROW, retry=False, quiet=5, delay=0))
+        self.assertGreater(inside[0][0], 2)  # admission was closed then ...
+        self.assertLess(inside[0][1], 0.2)  # ... and the message did not wait for it
 
 
 class DuplicateUncheckedTests(unittest.TestCase):

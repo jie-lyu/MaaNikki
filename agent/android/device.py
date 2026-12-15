@@ -60,26 +60,35 @@ class InputUnconfirmed(Exception):
 class QuietDispatch:
     """Risk 735 (the photo freeze on BlueStacks), mixed into DeviceInputState: the shutter's quiet window and every
     frame request's admission. One plain lock, _dispatch_lock, guards quiet_until (no frame request is submitted
-    before it), last_dispatch (the latest submitted one) and each submission itself: dispatching() holds it from the
+    before it), pending_until (admission closed while the shutter's Click is in progress, see close_pending),
+    last_dispatch (when the latest submission ended) and each submission itself: dispatching() holds it from the
     admission through the request's submission (post_screencap's post in AndroidRuntime._capture, a fast frame's GET
-    in FastFrames._fetch), and begin_quiet and keep_gap's opening take it too, so no window opens between an
-    admission and its submission, and no request slips between the shutter's gap check and its window. It is the
-    innermost lock of the package: taken inside the input lock and FastFrames.lock, nothing is acquired while it is
-    held, and nobody sleeps under it. quiet_left reads the one float without it (wait_quiet's polling never waits on
-    a request). All times are the host's time.monotonic, never device time."""
+    in FastFrames._fetch), and begin_quiet, close_pending, open_after_click and keep_gap's opening take it too, so no
+    window opens between an admission and its submission, and no request slips between the shutter's gap check and
+    its window. It is the innermost lock of the package: taken inside the input lock and FastFrames.lock, nothing is
+    acquired while it is held, and nobody sleeps under it. quiet_left and pending_left read one float without it
+    (wait_quiet's polling never waits on a request). All times are the host's time.monotonic, never device time."""
     QUIET_SLICE_S = .1  # how long wait_quiet sleeps between its stop checks
+    PENDING_BOUND_S = 60  # close_pending's safety cap: a bug can never close admission for longer
+
+    def init_quiet(self):
+        self._dispatch_lock = threading.Lock()
+        self.quiet_until, self.pending_until, self.last_dispatch = 0.0, 0.0, float("-inf")
 
     @contextmanager
     def dispatching(self):
-        """Hold the dispatch lock around one frame request: yields True when admitted (no window open now; now noted
-        as last_dispatch), and the caller submits its request inside the block, only then; False: nothing may be
-        submitted."""
+        """Hold the dispatch lock around one frame request: yields True when admitted (no window open, admission not
+        closed), and the caller submits its request inside the block, only then; False: nothing may be submitted.
+        An admitted request's end (the block left, normally or by an exception) is noted as last_dispatch, so the
+        shutter's band counts from when the submission ended, not from its admission (review round 3, finding 1)."""
         with self._dispatch_lock:
             now = time.monotonic()
-            admitted = self.quiet_until <= now
-            if admitted:
-                self.last_dispatch = max(self.last_dispatch, now)
-            yield admitted
+            admitted = self.quiet_until <= now and self.pending_until <= now
+            try:
+                yield admitted
+            finally:
+                if admitted:
+                    self.last_dispatch = max(self.last_dispatch, time.monotonic())
 
     def begin_quiet(self, seconds) -> None:
         """No frame request is submitted for ``seconds`` from now (a window already open is only ever lengthened);
@@ -87,28 +96,63 @@ class QuietDispatch:
         with self._dispatch_lock:
             self.quiet_until = max(self.quiet_until, time.monotonic() + seconds)
 
+    def close_pending(self, bound_s=None) -> None:
+        """Right before the shutter's Click: no frame request is admitted until open_after_click (at most ``bound_s``),
+        however long the Click takes to return (its focus checks, up to six lift reads of 5 s each, a pause for
+        focus): the timed window, counted only from the Click's return, cannot run out during it. Default bound:
+        PENDING_BOUND_S."""
+        with self._dispatch_lock:
+            bound_s = self.PENDING_BOUND_S if bound_s is None else bound_s
+            self.pending_until = max(self.pending_until, time.monotonic() + bound_s)
+
+    def open_after_click(self, quiet_s) -> None:
+        """Right after the shutter's Click returned (and again in photo.press's finally, also for a Click refused
+        unsent): admission no longer closed, and a ``quiet_s`` window from now, in one locked step."""
+        with self._dispatch_lock:
+            self.pending_until = 0.0
+            self.quiet_until = max(self.quiet_until, time.monotonic() + quiet_s)
+
+    @contextmanager
+    def click_closed(self, quiet_s):
+        """pages.tap_on_page's Click: with ``quiet_s`` (only the shutter's), close_pending before it and
+        open_after_click whatever it did; with 0 nothing at all."""
+        if quiet_s:
+            self.close_pending()
+        try:
+            yield
+        finally:
+            if quiet_s:
+                self.open_after_click(quiet_s)
+
     def quiet_left(self, now=None) -> float:
         """Seconds of the quiet window still to run at ``now`` (default: now; 0.0 when none is open)."""
         return max(0.0, self.quiet_until - (time.monotonic() if now is None else now))
 
-    def wait_quiet(self, stopped) -> bool:
-        """Sleep out an open quiet window in QUIET_SLICE_S slices, capturing and sending nothing; False as soon as
-        ``stopped()`` holds while it is open, True once none is."""
-        while (left := self.quiet_left()) > 0:
+    def pending_left(self) -> float:
+        """Seconds admission stays closed at most (close_pending; 0.0 when it is not)."""
+        return max(0.0, self.pending_until - time.monotonic())
+
+    def wait_quiet(self, stopped, pending=False) -> bool:
+        """Sleep out an open quiet window (with ``pending``, AndroidRuntime._capture's, also a closed admission) in
+        QUIET_SLICE_S slices, capturing and sending nothing; False as soon as ``stopped()`` holds while it is open,
+        True once none is."""
+        while (left := max(self.quiet_left(), self.pending_left() if pending else 0.0)) > 0:
             if stopped():
                 return False
             time.sleep(min(self.QUIET_SLICE_S, left))
         return True
 
     def hold_quiet(self) -> bool:
-        """wait_quiet ended early only by a genuine parent death (parent_exited without client_stopped): a client's
-        Stop (mark_client_stop) still waits the window out."""
+        """wait_quiet on the timed window only, never on a closed admission (a message posted from inside the Click
+        would otherwise wait for itself; a message post takes no screencap: on the device 12-15 evening, 10 messages
+        posted within 10 ms came with only 2 screencap connections, at the task's own ~0.7 s cadence). Ended early
+        only by a genuine parent death (parent_exited without client_stopped): a client's Stop waits it out."""
         return self.wait_quiet(lambda: self.parent_exited and not self.client_stopped)
 
     def keep_gap(self, seconds, quiet=0) -> bool:
         """The shutter's band: sleep (outside the lock, capturing nothing) until ``seconds`` have passed since
         last_dispatch, then, under the dispatch lock, check the gap again and open a ``quiet`` window in the same
-        step (a request admitted meanwhile means sleeping again). True when it slept."""
+        step (a request submitted meanwhile means sleeping again). True when it slept."""
         slept = False
         while True:
             with self._dispatch_lock:
@@ -198,7 +242,7 @@ class DeviceInputState(QuietDispatch):
         self.game_instance = None  # the game process instance last read (android.target.game_instance)
         self.focus_reads = 0  # focus readings taken through AndroidTarget._read_focus
         self.instance_read = None  # the process instance that latest reading gave (None: unreadable)
-        self._dispatch_lock, self.quiet_until, self.last_dispatch = threading.Lock(), 0.0, float("-inf")  # risk 735
+        self.init_quiet()  # risk 735 (QuietDispatch)
         self._marks = {}
         self._owner = None
 

@@ -537,7 +537,7 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
     (not around an aimed point); it is never given with ``aim``. Risk 735, only the shutter: ``band`` (seconds,
     still_valid), after every check of the confirming frame, waits that long after the latest dispatch and opens the
     ``quiet`` window in the same locked step (keep_gap; the deadline unchanged); if it slept, still_valid() (no frame)
-    must hold as accept must. ``quiet`` is opened again right before the Click and right after it returns."""
+    must hold as accept must; admission stays closed through the Click and ``quiet`` reopens when it returns."""
     from android.gesture import DecisionExpired
     from android.session import ForegroundChanged
     place = place or f"「{title_name(title)}」{SCREEN_WORDS[kind]}"
@@ -600,14 +600,14 @@ def tap_on_page(rt, title: str, node: str, *, override=None, delay: float = .5, 
         if not (rt._frame_still_valid(decided) and rt._frame_still_valid(confirming)):
             continue
         try:
-            device_input().begin_quiet(quiet)  # risk 735 (0: changes nothing); then the unchanged send and deadline
-            if not rt.action("Click", target=confirmed if aim is None else _point_box(point), source_frame=confirming,
-                             _not_after=not_after):
-                return False
+            with device_input().click_closed(quiet):  # risk 735 (0: nothing); the unchanged send and deadline
+                if not rt.action("Click", target=confirmed if aim is None else _point_box(point),
+                                 source_frame=confirming, _not_after=not_after):
+                    return False
         except (ForegroundChanged, DecisionExpired) as error:
             expiries.note(error, confirming)
             continue
-        return device_input().begin_quiet(quiet) or rt.pause(delay)  # risk 735: the window counted after the lift
+        return rt.pause(delay)
     reason = f"在{place}上" + expiries.text(rt.TOUCH_KEY_ATTEMPTS, f"连续 {rt.TOUCH_KEY_ATTEMPTS} 次没能在稳定的画面上确认要点的位置")
     if last is not None:
         raise FrameMismatch(reason, *last)
