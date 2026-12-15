@@ -215,6 +215,24 @@ class ShapeTests(unittest.TestCase):
         self.assertTrue(minimap.CHEVRON_TOLERANCE < off < minimap.CHEVRON_TOLERANCE + 1.5, off)
         self.assertEqual(readings(mask), (False, False, ("minimap",)))
 
+    def test_the_opened_area_gate_and_tolerance_at_their_edges(self):
+        tail = (("line", 7, 0, 20, 0, 1), ("line", 20, 0, 20, 12, 1))  # a line away from the pivot: the plain fails
+        thirty = drawn(("rect", -2, -3, 2, 2), ("line", 3, 0, 20, 0, 1), ("line", 20, 0, 20, -15, 1))
+        twenty_nine = thirty.copy()
+        twenty_nine[BOX - 3, BOX - 2] = False  # a corner: the opening keeps every other pixel
+        inside, outside = drawn(("rect", 0, -3, 6, 3), *tail), drawn(("rect", 0, -2, 6, 4), *tail)
+        for mask, area, at_edge, expected in ((thirty, 30, False, True), (twenty_nine, 29, False, False),
+                                              (inside, 49, True, True), (outside, 49, True, False)):
+            with self.subTest(area=area, expected=expected):
+                (opened_area, off), = blobs(mask, 3)
+                self.assertEqual(opened_area, area)
+                if at_edge:  # the tolerance pair sits by it; the area pair well inside it
+                    self.assertLess(abs(off - minimap.CHEVRON_TOLERANCE), 0.3)
+                else:
+                    self.assertLess(off, minimap.CHEVRON_TOLERANCE - 2)
+                self.assertEqual(readings(mask)[:2], (False, expected))
+                self.assertEqual(account.hud_hidden(hud_frame(mask)), () if expected else ("minimap",))
+
     def test_an_icon_beside_the_pivot_without_the_chevron_is_refused(self):
         mask = drawn(("disk", 8, -3, 5))
         self.assertGreaterEqual(blobs(mask, 3)[0][0], minimap.CHEVRON_MIN_AREA)
@@ -227,6 +245,22 @@ class ShapeTests(unittest.TestCase):
 
 
 class ScopeTests(unittest.TestCase):
+    def calls(self, frame):
+        """hud_hidden on ``frame`` and the keyword arguments of each chevron_at_pivot call it made."""
+        from unittest.mock import patch
+        with patch.object(minimap, "chevron_at_pivot", wraps=minimap.chevron_at_pivot) as reading:
+            hidden = account.hud_hidden(frame)
+        return hidden, [call.kwargs for call in reading.call_args_list]
+
+    def test_the_opened_reading_is_asked_only_after_the_plain_one_fails_with_every_element_passing(self):
+        refused, readable = hud_frame(from_rows(SPOT_REFUSED)), hud_frame(from_rows(SPOT_READABLE))
+        self.assertEqual(self.calls(refused), ((), [{}, {"opened": True}]))
+        self.assertEqual(self.calls(readable), ((), [{}]))
+        x0, y0, x1, y1 = walk_hud.window("jump")
+        refused[y0:y1, x0:x1] = 110
+        self.assertEqual(self.calls(refused), (("jump", "minimap"), [{}]))
+
+
     def test_the_walkers_reading_is_the_plain_one(self):
         parameter = inspect.signature(minimap.chevron_at_pivot).parameters["opened"]
         self.assertEqual((parameter.kind, parameter.default), (inspect.Parameter.KEYWORD_ONLY, False))
