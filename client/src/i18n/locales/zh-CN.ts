@@ -424,6 +424,13 @@ export default {
     uinputHeight: '高 (px)',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS 窗口',
+    sessionInput: '会话输入（实验性）',
+    sessionInputHint: '仅用于屏幕共享中的副账户。游戏需保持前台。',
+    sessionInputActive: '会话输入已生效。请让游戏保持前台，断开游戏连接后可切换。',
+    sessionInputDefault: '正在使用默认输入。切换前请先断开游戏连接。',
+    sessionInputBusy: '请先停止任务，并断开所有 macOS 游戏连接。',
+    sessionInputUnknown: '无法确认输入方式，请先不要运行任务。请重新连接或重启 MaaNikki。',
+    sessionInputSaveFailed: '未能保存输入设置，请重试。',
     macosPermissionsRequired:
       '需要授予屏幕录制和辅助功能权限。请在 macOS“系统设置”的“隐私与安全性”中授权后重试。',
     macosUnsupportedPlatform: 'macOS 原生窗口控制器仅可在 macOS 上使用。',

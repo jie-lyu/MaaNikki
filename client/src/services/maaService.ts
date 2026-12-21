@@ -53,6 +53,12 @@ function localizeControllerError(error: unknown): unknown {
   if (message.includes('LINUX_MAAFW_VERSION_REQUIRED')) {
     return new Error(i18n.t('controller.linuxVersionRequired'));
   }
+  // Session permission diagnostics come from Tauri as strings. The connection
+  // panel only shows Error.message and would otherwise hide the failed check.
+  const sessionPrefix = 'MACOS_SESSION_INPUT: ';
+  if (message.startsWith(sessionPrefix)) {
+    return new Error(message.slice(sessionPrefix.length));
+  }
   return error;
 }
 
@@ -308,6 +314,11 @@ export const maaService = {
     }
     await invoke('maa_destroy_instance', { instanceId });
     log.info('销毁实例成功:', instanceId);
+  },
+
+  // When connected, verify the preference against the live controller.
+  macSessionInput(enabled?: boolean, instanceId?: string): Promise<boolean> {
+    return invoke<boolean>('maa_macos_session_input', { enabled, instanceId });
   },
 
   /**

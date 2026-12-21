@@ -92,6 +92,9 @@ pub enum ControllerConfig {
         display_short_side: Option<i32>,
     },
     MacOS {
+        // Resolved locally on every connect. Part of the controller pool key.
+        #[serde(skip)]
+        session_input: bool,
         handle: u64,
         screencap_method: u64,
         input_method: u64,
@@ -321,6 +324,8 @@ impl LogBuffer {
 #[derive(Default)]
 pub struct MaaState {
     pub library: Mutex<super::maa_library::LibraryState>,
+    #[cfg(target_os = "macos")]
+    pub macos_session_input: Mutex<Option<std::sync::Arc<bool>>>,
     pub resource_dir: Mutex<Option<PathBuf>>,
     pub instances: Mutex<HashMap<String, InstanceRuntime>>,
     /// 前置程序停止请求（用于中断等待退出）

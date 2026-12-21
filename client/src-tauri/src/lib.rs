@@ -300,6 +300,8 @@ pub fn run() {
             commands::maa_core::maa_find_gamescope_instances,
             commands::maa_core::maa_create_instance,
             commands::maa_core::maa_destroy_instance,
+            #[cfg(target_os = "macos")]
+            commands::maa_core::maa_macos_session_input,
             commands::maa_core::maa_connect_controller,
             commands::maa_core::maa_disconnect_controller,
             commands::maa_core::maa_get_connection_status,

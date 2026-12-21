@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 from functools import lru_cache
+import os
 import subprocess
 import sys
 
@@ -24,6 +25,7 @@ _K_CF_NUMBER_DOUBLE = 13
 _K_CF_STRING_ENCODING_UTF8 = 0x08000100
 _K_CG_HID_EVENT_TAP = 0
 _K_CG_EVENT_SOURCE_STATE_HID_SYSTEM = 1
+_K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION = 0
 _K_CG_MOUSE_EVENT_CLICK_STATE = 1
 _NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS = 1 << 1
 # (down event, up event, CGMouseButton) per MaaNikki button id (0 left, 1 right, 2 middle, 3/4 side)
@@ -233,8 +235,18 @@ def activate(pid: int) -> bool:
         objc.objc_autoreleasePoolPop(pool)
 
 
+def session_input() -> bool:
+    """Inherited from the client. Never allow an unknown setting to select HID."""
+    value = os.environ.get("MAANIKKI_MACOS_SESSION_INPUT", "0")
+    if value not in ("0", "1"):
+        raise ValueError("MAANIKKI_MACOS_SESSION_INPUT must be 0 or 1")
+    return value == "1"
+
+
 def mouse_button(button: int, *, down: bool) -> bool:
     """Press/release a mouse button at the current pointer position (no cursor move)."""
+    if session_input():
+        return False  # Session scene buttons go through the client controller.
     cg, cf, _ = _libs()
     if button not in _MOUSE_EVENTS:
         return False
@@ -277,12 +289,13 @@ _VK_MOUSE_BUTTON = {0x01: 0, 0x02: 1, 0x04: 2, 0x05: 3, 0x06: 4}
 def key_pressed(vk: int) -> bool:
     """GetAsyncKeyState-style check: is this Windows virtual key physically held?"""
     cg = _libs()[0]
+    source = _K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION if session_input() else _K_CG_EVENT_SOURCE_STATE_HID_SYSTEM
     if vk in _VK_MOUSE_BUTTON:
-        return bool(cg.CGEventSourceButtonState(_K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, _VK_MOUSE_BUTTON[vk]))
+        return bool(cg.CGEventSourceButtonState(source, _VK_MOUSE_BUTTON[vk]))
     code = _VK_TO_MAC.get(vk)
     if code is None:
         return False
-    return bool(cg.CGEventSourceKeyState(_K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, code))
+    return bool(cg.CGEventSourceKeyState(source, code))
 
 
 def beep(sound: str = "Tink") -> None:
@@ -414,6 +427,8 @@ def process_alive(pid: int) -> bool:
 
 def send_command_q(pid: int) -> bool:
     """Bring an app to the front and press ⌘Q, like quitting it from the keyboard."""
+    if session_input():
+        return False  # No agent-side keyboard injection in session mode.
     cg, cf, _ = _libs()
     if not activate(pid):
         return False

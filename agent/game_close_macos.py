@@ -131,8 +131,11 @@ def close_connected_game(pid, *, force_on_timeout=False, stopped=lambda: False,
     window_gone = gone()
     if not window_gone and not stopped():
         # The game can ignore the terminate request; ⌘Q quits it like the menu does.
-        log("游戏没有响应退出请求，改为按 ⌘Q 退出。")
-        details["command_q"] = mw.send_command_q(pid)
+        if mw.session_input():
+            log("游戏没有响应退出请求，会话模式跳过 ⌘Q。")
+        else:
+            log("游戏没有响应退出请求，改为按 ⌘Q 退出。")
+            details["command_q"] = mw.send_command_q(pid)
         # The engine can take longer than the first check to wind down after the quit
         # request, so keep watching for the stuck state across the full grace window.
         deadline = time.monotonic() + GRACE_SECONDS

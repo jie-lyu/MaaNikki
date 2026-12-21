@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { maaService } from '@/services/maaService';
+import { isTauri } from '@/utils/paths';
+import { MacSessionInput } from './connection/MacSessionInput';
 import { useAppStore } from '@/stores/appStore';
 import { isControllerAllowed } from '@/stores/helpers';
 import { useShallow } from 'zustand/react/shallow';
@@ -550,8 +552,10 @@ export function ConnectionPanel() {
         // 有保存窗口但匹配失败，显示下拉框让用户选择
         setShowDeviceDropdown(true);
       }
-    } catch {
+    } catch (err) {
       if (!autoConnect) return;
+      // Preserve the actionable macOS permission error from window discovery.
+      if (controllerType === 'MacOS' && err instanceof Error) throw err;
       throw new Error(t('controller.searchFailed'));
     }
   };
@@ -1940,7 +1944,8 @@ export function ConnectionPanel() {
                   )}
                 </button>
 
-                {isConnected && (
+                {/* A failed macOS connection can still hold the controller until disconnected. */}
+                {(isConnected || (controllerType === 'MacOS' && !!deviceError)) && (
                   <button
                     onClick={handleDisconnect}
                     disabled={isConnecting || isRunning}
@@ -1957,6 +1962,14 @@ export function ConnectionPanel() {
                   </button>
                 )}
               </div>
+            )}
+
+            {controllerType === 'MacOS' && isTauri() && (
+              <MacSessionInput
+                key={isConnected ? instanceId : 'disconnected'}
+                connectedInstance={isConnected ? instanceId : undefined}
+                busy={isRunning || isSearching || isConnecting}
+              />
             )}
 
             {/* 设备错误提示 */}

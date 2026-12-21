@@ -217,7 +217,77 @@ fn check_macos_permission(
 }
 
 #[cfg(target_os = "macos")]
-fn ensure_macos_requirements(require_accessibility: bool) -> Result<(), String> {
+#[tauri::command]
+pub fn maa_macos_session_input(
+    state: State<'_, Arc<MaaState>>,
+    enabled: Option<bool>,
+    instance_id: Option<String>,
+) -> Result<bool, String> {
+    let preference = macos_session_input(&state, enabled)?;
+    if let Some(id) = instance_id {
+        let controller = state
+            .instances
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&id)
+            .and_then(|i| i.controller.clone());
+        let actual = controller
+            .filter(|c| c.connected())
+            .and_then(|c| c.info().ok())
+            .and_then(|info| info["session_input"].as_bool());
+        if actual != Some(*preference) {
+            return Err("MACOS_SESSION_UNCONFIRMED".into());
+        }
+    }
+    Ok(*preference)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_session_input(state: &MaaState, enabled: Option<bool>) -> Result<Arc<bool>, String> {
+    let path = super::utils::get_app_data_dir()?.join("config/macos-session-input.json");
+    let mut current = state
+        .macos_session_input
+        .lock()
+        .map_err(|e| e.to_string())?;
+    session_preference(&mut current, &path, enabled, || {
+        let instances = state.instances.lock().map_err(|e| e.to_string())?;
+        Ok(instances.values().any(|inst| {
+            matches!(inst.controller_config, Some(ControllerConfig::MacOS { .. }))
+                && (inst.controller.is_some() || !inst.agent_children.is_empty())
+        }))
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn session_preference(
+    current: &mut Option<Arc<bool>>,
+    path: &std::path::Path,
+    enabled: Option<bool>,
+    busy: impl FnOnce() -> Result<bool, String>,
+) -> Result<Arc<bool>, String> {
+    if current.is_none() {
+        let saved = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice::<bool>(&bytes).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.to_string()),
+        };
+        *current = Some(Arc::new(saved));
+    }
+    let value = current.as_mut().unwrap();
+    if let Some(next) = enabled.filter(|next| *next != **value) {
+        // A clone spans the gap between starting a connection and publishing
+        // the controller. A live controller must be disconnected before switching.
+        if Arc::strong_count(value) > 1 || busy()? {
+            return Err("MACOS_SESSION_BUSY".into());
+        }
+        super::utils::write_atomic(path, next.to_string()).map_err(|e| e.to_string())?;
+        *value = Arc::new(next);
+    }
+    Ok(Arc::clone(value))
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_macos_requirements(require_input: bool, session_input: bool) -> Result<(), String> {
     ensure_macos_system_version()?;
     ensure_macos_maafw_version()?;
 
@@ -226,7 +296,7 @@ fn ensure_macos_requirements(require_accessibility: bool) -> Result<(), String> 
         (
             MacOSPermission::Accessibility,
             "Accessibility",
-            require_accessibility,
+            require_input && !session_input,
         ),
     ];
     let mut missing = Vec::new();
@@ -262,6 +332,12 @@ fn ensure_macos_requirements(require_accessibility: bool) -> Result<(), String> 
         }
     }
 
+    if session_input && !missing.is_empty() {
+        return Err("MACOS_SESSION_INPUT: 无法读取游戏窗口（ScreenCapture）。请在副账户检查 MaaNikki 的屏幕录制权限，授权后完全退出并重新打开。".into());
+    }
+    if session_input && require_input {
+        return crate::macos_window_controller::ensure_session_post_access();
+    }
     if missing.is_empty() {
         Ok(())
     } else {
@@ -273,25 +349,31 @@ fn create_macos_controller(
     handle: u64,
     screencap_method: u64,
     input_method: u64,
+    session_input: bool,
 ) -> Result<Controller, String> {
     #[cfg(target_os = "macos")]
     {
         let window_id = macos_window_id(handle)?;
-        ensure_macos_requirements(input_method != 0)?;
+        let mode = crate::macos_window_controller::InputMode::resolve(
+            window_id,
+            input_method,
+            session_input,
+        )?;
+        ensure_macos_requirements(input_method != 0, session_input)?;
         let inner = catch_macos_maafw_ffi("MaaMacOSControllerCreate", || {
-            Controller::new_macos(window_id, screencap_method, input_method)
+            Controller::new_macos(window_id, screencap_method, mode.native_method())
         })?
         .map_err(|e| e.to_string())?;
         // Crop the game view out of window screenshots, map coordinates back, translate
         // Windows VK codes and add relative mouse moves (see macos_window_controller.rs).
         let wrapper =
-            crate::macos_window_controller::MacWindowController::new(inner, window_id, input_method);
+            crate::macos_window_controller::MacWindowController::new(inner, window_id, mode);
         Controller::new_custom(wrapper).map_err(|e| e.to_string())
     }
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (handle, screencap_method, input_method);
+        let _ = (handle, screencap_method, input_method, session_input);
         Err("MACOS_UNSUPPORTED_PLATFORM".to_string())
     }
 }
@@ -551,7 +633,7 @@ pub async fn find_win32_windows_impl(
         #[cfg(not(target_os = "windows"))]
         let result_windows = {
             #[cfg(target_os = "macos")]
-            ensure_macos_requirements(false)?;
+            ensure_macos_requirements(false, *macos_session_input(&state, None)?)?;
 
             #[cfg(target_os = "macos")]
             let windows = catch_macos_maafw_ffi("MaaToolkitDesktopWindowFindAll", || {
@@ -921,6 +1003,19 @@ pub async fn connect_controller_impl(
 ) -> Result<i64, String> {
     super::maa_library::ensure_loaded(&state_arc)?;
     tokio::task::spawn_blocking(move || {
+        // Keep the preference borrowed until the controller is visible to the
+        // settings command, including pool hits and automatic reconnects.
+        #[cfg(target_os = "macos")]
+        let mut config = config;
+        #[cfg(target_os = "macos")]
+        let _session_guard = if let ControllerConfig::MacOS { session_input, .. } = &mut config {
+            let mode = macos_session_input(&state_arc, None)?;
+            *session_input = *mode;
+            Some(mode)
+        } else {
+            None
+        };
+
         let pool_key = (instance_id.clone(), config.clone());
         // ControllerPool: 检查该实例是否有可复用的已连接控制器
         let pooled = {
@@ -1025,8 +1120,11 @@ pub async fn connect_controller_impl(
                 handle,
                 screencap_method,
                 input_method,
+                session_input,
                 ..
-            } => create_macos_controller(*handle, *screencap_method, *input_method)?,
+            } => {
+                create_macos_controller(*handle, *screencap_method, *input_method, *session_input)?
+            }
             ControllerConfig::WlRoots {
                 wlr_socket_path,
                 use_win32_vk_code,
@@ -1963,4 +2061,47 @@ pub async fn maa_screenshot_unsubscribe(
         .screenshot_service
         .unsubscribe(&instance_id, &subscriber_id);
     Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn preference_defaults_off_and_is_pinned_while_connecting_or_connected() {
+        let dir = std::env::temp_dir().join(format!("maa-mode-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("mode.json");
+        let mut saved = None;
+        let idle = || Ok(false);
+        let connecting = session_preference(&mut saved, &path, None, idle).unwrap();
+        assert!(!*connecting);
+        assert!(session_preference(&mut saved, &path, Some(true), idle).is_err());
+        drop(connecting);
+        assert!(session_preference(&mut saved, &path, Some(true), || Ok(true)).is_err());
+        assert!(!path.exists());
+        assert!(*session_preference(&mut saved, &path, Some(true), idle).unwrap());
+        saved = None; // next launch
+        assert!(*session_preference(&mut saved, &path, None, idle).unwrap());
+        assert!(!*session_preference(&mut saved, &path, Some(false), idle).unwrap());
+        std::fs::write(&path, "invalid").unwrap();
+        assert!(session_preference(&mut None, &path, None, idle).is_err());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn pool_distinguishes_modes_and_clients_cannot_override_the_preference() {
+        let config: ControllerConfig = serde_json::from_str(
+            r#"{"type":"MacOS","handle":42,"screencap_method":1,"input_method":1,"session_input":true}"#,
+        )
+        .unwrap();
+        let mut session = config.clone();
+        let ControllerConfig::MacOS { session_input, .. } = &mut session else {
+            panic!("expected macOS config")
+        };
+        assert!(!*session_input);
+        *session_input = true;
+        assert_ne!(session, config);
+    }
 }

@@ -1,7 +1,10 @@
 //! macOS window controller wrapper for Infinity Nikki.
 //!
 //! MaaFramework's native macOS controller works for screencap, keys, pointer moves,
-//! clicks and scrolls, but three things don't match what MaaNikki's resources expect:
+//! clicks and scrolls, but several things don't match what MaaNikki's resources expect:
+//!
+//! Session input is opt-in. The inner controller only captures frames in this mode.
+//! All keyboard and pointer events use the caller's login session.
 //!
 //! 1. **Screenshots include more than the game view.**
 //!    - Windowed mode: ScreenCaptureKit captures the whole window, title bar included
@@ -13,7 +16,7 @@
 //!    coordinates back to window coordinates, so ROIs and clicks line up again.
 //! 2. **The first click after switching from another app is swallowed** by the game
 //!    (it only focuses the window). Before a mouse action while another app is
-//!    frontmost, the wrapper clicks the title bar once (windowed mode).
+//!    frontmost, GlobalEvent clicks the title bar once (windowed mode).
 //! 3. **No relative mouse move** (camera turn) on macOS. Implemented here with
 //!    CGEvent mouse-moved events carrying deltas.
 //! 4. **The window can move after connecting.** Right after launch the game window jumps
@@ -32,6 +35,24 @@ use std::time::Duration;
 use maa_framework::common::ControllerFeature;
 use maa_framework::controller::Controller;
 use maa_framework::custom_controller::CustomControllerCallback;
+
+#[cfg(test)]
+mod queue_test;
+mod session;
+
+pub use session::InputMode;
+use session::{Press, Presses, Route};
+
+/// Check the CGEvent posting permission used in session mode at connection time.
+pub fn ensure_session_post_access() -> Result<(), String> {
+    if !mac::can_post() {
+        mac::request_post_access();
+        if !mac::can_post() {
+            return Err("MACOS_SESSION_INPUT: 会话输入不可用（PostEvent）。请检查 MaaNikki 的键鼠控制权限，授权后完全退出并重新打开。".into());
+        }
+    }
+    Ok(())
+}
 
 /// Inner macOS input method bit for GlobalEvent (see MaaMacOSInputMethod).
 const INPUT_GLOBAL_EVENT: u64 = 1;
@@ -84,32 +105,76 @@ impl Geometry {
 pub struct MacWindowController {
     inner: Controller,
     window_id: u32,
-    input_method: u64,
+    mode: InputMode,
+    presses: Mutex<Presses>,
     geometry: Mutex<Option<Geometry>>,
     /// Mouse button held by touch_down, so touch_move posts drag events.
     held: Mutex<Option<i32>>,
 }
 
 impl MacWindowController {
-    pub fn new(inner: Controller, window_id: u32, input_method: u64) -> Self {
+    pub fn new(inner: Controller, window_id: u32, mode: InputMode) -> Self {
         Self {
             inner,
             window_id,
-            input_method,
+            mode,
+            presses: Mutex::default(),
             geometry: Mutex::new(None),
             held: Mutex::new(None),
         }
     }
 
+    fn route(&self) -> Route {
+        Route {
+            mode: self.mode,
+            flags: self
+                .presses
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .flags(),
+        }
+    }
+
+    fn post_press(&self, key: Press, down: bool, flags: u64) -> bool {
+        let route = Route {
+            mode: self.mode,
+            flags,
+        };
+        match key {
+            Press::Key(code) => mac::post_key(route, code, down),
+            Press::Button(button) => mac::post_mouse_button(route, button, down),
+        }
+    }
+
+    fn session_press(&self, key: Press, down: bool) -> bool {
+        self.presses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(key, down, |flags| self.post_press(key, down, flags))
+    }
+
+    fn release_session(&self) -> bool {
+        self.set_held(None);
+        self.presses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release_all(|key, flags| self.post_press(key, false, flags))
+    }
+
     /// Screen point (global display coordinates) of a game-view point, from the window's
     /// current bounds. None in background input mode or before the first screenshot.
     fn screen_point(&self, x: i32, y: i32) -> Option<(f64, f64)> {
-        if self.input_method & INPUT_GLOBAL_EVENT == 0 {
+        if matches!(self.mode, InputMode::Native(m) if m & INPUT_GLOBAL_EVENT == 0) {
             return None;
         }
         let g = self.geometry()?;
         let (bx, by, bw, bh) = mac::window_bounds(self.window_id)?;
         if g.inner_w == 0 || g.inner_h == 0 || bw <= 0.0 || bh <= 0.0 {
+            return None;
+        }
+        if self.mode.is_session()
+            && (x < 0 || y < 0 || x as usize >= g.crop_w || y as usize >= g.crop_h)
+        {
             return None;
         }
         let (ix, iy) = g.to_inner(x, y);
@@ -151,14 +216,16 @@ impl MacWindowController {
     /// The first click after another app was frontmost only focuses the game window.
     /// Click the title bar once so the real click reaches the game (windowed mode).
     fn wake_if_needed(&self) {
-        if self.input_method & INPUT_GLOBAL_EVENT == 0 {
-            return; // background (PostToPid) input: never steal focus
+        if self.mode.native_method() & INPUT_GLOBAL_EVENT == 0 {
+            return; // Neither PostToPid nor session input should wake with a click.
         }
         let Some(g) = self.geometry() else { return };
         if g.title_bar < 8 {
             return; // full-screen window: no title bar to click safely
         }
-        let Some(pid) = mac::window_owner_pid(self.window_id) else { return };
+        let Some(pid) = mac::window_owner_pid(self.window_id) else {
+            return;
+        };
         if mac::frontmost_pid() == Some(pid) {
             return;
         }
@@ -171,17 +238,17 @@ impl MacWindowController {
             let prev = mac::cursor_location();
             let sx = bx + (g.inner_w / 2) as f64 * bw / g.inner_w as f64;
             let sy = by + (g.title_bar / 2) as f64 * bh / g.inner_h as f64;
-            let clicked = if mac::post_mouse_move(sx, sy, None) {
+            let clicked = if mac::post_mouse_move(self.route(), sx, sy, None) {
                 sleep(Duration::from_millis(16));
-                let down = mac::post_mouse_button(0, true);
+                let down = mac::post_mouse_button(self.route(), 0, true);
                 sleep(Duration::from_millis(60));
-                let up = mac::post_mouse_button(0, false);
+                let up = mac::post_mouse_button(self.route(), 0, false);
                 down && up
             } else {
                 false
             };
             if let Some((px, py)) = prev {
-                mac::post_mouse_move(px, py, None);
+                mac::post_mouse_move(self.route(), px, py, None);
             }
             clicked
         } else {
@@ -198,13 +265,29 @@ impl MacWindowController {
     }
 }
 
+impl Drop for MacWindowController {
+    fn drop(&mut self) {
+        if self.mode.is_session() {
+            self.release_session();
+        }
+    }
+}
+
 impl CustomControllerCallback for MacWindowController {
     fn connect(&self) -> bool {
         // Work on the window's own resolution; the outer controller rescales the cropped view.
         if let Err(e) = self.inner.set_screenshot_use_raw_size(true) {
             log::warn!("[macos-ctrl] set_screenshot_use_raw_size failed: {e}");
         }
-        self.wait_ok(self.inner.post_connection()) && self.inner.connected()
+        if !self.wait_ok(self.inner.post_connection()) || !self.inner.connected() {
+            return false;
+        }
+        if let InputMode::Session { window_id, pid } = self.mode {
+            log::info!(
+                "[macos-ctrl] session input enabled, window={window_id}, pid={pid}, native input disabled"
+            );
+        }
+        true
     }
 
     fn connected(&self) -> bool {
@@ -242,7 +325,9 @@ impl CustomControllerCallback for MacWindowController {
         }
         *self.geometry.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
 
-        Some(encode_bmp(raw, w, c, g.crop_x, g.crop_y, g.crop_w, g.crop_h))
+        Some(encode_bmp(
+            raw, w, c, g.crop_x, g.crop_y, g.crop_w, g.crop_h,
+        ))
     }
 
     fn click(&self, x: i32, y: i32) -> bool {
@@ -261,7 +346,10 @@ impl CustomControllerCallback for MacWindowController {
             let t = i as f64 / steps as f64;
             let x = x1 + ((x2 - x1) as f64 * t).round() as i32;
             let y = y1 + ((y2 - y1) as f64 * t).round() as i32;
-            self.touch_move(0, x, y, 1);
+            if !self.touch_move(0, x, y, 1) && self.mode.is_session() {
+                self.touch_up(0);
+                return false;
+            }
             sleep(Duration::from_millis(16));
         }
         self.touch_up(0)
@@ -270,11 +358,16 @@ impl CustomControllerCallback for MacWindowController {
     /// Mouse buttons are posted here, not by the inner controller: its events carry
     /// click state 0 and a null event source, which the game's list tabs (e.g. the shop's
     /// 甄选礼包) ignore, and its touch_up warps the cursor back afterwards. The inner
-    /// controller still positions the pointer (its window-offset mapping is correct).
+    /// controller can position the pointer when native input has no live geometry.
     fn touch_down(&self, contact: i32, x: i32, y: i32, _pressure: i32) -> bool {
+        if self.mode.is_session() && (self.held().is_some() || !(0..=2).contains(&contact)) {
+            return false;
+        }
         self.wake_if_needed();
-        let moved = match self.screen_point(x, y) {
-            Some((sx, sy)) => mac::post_mouse_move(sx, sy, None),
+        let target = self.screen_point(x, y);
+        let moved = match target {
+            Some((sx, sy)) => mac::post_mouse_move(self.route(), sx, sy, None),
+            None if self.mode.is_session() => false,
             None => {
                 let (ix, iy) = self.map(x, y);
                 self.wait_ok(self.inner.post_touch_move(contact, ix, iy, 0))
@@ -284,7 +377,19 @@ impl CustomControllerCallback for MacWindowController {
             return false;
         }
         sleep(Duration::from_millis(16));
-        let pressed = mac::post_mouse_button(contact, true);
+        let pressed = if self.mode.is_session() {
+            // CGEventPost has no delivery receipt. Never click at a stale pointer.
+            if !target
+                .zip(mac::cursor_location())
+                .is_some_and(|((x, y), (px, py))| (x - px).abs() <= 2.0 && (y - py).abs() <= 2.0)
+            {
+                log::warn!("[macos-ctrl] session cursor did not reach click target");
+                return false;
+            }
+            self.session_press(Press::Button(contact), true)
+        } else {
+            mac::post_mouse_button(self.route(), contact, true)
+        };
         if pressed {
             self.set_held(Some(contact));
         }
@@ -293,7 +398,8 @@ impl CustomControllerCallback for MacWindowController {
 
     fn touch_move(&self, contact: i32, x: i32, y: i32, pressure: i32) -> bool {
         match self.screen_point(x, y) {
-            Some((sx, sy)) => mac::post_mouse_move(sx, sy, self.held()),
+            Some((sx, sy)) => mac::post_mouse_move(self.route(), sx, sy, self.held()),
+            None if self.mode.is_session() => false,
             None => {
                 let (ix, iy) = self.map(x, y);
                 self.wait_ok(self.inner.post_touch_move(contact, ix, iy, pressure))
@@ -302,8 +408,18 @@ impl CustomControllerCallback for MacWindowController {
     }
 
     fn touch_up(&self, contact: i32) -> bool {
+        if self.mode.is_session() {
+            if self.held() != Some(contact) {
+                return self.held().is_none();
+            }
+            if !self.session_press(Press::Button(contact), false) {
+                return false;
+            }
+            self.set_held(None);
+            return true;
+        }
         self.set_held(None);
-        mac::post_mouse_button(contact, false)
+        mac::post_mouse_button(self.route(), contact, false)
     }
 
     fn click_key(&self, keycode: i32) -> bool {
@@ -314,10 +430,18 @@ impl CustomControllerCallback for MacWindowController {
     }
 
     fn input_text(&self, text: &str) -> bool {
+        if self.mode.is_session() {
+            // Keep physical keys and modifiers out of the synthetic text sequence.
+            let presses = self.presses.lock().unwrap_or_else(|e| e.into_inner());
+            return presses.is_empty() && mac::post_session_text(self.mode, text);
+        }
         self.wait_ok(self.inner.post_input_text(text))
     }
 
     fn key_down(&self, keycode: i32) -> bool {
+        if self.mode.is_session() {
+            return Press::from_vk(keycode).is_some_and(|key| self.session_press(key, true));
+        }
         match vk_to_mac(keycode) {
             Some(k) => self.wait_ok(self.inner.post_key_down(k)),
             None => {
@@ -328,6 +452,9 @@ impl CustomControllerCallback for MacWindowController {
     }
 
     fn key_up(&self, keycode: i32) -> bool {
+        if self.mode.is_session() {
+            return Press::from_vk(keycode).is_some_and(|key| self.session_press(key, false));
+        }
         match vk_to_mac(keycode) {
             Some(k) => self.wait_ok(self.inner.post_key_up(k)),
             None => false,
@@ -343,14 +470,17 @@ impl CustomControllerCallback for MacWindowController {
         self.wake_if_needed();
         // Let the game register the hover from the preceding pointer move first.
         sleep(Duration::from_millis(100));
-        mac::post_scroll_wheel(dx, dy)
+        mac::post_scroll_wheel(self.route(), dx, dy)
     }
 
     fn relative_move(&self, dx: i32, dy: i32) -> bool {
-        mac::post_relative_mouse_move(dx, dy)
+        mac::post_relative_mouse_move(self.route(), dx, dy)
     }
 
     fn inactive(&self) -> bool {
+        if self.mode.is_session() {
+            return self.release_session();
+        }
         self.wait_ok(self.inner.post_inactive())
     }
 
@@ -358,8 +488,9 @@ impl CustomControllerCallback for MacWindowController {
     /// so the agent recognizes this wrapper by `"controller": "nikki-macos"`.
     fn get_info(&self) -> String {
         format!(
-            "{{\"controller\":\"nikki-macos\",\"window_id\":{},\"geometry\":\"{:?}\"}}",
+            "{{\"controller\":\"nikki-macos\",\"window_id\":{},\"session_input\":{},\"geometry\":\"{:?}\"}}",
             self.window_id,
+            self.mode.is_session(),
             self.geometry()
         )
     }
@@ -555,6 +686,14 @@ mod mac {
         fn CGEventGetLocation(event: Ref) -> CGPoint;
         fn CGEventCreateMouseEvent(source: Ref, kind: u32, at: CGPoint, button: u32) -> Ref;
         fn CGEventSetIntegerValueField(event: Ref, field: u32, value: i64);
+        fn CGEventCreateKeyboardEvent(source: Ref, code: u16, down: bool) -> Ref;
+        fn CGEventKeyboardSetUnicodeString(event: Ref, length: usize, text: *const u16);
+        fn CGEventSetFlags(event: Ref, flags: u64);
+        fn CGPreflightPostEventAccess() -> bool;
+        fn CGRequestPostEventAccess() -> bool;
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+        #[cfg(not(test))]
         fn CGEventPost(tap: u32, event: Ref);
         fn CGEventSetLocation(event: Ref, at: CGPoint);
         fn CGEventSourceCreate(state: i32) -> Ref;
@@ -593,15 +732,148 @@ mod mac {
         fn objc_autoreleasePoolPop(pool: *mut c_void);
     }
 
-    const K_CG_HID_EVENT_TAP: u32 = 0;
     const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
     const K_CG_MOUSE_EVENT_DELTA_X: u32 = 4;
     const K_CG_MOUSE_EVENT_DELTA_Y: u32 = 5;
     const K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW: u32 = 1 << 3;
     const K_CF_NUMBER_SINT32_TYPE: isize = 3;
 
+    pub fn can_post() -> bool {
+        unsafe { CGPreflightPostEventAccess() }
+    }
+
+    pub fn request_post_access() {
+        unsafe {
+            CGRequestPostEventAccess();
+        }
+    }
+
+    /// Use AppKit hit testing: transparent system windows can cover the entire display.
+    pub fn window_at(x: f64, y: f64) -> Option<u32> {
+        unsafe {
+            let cls = objc_getClass(c"NSWindow".as_ptr());
+            if cls.is_null() {
+                return None;
+            }
+            let pool = objc_autoreleasePoolPush();
+            let send: unsafe extern "C" fn(*mut c_void, *mut c_void, CGPoint, isize) -> isize =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let point = CGPoint {
+                x,
+                y: CGDisplayBounds(CGMainDisplayID()).h - y,
+            };
+            let number = send(
+                cls,
+                sel_registerName(c"windowNumberAtPoint:belowWindowWithWindowNumber:".as_ptr()),
+                point,
+                0,
+            );
+            objc_autoreleasePoolPop(pool);
+            u32::try_from(number).ok().filter(|&n| n != 0)
+        }
+    }
+
+    /// Takes ownership of the event. Never retry with a different tap.
+    unsafe fn dispatch(route: Route, event: Ref, point: Option<CGPoint>, release: bool) -> bool {
+        let point = point.map(|p| (p.x, p.y));
+        let allowed = release || route.mode.accepts(point);
+        #[cfg(test)]
+        let allowed = allowed || queue_test::is_fixture(route.mode);
+        if allowed {
+            if route.mode.is_session() {
+                CGEventSetFlags(event, route.flags);
+            }
+            #[cfg(not(test))]
+            CGEventPost(route.tap(), event);
+            #[cfg(test)]
+            queue_test::record(route.tap(), event, point);
+        } else {
+            log::warn!("[macos-ctrl] session input blocked: check session, permission, game focus and window hit");
+        }
+        CFRelease(event);
+        allowed
+    }
+
+    pub fn post_key(route: Route, code: i32, down: bool) -> bool {
+        unsafe {
+            let source = CGEventSourceCreate(route.source());
+            if source.is_null() {
+                return false;
+            }
+            let event = CGEventCreateKeyboardEvent(source, code as u16, down);
+            CFRelease(source);
+            !event.is_null() && dispatch(route, event, None, !down)
+        }
+    }
+
+    /// The native GlobalEvent text path posts to HID. Keep text on the same
+    /// guarded session route as ordinary keys, without using the clipboard.
+    pub fn post_session_text(mode: InputMode, text: &str) -> bool {
+        use unicode_segmentation::UnicodeSegmentation;
+
+        // Validate the full input before typing a prefix. Navigation and
+        // submission (e.g. Enter in party chat) are separate controller actions.
+        if !mode.is_session()
+            || text.is_empty()
+            || text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return false;
+        }
+
+        let route = Route { mode, flags: 0 };
+        let mut units = Vec::new();
+        // Recheck focus between keystrokes without splitting surrogate pairs,
+        // combining marks or joined emoji.
+        for grapheme in text.graphemes(true) {
+            units.clear();
+            units.extend(grapheme.encode_utf16());
+            if !post_text_key(route, &units) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn post_text_key(route: Route, units: &[u16]) -> bool {
+        unsafe {
+            let source = CGEventSourceCreate(route.source());
+            if source.is_null() {
+                return false;
+            }
+            // Allocate both events before pressing the key so a failed
+            // allocation cannot leave the synthetic key held.
+            let down = CGEventCreateKeyboardEvent(source, 0, true);
+            let up = CGEventCreateKeyboardEvent(source, 0, false);
+            CFRelease(source);
+            if down.is_null() || up.is_null() {
+                if !down.is_null() {
+                    CFRelease(down);
+                }
+                if !up.is_null() {
+                    CFRelease(up);
+                }
+                return false;
+            }
+            CGEventKeyboardSetUnicodeString(down, units.len(), units.as_ptr());
+            if !dispatch(route, down, None, false) {
+                CFRelease(up);
+                return false;
+            }
+            // Releases can outlive focus. Never attach the text to a key-up.
+            CGEventKeyboardSetUnicodeString(up, 0, units.as_ptr());
+            sleep(Duration::from_millis(10));
+            dispatch(route, up, None, true)
+        }
+    }
+
     /// Current global pointer position (points, top-left origin).
     pub fn cursor_location() -> Option<(f64, f64)> {
+        #[cfg(test)]
+        if let Some(point) = queue_test::cursor() {
+            return Some(point);
+        }
         unsafe {
             let probe = CGEventCreate(std::ptr::null());
             if probe.is_null() {
@@ -614,8 +886,7 @@ mod mac {
     }
 
     /// Camera turn: a mouse-moved event at the current position carrying deltas.
-    /// The game must be frontmost (events go to the HID stream).
-    pub fn post_relative_mouse_move(dx: i32, dy: i32) -> bool {
+    pub fn post_relative_mouse_move(route: Route, dx: i32, dy: i32) -> bool {
         unsafe {
             let probe = CGEventCreate(std::ptr::null());
             if probe.is_null() {
@@ -623,30 +894,40 @@ mod mac {
             }
             let at = CGEventGetLocation(probe);
             CFRelease(probe);
-            let event = CGEventCreateMouseEvent(std::ptr::null(), K_CG_EVENT_MOUSE_MOVED, at, 0);
+            let source = if route.mode.is_session() {
+                let source = CGEventSourceCreate(route.source());
+                if source.is_null() {
+                    return false;
+                }
+                source
+            } else {
+                std::ptr::null()
+            };
+            let event = CGEventCreateMouseEvent(source, K_CG_EVENT_MOUSE_MOVED, at, 0);
+            if !source.is_null() {
+                CFRelease(source);
+            }
             if event.is_null() {
                 return false;
             }
             CGEventSetIntegerValueField(event, K_CG_MOUSE_EVENT_DELTA_X, dx as i64);
             CGEventSetIntegerValueField(event, K_CG_MOUSE_EVENT_DELTA_Y, dy as i64);
-            CGEventPost(K_CG_HID_EVENT_TAP, event);
-            CFRelease(event);
-            true
+            dispatch(route, event, Some(at), false)
         }
     }
 
     const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
-    const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM: i32 = 1;
     const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
 
     /// Press or release a mouse button at the current pointer position, shaped like a
-    /// hardware click (HID event source, click state 1). Contact: 0 left, 1 right, 2 middle.
-    pub fn post_mouse_button(contact: i32, down: bool) -> bool {
+    /// hardware click (click state 1). Contact: 0 left, 1 right, 2 middle, 3/4 side.
+    pub fn post_mouse_button(route: Route, contact: i32, down: bool) -> bool {
         // (down event, up event, CGMouseButton)
         let (down_kind, up_kind, button) = match contact {
             0 => (1, 2, 0),
             1 => (3, 4, 1),
             2 => (25, 26, 2),
+            3 | 4 if route.mode.is_session() => (25, 26, contact as u32),
             _ => return false,
         };
         unsafe {
@@ -656,8 +937,12 @@ mod mac {
             }
             let at = CGEventGetLocation(probe);
             CFRelease(probe);
-            let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM);
-            let event = CGEventCreateMouseEvent(source, if down { down_kind } else { up_kind }, at, button);
+            let source = CGEventSourceCreate(route.source());
+            if source.is_null() && route.mode.is_session() {
+                return false;
+            }
+            let event =
+                CGEventCreateMouseEvent(source, if down { down_kind } else { up_kind }, at, button);
             if !source.is_null() {
                 CFRelease(source);
             }
@@ -665,9 +950,7 @@ mod mac {
                 return false;
             }
             CGEventSetIntegerValueField(event, K_CG_MOUSE_EVENT_CLICK_STATE, 1);
-            CGEventPost(K_CG_HID_EVENT_TAP, event);
-            CFRelease(event);
-            true
+            dispatch(route, event, Some(at), !down)
         }
     }
 
@@ -685,7 +968,7 @@ mod mac {
     /// nothing moves, sometimes only the rendering moves while hit-testing keeps the old
     /// offset, so a following click lands on a different tab. Phased events behave like
     /// the real trackpad.
-    pub fn post_scroll_wheel(dx: i32, dy: i32) -> bool {
+    pub fn post_scroll_wheel(route: Route, dx: i32, dy: i32) -> bool {
         let largest = dx.abs().max(dy.abs());
         if largest == 0 {
             return true;
@@ -698,7 +981,10 @@ mod mac {
             }
             let at = CGEventGetLocation(probe);
             CFRelease(probe);
-            let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM);
+            let source = CGEventSourceCreate(route.source());
+            if source.is_null() && route.mode.is_session() {
+                return false;
+            }
             let mut sent = (0, 0);
             let mut ok = true;
             for i in 0..=steps {
@@ -727,8 +1013,10 @@ mod mac {
                 CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS, 1);
                 CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE, phase);
                 CGEventSetLocation(event, at);
-                CGEventPost(K_CG_HID_EVENT_TAP, event);
-                CFRelease(event);
+                if !dispatch(route, event, Some(at), false) {
+                    ok = false;
+                    break;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
             if !source.is_null() {
@@ -740,8 +1028,13 @@ mod mac {
 
     /// Current window frame in global display coordinates (points, top-left origin).
     pub fn window_bounds(window_id: u32) -> Option<(f64, f64, f64, f64)> {
+        #[cfg(test)]
+        if window_id == queue_test::WINDOW {
+            return Some((10.0, 20.0, 1280.0, 752.0));
+        }
         unsafe {
-            let list = CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, window_id);
+            let list =
+                CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_INCLUDING_WINDOW, window_id);
             if list.is_null() {
                 return None;
             }
@@ -760,7 +1053,7 @@ mod mac {
     }
 
     /// Move the pointer to a global point; a drag event while a button is held.
-    pub fn post_mouse_move(x: f64, y: f64, held: Option<i32>) -> bool {
+    pub fn post_mouse_move(route: Route, x: f64, y: f64, held: Option<i32>) -> bool {
         let kind = match held {
             None => K_CG_EVENT_MOUSE_MOVED,
             Some(0) => 6,  // kCGEventLeftMouseDragged
@@ -769,7 +1062,10 @@ mod mac {
         };
         let button = held.map(|c| c.clamp(0, 2) as u32).unwrap_or(0);
         unsafe {
-            let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM);
+            let source = CGEventSourceCreate(route.source());
+            if source.is_null() && route.mode.is_session() {
+                return false;
+            }
             let event = CGEventCreateMouseEvent(source, kind, CGPoint { x, y }, button);
             if !source.is_null() {
                 CFRelease(source);
@@ -777,9 +1073,7 @@ mod mac {
             if event.is_null() {
                 return false;
             }
-            CGEventPost(K_CG_HID_EVENT_TAP, event);
-            CFRelease(event);
-            true
+            dispatch(route, event, Some(CGPoint { x, y }), false)
         }
     }
 

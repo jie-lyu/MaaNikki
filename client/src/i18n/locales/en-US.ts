@@ -435,6 +435,13 @@ export default {
     uinputHeight: 'Height (px)',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS Window',
+    sessionInput: 'Session input (experimental)',
+    sessionInputHint: 'For a second user in Screen Sharing. Keep the game in front.',
+    sessionInputActive: 'Session input is active. Keep the game in front. Disconnect the game to switch.',
+    sessionInputDefault: 'Default input is active. Disconnect the game to switch.',
+    sessionInputBusy: 'Stop tasks and disconnect all macOS game windows first.',
+    sessionInputUnknown: 'Input mode unconfirmed. Reconnect or restart MaaNikki before running tasks.',
+    sessionInputSaveFailed: 'Could not save the input setting. Try again.',
     macosPermissionsRequired:
       'Screen Recording and Accessibility permissions are required. Grant them in macOS System Settings under Privacy & Security, then try again.',
     macosUnsupportedPlatform: 'The native macOS window controller is only available on macOS.',

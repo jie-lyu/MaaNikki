@@ -430,6 +430,13 @@ export default {
     uinputHeight: '高さ (px)',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS ウィンドウ',
+    sessionInput: 'セッション入力（試験機能）',
+    sessionInputHint: '画面共有で別のユーザとして使用する場合に有効にします。ゲームは最前面にしてください。',
+    sessionInputActive: 'セッション入力が有効です。ゲームを最前面に保ってください。切り替えるにはゲームとの接続を解除してください。',
+    sessionInputDefault: '標準入力を使用中です。切り替えるにはゲームとの接続を解除してください。',
+    sessionInputBusy: 'タスクを停止し、すべての macOS ゲームウインドウとの接続を解除してください。',
+    sessionInputUnknown: '入力方式を確認できません。タスクを実行する前に再接続するか、MaaNikki を再起動してください。',
+    sessionInputSaveFailed: '入力設定を保存できませんでした。もう一度お試しください。',
     macosPermissionsRequired:
       '画面収録とアクセシビリティの権限が必要です。macOSの「システム設定」>「プライバシーとセキュリティ」で許可してから、もう一度お試しください。',
     macosUnsupportedPlatform:

@@ -420,6 +420,13 @@ export default {
     uinputHeight: '高 (px)',
     playcover: 'PlayCover (macOS)',
     macos: 'macOS 視窗',
+    sessionInput: '工作階段輸入（實驗性）',
+    sessionInputHint: '僅適用於螢幕共享中的其他帳號。遊戲須保持在前景。',
+    sessionInputActive: '工作階段輸入已生效。請讓遊戲保持在前景，斷開遊戲連線後可切換。',
+    sessionInputDefault: '目前使用預設輸入。切換前請先中斷遊戲連線。',
+    sessionInputBusy: '請先停止任務並中斷所有 macOS 遊戲連線。',
+    sessionInputUnknown: '無法確認輸入方式，請先不要執行任務。請重新連線或重新啟動 MaaNikki。',
+    sessionInputSaveFailed: '無法儲存輸入設定，請重試。',
     macosPermissionsRequired:
       '需要授予螢幕錄製和輔助使用權限。請在 macOS「系統設定」的「隱私權與安全性」中授權後重試。',
     macosUnsupportedPlatform: 'macOS 原生視窗控制器僅可在 macOS 上使用。',

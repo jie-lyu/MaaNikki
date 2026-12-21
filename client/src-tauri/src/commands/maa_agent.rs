@@ -395,6 +395,7 @@ async fn start_single_agent(
     tcp_compat_mode: bool,
     resource: Resource,
     controller: Controller,
+    #[cfg(target_os = "macos")] session_input: bool,
     tasker: Tasker,
     pi_envs: Arc<HashMap<String, String>>,
 ) -> Result<(AgentClient, std::process::Child), String> {
@@ -472,6 +473,10 @@ async fn start_single_agent(
         if let Some(overlay_dir) = super::data_update::active_slot_dir() {
             cmd.env("PI_MAANIKKI_DATA_OVERLAY", overlay_dir);
         }
+
+        // Bind the child to the actual controller, never to a shell setting.
+        #[cfg(target_os = "macos")]
+        cmd.env("MAANIKKI_MACOS_SESSION_INPUT", if session_input { "1" } else { "0" });
 
         // macOS keeps writable user data (config, logs, debug, cache) under
         // ~/Library/Application Support/MXU instead of inside the app bundle.
@@ -711,6 +716,8 @@ pub async fn start_tasks_impl(
         }
     }
 
+    #[cfg(target_os = "macos")]
+    let session_input;
     let (resource, controller, tasker, start_generation, stale_clients, stale_children) = {
         debug!("[start_tasks] Acquiring instances lock...");
         let mut instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
@@ -739,6 +746,16 @@ pub async fn start_tasks_impl(
             .as_ref()
             .ok_or("Controller not connected")?
             .clone();
+        #[cfg(target_os = "macos")]
+        {
+            session_input = matches!(
+                instance.controller_config,
+                Some(super::types::ControllerConfig::MacOS {
+                    session_input: true,
+                    ..
+                })
+            );
+        }
         debug!("[start_tasks] Controller acquired");
 
         instance.stop_in_progress = false;
@@ -901,6 +918,8 @@ pub async fn start_tasks_impl(
                     tcp_compat_mode,
                     res_clone,
                     ctrl_clone,
+                    #[cfg(target_os = "macos")]
+                    session_input,
                     tasker_clone,
                     pi_envs_clone,
                 )

@@ -14,6 +14,8 @@ from game_keys import Binding, GameKeys, MACRO_KEYS
 
 
 MAX_CAMERA_PIXELS = 8192
+# VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2
+_SCENE_BUTTON_VK = (1, 2, 4, 5, 6)
 _WM_NULL = 0x0000
 _WM_ACTIVATE = 0x0006
 _WA_ACTIVE = 1
@@ -165,6 +167,7 @@ class ForegroundInput:
     capture_requires_foreground = False
     # Set to a MacGameWindow on macOS; a class default keeps partly built inputs on the Windows path.
     mac = None
+    mac_session_input = False
 
     def __init__(self, controller, stopped, ready=lambda: True, bindings=None):
         self.controller = controller
@@ -195,7 +198,10 @@ class ForegroundInput:
         if (not isinstance(info, dict) or info.get("controller") != "nikki-macos"
                 or type(window_id) is not int or window_id <= 0):
             raise NavigationError("当前连接没有有效的 macOS 游戏窗口，导航已停止。")
-        from macos_window import MacGameWindow
+        from macos_window import MacGameWindow, session_input
+        self.mac_session_input = session_input()
+        if info.get("session_input", False) is not self.mac_session_input:
+            raise NavigationError("客户端和导航的 macOS 会话输入设置不一致，已停止输入。")
         try:
             self.mac = MacGameWindow(window_id)
         except LookupError as error:
@@ -476,7 +482,9 @@ class ForegroundInput:
         if button not in self.buttons:
             return
         try:
-            if self.foreground():
+            if self.mac_session_input:
+                self.force_mouse_up(button)
+            elif self.foreground():
                 try:
                     released = self.controller.post_touch_up(button).wait().succeeded
                 except (OSError, RuntimeError, ValueError):
@@ -516,6 +524,9 @@ class ForegroundInput:
         self.user32.keybd_event(key, 0, 0x0002 | (0x0001 if extended else 0), 0)
 
     def force_mouse_up(self, button):
+        if self.mac_session_input:
+            self.force_key_up(_SCENE_BUTTON_VK[button])
+            return
         if self.mac is not None:
             from macos_window import mouse_button
             mouse_button(button, down=False)
@@ -583,6 +594,10 @@ class ForegroundInput:
         self.buttons.add(button)
         # Maa Seize touch_down relocates the cursor before pressing. Scene
         # buttons must only press, otherwise that warp can turn the camera.
+        if self.mac_session_input:
+            if not self.controller.post_key_down(_SCENE_BUTTON_VK[button]).wait().succeeded:
+                raise NavigationError("会话鼠标动作输入失败。")
+            return
         if self.mac is not None:
             from macos_window import mouse_button
             if not mouse_button(button, down=True):
@@ -596,7 +611,9 @@ class ForegroundInput:
         if button not in self.buttons:
             raise NavigationError("鼠标按键尚未按下。")
         self.check()
-        if self.mac is not None:
+        if self.mac_session_input:
+            released = self.controller.post_key_up(_SCENE_BUTTON_VK[button]).wait().succeeded
+        elif self.mac is not None:
             from macos_window import mouse_button
             released = mouse_button(button, down=False)
         else:
