@@ -736,6 +736,10 @@ pub fn maa_create_instance(state: State<Arc<MaaState>>, instance_id: String) -> 
 /// 销毁实例的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
 pub fn destroy_instance_impl(state: &Arc<MaaState>, instance_id: &str) -> Result<(), String> {
     info!("destroy_instance_impl called, instance_id: {}", instance_id);
+    // Android emulator (macOS only): refused while the run slot is busy for this instance (finishing included); the
+    // slot lock is held until the instance is gone.
+    #[cfg(target_os = "macos")]
+    let _android = super::android_run::hold(state, instance_id, super::android_run::Op::DestroyInstance)?;
 
     let cleanup_key = {
         let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
@@ -919,8 +923,15 @@ pub async fn connect_controller_impl(
     config: ControllerConfig,
     on_event: Arc<dyn Fn(&str, &str) + Send + Sync + 'static>,
 ) -> Result<i64, String> {
+    // Android emulator (macOS only): refused while the run slot is busy for this instance (reconnect, controller
+    // change); an Adb controller's input and screencap are pinned to Maatouch and RawWithGzip; the connection stays
+    // counted (an Android start is refused meanwhile) until the worker below has published the controller.
+    #[cfg(target_os = "macos")]
+    let (config, android_connect) = super::android_run::enter_connect(&state_arc, &instance_id, config)?;
     super::maa_library::ensure_loaded(&state_arc)?;
     tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let _android_connect = android_connect;
         let pool_key = (instance_id.clone(), config.clone());
         // ControllerPool: 检查该实例是否有可复用的已连接控制器
         let pooled = {
@@ -1259,6 +1270,9 @@ pub fn load_resource_impl(
         instance_id, paths
     );
 
+    // Android emulator (macOS only): refused while the run slot is busy for this instance; held until dispatched.
+    #[cfg(target_os = "macos")]
+    let _android = super::android_run::hold(state, instance_id, super::android_run::Op::LoadResource)?;
     super::maa_library::ensure_loaded(state)?;
 
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
@@ -1370,6 +1384,9 @@ pub fn maa_destroy_resource(
     state: State<Arc<MaaState>>,
     instance_id: String,
 ) -> Result<(), String> {
+    // Android emulator (macOS only): refused while the run slot is busy for this instance; held until done.
+    #[cfg(target_os = "macos")]
+    let _android = super::android_run::hold(&state, &instance_id, super::android_run::Op::DestroyResource)?;
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances
         .get_mut(&instance_id)
@@ -1398,6 +1415,9 @@ pub fn run_task_impl(
 ) -> Result<i64, String> {
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
+    // Android emulator (macOS only): no task is appended to an Adb instance (Tauri maa_run_task, HTTP /tasks/run).
+    #[cfg(target_os = "macos")]
+    super::android_run::refuse_on(instance, super::android_run::AdbOp::AppendTask)?;
     instance.start_generation = instance.start_generation.wrapping_add(1);
 
     let resource = instance.resource.as_ref().ok_or("Resource not loaded")?;
@@ -1518,6 +1538,11 @@ pub fn maa_get_task_status(
     instance_id: String,
     task_id: i64,
 ) -> Result<TaskStatus, String> {
+    // Android emulator (macOS only): the run slot answers for its own run (its Tasker is not on the instance).
+    #[cfg(target_os = "macos")]
+    if let Some(status) = super::android_run::task_status(&state, &instance_id, task_id) {
+        return Ok(status);
+    }
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
     let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
@@ -1722,6 +1747,9 @@ pub fn disconnect_controller_impl(
     state: &Arc<MaaState>,
     instance_id: &str,
 ) -> Result<(), String> {
+    // Android emulator (macOS only): refused while the run slot is busy for this instance; held until released.
+    #[cfg(target_os = "macos")]
+    let _android = super::android_run::hold(state, instance_id, super::android_run::Op::Disconnect)?;
     try_release_controller_handles(app, state, instance_id, false, None).map(|_| ())
 }
 
@@ -1737,6 +1765,11 @@ pub fn maa_disconnect_controller(
 /// 停止任务
 /// 停止任务的内部实现（可从 Tauri 命令和 HTTP 处理器共享调用）
 pub fn stop_task_impl(state: &MaaState, instance_id: &str) -> Result<(), String> {
+    // Android emulator (macOS only): a run in the slot for this instance is stopped and finished by the slot.
+    #[cfg(target_os = "macos")]
+    if let Some(result) = super::android_run::stop_if_busy(state, instance_id) {
+        return result;
+    }
     let mut instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get_mut(instance_id).ok_or("Instance not found")?;
     instance.start_generation = instance.start_generation.wrapping_add(1);
@@ -1822,6 +1855,9 @@ pub fn override_pipeline_impl(
 ) -> Result<bool, String> {
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
+    // Android emulator (macOS only): no live option change on an Adb instance.
+    #[cfg(target_os = "macos")]
+    super::android_run::refuse_on(instance, super::android_run::AdbOp::ChangeOptions)?;
     let tasker = instance.tasker.as_ref().ok_or("Tasker not created")?;
 
     tasker
@@ -1843,6 +1879,11 @@ pub fn maa_override_pipeline(
 /// 检查是否正在运行
 #[tauri::command]
 pub fn maa_is_running(state: State<Arc<MaaState>>, instance_id: String) -> Result<bool, String> {
+    // Android emulator (macOS only): the run slot answers for its own run (its Tasker is not on the instance).
+    #[cfg(target_os = "macos")]
+    if super::android_run::reports_running(&state, &instance_id) {
+        return Ok(true);
+    }
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(&instance_id).ok_or("Instance not found")?;
 
@@ -1857,6 +1898,9 @@ pub fn maa_is_running(state: State<Arc<MaaState>>, instance_id: String) -> Resul
 pub fn post_click_impl(state: &MaaState, instance_id: &str, x: i32, y: i32) -> Result<i64, String> {
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
+    // Android emulator (macOS only): no direct click on an Adb instance (touches come only from the agent).
+    #[cfg(target_os = "macos")]
+    super::android_run::refuse_on(instance, super::android_run::AdbOp::Click)?;
     let controller = instance
         .controller
         .as_ref()
@@ -1881,6 +1925,10 @@ pub fn maa_post_click(
 
 /// 发起截图请求（内部实现）
 pub fn post_screencap_impl(state: &MaaState, instance_id: &str) -> Result<i64, String> {
+    // Android emulator (macOS only): no screencap while an Android run blocks this (Adb) instance; an admitted Adb
+    // screencap holds its pass until sent. Win32/MacOS instances never touch the slot.
+    #[cfg(target_os = "macos")]
+    let _android = super::android_run::screencap_for_post(state, instance_id)?;
     let instances = state.instances.lock().map_err(|e| e.to_string())?;
     let instance = instances.get(instance_id).ok_or("Instance not found")?;
     let controller = instance

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { maaService } from '@/services/maaService';
+import { androidRunEnd, noteRunStarts } from '@/services/taskStopService';
 import { useAppStore } from '@/stores/appStore';
 import { loggers } from '@/utils/logger';
 import { isTauri } from '@/utils/paths';
@@ -41,12 +42,20 @@ export function useRunResultNotifier(): void {
     });
 
     const unsubscribe = useAppStore.subscribe((state) => state.instances, (instances, previous) => {
+      noteRunStarts(instances, previous);
       for (const instance of previous) {
         if (!instance.isRunning || instances.find((item) => item.id === instance.id)?.isRunning) continue;
         const result = results.get(instance.id);
         results.delete(instance.id);
         const { runResultWebhook, instanceTaskStatus } = useAppStore.getState();
         const url = runResultWebhook.trim();
+        // Android emulator: the summary comes from the run's terminal snapshot; a stopped run has none.
+        const android = androidRunEnd(instance.id, instance.name);
+        if (android !== undefined) {
+          if (url && android) void invoke('send_run_webhook', { url: runResultUrl(url, android.title, android.content) })
+            .catch((error) => log.warn('运行结果推送失败:', error));
+          continue;
+        }
         if (!url || !result || instanceTaskStatus[instance.id] === null) continue;
         const title = result.failed.length ? `MaaNikki：${result.failed.length} 个任务未完成` : 'MaaNikki：任务已完成';
         const content = [`配置：${instance.name}`, `完成 ${result.succeeded.length} 个`,

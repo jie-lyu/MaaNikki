@@ -1,0 +1,11 @@
+{
+  "MaaNikki_AndroidPhotoShot": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "nikki.android.photo_shot",
+    "custom_action_param": {"kind": "android_photo_shot"},
+    "post_delay": 0,
+    "next": [],
+    "on_error": []
+  }
+}

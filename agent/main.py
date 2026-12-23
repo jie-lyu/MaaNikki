@@ -6,6 +6,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ["MAAFW_BINARY_PATH"] = str(Path(__file__).resolve().parents[1] / "maafw")
 
+from android_dispatch import android_target  # an Android emulator run loads no desktop module (agent/android)
+if __name__ == "__main__" and android_target():
+    from android.agent_main import main as android_main
+    raise SystemExit(android_main())
+
 from runtime_threads import (
     cap_loaded_maafw_opencv,
     configure_worker_threads,

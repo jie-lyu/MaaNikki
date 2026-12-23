@@ -127,6 +127,10 @@ pub fn run() {
             match commands::utils::get_app_data_dir() {
                 Ok(data_dir) => {
                     app_config.load_config(&data_dir);
+                    // Android emulator (macOS only): the touch recovery boundary of this data directory, before
+                    // any task can start (only while no agent holds owner.lock).
+                    #[cfg(target_os = "macos")]
+                    commands::android_input::clear_at_startup(&data_dir);
                 }
                 Err(e) => {
                     log::warn!("AppConfigState: could not get data dir: {}", e);
@@ -409,6 +413,10 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed => {
                     if let Some(state) = window.try_state::<Arc<MaaState>>() {
                         state.cleanup_all_agent_children();
+                        // Android emulator (macOS only): the run slot's agent is not on an instance; its run is
+                        // finished without cutting a touch.
+                        #[cfg(target_os = "macos")]
+                        commands::android_run::kill_on_exit(&state);
                     }
                 }
                 _ => {}
@@ -419,6 +427,12 @@ pub fn run() {
         .run(|_app_handle, event| {
             // 退出前收尾遥测（结束 Session 与悬挂 Transaction 并 flush）并卸载鼠标守护线程
             if matches!(event, tauri::RunEvent::Exit) {
+                // Android emulator (macOS only): also on this path (tray Quit); returns at once when the window's
+                // destruction already did it or nothing runs.
+                #[cfg(target_os = "macos")]
+                if let Some(state) = _app_handle.try_state::<Arc<MaaState>>() {
+                    commands::android_run::kill_on_exit(&state);
+                }
                 mouse_guard::shutdown_server();
                 commands::telemetry::on_app_exit();
             }
