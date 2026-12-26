@@ -149,12 +149,12 @@ else
   echo "WARN: requirements-macos-arm64.lock not found; installing requirements.txt with --only-binary=:all: (set REQUIRE_MACOS_HASHES=1 to enforce hashed lockfile)." >&2
 fi
 if "$py" -m pip --version >/dev/null 2>&1; then
-  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location --only-binary=:all: "${hash_args[@]}" -r "$req_file"
+  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location --only-binary=:all: ${hash_args[@]+"${hash_args[@]}"} -r "$req_file"
 elif command -v uv >/dev/null 2>&1; then
-  uv pip install --quiet --system --python "$py" --only-binary=:all: "${hash_args[@]}" -r "$req_file"
+  uv pip install --quiet --system --python "$py" --only-binary=:all: ${hash_args[@]+"${hash_args[@]}"} -r "$req_file"
 else
   "$py" -m ensurepip --upgrade
-  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location --only-binary=:all: "${hash_args[@]}" -r "$req_file"
+  "$py" -m pip install --quiet --disable-pip-version-check --no-warn-script-location --only-binary=:all: ${hash_args[@]+"${hash_args[@]}"} -r "$req_file"
 fi
 find "$bin_dir/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
 
