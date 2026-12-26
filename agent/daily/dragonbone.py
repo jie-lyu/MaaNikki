@@ -82,10 +82,14 @@ def _wait(rt, label, *, guard=None, seconds=12, fallback_roi=None, previous=None
             if previous and retries < LOST_CLICK_RETRIES and time.monotonic() >= retry_at and (
                 _visible(rt, frame, previous[0]) and _visible(rt, frame, previous[1])
             ):
-                retries += 1
                 rt.log(f"页面未切换，重试点击「{previous[0][0]}」。", detail=True)
-                rt.ui.click_box(previous[0][1], focus_generation=generation)
-                retry_at = time.monotonic() + LOST_CLICK_RETRY_SECONDS
+                try:
+                    rt.ui.click_box(previous[0][1], focus_generation=generation)
+                except ForegroundChanged:
+                    rt.invalidate_frame()
+                else:
+                    retries += 1
+                    retry_at = time.monotonic() + LOST_CLICK_RETRY_SECONDS
         rt.pause(0.22)
     name = f"{guard[0]} → {label[0]}" if guard else label[0]
     raise NavigationError(f"未能确认争锋赛界面「{name}」，停止刷怪。")
