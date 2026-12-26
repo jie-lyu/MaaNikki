@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Gift, RefreshCw } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Gift, RefreshCw, RotateCcw } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import clsx from 'clsx';
@@ -56,12 +56,15 @@ export function RedeemCodesPanel({ values }: { values: Record<string, OptionValu
   const cacheKey = `${server}:${online}`;
 
   const account = useAccountStateStore((s) => s.data);
+  const refreshAccount = useAccountStateStore((s) => s.refresh);
+  const hasActiveAccount = Boolean(account?.account_key);
   const [data, setData] = useState<SyncedRedeemCodesResponse | null>(
     () => cacheByKey.get(cacheKey) ?? null,
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [updatingCode, setUpdatingCode] = useState<string | null>(null);
   const reqIdRef = useRef(0);
 
   const loadCodes = useCallback(
@@ -138,7 +141,9 @@ export function RedeemCodesPanel({ values }: { values: Record<string, OptionValu
       const status =
         outcome === 'redeemed' || outcome === 'already_used'
           ? 'claimed'
-          : 'pending';
+          : outcome === 'expired'
+            ? 'expired'
+            : 'pending';
       rows.push({
         code,
         reward: '',
@@ -164,6 +169,28 @@ export function RedeemCodesPanel({ values }: { values: Record<string, OptionValu
       setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 1500);
     } catch {
       toast.error('复制失败');
+    }
+  };
+
+  const handleToggleStatus = async (code: string, currentStatus: 'pending' | 'claimed' | 'expired') => {
+    if (!hasActiveAccount) {
+      toast.error('尚未识别到当前角色，请先运行一次任务后再切换状态');
+      return;
+    }
+    const nextStatus = currentStatus === 'pending' ? 'already_used' : 'pending';
+    setUpdatingCode(code);
+    try {
+      await invoke('set_redeem_code_status', { code, status: nextStatus });
+      await refreshAccount({ silent: true });
+      toast.success(
+        nextStatus === 'already_used'
+          ? `已将 ${code} 标为已使用，后续运行将自动跳过`
+          : `已将 ${code} 恢复为待领取`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpdatingCode((prev) => (prev === code ? null : prev));
     }
   };
 
@@ -251,9 +278,39 @@ export function RedeemCodesPanel({ values }: { values: Record<string, OptionValu
                 )}
                 <button
                   type="button"
+                  onClick={() => void handleToggleStatus(row.code, row.status)}
+                  disabled={!hasActiveAccount || updatingCode === row.code}
+                  title={
+                    !hasActiveAccount
+                      ? '请先运行一次任务识别当前角色后再切换状态'
+                      : row.status === 'pending'
+                        ? '点击手动标为已使用（后续运行自动跳过）'
+                        : '点击恢复为待领取'
+                  }
+                  className={clsx(
+                    'ml-auto inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-45',
+                    row.status === 'pending'
+                      ? 'text-text-muted hover:bg-bg-hover hover:text-text-primary'
+                      : 'text-accent hover:bg-accent/10',
+                  )}
+                >
+                  {row.status === 'pending' ? (
+                    <>
+                      <CheckCircle2 className="h-3 w-3" />
+                      标为已用
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw className="h-3 w-3" />
+                      恢复待领
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleCopy(row.code)}
                   title="复制该兑换码"
-                  className="ml-auto inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
                 >
                   {copiedCode === row.code ? (
                     <>

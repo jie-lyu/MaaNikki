@@ -50,9 +50,17 @@ _CODE_TOKEN_RE = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff.&_-]{3,32}$")
 _SUBOBJECT_RE = re.compile(r"\{\{#subobject:[^|}]*\|([^}]+)\}\}")
 _NEXT_F_PUSH_RE = re.compile(r'self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)')
 
-_COOLDOWN_RE = re.compile(r"频繁|稍后|冷却|太快|间隔|请勿重复")
-_USED_RE = re.compile(r"已使用|已被使用|已兑换|已领取|使用过|领取过|兑换过|上限|同批次|同类型|重复领取")
-_EXPIRED_RE = re.compile(r"过期|失效|不在有效期|已结束|不存在|无效|错误|未开启|无法使用|不正确|未激活")
+# Grounded in official Game.locres DT_UIToastData.Redeemcode_* strings:
+# - Redeemcode_Cd: 兑换码过于频繁
+# - Redeemcode_Not_Start: 兑换码未开始
+# - Redeemcode_Used / Redeemcode_Activity_Used / Redeemcode_Times_Limit:
+#   兑换码已使用 / 活动兑换码奖励已领取过 / 兑换码次数限制
+# - Redeemcode_Expired / Redeemcode_Not_Exist / Redeemcode_Invalid_Char / Redeemcode_Not_Qualify:
+#   兑换码已过期 / 兑换码不存在 / 兑换码包含非法字符 / 不符合领取条件
+_COOLDOWN_RE = re.compile(r"过于频繁|频繁|稍后|冷却")
+_NOT_STARTED_RE = re.compile(r"未开始|未开启")
+_USED_RE = re.compile(r"已使用|已领取过|次数限制|已兑换|已领取|使用过|领取过|兑换过")
+_EXPIRED_RE = re.compile(r"已过期|过期|不存在|非法字符|不符合领取条件|失效|无效|错误|无法使用")
 
 
 def _parse_expiry(value) -> datetime | None:
@@ -474,6 +482,8 @@ def _classify_hint(text: str) -> str | None:
         return None
     if _COOLDOWN_RE.search(cleaned):
         return "cooldown"
+    if _NOT_STARTED_RE.search(cleaned):
+        return "not_started"
     if _USED_RE.search(cleaned):
         return "already_used"
     if _EXPIRED_RE.search(cleaned):
@@ -655,7 +665,7 @@ class RedeemCodes:
             if poll_idx % 2 == 1:
                 toast_text = self.rt.text(
                     TOAST_OCR_ROI,
-                    "频繁|稍后|冷却|使用|兑换|领取|上限|过期|失效|有效|不存在|无效|错误|失败",
+                    "频繁|未开始|已使用|已领取|次数限制|已过期|不存在|非法字符|不符合领取条件|冷却|过期|失效|无效|错误",
                     image=frame,
                 )
                 if toast_text:
@@ -715,9 +725,10 @@ class RedeemCodes:
         )
 
         done = self.account.redeemed_codes()
+        done_ci = {k.lower(): v for k, v in done.items()}
         pending: list[str] = []
         for code, is_manual in candidates:
-            prev = done.get(code)
+            prev = done.get(code) or done_ci.get(code.lower())
             if prev in ("redeemed", "already_used"):
                 continue
             if not is_manual and prev == "expired":
@@ -750,10 +761,12 @@ class RedeemCodes:
                     self.rt.log(f"兑换码「{code}」兑换成功。")
                 elif outcome == "already_used":
                     self.account.record_redeem_code(code, "already_used", detail=detail)
-                    self.rt.log(f"兑换码「{code}」已使用过，已记录跳过。")
+                    self.rt.log(f"兑换码「{code}」已使用或受次数限制（{detail or '不可重复兑换'}），已记录跳过。")
                 elif outcome == "expired":
                     self.account.record_redeem_code(code, "expired", detail=detail)
-                    self.rt.log(f"兑换码「{code}」已过期或无效，已记录跳过。")
+                    self.rt.log(f"兑换码「{code}」不可用或已失效（{detail or '已失效'}），已记录跳过。")
+                elif outcome == "not_started":
+                    self.rt.log(f"兑换码「{code}」尚未开始兑换，本次跳过待生效后再试。", detail=True)
                 elif outcome == "unknown":
                     self.rt.log(f"兑换码「{code}」未检测到成功或错误提示，暂不记录，跳过继续。", detail=True)
                 else:

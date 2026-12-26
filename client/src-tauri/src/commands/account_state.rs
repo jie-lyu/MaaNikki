@@ -574,6 +574,94 @@ fn migrate_cn_account_to_region_in(
     }))
 }
 
+fn set_redeem_code_status_in(
+    app_data_dir: &Path,
+    code: &str,
+    status: &str,
+) -> Result<Value, String> {
+    let clean_code = code.trim();
+    if clean_code.is_empty()
+        || clean_code.len() > 40
+        || clean_code.chars().any(char::is_whitespace)
+    {
+        return Err("兑换码格式无效。".into());
+    }
+    if !matches!(status, "pending" | "already_used" | "redeemed" | "expired") {
+        return Err("不支持的兑换码状态。".into());
+    }
+
+    let index_path = app_data_dir.join("config/accounts/index.json");
+    let index = read_json(&index_path)?.unwrap_or_else(|| json!({}));
+    let key = index["active_game_account"]
+        .as_str()
+        .filter(|k| valid_account_key(k))
+        .ok_or_else(|| "尚未识别到当前角色 UID，请先运行一次任务后再切换兑换码状态。".to_string())?
+        .to_string();
+
+    let target_lower = clean_code.to_lowercase();
+    let status_owned = status.to_string();
+    let code_owned = clean_code.to_string();
+
+    update_role_in(app_data_dir, &key, move |role| {
+        if !role["tasks"].is_object() {
+            role["tasks"] = json!({});
+        }
+        if !role["tasks"]["redeem_codes"].is_object() {
+            role["tasks"]["redeem_codes"] = json!({ "items": {} });
+        }
+        if !role["tasks"]["redeem_codes"]["items"].is_object() {
+            role["tasks"]["redeem_codes"]["items"] = json!({});
+        }
+        let items = role["tasks"]["redeem_codes"]["items"]
+            .as_object_mut()
+            .ok_or_else(|| "账号兑换码记录格式无效。".to_string())?;
+        let existing_keys: Vec<String> = items
+            .keys()
+            .filter(|k| k.to_lowercase() == target_lower)
+            .cloned()
+            .collect();
+        for old_key in existing_keys {
+            items.remove(&old_key);
+        }
+        if status_owned != "pending" {
+            items.insert(
+                code_owned,
+                json!({
+                    "outcome": status_owned,
+                    "confirmed_at": chrono::Utc::now().to_rfc3339(),
+                    "detail": "手动标记",
+                }),
+            );
+        }
+        Ok(())
+    })?;
+
+    Ok(json!({
+        "account_key": key,
+        "code": clean_code,
+        "status": status,
+    }))
+}
+
+#[tauri::command]
+pub async fn set_redeem_code_status(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    code: String,
+    status: String,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("请在主窗口修改兑换码状态。".into());
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        set_redeem_code_status_in(&get_app_data_dir()?, code.trim(), status.trim())
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let _ = app.emit("account-state-changed", ());
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn migrate_cn_account_to_region(
     app: tauri::AppHandle,
